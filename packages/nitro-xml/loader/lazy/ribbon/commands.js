@@ -713,7 +713,6 @@ export function tabsFor(format, unit, edit) {
                   it("table.delete-row", "rowDel", "Delete Row"),
                   it("table.insert-column", "colAdd", "Insert Column"),
                   it("table.delete-column", "colDel", "Delete Column"),
-                  it("table.cell-text", "cellText", "Cell Text", "Set cell text"),
                   it("table.delete", "tableDel", "Delete Table", "Delete the table"),
                 ],
               },

@@ -417,10 +417,27 @@ export function attach(el) {
     const viaKey = performance.now() - cutKeyAt < 400; // Ctrl+X already reached the keydown path
     void copyOut().then(() => !viaKey && sendKeys(["Delete"]));
   });
+  /** An image pasted onto the slide (not into text): one picture insert, in order with the keys before it. */
+  const pasteImage = (file) =>
+    enqueue(async () => {
+      try {
+        await (await import("./pptx-picture.js")).insertImageFiles(el, [file]);
+      } catch (err) {
+        el._fail ? el._fail(err) : el._emitError(err);
+      }
+    });
+  // Dropped image files go on the slide at the drop point (the listeners must exist before the first drag).
+  if (isPptx) void import("./pptx-picture.js").then((m) => m.attachDrop(el, listeners.signal, editable)).catch((err) => el._emitError(err));
   listen(ta, "paste", (e) => {
     if (!editable()) return;
     e.preventDefault();
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || (isXlsx ? lastCopy : "");
+    // An image on the clipboard wins over text, unless the text is a shape copied in this deck (those paste as shapes).
+    if (isPptx && !editingText()) {
+      const items = e.clipboardData && e.clipboardData.items;
+      const img = items && [...items].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+      if (img && !(shapeText && text === shapeText)) return void pasteImage(img.getAsFile());
+    }
     // Shapes copied in this deck paste as shapes (the system clipboard only carries their text).
     if (isPptx && !editingText() && (!text || inDeckClip(text))) return void shapeCmd("home.paste");
     if (isPptx && !editingText()) return void pasteExternal(text);

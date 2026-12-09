@@ -242,7 +242,7 @@ fn save_impl(
 /// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
-    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image_png.is_some()) {
+    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image.is_some()) {
         return false;
     }
     let own = slide.origin_part();
@@ -975,7 +975,7 @@ mod tests {
         let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
         let mut host = PptxHost::open(bytes.as_slice()).expect("open");
         let before = host.slides[0].elements.len();
-        host.add_picture(0, "picture-test", INSERTED_PNG)
+        host.add_picture(0, "picture-test", INSERTED_PNG, None)
             .expect("picture");
         let saved = save_pptx(&host, bytes.as_slice()).expect("save");
         assert_ne!(saved.as_slice(), bytes.as_slice());
@@ -990,11 +990,60 @@ mod tests {
         let mut pkg = Package::open(&saved).expect("pkg");
         let media = pkg
             .part_names()
-            .find(|n| n.starts_with("ppt/media/nitro-") && n.ends_with(".png"))
+            .find(|n| n.starts_with("ppt/media/image") && n.ends_with(".png"))
             .expect("media part")
             .to_owned();
         let png = pkg.read(&media).expect("read").expect("bytes");
         assert_eq!(png, INSERTED_PNG);
+    }
+
+    #[test]
+    fn catches_picture_media_without_a_content_type_default_or_slide_relationship() {
+        // Catches: a saved picture whose extension has no content type (PowerPoint reports a repair), an Override added per image
+        // instead of the extension Default, or a slide that does not relate to its media part.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0x00, 0x64, 0x00, 0xC8, 1, 1, 0x11, 0, 0xFF,
+            0xD9,
+        ];
+        host.add_picture(0, "jpeg-test", &jpeg, None).expect("jpeg");
+        host.add_picture(0, "png-test", crate::edit::picture::INSERTED_PNG, None)
+            .expect("png");
+        let slide_path = host.slides[0].path.clone();
+        let saved = save_pptx(&host, bytes.as_slice()).expect("save");
+        let mut pkg = Package::open(&saved).expect("pkg");
+        let names: Vec<String> = pkg.part_names().map(str::to_owned).collect();
+        assert!(
+            names.iter().any(|n| n == "ppt/media/image1.jpeg"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "ppt/media/image2.png"),
+            "{names:?}"
+        );
+        let types = pkg
+            .text("[Content_Types].xml")
+            .expect("types")
+            .expect("present")
+            .to_owned();
+        assert!(
+            types.contains(r#"Extension="jpeg" ContentType="image/jpeg""#),
+            "{types}"
+        );
+        assert!(
+            !types.contains("/ppt/media/image"),
+            "an Override per image: {types}"
+        );
+        let rels_path = nitro_xml_opc::opc::relationships_part_for(&slide_path);
+        let rels = pkg
+            .text(&rels_path)
+            .expect("rels")
+            .expect("present")
+            .to_owned();
+        assert!(rels.contains(r#"Target="../media/image1.jpeg""#), "{rels}");
+        assert!(rels.contains(r#"Target="../media/image2.png""#), "{rels}");
+        assert!(rels.contains("relationships/image\""), "{rels}");
     }
 
     // Catches: shape fill and outline staying off the saved slide, or a second click

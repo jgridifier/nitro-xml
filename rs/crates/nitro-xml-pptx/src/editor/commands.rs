@@ -182,7 +182,6 @@ const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
 /// Plain text written into the first cell by `table.cell-text`.
 const CELL_TEXT: &str = "Nitro cell";
-use crate::edit::picture::INSERTED_PNG;
 use crate::edit::shapes::register_shape_commands;
 use crate::edit::table::register_table_commands;
 use crate::edit::text::register_text_commands;
@@ -1014,19 +1013,54 @@ impl PptxCommandSurface {
                 Ok(())
             }
             "insert.picture" => {
+                // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
+                // picture is centred on, e.g. the drop point; absent centres it on the slide.
+                let refuse = |code: &'static str, message: &str| EditError::refused(code, message);
+                let data = match args.get("data") {
+                    Some(Value::String(data)) => data,
+                    _ => {
+                        return Err(refuse(
+                            "picture_data_missing",
+                            "insert.picture needs `data`: the image file as base64",
+                        ))
+                    }
+                };
+                let coord = |key: &str| match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_f64()
+                        .filter(|n| n.is_finite())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            refuse(
+                                "picture_position_invalid",
+                                "insert.picture `x` and `y` must be numbers",
+                            )
+                        }),
+                };
+                let centre = match (coord("x")?, coord("y")?) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(refuse(
+                            "picture_position_invalid",
+                            "insert.picture takes `x` and `y` together",
+                        ))
+                    }
+                };
+                let bytes = crate::edit::picture::decode_base64(data)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                // Refuse before the edit runs, with the reason's own code, so nothing is recorded.
+                crate::edit::picture::sniff(&bytes)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
                 let slide = selection.slide_index;
-                let n = session
-                    .host
-                    .slide(slide)
-                    .map(|s| s.elements.len())
-                    .unwrap_or(0);
-                let id = format!("picture-{slide}-{n}");
+                let id = unused_id(session, slide, "picture");
                 session.run(
                     "insert.picture",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_picture(slide, &id, INSERTED_PNG)
+                        host.add_picture(slide, &id, &bytes, centre)
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
                     },
@@ -1609,6 +1643,7 @@ mod tests {
             notes_dirty: Default::default(),
             structure_dirty: false,
             catalog: Default::default(),
+            slide_px: (960.0, 540.0),
         };
         EditSession::new(host, EditHistory::new())
     }

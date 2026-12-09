@@ -384,6 +384,11 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
+      if (id === "insert.picture" && el.localName === "nitro-pptx") {
+        // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
+        void (await import("./pptx-picture.js")).pickPicture(el).then(() => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true })));
+        return {};
+      }
       const r = id === "file.print" || id === "file.export-pdf" ? await (await import("./print.js")).command(el, id) : await origShellAction(op, arg);
       el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: !(r && r.pe) }, bubbles: true, composed: true }));
       return r;

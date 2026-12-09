@@ -391,6 +391,7 @@ mod tests {
             notes_dirty: Default::default(),
             structure_dirty: false,
             catalog: Default::default(),
+            slide_px: (960.0, 540.0),
         };
         PptxEditor::from_host(host)
     }

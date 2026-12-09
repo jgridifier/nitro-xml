@@ -1066,14 +1066,19 @@ impl PptxState {
                 .primary_id()
                 .ok_or_else(|| "no shape to type into".to_string())?
                 .to_owned();
-            let text = edit
+            let target = edit
                 .session
                 .host
                 .slide(slide)
                 .ok()
-                .and_then(|s| s.elements.iter().find(|e| e.id == id))
-                .map(shape_plain)
-                .unwrap_or_default();
+                .and_then(|s| s.elements.iter().find(|e| e.id == id));
+            // A table, picture, chart or group has no text body: typing is not an edit there, so the
+            // key goes unhandled and the selection stays (no `text_body_missing` rollback). Cell editing
+            // is TODO(#1211).
+            if target.is_some_and(|e| !e.text_body) {
+                return Ok(false);
+            }
+            let text = target.map(shape_plain).unwrap_or_default();
             (slide, id, text)
         };
         // Use text_caret position for this shape; fall back to end of text (#561 insertion fix).
@@ -1589,11 +1594,6 @@ impl PptxState {
                 RibbonItem {
                     id: "table.delete-column",
                     label: "Delete Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.cell-text",
-                    label: "Cell Text",
                     enabled: true,
                 },
                 RibbonItem {

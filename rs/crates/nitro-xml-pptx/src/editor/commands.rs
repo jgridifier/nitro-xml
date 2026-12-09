@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use crate::edit::color;
 use crate::edit::host::{GeometryPatch, PptxHost};
+use crate::edit::layouts::layout_pick;
 use crate::editor::align::{self, AlignOp};
 
 /// Authored solid fill for `home.shape-fill`. Distinct from the font-color red.
@@ -1102,14 +1103,23 @@ impl PptxCommandSurface {
             }
             "insert.slide" => {
                 let at = selection.slide_index.saturating_add(1);
+                // `{"layout": <index or name>}` picks the layout; with no argument the new slide takes the layout of
+                // the current slide, as PowerPoint's New Slide does. A bad pick is refused before anything changes.
+                let layout = match layout_pick(id, args)? {
+                    Some(pick) => Some(session.host.resolve_layout(&pick)?),
+                    None => session.host.next_slide_layout(selection.slide_index),
+                };
                 session.run(
                     "insert.slide",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_slide(Some(at))
-                            .map(|_| ())
-                            .map_err(|e| EditError::Other { message: e })
+                        match layout {
+                            Some(layout) => host.add_slide_with_layout(Some(at), layout),
+                            None => host.add_slide(Some(at)),
+                        }
+                        .map(|_| ())
+                        .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 let last = (session.host.slides.len() as u32).saturating_sub(1);
@@ -1598,6 +1608,7 @@ mod tests {
             dirty_parts: Default::default(),
             notes_dirty: Default::default(),
             structure_dirty: false,
+            catalog: Default::default(),
         };
         EditSession::new(host, EditHistory::new())
     }

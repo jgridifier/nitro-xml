@@ -1363,6 +1363,9 @@ pub struct ActiveWorksheet {
     /// PivotTable layouts, read-only: the cells are shown as pivots and edits to them are refused;
     /// the pivot parts are never rewritten. Omitted from [`Self::to_json`].
     pub pivot_tables: Vec<crate::pivot::PivotTable>,
+    /// Tables (`xl/tables/*`): painted with their built-in style, and created or converted to a
+    /// range by the edit commands. Omitted from [`Self::to_json`].
+    pub tables: Vec<crate::table::Table>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

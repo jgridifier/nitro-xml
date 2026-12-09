@@ -601,6 +601,109 @@ impl TableLook {
     }
 }
 
+/// Rows and columns of the sample table each gallery thumbnail is drawn from: a header row over four
+/// data rows (so both stripes show), three columns (so the outer and the inner lines show).
+const SAMPLE_ROWS: u32 = 5;
+const SAMPLE_COLS: u32 = 3;
+
+/// The 60 built-in styles for the Format as Table gallery, in gallery order, each as the look of a small
+/// sample table (header row, banded rows) read from the real style definitions and resolved against the
+/// workbook theme: `[{name, family, index, cells: [[{fill?, text?, bold?, top?, bottom?, left?, right?}]]}]`.
+/// A cell holds only what its style sets; an edge is `{color, medium}`.
+pub fn gallery_json(theme: &crate::model::ThemePalette) -> serde_json::Value {
+    use crate::view::colors::resolve_color;
+    use serde_json::{json, Map, Value};
+
+    let hex = |c: Option<&Color>| resolve_color(c, theme, None, &[]);
+    let edge = |e: &Option<BorderEdge>| -> Option<Value> {
+        let e = e.as_ref()?;
+        let color = hex(e.color.as_ref())?;
+        Some(json!({ "color": color, "medium": e.style == "medium" }))
+    };
+    let sample = |info: TableStyleInfo| Table {
+        id: 0,
+        name: String::new(),
+        display_name: String::new(),
+        range: crate::model::CellRange {
+            start: crate::model::CellAddress { row: 0, col: 0 },
+            end: crate::model::CellAddress {
+                row: SAMPLE_ROWS - 1,
+                col: SAMPLE_COLS - 1,
+            },
+        },
+        header_row: true,
+        totals_row: false,
+        columns: Vec::new(),
+        style_name: Some(info.name()),
+        show_row_stripes: true,
+        show_column_stripes: false,
+        show_first_column: false,
+        show_last_column: false,
+        auto_filter: true,
+        filter_columns: Vec::new(),
+        sort_state: None,
+        part_edited: false,
+        part_name: None,
+        removed: false,
+    };
+    let styles = builtin_styles()
+        .into_iter()
+        .map(|info| {
+            let table = sample(info);
+            let look = look_for(info);
+            let cells: Vec<Vec<Value>> = (0..SAMPLE_ROWS)
+                .map(|row| {
+                    (0..SAMPLE_COLS)
+                        .map(|col| {
+                            let mut cell = Map::new();
+                            let Some(style) = look.style_at(&table, row, col) else {
+                                return Value::Object(cell);
+                            };
+                            if let Some(Fill::Pattern { fg_color, .. }) = &style.fill {
+                                if let Some(fill) = hex(fg_color.as_ref()) {
+                                    cell.insert("fill".into(), json!(fill));
+                                }
+                            }
+                            if let Some(font) = &style.font {
+                                if font.bold == Some(true) {
+                                    cell.insert("bold".into(), json!(true));
+                                }
+                                if let Some(text) = hex(font.color.as_ref()) {
+                                    cell.insert("text".into(), json!(text));
+                                }
+                            }
+                            if let Some(border) = &style.border {
+                                for (key, e) in [
+                                    ("top", &border.top),
+                                    ("bottom", &border.bottom),
+                                    ("left", &border.left),
+                                    ("right", &border.right),
+                                ] {
+                                    if let Some(v) = edge(e) {
+                                        cell.insert(key.into(), v);
+                                    }
+                                }
+                            }
+                            Value::Object(cell)
+                        })
+                        .collect()
+                })
+                .collect();
+            json!({
+                "name": info.name(),
+                "family": match info.family {
+                    Family::Light => "Light",
+                    Family::Medium => "Medium",
+                    Family::Dark => "Dark",
+                },
+                "index": info.index,
+                "cells": cells,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({ "rows": SAMPLE_ROWS, "cols": SAMPLE_COLS, "styles": styles })
+}
+
 /// The table style of the cell at (`row`, `col`), before the cell's own formatting is taken into account.
 pub fn table_cell_style(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<DifferentialStyle> {
     let table = table_at(sheet, row, col)?;
@@ -683,6 +786,9 @@ mod tests {
             show_first_column: false,
             show_last_column: false,
             auto_filter: true,
+            filter_columns: Vec::new(),
+            sort_state: None,
+            part_edited: false,
             part_name: None,
             removed: false,
         }

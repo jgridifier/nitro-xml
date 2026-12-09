@@ -1645,6 +1645,21 @@ impl XlsxState {
             .sheet_ref(sheet_index)
             .and_then(|s| s.view.selection.as_ref())
             .map(|sel| sel.active);
+        // Alt+Down on a table's header cell opens that table's menu, not a sheet filter's.
+        let table_hit = if col_id.is_none() && !any_row {
+            active.and_then(|at| {
+                let sheet = match self.edit.as_ref() {
+                    Some(e) => e.host().sheets.get(sheet_index),
+                    None => self.sheets.get(sheet_index).and_then(|s| s.as_ref()),
+                }?;
+                nitro_xml_xlsx::edit::table_filter::header_button_at(sheet, at.row, at.col)
+            })
+        } else {
+            None
+        };
+        if let Some((table_id, table_col)) = table_hit {
+            return self.table_menu(bytes, sheet_index, table_id, table_col);
+        }
         let host = self.edit.as_ref().map(|e| e.host());
         let sheet = match host {
             Some(h) => h.sheets.get(sheet_index),
@@ -1681,6 +1696,43 @@ impl XlsxState {
                 sheet,
                 sheet_index,
                 Some(AllSheetsRef::Sparse(&self.sheets)),
+                col_id,
+            ),
+        }
+    }
+
+    /// The filter menu payload of one column of table `table_id` (its header button): the sheet filter menu's, plus
+    /// `table` and `tableName`.
+    pub fn table_menu(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        table_id: u32,
+        col_id: u32,
+    ) -> Result<Value, String> {
+        if self.edit.is_none() {
+            self.materialise_full(bytes)?;
+            self.ensure_sheet_parsed(bytes, sheet_index)?;
+        }
+        let out_of_range = || format!("sheet index {} out of range", sheet_index);
+        match self.edit.as_ref().map(|e| e.host()) {
+            Some(h) => nitro_xml_xlsx::edit::table_filter::table_menu_json(
+                &h.workbook,
+                h.sheets.get(sheet_index).ok_or_else(out_of_range)?,
+                sheet_index,
+                Some(AllSheetsRef::Dense(&h.sheets)),
+                table_id,
+                col_id,
+            ),
+            None => nitro_xml_xlsx::edit::table_filter::table_menu_json(
+                &self.workbook,
+                self.sheets
+                    .get(sheet_index)
+                    .and_then(|s| s.as_ref())
+                    .ok_or_else(out_of_range)?,
+                sheet_index,
+                Some(AllSheetsRef::Sparse(&self.sheets)),
+                table_id,
                 col_id,
             ),
         }

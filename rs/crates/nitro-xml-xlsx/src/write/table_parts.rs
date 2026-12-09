@@ -15,7 +15,7 @@ use nitro_xml_opc::xml::ns;
 
 use crate::address::format_range;
 use crate::edit::XlsxHost;
-use crate::model::{ActiveWorksheet, CellAddress, CellRange, DumpCellValue};
+use crate::model::{ActiveWorksheet, DumpCellValue};
 use crate::table::Table;
 
 use super::charts::{unique_part, SheetPlanCharts};
@@ -254,22 +254,106 @@ fn table_xml_for(sheet: &ActiveWorksheet, table: &Table) -> String {
     table_xml(table, &column_names(sheet, table))
 }
 
+/// The `<autoFilter>` of a table: its range, filter criteria and last sort. Empty when the table shows no buttons.
+fn filter_xml(table: &Table) -> String {
+    table
+        .filter_model()
+        .map(|af| super::sheet_props::auto_filter_element(&af))
+        .unwrap_or_default()
+}
+
+fn style_info_xml(table: &Table) -> String {
+    format!(
+        "<tableStyleInfo{}{}{}{}{}/>",
+        attr_str("name", table.style_name.as_deref()),
+        attr_bool("showFirstColumn", Some(table.show_first_column)),
+        attr_bool("showLastColumn", Some(table.show_last_column)),
+        attr_bool("showRowStripes", Some(table.show_row_stripes)),
+        attr_bool("showColumnStripes", Some(table.show_column_stripes)),
+    )
+}
+
+/// The end of the element named `name` that starts at `from` in `xml` (`<name .../>` or `<name ...>...</name>`).
+fn element_end(xml: &str, name: &str, from: usize) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = from;
+    while i < bytes.len() {
+        match (quote, bytes[i]) {
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(bytes[i]),
+            (None, b'>') => {
+                if bytes[i - 1] == b'/' {
+                    return Some(i + 1);
+                }
+                let close = format!("</{name}>");
+                return xml[i..].find(&close).map(|at| i + at + close.len());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `xml` with its first `<name>` element replaced by `with`. A part that has no such element gets `with`
+/// before its `<extLst>` (or before `</table>`) instead, where the schema puts `tableStyleInfo`.
+fn replace_element(xml: &str, name: &str, with: &str) -> Result<String, String> {
+    let open = format!("<{name}");
+    let mut from = 0;
+    while let Some(at) = xml[from..].find(&open) {
+        let start = from + at;
+        let after = xml.as_bytes().get(start + open.len()).copied();
+        if matches!(after, Some(b' ' | b'/' | b'>' | b'\t' | b'\r' | b'\n')) {
+            let end = element_end(xml, name, start + open.len())
+                .ok_or_else(|| format!("the table part's <{name}> element is not closed"))?;
+            return Ok(format!("{}{with}{}", &xml[..start], &xml[end..]));
+        }
+        from = start + open.len();
+    }
+    if name == "autoFilter" {
+        return Err("the table part has no <autoFilter> element to rewrite".into());
+    }
+    let at = xml
+        .find("<extLst")
+        .or_else(|| xml.rfind("</table>"))
+        .ok_or("the table part has no </table> end tag (a prefixed table part is not rewritten)")?;
+    Ok(format!("{}{with}{}", &xml[..at], &xml[at..]))
+}
+
+/// The parts of tables read from the file whose filter or style was changed this session, with their new
+/// text: the source part with its `<autoFilter>` and `<tableStyleInfo>` replaced and nothing else touched.
+pub(super) fn edited_parts(
+    package: &mut Package<'_>,
+    host: &XlsxHost,
+) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for table in host.sheets.iter().flat_map(|s| &s.tables) {
+        let (Some(part), true, false) = (&table.part_name, table.part_edited, table.removed) else {
+            continue;
+        };
+        let source = package
+            .text(part)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("table part {part} is missing from the package"))?
+            .to_owned();
+        let mut xml = source;
+        if table.auto_filter && table.header_row {
+            xml = replace_element(&xml, "autoFilter", &filter_xml(table))
+                .map_err(|e| format!("{part}: {e}"))?;
+        }
+        xml = replace_element(&xml, "tableStyleInfo", &style_info_xml(table))
+            .map_err(|e| format!("{part}: {e}"))?;
+        out.push((part.clone(), xml));
+    }
+    Ok(out)
+}
+
 /// The table part for `table`, with `names` as its column names.
 pub fn table_xml(table: &Table, names: &[String]) -> String {
     let range = format_range(&table.range);
-    let filter = if table.auto_filter && table.header_row {
-        let end = CellAddress {
-            row: table.range.end.row - u32::from(table.totals_row),
-            col: table.range.end.col,
-        };
-        let filter_range = CellRange {
-            start: table.range.start,
-            end,
-        };
-        format!("<autoFilter ref=\"{}\"/>", format_range(&filter_range))
-    } else {
-        String::new()
-    };
+    let filter = filter_xml(table);
     let columns: String = names
         .iter()
         .enumerate()
@@ -281,14 +365,7 @@ pub fn table_xml(table: &Table, names: &[String]) -> String {
             )
         })
         .collect();
-    let style = format!(
-        "<tableStyleInfo{}{}{}{}{}/>",
-        attr_str("name", table.style_name.as_deref()),
-        attr_bool("showFirstColumn", Some(table.show_first_column)),
-        attr_bool("showLastColumn", Some(table.show_last_column)),
-        attr_bool("showRowStripes", Some(table.show_row_stripes)),
-        attr_bool("showColumnStripes", Some(table.show_column_stripes)),
-    );
+    let style = style_info_xml(table);
     let head = format!(
         " id=\"{}\" name=\"{}\" displayName=\"{}\" ref=\"{}\"{}{}",
         table.id,

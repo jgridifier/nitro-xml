@@ -57,6 +57,7 @@ const SORT_DESC_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7
 const CLEAR_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15.5 14.5l5 5M20.5 14.5l-5 5"/></svg>';
 
 const READONLY_NOTE = "Read-only view: you can filter what you see, and the file is not changed. Sorting needs edit mode.";
+const TABLE_READONLY_NOTE = "Read-only view: filtering and sorting a table need edit mode.";
 const NUMBER_OPS = [
   ["equal", "Equals"],
   ["notEqual", "Does not equal"],
@@ -180,10 +181,18 @@ export function attach(el) {
 
   let state = null;
   let openBtn = null;
-  let openCol = null; // the arrow's column, to tell "same arrow" after a repaint replaced its node
+  let openKey = null; // the arrow's identity, to tell "same arrow" after a repaint replaced its node
   let query = "";
   let openSeq = 0;
 
+  // A sheet filter's arrow is its column (`.xg-af[data-af-col]`); a table's button is the table and the column in it.
+  const arrowKey = (b) => (b?.dataset?.tbId !== undefined ? `t${b.dataset.tbId}:${b.dataset.tbCol}` : b?.dataset?.afCol !== undefined ? `c${b.dataset.afCol}` : null);
+  const arrowMenuArg = (key) => (key[0] === "t" ? `table:${key.slice(1)}` : key.slice(1));
+  const arrowSelector = (key) => {
+    if (key[0] !== "t") return `.xg-af[data-af-col="${key.slice(1)}"]`;
+    const [id, col] = key.slice(1).split(":");
+    return `.xg-tb[data-tb-id="${id}"][data-tb-col="${col}"]`;
+  };
   const isReadonly = () => el._readonly !== false;
   const say = (t) => {
     liveEl.textContent = "";
@@ -241,7 +250,7 @@ export function attach(el) {
     menu.hidden = true;
     openBtn?.isConnected && openBtn.setAttribute("aria-expanded", "false");
     openBtn = null;
-    openCol = null;
+    openKey = null;
     state = null;
     query = "";
     openSeq++;
@@ -362,26 +371,28 @@ export function attach(el) {
     menu.style.visibility = "";
   }
 
-  /** Open the menu for column `colId` ("" for the active cell's column), anchored at `anchor`. */
-  async function openMenu(colId, anchor) {
+  /** Open the menu for the host's `menuArg` (a column id, `table:<id>:<colId>`, or "" for the active cell's column), anchored at `anchor`. */
+  async function openMenu(menuArg, anchor) {
     closeMenu(false);
     const seq = ++openSeq;
-    openBtn = anchor?.dataset?.afCol !== undefined ? anchor : null;
-    openCol = openBtn ? Number(openBtn.dataset.afCol) : null;
+    openKey = arrowKey(anchor);
+    openBtn = openKey ? anchor : null;
     openBtn?.setAttribute("aria-expanded", "true");
-    const data = await hostAction(el, "host-autofilter-menu", String(colId));
+    const data = await hostAction(el, "host-autofilter-menu", String(menuArg));
     if (!el.isConnected || seq !== openSeq || !data || !Array.isArray(data.values)) {
       if (seq === openSeq) closeMenu(false);
       return false;
     }
     // The press that opened the menu repaints the grid, which replaces the arrow: anchor to the live one.
-    if (openCol !== null && !anchor.isConnected) {
-      anchor = sr.querySelector(`.xg-af[data-af-col="${openCol}"]`) || v;
+    if (openKey !== null && !anchor.isConnected) {
+      anchor = sr.querySelector(arrowSelector(openKey)) || v;
       openBtn = anchor === v ? null : anchor;
       openBtn?.setAttribute("aria-expanded", "true");
     }
     state = {
       sheet: data.sheet | 0,
+      // The table this menu filters (its own `<autoFilter>`), or null for the sheet's filter.
+      table: data.table === undefined ? null : data.table | 0,
       colId: data.colId | 0,
       col: data.col | 0,
       headerRow: data.headerRow | 0,
@@ -401,18 +412,22 @@ export function attach(el) {
     sortDescBtn.disabled = ro;
     const why = ro ? "Sorting needs edit mode" : "";
     sortAscBtn.title = sortDescBtn.title = why;
-    clearBtn.disabled = !state.isFiltered;
+    // A table's filter is part of the file's table part: a read-only view cannot show it filtered (only sheet filters can).
+    const tableRo = ro && state.table !== null;
+    clearBtn.disabled = !state.isFiltered || tableRo;
     const title = state.headerText || `Column ${state.colLabel}`;
     menu.setAttribute("aria-label", `Filter ${title}`);
     clearBtn.querySelector("span").textContent = state.headerText ? `Clear Filter From "${state.headerText}"` : "Clear Filter";
     showCondition(data);
     const notes = [];
-    if (ro) notes.push(READONLY_NOTE);
+    if (tableRo) notes.push(TABLE_READONLY_NOTE);
+    else if (ro) notes.push(READONLY_NOTE);
     if (state.truncated) notes.push("Too many different values to list. Use a condition or Search.");
     if (state.opaque) notes.push("This column has a filter this editor shows but cannot change. Clear it to set a new one.");
     noteEl.textContent = notes.join(" ");
     noteEl.hidden = !notes.length;
-    okBtn.disabled = state.truncated || state.opaque;
+    okBtn.disabled = state.truncated || state.opaque || tableRo;
+    condApply.disabled = tableRo;
     renderList();
     placeMenu(anchor || v);
     searchEl.focus({ preventScroll: true });
@@ -458,7 +473,11 @@ export function attach(el) {
     el._dT?.touch?.();
   }
 
-  const apply = (label, spec) => run(label, { command: "applyColumnFilter", sheet: state.sheet, colId: state.colId, ...spec }, isReadonly());
+  // A table's menu edits the table (`applyTableFilter`), never the sheet's own filter.
+  const apply = (label, spec) =>
+    state.table !== null
+      ? run(label, { command: "applyTableFilter", sheet: state.sheet, table: state.table, colId: state.colId, ...spec }, false)
+      : run(label, { command: "applyColumnFilter", sheet: state.sheet, colId: state.colId, ...spec }, isReadonly());
 
   async function applyOk() {
     if (!state) return;
@@ -506,7 +525,10 @@ export function attach(el) {
 
   const sortBy = (ascending) => {
     if (!state || isReadonly()) return;
-    const spec = { command: "sortRange", sheet: state.sheet, row: state.headerRow, col: state.col, ascending };
+    const spec =
+      state.table !== null
+        ? { command: "sortTable", sheet: state.sheet, table: state.table, colId: state.colId, ascending }
+        : { command: "sortRange", sheet: state.sheet, row: state.headerRow, col: state.col, ascending };
     void run(ascending ? "Sorting A to Z…" : "Sorting Z to A…", spec, false);
   };
   sortAscBtn.addEventListener("click", () => sortBy(true));
@@ -571,7 +593,7 @@ export function attach(el) {
   const ac = new AbortController();
   const listen = (target, type, fn, capture = false) => target.addEventListener(type, fn, { capture, signal: ac.signal });
 
-  const hitArrow = (e) => e.target?.closest?.(".xg-af");
+  const hitArrow = (e) => e.target?.closest?.(".xg-af, .xg-tb");
   let pressOpened = false; // a pointer press toggled an arrow and its click has not arrived yet
   // Escape closes an open menu wherever focus is, and focus returns to the grid.
   listen(document, "keydown", (e) => {
@@ -581,8 +603,9 @@ export function attach(el) {
     closeMenu(true);
   }, true);
   const toggleArrow = (btn) => {
-    if (!menu.hidden && openCol === Number(btn.dataset.afCol)) closeMenu(false);
-    else openMenu(Number(btn.dataset.afCol), btn).catch((err) => el._emitError(err));
+    const key = arrowKey(btn);
+    if (!menu.hidden && openKey === key) closeMenu(false);
+    else openMenu(arrowMenuArg(key), btn).catch((err) => el._emitError(err));
   };
   // A real press repaints the grid and replaces the arrow before the button is released, so pointerup and click land
   // on the grid, not the arrow (#1188): the press decides. A click that did hit an arrow (keyboard or script, no
@@ -618,12 +641,17 @@ export function attach(el) {
   // Alt+Down on a header cell opens that column's menu.
   listen(sr, "keydown", (e) => {
     if (!(e.altKey && e.key === "ArrowDown") || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (!menu.hidden || sr.querySelector(".xg-root")?.dataset.af !== "1") return;
-    if (sr.querySelector(".xfb-editing")) return;
     const root = sr.querySelector(".xg-root");
+    if (!menu.hidden || (root?.dataset.af !== "1" && !root?.querySelector(".xg-tb"))) return;
+    if (sr.querySelector(".xfb-editing")) return;
     void (async () => {
       const probe = await hostAction(el, "host-autofilter-menu", "active");
       if (!probe || probe.colId === undefined) return;
+      if (probe.table !== undefined) {
+        const key = `t${probe.table}:${probe.colId}`;
+        await openMenu(arrowMenuArg(key), root.querySelector(arrowSelector(key)) || v);
+        return;
+      }
       const btn = root.querySelector(`.xg-af[data-af-col="${probe.colId}"]`);
       await openMenu(probe.colId, btn || v);
     })().catch((err) => el._emitError(err));
@@ -633,7 +661,7 @@ export function attach(el) {
   listen(document, "pointerdown", (e) => {
     if (menu.hidden) return;
     const path = e.composedPath ? e.composedPath() : [];
-    if (path.some((n) => n === menu || n?.classList?.contains?.("xg-af"))) return;
+    if (path.some((n) => n === menu || n?.classList?.contains?.("xg-af") || n?.classList?.contains?.("xg-tb"))) return;
     closeMenu(false);
   });
 

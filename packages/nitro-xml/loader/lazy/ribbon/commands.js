@@ -601,7 +601,7 @@ const XLSX_HOME = [
     g: "Styles",
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS },
-      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", m: TABLE_STYLES },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: TABLE_STYLES },
     ],
   },
   {

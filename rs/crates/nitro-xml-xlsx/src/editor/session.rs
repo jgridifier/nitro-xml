@@ -944,8 +944,12 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
-    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet.
-    if matches!(id, "sortRange" | "reapplyAutoFilter") {
+    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet. A table's own filter, sort and
+    // style live in the table (carried by the sheet snapshot) as well as in the rows it hides.
+    if matches!(
+        id,
+        "sortRange" | "reapplyAutoFilter" | "applyTableFilter" | "sortTable" | "setTableStyle"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A validation edit changes one sheet's data validations, never its cells.

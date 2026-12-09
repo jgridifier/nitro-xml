@@ -24,6 +24,7 @@ import { attachFontBoxes } from "./font-box.js";
 import { attachColorPickers } from "./color-menu.js";
 import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
+import { attachTableGallery } from "./table-gallery.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
@@ -261,6 +262,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const layouts =
     o.format === "pptx" && edit && full
       ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      : null;
+  // xlsx Format as Table: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
+  const tables =
+    o.format === "xlsx" && edit && full
+      ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
@@ -644,6 +650,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
+      if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
@@ -721,6 +728,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     pickers && pickers.close();
     layouts && layouts.close();
+    tables && tables.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
@@ -901,6 +909,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     dropdown(false);
     pickers && pickers.close();
     layouts && layouts.close();
+    tables && tables.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
       t.setAttribute("aria-selected", String(on));
@@ -1572,6 +1581,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         track.rebase().then(() => o.el._nxRepairNeedsSave && track.force());
       } else setState(status, status === "Read-only" ? "ro" : "");
       notes && notes.refresh();
+      // The style drawings follow the workbook's theme: a new document draws them again.
+      tables && tables.reset();
     },
     /** Hand the opened file to the thumbnail renderer (pptx pane). */
     opened(bytes, name) {
@@ -1614,6 +1625,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       fontBoxes && fontBoxes.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
+      tables && tables.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

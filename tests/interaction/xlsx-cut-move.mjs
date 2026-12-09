@@ -95,9 +95,17 @@ const grids = new WeakMap();
 const grid = async (page) => {
 	// Measured once, while all three cells are still painted (a cut empties one of them).
 	if (grids.has(page)) return grids.get(page);
-	for (const r of ['A1', 'B1', 'A3']) await page.getByTestId(`cell-${r}`).waitFor({ state: 'visible', timeout: TIMEOUT });
-	const [a1, b1, a3] = await Promise.all(['A1', 'B1', 'A3'].map((r) => page.getByTestId(`cell-${r}`).boundingBox()));
-	if (!a1 || !b1 || !a3) throw new Error('A1, B1 and A3 are not painted');
+	// Waits on state, read inside the page: WebKit can report no box for a cell that is in the DOM with its value.
+	const rects = await pollUntil(page, () => {
+		const sr = document.querySelector('nitro-xlsx').shadowRoot;
+		return ['A1', 'B1', 'A3'].map((r) => {
+			const c = sr.querySelector(`[data-testid="cell-${r}"]`);
+			if (!c) return null;
+			const b = c.getBoundingClientRect();
+			return { x: b.x, y: b.y, width: b.width, height: b.height };
+		});
+	}, null, (rs) => rs.every((b) => b && b.width > 0 && b.height > 0), { timeout: TIMEOUT, label: 'A1, B1 and A3 are not painted' });
+	const [a1, b1, a3] = rects;
 	const w = b1.x - a1.x;
 	const h = (a3.y - a1.y) / 2;
 	const at = (col, row) => ({ x: a1.x + w * col + w / 2, y: a1.y + h * row + h / 2 });

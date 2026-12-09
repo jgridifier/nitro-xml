@@ -120,6 +120,7 @@ fn paint_chart<I: StringIntern>(
         }
         nitro_xml_render::chart::note_undrawn_plot(chart_part, space);
         nitro_xml_render::chart::note_unmodelled_elements(chart_part, &parsed.issues);
+        nitro_xml_render::chart::note_undrawn_data_labels(chart_part, space);
         dom.class(el, "dve-print-picture dve-print-chart");
         dom.attr(el, "data-docx-chart", "1");
         dom.attr(el, "title", &chart.label);

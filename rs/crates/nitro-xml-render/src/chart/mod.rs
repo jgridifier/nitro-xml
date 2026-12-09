@@ -17,7 +17,7 @@ use crate::command_buffer::StringTable;
 use crate::measure::MeasureBatch;
 use crate::CommandBuffer;
 
-pub use number_format::format_chart_number;
+pub use number_format::{format_chart_number, format_chart_number_with_color};
 pub use render::bar_cluster_geometry::clustered_bar_geometry;
 pub use render::chart_axis_nice::{
     axis_target_intervals, nice_value_axis_bounds, VALUE_AXIS_HEADROOM,
@@ -26,8 +26,9 @@ pub use render::chart_blip_rel_ids;
 pub use render::manual_layout_resolve::{resolve_manual_layout_rect, ChartLayoutRect};
 pub use render::theme_palette::{DEFAULT_THEME_COLORS, THEME_SLOTS};
 pub use render::{
-    chart_space_kind, note_undrawn_plot, note_unmodelled_elements, undrawn_plot_message,
-    ChartSvgMeasureOptions, ChartThemeFonts, DRAWN_CHART_TYPES,
+    chart_space_kind, group_shows_data_labels, note_undrawn_data_labels, note_undrawn_plot,
+    note_unmodelled_elements, undrawn_plot_message, ChartSvgMeasureOptions, ChartThemeFonts,
+    DRAWN_CHART_TYPES,
 };
 
 pub struct ChartSvgOptions {

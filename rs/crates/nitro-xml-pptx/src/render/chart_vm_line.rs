@@ -53,8 +53,10 @@ pub(super) fn parse_series(
     s: &ChartSpaceSeries,
     position: usize,
     scheme: &HashMap<String, String>,
+    labels_shown: bool,
 ) -> Option<LineSeries> {
-    if s.data_labels.is_some()
+    // A `c:dLbls` that shows nothing keeps the shared painter, as before labels were drawn.
+    if (s.data_labels.is_some() && !labels_shown)
         || s.picture_options.is_some()
         || s.smooth == Some(true)
         || s.sp_pr.as_ref().is_some_and(|p| p.effects_xml.is_some())

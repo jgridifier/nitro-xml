@@ -14,7 +14,8 @@ const STYLE = `
 .nx-cx [role^=menuitem][data-sub]{display:flex;justify-content:space-between;gap:24px}
 .nx-cx [role^=menuitem][data-sub]::after{content:"\\25B8" / "";font-size:11px}
 .nx-cx [role^=menuitem][data-k]::after{content:attr(data-k) / "";color:var(--mut,var(--nx-ink-muted,#605e5c));font-size:12px}
-.nx-cx [role=menuitemcheckbox]::before{content:"";display:inline-block;width:16px}
+.nx-cx [role=menuitemcheckbox]{position:relative}
+.nx-cx [role=menuitemcheckbox]::before{content:"";position:absolute;left:1px;width:10px;font-size:11px;text-align:center}
 .nx-cx [role=menuitemcheckbox][aria-checked=true]::before{content:"\\2713" / "";font-weight:600}
 .nx-cx [role=separator]{height:1px;margin:4px 2px;background:var(--bd,var(--nx-border,#e1dfdd))}
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}

@@ -324,7 +324,22 @@ const CHECKS = [
 			if (JSON.stringify(sub.rows.map((r) => r.label)) !== JSON.stringify(names)) return `layout submenu rows ${JSON.stringify(sub.rows.map((r) => r.label))} are not the deck's layouts ${JSON.stringify(names)}`;
 			const was = sub.rows.findIndex((r) => r.checked === 'true');
 			if (was < 0) return 'no layout is checked for the slide';
-			await shot(page, 'thumbnail-menu-layout.png');
+			// The entrance animation has finished: every open menu is fully opaque (not see-through mid-fade).
+			await step('menus are opaque', until(page, 'menus settle', () => page.evaluate(() => [document.querySelector('nitro-pptx').shadowRoot, document.querySelector('.ox')].flatMap((r) => [...r.querySelectorAll('.nx-cx')]).every((e) => getComputedStyle(e).opacity === '1' && e.getAnimations().length === 0))));
+			// One text column: every label of the parent menu starts at the same x, checked row or not.
+			const xs = await page.evaluate(() => {
+				const out = [];
+				for (const r of [document.querySelector('nitro-pptx').shadowRoot, document.querySelector('.ox')])
+					for (const m of r.querySelectorAll('.nx-cx:not([data-sub])'))
+						for (const b of m.querySelectorAll('[role^=menuitem]')) {
+							const rg = document.createRange();
+							rg.selectNodeContents(b.firstChild);
+							out.push(Math.round(rg.getBoundingClientRect().left));
+						}
+				return out;
+			});
+			if (xs.length < 5 || new Set(xs).size !== 1) return `menu labels do not share one x: ${JSON.stringify(xs)}`;
+			await shot(page, 'thumbnail-menu-layout-settled.png');
 			const pick = names.find((n, i) => n === 'Title Only' && i !== was) || names.find((n, i) => i !== was);
 			const before = await saved(page);
 			await clickRow(page, pick, '[data-sub]');

@@ -256,6 +256,25 @@ impl XlsxState {
         }
     }
 
+    /// One step of the check for `NOW` / `TODAY` that runs after the first paint (see
+    /// [`FirstView::settle_clock_step`]): the sheets as opened show their cached values first. Returns the
+    /// worksheets still to look at, -1 when nothing changed and the check is over, or -2 when the open
+    /// calculation ran and the grid now holds its values: paint again. An edit session did its own open
+    /// calculation, so nothing is left for it to do here.
+    pub fn settle_clock_step(&mut self) -> i32 {
+        if self.edit.is_some() {
+            return -1;
+        }
+        let Some(lazy) = self.lazy.as_mut() else {
+            return -1;
+        };
+        let step = lazy.settle_clock_step();
+        if step == -2 {
+            lazy.apply_open_calc_to(&mut self.sheets);
+        }
+        step
+    }
+
     pub fn set_zoom_pct(&mut self, zoom_pct: f64) {
         self.zoom_pct = Some(zoom_pct);
     }

@@ -50,6 +50,26 @@ export function chromeFromResult(result) {
   }
 }
 
+/**
+ * xlsx: the check for NOW / TODAY, one worksheet part per turn so paint and scroll messages run between steps.
+ * The first frame showed the cached values; when the workbook reads the clock its formulas now hold today's
+ * values, and the host repaints (the `calc` message with `r`, as after a calculation that finished).
+ */
+async function settleClock(handle, workerSelf) {
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    await turn();
+    let step = handle.settleClock();
+    while (step >= 0) {
+      await turn();
+      step = handle.settleClock();
+    }
+    if (step === -2) workerSelf.postMessage({ type: "calc", p: -1, r: 1 });
+  } catch (err) {
+    console.error("nitro-xml: checking the workbook for NOW and TODAY failed", err);
+  }
+}
+
 export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   const pendingChrome = workerSelf._pendingEditorChrome === 1;
   const erOwed = workerSelf._erOwed === 1;
@@ -181,6 +201,10 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     },
     transfer,
   );
+  // The cached values are on screen; now find out whether the workbook calls NOW / TODAY, off the first paint.
+  if (!workerSelf._clockSettle && typeof handle.settleClock === "function" && handle.documentFormat?.() === "xlsx") {
+    workerSelf._clockSettle = settleClock(handle, workerSelf);
+  }
   // Paint first so embed waitFirstPaint excludes soft-share; then unlock + signal
   // edit-ready so timed edits never race ensure_edit materialise.
   if (pendingChrome || erOwed) {

@@ -28,15 +28,15 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 const text = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`;
 /** A sheet "Clock": `rows` is a list of rows, each a list of cell XML strings. */
 const workbook = (rows) => {
-	// E is wide enough for a long date: Excel widens a column to fit a date typed into it, this engine not yet for a formula's.
-	const cols = '<cols><col min="5" max="5" width="18" customWidth="1"/></cols>';
+	// A to E are wide enough for a long date: Excel widens a column to fit a date typed into it, this engine not yet for a formula's.
+	const cols = '<cols><col min="1" max="5" width="18" customWidth="1"/></cols>';
 	const sheetData = rows.map((cells, i) => `<row r="${i + 1}">${cells.join('')}</row>`).join('');
 	return zip([
 		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
 		['_rels/.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
 		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Clock" sheetId="1" r:id="rId1"/></sheets></workbook>`],
 		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
-		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`],
+		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>`],
 		['xl/worksheets/sheet1.xml', `${XML}<worksheet ${NS}>${cols}<sheetData>${sheetData}</sheetData></worksheet>`],
 	]);
 };
@@ -48,6 +48,10 @@ const DATA = () => workbook([
 	[text('A4', 'd')],
 ]);
 const EMPTY = () => workbook([]);
+/** As an earlier day's save leaves it: A1 `=TODAY()` and B1 `=A1+1`, both short dates, with values cached on 4/9/1900. */
+const STORED = () => workbook([
+	['<c r="A1" s="1"><f>TODAY()</f><v>100</v></c>', '<c r="B1" s="1"><f>A1+1</f><v>101</v></c>'],
+]);
 
 const step = (label, p) =>
 	p.catch((e) => {
@@ -84,6 +88,20 @@ const open = async (page, base, bytes) => {
 		const el = document.querySelector('nitro-xlsx');
 		return [...el.shadowRoot.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join();
 	}, null, (t) => t === 'Clock', { timeout: TIMEOUT, label: 'sheet tabs' }));
+};
+
+/** The viewer-only page (no editor is built): open `bytes` and wait for the grid. */
+const openViewerOnly = async (page, base, bytes) => {
+	await page.goto(`${base}/xlsx-view.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await step('viewer is up', page.waitForFunction(() => {
+		const el = document.querySelector('nitro-xlsx');
+		return !!(el && el.shadowRoot && el.document);
+	}, null, { timeout: 60_000, polling: 'raf' }));
+	await page.locator('input[type=file]').setInputFiles({ name: 'stored.xlsx', mimeType: 'application/octet-stream', buffer: bytes });
+	await step('the grid is painted', pollUntil(page, () => {
+		const sr = document.querySelector('nitro-xlsx').shadowRoot;
+		return sr.querySelector('[data-testid=cell-A1]') ? sr.querySelector('[data-testid=cell-A1]').textContent.trim() : '';
+	}, null, (t) => t !== '', { timeout: TIMEOUT, label: 'A1 shows' }));
 };
 
 const geom = (page) =>
@@ -221,6 +239,25 @@ const CHECKS = [
 		},
 	})),
 	{
+		id: 'xlsx.clock.stored-today-in-a-viewer-only-open-shows-today',
+		// Catches: a viewer-only open (no editor, so no open-time calculation of the editor's own) showing the TODAY() a file was saved
+		// with, and the cell that reads it (`=A1+1`) showing the day after that, instead of today and tomorrow; or the check for
+		// the clock delaying the first paint (the grid is up on the cached values before the dates are replaced).
+		viewer: true,
+		fn: async (page) => {
+			const before = await dateText(page);
+			await step('A1 leaves the cached date', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? '', null, (t) => t !== '' && t !== '4/9/1900', { timeout: TIMEOUT, label: 'A1 is replaced' }));
+			const got = await shown(page, 'A1');
+			const after = await dateText(page);
+			if (got !== before && got !== after) return `=TODAY() shows "${got}", the browser's date is ${before}`;
+			const next = await dateText(page, got === before ? 1 : 2);
+			await step('B1 follows A1', waitCell(page, 'B1', next));
+			const failed = await page.evaluate(() => ({ errors: window.__errors || [] }));
+			if (failed.errors.length) return `errors ${JSON.stringify(failed.errors)}`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.print.an-empty-sheet-says-so-in-a-message-box',
 		// Catches: a print that fails with an uncaught rejection and nothing on screen (Ctrl+P on a sheet with nothing on it).
 		fn: async (page) => {
@@ -254,8 +291,12 @@ export async function runXlsxClockPrintChecks(browserNames) {
 					const page = await context.newPage();
 					let msg;
 					try {
-						await open(page, server.url, c.empty ? EMPTY() : DATA());
-						if (!c.empty) await step('the workbook is painted', waitCell(page, 'A1', 'a'));
+						if (c.viewer) {
+							await openViewerOnly(page, server.url, STORED());
+						} else {
+							await open(page, server.url, c.empty ? EMPTY() : DATA());
+							if (!c.empty) await step('the workbook is painted', waitCell(page, 'A1', 'a'));
+						}
 						msg = await c.fn(page, server);
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n')[0]}`;

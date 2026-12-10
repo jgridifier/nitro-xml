@@ -286,7 +286,8 @@ fn catches_cells_reading_a_clock_cell_keeping_the_value_saved_with_the_file_on_o
     // Catches: open-time calculation replacing only the cell that calls TODAY(), so `=A1+1` beside it, `=Sheet1!B1`
     // on another sheet and `=Doubled` (a name over that cell) opened showing the day the file was saved while A1
     // showed today; Excel recalculates everything that reads a volatile cell. Also with the clock cell on a
-    // sheet that is not the one shown first.
+    // sheet that is not the one shown first, and the check for the clock running before the first paint (every
+    // worksheet part inflated ahead of the first window of a large workbook) instead of after it.
     let (secs, today) = secs_of("5/20/2031", 7, 0);
     let _pin = pin_clock(secs);
     let expected = [
@@ -301,10 +302,44 @@ fn catches_cells_reading_a_clock_cell_keeping_the_value_saved_with_the_file_on_o
         r1: 10,
         c1: 10,
     };
+    // What the file holds for those cells.
+    let cached = [
+        (0, 0, 0, 100.0),
+        (0, 0, 1, 101.0),
+        (1, 0, 0, 101.0),
+        (1, 0, 1, 202.0),
+    ];
     for active in [0, 1] {
         let bytes = stale_book(active);
         let editor = EditorSession::open(&bytes).expect("open in the editor");
         let mut viewer = nitro_xml_xlsx::open_first_view(&bytes, view).expect("open in the viewer");
+        // The first paint is the cached values: the check for the clock is not on its path.
+        for (sheet, row, col, was) in cached {
+            if sheet != active {
+                continue;
+            }
+            let first = viewer
+                .sheet(sheet)
+                .expect("sheet")
+                .cells
+                .iter()
+                .find(|c| c.row == row && c.col == col)
+                .map(|c| c.value.clone());
+            assert_eq!(
+                first,
+                Some(DumpCellValue::Number(was)),
+                "the first paint of sheet {sheet} cell ({row},{col}) is the cached value"
+            );
+        }
+        // After it: the check runs a worksheet at a time, and ends with the values to paint again.
+        let mut last = viewer.settle_clock_step();
+        while last >= 0 {
+            last = viewer.settle_clock_step();
+        }
+        assert_eq!(
+            last, -2,
+            "the workbook calls TODAY(), so the windows are to be painted again"
+        );
         viewer.ensure_sheet(1 - active, view).expect("other sheet");
         for (sheet, row, col, want) in expected {
             let shown = |cells: &[nitro_xml_xlsx::model::DumpCell]| {

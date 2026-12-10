@@ -382,6 +382,16 @@ impl Handle {
         Ok(self.xlsx.as_mut().map_or(-1, |xlsx| xlsx.warm_calc(budget)))
     }
 
+    /// One step of the xlsx check for `NOW` / `TODAY`, run after the first paint so it costs the first paint
+    /// nothing: the worksheets still to look at (call again), -1 when nothing changed and the check is over,
+    /// or -2 when the formulas that read the clock now hold today's values and the grid is to be painted again.
+    #[wasm_bindgen(js_name = settleClock)]
+    pub fn settle_clock(&mut self) -> i32 {
+        self.xlsx
+            .as_mut()
+            .map_or(-1, |xlsx| xlsx.settle_clock_step())
+    }
+
     /// Lazy-load editor chrome: register command stubs and enable ribbon HTML.
     #[wasm_bindgen(js_name = loadEditorChrome)]
     pub fn load_editor_chrome(&mut self) {

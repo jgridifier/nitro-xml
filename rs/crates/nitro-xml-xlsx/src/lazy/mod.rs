@@ -74,9 +74,21 @@ pub struct FirstView {
     /// lazy loader materialises so a formula without a cached value paints its computed
     /// value instead of blank (#680). `None` until the first window is checked.
     open_calc: Option<OpenCalc>,
-    /// Whether anything in the workbook calls `NOW` or `TODAY`, found once, on first need (see
-    /// [`FirstView::reads_clock`]).
-    clock_scan: Option<bool>,
+    /// Where the check for `NOW` / `TODAY` is, which runs after the first paint (see
+    /// [`FirstView::settle_clock_step`]).
+    clock_check: ClockCheck,
+}
+
+/// The check that decides whether a workbook's cached values are as old as the file because something calls the
+/// clock. It runs a sheet at a time after the first paint, never before it.
+#[derive(Clone, Copy)]
+enum ClockCheck {
+    /// Not started.
+    Pending,
+    /// The next worksheet to stream.
+    Scanning(usize),
+    /// Done (or the open calculation already ran).
+    Settled,
 }
 
 /// Values the formula engine computed on open (#680), for viewer windows to paint.
@@ -119,7 +131,7 @@ pub fn open_first_view(bytes: &[u8], view: ViewportRect) -> Result<FirstView, St
         truncated: vec![false; n],
         tail_complete: vec![false; n],
         open_calc: None,
-        clock_scan: None,
+        clock_check: ClockCheck::Pending,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -154,7 +166,7 @@ pub fn open_first_view_arc(bytes: Arc<[u8]>, view: ViewportRect) -> Result<First
         truncated: vec![false; n],
         tail_complete: vec![false; n],
         open_calc: None,
-        clock_scan: None,
+        clock_check: ClockCheck::Pending,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -229,7 +241,7 @@ pub fn open_first_view_range(
         truncated: vec![false; n],
         tail_complete: vec![false; n],
         open_calc: None,
-        clock_scan: None,
+        clock_check: ClockCheck::Pending,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -406,60 +418,103 @@ impl FirstView {
         });
     }
 
-    /// Whether a defined name or a worksheet calls `NOW` or `TODAY`. Decides only whether the engine
-    /// runs on open; which cells take a new value is the engine's dependency graph. The worksheets are
-    /// streamed through a package of their own (the viewer's touched-part lists stay as the window left
-    /// them) and the answer is kept. A part that cannot be read answers yes, so the engine decides.
-    fn reads_clock(&mut self) -> bool {
-        if let Some(known) = self.clock_scan {
-            return known;
+    /// One step of the check for `NOW` / `TODAY`, made after the first paint so that it costs the first paint
+    /// nothing: the cached values are shown first, and a workbook that calls the clock has them replaced
+    /// right after (Excel recalculates volatile cells on open too). Each call looks at one worksheet part, so
+    /// the host can yield between calls. Defined names are checked first, which is cheap.
+    ///
+    /// Returns the number of worksheets still to look at (0 or more: call again), -1 when the check is over and
+    /// nothing changed, or -2 when the clock was found and the open calculation has run: the windows must take
+    /// its values ([`Self::apply_open_calc_to`], or [`Self::ensure_sheet`] for a window yet to load) and be
+    /// painted again. Which cells change is the engine's dependency graph; the scan only decides whether to
+    /// start it.
+    pub fn settle_clock_step(&mut self) -> i32 {
+        let at = match self.clock_check {
+            ClockCheck::Settled => return -1,
+            // The first paint already ran the engine (fullCalcOnLoad, or a formula without a value).
+            _ if self.open_calc.is_some() => {
+                self.clock_check = ClockCheck::Settled;
+                return -1;
+            }
+            ClockCheck::Pending => {
+                let in_names = self
+                    .workbook
+                    .defined_names
+                    .iter()
+                    .any(|name| crate::formula::formula_reads_clock(&name.formula));
+                if in_names {
+                    return self.run_clock_calc();
+                }
+                0
+            }
+            ClockCheck::Scanning(at) => at,
+        };
+        let count = self.workbook.sheets.len();
+        if at >= count {
+            self.clock_check = ClockCheck::Settled;
+            return -1;
         }
-        let in_names = self
-            .workbook
-            .defined_names
-            .iter()
-            .any(|name| crate::formula::formula_reads_clock(&name.formula));
-        let known = in_names || self.worksheets_mention_clock();
-        self.clock_scan = Some(known);
-        known
+        if self.sheet_mentions_clock(at) {
+            return self.run_clock_calc();
+        }
+        if at + 1 >= count {
+            self.clock_check = ClockCheck::Settled;
+            return -1;
+        }
+        self.clock_check = ClockCheck::Scanning(at + 1);
+        i32::try_from(count - at - 1).unwrap_or(i32::MAX)
     }
 
-    fn worksheets_mention_clock(&self) -> bool {
+    fn run_clock_calc(&mut self) -> i32 {
+        self.clock_check = ClockCheck::Settled;
+        self.ensure_open_calc(true);
+        if let Some(cache) = self.open_calc.as_ref() {
+            for (index, slot) in self.sheets.iter_mut().enumerate() {
+                if let Some(ws) = slot.as_mut() {
+                    apply_open_calc_values(cache, index as u32, ws);
+                }
+            }
+        }
+        -2
+    }
+
+    /// Whether worksheet `sheet`'s part holds a `NOW(` or `TODAY(`. Streamed through a package of its own, so the
+    /// viewer's touched-part lists stay as the window left them. A part that cannot be read answers yes, so the
+    /// engine decides.
+    fn sheet_mentions_clock(&self, sheet: usize) -> bool {
+        let Some(part) = self
+            .workbook
+            .sheets
+            .get(sheet)
+            .and_then(|stub| stub.part_name.as_deref())
+        else {
+            return false;
+        };
         let Ok(mut pkg) = self.source.open() else {
             return true;
         };
-        for stub in &self.workbook.sheets {
-            let Some(part) = stub.part_name.as_deref() else {
-                continue;
-            };
-            let mut carry: Vec<u8> = Vec::new();
-            let mut found = false;
-            let streamed = pkg.stream_part(part, |chunk| {
-                let mut window = std::mem::take(&mut carry);
-                window.extend_from_slice(chunk);
-                found = mentions_clock_call(&window);
-                let keep = window.len().saturating_sub(CLOCK_CALL_CARRY);
-                carry = window.split_off(keep);
-                !found
-            });
-            match streamed {
-                Ok(_) if found => return true,
-                Ok(_) => {}
-                Err(_) => return true,
-            }
-        }
-        false
+        let mut carry: Vec<u8> = Vec::new();
+        let mut found = false;
+        let streamed = pkg.stream_part(part, |chunk| {
+            let mut window = std::mem::take(&mut carry);
+            window.extend_from_slice(chunk);
+            found = mentions_clock_call(&window);
+            let keep = window.len().saturating_sub(CLOCK_CALL_CARRY);
+            carry = window.split_off(keep);
+            !found
+        });
+        found || streamed.is_err()
     }
 
     /// Overwrite formula-cell values in the stored window for `sheet` with open-time
     /// computed values (#680).
     fn apply_open_calc(&mut self, sheet: usize) {
-        let window = self.sheets.get(sheet).and_then(|s| s.as_ref());
-        let has_unvalued = window.is_some_and(|ws| ws.cells.iter().any(needs_open_value));
-        let has_formula = window.is_some_and(|ws| ws.cells.iter().any(|c| c.formula.is_some()));
-        let wanted =
-            has_unvalued || (has_formula && self.open_calc.is_none() && self.reads_clock());
-        self.ensure_open_calc(wanted);
+        let has_unvalued = self
+            .sheets
+            .get(sheet)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|ws| ws.cells.iter().any(needs_open_value));
+        self.ensure_open_calc(has_unvalued);
         let Some(cache) = self.open_calc.as_ref() else {
             return;
         };
@@ -473,17 +528,13 @@ impl FirstView {
     /// hyperlink path materialises every sheet outside the lazy loader, so it would
     /// otherwise lose the values [`Self::apply_open_calc`] paints in windows.
     pub fn apply_open_calc_to(&mut self, sheets: &mut [Option<ActiveWorksheet>]) {
+        // The grid replaced here is the file's, so finish the clock check the first paint did not wait for.
+        while self.settle_clock_step() >= 0 {}
         let has_unvalued = sheets
             .iter()
             .flatten()
             .any(|ws| ws.cells.iter().any(needs_open_value));
-        let has_formula = sheets
-            .iter()
-            .flatten()
-            .any(|ws| ws.cells.iter().any(|c| c.formula.is_some()));
-        let wanted =
-            has_unvalued || (has_formula && self.open_calc.is_none() && self.reads_clock());
-        self.ensure_open_calc(wanted);
+        self.ensure_open_calc(has_unvalued);
         let Some(cache) = self.open_calc.as_ref() else {
             return;
         };

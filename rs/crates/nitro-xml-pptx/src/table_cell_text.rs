@@ -299,6 +299,14 @@ fn text_style(
 ) -> CellTextStyle {
     let mut style = CellTextStyle::default();
     if let Some(tc_pr) = child_local(cell, "tcPr", ns::A) {
+        // `a:tcPr@anchor`: where the text sits between the cell's top and bottom edge (`just` and `dist` have no
+        // table-cell counterpart and stay at the top).
+        style.v_align = match attr(tc_pr, "anchor") {
+            Some("t") => Some("top"),
+            Some("ctr") => Some("middle"),
+            Some("b") => Some("bottom"),
+            _ => None,
+        };
         // cellPaddingCss: a margin is measured from the grid line, so half the border comes off.
         let border = |name: &str| {
             child_local(tc_pr, name, ns::A)

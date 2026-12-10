@@ -784,8 +784,10 @@ const TABLE_LAYOUT = [
 ];
 
 /**
- * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`), and
- * Delete. Merge and Alignment are not here: the engine merges and splits no cells and has no cell anchor yet.
+ * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`),
+ * Delete, Merge (Merge Cells on the cells selected as a range, Split Cells from the cell with the caret, which opens a
+ * small dialog: `spl`) and Alignment (where the text of the selected cells sits in them). Cell Size, Table Size, Arrange and
+ * Text Direction are not here: the engine has no cell sizes to set, and the painter draws no vertical text.
  */
 const PPTX_TABLE_LAYOUT = [
   {
@@ -803,6 +805,21 @@ const PPTX_TABLE_LAYOUT = [
       it("tablelayout.delete-column", "colDel", "Delete Columns"),
       it("tablelayout.delete-row", "rowDel", "Delete Rows"),
       it("table.delete", "tableDel", "Delete Table"),
+    ],
+  },
+  {
+    g: "Merge",
+    big: [
+      it("tablelayout.merge", "mergeCenter", "Merge Cells", "Merge the selected cells into one cell"),
+      it("tablelayout.split", "splitCells", "Split Cells", "Split the merged cell back into its cells", { spl: 1 }),
+    ],
+  },
+  {
+    g: "Alignment",
+    big: [
+      it("tablelayout.anchor-top", "alignTop", "Align Top", "Align the text to the top of the cell", { p: 1 }),
+      it("tablelayout.anchor-middle", "alignMiddle", "Center Vertically", "Center the text between the top and bottom of the cell", { p: 1 }),
+      it("tablelayout.anchor-bottom", "alignBottom", "Align Bottom", "Align the text to the bottom of the cell", { p: 1 }),
     ],
   },
 ];

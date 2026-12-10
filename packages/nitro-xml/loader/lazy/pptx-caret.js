@@ -42,6 +42,7 @@ const STYLE =
 
 import { keyQueue } from "./pptx-keys.js";
 import { cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
+import { attachCellRange } from "./pptx-cell-range.js";
 
 export function attach(el) {
   if (el._nxpc) return;
@@ -70,6 +71,15 @@ export function attach(el) {
   // caret in a cell and Tab selects the text of the next one, as PowerPoint does; `lastCell` is the one F2 goes back to.
   const note = messenger(sr, v);
   let lastCell = null;
+  // Cells of the table selected as one range (a drag from one cell into another, or Shift+click in another cell): what Merge
+  // Cells and the cell alignments act on. The caret stays in the cell the range started in.
+  const cells = attachCellRange({ el, sr, v, dom, send: (arg) => origAction("pptx-cell-range", arg) });
+  /** Whether the cells `a` and `b` (cell ids) are two cells of one table. */
+  const twoCellsOfOneTable = (a, b) => {
+    const x = a && splitCell(a);
+    const y = b && splitCell(b);
+    return !!x && !!y && x.table === y.table && a !== b;
+  };
 
   // `:focus-visible` always matches a text field, even after a click, so keyboard modality is tracked by hand:
   // the last input before focus landed was a key (Tab) and not a pointer press.
@@ -815,6 +825,7 @@ export function attach(el) {
 
   /** Tab / Shift+Tab: the engine picks the next cell (and adds a row after the last one); the text in it is selected. */
   const moveCell = async (back) => {
+    if (cells.active) await cells.clear();
     const r = await el.shellAction("pptx-cell", back ? "prev" : "next");
     if (r && r.pe) { refusal(el, note, r.pe); return; }
     if (!r || !r.k) return;
@@ -877,6 +888,23 @@ export function attach(el) {
     // A press on the table's frame, or with Format Painter armed, is on the table and not in a cell's text: no hit.
     const pressed = hitAt(e.clientX, e.clientY, true);
     const hit = pressed && pressed.cell && el.hasAttribute("data-painter") ? null : pressed;
+    // Shift+click in another cell of the table the caret is in selects the cells between them as a range (the first one
+    // stays the start, so a second Shift+click moves the far corner).
+    if (hit && hit.cell && e.shiftKey && !e.ctrlKey && !e.metaKey && editing && caret && twoCellsOfOneTable(caret.shapeId, hit.shapeId)) {
+      e.stopPropagation();
+      e.preventDefault();
+      el._nxpTa?.focus({ preventScroll: true });
+      const start = splitCell(caret.shapeId);
+      const to = splitCell(hit.shapeId);
+      dragStarted = false;
+      textDragActive = false;
+      anchor = null; anchorK = null; el._nxPptxSel = null;
+      void cells.set(start.table, cells.active ? cells.range.from : [start.row, start.col], [to.row, to.col]);
+      drawHighlights(); updateSel(); place(true);
+      return;
+    }
+    // Any other press ends a range of cells.
+    if (cells.active) void cells.clear();
     // A click in an empty placeholder puts the caret at its start: its prompt goes and typing fills it in.
     const phId = !hit && !e.shiftKey && !e.ctrlKey && !e.metaKey && !el.hasAttribute("data-painter") ? emptyPhAt(e) : null;
     if (phId) {
@@ -1031,6 +1059,25 @@ export function attach(el) {
     }
     e.stopPropagation();
     const hit = hitAt(e.clientX, e.clientY);
+    // A drag from one cell into another cell of its table selects the cells between them as a range, and the text selection
+    // in the first cell goes. Back in the first cell it is a text selection again.
+    const dragCell = cells.active ? cells.range : anchor && splitCell(anchor.shapeId) && { table: splitCell(anchor.shapeId).table, from: [splitCell(anchor.shapeId).row, splitCell(anchor.shapeId).col] };
+    if (dragCell && hit && hit.cell) {
+      const to = splitCell(hit.shapeId);
+      if (to.table === dragCell.table) {
+        if (to.row === dragCell.from[0] && to.col === dragCell.from[1]) {
+          if (cells.active) void cells.clear();
+        } else {
+          if (anchor) {
+            caret = { shapeId: caret ? caret.shapeId : anchor.shapeId, offset: caret ? caret.offset : anchor.offset };
+            anchor = null; anchorK = null; el._nxPptxSel = null;
+          }
+          void cells.set(dragCell.table, dragCell.from, [to.row, to.col]);
+          drawHighlights(); updateSel(); place(true);
+          return;
+        }
+      }
+    }
     if (!hit || !anchor || hit.shapeId !== anchor.shapeId) return;
     caret = { shapeId: hit.shapeId, offset: hit.offset };
     place(true); drawHighlights(); updateSel();
@@ -1072,6 +1119,8 @@ export function attach(el) {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
         anchor.offset !== caret.offset;
       const refuse = (pe) => refusal(el, note, pe);
+      // Any key but a modifier ends a range of cells (the caret is still in the cell the range started in).
+      if (cells.active && !/^(Shift|Control|Alt|Meta|CapsLock)$/.test(ev.key)) void cells.clear();
       // A multi-character key is a run of plain characters the key queue folded together (pptx-keys.js).
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key.length === 1 || ev.run === true);
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
@@ -1504,6 +1553,9 @@ export function attach(el) {
     if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) setEditing(false);
     const r = await origAction(op, textClip ? arg + "@text" : arg);
     if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard
+    // A command ends the range of cells (the engine dropped it already when the command edited the deck); a refused one,
+    // and Align Top / Center / Bottom, leave it.
+    if (op === "cmd" && cells.active && !(r && r.pe) && !/^tablelayout\.anchor-/.test(arg)) await cells.clear();
     if (r && r.pe && /^table_/.test(r.pe.code)) refusal(el, note, r.pe); // e.g. Bold on a table: not modelled, so refused
     if (keptSelection && editable()) {
       // Formatting changes no text, so the offsets still name the same characters.

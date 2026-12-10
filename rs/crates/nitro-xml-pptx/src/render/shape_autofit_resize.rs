@@ -8,11 +8,12 @@
 //! `measureAutoFitContentHeightPx` does), and the decision lands in `resolved` for the host to
 //! write into the model.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml_render::measure::{LayoutReadBatch, LAYOUT_RESULT_LANES};
 
 use super::context::{PaintContext, StringIntern};
+use crate::slide::DumpElement;
 use crate::text_layout::TextAutoFitMode;
 use nitro_xml_render::measure::LayoutReadKind;
 
@@ -45,7 +46,13 @@ pub fn compute_auto_fit_shape_height_px(
 #[derive(Debug, Clone)]
 pub(crate) struct LayoutReadRecord {
     pub autofit: Option<(String, f64, TextAutoFitMode)>,
+    /// The shape whose painted text box this read asks for ([`LayoutReadKind::ContentRect`]).
+    pub text_extent: Option<String>,
 }
+
+/// Where the text of a shape is painted, by shape id: the box around its paragraphs as `[left, top, right, bottom]`
+/// relative to the shape's top-left, in slide pixels. It leaves the shape's frame when the text overflows it.
+pub type TextExtents = BTreeMap<String, [f64; 4]>;
 
 /// Per-slide `a:spAutoFit` refit state (layout read-back on the next frame).
 #[derive(Debug, Default)]
@@ -55,9 +62,34 @@ pub struct SpAutofitSlideState {
     /// `(element id, new height px)` decided from a measurement, not yet written to the model.
     resolved: Vec<(String, f64)>,
     last_read_records: Vec<LayoutReadRecord>,
+    /// Painted text boxes of the text shapes, from the last read-back.
+    text_extents: TextExtents,
 }
 
 impl SpAutofitSlideState {
+    /// Keep the painted text boxes the loader measured for the last frame. A reply that does not match the frame's
+    /// reads (another frame's) is ignored. The reads stay queued: [`Self::apply_layout_results`] still takes them.
+    pub fn absorb_text_extents(&mut self, values: &[f64]) {
+        if values.is_empty() || values.len() != self.last_read_records.len() * LAYOUT_RESULT_LANES {
+            return;
+        }
+        self.text_extents.clear();
+        for (i, rec) in self.last_read_records.iter().enumerate() {
+            let Some(id) = rec.text_extent.as_ref() else {
+                continue;
+            };
+            let lane = &values[i * LAYOUT_RESULT_LANES..(i + 1) * LAYOUT_RESULT_LANES];
+            if lane.iter().all(|v| v.is_finite()) && lane[2] > lane[0] && lane[3] > lane[1] {
+                self.text_extents
+                    .insert(id.clone(), [lane[0], lane[1], lane[2], lane[3]]);
+            }
+        }
+    }
+
+    pub fn text_extents(&self) -> &TextExtents {
+        &self.text_extents
+    }
+
     pub fn request_refit(&mut self, element_id: &str) {
         self.refit.insert(element_id.to_owned());
     }
@@ -146,6 +178,11 @@ impl SpAutofitPaintState {
     pub fn slide_mut(&mut self, slide_index: usize) -> &mut SpAutofitSlideState {
         self.by_slide.entry(slide_index).or_default()
     }
+
+    /// Painted text boxes of the overflowing shapes of `slide_index` (empty before its first read-back).
+    pub fn text_extents(&self, slide_index: usize) -> Option<&TextExtents> {
+        self.by_slide.get(&slide_index).map(|s| &s.text_extents)
+    }
 }
 
 /// Queue the `ScrollHeight` read for a shape whose text was just edited (no-op otherwise).
@@ -173,6 +210,28 @@ pub fn queue_sp_autofit_scroll_height<I: StringIntern>(
             TextAutoFitMode::Shrink,
         )),
     );
+}
+
+/// Queue the read of where the text of `el` is painted (element node `node_id`), so a click on text that runs past
+/// the frame lands on `el`. Not for a shape whose text is clipped at the frame (nothing is painted past it) or
+/// that is turned or flipped (its box is not in slide axes).
+pub fn queue_text_extent_read<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    el: &DumpElement,
+    node_id: u32,
+) {
+    let clipped = el
+        .text_body_layout
+        .as_ref()
+        .is_some_and(|l| l.overflow_clip);
+    if !is_turned(el) && !clipped {
+        ctx.push_text_extent_read(node_id, &el.id);
+    }
+}
+
+/// A rotated or flipped element: its frame and painted text are not in slide axes.
+pub(super) fn is_turned(el: &DumpElement) -> bool {
+    el.rotation.is_some_and(|r| r.abs() > 0.01) || el.flip_horizontal || el.flip_vertical
 }
 
 #[cfg(test)]

@@ -84,7 +84,21 @@ impl<'a, I> PaintContext<'a, I> {
         autofit: Option<(String, f64, TextAutoFitMode)>,
     ) {
         self.layout_reads.push(node_id, kind, prop_id);
-        self.layout_read_records.push(LayoutReadRecord { autofit });
+        self.layout_read_records.push(LayoutReadRecord {
+            autofit,
+            text_extent: None,
+        });
+    }
+
+    /// Ask for the box around the text painted in element node `node_id` (shape `element_id`): where its text
+    /// really is, which is past the frame when the text overflows it.
+    pub fn push_text_extent_read(&mut self, node_id: u32, element_id: &str) {
+        self.layout_reads
+            .push(node_id, LayoutReadKind::ContentRect, 0);
+        self.layout_read_records.push(LayoutReadRecord {
+            autofit: None,
+            text_extent: Some(element_id.to_owned()),
+        });
     }
 
     /// The id the next [`Self::alloc_id`] returns: painters create their root element first.

@@ -2124,7 +2124,18 @@ impl Handle {
                 "layout_read_len_mismatch",
                 e.to_string(),
             ))
-        })
+        })?;
+        // Where each text shape's text is painted decides what a click lands on, so it is kept as the reply comes
+        // in rather than at the next paint (which also takes the reply for the refits).
+        if let Some(p) = self.pptx.as_mut() {
+            if self.layout_reads.awaiting() == 0 {
+                let active = p.active;
+                p.sp_autofit
+                    .slide_mut(active)
+                    .absorb_text_extents(&self.layout_reads.values);
+            }
+        }
+        Ok(())
     }
 
     /// Decode and enqueue a compact event batch from the loader (≤1 batch/frame).

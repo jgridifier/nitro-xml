@@ -770,6 +770,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
+    // A value menu (Line Spacing) shows what the text selection's paragraphs hold: the engine reads that off the
+    // selection, which only the caret layer knows, so it is asked as the menu opens and the checks follow its answer.
+    const refresh = it.m.some((m) => m.chk) && o.el._nxPptxRefreshSelectionState;
+    if (refresh) {
+      refresh().then(
+        () => {
+          if (dm.hidden || dm._for !== btn) return;
+          dm.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", mode(it.m[i])));
+        },
+        (e) => o.el._emitError(e),
+      );
+    }
     const r = (btn.closest(".fb") || btn).getBoundingClientRect();
     const b = root.getBoundingClientRect();
     dm.style.left = r.left - b.left + "px";

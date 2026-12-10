@@ -111,6 +111,8 @@ try {
 	await page.keyboard.type('Added line');
 	await waitState(page, (s) => { const b = s && s.shapes.find((x) => /First bullet/.test(x.text)); return b && b.markers.length === 4 && b.markers.every((m) => m.n === 1); }, 'four bulleted body paragraphs');
 	check((await snap(page)).bullets === 'true', 'Bullets does not read as pressed over the master bullets after Enter');
+	// Bullets act on the paragraphs the selection touches (#1241): select the whole text, then one click turns them all off.
+	await page.keyboard.press('Control+a');
 	await page.locator(BTN('home.bullets')).click();
 	await waitState(page, (s) => { const b = s && s.shapes.find((x) => /First bullet/.test(x.text)); return b && b.markers.length === 4 && b.markers.every((m) => m.n === 0); }, 'one click on Bullets removes every bullet');
 
@@ -131,6 +133,7 @@ try {
 	await waitState(page, (s) => s && s.shapes.some((x) => x.markers.length === 2 && /New item/.test(x.text)), 'two title paragraphs');
 
 	const one = (s) => s && s.shapes.find((x) => /Today/.test(x.text) && x.markers.length === 2);
+	await page.keyboard.press('Control+a'); // both paragraphs touched: Bullets, Numbering and their toggles act on the selection (#1241)
 	await page.locator(BTN('home.bullets')).click();
 	await waitState(page, (s) => { const t = s && s.shapes.find((x) => /Today/.test(x.text)); return t && t.markers.every((m) => m.n === 1); }, 'one bullet per title paragraph');
 	let s = await snap(page);

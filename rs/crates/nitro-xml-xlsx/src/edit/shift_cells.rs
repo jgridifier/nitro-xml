@@ -431,10 +431,7 @@ pub(super) fn moved_cf_dv(
         if !(changed_cf || changed_dv) {
             continue;
         }
-        if changed_cf
-            && (host.cf_base.contains_key(&sheet.sheet_id)
-                || host.cf_ops.contains_key(&sheet.sheet_id))
-        {
+        if changed_cf && host.cf_authored(sheet.sheet_id) {
             return Err(refuse_code(
                 "shift_cells_cf_authored",
                 "You can't do that here: this sheet's conditional formats were edited in this session and would not follow the cells. Save and reopen the file first.",

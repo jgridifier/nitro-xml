@@ -520,13 +520,14 @@ const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the
 /** Excel's size list, in points. */
 const XLSX_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 /**
- * Excel's Paste options the editor can do (xlsx-paste-modes.js). Formatting, Paste Special and Paste Link are not
- * here: the clipboard carries no cell formats and the model has no link.
+ * Excel's Paste options the editor can do (xlsx-paste-modes.js). Paste Special and Paste Link are not here: the editor has
+ * no dialog for the first and the model no link for the second.
  */
 const XLSX_PASTE_MENU = [
   it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
   it("home.paste-values", "paste", "Values", "Paste Values: the displayed text, never a formula"),
   it("home.paste-formulas", "paste", "Formulas", "Paste Formulas: the copied formulas without a cut's move"),
+  it("home.paste-formatting", "paste", "Formatting", "Paste Formatting: only the formats, merges and conditional formats of the cells copied here"),
   it("home.paste-transpose", "paste", "Transpose", "Paste Transpose: swap rows and columns of values"),
 ];
 /** Excel's Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
@@ -584,7 +585,7 @@ const XLSX_HOME = [
     g: "Styles",
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS },
-      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", m: TABLE_STYLES },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: TABLE_STYLES },
     ],
   },
   {
@@ -742,7 +743,8 @@ export function tabsFor(format, unit, edit) {
               {
                 g: "Tables",
                 big: [
-                  it("insert.table", "table", "Table", "Insert a table"),
+                  // `tbl`: a press opens the rows x columns grid picker (ribbon/table-picker.js), which sends `insert.table` with a size.
+                  it("insert.table", "table", "Table", "Insert a table", { tbl: 1, m: [] }),
                   it("table.insert-row", "rowAdd", "Insert Row"),
                   it("table.delete-row", "rowDel", "Delete Row"),
                   it("table.insert-column", "colAdd", "Insert Column"),

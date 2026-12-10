@@ -20,8 +20,9 @@ use crate::edit::{
     register_chart_commands, register_dv_commands, register_fill_commands,
     register_filter_commands, register_link_commands, register_merge_commands,
     register_move_cells_commands, register_name_commands, register_painter_commands,
-    register_replace_commands, register_shift_cells_commands, register_shift_commands,
-    register_sort_commands, register_structure_commands, register_table_commands, XlsxHost,
+    register_paste_cells_commands, register_replace_commands, register_shift_cells_commands,
+    register_shift_commands, register_sort_commands, register_structure_commands,
+    register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -36,7 +37,9 @@ use super::commands::{
 };
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
-use super::session_calc::{needs_open_calc, SessionCalculator, StepMode, WarmProgress};
+use super::session_calc::{
+    needs_open_calc, needs_open_calc_before_paint, SessionCalculator, StepMode, WarmProgress,
+};
 
 /// Format Painter button: copy the selection's formatting (the painter then arms itself).
 const FORMAT_COPY_ID: &str = "home.format-painter";
@@ -44,6 +47,8 @@ const FORMAT_COPY_ID: &str = "home.format-painter";
 const FORMAT_COPY_SHORTCUT_ID: &str = "home.format-copy";
 /// Paint the copied formatting over the selection (the painter's click, Ctrl+Shift+V).
 pub const FORMAT_PASTE_ID: &str = "home.format-paste";
+/// Calculate Now (F9): recalculate the volatile formulas (`NOW`, `TODAY`) and anything left uncalculated.
+pub const CALCULATE_NOW_ID: &str = "formulas.calculate-now";
 
 /// What a Replace did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,12 +100,27 @@ impl EditorSession {
     }
 
     pub fn from_host(host: XlsxHost) -> Self {
+        let now = needs_open_calc(&host);
+        Self::from_host_with(host, now)
+    }
+
+    /// As [`Self::from_host`], but a formula that only reads the clock (`NOW`, `TODAY`) keeps its cached value
+    /// for now: a long calculation is not on the way to the first paint, the load report or a scroll. The values
+    /// of those formulas and of what depends on them are replaced by today's when the background build of the
+    /// engine ([`Self::warm_calc`]) is done, by the first calculation an edit needs before that, or by Calculate
+    /// Now, whichever comes first (Excel recalculates volatile cells on open too).
+    pub fn from_host_clock_later(host: XlsxHost) -> Self {
+        let now = needs_open_calc_before_paint(&host);
+        Self::from_host_with(host, now)
+    }
+
+    fn from_host_with(host: XlsxHost, calculate_now: bool) -> Self {
         let mut host = host;
         // #680: a formula without a cached value (openpyxl output) must show its computed
         // value from open, not only after the first edit recalculates — otherwise the grid
         // the editor paints goes blank the moment editing starts. Nothing is marked dirty,
         // so an unedited save still returns the original bytes (#68).
-        if needs_open_calc(&host) {
+        if calculate_now {
             let mut calc = SessionCalculator::from_host(&host);
             calc.calculate_on_open(&mut host);
         }
@@ -120,6 +140,7 @@ impl EditorSession {
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
         register_painter_commands(&mut registry);
+        register_paste_cells_commands(&mut registry);
         register_name_commands(&mut registry);
         register_link_commands(&mut registry);
         register_table_commands(&mut registry);
@@ -167,11 +188,36 @@ impl EditorSession {
         if !self.session.host.warm_stale_table(deadline_ms) {
             return WarmProgress::Working(95);
         }
-        if self.apply_deferred() {
+        let applied = self.apply_deferred();
+        // The engine is built and holds the file's values: the clock formulas take today's, on that engine.
+        let clock = match self.calculator.as_mut() {
+            Some(calc) => calc
+                .get_mut()
+                .expect("calculator lock")
+                .settle_clock(&mut self.session.host),
+            None => false,
+        };
+        if clock {
+            self.session.host.refresh_charts();
+        }
+        if applied || clock {
             WarmProgress::Applied
         } else {
             WarmProgress::Ready
         }
+    }
+
+    /// Calculate Now: every volatile formula takes the current time, and edits the engine has not
+    /// taken yet are calculated. No undo step, as in Excel.
+    pub fn calculate_now(&mut self) {
+        self.flush_deferred();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
+        });
+        calc.get_mut()
+            .expect("calculator lock")
+            .now(&mut self.session.host, false);
+        self.session.host.refresh_charts();
     }
 
     /// Finish the engine build now, and calculate the edits taken during it. For what restores
@@ -381,6 +427,10 @@ impl EditorSession {
                 return Ok(ChromeEffect::Unmapped);
             }
             FORMAT_PASTE_ID => return self.paste_format(target),
+            CALCULATE_NOW_ID => {
+                self.calculate_now();
+                return Ok(ChromeEffect::Applied { structure: false });
+            }
             _ => {}
         }
         match map_chrome_command(id, target, &self.session.host) {
@@ -745,6 +795,8 @@ impl EditorSession {
             )
         } else if id == "paintFormat" {
             painter::op_scope(&args)?
+        } else if id == "pasteCells" {
+            crate::edit::paste_cells::op_scope(&self.session.host, &args)?
         } else if id == "fillSeries" {
             // A stop value on one seed decides how far the series runs: the host's values say, so plan it now.
             let area = crate::edit::series_area(&self.session.host, &args)?;
@@ -987,8 +1039,12 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
-    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet.
-    if matches!(id, "sortRange" | "reapplyAutoFilter") {
+    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet. A table's own filter, sort and
+    // style live in the table (carried by the sheet snapshot) as well as in the rows it hides.
+    if matches!(
+        id,
+        "sortRange" | "reapplyAutoFilter" | "applyTableFilter" | "sortTable" | "setTableStyle"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A validation edit changes one sheet's data validations, never its cells.

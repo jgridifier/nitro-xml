@@ -26,6 +26,7 @@ pub mod merge;
 pub mod move_cells;
 pub mod move_cells_cfdv;
 pub mod painter;
+pub mod paste_cells;
 pub mod replace;
 pub mod sheet_refs;
 pub mod shift;
@@ -35,6 +36,7 @@ pub mod sort;
 pub mod structure;
 pub mod style_check;
 pub mod style_patch;
+pub mod table_filter;
 pub mod tables;
 
 pub use borders::register_border_commands;
@@ -52,6 +54,7 @@ pub use hyperlink_edit::register_link_commands;
 pub use merge::register_merge_commands;
 pub use move_cells::register_move_cells_commands;
 pub use painter::register_painter_commands;
+pub use paste_cells::register_paste_cells_commands;
 pub use replace::register_replace_commands;
 pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
@@ -179,6 +182,7 @@ fn open_xlsx_edit(
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);
+    register_paste_cells_commands(&mut registry);
     register_name_commands(&mut registry);
     register_table_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))

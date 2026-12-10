@@ -324,7 +324,12 @@ impl XlsxState {
         match self.edit.as_mut().map(|edit| edit.warm_calc(budget)) {
             Some(WarmProgress::Working(percent)) => i32::from(percent),
             Some(WarmProgress::Ready) | None => -1,
-            Some(WarmProgress::Applied) => -2,
+            Some(WarmProgress::Applied) => {
+                // Edits taken during the build, or the clock formulas, now hold calculated values: a grid
+                // that is not the edit host's own takes them.
+                self.sync_cells_from_edit(0, &[]);
+                -2
+            }
         }
     }
 
@@ -336,12 +341,10 @@ impl XlsxState {
             // Soft-share reloads every sheet via parse_worksheet (full part + merges/CF).
             // Skip ensure_sheet_complete SeekTail — it re-streams sheetData only to be discarded.
             self.clear_pending_tail_complete();
-            let (workbook, sheets) = self
-                .lazy_first_view_mut()
-                .expect("lazy first view")
-                .materialize_worksheets_for_edit()?;
+            let lazy = self.lazy_first_view_mut().expect("lazy first view");
+            let (workbook, sheets) = lazy.materialize_worksheets_for_edit()?;
             let host = XlsxHost::from_parts(workbook, sheets)?;
-            self.edit = Some(EditorSession::from_host(host));
+            self.edit = Some(EditorSession::from_host_clock_later(host));
             self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
             self.sheets = vec![None; self.workbook.sheets.len()];
             self.grid_in_host = true;
@@ -350,7 +353,7 @@ impl XlsxState {
                 self.active = active_sheet.min(self.sheets.len().saturating_sub(1));
             }
         } else {
-            self.edit = Some(EditorSession::open(bytes)?);
+            self.edit = Some(EditorSession::from_host_clock_later(XlsxHost::open(bytes)?));
             self.sync_model_from_edit();
         }
         self.seed_tab_color_base();
@@ -888,6 +891,9 @@ impl XlsxState {
                 self.sync_view_flags_from_edit(target.sheet);
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
+            } else if id == nitro_xml_xlsx::editor::CALCULATE_NOW_ID {
+                // Only formula values changed: carry them to the viewer on every sheet.
+                self.sync_cells_from_edit(target.sheet, &[]);
             } else if id.starts_with("insert.chart-") {
                 self.sync_drawings_from_edit();
                 self.selected_chart = self
@@ -1034,6 +1040,9 @@ impl XlsxState {
                 command.as_str(),
                 "createTable"
                     | "convertTableToRange"
+                    | "applyTableFilter"
+                    | "sortTable"
+                    | "setTableStyle"
                     | "insertRows"
                     | "deleteRows"
                     | "insertColumns"
@@ -2585,6 +2594,55 @@ mod tests {
         h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
             .expect("ensure_edit");
         h
+    }
+
+    /// The last row and column the active sheet's print plan reaches (zero-based).
+    fn printed_extent(x: &mut crate::xlsx::XlsxState, bytes: &[u8]) -> (u64, u64) {
+        let plan = x.print_plan(bytes).map_err(|e| e.message).expect("plan");
+        let pages = plan["pages"].as_array().expect("pages");
+        let max = |axis: &str| {
+            pages
+                .iter()
+                .map(|p| p[axis][1].as_u64().expect("page extent"))
+                .max()
+                .expect("a page")
+        };
+        (max("rows"), max("cols"))
+    }
+
+    #[test]
+    fn catches_print_ignoring_cells_a_fill_wrote() {
+        // Catches: print planning the sheet as it was opened (the file re-parsed), not as edited, once a fill
+        // had synced the viewer: Ctrl+D, Ctrl+R and Home > Fill > Series printed the old extent, and an
+        // empty file reported "has nothing to print". The cells of cells_1k end at row 50, column T.
+        for (label, fill) in [("down", "home.fill-down"), ("right", "home.fill-right")] {
+            let mut h = cells_handle();
+            let bytes = h.bytes.clone();
+            let x = h.xlsx.as_mut().unwrap();
+            x.apply_raw_edit(
+                r#"{"command":"setCellInput","sheet":0,"row":69,"col":25,"text":"1"}"#,
+            )
+            .expect("seed");
+            x.apply_selection_ref(if label == "down" {
+                "Z70:Z72"
+            } else {
+                "Z70:AB70"
+            })
+            .expect("select");
+            x.dispatch_chrome(fill).expect(fill);
+            let (rows, cols) = printed_extent(x, &bytes);
+            let (want_rows, want_cols) = if label == "down" { (71, 25) } else { (69, 27) };
+            assert_eq!((rows, cols), (want_rows, want_cols), "fill {label}");
+        }
+        let mut h = cells_handle();
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_raw_edit(r#"{"command":"setCellInput","sheet":0,"row":69,"col":25,"text":"1"}"#)
+            .expect("seed");
+        x.apply_selection_ref("Z70:Z75").expect("select");
+        x.fill_series(r#"{"axis":"columns","type":"linear","step":1,"stop":null}"#)
+            .expect("series");
+        assert_eq!(printed_extent(x, &bytes), (74, 25), "series fill");
     }
 
     #[test]

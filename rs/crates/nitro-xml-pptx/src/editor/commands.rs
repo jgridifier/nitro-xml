@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use crate::edit::color;
 use crate::edit::host::{GeometryPatch, PptxHost};
 use crate::edit::layouts::layout_pick;
+use crate::edit::range::PendingRunFormat;
+use crate::edit::shapes::TextSegmentSnap;
 use crate::editor::align::{self, AlignOp};
 
 /// Authored solid fill for `home.shape-fill`. Distinct from the font-color red.
@@ -24,6 +26,8 @@ pub const MAX_TYPEFACE_CHARS: usize = 31;
 /// PowerPoint's font size range, in points (`a:rPr/@sz` is 100..=400000 hundredths).
 pub const MIN_FONT_PT: f64 = 1.0;
 pub const MAX_FONT_PT: f64 = 4000.0;
+/// Most rows, and most columns, `insert.table` makes (the Insert Table dialog's limit in PowerPoint).
+pub const MAX_TABLE_SIDE: u64 = 75;
 
 /// The typeface `home.font-name` was asked for. `Ok(None)`: no `typeface` argument (the argument-less
 /// form the embedded toolbar and host commands still send). Never trimmed into a different name, never defaulted.
@@ -110,19 +114,20 @@ fn line_spacing_arg_pct(args: &Value) -> Result<Option<i32>, EditError> {
 }
 
 /// The line spacing (in lines: 1.15 is `a:spcPct` 115000) every selected shape's text agrees on, for the Line Spacing
-/// menu's check. `paragraph` limits it to that paragraph of the (single) shape. `None` for no text, a paragraph that
-/// inherits its spacing (the inherited value is not read here) or shapes that differ.
+/// menu's check. `paragraphs` limits it to those paragraphs (`from..=to`: the ones the caret or selection touches) of
+/// the (single) shape. `None` for no text, a paragraph that inherits its spacing (the inherited value is not read
+/// here), paragraphs that differ or shapes that differ.
 pub fn shape_line_spacing_state(
     session: &EditSession<PptxHost, EditHistory>,
     slide: u32,
     ids: &[&str],
-    paragraph: Option<u32>,
+    paragraphs: Option<(u32, u32)>,
 ) -> Option<f64> {
     let s = session.host.slide(slide).ok()?;
     let mut seen: Option<f64> = None;
     for id in ids {
         let el = s.elements.iter().find(|e| e.id == *id)?;
-        let value = crate::edit::text::shared_line_spacing(el, paragraph)?;
+        let value = crate::edit::text::shared_line_spacing(el, paragraphs)?;
         if seen.is_some_and(|v| (v - value).abs() > f64::EPSILON) {
             return None;
         }
@@ -369,9 +374,48 @@ pub struct PptxCommandSurface {
     canvas: Option<(f64, f64)>,
     /// Align / Distribute measure against the slide (`true`) or the selection (`false`).
     align_to_slide: bool,
+    /// The character format a caret with no word under it holds for the next typed text.
+    pending_run_format: Option<PendingRunFormat>,
 }
 
 impl PptxCommandSurface {
+    /// The character format held for text typed at `offset` of shape `shape_id`, if the caret is still there.
+    pub fn pending_style_at(
+        &self,
+        shape_id: &str,
+        offset: usize,
+    ) -> Option<&serde_json::Map<String, Value>> {
+        self.pending_run_format
+            .as_ref()
+            .filter(|p| p.shape_id == shape_id && p.offset == offset)
+            .map(|p| &p.style)
+    }
+
+    /// The pending character format, for the ribbon's pressed buttons.
+    pub fn pending_run_format(&self) -> Option<&PendingRunFormat> {
+        self.pending_run_format.as_ref()
+    }
+
+    /// The caret is at `offset` of shape `shape_id` (typing moved it, or the user did): a format held for any other
+    /// place is dropped. Returns whether one was dropped.
+    pub fn caret_moved_to(&mut self, shape_id: &str, offset: usize) -> bool {
+        let stale = self
+            .pending_run_format
+            .as_ref()
+            .is_some_and(|p| p.shape_id != shape_id || p.offset != offset);
+        if stale {
+            self.pending_run_format = None;
+        }
+        stale
+    }
+
+    /// Text was typed in front of the held format's caret: it moves on with the caret.
+    pub fn pending_follows_typing(&mut self, offset: usize) {
+        if let Some(p) = &mut self.pending_run_format {
+            p.offset = offset;
+        }
+    }
+
     pub fn new(read_only: bool) -> Self {
         let mut registry = CommandRegistry::new();
         register_shape_commands(&mut registry);
@@ -392,6 +436,7 @@ impl PptxCommandSurface {
             last_command: None,
             canvas: None,
             align_to_slide: false,
+            pending_run_format: None,
         };
         if read_only {
             surface.set_read_only(true);
@@ -433,11 +478,25 @@ impl PptxCommandSurface {
         }
         self.last_command = Some(id.to_string());
 
+        // A format held for the next typed text goes with any command that is neither a character nor a paragraph
+        // format (undo, paste, delete, ...). Typing itself comes in as `setShapeText`, which is not a ribbon command.
+        if (id.starts_with("home.") || id.starts_with("edit."))
+            && !RANGE_STYLE_COMMANDS.contains(&id)
+            && !PARAGRAPH_COMMANDS.contains(&id)
+        {
+            self.pending_run_format = None;
+        }
+
         // Character formats act on the characters a text selection covers (`rangeFrom` / `rangeTo`, code points of
         // the shape's text). Grow / Shrink Font with no selection step every run of the shape.
         if RANGE_STYLE_COMMANDS.contains(&id) {
+            if let Some(at) = caret_at_arg(id, args)? {
+                return self.dispatch_caret_format(id, args, at, selection, session);
+            }
             let named = text_range_arg(id, args)?;
-            let whole = if named.is_none() && matches!(id, "home.grow-font" | "home.shrink-font") {
+            // With the shape selected (no range named) every character format applies to all the text in the shape, and
+            // a toggle turns off only when every run already has it.
+            let whole = if named.is_none() {
                 shape_text_range(selection, session)
             } else {
                 None
@@ -615,20 +674,32 @@ impl PptxCommandSurface {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: format!("{id} needs a selected shape"),
                 })?;
-                // The buttons are toggles: one already showing its kind (own or inherited) turns the list off.
-                let kind = session
-                    .host
-                    .slide(selection.slide_index)
-                    .ok()
-                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
-                    .map_or(pressed, |el| {
-                        crate::edit::text::toggled_bullet_kind(el, pressed)
-                    });
-                let patch = json!({
+                // The paragraphs the caret or selection touches (`fromParagraph` / `toParagraph`), or every paragraph of
+                // the shape when none is named (the shape is selected, not its text).
+                let (from, to) = paragraph_range_args(id, args)?;
+                // The buttons are toggles: when every touched paragraph already shows the kind (own or inherited)
+                // the list goes off for them, otherwise it goes on for all of them.
+                let kind = {
+                    let el = session
+                        .host
+                        .slide(selection.slide_index)
+                        .ok()
+                        .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                        .ok_or_else(|| EditError::Other {
+                            message: format!("{id}: shape {element_id} is not on the slide"),
+                        })?;
+                    crate::edit::text::toggled_bullet_kind(el, pressed, from, to)
+                        .map_err(|message| EditError::Other { message })?
+                };
+                let mut patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
                     "kind": kind,
                 });
+                if let (Some(from), Some(to)) = (from, to) {
+                    patch["startParagraph"] = json!(from);
+                    patch["endParagraph"] = json!(to);
+                }
                 self.run_shape_op("setShapeBullets", &patch, session)
             }
             "home.grow-font" | "home.shrink-font" => {
@@ -724,8 +795,15 @@ impl PptxCommandSurface {
                 // embedded toolbar's button, which cycles.
                 if let Some(pct) = line_spacing_arg_pct(args)? {
                     patch["spacingPct"] = json!(pct);
+                    // The paragraphs the caret or selection touches (`fromParagraph` / `toParagraph`; `paragraph` names
+                    // one), or every paragraph when none is named (the shape is selected, not its text).
                     if let Some(p) = args.get("paragraph") {
                         patch["paragraphIndex"] = p.clone();
+                    }
+                    let (from, to) = paragraph_range_args(id, args)?;
+                    if let (Some(from), Some(to)) = (from, to) {
+                        patch["fromParagraph"] = json!(from);
+                        patch["toParagraph"] = json!(to);
                     }
                 }
                 self.run_shape_op("setShapeLineSpacing", &patch, session)
@@ -1131,12 +1209,49 @@ impl PptxCommandSurface {
                     .map(|s| s.elements.len())
                     .unwrap_or(0);
                 let id = format!("table-{slide}-{n}");
+                // `rows` and `cols` (both or neither, 1 to MAX_TABLE_SIDE): the grid picker's and the dialog's size. Without
+                // them the table is the 2 x 2 the Table button has always inserted.
+                let side = |key: &str| {
+                    match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_u64()
+                        .filter(|n| (1..=MAX_TABLE_SIDE).contains(n))
+                        .map(|n| Some(n as usize))
+                        .ok_or_else(|| {
+                            EditError::refused(
+                                "table_size_invalid",
+                                format!(
+                                    "insert.table `{key}` must be a whole number from 1 to {MAX_TABLE_SIDE}"
+                                ),
+                            )
+                        }),
+                }
+                };
+                let (rows, cols, sized) = match (side("rows")?, side("cols")?) {
+                    (None, None) => (2, 2, false),
+                    (Some(rows), Some(cols)) => (rows, cols, true),
+                    _ => {
+                        return Err(EditError::refused(
+                            "table_size_invalid",
+                            "insert.table needs both `rows` and `cols`, or neither",
+                        ))
+                    }
+                };
                 session.run(
                     "insert.table",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_table(slide, &id, 80.0, 80.0, 360.0, 120.0)
+                        let bounds = if sized {
+                            // 180 px a column and 40 px a row (the inserted row height), kept on the slide.
+                            let width =
+                                (180.0 * cols as f64).min((host.slide_px.0 - 160.0).max(180.0));
+                            (80.0, 80.0, width, 40.0 * rows as f64)
+                        } else {
+                            (80.0, 80.0, 360.0, 120.0)
+                        };
+                        host.add_table_grid(slide, &id, bounds, (rows, cols))
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
                     },
@@ -1490,84 +1605,157 @@ impl PptxCommandSurface {
                 .ok_or_else(|| EditError::Other {
                     message: format!("{id}: shape {element_id} is not on the slide"),
                 })?;
-            let all = |has: &dyn Fn(&crate::edit::shapes::TextSegmentSnap) -> bool| {
+            let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| {
                 crate::edit::range::range_all(el, from, to, has)
                     .map_err(|message| EditError::Other { message })
             };
-            match id {
-                "home.bold" => patch["bold"] = json!(!all(&|s| s.bold)?),
-                "home.italic" => patch["italic"] = json!(!all(&|s| s.italic)?),
-                "home.underline" => patch["underline"] = json!(!all(&|s| s.underline)?),
-                "home.strikethrough" => {
-                    let on = !all(&|s| s.strike)?;
-                    patch["strike"] = json!(on);
-                    if on {
-                        patch["doubleStrike"] = json!(false);
-                    }
-                }
-                "home.double-strike" => {
-                    let on = !all(&|s| s.double_strike)?;
-                    patch["doubleStrike"] = json!(on);
-                    if on {
-                        patch["strike"] = json!(false);
-                    }
-                }
-                "home.small-caps" => {
-                    let on = !all(&|s| s.small_caps)?;
-                    patch["smallCaps"] = json!(on);
-                    if on {
-                        patch["allCaps"] = json!(false);
-                    }
-                }
-                "home.caps" => {
-                    let on = !all(&|s| s.all_caps)?;
-                    patch["allCaps"] = json!(on);
-                    if on {
-                        patch["smallCaps"] = json!(false);
-                    }
-                }
-                "home.subscript" | "home.superscript" => {
-                    let want = if id == "home.superscript" {
-                        crate::edit::text::BASELINE_SUPERSCRIPT
-                    } else {
-                        crate::edit::text::BASELINE_SUBSCRIPT
-                    };
-                    let on = all(&|s| s.baseline == Some(want))?;
-                    patch["baseline"] = json!(if on { 0 } else { want });
-                }
-                "home.font-name" => {
-                    patch["typeface"] = match typeface_arg(args)? {
-                        Some(name) => json!(name),
-                        None if all(&|s| s.typeface.as_deref() == Some("Georgia"))? => {
-                            json!("Calibri")
-                        }
-                        None => json!("Georgia"),
-                    };
-                }
-                "home.font-size" => {
-                    patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
-                }
-                "home.font-color" => {
-                    patch["color"] = match color::parse(id, args, color::FONT_COLOR)? {
-                        None => json!("C00000"),
-                        Some(color::ColorArgs {
-                            paint: Some(color::Paint::Color(c)),
-                            ..
-                        }) => json!(c),
-                        Some(_) => return Err(no_color(id)),
-                    };
-                }
-                "home.grow-font" => patch["fontStep"] = json!("grow"),
-                "home.shrink-font" => patch["fontStep"] = json!("shrink"),
-                other => {
-                    return Err(EditError::Other {
-                        message: format!("{other} does not take a text range"),
-                    })
-                }
-            }
+            character_format_patch(id, args, &all, &mut patch)?;
         }
         self.run_shape_op("setShapeRangeStyle", &patch, session)
     }
+
+    /// A character format with only a caret at `at` and no word under it: no edit happens. The format is held for the
+    /// next text typed at the caret (and dropped if the caret moves), as PowerPoint does. Pressing a toggle again
+    /// flips what is held, so Bold twice leaves the held format at "not bold".
+    fn dispatch_caret_format(
+        &mut self,
+        id: &str,
+        args: &Value,
+        at: usize,
+        selection: &SelectionState,
+        session: &EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
+            message: format!("{id} needs a selected shape"),
+        })?;
+        let el = session
+            .host
+            .slide(selection.slide_index)
+            .ok()
+            .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+            .ok_or_else(|| EditError::Other {
+                message: format!("{id}: shape {element_id} is not on the slide"),
+            })?;
+        let total = crate::edit::range::text_len(el);
+        if at > total {
+            return Err(EditError::Other {
+                message: format!("{id}: the caret {at} is outside the shape's {total} code points"),
+            });
+        }
+        let mut held = self
+            .pending_run_format
+            .take()
+            .filter(|p| p.shape_id == element_id && p.offset == at)
+            .map_or_else(serde_json::Map::new, |p| p.style);
+        // What typed text would be like now: the run at the caret with what is already held on top.
+        let current = crate::edit::range::with_pending_style(
+            crate::edit::range::style_at(el, at),
+            &Value::Object(held.clone()),
+        );
+        let fallback_px = el.text_style.as_ref().and_then(|s| s.font_size);
+        let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| Ok::<bool, EditError>(has(&current));
+        let mut patch = json!({});
+        character_format_patch(id, args, &all, &mut patch)?;
+        // Held formats are explicit sizes, never a step: the size is worked out here.
+        if let Some(step) = patch.as_object_mut().and_then(|o| o.remove("fontStep")) {
+            let next = step_shape_font_px(current.font_size.or(fallback_px), step == "grow");
+            patch["fontSize"] = json!(next);
+        }
+        if let Value::Object(fields) = patch {
+            held.extend(fields);
+        }
+        self.pending_run_format = Some(PendingRunFormat {
+            shape_id: element_id.to_owned(),
+            offset: at,
+            style: held,
+        });
+        Ok(())
+    }
+}
+
+/// Whether every run a format is read from has a property, the property given as a test of one run.
+type AllRunsHave<'a> = &'a dyn Fn(&dyn Fn(&TextSegmentSnap) -> bool) -> Result<bool, EditError>;
+
+/// The `setShapeRangeStyle` fields a character format command sets. `all` says whether every run the format is read
+/// from already has a property (what a toggle turns off by).
+fn character_format_patch(
+    id: &str,
+    args: &Value,
+    all: AllRunsHave<'_>,
+    patch: &mut Value,
+) -> Result<(), EditError> {
+    match id {
+        "home.bold" => patch["bold"] = json!(!all(&|s| s.bold)?),
+        "home.italic" => patch["italic"] = json!(!all(&|s| s.italic)?),
+        "home.underline" => patch["underline"] = json!(!all(&|s| s.underline)?),
+        "home.strikethrough" => {
+            let on = !all(&|s| s.strike)?;
+            patch["strike"] = json!(on);
+            if on {
+                patch["doubleStrike"] = json!(false);
+            }
+        }
+        "home.double-strike" => {
+            let on = !all(&|s| s.double_strike)?;
+            patch["doubleStrike"] = json!(on);
+            if on {
+                patch["strike"] = json!(false);
+            }
+        }
+        "home.small-caps" => {
+            let on = !all(&|s| s.small_caps)?;
+            patch["smallCaps"] = json!(on);
+            if on {
+                patch["allCaps"] = json!(false);
+            }
+        }
+        "home.caps" => {
+            let on = !all(&|s| s.all_caps)?;
+            patch["allCaps"] = json!(on);
+            if on {
+                patch["smallCaps"] = json!(false);
+            }
+        }
+        "home.subscript" | "home.superscript" => {
+            let want = if id == "home.superscript" {
+                crate::edit::text::BASELINE_SUPERSCRIPT
+            } else {
+                crate::edit::text::BASELINE_SUBSCRIPT
+            };
+            let on = all(&|s| s.baseline == Some(want))?;
+            patch["baseline"] = json!(if on { 0 } else { want });
+        }
+        "home.font-name" => {
+            patch["typeface"] = match typeface_arg(args)? {
+                Some(name) => json!(name),
+                None if all(&|s| s.typeface.as_deref() == Some("Georgia"))? => {
+                    json!("Calibri")
+                }
+                None => json!("Georgia"),
+            };
+        }
+        "home.font-size" => {
+            patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
+        }
+        "home.font-color" => {
+            patch["color"] = match color::parse(id, args, color::FONT_COLOR)? {
+                None => json!("C00000"),
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::Color(c)),
+                    ..
+                }) => json!(c),
+                Some(_) => return Err(no_color(id)),
+            };
+        }
+        "home.grow-font" => patch["fontStep"] = json!("grow"),
+        "home.shrink-font" => patch["fontStep"] = json!("shrink"),
+        other => {
+            return Err(EditError::Other {
+                message: format!("{other} does not take a text range"),
+            })
+        }
+    }
+    Ok(())
 }
 
 /// The paragraphs a paragraph command names (`fromParagraph` / `toParagraph`), `None` for both when it names none.
@@ -1582,7 +1770,41 @@ fn paragraph_range_args(id: &str, args: &Value) -> Result<(Option<u32>, Option<u
                 message: format!("{id}: `{k}` must be a paragraph number"),
             }),
     };
-    Ok((para("fromParagraph")?, para("toParagraph")?))
+    let (from, to) = (para("fromParagraph")?, para("toParagraph")?);
+    if from.is_some() != to.is_some() {
+        return Err(EditError::Other {
+            message: format!("{id}: `fromParagraph` and `toParagraph` go together"),
+        });
+    }
+    Ok((from, to))
+}
+
+/// The commands that format paragraphs, so act on the paragraphs a caret or selection touches.
+const PARAGRAPH_COMMANDS: &[&str] = &[
+    "home.align-left",
+    "home.align-center",
+    "home.align-right",
+    "home.align-justify",
+    "home.bullets",
+    "home.numbering",
+    "home.indent",
+    "home.outdent",
+    "home.line-spacing",
+];
+
+/// Where a character format with only a caret acts (`caretAt`, a code point offset of the shape's text): `Ok(None)`
+/// when the command names no caret.
+fn caret_at_arg(id: &str, args: &Value) -> Result<Option<usize>, EditError> {
+    match args.get("caretAt") {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| EditError::Other {
+                message: format!("{id}: `caretAt` must be a text offset"),
+            }),
+    }
 }
 
 /// The commands that format characters, so act on a text range when one is named.
@@ -1850,6 +2072,17 @@ pub fn pressed_commands(
     slide: u32,
     id: Option<&str>,
 ) -> Vec<&'static str> {
+    pressed_commands_for(session, slide, id, None)
+}
+
+/// [`pressed_commands`] where the list buttons read the paragraphs `paragraphs` (`from..=to`, the ones the caret or
+/// selection touches) instead of every paragraph of the shape.
+pub fn pressed_commands_for(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    id: Option<&str>,
+    paragraphs: Option<(u32, u32)>,
+) -> Vec<&'static str> {
     let Some(id) = id else {
         return Vec::new();
     };
@@ -1863,10 +2096,14 @@ pub fn pressed_commands(
     };
     let ts = el.text_style.as_ref();
     let mut on = Vec::new();
-    if ts.is_some_and(|t| t.bold) {
+    // With run text, a toggle reads pressed when every run has it (what the next press turns off); else the shape's style.
+    if crate::edit::range::every_run(&el, |s| s.bold).unwrap_or_else(|| ts.is_some_and(|t| t.bold))
+    {
         on.push("home.bold");
     }
-    if ts.is_some_and(|t| t.italic) {
+    if crate::edit::range::every_run(&el, |s| s.italic)
+        .unwrap_or_else(|| ts.is_some_and(|t| t.italic))
+    {
         on.push("home.italic");
     }
     let underline = ts
@@ -1879,7 +2116,12 @@ pub fn pressed_commands(
     if shape_strike_flags(session, slide, id).0 {
         on.push("home.strikethrough");
     }
-    let kinds = crate::edit::text::paragraph_bullet_kinds(&el);
+    // The paragraphs are counted by the caller from this shape's own text, so they exist; the commands validate a
+    // range a host sends.
+    let kinds = match paragraphs {
+        Some((from, to)) => crate::edit::text::paragraph_kinds_between(&el, from, to),
+        None => crate::edit::text::paragraph_bullet_kinds(&el),
+    };
     if !kinds.is_empty() && kinds.iter().all(|k| *k == "bullet") {
         on.push("home.bullets");
     }

@@ -877,6 +877,24 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
     }
 }
 
+/// The run-level style an `a:rPr` carries, read the way the editor model reads a run.
+fn rpr_style(rpr: &Element) -> TextStyleSnap {
+    let mut run = elem(ns::A, "r");
+    run.children.push(Node::Element(rpr.clone()));
+    let mut text = elem(ns::A, "t");
+    set_text(&mut text, "x");
+    run.children.push(Node::Element(text));
+    let mut paragraph = elem(ns::A, "p");
+    paragraph.children.push(Node::Element(run));
+    let mut body = elem(ns::P, "txBody");
+    body.children.push(Node::Element(paragraph));
+    crate::edit::text::parse_editor_text(&body)
+        .segments
+        .first()
+        .map(segment_style)
+        .unwrap_or_default()
+}
+
 /// Per-run style edits (`setShapeRunStyle`): a segment whose style differs from what the node
 /// had when the shape was opened or copied is written onto that run's `a:rPr` in place. Runs the
 /// edit did not touch keep their bytes. Skipped when the run structure no longer lines up with
@@ -1414,17 +1432,33 @@ fn rewrite_paragraph(
             continue;
         }
         let mut r = elem(ns::A, "r");
+        // What the copied `a:rPr` says, to write only what the segment has on top of it (text typed with a character
+        // format held, a run split by a format and then edited).
+        let mut copied_style = None;
         if let Some(rpr) = from_src.or_else(|| rpr_of(false, n)) {
+            copied_style = Some(rpr_style(&rpr));
             r.children.push(Node::Element(rpr));
         } else if runs.is_empty() {
             // First text in an empty paragraph, as PowerPoint writes it.
             let mut rpr = elem(ns::A, "rPr");
             set_attr(&mut rpr, "lang", "en-US");
             r.children.push(Node::Element(rpr));
+            // The first typed text has no run to copy: only the formats a caret can hold (bold, italic, ...) are
+            // written, not the size or colour the model carries from the paragraph.
+            let own = segment_style(seg);
+            copied_style = Some(TextStyleSnap {
+                font_size: own.font_size,
+                color: own.color,
+                typeface: own.typeface,
+                ..TextStyleSnap::default()
+            });
         }
         let mut t = elem(ns::A, "t");
         set_text(&mut t, &seg.text);
         r.children.push(Node::Element(t));
+        if let Some(copied) = copied_style {
+            upsert_rpr(&mut r, &segment_style(seg), Some(&copied));
+        }
         fresh.push(Node::Element(r));
     }
     let at = runs.first().copied().unwrap_or_else(|| {

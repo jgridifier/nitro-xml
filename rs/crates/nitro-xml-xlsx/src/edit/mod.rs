@@ -34,6 +34,7 @@ pub mod sort;
 pub mod structure;
 pub mod style_check;
 pub mod style_patch;
+pub mod table_filter;
 pub mod tables;
 
 pub use borders::register_border_commands;

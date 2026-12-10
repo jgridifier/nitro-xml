@@ -1403,6 +1403,9 @@ impl Handle {
         if let Some(r) = self.names_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.cell_menu_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }
@@ -1467,6 +1470,9 @@ impl Handle {
         }
         if op == "pptx-discard-empty" {
             return self.pptx_discard_empty_op();
+        }
+        if op == "pptx-tab" {
+            return self.pptx_tab_op(arg);
         }
         if op == "pptx-sel-delete" {
             return self.pptx_sel_delete_op(arg);
@@ -3214,6 +3220,52 @@ impl Handle {
             process_frame(self);
         }
         Ok("{}".into())
+    }
+
+    /// Tab (`next`) / Shift+Tab (`prev`) with no text being edited: select the next or previous shape of the slide in
+    /// z-order and repaint. Reply `{ "id", "name" }` of the shape now selected, `{}` on a slide with no shapes.
+    fn pptx_tab_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let backwards = match arg {
+            "next" => false,
+            "prev" => true,
+            _ => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    format!("unknown pptx-tab {arg}"),
+                )))
+            }
+        };
+        if self.pptx.is_none() {
+            return Ok("{}".into());
+        }
+        // A press about to select, or a key still queued, is applied first so the step starts from what is selected.
+        if self.events.len() > 0 {
+            process_frame(self);
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let picked = pptx
+            .select_adjacent_shape(backwards)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("select_failed", e)))?;
+        let Some((id, name)) = picked else {
+            return Ok("{}".into());
+        };
+        if let Some(edit) = pptx.edit.as_mut() {
+            edit.selection.clear();
+        }
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload: serde_json::Value = serde_json::from_str(&self.chrome_payload(false))
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_payload", e.to_string())))?;
+        let obj = payload.as_object_mut().ok_or_else(|| {
+            JsValue::from(OoxmlError::with_code(
+                "bad_payload",
+                "the chrome payload is not an object",
+            ))
+        })?;
+        obj.insert("tab".into(), serde_json::json!({ "id": id, "name": name }));
+        Ok(payload.to_string())
     }
 
     /// A refused table cell edit as the result of the key or action that asked for it (`pe`: code and message), so a

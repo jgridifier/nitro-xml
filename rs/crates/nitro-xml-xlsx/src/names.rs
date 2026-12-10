@@ -13,6 +13,8 @@ use crate::model::{CellRange, DefinedName};
 pub const REFERENCE_INVALID: &str = "Reference isn't valid.";
 /// Excel's message for a new name it will not take.
 pub const NAME_INVALID: &str = "The name that you entered is not valid. Reasons for this can include: the name begins with a space or a number; the name contains a space or other invalid characters; the name conflicts with an Excel built-in name or the name of another object in the workbook.";
+/// Excel's message for a new name that is already used in its scope.
+pub const NAME_TAKEN: &str = "That name is already taken. Try a different one.";
 const NAME_MAX: usize = 255;
 
 /// A refusal: `code` is `reference_invalid` or `name_invalid`.
@@ -222,6 +224,17 @@ pub fn validate_name(name: &str) -> Result<(), NameError> {
     Ok(())
 }
 
+/// The name the New Name dialog offers for a label next to the selection: spaces become `_`, a leading digit gets
+/// a `_` in front, and a label that is still not a valid name (punctuation, cell-like) offers nothing.
+pub fn suggest_name(label: &str) -> Option<String> {
+    let joined = label.split_whitespace().collect::<Vec<_>>().join("_");
+    let name = match joined.chars().next() {
+        Some(c) if c.is_ascii_digit() => format!("_{joined}"),
+        _ => joined,
+    };
+    validate_name(&name).ok().map(|()| name)
+}
+
 /// `$B$2:$B$13` for a rectangle: absolute, whole columns as `$B:$C`, whole rows as `$2:$5`.
 pub fn absolute_ref(range: &CellRange) -> String {
     let (a, b) = (&range.start, &range.end);
@@ -397,6 +410,19 @@ mod tests {
             assert!(validate_name(good).is_ok(), "{good} must be accepted");
         }
         assert!(validate_name(&"a".repeat(256)).is_err());
+    }
+
+    #[test]
+    fn a_label_becomes_the_suggested_name_the_way_excel_spells_it() {
+        // Catches: a label with spaces offered as is (the New Name dialog then refuses its own suggestion), a
+        // digit-leading label offered unprefixed, and a label that can never be a name (a cell reference,
+        // punctuation) offered anyway.
+        assert_eq!(suggest_name("Net Sales").as_deref(), Some("Net_Sales"));
+        assert_eq!(suggest_name("  Q1   total ").as_deref(), Some("Q1_total"));
+        assert_eq!(suggest_name("2024 plan").as_deref(), Some("_2024_plan"));
+        assert_eq!(suggest_name("A1"), None);
+        assert_eq!(suggest_name("Cost (USD)"), None);
+        assert_eq!(suggest_name("   "), None);
     }
 
     #[test]

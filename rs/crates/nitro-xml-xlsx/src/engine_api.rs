@@ -421,12 +421,22 @@ pub fn search_workbook(
     query: &str,
     opts: SearchOptions,
 ) -> Value {
+    search_sheets(workbook, AllSheetsRef::Sparse(sheets), query, opts)
+}
+
+/// [`search_workbook`] over either the viewer's sheet slots or the edit host's dense grid.
+pub fn search_sheets(
+    workbook: &WorkbookSlice,
+    sheets: AllSheetsRef,
+    query: &str,
+    opts: SearchOptions,
+) -> Value {
     if query.is_empty() {
         return Value::Array(vec![]);
     }
     let mut matches = Vec::new();
-    for (sheet_index, sheet_opt) in sheets.iter().enumerate() {
-        let Some(sheet) = sheet_opt else {
+    for sheet_index in 0..sheets.len() {
+        let Some(sheet) = sheets.get(sheet_index) else {
             continue;
         };
         if workbook
@@ -445,7 +455,7 @@ pub fn search_workbook(
                 cell.row,
                 cell.col,
                 sheet_index,
-                AllSheetsRef::Sparse(sheets),
+                sheets,
             );
             let hit = if opts.case_sensitive {
                 if opts.match_entire {

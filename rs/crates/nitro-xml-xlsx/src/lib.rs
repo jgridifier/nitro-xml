@@ -6,6 +6,7 @@
 //! text in [`display_text`] (#130). Grid painters (#18) encode through [`nitro_xml_render`].
 
 pub mod address;
+pub mod autocomplete;
 pub mod builtin_formats;
 pub mod cells;
 pub mod cf;
@@ -63,7 +64,7 @@ pub use clock::{current_date_text, current_time_text, pin_clock, pin_harness_clo
 pub use display_text::{display_text, Cell};
 pub use engine_api::{
     cell_range_json, cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims,
-    column_display_texts, hyperlink_at, hyperlinks_in_sheet, search_workbook,
+    column_display_texts, hyperlink_at, hyperlinks_in_sheet, search_sheets, search_workbook,
     visible_cell_text_tsv, visible_cell_text_tsv_dense, visible_sheets_json, SearchOptions,
 };
 pub use lazy::{open_first_view, open_first_view_arc, FirstView, ViewportRect};

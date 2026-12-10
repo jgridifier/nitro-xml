@@ -75,6 +75,11 @@ export function attachLiveThumbs(o) {
     /** Drop work queued for the document that was just replaced. */
     reset() {
       cancel();
+      // Catches: a deck whose paint settled before the host reported it opened (a slow runner, or any one-slide deck,
+      // whose rail pane is hidden so only this path fills its thumbnail) losing its thumbnail for good. The cancel
+      // above drops the capture the paint armed, and nothing paints after it to arm another, so the slide on screen
+      // is looked at again once the new document has settled.
+      if (dom) arm();
     },
     destroy() {
       cancel();

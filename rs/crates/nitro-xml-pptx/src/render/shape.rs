@@ -5,7 +5,7 @@ use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_inner_markup_stub, set_style};
 use super::pattern_tile::get_pattern_tile;
 use super::prst_geom::{apply_preset_geometry, preset_stroke_outline_path};
-use super::shape_autofit_resize::queue_sp_autofit_scroll_height;
+use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
 use super::stroke_dash::{css_border_compound_style, svg_stroke_dasharray};
 use super::text::{paint_text_body, TextBodyPaint};
 use crate::slide::DumpElement;
@@ -112,6 +112,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         }
         let block = paint_text_body(ctx, id, text, body_paint);
         queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+        queue_text_extent_read(ctx, el, id);
     }
     ctx.view_ir
         .push_painted(if el.type_ == "text" { "text" } else { "shape" }, el, None);

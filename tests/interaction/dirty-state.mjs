@@ -6,6 +6,7 @@
  * past the save dirty; a selection change stays clean (docx zoom too; a docx Track Changes toggle and an xlsx zoom change are saved or Word-dirty settings outside the undo stack, so they go dirty until saved); and no `save` request reaches the worker while
  * typing 20 keys (counted on `Worker.prototype.postMessage`). xlsx also drags a header border (a resize is an edit).
  * Run: node tests/interaction/dirty-state.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ * DIRTY_THROTTLE=<rate> slows the page's CPU by that factor (Chromium), to meet a slow runner's timing on a fast machine.
  */
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -81,6 +82,16 @@ const xlsxCell = (page, c, r) =>
 		return col && row ? { x: (col.left + col.right) / 2, y: (row.top + row.bottom) / 2 } : null;
 	}, { c, r });
 
+/** Column D's header box and the header band's, as drawn now. */
+const columnD = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3);
+		const box = sr.querySelector('.xg-hbox-col');
+		if (!hd || !box) return null;
+		const r = hd.getBoundingClientRect(), b = box.getBoundingClientRect();
+		return { left: r.left, right: r.right, width: r.width, top: b.top, bottom: b.bottom };
+	});
+
 const FORMATS = {
 	xlsx: async (page) => {
 		const at = async (c, r) => {
@@ -115,29 +126,44 @@ const FORMATS = {
 		await expectDirty(page, 'xlsx', true, 'a zoom change (saved as zoomScale)');
 		await save(page, 'xlsx');
 		await expectDirty(page, 'xlsx', false, 'save after the zoom change');
-		// A header drag is an edit that no key or clipboard event announces.
-		const hdr = await inEl(page, 'xlsx', (el, sr) => {
+		// A header drag is an edit that no key or clipboard event announces. Aim it at the border as drawn once the layout
+		// has settled: the default column is 64px, 96px at the 150% just saved, and the header band reads the same on two
+		// polls in a row (the dirty flags above say nothing about whether the grid has been laid out at the new zoom).
+		let last = '';
+		const hdr = await pollUntil(page, () => {
+			const sr = document.querySelector('nitro-xlsx').shadowRoot;
 			const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3);
-			const box = sr.querySelector('.xg-hbox-col').getBoundingClientRect();
-			const r = hd.getBoundingClientRect();
-			return { x: r.right - 2, y: (box.top + box.bottom) / 2 };
-		});
+			const box = sr.querySelector('.xg-hbox-col');
+			if (!hd || !box) return null;
+			const r = hd.getBoundingClientRect(), b = box.getBoundingClientRect();
+			return { x: r.right - 2, y: (b.top + b.bottom) / 2, width: r.width, key: [r.left, r.right, b.top, b.bottom].join() };
+		}, null, (g) => {
+			const steady = !!g && g.width === 96 && g.key === last;
+			last = g ? g.key : '';
+			return steady;
+		}, { label: 'column D laid out at 150% zoom', timeout: 15_000 });
 		// Say what became of the drag if it never reads dirty: no edit issued (the press missed the border), an edit
 		// issued and still waiting (dropped), refused, or applied (the column is wider) with the tracker missing it.
 		await page.evaluate(() => {
 			const d = document.querySelector('nitro-xlsx').document;
 			const issue = Object.getPrototypeOf(d).applyEdit;
-			window.__resize = { issued: 0, settled: [] };
+			window.__resize = { issued: 0, settled: [], pointer: [] };
 			d.applyEdit = function (spec) {
 				window.__resize.issued++;
 				const p = issue.call(this, spec);
 				p.then(() => window.__resize.settled.push('applied'), (e) => window.__resize.settled.push(`refused: ${e && e.message}`));
 				return p;
 			};
+			for (const t of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+				window.addEventListener(t, (e) => {
+					const hit = e.composedPath()[0];
+					window.__resize.pointer.push(`${t}@${Math.round(e.clientX)},${Math.round(e.clientY)} on ${(hit && (hit.className || hit.localName)) || '?'}`);
+				}, true);
+			}
 		});
-		const widthOf = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3)?.getBoundingClientRect().width);
-		const widthBefore = await widthOf();
 		await page.mouse.move(hdr.x, hdr.y);
+		// The product's own hit test must see the border under the pointer (it shows the resize cursor) before the press.
+		await pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.v').style.cursor, null, (c) => c === 'col-resize', { label: `the resize cursor over the D|E border at ${Math.round(hdr.x)},${Math.round(hdr.y)}`, timeout: 15_000 });
 		await page.mouse.down();
 		await page.mouse.move(hdr.x + 60, hdr.y, { steps: 6 });
 		await page.mouse.up();
@@ -145,7 +171,7 @@ const FORMATS = {
 			await expectDirty(page, 'xlsx', true, 'header-drag column resize');
 		} catch (e) {
 			const r = await page.evaluate(() => window.__resize);
-			throw new Error(`${e.message}; column D ${widthBefore}px -> ${await widthOf()}px, edits issued ${r.issued}, settled [${r.settled.join(', ')}]`);
+			throw new Error(`${e.message}; column D ${hdr.width}px -> ${(await columnD(page))?.width}px, edits issued ${r.issued}, settled [${r.settled.join(', ')}], pointer [${r.pointer.join('; ')}]`);
 		}
 		await page.keyboard.press('Control+z');
 		await expectDirty(page, 'xlsx', false, 'undo of the column resize');
@@ -384,6 +410,7 @@ export async function runDirtyStateChecks(browserNames) {
 						};
 					});
 					const page = await context.newPage();
+					if (process.env.DIRTY_THROTTLE) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.DIRTY_THROTTLE) });
 					if (process.env.DIRTY_DEBUG) { page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 200))); page.on('pageerror', (e) => console.log('pageerror', String(e).slice(0, 300))); }
 					let msg = '';
 					try {

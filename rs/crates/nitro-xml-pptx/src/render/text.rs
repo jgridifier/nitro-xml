@@ -10,7 +10,7 @@ use super::dom::{
 };
 use super::field_substitution;
 use super::font_substitution::substitute_font_family_stack;
-use super::shape_autofit_resize::queue_sp_autofit_scroll_height;
+use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
 use crate::east_asian_breaks::{split_east_asian_breaks, EastAsianBreakOptions};
 use crate::slide::DumpElement;
 use crate::text_body_rect::{resolve_text_body_rect_padding, TextBodyRectPadding};
@@ -157,6 +157,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     }
     let block = paint_text_body(ctx, id, text, body_paint);
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+    queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
     let font_size_prop = ctx.intern.intern("font-size");
     ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);

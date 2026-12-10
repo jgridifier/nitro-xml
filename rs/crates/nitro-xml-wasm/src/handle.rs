@@ -2652,7 +2652,7 @@ impl Handle {
         let handled = if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            match pptx.type_key(key, ctrl, meta, alt) {
+            match pptx.type_key(key, ctrl, meta, alt, shift) {
                 Ok(handled) => handled,
                 // Typing into a merged table cell: nothing changed; say why in the result, not as a failure.
                 Err(e) => return self.cell_refusal_reply(e),

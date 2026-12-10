@@ -4,9 +4,10 @@
  * worker round trip at a time, with two refinements for the keys that pile up behind a slow commit:
  *  - plain characters typed meanwhile are sent as ONE `text:` key (the engine inserts them as if typed one by
  *    one: same text, same single undo run, caret after the last);
- *  - plain arrow presses on a selected shape are sent as ONE `ArrowX*N` key (N separate nudge edits, N undo steps).
+ *  - arrow presses on a selected shape (plain: nudge, Shift: resize, Alt+Left / Right: rotate) are sent as ONE
+ *    `ArrowX*N` key with the same modifiers (N separate edits, N undo steps).
  * Anything else (Backspace, Enter, shortcuts, IME replays) closes the open run and is queued behind it.
- * An arrow press also moves the shape and its outline at once with CSS `translate`, until the real paint lands.
+ * A plain or Ctrl arrow press also moves the shape and its outline at once with CSS `translate`, until the real paint lands.
  */
 // Slide px per plain / Ctrl arrow press; mirrors NUDGE in rs/crates/nitro-xml-wasm/src/pptx_drag.rs.
 const STEP = 8;
@@ -18,7 +19,7 @@ const CONTROL = /\p{Cc}/u;
  * @param el        the viewer
  * @param inner     sends one key event (the selection-aware per-key path) and resolves its result
  * @param hasSel    true while a text range is selected (the first typed character then replaces it)
- * @param canNudge  true when a plain arrow press nudges the selected shape (select mode)
+ * @param canNudge  true when an arrow press acts on the selected shape (select mode, not text edit)
  */
 export function keyQueue(el, inner, hasSel, canNudge) {
   const sr = el.shadowRoot;
@@ -96,10 +97,13 @@ export function keyQueue(el, inner, hasSel, canNudge) {
 
   const plain = (ev) =>
     typeof ev.key === "string" && ev.key.length === 1 && !CONTROL.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.isComposing && ev.keyCode !== 229;
-  const arrow = (ev) => DIR[ev.key] && !ev.shiftKey && !ev.metaKey && !ev.altKey && canNudge();
+  // Plain / Ctrl arrows nudge, Shift(+Ctrl) arrows resize, Alt+Left / Alt+Right rotate; Alt+Shift and Alt+Up / Down are not ours.
+  const arrow = (ev) =>
+    DIR[ev.key] && !ev.metaKey && canNudge() &&
+    (ev.altKey ? !ev.shiftKey && !ev.ctrlKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight") : true);
 
   const send = async (run) => {
-    if (run.t === "a") return inner({ key: run.n > 1 ? `${run.key}*${run.n}` : run.key, ctrlKey: run.ctrl }, run.mac);
+    if (run.t === "a") return inner({ key: run.n > 1 ? `${run.key}*${run.n}` : run.key, ctrlKey: run.ctrl, shiftKey: run.shift, altKey: run.alt }, run.mac);
     let text = run.text;
     let r;
     // The first character of a run typed over a selection replaces it atomically; the rest follow as one insert.
@@ -132,17 +136,19 @@ export function keyQueue(el, inner, hasSel, canNudge) {
         return chain(() => inner(ev, mac));
       }
       const ctrl = !!ev.ctrlKey;
+      const shift = !!ev.shiftKey;
+      const alt = !!ev.altKey;
       let run = open;
-      if (run && run.t === t && run.mac === mac && (t === "t" || (run.key === ev.key && run.ctrl === ctrl))) {
+      if (run && run.t === t && run.mac === mac && (t === "t" || (run.key === ev.key && run.ctrl === ctrl && run.shift === shift && run.alt === alt))) {
         run.n++;
         run.text += t === "t" ? ev.key : "";
       } else {
-        run = { t, key: ev.key, ctrl, mac, text: t === "t" ? ev.key : "", n: 1, p: null };
+        run = { t, key: ev.key, ctrl, shift, alt, mac, text: t === "t" ? ev.key : "", n: 1, p: null };
         open = run;
         // Nothing in flight: send it right away (a lone key pays no extra wait).
         run.p = chain(() => flush(run));
       }
-      if (t === "a") preview(ev);
+      if (t === "a" && !shift && !alt) preview(ev); // a resize or turn has no cheap preview: the paint shows it
       return run.p;
     },
     /** Run `fn` after every key sent so far has been applied (a caret move must see the typed text). */

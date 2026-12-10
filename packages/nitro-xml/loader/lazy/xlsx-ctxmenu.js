@@ -156,6 +156,48 @@ export function attach(el) {
     if (lines.length) await sizeLines(kind, lines, kind === "col" ? DEFAULT_COL_CHARS : DEFAULT_ROW_PT);
   }
 
+  /** The dialogs and popups of the last rows load with the first use: `call` gets the module. */
+  const asDialog = (call) => () => import("./xlsx-cell-menu-dialogs.js").then((m) => call(m));
+  /** Paste Special…: enabled while the editor holds copied cells, as Excel's is while its clipboard does. */
+  const pasteSpecial = () => ({
+    ...row(
+      "Paste Special…",
+      "home.paste-special",
+      !readOnly() && !!(el._nxpHoldsCells && el._nxpHoldsCells()),
+      readOnly() ? "This document is open read-only." : "There is nothing to paste. Copy cells first.",
+      () => run("home.paste-special"),
+    ),
+    shortcut: "Ctrl+Alt+V",
+  });
+  /**
+   * Excel's last group: Format Cells…, Pick From Drop-down List…, Define Name…, then the link rows. A cell with a link
+   * shows Edit Link…, Open Link and Remove Link in place of Link….
+   */
+  function tailItems(link) {
+    const why = readOnly() ? "This document is open read-only." : "Not available for the current selection.";
+    const write = (label, id, call, shortcut) => ({
+      ...row(label, id, !readOnly(), why, asDialog(call)),
+      ...(shortcut ? { shortcut } : {}),
+    });
+    const links = link
+      ? [
+          write("Edit Link…", "link-edit", (m) => m.openLinkDialog(el), "Ctrl+K"),
+          write("Open Link", "link-open", (m) => m.openLink(el, link)),
+          write("Remove Link", "link-remove", (m) => m.removeLink(el)),
+        ]
+      : [write("Link…", "link-insert", (m) => m.openLinkDialog(el), "Ctrl+K")];
+    return [
+      {
+        ...row("Format Cells…", "format.cells", !readOnly() && usable("format.cells"), readOnly() ? "This document is open read-only." : "Not available for the current selection.", () => run("format.cells")),
+        shortcut: "Ctrl+1",
+      },
+      write("Pick From Drop-down List…", "pick-list", (m) => m.openPickList(el), "Alt+Down"),
+      write("Define Name…", "define-name", (m) => m.openDefineName(el)),
+      "-",
+      ...links,
+    ];
+  }
+
   /** Does the active cell carry a note (its painted red mark)? */
   function activeHasNote() {
     const box = el._nxGridSel && el._nxGridSel.activeBox();
@@ -164,7 +206,7 @@ export function attach(el) {
     return !!cell && !!cell.querySelector(".xg-cm");
   }
 
-  function cellItems(fc) {
+  function cellItems(fc, link) {
     const sort = [
       dataCmd("Sort A to Z", "data.sort-asc"),
       dataCmd("Sort Z to A", "data.sort-desc"),
@@ -201,8 +243,6 @@ export function attach(el) {
       ? [note("Edit Note", "review.edit-note"), note("Delete Note", "review.delete-note"), note("Show/Hide Note", "review.toggle-note")]
       : [note("Insert Note", "review.new-note")];
     // Excel's order: Filter, Sort, then the cell-level rows. Insert Chart is this editor's own row (before Format Cells).
-    // Not offered, because the editor has no command or dialog for them: Paste Special…, Pick From
-    // Drop-down List…, Define Name…, Link.
     return [
       "-",
       { label: "Filter", id: "filter", sub: filter },
@@ -210,14 +250,11 @@ export function attach(el) {
       { label: "Insert Chart", id: "chart", disabled: charts.every((c) => c.disabled), reason: charts[0].reason, sub: charts },
       ...notes,
       "-",
-      {
-        ...row("Format Cells…", "format.cells", !readOnly() && usable("format.cells"), readOnly() ? "This document is open read-only." : "Not available for the current selection.", () => run("format.cells")),
-        shortcut: "Ctrl+1",
-      },
+      ...tailItems(link),
     ];
   }
 
-  function items(kind, fc) {
+  function items(kind, fc, link) {
     const withKey = (r, shortcut) => ({ ...r, shortcut });
     const clip = [
       withKey(cmd("Cut", "home.cut"), "Ctrl+X"),
@@ -240,17 +277,23 @@ export function attach(el) {
         { label: "Unhide", id: "unhide", disabled: !hidden, run: () => unhide(kind) },
       ];
     }
-    return [...clip, "-", cmd("Insert…", "cells.insert"), cmd("Delete…", "cells.delete"), cmd("Clear Contents", "home.clear-contents"), ...cellItems(fc)];
+    return [...clip, pasteSpecial(), "-", cmd("Insert…", "cells.insert"), cmd("Delete…", "cells.delete"), cmd("Clear Contents", "home.clear-contents"), ...cellItems(fc, link)];
+  }
+  /** The link on the active cell (`{address?, location?, tooltip?}`), or null. */
+  async function linkOfCell() {
+    const d = await hostAction(el, "host-link");
+    return d && d.link ? d.link : null;
   }
   const open = async (kind, x, y) => {
     const fc = kind === "cell" ? await filterColumn() : null;
+    const link = kind === "cell" ? await linkOfCell() : null;
     return openMenu({
       root: sr,
       x,
       y,
       label: kind === "row" ? "Row" : kind === "col" ? "Column" : "Cell",
       area: kindOf(kind),
-      items: items(kind, fc),
+      items: items(kind, fc, link),
       fallback: refocus,
       onError: fail,
     });

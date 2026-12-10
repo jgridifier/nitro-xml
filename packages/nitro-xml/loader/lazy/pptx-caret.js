@@ -890,28 +890,30 @@ export function attach(el) {
     if (hit.cell) lastCell = hit.shapeId;
 
     if (detail >= 3) {
-      // Triple-click: select entire shape text
+      // Triple-click: select the paragraph under the pointer, with its paragraph mark (the '\n' that ends it) when a
+      // paragraph follows, as PowerPoint does. Ctrl+A still selects the whole shape's text.
       e.preventDefault();
       const mySeq = ++syncSeq;
       const shapeEl = shapeElOf(hit.shapeId);
       if (!shapeEl) return;
-      let total = 0;
-      for (const para of parasOf(shapeEl)) {
-        for (const span of spansOf(para)) total += cpLen(span.firstChild.data);
-        total += 1; // '\n'
-      }
-      if (total > 0) total -= 1; // no trailing '\n'
-      anchor = { shapeId: hit.shapeId, offset: 0 };
+      const flat = [...shapeTextOf(hit.shapeId)];
+      const at = Math.min(hit.offset, flat.length);
+      let paraStart = at;
+      while (paraStart > 0 && flat[paraStart - 1] !== "\n") paraStart--;
+      let paraEnd = at;
+      while (paraEnd < flat.length && flat[paraEnd] !== "\n") paraEnd++;
+      if (paraEnd < flat.length) paraEnd++; // the paragraph mark
+      anchor = { shapeId: hit.shapeId, offset: paraStart };
       anchorK = null;
-      caret = { shapeId: hit.shapeId, offset: total };
+      caret = { shapeId: hit.shapeId, offset: paraEnd };
       caretK = null;
       setEditing(true); // triple-click selects text: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
       void tracked((async () => {
         const [ra, rc] = await Promise.all([
-          el.shellAction("pptx-caret", `${hit.shapeId}:0`),
-          el.shellAction("pptx-caret", `${hit.shapeId}:${total}`),
+          el.shellAction("pptx-caret", `${hit.shapeId}:${paraStart}`),
+          el.shellAction("pptx-caret", `${hit.shapeId}:${paraEnd}`),
         ]);
         if (syncSeq !== mySeq) return;
         anchorK = ra && ra.k;
@@ -1248,6 +1250,25 @@ export function attach(el) {
       const go = el._nxPptxKeys ? el._nxPptxKeys.order(() => tracked(selectAll())) : tracked(selectAll());
       go.catch((err) => el._fail && el._fail(err));
       return;
+    }
+
+    // Tab / Shift+Tab with no text being edited (nothing selected, or a shape selected, also right after Esc) select the next /
+    // previous shape of the slide in z-order, wrapping round, as PowerPoint does; the engine picks it (`pptx-tab`). A slide with
+    // no shapes, or a selected table (its cells are #1211), leaves Tab alone. F6 still moves focus to the next region.
+    if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && !(editing && caret) && sr.querySelector("[data-element-id]")) {
+      const picked = [...sr.querySelectorAll(".pptx-sel[data-for]")].map((n) => sr.querySelector(`[data-element-id="${CSS.escape(n.dataset.for)}"]`));
+      if (!(picked.length > 0 && picked.every((n) => n && n.getAttribute("data-pptx-kind") === "table"))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const cycle = async () => {
+          const r = await el.shellAction("pptx-tab", e.shiftKey ? "prev" : "next");
+          clearSel(); caret = null; caretK = null; setEditing(false); place(true);
+          el._tick();
+          if (r && r.tab && r.tab.name) (await import("./sr-live.js")).announce(el, r.tab.name);
+        };
+        (el._nxPptxKeys ? el._nxPptxKeys.order(cycle) : cycle()).catch((err) => el._fail && el._fail(err));
+        return;
+      }
     }
 
     // Tab / Shift+Tab and Alt+Shift+Right / Left demote and promote the paragraph, as PowerPoint does, through the

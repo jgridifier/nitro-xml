@@ -23,9 +23,9 @@ use std::sync::Arc;
 use nitro_xml_xlsx::{
     cell_range_json, cell_values_json, clipped_dims, column_display_texts, hyperlink_at,
     load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
-    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
-    visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
-    ViewportRect, WorkbookSlice,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_sheets, search_workbook,
+    visible_cell_text_tsv, visible_cell_text_tsv_dense, visible_sheets_json, FirstView,
+    GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -461,6 +461,11 @@ impl XlsxState {
         bytes: &[u8],
         load: fn(&[u8], &WorkbookSlice, usize) -> Result<ActiveWorksheet, String>,
     ) -> Result<(), String> {
+        // With an edit session every sheet is already in the edit host (the viewer's copy is synced from it):
+        // loading again would re-parse the file as opened over the edits (`materialise_full` in lazy mode).
+        if self.edit.is_some() {
+            return Ok(());
+        }
         let active = self.active;
         let Some(sheet) = self.sheet_ref(active) else {
             return Ok(());
@@ -1820,6 +1825,7 @@ impl XlsxState {
         col_id: Option<u32>,
         any_row: bool,
     ) -> Result<Value, String> {
+        // Without an edit session the file as opened is the model; with one, the host answers below.
         if self.edit.is_none() {
             self.materialise_full(bytes)?;
             self.ensure_sheet_parsed(bytes, sheet_index)?;
@@ -1893,6 +1899,7 @@ impl XlsxState {
         table_id: u32,
         col_id: u32,
     ) -> Result<Value, String> {
+        // Without an edit session the file as opened is the model; with one, the host answers below.
         if self.edit.is_none() {
             self.materialise_full(bytes)?;
             self.ensure_sheet_parsed(bytes, sheet_index)?;
@@ -1950,6 +1957,15 @@ impl XlsxState {
     /// `values`+`blank`, `custom`, or `clear`.
     pub fn view_filter(&mut self, bytes: &[u8], spec: &Value) -> Result<(), String> {
         use nitro_xml_xlsx::edit::filter::{commit_plan, plan_column_filter};
+        // As-opened on purpose: a read-only viewer that was never editable has no edit session, so the file
+        // as opened is its model. A viewer that was edited and then set read-only keeps its session (the host
+        // owns the grid and paints from it), so refuse rather than filter a copy that is not what is shown.
+        if self.edit.is_some() {
+            return Err(
+                "this document was edited in this session: filtering a read-only view is not available for it"
+                    .into(),
+            );
+        }
         self.materialise_full(bytes)?;
         let idx = self.active;
         self.ensure_sheet_parsed(bytes, idx)?;
@@ -2176,6 +2192,16 @@ impl XlsxState {
         row: u32,
         col: u32,
     ) -> Result<Option<Value>, String> {
+        // With an edit session the host holds the current workbook, hyperlinks included: it
+        // answers, and a sheet it lacks is an error (never the file as opened).
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {sheet_index} out of range"))?;
+            return Ok(hyperlink_at(&host.workbook, sheet, sheet_index, row, col));
+        }
         self.materialise_full(bytes)?;
         let workbook = &self.workbook;
         let sheet = self
@@ -2192,6 +2218,17 @@ impl XlsxState {
         query: &str,
         opts: SearchOptions,
     ) -> Result<Value, String> {
+        // With an edit session the host holds the current cells: `materialise_full` re-parses the
+        // file as opened, so Find would miss typed or filled text and still find deleted text.
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            return Ok(search_sheets(
+                &host.workbook,
+                AllSheetsRef::Dense(&host.sheets),
+                query,
+                opts,
+            ));
+        }
         self.materialise_full(bytes)?;
         Ok(search_workbook(&self.workbook, &self.sheets, query, opts))
     }

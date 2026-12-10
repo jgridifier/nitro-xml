@@ -34,6 +34,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.caps | All Caps | — | no |
 | home.delete | Delete | — | no |
 | home.delete-slide | Delete Slide | — | no |
+| home.delete-slides | Delete Slides | — | no |
 | home.double-strike | Double Strikethrough | — | no |
 | home.duplicate | Duplicate | — | no |
 | home.font-color | Font Color | — | no |
@@ -42,6 +43,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.group | Group | — | no |
 | home.grow-font | Grow Font | — | no |
 | home.hide-slide | Hide Slide | — | no |
+| home.hide-slides | Hide Slides | — | no |
 | home.indent | Increase Indent | — | no |
 | home.italic | Italic | — | no |
 | home.layout | Layout | — | no |
@@ -62,9 +64,11 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.underline | Underline | — | no |
 | home.ungroup | Ungroup | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
+| insert.duplicate-slides | Duplicate Slides | — | no |
 | insert.move-slide-down | Move Slide Down | — | no |
 | insert.move-slide-to | Move Slide To | — | no |
 | insert.move-slide-up | Move Slide Up | — | no |
+| insert.move-slides-to | Move Slides To | — | no |
 | insert.picture | Picture | — | no |
 | insert.shape | Shape | — | no |
 | insert.slide | New Slide | — | no |

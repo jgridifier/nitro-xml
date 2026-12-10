@@ -87,10 +87,10 @@ const CHECKS = [
 			await waitMenu(page, 'Cell');
 			const m = await menuRows(page);
 			const labels = m.items.map((i) => (i === '-' ? '-' : i.label)).join('|');
-			const want = 'Cut|Copy|Paste|-|Insert…|Delete…|Clear Contents|-|Filter|Sort|Insert Chart|Insert Note|-|Format Cells…';
+			const want = 'Cut|Copy|Paste|Paste Special…|-|Insert…|Delete…|Clear Contents|-|Filter|Sort|Insert Chart|Insert Note|-|Format Cells…|Pick From Drop-down List…|Define Name…|-|Link…';
 			if (labels !== want) return `cell menu rows: ${labels}`;
 			const keys = Object.fromEntries(m.items.filter((i) => i !== '-' && i.key).map((i) => [i.label, i.key]));
-			if (JSON.stringify(keys) !== JSON.stringify({ Cut: 'Ctrl+X', Copy: 'Ctrl+C', Paste: 'Ctrl+V', 'Format Cells…': 'Ctrl+1' })) return `shortcut hints: ${JSON.stringify(keys)}`;
+			if (JSON.stringify(keys) !== JSON.stringify({ Cut: 'Ctrl+X', Copy: 'Ctrl+C', Paste: 'Ctrl+V', 'Paste Special…': 'Ctrl+Alt+V', 'Format Cells…': 'Ctrl+1', 'Pick From Drop-down List…': 'Alt+Down', 'Link…': 'Ctrl+K' })) return `shortcut hints: ${JSON.stringify(keys)}`;
 			if (m.items.some((i) => i !== '-' && i.label === 'Format Cells…' && i.disabled)) return 'Format Cells… is disabled on an editable cell';
 			await shot(page, 'cell-menu.png');
 			await page.getByRole('menuitem', { name: 'Format Cells…', exact: true }).click();
@@ -112,8 +112,8 @@ const CHECKS = [
 			await page.getByRole('menuitemcheckbox', { name: 'Sum', exact: true }).click();
 			const after = await waitStats(page, (t) => t.includes('Average:') && !t.includes('Sum:'), 'Sum hidden after unticking');
 			if (!after.includes('Count: 6')) return `unticking Sum hid more than Sum: "${after}"`;
-			await page.locator('.sb').click({ button: 'right', position: { x: 500, y: 12 } });
-			await waitMenu(page, 'Customize Status Bar');
+			// The list stays open across ticks (Excel): the next tick needs no second right-click.
+			if ((await menuRows(page))?.label !== 'Customize Status Bar') return 'the Customize Status Bar list closed after one tick';
 			await page.getByRole('menuitemcheckbox', { name: 'Minimum', exact: true }).click();
 			const withMin = await waitStats(page, (t) => t.includes('Min: 4'), 'Min shown after ticking Minimum');
 			if (withMin.includes('Sum:')) return `Sum came back: "${withMin}"`;

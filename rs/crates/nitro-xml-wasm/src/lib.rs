@@ -26,6 +26,7 @@ mod docx_refresh;
 mod docx_review;
 mod sheet_selection_tests;
 
+mod cell_menu_op;
 mod clip_op;
 mod edit_spec;
 mod events;
@@ -49,6 +50,7 @@ mod transport;
 mod word_nav;
 mod xlsx;
 mod xlsx_edit;
+mod xlsx_edit_reads_tests;
 
 pub use handle::{Handle, OoxmlError, Warning};
 

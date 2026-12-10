@@ -127,6 +127,9 @@ pub struct GeometryPatch {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub rotation: Option<f64>,
+    /// `a:xfrm/@flipH` / `@flipV`. A line's end-point drag sets both with its frame.
+    pub flip_horizontal: Option<bool>,
+    pub flip_vertical: Option<bool>,
 }
 
 /// Fields merged into `textStyle`. `None` means leave the current value.
@@ -154,6 +157,9 @@ pub struct NewShape<'a> {
     pub width: f64,
     pub height: f64,
     pub id: Option<&'a str>,
+    /// A line drawn right to left or bottom to top starts at the frame's opposite corner.
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
 }
 
 /// One slide's editable element list (layout/master decorations are not included).
@@ -236,6 +242,11 @@ pub struct EditableElement {
     pub height: f64,
     #[serde(default)]
     pub rotation: f64,
+    /// `a:xfrm/@flipH` / `@flipV`. Omitted from snapshots when unset so an unflipped host keeps its shape.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_horizontal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_vertical: bool,
     /// An explicit geometry edit must materialize an inherited transform on save.
     #[serde(default)]
     pub geometry_dirty: bool,
@@ -382,6 +393,8 @@ impl EditableElement {
             width: 0.0,
             height: 0.0,
             rotation: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
             geometry_dirty: false,
             inherit_geometry: false,
             x_emu: None,
@@ -677,6 +690,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         width: el.width,
         height: el.height,
         rotation: el.rotation.unwrap_or(0.0),
+        flip_horizontal: el.flip_horizontal,
+        flip_vertical: el.flip_vertical,
         geometry_dirty: false,
         inherit_geometry: false,
         x_emu: el.x_emu,
@@ -941,6 +956,8 @@ impl PptxHost {
             patch.height.unwrap_or(el.height),
             patch.rotation.unwrap_or(el.rotation),
         );
+        el.flip_horizontal = patch.flip_horizontal.unwrap_or(el.flip_horizontal);
+        el.flip_vertical = patch.flip_vertical.unwrap_or(el.flip_vertical);
         self.touch(slide_index)
     }
 
@@ -1058,11 +1075,23 @@ impl PptxHost {
         let mut el = EditableElement::blank(id, "shape");
         el.shape_type = Some(shape.shape_type.to_owned());
         el.set_box(shape.x, shape.y, shape.width, shape.height, 0.0);
-        // ElementFactory default solid fill.
-        el.patch_fill(
-            Some(Some(shapes::DEFAULT_SHAPE_FILL.to_owned())),
-            Some("solid"),
-        );
+        el.flip_horizontal = shape.flip_horizontal;
+        el.flip_vertical = shape.flip_vertical;
+        if crate::render::is_open_line_preset(Some(shape.shape_type)) {
+            // PowerPoint's Line has an outline and no fill; with no outline it would not paint at all.
+            el.patch_fill(Some(Some("transparent".to_owned())), Some("none"));
+            el.patch_line(
+                Some(Some(shapes::DEFAULT_LINE_COLOR.to_owned())),
+                Some(shapes::DEFAULT_LINE_WIDTH_PX),
+                None,
+            );
+        } else {
+            // ElementFactory default solid fill.
+            el.patch_fill(
+                Some(Some(shapes::DEFAULT_SHAPE_FILL.to_owned())),
+                Some("solid"),
+            );
+        }
         slide.elements.push(el);
         self.touch(slide_index)
     }

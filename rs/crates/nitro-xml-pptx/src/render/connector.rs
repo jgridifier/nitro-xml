@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/dom/elements/connector.ts; changes in PROVENANCE.md.
 
-use super::connector_geometry::connector_stroke_geometry;
+use super::connector_geometry::{connector_needs_path, connector_stroke_geometry};
 use super::connector_markers::{attach_markers, build_marker_def};
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_inner_markup_stub, set_style};
@@ -31,10 +31,17 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     let h_geom = el.height.max(1.0);
     let w_view = w_geom.round() as i64;
     let h_view = h_geom.round() as i64;
+    // A straight stroke runs between the frame's real corners. A horizontal or vertical line has a zero side,
+    // and stretching it to the SVG's 1px minimum would tilt it by a pixel across its length.
+    let (w_line, h_line) = if connector_needs_path(el.shape_type.as_deref()) {
+        (w_geom, h_geom)
+    } else {
+        (el.width, el.height)
+    };
     let geom = connector_stroke_geometry(
         el.shape_type.as_deref(),
-        w_geom,
-        h_geom,
+        w_line,
+        h_line,
         el.flip_horizontal,
         el.flip_vertical,
         stroke,

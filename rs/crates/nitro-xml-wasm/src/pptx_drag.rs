@@ -9,7 +9,10 @@
 //! marquee instead: selection state lives here, so the rubber band and the final selection do too.
 
 use nitro_xml_pptx::editor::{align::aabb, guides::snap_move};
-use nitro_xml_pptx::render::{handle_centers, rotate_about, Guide, SelectionBox, RESIZE_HANDLES};
+use nitro_xml_pptx::render::{
+    constrain_to_45_degrees, handle_centers, line_box_from_end_points, line_end_points,
+    rotate_about, Guide, SelectionBox, RESIZE_HANDLES,
+};
 use serde_json::json;
 
 use crate::events::{MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
@@ -31,6 +34,8 @@ const SNAP_DEG: f64 = 15.0;
 enum Kind {
     Move,
     Resize(&'static str),
+    /// One end (`start` or `end`) of a straight line moves; the other stays where it is.
+    LineEnd(&'static str),
     Rotate,
     /// Rubber-band selection from a press on empty slide or desk.
     Marquee,
@@ -80,14 +85,7 @@ impl PptxState {
         let active = self.active;
         let slide = self.pres.slide(active).ok()?;
         let el = slide.elements.iter().find(|e| e.id == id)?;
-        Some(SelectionBox {
-            id: el.id.clone(),
-            x: el.x,
-            y: el.y,
-            width: el.width,
-            height: el.height,
-            rotation: el.rotation.unwrap_or(0.0),
-        })
+        Some(SelectionBox::of(el))
     }
 
     /// Snap offset and guides for moving `orig` by `(dx, dy)` against the other top-level shapes.
@@ -187,10 +185,10 @@ impl PptxState {
             if let Some(b) = self.box_of(&id) {
                 for (name, cx, cy) in handle_centers(&b, scale) {
                     if (sx - cx).hypot(sy - cy) * scale <= HANDLE_HIT_PX {
-                        let kind = if name == "rot" {
-                            Kind::Rotate
-                        } else {
-                            Kind::Resize(name)
+                        let kind = match name {
+                            "rot" => Kind::Rotate,
+                            "start" | "end" => Kind::LineEnd(name),
+                            _ => Kind::Resize(name),
                         };
                         self.drag = Some(Drag {
                             angle0: deg_at(&b, sx, sy),
@@ -314,6 +312,7 @@ impl PptxState {
                 }]
             }
             Kind::Resize(name) => vec![resized(&d.orig[0], name, px, py, shift)],
+            Kind::LineEnd(name) => vec![dragged_line_end(&d.orig[0], name, (px, py), shift)],
         };
         self.drag = Some(d);
         true
@@ -392,6 +391,24 @@ impl PptxState {
     }
 }
 
+/// The line `o` with its `start` or `end` dragged to slide point `to`; the other end stays put. With
+/// `constrain` the dragged end snaps to a 45-degree ray out of the fixed end (Shift, as in PowerPoint).
+fn dragged_line_end(o: &SelectionBox, name: &str, to: (f64, f64), constrain: bool) -> SelectionBox {
+    let (start, end) = line_end_points(o);
+    let moves_start = name == "start";
+    let fixed = if moves_start { end } else { start };
+    let moved = if constrain {
+        constrain_to_45_degrees(fixed, to)
+    } else {
+        to
+    };
+    if moves_start {
+        line_box_from_end_points(&o.id, moved, fixed)
+    } else {
+        line_box_from_end_points(&o.id, fixed, moved)
+    }
+}
+
 /// New box for dragging resize handle `name` to slide point `(px, py)`. The opposite edge
 /// (or corner) stays where it is on the slide, also when the shape is rotated.
 fn resized(o: &SelectionBox, name: &str, px: f64, py: f64, keep_aspect: bool) -> SelectionBox {
@@ -432,6 +449,9 @@ fn resized(o: &SelectionBox, name: &str, px: f64, py: f64, keep_aspect: bool) ->
         width: w,
         height: h,
         rotation: o.rotation,
+        flip_horizontal: o.flip_horizontal,
+        flip_vertical: o.flip_vertical,
+        end_point_handles: o.end_point_handles,
     }
 }
 
@@ -456,6 +476,16 @@ fn geometry_spec(slide: usize, o: &SelectionBox, l: &SelectionBox, kind: Kind) -
         Kind::Rotate => {
             m.insert("rotation".into(), l.rotation.into());
         }
+        Kind::LineEnd(_) => {
+            // The frame turns upright and the flips say which corner each end sits on: one edit, one undo step.
+            m.insert("x".into(), l.x.into());
+            m.insert("y".into(), l.y.into());
+            m.insert("width".into(), l.width.into());
+            m.insert("height".into(), l.height.into());
+            m.insert("rotation".into(), l.rotation.into());
+            m.insert("flipH".into(), l.flip_horizontal.into());
+            m.insert("flipV".into(), l.flip_vertical.into());
+        }
         Kind::Marquee => return None,
     }
     (o != l).then(|| spec.to_string())
@@ -476,6 +506,9 @@ mod tests {
             width: 200.0,
             height: 80.0,
             rotation: 30.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            end_point_handles: false,
         };
         let (cx, cy) = (o.x + 100.0, o.y + 40.0);
         let corner = |b: &SelectionBox, fx: f64, fy: f64| {
@@ -493,6 +526,93 @@ mod tests {
         assert!((a0.0 - a1.0).abs() < 1e-6 && (a0.1 - a1.1).abs() < 1e-6);
         let (b1x, b1y) = corner(&n, 1.0, 1.0);
         assert!((b1x - tx).abs() < 1e-6 && (b1y - ty).abs() < 1e-6);
+    }
+
+    #[test]
+    fn catches_line_end_drag_leaving_the_frame_or_flips_stale_or_taking_two_undo_steps() {
+        // Catches: dragging a line's end handle past its other end saving the new frame without the flips (the
+        // line comes back on the old diagonal), keeping a stale rotation, or needing more than one Ctrl+Z.
+        let bytes = include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut h = crate::handle::Handle::new(bytes.to_vec());
+        h.open_document("slides.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let spec = r#"{"command":"insert.shape","shapeType":"line","x":100,"y":100,"width":200,"height":120}"#;
+        h.pptx
+            .as_mut()
+            .unwrap()
+            .apply_raw_edit(spec)
+            .expect("insert line");
+        let line_box = |h: &crate::handle::Handle| {
+            let edit = h.pptx.as_ref().unwrap().edit.as_ref().unwrap();
+            let el = edit.session.host.slides[0]
+                .elements
+                .iter()
+                .find(|e| e.shape_type.as_deref() == Some("line"))
+                .expect("line");
+            (
+                el.id.clone(),
+                el.x,
+                el.y,
+                el.width,
+                el.height,
+                el.rotation,
+                el.flip_horizontal,
+                el.flip_vertical,
+            )
+        };
+        let (id, ..) = line_box(&h);
+        let before = h.save_document().expect("save before");
+        let depth = undo_depth(&h);
+        // The drag names the line as the painted deck does, which differs from the session's id for a shape
+        // added this session: the commit must find it anyway.
+        h.refresh_office_view().expect("repaint");
+        let painted = {
+            let pptx = h.pptx.as_mut().unwrap();
+            let slide = pptx.pres.slide(0).expect("slide");
+            let el = slide
+                .elements
+                .iter()
+                .find(|e| e.shape_type.as_deref() == Some("line"))
+                .expect("painted line");
+            SelectionBox::of(el)
+        };
+        assert_ne!(
+            painted.id, id,
+            "the painted and session ids agree: nothing to translate"
+        );
+        assert!(
+            painted.end_point_handles,
+            "a painted line has no end handles"
+        );
+        let start = SelectionBox {
+            x: 100.0,
+            y: 100.0,
+            width: 200.0,
+            height: 120.0,
+            ..painted
+        };
+        // The end (bottom-right) goes past the start, to the up-left: the frame is rebuilt and both flips set.
+        let live = dragged_line_end(&start, "end", (40.0, 60.0), false);
+        let spec = geometry_spec(0, &start, &live, Kind::LineEnd("end")).expect("moved");
+        h.pptx.as_mut().unwrap().pending_edits = vec![spec];
+        crate::pptx::process_frame(&mut h);
+        assert!(h.geometry_error.is_none(), "commit failed");
+        assert_eq!(
+            line_box(&h),
+            (id.clone(), 40.0, 60.0, 60.0, 40.0, 0.0, true, true)
+        );
+        assert_eq!(undo_depth(&h), depth + 1, "not one history step");
+        let after = h.save_document().expect("save after");
+        assert_ne!(after, before);
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(h.save_document().expect("undone"), before, "undo");
+        assert_eq!(
+            line_box(&h),
+            (id.clone(), 100.0, 100.0, 200.0, 120.0, 0.0, false, false)
+        );
+        h.shell_action("cmd", "edit.redo").expect("redo");
+        assert_eq!(h.save_document().expect("redone"), after, "redo");
     }
 
     /// Two shapes on slide 0, both selected, and their current boxes.

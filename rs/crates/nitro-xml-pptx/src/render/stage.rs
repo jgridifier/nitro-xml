@@ -56,9 +56,21 @@ pub fn paint_slide_stage<I: StringIntern>(
     for (i, el) in slide.elements.iter().enumerate() {
         // A shape mid-drag is painted as usual inside a zero-size wrapper that carries the preview
         // transform; the commit repaints it at its new geometry without the wrapper in the same frame.
-        let preview = live
-            .iter()
-            .find(|l| l.id == el.id)
+        let live_box = live.iter().find(|l| l.id == el.id);
+        // A line is repainted at the live geometry: a scale preview cannot turn it onto another corner (flips).
+        if let Some(l) = live_box.filter(|l| l.end_point_handles) {
+            let mut moved = el.clone();
+            moved.x = l.x;
+            moved.y = l.y;
+            moved.width = l.width;
+            moved.height = l.height;
+            moved.rotation = Some(l.rotation);
+            moved.flip_horizontal = l.flip_horizontal;
+            moved.flip_vertical = l.flip_vertical;
+            paint_element(ctx, &moved, STAGE_ROOT_ID);
+            continue;
+        }
+        let preview = live_box
             .and_then(|l| selection::preview_transform(&selection::SelectionBox::of(el), l));
         let Some(matrix) = preview else {
             paint_element(ctx, el, STAGE_ROOT_ID);

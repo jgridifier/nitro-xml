@@ -1466,6 +1466,16 @@ export function attach(el) {
     },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
+    /**
+     * Runs `fn` as the next link of the input chain, once every earlier press, key and sync has reached the engine. Every key
+     * and shell action made after this call waits for `fn` to finish, so a Name Box go-to (whose engine call may be slow)
+     * is heard by the engine before the input typed or clicked after it. `fn` must not wait on the chain itself.
+     */
+    chain: (fn) => {
+      const link = state.syncPending.then(fn);
+      state.syncPending = link.then(() => {}, () => {});
+      return link;
+    },
     /** The cell under a client point as `{ row, col }` (clamped into the grid), or null off the cells. */
     cellAt: (clientX, clientY) => {
       if (!readGridMetrics()) return null;

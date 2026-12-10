@@ -638,3 +638,25 @@ fn catches_deleting_the_source_sheet_losing_the_rules_pasted_from_it() {
     let host = XlsxHost::open(&saved).expect("reopen");
     assert_eq!(expression_rules(&host, 0), ["D2:D4|E2>5"]);
 }
+
+#[test]
+fn catches_undone_paste_leaving_the_sheet_marked_as_having_edited_conditional_formats() {
+    // Catches: #778, Ctrl+V then Undo, then Ctrl+X / Ctrl+V of cells under a file's conditional format refused with
+    // "conditional formats were edited in this session": the paste authored the rule, undo emptied its edits but the
+    // sheet stayed marked, so the cut-paste, a drag-move and row inserts of that sheet were refused for good.
+    let (bytes, mut s) = markup_session();
+    let clip = copy(&s, "B4:B6");
+    paste(&mut s, &clip, "all", "D4").expect("paste");
+    history(&mut s, "edit.undo");
+    assert_eq!(rules(s.host()), ["B2:B10"], "the undo takes the rule back");
+    mv(&mut s, "B2:B3", "H2").expect("the sheet is back to the file's own conditional formats");
+    s.apply_raw("insertRows", json!({ "sheet": 0, "at": 0, "count": 1 }))
+        .expect("and so is a shift");
+    let saved = s.save(&bytes).expect("save");
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    assert!(
+        !rules(&reopened).is_empty(),
+        "the rules survive the save: {:?}",
+        rules(&reopened)
+    );
+}

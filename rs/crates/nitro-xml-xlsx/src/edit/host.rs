@@ -592,18 +592,25 @@ impl XlsxHost {
         {
             return Err("This sheet has conditional formats moved from another sheet in this session, and they cannot be edited yet. Save and reopen the file first.".into());
         }
+        // With no edit in force (none yet, or all undone) the model as it stands is the base: cell moves may have changed it.
         let base = match self.cf_base.get(&id) {
-            Some(base) => base.clone(),
-            None => sheet.conditional_formats.clone(),
+            Some(base) if self.cf_authored(id) => base.clone(),
+            _ => sheet.conditional_formats.clone(),
         };
         let mut ops = self.cf_ops.get(&id).cloned().unwrap_or_default();
         ops.push(op);
         let blocks = cf_author::apply_ops(&base, &ops)?;
-        self.cf_base.entry(id).or_insert(base);
+        self.cf_base.insert(id, base);
         self.cf_ops.insert(id, ops);
         self.sheet_mut(index)?.conditional_formats = blocks;
         self.dirty_sheets.insert(index);
         Ok(())
+    }
+
+    /// Whether authored conditional-format edits are in force on the sheet `id`. A sheet whose edits were all undone
+    /// keeps its (empty) entries but is back to its own markup, so cell moves and shifts may carry its rules again.
+    pub fn cf_authored(&self, id: u32) -> bool {
+        self.cf_ops.get(&id).is_some_and(|ops| !ops.is_empty())
     }
 
     /// What a multi-step conditional-format command must put back if one of its steps is refused.

@@ -274,10 +274,7 @@ pub(super) fn moved_cf_dv_cross(host: &XlsxHost, spec: &MoveSpec) -> Result<Vec<
         if !(changed_cf || changed_dv) {
             continue;
         }
-        if changed_cf
-            && (host.cf_base.contains_key(&sheet.sheet_id)
-                || host.cf_ops.contains_key(&sheet.sheet_id))
-        {
+        if changed_cf && host.cf_authored(sheet.sheet_id) {
             return Err(refuse(
                 "move_cells_cfdv_authored",
                 "You can't do that here: this sheet's conditional formats were edited in this session and would not follow the cells. Save and reopen the file first.",
@@ -397,7 +394,7 @@ pub(super) fn copied_cf_cross(
     if cfs == to.conditional_formats {
         return Ok(None);
     }
-    let authored = |id: u32| host.cf_base.contains_key(&id) || host.cf_ops.contains_key(&id);
+    let authored = |id: u32| host.cf_authored(id);
     if (imports && authored(from.sheet_id)) || authored(to.sheet_id) {
         return Err(refuse(
             "paste_cells_cf_authored",

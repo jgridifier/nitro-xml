@@ -444,7 +444,7 @@ export function attach(el) {
   };
   const a1 = (r, c) => colName(c) + (r + 1);
   /** The engine's `moveCells` (one undo step): `rg` of `sheet` lands with its top-left cell on `row`, `col` of `toSheet`. True when moved; a refusal changed nothing and is said (the engine's own message). */
-  const moveEngine = async (sheet, rg, toSheet, row, col) => {
+  const moveEngine = async (sheet, rg, toSheet, row, col, title = "Move") => {
     const d = el.document;
     if (!d || !d.applyEdit) return false;
     let last;
@@ -452,7 +452,7 @@ export function attach(el) {
       last = await d.applyEdit(JSON.stringify({ command: "moveCells", sheet, toSheet, range: `${a1(rg.r0, rg.c0)}:${a1(rg.r1, rg.c1)}`, row, col }));
     } catch (e) {
       // Whatever the engine refuses (a PivotTable, a merge, a comment, ...) is its answer: shown, never swallowed.
-      await refused(e, "Move");
+      await refused(e, title);
       return false;
     }
     adoptPatch(last);
@@ -464,7 +464,7 @@ export function attach(el) {
     // Pasting a cut onto itself does nothing (and is not an edit).
     if (cut.sheet === toSheet && rg.r0 === row && rg.c0 === col) return void dropCut(false);
     // A refused move changed nothing: the cut stays pending.
-    if (!(await moveEngine(cut.sheet, rg, toSheet, row, col))) return;
+    if (!(await moveEngine(cut.sheet, rg, toSheet, row, col, "Paste"))) return;
     dropCut(false);
     lastCells = lastCells && { ...lastCells, cut: true }; // a second Paste writes the cells as they are
   };

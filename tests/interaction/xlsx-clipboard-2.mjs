@@ -410,6 +410,32 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.cut-paste-refused-says-why-and-changes-nothing',
+		// Catches: a refused Ctrl+X / Ctrl+V (the engine would not move the cells) that shows nothing, so the paste looks like it did nothing; or one that leaves the cells half moved.
+		fn: async (page) => {
+			// B2 cut, pasted onto A3, a cell of the merged A3:B3: the engine refuses to cover half a merge.
+			await select(page, [1, 1], [1, 1]);
+			await page.keyboard.press('Control+x');
+			await step('the cut is marked', pollUntil(page, () => !!document.querySelector('nitro-xlsx')._nxCut, null, (v) => v === true, { timeout: TIMEOUT, label: 'the cut is marked' }));
+			await click(page, 0, 2);
+			await page.keyboard.press('Control+v');
+			await step('the refusal is shown', waitPresent(page, 'name-box-alert', true));
+			const said = await page.evaluate(() => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				return { text: sr.querySelector('[data-testid="name-box-alert-text"]').textContent, box: sr.querySelector('[data-testid="name-box-alert"]').textContent };
+			});
+			if (!/merged cell/i.test(said.text)) return `the message is ${JSON.stringify(said.text)}`;
+			if (!said.box.includes('Paste')) return `the box is not titled Paste: ${JSON.stringify(said.box)}`;
+			await page.locator('[data-testid="name-box-alert-ok"]').click();
+			await step('the message closes', waitPresent(page, 'name-box-alert', false));
+			if ((await shown(page, 'B2')) !== '3.00') return `B2 shows ${await shown(page, 'B2')} after the refusal`;
+			if ((await shown(page, 'A3')) !== 'wide') return `A3 shows ${await shown(page, 'A3')} after the refusal`;
+			const e = await errors(page);
+			if (!e.some((x) => x.code === 'move_cells_merge')) return `the host was not told: ${JSON.stringify(e)}`;
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxClipboard2Checks(browserNames) {

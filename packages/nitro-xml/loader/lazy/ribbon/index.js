@@ -26,6 +26,7 @@ import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
 import { attachTableGallery } from "./table-gallery.js";
 import { attachShapeGallery } from "./shape-gallery.js";
+import { attachTablePicker } from "./table-picker.js";
 import { attachFontList } from "./font-list.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
@@ -265,6 +266,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const shapes =
     o.format === "pptx" && edit && full
       ? attachShapeGallery({ root, el: o.el, place: (kind, now) => place(kind, now), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      : null;
+  // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
+  const tablePick =
+    o.format === "pptx" && edit && full
+      ? attachTablePicker({ root, el: o.el, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const pickers =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
@@ -665,6 +671,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t));
+      if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
@@ -745,6 +752,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     layouts && layouts.close();
     tables && tables.close();
     shapes && shapes.close();
+    tablePick && tablePick.close();
     fontList && fontList.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
@@ -770,6 +778,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
+    // A value menu (Line Spacing) shows what the text selection's paragraphs hold: the engine reads that off the
+    // selection, which only the caret layer knows, so it is asked as the menu opens and the checks follow its answer.
+    const refresh = it.m.some((m) => m.chk) && o.el._nxPptxRefreshSelectionState;
+    if (refresh) {
+      refresh().then(
+        () => {
+          if (dm.hidden || dm._for !== btn) return;
+          dm.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", mode(it.m[i])));
+        },
+        (e) => o.el._emitError(e),
+      );
+    }
     const r = (btn.closest(".fb") || btn).getBoundingClientRect();
     const b = root.getBoundingClientRect();
     dm.style.left = r.left - b.left + "px";
@@ -928,6 +948,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     layouts && layouts.close();
     tables && tables.close();
     shapes && shapes.close();
+    tablePick && tablePick.close();
     fontList && fontList.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
@@ -1644,9 +1665,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       fontBoxes && fontBoxes.destroy();
       fontList && fontList.destroy();
       shapes && shapes.destroy();
+      tables && tables.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
-      tables && tables.destroy();
+      tablePick && tablePick.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

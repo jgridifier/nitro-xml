@@ -12,6 +12,8 @@ use nitro_xml_xlsx::edit::replay_formula_checkpoints;
 use nitro_xml_xlsx::formula::fns::registered_functions;
 
 fn main() {
+    // The editor-recalc gate compares against the reference engine's fixed test clock.
+    let _clock = nitro_xml_xlsx::pin_harness_clock();
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--names") {
         for (name, category) in registered_functions() {

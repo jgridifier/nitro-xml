@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, WorkbookSlice};
 use crate::sheet_access::used_range;
+use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
 
 /// CSS pixels per inch.
@@ -288,8 +289,31 @@ fn split_axis(start: u32, end: u32, avail: i32, size: impl Fn(u32) -> i32) -> Ve
     runs
 }
 
+/// The last row and column any drawing reaches (the cell under its bottom-right pixel), at 100%.
+fn drawings_end(sheet: &ActiveWorksheet) -> Option<CellAddress> {
+    if sheet.drawings.is_empty() {
+        return None;
+    }
+    let metrics = create_grid_metrics(
+        sheet,
+        GridMetricsOptions {
+            zoom: Some(100.0),
+            ignore_freeze: true,
+            ..GridMetricsOptions::default()
+        },
+    );
+    let mut end = CellAddress { row: 0, col: 0 };
+    for drawing in &sheet.drawings {
+        let b = anchor_to_pixel_box(drawing.anchor(), &metrics);
+        end.col = end.col.max(metrics.col_at(b.x + b.w - 1));
+        end.row = end.row.max(metrics.row_at(b.y + b.h - 1));
+    }
+    Some(end)
+}
+
 /// The range to print: the print area when the sheet has one, else A1 to the last used cell
-/// (what Excel prints). A sheet with nothing on it has nothing to print.
+/// (what Excel prints), widened to take in every drawing (chart, picture, shape). A sheet with
+/// nothing on it has nothing to print.
 pub fn print_range(
     sheet: &ActiveWorksheet,
     print_area: Option<&CellRange>,
@@ -297,13 +321,21 @@ pub fn print_range(
     if let Some(area) = print_area {
         return Ok(area.clone());
     }
-    let used = used_range(sheet).ok_or_else(|| {
-        PrintError::new(
-            "print_empty",
-            format!("sheet \"{}\" has nothing to print", sheet.name),
-        )
-    })?;
-    let mut end = used.end;
+    let drawings = drawings_end(sheet);
+    let mut end = match (used_range(sheet), drawings) {
+        (Some(used), _) => used.end,
+        (None, Some(end)) => end,
+        (None, None) => {
+            return Err(PrintError::new(
+                "print_empty",
+                format!("sheet \"{}\" has nothing to print", sheet.name),
+            ))
+        }
+    };
+    if let Some(d) = drawings {
+        end.row = end.row.max(d.row);
+        end.col = end.col.max(d.col);
+    }
     for m in &sheet.merges {
         end.row = end.row.max(m.end.row);
         end.col = end.col.max(m.end.col);
@@ -492,6 +524,90 @@ mod tests {
         let sizes = [0, 20, 20, 0, 0, 20, 500, 20];
         let runs = split_axis(0, 7, 45, |i| sizes[i as usize]);
         assert_eq!(runs, vec![(1, 4), (5, 5), (6, 6), (7, 7)]);
+    }
+
+    fn sheet_with_drawing(to: crate::model::DrawingMarker) -> ActiveWorksheet {
+        use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
+        let mut sheet = ActiveWorksheet {
+            name: "S".into(),
+            sheet_id: 1,
+            state: crate::model::SheetState::Visible,
+            part_name: None,
+            default_row_height: 15.0,
+            default_col_width: None,
+            format: None,
+            view: crate::sheet_props::default_sheet_view(),
+            columns: Vec::new(),
+            merges: Vec::new(),
+            row_info: Default::default(),
+            cell_store: None,
+            cells: Vec::new(),
+            cell_pos: Default::default(),
+            data_validations: Vec::new(),
+            notes: Vec::new(),
+            hyperlinks: Vec::new(),
+            ext_lst: Vec::new(),
+            sparkline_groups: Vec::new(),
+            drawings: Vec::new(),
+            conditional_formats: Vec::new(),
+            auto_filter: None,
+            pivot_tables: Vec::new(),
+            tables: Vec::new(),
+            dimension: None,
+        };
+        sheet.push_cell(crate::model::DumpCell {
+            row: 0,
+            col: 0,
+            value: crate::model::DumpCellValue::Number(1.0),
+            type_tag: None,
+            formula: None,
+            style_id: None,
+            ext: None,
+        });
+        sheet.drawings.push(DrawingObject::Unsupported {
+            anchor: DrawingAnchor {
+                from: DrawingMarker {
+                    row: 4,
+                    col: 12,
+                    row_offset: 0,
+                    col_offset: 0,
+                },
+                to: Some(to),
+                ext: None,
+                edit_as: Default::default(),
+            },
+            description: "chart".into(),
+        });
+        sheet
+    }
+
+    #[test]
+    fn print_range_takes_in_a_drawing_beyond_the_cells() {
+        // Catches: a chart right of or below the data being cut from the printout, because the print range
+        // stopped at the last used cell; and a drawing that ends exactly on a cell edge printing an extra
+        // blank row and column.
+        use crate::model::DrawingMarker;
+        let marker = |row, col, row_offset, col_offset| DrawingMarker {
+            row,
+            col,
+            row_offset,
+            col_offset,
+        };
+        let sheet = sheet_with_drawing(marker(30, 15, 9_525, 9_525));
+        let range = print_range(&sheet, None).unwrap();
+        assert_eq!(
+            (range.end.row, range.end.col),
+            (30, 15),
+            "reaches into the cell"
+        );
+        let sheet = sheet_with_drawing(marker(30, 15, 0, 0));
+        let range = print_range(&sheet, None).unwrap();
+        assert_eq!(
+            (range.end.row, range.end.col),
+            (29, 14),
+            "ends on the cell edge"
+        );
+        assert_eq!(range.start, CellAddress { row: 0, col: 0 });
     }
 
     #[test]

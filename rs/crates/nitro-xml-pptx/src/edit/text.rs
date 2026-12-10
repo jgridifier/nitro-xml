@@ -439,15 +439,61 @@ pub fn paragraph_bullet_kinds(el: &EditableElement) -> Vec<&'static str> {
         .collect()
 }
 
-/// The kind the Bullets (`bullet`) or Numbering (`numbered`) button sets: the button is a toggle, so when every
-/// paragraph already shows that kind (its own or inherited) it turns the list off.
-pub fn toggled_bullet_kind(el: &EditableElement, pressed: &'static str) -> &'static str {
+/// What the paragraphs `from..=to` show as their list marker, for a range counted from the shape's own flat text (the
+/// number of `\n` before each end of the selection, which cannot pass the last paragraph). Unlike
+/// [`touched_bullet_kinds`], which validates a range a host sent, this has no error case.
+pub fn paragraph_kinds_between(el: &EditableElement, from: u32, to: u32) -> Vec<&'static str> {
     let kinds = paragraph_bullet_kinds(el);
-    if !kinds.is_empty() && kinds.iter().all(|k| *k == pressed) {
-        "none"
-    } else {
-        pressed
+    debug_assert!(
+        from <= to && (to as usize) < kinds.len(),
+        "paragraphs {from}..={to} counted from the shape's own text are inside its {} paragraph(s)",
+        kinds.len()
+    );
+    kinds
+        .into_iter()
+        .skip(from as usize)
+        .take((to.saturating_sub(from) + 1) as usize)
+        .collect()
+}
+
+/// What paragraphs `from..=to` show as their list marker (every paragraph when none is named). A range the text does
+/// not have is refused, never clamped.
+pub fn touched_bullet_kinds(
+    el: &EditableElement,
+    from: Option<u32>,
+    to: Option<u32>,
+) -> Result<Vec<&'static str>, String> {
+    let kinds = paragraph_bullet_kinds(el);
+    match (from, to) {
+        (None, None) => Ok(kinds),
+        (Some(from), Some(to)) if from <= to && (to as usize) < kinds.len() => {
+            Ok(kinds[from as usize..=to as usize].to_vec())
+        }
+        (Some(from), Some(to)) => Err(format!(
+            "paragraphs {from}..={to} are outside the shape's {} paragraph(s)",
+            kinds.len()
+        )),
+        _ => Err("fromParagraph and toParagraph go together".into()),
     }
+}
+
+/// The kind the Bullets (`bullet`) or Numbering (`numbered`) button sets on paragraphs `from..=to` (all when none is
+/// named): the button is a toggle, so when every one of them already shows that kind (its own or inherited) it turns
+/// the list off, otherwise it turns it on for all of them.
+pub fn toggled_bullet_kind(
+    el: &EditableElement,
+    pressed: &'static str,
+    from: Option<u32>,
+    to: Option<u32>,
+) -> Result<&'static str, String> {
+    let kinds = touched_bullet_kinds(el, from, to)?;
+    Ok(
+        if !kinds.is_empty() && kinds.iter().all(|k| *k == pressed) {
+            "none"
+        } else {
+            pressed
+        },
+    )
 }
 
 fn toggle_paragraph(
@@ -907,7 +953,7 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
         Command::stub("setShapeLineSpacing", "setShapeLineSpacing").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
-            // With `spacingPct` the value is set (on `paragraphIndex`, else every paragraph); without it the
+            // With `spacingPct` the value is set (on `paragraphIndex`, or `fromParagraph..=toParagraph`, else every paragraph); without it the
             // embedded toolbar's button cycles the first paragraph.
             match args.get("spacingPct") {
                 None => h
@@ -924,25 +970,30 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
                                     .to_owned(),
                             )
                         })?;
-                    let paragraph = match args.get("paragraphIndex") {
-                        None | Some(serde_json::Value::Null) => None,
-                        Some(p) => Some(
-                            p.as_u64()
-                                .and_then(|n| u32::try_from(n).ok())
-                                .ok_or_else(|| {
-                                    map_err(
-                                        "setShapeLineSpacing paragraphIndex must be a paragraph number"
-                                            .to_owned(),
-                                    )
-                                })?,
-                        ),
+                    let number = |key: &str| match args.get(key) {
+                        None | Some(serde_json::Value::Null) => Ok(None),
+                        Some(p) => p
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .map(Some)
+                            .ok_or_else(|| {
+                                map_err(format!(
+                                    "setShapeLineSpacing {key} must be a paragraph number"
+                                ))
+                            }),
+                    };
+                    // One paragraph (`paragraphIndex`) or the paragraphs `fromParagraph..=toParagraph`.
+                    let (from, to) = match number("paragraphIndex")? {
+                        Some(p) => (Some(p), Some(p)),
+                        None => (number("fromParagraph")?, number("toParagraph")?),
                     };
                     h.set_line_spacing(
                         slide,
                         arg_id(args),
                         arg_u32_opt(args, "elementIndex"),
                         pct,
-                        paragraph,
+                        from,
+                        to,
                     )
                     .map_err(map_err)?;
                 }
@@ -1128,12 +1179,13 @@ pub fn paragraph_line_spacings(segments: &[TextSegmentSnap]) -> Vec<Option<i32>>
         .collect()
 }
 
-/// The line spacing the text agrees on, as a multiple of single spacing: the caret's paragraph when `paragraph` is
-/// given, else every paragraph. `None` when a paragraph has no authored value (it inherits) or they differ.
-pub fn shared_line_spacing(el: &EditableElement, paragraph: Option<u32>) -> Option<f64> {
+/// The line spacing the text agrees on, as a multiple of single spacing: paragraphs `from..=to` when `paragraphs` is
+/// given (the ones the caret or selection touches), else every paragraph. `None` when a paragraph has no authored value
+/// (it inherits), they differ, or the range is not in the text.
+pub fn shared_line_spacing(el: &EditableElement, paragraphs: Option<(u32, u32)>) -> Option<f64> {
     let all = paragraph_line_spacings(&el.text_segments);
-    let mine: Vec<Option<i32>> = match paragraph {
-        Some(p) => vec![*all.get(p as usize)?],
+    let mine: Vec<Option<i32>> = match paragraphs {
+        Some((from, to)) => all.get(from as usize..=to as usize)?.to_vec(),
         None => all,
     };
     let first = (*mine.first()?)?;
@@ -1142,12 +1194,13 @@ pub fn shared_line_spacing(el: &EditableElement, paragraph: Option<u32>) -> Opti
         .then(|| f64::from(first) / f64::from(LINE_SINGLE_PCT))
 }
 
-/// Set `a:lnSpc/a:spcPct` (`pct`, 100000 = single) on one paragraph, or on every paragraph when `paragraph` is `None`.
-/// Refuses a paragraph the text does not have.
+/// Set `a:lnSpc/a:spcPct` (`pct`, 100000 = single) on paragraphs `from..=to`, or on every paragraph when none is named.
+/// Refuses a range the text does not have.
 pub fn set_paragraph_spacing(
     el: &mut EditableElement,
     pct: i32,
-    paragraph: Option<u32>,
+    from: Option<u32>,
+    to: Option<u32>,
 ) -> Result<(), String> {
     if !has_text_properties(el) {
         return Err("element has no text".into());
@@ -1156,18 +1209,18 @@ pub fn set_paragraph_spacing(
         el.text_segments.push(TextSegmentSnap::default());
     }
     let count = content_runs(&el.text_segments).len();
-    if let Some(p) = paragraph {
-        if p as usize >= count {
-            return Err(format!(
-                "paragraph {p} out of range: the text has {count} paragraphs"
-            ));
-        }
+    let (lo, hi) = match (from, to) {
+        (None, None) => (0, count - 1),
+        (Some(from), Some(to)) => (from as usize, to as usize),
+        _ => return Err("fromParagraph and toParagraph go together".into()),
+    };
+    if lo > hi || hi >= count {
+        return Err(format!(
+            "paragraphs {lo}..={hi} are outside the text's {count} paragraph(s)"
+        ));
     }
     // Back to front, so a carrier inserted for a paragraph without one leaves the earlier ones where they are.
-    for index in (0..count).rev() {
-        if paragraph.is_some_and(|p| p as usize != index) {
-            continue;
-        }
+    for index in (lo..=hi).rev() {
         let paras = content_runs(&el.text_segments);
         match paragraph_carrier(&el.text_segments, &paras[index]) {
             Some(i) => el.text_segments[i].line_spacing_pct = Some(pct),
@@ -1205,19 +1258,20 @@ fn paragraph_start(segments: &[TextSegmentSnap], index: usize) -> usize {
 }
 
 impl PptxHost {
-    /// `setShapeLineSpacing` with a value: set it on the given paragraph, or on all of them.
+    /// `setShapeLineSpacing` with a value: set it on paragraphs `from..=to`, or on all of them.
     pub fn set_line_spacing(
         &mut self,
         slide_index: u32,
         element_id: Option<&str>,
         element_index: Option<u32>,
         pct: i32,
-        paragraph: Option<u32>,
+        from: Option<u32>,
+        to: Option<u32>,
     ) -> Result<(), String> {
         {
             let slide = self.slide_mut(slide_index)?;
             let idx = Self::resolve_index(slide, element_id, element_index)?;
-            set_paragraph_spacing(&mut slide.elements[idx], pct, paragraph)?;
+            set_paragraph_spacing(&mut slide.elements[idx], pct, from, to)?;
         }
         self.touch(slide_index)
     }

@@ -39,6 +39,15 @@ pub struct AxisShiftRecord {
     pub rect: Option<super::move_cells::MoveRect>,
 }
 
+/// A paste of copied cells onto another sheet (#778): the conditional formats over the copied block were copied with
+/// it. Save replays it over the carried markup, in order with the shifts (`at` is how many of them came before it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfCopyRecord {
+    pub at: u32,
+    /// The block (`r0..c1`), the sheets (`from`, `to`) and the distance it was copied by (`dr`, `dc`).
+    pub rect: super::move_cells::MoveRect,
+}
+
 /// A sheet's conditional-format model before and after one Insert / Delete Cells (#728). The model is not part of
 /// the undo snapshot (only `cf_ops` is), so the snapshot names the entries in force and restore picks the model.
 #[derive(Debug, Clone)]
@@ -78,6 +87,8 @@ pub struct XlsxHost {
     /// Row/column shifts applied since open, in order. Save uses this to move
     /// conditional-format `sqref`s that are still copied from the source part.
     pub axis_shifts: Vec<AxisShiftRecord>,
+    /// Pastes of cells with conditional formats onto another sheet, in order (see [`CfCopyRecord`]).
+    pub cf_copies: Vec<CfCopyRecord>,
     /// Conditional-format model per sheet id as opened, kept once a sheet is first authored.
     pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
     /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
@@ -197,6 +208,7 @@ impl XlsxHost {
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
+            cf_copies: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
@@ -240,6 +252,7 @@ impl XlsxHost {
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
+            cf_copies: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
@@ -462,10 +475,10 @@ impl XlsxHost {
             }
         }
         self.stale = next;
-        self.axis_shifts = self
+        let mapped: Vec<Option<AxisShiftRecord>> = self
             .axis_shifts
             .iter()
-            .filter_map(|rec| {
+            .map(|rec| {
                 let sheet = map(rec.sheet)?;
                 let rect = match rec.rect {
                     Some(m) => Some(super::move_cells::MoveRect {
@@ -482,6 +495,26 @@ impl XlsxHost {
                 })
             })
             .collect();
+        // A copy is replayed after the shifts recorded before it (`at`): count only the ones that are kept.
+        let kept_before = |at: u32| {
+            let upto = (at as usize).min(mapped.len());
+            mapped[..upto].iter().filter(|m| m.is_some()).count() as u32
+        };
+        self.cf_copies = self
+            .cf_copies
+            .iter()
+            .filter_map(|rec| {
+                Some(CfCopyRecord {
+                    at: kept_before(rec.at),
+                    rect: super::move_cells::MoveRect {
+                        from: map(rec.rect.from)?,
+                        to: map(rec.rect.to)?,
+                        ..rec.rect
+                    },
+                })
+            })
+            .collect();
+        self.axis_shifts = mapped.into_iter().flatten().collect();
     }
 
     /// Formula cells on `sheet` that need a recalc, sorted by row then column.
@@ -559,18 +592,25 @@ impl XlsxHost {
         {
             return Err("This sheet has conditional formats moved from another sheet in this session, and they cannot be edited yet. Save and reopen the file first.".into());
         }
+        // With no edit in force (none yet, or all undone) the model as it stands is the base: cell moves may have changed it.
         let base = match self.cf_base.get(&id) {
-            Some(base) => base.clone(),
-            None => sheet.conditional_formats.clone(),
+            Some(base) if self.cf_authored(id) => base.clone(),
+            _ => sheet.conditional_formats.clone(),
         };
         let mut ops = self.cf_ops.get(&id).cloned().unwrap_or_default();
         ops.push(op);
         let blocks = cf_author::apply_ops(&base, &ops)?;
-        self.cf_base.entry(id).or_insert(base);
+        self.cf_base.insert(id, base);
         self.cf_ops.insert(id, ops);
         self.sheet_mut(index)?.conditional_formats = blocks;
         self.dirty_sheets.insert(index);
         Ok(())
+    }
+
+    /// Whether authored conditional-format edits are in force on the sheet `id`. A sheet whose edits were all undone
+    /// keeps its (empty) entries but is back to its own markup, so cell moves and shifts may carry its rules again.
+    pub fn cf_authored(&self, id: u32) -> bool {
+        self.cf_ops.get(&id).is_some_and(|ops| !ops.is_empty())
     }
 
     /// What a multi-step conditional-format command must put back if one of its steps is refused.
@@ -1023,6 +1063,10 @@ impl XlsxHost {
                 "band": rec.band.map(|(a, b)| json!([a, b])),
                 "rect": rec.rect.map(|m| m.to_json()),
             })).collect::<Vec<_>>(),
+            "cfCopies": self.cf_copies.iter().map(|rec| json!({
+                "at": rec.at,
+                "rect": rec.rect.to_json(),
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -1230,6 +1274,10 @@ impl XlsxHost {
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
                 "rect": rec.rect.map(|m| m.to_json()),
+            })).collect::<Vec<_>>(),
+            "cfCopies": self.cf_copies.iter().map(|rec| json!({
+                "at": rec.at,
+                "rect": rec.rect.to_json(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1643,6 +1691,23 @@ fn parse_axis_shifts(v: &Value) -> Result<Vec<AxisShiftRecord>, String> {
         .collect()
 }
 
+/// Reads `cfCopies`, which both snapshot writers always emit (possibly empty).
+fn parse_cf_copies(v: &Value) -> Result<Vec<CfCopyRecord>, String> {
+    req_array(v, "cfCopies")?
+        .iter()
+        .map(|entry| {
+            if !entry.is_object() {
+                return Err("cfCopies entry must be an object".to_owned());
+            }
+            Ok(CfCopyRecord {
+                at: req_u32(entry, "at")?,
+                rect: super::move_cells::MoveRect::from_json(req(entry, "rect")?)?
+                    .ok_or("cfCopies rect is null")?,
+            })
+        })
+        .collect()
+}
+
 /// The dirty and stale bookkeeping both snapshot kinds carry. Every field is required: both
 /// writers emit all of them (empty when there is nothing), so an absent one is a corrupt snapshot.
 struct BookState {
@@ -1654,6 +1719,7 @@ struct BookState {
     dirty_precedents: BTreeSet<(u32, u32, u32)>,
     stale: BTreeMap<u32, BTreeSet<(u32, u32)>>,
     axis_shifts: Vec<AxisShiftRecord>,
+    cf_copies: Vec<CfCopyRecord>,
 }
 
 fn parse_book_state(v: &Value) -> Result<BookState, String> {
@@ -1706,6 +1772,7 @@ fn parse_book_state(v: &Value) -> Result<BookState, String> {
         dirty_precedents,
         stale,
         axis_shifts: parse_axis_shifts(v)?,
+        cf_copies: parse_cf_copies(v)?,
     })
 }
 
@@ -1721,6 +1788,7 @@ impl XlsxHost {
         self.dirty_precedents = book.dirty_precedents;
         self.stale = book.stale;
         self.axis_shifts = book.axis_shifts;
+        self.cf_copies = book.cf_copies;
     }
 }
 
@@ -2049,7 +2117,7 @@ fn band_from_json(v: Option<&Value>) -> Result<Option<(u32, u32)>, String> {
     }
 }
 
-fn validation_to_snap(rule: &DataValidation) -> Value {
+pub(super) fn validation_to_snap(rule: &DataValidation) -> Value {
     let mut m = Map::new();
     m.insert(
         "ranges".into(),
@@ -2086,7 +2154,7 @@ fn validation_to_snap(rule: &DataValidation) -> Value {
     Value::Object(m)
 }
 
-fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
+pub(super) fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
     object(v, "data validation")?;
     // `validation_to_snap` always writes `ranges` and `type`; every other key only when set, and
     // the four flags only when true (absent is false).

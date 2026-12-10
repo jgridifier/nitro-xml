@@ -25,6 +25,6 @@ test("Transpose swaps rows and columns of values and refuses formulas", () => {
 });
 
 test("only the modes the editor can do are wired", () => {
-  assert.deepEqual(Object.keys(PASTE_MODES).sort(), ["home.paste-formulas", "home.paste-transpose", "home.paste-values"]);
+  assert.deepEqual(Object.keys(PASTE_MODES).sort(), ["home.paste-formatting", "home.paste-formulas", "home.paste-transpose", "home.paste-values"]);
   assert.equal(PASTE_MODES["constructor"], undefined);
 });

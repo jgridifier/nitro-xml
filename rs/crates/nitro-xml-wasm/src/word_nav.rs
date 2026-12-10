@@ -151,6 +151,17 @@ pub(crate) fn word_range(text: &str, at: usize) -> (usize, usize) {
     (text[..s].chars().count(), text[..e].chars().count())
 }
 
+/// The word a caret at code point `at` sits strictly inside, as code point offsets: a letter or digit run with part of
+/// it on each side of the caret. `None` at a word's edge, between spaces or punctuation, or in an empty paragraph,
+/// where a character format has no word to act on and waits for the next typed text instead.
+pub(crate) fn word_around_caret(text: &str, at: usize) -> Option<(usize, usize)> {
+    let byte = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+    runs(text)
+        .into_iter()
+        .find(|&(s, e, class)| class == Class::Word && s < byte && byte < e)
+        .map(|(s, e, _)| (text[..s].chars().count(), text[..e].chars().count()))
+}
+
 /// The `docx-word-at` shell op: `{"text": "...", "at": <code points>}` in, `{"w": [start, end]}` out.
 pub(crate) fn word_at_json(arg: &str) -> Result<String, String> {
     let v: serde_json::Value =

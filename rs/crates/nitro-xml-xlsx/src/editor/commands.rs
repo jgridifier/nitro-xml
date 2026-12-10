@@ -176,7 +176,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "home.paste"
         | "home.paste-values"
         | "home.paste-formulas"
-        | "home.paste-transpose" => return MappedCommand::Unmapped,
+        | "home.paste-transpose"
+        | "home.paste-formatting" => return MappedCommand::Unmapped,
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).

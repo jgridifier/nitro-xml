@@ -52,6 +52,18 @@ pub fn text_len(el: &EditableElement) -> usize {
     el.text_segments.iter().map(width).sum()
 }
 
+/// Whether every run of text in the shape satisfies `has`; `None` when the shape has no run text. Nothing here can
+/// fail: the whole text is always a valid range.
+pub fn every_run(el: &EditableElement, has: impl Fn(&TextSegmentSnap) -> bool) -> Option<bool> {
+    let mut runs = el
+        .text_segments
+        .iter()
+        .filter(|s| is_styled_text(s))
+        .peekable();
+    runs.peek()?;
+    Some(runs.all(has))
+}
+
 fn check_range(el: &EditableElement, from: usize, to: usize) -> Result<(), String> {
     let total = text_len(el);
     if from > to || to > total {
@@ -170,6 +182,145 @@ pub fn isolate_range(
     Ok(hit)
 }
 
+/// Set the fields `patch` names on one run.
+fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>) {
+    if let Some(v) = patch.bold {
+        seg.bold = v;
+    }
+    if let Some(v) = patch.italic {
+        seg.italic = v;
+    }
+    if let Some(v) = patch.underline {
+        seg.underline = v;
+    }
+    if let Some(v) = patch.strike {
+        seg.strike = v;
+    }
+    if let Some(v) = patch.double_strike {
+        seg.double_strike = v;
+    }
+    if let Some(v) = patch.small_caps {
+        seg.small_caps = v;
+    }
+    if let Some(v) = patch.all_caps {
+        seg.all_caps = v;
+    }
+    if let Some(v) = patch.baseline {
+        seg.baseline = (v != 0).then_some(v);
+    }
+    if let Some(v) = patch.typeface {
+        seg.typeface = Some(v.to_owned());
+    }
+    if let Some(v) = patch.color {
+        seg.color = Some(v.to_owned());
+    }
+    if let Some(v) = patch.font_size {
+        seg.font_size = Some(v);
+    }
+}
+
+/// The character format fields `setShapeRangeStyle` takes, read from its arguments.
+fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
+    TextStylePatch {
+        bold: arg_bool_opt(args, "bold"),
+        italic: arg_bool_opt(args, "italic"),
+        font_size: arg_f64_opt(args, "fontSize"),
+        color: args.get("color").and_then(Value::as_str),
+        underline: arg_bool_opt(args, "underline"),
+        strike: arg_bool_opt(args, "strike"),
+        double_strike: arg_bool_opt(args, "doubleStrike"),
+        small_caps: arg_bool_opt(args, "smallCaps"),
+        all_caps: arg_bool_opt(args, "allCaps"),
+        baseline: args
+            .get("baseline")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok()),
+        typeface: args.get("typeface").and_then(Value::as_str),
+    }
+}
+
+/// The character format a caret with no selection (and no word under it) carries to the next text typed at that
+/// caret, as PowerPoint does for Ctrl+B at a word boundary or in an empty paragraph. It is no edit and no undo step: it
+/// is dropped when the caret moves, and applied, in the same undo step as the typing, when text is typed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingRunFormat {
+    pub shape_id: String,
+    /// Code points into the shape's flat text: where the next typed text goes.
+    pub offset: usize,
+    /// `setShapeRangeStyle` arguments (`bold`, `italic`, `fontSize`, ...) the typed text takes.
+    pub style: serde_json::Map<String, Value>,
+}
+
+impl PendingRunFormat {
+    /// Whether the toggle `command` (`home.bold`, ...) reads as pressed by this format, `None` when it leaves the
+    /// button to the shape's own state.
+    pub fn pressed(&self, command: &str) -> Option<bool> {
+        let flag = |key: &str| self.style.get(key).and_then(Value::as_bool);
+        let baseline = |want: i32| {
+            self.style
+                .get("baseline")
+                .and_then(Value::as_i64)
+                .map(|b| b == i64::from(want))
+        };
+        match command {
+            "home.bold" => flag("bold"),
+            "home.italic" => flag("italic"),
+            "home.underline" => flag("underline"),
+            "home.strikethrough" => flag("strike"),
+            "home.double-strike" => flag("doubleStrike"),
+            "home.small-caps" => flag("smallCaps"),
+            "home.caps" => flag("allCaps"),
+            "home.superscript" => baseline(super::text::BASELINE_SUPERSCRIPT),
+            "home.subscript" => baseline(super::text::BASELINE_SUBSCRIPT),
+            _ => None,
+        }
+    }
+}
+
+/// The format text typed at `offset` takes when nothing is pending: the run the caret follows, else the run that
+/// starts at the caret, else (an empty paragraph) the shape's own text style. A copy: it is only read.
+pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
+    let mut pos = 0;
+    let mut following: Option<&TextSegmentSnap> = None;
+    for seg in &el.text_segments {
+        let (start, end) = (pos, pos + width(seg));
+        pos = end;
+        if !is_styled_text(seg) {
+            continue;
+        }
+        if start < offset && offset <= end {
+            return seg.clone();
+        }
+        if start == offset && following.is_none() {
+            following = Some(seg);
+        }
+    }
+    if let Some(seg) = following {
+        return seg.clone();
+    }
+    let own = el.text_style.as_ref();
+    TextSegmentSnap {
+        bold: own.is_some_and(|s| s.bold),
+        italic: own.is_some_and(|s| s.italic),
+        underline: own.and_then(|s| s.underline).unwrap_or(false),
+        strike: own.and_then(|s| s.strike).unwrap_or(false),
+        double_strike: own.and_then(|s| s.double_strike).unwrap_or(false),
+        small_caps: own.and_then(|s| s.small_caps).unwrap_or(false),
+        all_caps: own.and_then(|s| s.all_caps).unwrap_or(false),
+        baseline: own.and_then(|s| s.baseline),
+        typeface: own.and_then(|s| s.typeface.clone()),
+        font_size: own.and_then(|s| s.font_size),
+        color: own.and_then(|s| s.color.clone()),
+        ..TextSegmentSnap::default()
+    }
+}
+
+/// `seg` as it reads once the pending format is applied to it.
+pub fn with_pending_style(mut seg: TextSegmentSnap, style: &Value) -> TextSegmentSnap {
+    apply_patch(&mut seg, &patch_from_args(style));
+    seg
+}
+
 /// Apply a character format to the run text of `from..to`. `step` moves each run's own size one Office step; a run
 /// with no authored size starts from the shape's (`fallback_px`).
 pub fn style_range(
@@ -191,39 +342,7 @@ pub fn style_range(
     }
     for i in hit {
         let seg = &mut el.text_segments[i];
-        if let Some(v) = patch.bold {
-            seg.bold = v;
-        }
-        if let Some(v) = patch.italic {
-            seg.italic = v;
-        }
-        if let Some(v) = patch.underline {
-            seg.underline = v;
-        }
-        if let Some(v) = patch.strike {
-            seg.strike = v;
-        }
-        if let Some(v) = patch.double_strike {
-            seg.double_strike = v;
-        }
-        if let Some(v) = patch.small_caps {
-            seg.small_caps = v;
-        }
-        if let Some(v) = patch.all_caps {
-            seg.all_caps = v;
-        }
-        if let Some(v) = patch.baseline {
-            seg.baseline = (v != 0).then_some(v);
-        }
-        if let Some(v) = patch.typeface {
-            seg.typeface = Some(v.to_owned());
-        }
-        if let Some(v) = patch.color {
-            seg.color = Some(v.to_owned());
-        }
-        if let Some(v) = patch.font_size {
-            seg.font_size = Some(v);
-        }
+        apply_patch(seg, patch);
         if let Some(step) = step {
             seg.font_size = Some(step_shape_font_px(
                 seg.font_size.or(fallback_px),
@@ -318,24 +437,7 @@ pub fn register_range_commands(registry: &mut CommandRegistry) {
                     })
                 }
             };
-            let color = args.get("color").and_then(Value::as_str);
-            let typeface = args.get("typeface").and_then(Value::as_str);
-            let patch = TextStylePatch {
-                bold: arg_bool_opt(args, "bold"),
-                italic: arg_bool_opt(args, "italic"),
-                font_size: arg_f64_opt(args, "fontSize"),
-                color,
-                underline: arg_bool_opt(args, "underline"),
-                strike: arg_bool_opt(args, "strike"),
-                double_strike: arg_bool_opt(args, "doubleStrike"),
-                small_caps: arg_bool_opt(args, "smallCaps"),
-                all_caps: arg_bool_opt(args, "allCaps"),
-                baseline: args
-                    .get("baseline")
-                    .and_then(Value::as_i64)
-                    .and_then(|n| i32::try_from(n).ok()),
-                typeface,
-            };
+            let patch = patch_from_args(args);
             h.style_range(
                 slide,
                 arg_id(args),
@@ -538,6 +640,41 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_character_format_on_a_selected_shape_reaching_only_one_run() {
+        // Catches: Bold (or any character format) with the shape selected and no text range changing only the run the
+        // shape's text style is read from, so the other runs stay plain; the toggle not turning off only when every
+        // run has it; the file not carrying every run's format.
+        let (mut ed, id) = open_body(DECK);
+        let bolds = |ed: &PptxEditor, id: &str| -> Vec<bool> {
+            body(ed, id)
+                .text_segments
+                .iter()
+                .filter(|s| is_styled_text(s))
+                .map(|s| s.bold)
+                .collect()
+        };
+        // Mixed runs: only "Purpose" is bold.
+        ed.dispatch_command("home.bold", &json!({ "rangeFrom": 0, "rangeTo": 7 }))
+            .expect("bold a word");
+        let mixed = bolds(&ed, &id);
+        assert!(mixed.iter().any(|b| *b) && mixed.iter().any(|b| !*b));
+        // Not every run has it: Bold turns it on for all of them.
+        ed.dispatch_command("home.bold", &Value::Null)
+            .expect("bold all");
+        assert!(bolds(&ed, &id).iter().all(|b| *b), "every run is bold");
+        let (again, id2) = reopened(&mut ed);
+        assert!(bolds(&again, &id2).iter().all(|b| *b), "saved: every run");
+        // Every run has it: Bold turns it off for all of them.
+        ed.dispatch_command("home.bold", &Value::Null)
+            .expect("unbold all");
+        assert!(bolds(&ed, &id).iter().all(|b| !*b), "every run is plain");
+        // One undo step takes the shape-wide format back.
+        ed.dispatch_command("edit.undo", &Value::Null)
+            .expect("undo");
+        assert!(bolds(&ed, &id).iter().all(|b| *b), "undo restores all bold");
+    }
+
+    #[test]
     fn catches_paragraph_commands_reaching_only_the_first_paragraph_of_a_selection() {
         // Catches: Center and Increase List Level acting on paragraph 1 (the old `paragraphIndex: 0`) or on a single
         // paragraph when the selection spans several, and Center rewriting the first paragraph's pPr from a later one.
@@ -565,6 +702,194 @@ mod tests {
         assert!(firsts(body(&ed, &id))
             .iter()
             .all(|s| s.align.as_deref() == Some("right")));
+    }
+
+    /// Each `a:p` of the saved body placeholder (slide 1), as saved.
+    fn saved_paragraphs(saved: &[u8]) -> Vec<String> {
+        let mut pkg = nitro_xml_opc::opc::Package::open(saved).expect("package");
+        let xml = pkg
+            .text("ppt/slides/slide1.xml")
+            .expect("read")
+            .expect("slide")
+            .to_owned();
+        let sp = xml
+            .split("<p:sp>")
+            .find(|s| s.contains("Content Placeholder"))
+            .expect("body");
+        sp.split("<a:p>").skip(1).map(str::to_owned).collect()
+    }
+
+    /// The paragraph indexes whose saved XML differs between two saves.
+    fn changed_between(before: &[u8], after: &[u8]) -> Vec<usize> {
+        let (a, b) = (saved_paragraphs(before), saved_paragraphs(after));
+        assert_eq!(a.len(), b.len(), "paragraph count");
+        (0..a.len()).filter(|i| a[*i] != b[*i]).collect()
+    }
+
+    fn list_kinds(saved: &[u8]) -> Vec<&'static str> {
+        saved_paragraphs(saved)
+            .iter()
+            .map(|p| {
+                if p.contains("<a:buAutoNum") {
+                    "num"
+                } else if p.contains("<a:buChar") {
+                    "bullet"
+                } else if p.contains("<a:buNone") {
+                    "none"
+                } else {
+                    ""
+                }
+            })
+            .collect()
+    }
+
+    fn spacings(saved: &[u8]) -> Vec<Option<u32>> {
+        saved_paragraphs(saved)
+            .iter()
+            .map(|p| {
+                let key = "<a:lnSpc><a:spcPct val=\"";
+                let at = p.find(key)? + key.len();
+                p[at..at + p[at..].find('"')?].parse().ok()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn catches_bullets_numbering_and_line_spacing_ignoring_the_paragraphs_the_caret_or_selection_touches(
+    ) {
+        // Catches: Bullets, Numbering and Line Spacing acting on every paragraph of the shape (the old behaviour) when a
+        // caret or a three-paragraph selection touches fewer, or on only the first paragraph of the selection; the
+        // toggle turning on again when every touched paragraph already has the list; numbers left stale after a
+        // paragraph left the list; paragraphs the command did not touch changing a byte in the saved file; a
+        // selection of paragraphs the text does not have being clamped instead of refused.
+        let (mut ed, id) = open_body(DECK);
+        // A slide that was edited is written out again (attribute order and all), so the paragraphs the commands do not
+        // touch are compared with the slide as saved after a no-op edit: hiding and showing it.
+        for _ in 0..2 {
+            ed.dispatch_command("home.hide-slide", &Value::Null)
+                .expect("hide or show");
+        }
+        let start = ed.save().expect("save");
+        let three = json!({ "fromParagraph": 5, "toParagraph": 7 });
+
+        // The caret in one paragraph: only that one.
+        ed.dispatch_command(
+            "home.numbering",
+            &json!({ "fromParagraph": 6, "toParagraph": 6 }),
+        )
+        .expect("numbering at the caret");
+        let one = ed.save().expect("save");
+        assert_eq!(changed_between(&start, &one), vec![6]);
+        assert_eq!(list_kinds(&one)[6], "num");
+
+        // A three-paragraph selection: all three, and only them (the numbered one becomes a bullet).
+        ed.dispatch_command("home.bullets", &three)
+            .expect("bullets");
+        let bullets = ed.save().expect("save");
+        assert_eq!(changed_between(&start, &bullets), vec![5, 6, 7]);
+        assert_eq!(&list_kinds(&bullets)[5..8], ["bullet", "bullet", "bullet"]);
+        // Every touched paragraph has them: the same button turns them off, for those paragraphs only.
+        ed.dispatch_command("home.bullets", &three)
+            .expect("bullets off");
+        let off = ed.save().expect("save");
+        assert_eq!(&list_kinds(&off)[5..8], ["none", "none", "none"]);
+        assert_eq!(changed_between(&start, &off), vec![5, 6, 7]);
+
+        // Numbers follow the list: 1. 2. 3., and when the first leaves it the others move up.
+        ed.dispatch_command("home.numbering", &three)
+            .expect("numbering");
+        let numbered = |ed: &PptxEditor| -> Vec<u32> {
+            firsts(body(ed, &id))
+                .iter()
+                .filter_map(|s| s.bullet_info.as_ref())
+                .filter(|b| b.auto_num_type.is_some() && !b.none)
+                .filter_map(|b| b.paragraph_index)
+                .collect()
+        };
+        assert_eq!(numbered(&ed), vec![0, 1, 2]);
+        ed.dispatch_command(
+            "home.numbering",
+            &json!({ "fromParagraph": 5, "toParagraph": 5 }),
+        )
+        .expect("first leaves the list");
+        assert_eq!(numbered(&ed), vec![0, 1], "the later numbers moved up");
+        let renumbered = ed.save().expect("save");
+        assert_eq!(&list_kinds(&renumbered)[5..8], ["none", "num", "num"]);
+        assert!(
+            !saved_paragraphs(&renumbered)
+                .iter()
+                .any(|p| p.contains("<a:t>1.")),
+            "no number is saved as text"
+        );
+
+        // Line Spacing: the touched paragraphs, and one undo step.
+        let before_spacing = ed.save().expect("save");
+        ed.dispatch_command(
+            "home.line-spacing",
+            &json!({ "spacing": 1.5, "fromParagraph": 5, "toParagraph": 7 }),
+        )
+        .expect("spacing");
+        let spaced = ed.save().expect("save");
+        assert_eq!(changed_between(&before_spacing, &spaced), vec![5, 6, 7]);
+        let want: Vec<Option<u32>> = (0..12)
+            .map(|i| (5..=7).contains(&i).then_some(150_000))
+            .collect();
+        assert_eq!(spacings(&spaced), want);
+        ed.dispatch_command("edit.undo", &Value::Null)
+            .expect("undo spacing");
+        assert_eq!(ed.save().expect("save"), before_spacing, "one undo step");
+
+        // The shape selected, no paragraph named: all of them, and the toggle reads them all (mixed: on).
+        ed.dispatch_command("home.numbering", &Value::Null)
+            .expect("whole shape");
+        assert!(list_kinds(&ed.save().expect("save"))
+            .iter()
+            .all(|k| *k == "num"));
+        ed.dispatch_command("home.numbering", &Value::Null)
+            .expect("whole shape off");
+        assert!(list_kinds(&ed.save().expect("save"))
+            .iter()
+            .all(|k| *k == "none"));
+        ed.dispatch_command("home.line-spacing", &json!({ "spacing": 2.0 }))
+            .expect("all");
+        assert!(spacings(&ed.save().expect("save"))
+            .iter()
+            .all(|s| *s == Some(200_000)));
+
+        // A range the text does not have, or half a range, is refused and changes nothing.
+        let held = ed.save().expect("save");
+        for (cmd, args) in [
+            (
+                "home.bullets",
+                json!({ "fromParagraph": 4, "toParagraph": 40 }),
+            ),
+            (
+                "home.numbering",
+                json!({ "fromParagraph": 7, "toParagraph": 5 }),
+            ),
+            (
+                "home.line-spacing",
+                json!({ "spacing": 1.5, "fromParagraph": 3 }),
+            ),
+            (
+                "home.line-spacing",
+                json!({ "spacing": 1.5, "fromParagraph": 11, "toParagraph": 12 }),
+            ),
+        ] {
+            ed.dispatch_command(cmd, &args)
+                .expect_err(&format!("{cmd} {args}"));
+        }
+        assert_eq!(ed.save().expect("save"), held);
+
+        // The saved file reads back as the model has it.
+        let (again, id2) = reopened(&mut ed);
+        assert_eq!(
+            firsts(body(&again, &id2))
+                .iter()
+                .map(|s| s.line_spacing_pct)
+                .collect::<Vec<_>>(),
+            vec![Some(200_000); 12]
+        );
     }
 
     #[test]

@@ -6,7 +6,8 @@
  *   - `<td data-row-index data-cell-index>` inside `[data-pptx-kind="table"]`;
  *   - paragraphs are `div.pptxv-table-para` blocks, or runs (`span.pptxv-table-run`, `br`) directly in the cell with a
  *     zero-height `div.pptxv-table-para-break` between paragraphs;
- *   - an empty cell paints one plain span holding a single space, which is no text.
+ *   - an empty cell paints one span marked `data-pptx-empty-cell` holding a single space, which is no text (a cell whose
+ *     text is one space paints a `span.pptxv-table-run`).
  */
 
 const ID = /^(.*)#(\d+),(\d+)$/;
@@ -54,11 +55,9 @@ export const cellParas = (td) => {
     }
   }
   if (!paras.length) open();
-  // The painter's placeholder for an empty cell: one span with a single space, which holds no text.
-  if (paras.length === 1 && paras[0].atomNodes.length === 1) {
-    const only = paras[0].atomNodes[0];
-    if (only.localName === "span" && !only.classList.contains("pptxv-table-run") && only.textContent === " ") paras[0].atomNodes = [];
-  }
+  // The painter's stand-in for an empty cell holds no text. Only the span the painter marks is one: a cell whose text is
+  // one space is a run like any other, and is one character long.
+  if (paras.length === 1 && paras[0].atomNodes.length === 1 && paras[0].atomNodes[0].hasAttribute("data-pptx-empty-cell")) paras[0].atomNodes = [];
   for (const p of paras) {
     p.getBoundingClientRect = () => {
       const rects = p.nodes.map((n) => n.getBoundingClientRect()).filter((r) => r.width || r.height);

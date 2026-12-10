@@ -177,6 +177,14 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .dm.sgm button.sgi svg{width:24px;height:24px}
 .dm.sgm button.sgi:hover:not(:disabled){background:var(--hov);border-color:var(--bd)}
 .dm.sgm button.sgi:focus-visible{outline:2px solid var(--focus);outline-offset:1px;background:transparent;box-shadow:none}
+/* Table picker (Insert > Table): a 10 x 8 grid of cells, a size label above it, "Insert Table..." below. */
+.tpm{min-width:0;padding:calc(var(--sp) * 1) calc(var(--sp) * 1.75)}
+.tpm-l{min-height:1.4em;padding-bottom:4px;color:var(--mut);font-size:var(--t-xs)}
+.tpm-g{display:grid;grid-template-columns:repeat(10,18px);gap:2px;padding:2px;outline:none}
+.tpm-g:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.tpm-c{height:18px;width:18px;box-sizing:border-box;border:1px solid var(--bd);background:var(--bg)}
+.tpm-c[data-on]{border-color:var(--acc);background:var(--sel)}
+.dm.tpm button.tpm-i{margin-top:6px;padding:calc(var(--sp) * 0.75) 0;border-top:1px solid var(--bd)}
 /* Font list (Home > Font): Theme Fonts, Recently Used Fonts, All Fonts; each entry in its own face. */
 .flm{width:260px;max-height:min(70vh,26rem);padding:calc(var(--sp) * 1) 0}
 .flm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}

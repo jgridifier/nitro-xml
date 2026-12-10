@@ -473,6 +473,26 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_one_space_cell_text_lost_on_save_so_it_reopens_as_an_empty_cell() {
+        // Catches: whitespace-only cell text dropped by the write-back or the reader, so a typed space reopens as an empty cell.
+        let (mut host, id) = open();
+        host.set_slide_cell_text(0, Some(&id), None, 1, 0, " ")
+            .expect("edit");
+        let saved = save_pptx(&host, DECK).expect("save");
+        let again = PptxHost::open(&saved).expect("reopen");
+        let table = again.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .and_then(|e| e.table.as_ref())
+            .expect("table");
+        assert_eq!(
+            table.rows[1].cells[0].text, " ",
+            "the space was lost on save"
+        );
+    }
+
+    #[test]
     fn catches_merged_cell_edit_changing_the_file_instead_of_refusing() {
         // Catches: typing into a merged cell (or adding a row after a merged last row) silently rewriting it, or doing nothing.
         let (mut host, id) = open();

@@ -175,12 +175,15 @@ fn append_cell_text<I: StringIntern>(
     match cell.rich.runs.as_ref().filter(|r| !r.is_empty()) {
         None => {
             let span = create_child(ctx, td, "span");
-            let text = if cell.text.is_empty() {
-                " "
+            if cell.text.is_empty() {
+                // The painter's stand-in for an empty cell (it keeps the row's height). It holds no text, and says so:
+                // a cell whose text is one space is a run, so the two never look alike to the caret code.
+                set_attr(ctx, span, "data-pptx-empty-cell", "1");
+                set_text_content(ctx, span, " ");
             } else {
-                cell.text.as_str()
-            };
-            set_text_content(ctx, span, text);
+                set_attr(ctx, span, "class", "pptxv-table-run");
+                set_text_content(ctx, span, cell.text.as_str());
+            }
         }
         Some(runs) => {
             for run in runs {
@@ -275,6 +278,73 @@ mod tests {
             self.0.push(s.to_owned());
             (self.0.len() - 1) as u32
         }
+    }
+
+    /// Paint the fixture table with every cell reset to `text` (no runs), and return the strings the painter interned.
+    fn painted_strings_with_cell_text(text: &str) -> Vec<String> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/upstream/pptx/b2aa81e78d15_ribbon-galleries.pptx");
+        let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+        let mut pres = Presentation::open(&bytes).unwrap();
+        let mut table = pres
+            .slide(0)
+            .unwrap()
+            .elements
+            .iter()
+            .find(|el| el.type_ == "table")
+            .expect("table element")
+            .clone();
+        for cell in table
+            .table_data
+            .as_mut()
+            .expect("parsed a:tbl")
+            .rows
+            .iter_mut()
+            .flat_map(|row| row.cells.iter_mut())
+        {
+            cell.text = text.to_owned();
+            cell.rich.runs = None;
+            cell.rich.paragraphs = None;
+        }
+        let mut buffer = CommandBuffer::new();
+        let mut intern = Intern(Vec::new());
+        let mut measure = MeasureBatch::default();
+        let mut outlines = OutlineBatch::default();
+        let mut layout_reads = LayoutReadBatch::default();
+        let mut view_ir = ViewIrCollector::default();
+        let scheme = BTreeMap::new();
+        let mut sp_autofit = crate::render::SpAutofitPaintState::default();
+        let slide_autofit = sp_autofit.slide_mut(0);
+        let mut ctx = PaintContext::new(
+            &mut buffer,
+            &mut intern,
+            &mut measure,
+            &mut outlines,
+            &mut layout_reads,
+            &mut view_ir,
+            1.0,
+            960.0,
+            540.0,
+            &scheme,
+            0,
+            crate::render::FieldSubstitutionContext::default(),
+            slide_autofit,
+        );
+        paint(&mut ctx, &table, 1);
+        intern.0
+    }
+
+    #[test]
+    fn catches_a_cell_holding_one_space_painting_like_the_empty_cell_stand_in() {
+        // Catches: a cell whose text is one space painting the same span as an empty cell, so the caret code reads it as no text.
+        let empty = painted_strings_with_cell_text("");
+        assert!(empty.iter().any(|s| s == "data-pptx-empty-cell"));
+        let space = painted_strings_with_cell_text(" ");
+        assert!(
+            !space.iter().any(|s| s == "data-pptx-empty-cell"),
+            "a one-space cell carries the empty-cell mark"
+        );
+        assert!(space.iter().any(|s| s == "pptxv-table-run"));
     }
 
     #[test]

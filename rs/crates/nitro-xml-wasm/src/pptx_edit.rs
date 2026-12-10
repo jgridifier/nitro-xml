@@ -1323,13 +1323,17 @@ impl PptxState {
                 .ok()
                 .and_then(|s| s.elements.iter().find(|e| e.id == id));
             if target.is_some_and(|e| e.type_ == "table") {
-                // A table takes the key in a cell: the one the caret is in (clicked, or Tab moved to), else the first.
-                let in_table = self
+                // A table takes the key in the cell the caret is in (clicked, or Tab moved to). With the table selected
+                // as a whole there is no such cell, and the key does nothing: it is never an edit of a cell nobody picked.
+                let Some(cell) = self
                     .text_caret
                     .as_ref()
                     .map(|tc| tc.shape_id.as_str())
-                    .filter(|c| split_cell_id(c).is_some_and(|(t, ..)| t == id));
-                let cell = in_table.map_or_else(|| cell_id(&id, 0, 0), str::to_owned);
+                    .filter(|c| split_cell_id(c).is_some_and(|(t, ..)| t == id))
+                    .map(str::to_owned)
+                else {
+                    return Ok(false);
+                };
                 let text = self
                     .shape_text_on_slide(slide, &cell)
                     .ok_or_else(|| format!("table_cell_range: the table has no cell {cell}"))?;
@@ -2076,6 +2080,18 @@ impl PptxState {
             .iter()
             .find(|e| e.id == shape_id)
             .map(shape_plain)
+    }
+
+    /// Text editing ended: a caret in a table cell goes, so the table is selected as a whole and no key reaches a cell.
+    pub(crate) fn drop_cell_caret(&mut self) {
+        if self
+            .text_caret
+            .as_ref()
+            .is_some_and(|tc| split_cell_id(&tc.shape_id).is_some())
+        {
+            self.text_caret = None;
+            self.typing = None;
+        }
     }
 
     /// The selected element when it is a table.
@@ -3193,6 +3209,55 @@ mod tests {
         assert_eq!(
             state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
             Some(new_cell.as_str())
+        );
+    }
+
+    #[test]
+    fn catches_typing_on_a_table_with_no_cell_picked_editing_the_first_cell() {
+        // Catches: a key on a table selected as a whole (no cell clicked, or the cell left with Esc) silently editing
+        // cell (0,0), a cell the user never picked.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let first = cell_id(&table, 0, 0);
+        let before = state.shape_text_on_slide(0, &first);
+        for key in ["x", "Enter", "Backspace"] {
+            assert!(
+                !state.type_key(key, false, false, false).expect("type"),
+                "key {key} was taken by a table with no cell picked"
+            );
+        }
+        assert_eq!(
+            state.shape_text_on_slide(0, &first),
+            before,
+            "keys on a table with no cell picked edited cell (0,0)"
+        );
+        // A cell caret that editing left (Esc) must not keep taking keys either.
+        let cell = cell_id(&table, 1, 0);
+        state.set_text_caret(&cell, 5);
+        state.drop_cell_caret();
+        assert!(!state.type_key("y", false, false, false).expect("type"));
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha"),
+            "a key after the cell was left edited it"
         );
     }
 

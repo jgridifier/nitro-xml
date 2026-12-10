@@ -1201,6 +1201,18 @@ impl Handle {
             };
             // "cell" is the cell context menu's question: the active cell's column on any row of the filter.
             let any_row = arg.trim() == "cell";
+            // `table:<id>:<colId>` is a table header button's menu.
+            if let Some(spec) = arg.trim().strip_prefix("table:") {
+                let bad = || JsValue::from(OoxmlError::with_code("bad_col", "invalid table menu"));
+                let (table_id, col_id) = spec.split_once(':').ok_or_else(bad)?;
+                let table_id = table_id.parse::<u32>().map_err(|_| bad())?;
+                let col_id = col_id.parse::<u32>().map_err(|_| bad())?;
+                let sheet_idx = x.active;
+                return x
+                    .table_menu(&self.bytes, sheet_idx, table_id, col_id)
+                    .map(|v| v.to_string())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+            }
             let col_id = match arg.trim() {
                 "" | "active" | "cell" => None,
                 n => Some(n.parse::<u32>().map_err(|_| {
@@ -1249,6 +1261,18 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("dv_get_failed", e)));
         }
+        if op == "xlsx-notes" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .notes_get(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("notes_get_failed", e)));
+        }
         if op == "host-table-detect" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -1260,6 +1284,16 @@ impl Handle {
                 .table_detect(&self.bytes, arg)
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
+        }
+        if op == "host-table-styles" {
+            // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
         }
         if op == "host-cf-describe" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -1369,10 +1403,19 @@ impl Handle {
         if let Some(r) = self.names_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.cell_menu_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.formulas_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.fill_op(op, arg) {
+            return r;
+        }
+        if let Some(r) = self.clip_op(op, arg) {
             return r;
         }
         if op == "cmd" {
@@ -1419,14 +1462,23 @@ impl Handle {
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
         }
+        if op == "pptx-sel-state" {
+            return self.pptx_sel_state_op(arg);
+        }
         if op == "pptx-mode" {
             return self.pptx_mode_op(arg);
         }
         if op == "pptx-cell" {
             return self.pptx_cell_op(arg);
         }
+        if op == "pptx-cell-range" {
+            return self.pptx_cell_range_op(arg);
+        }
         if op == "pptx-discard-empty" {
             return self.pptx_discard_empty_op();
+        }
+        if op == "pptx-tab" {
+            return self.pptx_tab_op(arg);
         }
         if op == "pptx-sel-delete" {
             return self.pptx_sel_delete_op(arg);
@@ -2075,7 +2127,18 @@ impl Handle {
                 "layout_read_len_mismatch",
                 e.to_string(),
             ))
-        })
+        })?;
+        // Where each text shape's text is painted decides what a click lands on, so it is kept as the reply comes
+        // in rather than at the next paint (which also takes the reply for the refits).
+        if let Some(p) = self.pptx.as_mut() {
+            if self.layout_reads.awaiting() == 0 {
+                let active = p.active;
+                p.sp_autofit
+                    .slide_mut(active)
+                    .absorb_text_extents(&self.layout_reads.values);
+            }
+        }
+        Ok(())
     }
 
     /// Decode and enqueue a compact event batch from the loader (≤1 batch/frame).
@@ -2306,6 +2369,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
@@ -3090,8 +3154,78 @@ impl Handle {
         let offset: usize = offset_str.parse().unwrap_or(0);
         pptx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let k = pptx.set_text_caret(shape_id, offset);
+        let before = pptx.text_caret.as_ref().map(|c| c.shape_id.clone());
+        let (k, released) = pptx.set_text_caret_reporting(shape_id, offset);
+        // The caret moved to another cell: the alignment buttons and Split Cells follow the cell it is in.
+        let to_other_cell = pptx.text_caret.as_ref().is_some_and(|c| {
+            crate::pptx_edit::split_cell_id(&c.shape_id).is_some()
+                && before.as_ref() != Some(&c.shape_id)
+        });
+        if released || to_other_cell {
+            // A character format held for the next typed text went with the caret move: Bold lets go.
+            return Ok(self.chrome_payload_with_caret(k));
+        }
         Ok(serde_json::json!({ "k": k }).to_string())
+    }
+
+    /// The chrome as it stands now (the ribbon reads the caret and the held format), with the caret `k`.
+    fn chrome_payload_with_caret(&mut self, k: serde_json::Value) -> String {
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+        }
+        payload.to_string()
+    }
+
+    /// `pptx-sel-state`: the loader tells the engine which text range is selected (`shape:from:to`, or nothing when the
+    /// shape itself is selected) so the ribbon's paragraph state (Bullets, Numbering, the Line Spacing check) follows
+    /// the paragraphs it touches. Replies with the chrome.
+    fn pptx_sel_state_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let bad = |message: String| JsValue::from(OoxmlError::with_code("bad_argument", message));
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.ribbon_selection = if arg.is_empty() {
+            None
+        } else {
+            // "shape:from:to": the shape id has no colon after its last hyphen, so split from the right.
+            let mut parts = arg.rsplitn(3, ':');
+            let (to, from, shape) = (parts.next(), parts.next(), parts.next());
+            let (Some(to), Some(from), Some(shape)) = (to, from, shape) else {
+                return Err(bad(format!(
+                    "pptx-sel-state: expected shape:from:to, got {arg}"
+                )));
+            };
+            let number = |n: &str| {
+                n.parse::<usize>()
+                    .map_err(|_| bad(format!("pptx-sel-state: {n} is not a text offset")))
+            };
+            let slide = pptx.active;
+            Some(crate::pptx::PptxRibbonSelection {
+                shape_id: pptx.host_shape_id(slide, shape),
+                from: number(from)?,
+                to: number(to)?,
+            })
+        };
+        Ok(self.chrome_payload_with_caret(serde_json::Value::Null))
+    }
+
+    /// `pptx-cell-range`: the loader tells the engine which cells of the selected table are selected as a range
+    /// (`<table>:<row>:<col>:<row>:<col>`, or nothing when no range is), so Merge Cells and the cell alignments know what
+    /// they act on and the ribbon enables Merge Cells only for more than one cell. Replies with the chrome.
+    fn pptx_cell_range_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.set_cell_range(arg)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)))?;
+        Ok(self.chrome_payload_with_caret(serde_json::Value::Null))
     }
 
     /// Set what the selection outline shows: `edit` (dashed, the caret is in the selected shape's text),
@@ -3114,6 +3248,11 @@ impl Handle {
         // Only an outline on screen needs repainting; a press about to select paints the new mode itself.
         let changed = !pptx.selected_ids.is_empty() && (pptx.text_edit != edit || clear);
         pptx.text_edit = edit;
+        // Out of text editing there is no caret in a table cell: the table is selected as a whole, and typing
+        // must not go to the cell the caret was last in.
+        if !edit {
+            pptx.drop_cell_caret();
+        }
         if clear {
             pptx.selected_ids.clear();
             pptx.text_caret = None;
@@ -3125,6 +3264,52 @@ impl Handle {
             process_frame(self);
         }
         Ok("{}".into())
+    }
+
+    /// Tab (`next`) / Shift+Tab (`prev`) with no text being edited: select the next or previous shape of the slide in
+    /// z-order and repaint. Reply `{ "id", "name" }` of the shape now selected, `{}` on a slide with no shapes.
+    fn pptx_tab_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let backwards = match arg {
+            "next" => false,
+            "prev" => true,
+            _ => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    format!("unknown pptx-tab {arg}"),
+                )))
+            }
+        };
+        if self.pptx.is_none() {
+            return Ok("{}".into());
+        }
+        // A press about to select, or a key still queued, is applied first so the step starts from what is selected.
+        if self.events.len() > 0 {
+            process_frame(self);
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let picked = pptx
+            .select_adjacent_shape(backwards)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("select_failed", e)))?;
+        let Some((id, name)) = picked else {
+            return Ok("{}".into());
+        };
+        if let Some(edit) = pptx.edit.as_mut() {
+            edit.selection.clear();
+        }
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload: serde_json::Value = serde_json::from_str(&self.chrome_payload(false))
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_payload", e.to_string())))?;
+        let obj = payload.as_object_mut().ok_or_else(|| {
+            JsValue::from(OoxmlError::with_code(
+                "bad_payload",
+                "the chrome payload is not an object",
+            ))
+        })?;
+        obj.insert("tab".into(), serde_json::json!({ "id": id, "name": name }));
+        Ok(payload.to_string())
     }
 
     /// A refused table cell edit as the result of the key or action that asked for it (`pe`: code and message), so a
@@ -3679,6 +3864,11 @@ impl Handle {
                             },
                         }
                     }
+                    // F4 ran a command again and Excel would refuse it here: the loader reports it, never swallows it.
+                    Err(e) if id == nitro_xml_xlsx::editor::REPEAT_ID => match pivot_refusal(&e) {
+                        Some(r) => refusal = Some(r),
+                        None => return Err(xlsx_edit_error(e)),
+                    },
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }

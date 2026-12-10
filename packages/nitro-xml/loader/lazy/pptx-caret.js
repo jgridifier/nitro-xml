@@ -41,7 +41,8 @@ const STYLE =
   ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
 
 import { keyQueue } from "./pptx-keys.js";
-import { cellEl, cellId, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
+import { cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
+import { attachCellRange } from "./pptx-cell-range.js";
 
 export function attach(el) {
   if (el._nxpc) return;
@@ -66,10 +67,19 @@ export function attach(el) {
   const hl = document.createElement("div");
   hl.className = "nxph";
   v.appendChild(hl);
-  // A table cell is named `<table id>#<row>,<col>` wherever a text box is named by its id (see pptx-cell.js). `cellMode`:
-  // the caret's cell is selected as a whole (a click, Tab, Esc from editing) and typing replaces its text; the cell shows a box.
+  // A table cell is named `<table id>#<row>,<col>` wherever a text box is named by its id (see pptx-cell.js). A click puts the
+  // caret in a cell and Tab selects the text of the next one, as PowerPoint does; `lastCell` is the one F2 goes back to.
   const note = messenger(sr, v);
-  let cellMode = false;
+  let lastCell = null;
+  // Cells of the table selected as one range (a drag from one cell into another, or Shift+click in another cell): what Merge
+  // Cells and the cell alignments act on. The caret stays in the cell the range started in.
+  const cells = attachCellRange({ el, sr, v, dom, send: (arg) => origAction("pptx-cell-range", arg) });
+  /** Whether the cells `a` and `b` (cell ids) are two cells of one table. */
+  const twoCellsOfOneTable = (a, b) => {
+    const x = a && splitCell(a);
+    const y = b && splitCell(b);
+    return !!x && !!y && x.table === y.table && a !== b;
+  };
 
   // `:focus-visible` always matches a text field, even after a click, so keyboard modality is tracked by hand:
   // the last input before focus landed was a key (Tab) and not a pointer press.
@@ -88,7 +98,11 @@ export function attach(el) {
   // The viewer's input layer and the placement code ask this: true while keys act on text, false while a shape is selected.
   el._nxPptxEditing = () => editing;
   // Only text editing shows the caret: a selected shape nudges with the arrows, so a blinking caret would mislead.
-  const setEditing = (on) => {
+  let textEntered = false; // the edit was entered on text (a glyph, typing, a selection), not by a press on an empty part of the box
+  const setEditing = (on, byEmptyPress) => {
+    if (!on) textEntered = false;
+    else if (!byEmptyPress) textEntered = true;
+    else if (!editing) textEntered = false;
     if (editing === !!on) return;
     editing = !!on;
     // The engine draws the outline (dashed in edit, solid in select), so it needs to know.
@@ -285,10 +299,15 @@ export function attach(el) {
   };
 
   /** A point on a table cell (the table is topmost there): the cell, and the offset nearest the point in its text. */
-  const cellHitAt = (hits, x, y) => {
+  const cellHitAt = (hits, x, y, press) => {
     const top = hits.find((h) => dom.contains(h) && h.closest && h.closest("[data-pptx-element]"));
     const table = top && top.closest('[data-pptx-kind="table"]');
     if (!table || top.closest("[data-pptx-element]") !== table) return null;
+    // A press on the table's outer frame is a press on the table (it selects it, and a drag moves it), not in a cell.
+    if (press) {
+      const box = table.getBoundingClientRect();
+      if (Math.min(x - box.left, box.right - x, y - box.top, box.bottom - y) < BORDER_PX) return null;
+    }
     const td = hits.find((h) => h.localName === "td" && table.contains(h));
     const shapeId = td && idOfCell(td);
     if (!shapeId) return null;
@@ -311,11 +330,13 @@ export function attach(el) {
   };
 
   /** Hit-test at (x, y) using shadow-DOM-aware elementsFromPoint. */
-  const hitAt = (x, y) => {
+  const hitAt = (x, y, press = false) => {
     // elementsFromPoint on the shadow root pierces shadow boundaries correctly.
     const hits = sr.elementsFromPoint(x, y);
-    const cell = cellHitAt(hits, x, y);
+    const cell = cellHitAt(hits, x, y, press);
     if (cell) return cell;
+    // The shape painted topmost under the point takes it: text under a shape stacked above it (a card, a picture) is not hit.
+    const topShape = hits.find((h) => dom.contains(h) && h.closest && h.closest("[data-pptx-element]"))?.closest("[data-pptx-element]");
     for (const el of hits) {
       if (!dom.contains(el)) continue;
       const actualSpan = el.tagName === "SPAN" && !el.hasAttribute("data-pptx-bullet-marker") &&
@@ -323,6 +344,7 @@ export function attach(el) {
       if (!actualSpan) continue;
       const shapeEl = shapeOf(actualSpan);
       if (!shapeEl) continue;
+      if (topShape && topShape !== shapeEl.closest("[data-pptx-element]")) continue;
       const shapeId = shapeEl.dataset.elementId;
       if (!shapeId) continue;
       const ci = hitSpanAt(actualSpan, x);
@@ -359,7 +381,14 @@ export function attach(el) {
     const ci = x <= r.left ? 0 : x >= r.right ? cpLen(span.firstChild.data) : hitSpanAt(span, x) ?? cpLen(span.firstChild.data);
     const utf16Off = cpToUtf16(span.firstChild.data, ci);
     const off = domToShapeOffset(shapeEl, span.firstChild, utf16Off);
-    return { shapeId, offset: off, direct: false };
+    // In text the user is working in (entered on a glyph or by typing, not by a press on an empty part of the box), anywhere in a
+    // paragraph's box (between its wrapped lines, after a short line) is a text press at the nearest character, so a drag from
+    // there selects text and does not move the shape. Elsewhere in the frame, or after an empty press, it only selects the shape.
+    const inPara = editing && textEntered && caret && caret.shapeId === shapeId && parasOf(shapeEl).some((p) => {
+      const b = p.getBoundingClientRect();
+      return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+    });
+    return { shapeId, offset: off, direct: !!inPara };
   };
 
   /** Find the shape element for a given shapeId. */
@@ -602,19 +631,6 @@ export function attach(el) {
 
   const drawHighlights = () => {
     hl.textContent = "";
-    // A selected table cell: the cell itself shows selected, even when it holds no text.
-    if (cellMode && caret && splitCell(caret.shapeId)) {
-      const td = shapeElOf(caret.shapeId);
-      if (td) {
-        const vr0 = v.getBoundingClientRect();
-        const r = td.getBoundingClientRect();
-        const d = document.createElement("div");
-        d.className = "nxph-r nxph-cell";
-        d.dataset.testid = "table-cell-selected";
-        d.style.cssText = `left:${r.left - vr0.left}px;top:${r.top - vr0.top}px;width:${r.width}px;height:${r.height}px;box-sizing:border-box;border:2px solid var(--nx-canvas-select,#0f6cbd);background:transparent`;
-        hl.appendChild(d);
-      }
-    }
     if (!anchor || !caret) return;
     if (anchor.shapeId !== caret.shapeId) return; // cross-shape not supported
     if (anchor.offset === caret.offset) return;
@@ -810,28 +826,9 @@ export function attach(el) {
     return td && idOfCell(td);
   };
 
-  /** Select a cell as a whole (its text selected, a box round it): typing replaces the text. */
-  const selectCell = (id) => {
-    const len = cpLen(shapeTextOf(id));
-    const mySeq = ++syncSeq;
-    cellMode = true;
-    anchor = len ? { shapeId: id, offset: 0 } : null;
-    anchorK = null;
-    caret = { shapeId: id, offset: len };
-    caretK = null;
-    updateSel(); place(true); drawHighlights();
-    void tracked((async () => {
-      const [ra, rc] = await Promise.all([el.shellAction("pptx-caret", `${id}:0`), el.shellAction("pptx-caret", `${id}:${len}`)]);
-      if (syncSeq !== mySeq) return;
-      anchorK = ra && ra.k;
-      if (rc && rc.k) caretK = rc.k;
-      updateSel(); drawHighlights();
-    })()).catch((err) => el._fail && el._fail(err));
-  };
-
   /** Edit a cell, the caret at the end of its text. */
   const enterCell = async (id) => {
-    cellMode = false;
+    lastCell = id;
     anchor = null; anchorK = null; el._nxPptxSel = null;
     caret = { shapeId: id, offset: cpLen(shapeTextOf(id)) };
     caretK = null;
@@ -840,20 +837,40 @@ export function attach(el) {
     await syncModel(caret);
   };
 
-  /** Tab / Shift+Tab: the engine picks the next cell (and adds a row after the last one); its text is selected. */
+  /** Tab / Shift+Tab: the engine picks the next cell (and adds a row after the last one); the text in it is selected. */
   const moveCell = async (back) => {
+    if (cells.active) await cells.clear();
     const r = await el.shellAction("pptx-cell", back ? "prev" : "next");
     if (r && r.pe) { refusal(el, note, r.pe); return; }
     if (!r || !r.k) return;
     const [id, len] = r.k;
+    lastCell = id;
     syncSeq++;
-    cellMode = true;
     anchor = len ? { shapeId: id, offset: 0 } : null;
     anchorK = len ? [id, 0] : null;
     caret = { shapeId: id, offset: len };
     caretK = r.k;
     setEditing(true);
     updateSel(); place(true); drawHighlights();
+  };
+
+  /**
+   * What Tab (`back` false) or Shift+Tab does in a table cell with a collapsed caret at the start of a bulleted or numbered
+   * paragraph that can still change level: `home.indent` or `home.outdent`. Null everywhere else (the key moves to another
+   * cell). The painted paragraph block carries its list kind and level.
+   */
+  const listLevelCommand = (back) => {
+    if (!editing || !caret || !splitCell(caret.shapeId)) return null;
+    const [lo, hi] = selRange();
+    if (lo !== hi) return null;
+    const before = [...shapeTextOf(caret.shapeId)].slice(0, lo);
+    if (before.length && before[before.length - 1] !== "\n") return null;
+    const td = cellEl(dom, caret.shapeId);
+    const block = td && cellParas(td)[before.filter((c) => c === "\n").length]?.nodes[0];
+    if (!block || !block.getAttribute || block.getAttribute("data-pptx-list-kind") === null) return null;
+    const level = Number(block.getAttribute("data-pptx-list-level"));
+    if (back ? level === 0 : level >= 8) return null;
+    return back ? "home.outdent" : "home.indent";
   };
 
   // ---- Pointer events ----
@@ -868,7 +885,6 @@ export function attach(el) {
     // beforeinput/insertText event that follows a click (soft keyboard, IME).
     wrapDoc();
     preReplaceState = null;
-    cellMode = false;
     note.clear();
     const now = performance.now();
     if (now - lastDownAt < 500 && Math.hypot(e.clientX - lastDownX, e.clientY - lastDownY) <= 5) {
@@ -883,7 +899,26 @@ export function attach(el) {
     lastDownY = e.clientY;
     const detail = e.detail || clickCount;
 
-    const hit = hitAt(e.clientX, e.clientY);
+    // A press on the table's frame, or with Format Painter armed, is on the table and not in a cell's text: no hit.
+    const pressed = hitAt(e.clientX, e.clientY, true);
+    const hit = pressed && pressed.cell && el.hasAttribute("data-painter") ? null : pressed;
+    // Shift+click in another cell of the table the caret is in selects the cells between them as a range (the first one
+    // stays the start, so a second Shift+click moves the far corner).
+    if (hit && hit.cell && e.shiftKey && !e.ctrlKey && !e.metaKey && editing && caret && twoCellsOfOneTable(caret.shapeId, hit.shapeId)) {
+      e.stopPropagation();
+      e.preventDefault();
+      el._nxpTa?.focus({ preventScroll: true });
+      const start = splitCell(caret.shapeId);
+      const to = splitCell(hit.shapeId);
+      dragStarted = false;
+      textDragActive = false;
+      anchor = null; anchorK = null; el._nxPptxSel = null;
+      void cells.set(start.table, cells.active ? cells.range.from : [start.row, start.col], [to.row, to.col]);
+      drawHighlights(); updateSel(); place(true);
+      return;
+    }
+    // Any other press ends a range of cells.
+    if (cells.active) void cells.clear();
     // A click in an empty placeholder puts the caret at its start: its prompt goes and typing fills it in.
     const phId = !hit && !e.shiftKey && !e.ctrlKey && !e.metaKey && !el.hasAttribute("data-painter") ? emptyPhAt(e) : null;
     if (phId) {
@@ -908,69 +943,35 @@ export function attach(el) {
 
     dragStarted = false; // reset for this new click/drag sequence
 
-    // A table cell. A click selects the cell as a whole: typing replaces its text, as PowerPoint does for a selected cell.
-    // A double-click edits it, the caret at the point clicked.
-    if (hit.cell && detail < 3 && !el.hasAttribute("data-painter") && !(e.shiftKey && caret && caret.shapeId === hit.shapeId)) {
-      const mySeq = ++syncSeq;
-      const id = hit.shapeId;
-      if (detail === 2) {
-        e.preventDefault();
-        cellMode = false;
-        anchor = { shapeId: id, offset: hit.offset };
-        anchorK = null;
-        caret = { shapeId: id, offset: hit.offset };
-        caretK = null;
-        textDragActive = true;
-        setEditing(true);
-        v.setPointerCapture(e.pointerId);
-        el._nxPptxSel = null;
-        place(true); drawHighlights();
-        void syncModel(hit);
-        return;
-      }
-      const len = cpLen(shapeTextOf(id));
-      cellMode = true;
-      anchor = len ? { shapeId: id, offset: 0 } : null;
-      anchorK = null;
-      caret = { shapeId: id, offset: len };
-      caretK = null;
-      textDragActive = false;
-      setEditing(true);
-      v.setPointerCapture(e.pointerId);
-      updateSel(); place(true); drawHighlights();
-      void tracked((async () => {
-        const [ra, rc] = await Promise.all([el.shellAction("pptx-caret", `${id}:0`), el.shellAction("pptx-caret", `${id}:${len}`)]);
-        if (syncSeq !== mySeq) return;
-        anchorK = ra && ra.k;
-        if (rc && rc.k) { caretK = rc.k; caret = { shapeId: id, offset: rc.k[1] }; }
-        updateSel(); drawHighlights();
-      })());
-      return;
-    }
+    // A table cell takes the click like a text box takes it in its text (below): the caret goes to the click point and
+    // the cell is edited; Shift+click, double and triple click and a drag select text inside the cell.
+    if (hit.cell) lastCell = hit.shapeId;
 
     if (detail >= 3) {
-      // Triple-click: select entire shape text
+      // Triple-click: select the paragraph under the pointer, with its paragraph mark (the '\n' that ends it) when a
+      // paragraph follows, as PowerPoint does. Ctrl+A still selects the whole shape's text.
       e.preventDefault();
       const mySeq = ++syncSeq;
       const shapeEl = shapeElOf(hit.shapeId);
       if (!shapeEl) return;
-      let total = 0;
-      for (const para of parasOf(shapeEl)) {
-        for (const span of spansOf(para)) total += cpLen(span.firstChild.data);
-        total += 1; // '\n'
-      }
-      if (total > 0) total -= 1; // no trailing '\n'
-      anchor = { shapeId: hit.shapeId, offset: 0 };
+      const flat = [...shapeTextOf(hit.shapeId)];
+      const at = Math.min(hit.offset, flat.length);
+      let paraStart = at;
+      while (paraStart > 0 && flat[paraStart - 1] !== "\n") paraStart--;
+      let paraEnd = at;
+      while (paraEnd < flat.length && flat[paraEnd] !== "\n") paraEnd++;
+      if (paraEnd < flat.length) paraEnd++; // the paragraph mark
+      anchor = { shapeId: hit.shapeId, offset: paraStart };
       anchorK = null;
-      caret = { shapeId: hit.shapeId, offset: total };
+      caret = { shapeId: hit.shapeId, offset: paraEnd };
       caretK = null;
       setEditing(true); // triple-click selects text: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
       void tracked((async () => {
         const [ra, rc] = await Promise.all([
-          el.shellAction("pptx-caret", `${hit.shapeId}:0`),
-          el.shellAction("pptx-caret", `${hit.shapeId}:${total}`),
+          el.shellAction("pptx-caret", `${hit.shapeId}:${paraStart}`),
+          el.shellAction("pptx-caret", `${hit.shapeId}:${paraEnd}`),
         ]);
         if (syncSeq !== mySeq) return;
         anchorK = ra && ra.k;
@@ -1041,13 +1042,13 @@ export function attach(el) {
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     });
     // Format Painter armed: the click picks a paint target (the whole shape), never a text position to edit.
-    const edit = !el.hasAttribute("data-painter") && (!!hit.direct || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText)));
-    textDragActive = !!hit.direct;
+    const edit = !el.hasAttribute("data-painter") && (!!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText)));
+    textDragActive = !!hit.direct || !!hit.cell; // a drag in a cell selects its text; the table moves by its frame
     anchor = { shapeId: hit.shapeId, offset: hit.offset };
     anchorK = null;
     el._nxPptxSel = null;
     caret = { shapeId: hit.shapeId, offset: hit.offset };
-    setEditing(edit);
+    setEditing(edit, !hit.direct && !hit.cell);
     v.setPointerCapture(e.pointerId);
     place(true);
     const clickSeq = syncSeq + 1;
@@ -1072,6 +1073,25 @@ export function attach(el) {
     }
     e.stopPropagation();
     const hit = hitAt(e.clientX, e.clientY);
+    // A drag from one cell into another cell of its table selects the cells between them as a range, and the text selection
+    // in the first cell goes. Back in the first cell it is a text selection again.
+    const dragCell = cells.active ? cells.range : anchor && splitCell(anchor.shapeId) && { table: splitCell(anchor.shapeId).table, from: [splitCell(anchor.shapeId).row, splitCell(anchor.shapeId).col] };
+    if (dragCell && hit && hit.cell) {
+      const to = splitCell(hit.shapeId);
+      if (to.table === dragCell.table) {
+        if (to.row === dragCell.from[0] && to.col === dragCell.from[1]) {
+          if (cells.active) void cells.clear();
+        } else {
+          if (anchor) {
+            caret = { shapeId: caret ? caret.shapeId : anchor.shapeId, offset: caret ? caret.offset : anchor.offset };
+            anchor = null; anchorK = null; el._nxPptxSel = null;
+          }
+          void cells.set(dragCell.table, dragCell.from, [to.row, to.col]);
+          drawHighlights(); updateSel(); place(true);
+          return;
+        }
+      }
+    }
     if (!hit || !anchor || hit.shapeId !== anchor.shapeId) return;
     caret = { shapeId: hit.shapeId, offset: hit.offset };
     place(true); drawHighlights(); updateSel();
@@ -1112,12 +1132,9 @@ export function attach(el) {
     const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
         anchor.offset !== caret.offset;
-      // A refused key leaves a selected cell selected.
-      const wasCell = cellMode;
-      const refuse = (pe) => {
-        if (wasCell) { cellMode = true; drawHighlights(); }
-        refusal(el, note, pe);
-      };
+      const refuse = (pe) => refusal(el, note, pe);
+      // Any key but a modifier ends a range of cells (the caret is still in the cell the range started in).
+      if (cells.active && !/^(Shift|Control|Alt|Meta|CapsLock)$/.test(ev.key)) void cells.clear();
       // A multi-character key is a run of plain characters the key queue folded together (pptx-keys.js).
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key.length === 1 || ev.run === true);
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
@@ -1134,11 +1151,10 @@ export function attach(el) {
         return { handled: true };
       }
       // Typing into a shape enters text edit. With nothing selected there is no shape to type into: the keys do nothing
-      // (the engine ignores them too), and no text edit starts on a shape the user never picked.
-      if ((isTyping || isDelete || isEnter) && (caret || sr.querySelector(".pptx-sel"))) {
+      // (the engine ignores them too), and no text edit starts on a shape the user never picked. A table selected as a
+      // whole has no cell to type into either, so its keys do nothing until a cell is clicked, Tab'd to or F2'd.
+      if ((isTyping || isDelete || isEnter) && (caret || (sr.querySelector(".pptx-sel") && !firstCellOfSelectedTable()))) {
         setEditing(true);
-        // A selected table cell stops being "selected as a whole": its text is being replaced or edited.
-        if (cellMode) { cellMode = false; drawHighlights(); }
       }
       const isUndo = !ev.shiftKey && (ev.ctrlKey || ev.metaKey) && (ev.key === "z" || ev.key === "Z");
 
@@ -1152,7 +1168,6 @@ export function attach(el) {
           caret = saved.caret;
           anchorK = saved.anchorK;
           caretK = saved.caretK;
-          cellMode = !!saved.cellMode;
           el._nxPptxSel = saved.pptxSel;
           updateSel();
           drawHighlights();
@@ -1170,7 +1185,6 @@ export function attach(el) {
             caret: caret ? { ...caret } : null,
             anchorK,
             caretK,
-            cellMode: wasCell,
             pptxSel: el._nxPptxSel ? { ...el._nxPptxSel, anchorPos: el._nxPptxSel.anchorPos && { ...el._nxPptxSel.anchorPos }, caretPos: el._nxPptxSel.caretPos && { ...el._nxPptxSel.caretPos } } : null,
           };
           const cr = await el.shellAction("pptx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
@@ -1202,7 +1216,6 @@ export function attach(el) {
             caret: caret ? { ...caret } : null,
             anchorK,
             caretK,
-            cellMode: wasCell,
             pptxSel: el._nxPptxSel ? { ...el._nxPptxSel, anchorPos: el._nxPptxSel.anchorPos && { ...el._nxPptxSel.anchorPos }, caretPos: el._nxPptxSel.caretPos && { ...el._nxPptxSel.caretPos } } : null,
           } : null;
           const dr = await el.shellAction("pptx-sel-delete", arg);
@@ -1250,24 +1263,28 @@ export function attach(el) {
     if (e.key === "Escape" && !held) {
       note.clear();
       if (editing && caret && splitCell(caret.shapeId)) {
-        // Leave the cell: the table stays selected and the cell is selected as a whole, so typing replaces its text.
-        selectCell(caret.shapeId);
+        // Leave the cell: the table stays selected, with no cell picked (typing does nothing; F2 or a click picks one).
+        lastCell = caret.shapeId;
+        clearSel();
+        caret = null; caretK = null;
         setEditing(false);
+        place(true);
       } else if (editing) {
         // Edit -> select: the shape stays selected, solid outline, no caret.
         clearSel();
         setEditing(false);
       } else if (sr.querySelector(".pptx-sel")) {
         // Select -> none.
-        clearSel(); caret = null; caretK = null; cellMode = false;
+        clearSel(); caret = null; caretK = null;
         setMode("none");
         place(true);
       }
     }
 
-    // F2 on a table: edit the cell last clicked (the first one when none was), the caret at the end of its text.
+    // F2 on a table: edit the cell last edited (the first one when none was), the caret at the end of its text.
     if (e.key === "F2" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing && !(editing && caret && splitCell(caret.shapeId))) {
-      const id = caret && splitCell(caret.shapeId) ? caret.shapeId : firstCellOfSelectedTable();
+      const first = firstCellOfSelectedTable();
+      const id = first && lastCell && splitCell(lastCell).table === splitCell(first).table && cellEl(dom, lastCell) ? lastCell : first;
       if (id) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1278,12 +1295,21 @@ export function attach(el) {
     }
 
     // Tab and Shift+Tab in a table go to the next and the previous cell; Tab in the last cell adds a row. They never
-    // leave the table, and never demote a paragraph.
-    if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && (firstCellOfSelectedTable() || (caret && splitCell(caret.shapeId) && (editing || cellMode)))) {
+    // leave the table. Like PowerPoint, with the caret at the start of a bulleted or numbered paragraph they change its
+    // list level instead (a plain Tab never types a tab in a cell).
+    if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && (firstCellOfSelectedTable() || (caret && splitCell(caret.shapeId) && editing))) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      const go = () => tracked(moveCell(e.shiftKey));
-      (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).then(() => el._tick(), (err) => el._fail && el._fail(err));
+      // The decision waits for the keys already queued; the action is issued after the queue call returns (it is not re-entrant).
+      const decide = async () => listLevelCommand(e.shiftKey);
+      const decided = el._nxPptxKeys ? el._nxPptxKeys.order(decide) : decide();
+      decided
+        .then((cmd) => {
+          if (cmd) return el.shellAction("cmd", cmd);
+          const go = () => tracked(moveCell(e.shiftKey));
+          return el._nxPptxKeys ? el._nxPptxKeys.order(go) : go();
+        })
+        .then(() => el._tick(), (err) => el._fail && el._fail(err));
       return;
     }
 
@@ -1314,9 +1340,28 @@ export function attach(el) {
       return;
     }
 
+    // Tab / Shift+Tab with no text being edited (nothing selected, or a shape selected, also right after Esc) select the next /
+    // previous shape of the slide in z-order, wrapping round, as PowerPoint does; the engine picks it (`pptx-tab`). A slide with
+    // no shapes, or a selected table (its cells are #1211), leaves Tab alone. F6 still moves focus to the next region.
+    if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && !(editing && caret) && sr.querySelector("[data-element-id]")) {
+      const picked = [...sr.querySelectorAll(".pptx-sel[data-for]")].map((n) => sr.querySelector(`[data-element-id="${CSS.escape(n.dataset.for)}"]`));
+      if (!(picked.length > 0 && picked.every((n) => n && n.getAttribute("data-pptx-kind") === "table"))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const cycle = async () => {
+          const r = await el.shellAction("pptx-tab", e.shiftKey ? "prev" : "next");
+          clearSel(); caret = null; caretK = null; setEditing(false); place(true);
+          el._tick();
+          if (r && r.tab && r.tab.name) (await import("./sr-live.js")).announce(el, r.tab.name);
+        };
+        (el._nxPptxKeys ? el._nxPptxKeys.order(cycle) : cycle()).catch((err) => el._fail && el._fail(err));
+        return;
+      }
+    }
+
     // Tab / Shift+Tab and Alt+Shift+Right / Left demote and promote the paragraph, as PowerPoint does, through the
-    // ribbon's Increase / Decrease List Level. Tab never leaves a text box that is being edited, or a selected
-    // table (cell editing is #1211: until then Tab there keeps focus and does nothing).
+    // ribbon's Increase / Decrease List Level. Tab never leaves a text box that is being edited. (Tab in a table's cells
+    // is handled above.)
     if (!e.isComposing && !e.ctrlKey && !e.metaKey) {
       const tab = e.key === "Tab" && !e.altKey;
       const alt = e.altKey && e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft");
@@ -1469,7 +1514,16 @@ export function attach(el) {
   /** Commands that format characters; the font boxes and colour pickers append `=<choice>`. */
   const CHARACTER_FORMATS = /^home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|$)/;
   /** Every format command: the selection the user made is still theirs afterwards. */
-  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing)(@|$))/;
+  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
+  /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
+  const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)$/;
+  // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
+  // (nothing when the shape itself is selected) and the engine answers with the chrome that holds the check mark.
+  el._nxPptxRefreshSelectionState = async () => {
+    await el._nxPptxSynced();
+    const arg = editing && caret ? `${caret.shapeId}:${selRange().join(":")}` : "";
+    await origAction("pptx-sel-state", arg);
+  };
   const cmdAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
@@ -1479,7 +1533,6 @@ export function attach(el) {
       caret = saved.caret;
       anchorK = saved.anchorK;
       caretK = saved.caretK;
-      cellMode = !!saved.cellMode;
       el._nxPptxSel = saved.pptxSel;
       drawHighlights();
       place(true);
@@ -1487,14 +1540,15 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    // Paragraph commands (list level, alignment) act on the paragraphs the caret or selection touches, and only those;
-    // character formats act on the selected characters. Say where they are. A caret alone names no characters, so a
-    // character format then stays on the whole shape.
-    const paragraphCmd = op === "cmd" && /^home\.(indent|outdent|align-(left|center|right|justify))$/.test(arg);
+    // Paragraph commands (list level, alignment, bullets, numbering, line spacing) act on the paragraphs the caret or
+    // selection touches, and only those; character formats act on the selected characters, or with only a caret on the
+    // word the caret is inside, else on the next typed text (the engine decides). Say where they are. The shape selected
+    // (not its text) names no range: the commands then act on the whole shape.
+    const paragraphCmd = op === "cmd" && PARAGRAPH_FORMATS.test(arg);
     const characterCmd = op === "cmd" && CHARACTER_FORMATS.test(arg);
     if (editing && caret && (paragraphCmd || characterCmd)) {
       const [lo, hi] = selRange();
-      if (paragraphCmd || lo !== hi) arg = `${arg}@at:${lo}:${hi}`;
+      arg = `${arg}@at:${lo}:${hi}`;
     }
     // A format keeps what is selected, as PowerPoint does: the same characters stay selected for the next command.
     const keptSelection = op === "cmd" && editing && caret && anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset && KEEPS_SELECTION.test(arg)
@@ -1513,13 +1567,16 @@ export function attach(el) {
     if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) setEditing(false);
     const r = await origAction(op, textClip ? arg + "@text" : arg);
     if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard
+    // A command ends the range of cells (the engine dropped it already when the command edited the deck); a refused one,
+    // and Align Top / Center / Bottom, leave it.
+    if (op === "cmd" && cells.active && !(r && r.pe) && !/^tablelayout\.anchor-/.test(arg)) await cells.clear();
     if (r && r.pe && /^table_/.test(r.pe.code)) refusal(el, note, r.pe); // e.g. Bold on a table: not modelled, so refused
     if (keptSelection && editable()) {
       // Formatting changes no text, so the offsets still name the same characters.
       ({ anchor, anchorK, caret, caretK } = keptSelection);
       updateSel(); drawHighlights(); place(true);
     } else if (op === "cmd" && editable()) {
-      anchor = null; anchorK = null; el._nxPptxSel = null; cellMode = false;
+      anchor = null; anchorK = null; el._nxPptxSel = null;
       const c = await origAction("pptx-caret", "");
       setFromK(c && c.k);
     }

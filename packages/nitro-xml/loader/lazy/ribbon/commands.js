@@ -100,6 +100,24 @@ const OUTLINE_DASHES = [
   ["lgDashDot", "Long Dash Dot"],
   ["lgDashDotDot", "Long Dash Dot Dot"],
 ].map(([v, l]) => it(`home.shape-dash=${v}`, "borderDash", l, `Dashes: ${l}`, { grp: "dash", dash: v, ...(v === "dash" ? { tid: "home.shape-dash" } : {}) }));
+/**
+ * Shape Outline > Arrows: the arrowhead at the start (Begin) and the end (End) of a line, by `a:headEnd` / `a:tailEnd` type.
+ * Each pick is one command, so it is one undo step. The engine refuses it on a shape that is not a line.
+ */
+const ARROW_TYPES = [
+  ["none", "No Arrow"],
+  ["triangle", "Arrow"],
+  ["stealth", "Stealth Arrow"],
+  ["diamond", "Diamond Arrow"],
+  ["oval", "Oval Arrow"],
+  ["arrow", "Open Arrow"],
+];
+const OUTLINE_ARROWS = [
+  ["head", "Begin"],
+  ["tail", "End"],
+].flatMap(([end, side]) =>
+  ARROW_TYPES.map(([v, l]) => it(`home.shape-outline=arrows:${end}.type=${v}`, "outline", `${side} ${l}`, `${side} Arrow Type: ${l}`, { grp: "arrows" })),
+);
 const pptxDrawing = {
   g: "Drawing",
   big: [
@@ -108,7 +126,7 @@ const pptxDrawing = {
   ],
   rows: [
     colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
-    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES]),
+    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
   ],
 };
 const wordStyles = {
@@ -319,19 +337,9 @@ export const GRID_COLORS = [
   it("view.gridcolor:20", "gridColor", "Purple"),
 ];
 
-const view = (format, edit) => [
-  ...(format === "pptx"
-    ? [
-        {
-          g: "Presentation Views",
-          big: [
-            { i: "normalView", l: "Normal", v: "normal", p: 1 },
-            { i: "sorter", l: "Slide Sorter", v: "sorter", p: 1 },
-          ],
-        },
-      ]
-    : []),
-  {
+/** The View tab. PowerPoint's order is Presentation Views, Show, Zoom; Word and Excel keep Zoom before Show. */
+const view = (format, edit) => {
+  const zoom = {
     g: "Zoom",
     big: [
       { i: "zoomOut", l: "Zoom out", t: "Zoom out (Ctrl+-)", o: "zoom-out" },
@@ -347,12 +355,13 @@ const view = (format, edit) => [
           ]
         : []),
     ],
-  },
-  {
+  };
+  const show = {
     g: "Show",
     big: [
       ...(format === "docx" ? [{ i: "navPane", l: "Navigation", t: "Show or hide the Navigation pane (Ctrl+F)", p: 1, nv: 1 }] : []),
-      ...(format === "pptx" ? [{ i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
+      // `nt`: the speaker-notes pane the status bar's Notes button also toggles.
+      ...(format === "pptx" ? [{ i: "notes", l: "Notes", t: "Show or hide the speaker notes pane", nt: 1, p: 1 }, { i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
     ],
     // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
     // vw: the data-* flag the engine's active tab carries when the box is cleared).
@@ -371,28 +380,43 @@ const view = (format, edit) => [
           ],
         }
       : {}),
-  },
-  ...(format === "docx" ? [nav("Page")] : format === "pptx" ? [nav("Slide")] : []),
-  // Excel's View > Window > Freeze Panes. The first entry flips to Unfreeze Panes while the sheet is frozen
-  // (ribbon/index.js, from the active tab's data-vz); a read-only viewer has no ribbon, so it cannot change panes.
-  ...(format === "xlsx" && edit
-    ? [
-        {
-          g: "Window",
-          big: [
-            {
-              ...menu("freeze", "Freeze Panes", [
-                it("view.freeze-panes", "freeze", "Freeze Panes", "Keep the rows above and the columns left of the selected cell visible while you scroll"),
-                it("view.freeze-top-row", "freeze", "Freeze Top Row", "Keep the top row visible while you scroll"),
-                it("view.freeze-first-column", "freeze", "Freeze First Column", "Keep the first column visible while you scroll"),
-              ]),
-              freeze: 1,
-            },
-          ],
-        },
-      ]
-    : []),
-];
+  };
+  return [
+    ...(format === "pptx"
+      ? [
+          {
+            g: "Presentation Views",
+            big: [
+              { i: "normalView", l: "Normal", v: "normal", p: 1 },
+              { i: "sorter", l: "Slide Sorter", v: "sorter", p: 1 },
+            ],
+          },
+          show,
+          zoom,
+        ]
+      : [zoom, show]),
+    ...(format === "docx" ? [nav("Page")] : format === "pptx" ? [nav("Slide")] : []),
+    // Excel's View > Window > Freeze Panes. The first entry flips to Unfreeze Panes while the sheet is frozen
+    // (ribbon/index.js, from the active tab's data-vz); a read-only viewer has no ribbon, so it cannot change panes.
+    ...(format === "xlsx" && edit
+      ? [
+          {
+            g: "Window",
+            big: [
+              {
+                ...menu("freeze", "Freeze Panes", [
+                  it("view.freeze-panes", "freeze", "Freeze Panes", "Keep the rows above and the columns left of the selected cell visible while you scroll"),
+                  it("view.freeze-top-row", "freeze", "Freeze Top Row", "Keep the top row visible while you scroll"),
+                  it("view.freeze-first-column", "freeze", "Freeze First Column", "Keep the first column visible while you scroll"),
+                ]),
+                freeze: 1,
+              },
+            ],
+          },
+        ]
+      : []),
+  ];
+};
 
 /** Number formats the engine really applies (`home.format-*`). */
 export const NUMBER_FORMATS = [
@@ -520,13 +544,14 @@ const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the
 /** Excel's size list, in points. */
 const XLSX_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 /**
- * Excel's Paste options the editor can do (xlsx-paste-modes.js). Formatting, Paste Special and Paste Link are not
- * here: the clipboard carries no cell formats and the model has no link.
+ * Excel's Paste options the editor can do (xlsx-paste-modes.js). Paste Special and Paste Link are not here: the editor has
+ * no dialog for the first and the model no link for the second.
  */
 const XLSX_PASTE_MENU = [
   it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
   it("home.paste-values", "paste", "Values", "Paste Values: the displayed text, never a formula"),
   it("home.paste-formulas", "paste", "Formulas", "Paste Formulas: the copied formulas without a cut's move"),
+  it("home.paste-formatting", "paste", "Formatting", "Paste Formatting: only the formats, merges and conditional formats of the cells copied here"),
   it("home.paste-transpose", "paste", "Transpose", "Paste Transpose: swap rows and columns of values"),
 ];
 /** Excel's Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
@@ -584,7 +609,7 @@ const XLSX_HOME = [
     g: "Styles",
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS },
-      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", m: TABLE_STYLES },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: TABLE_STYLES },
     ],
   },
   {
@@ -622,6 +647,48 @@ const XLSX_HOME = [
   },
 ];
 
+/** AutoSum's menu, as Home lists it; a fresh object each time because every control carries its own key. */
+const autosumMenu = () =>
+  menu("sum", "AutoSum", [
+    it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),
+    it("home.autosum-average", "sum", "Average"),
+    it("home.autosum-count", "sum", "Count Numbers"),
+    it("home.autosum-max", "sum", "Max"),
+    it("home.autosum-min", "sum", "Min"),
+  ], "AutoSum (Alt+=)");
+
+/**
+ * Excel's Formulas tab, with the controls that work. Insert Function, Name Manager and Define Name open dialogs
+ * (`xlsx-formulas.js`); the traces select the cells a formula reads or that read it (Ctrl+[ and Ctrl+]; no arrows are
+ * drawn); Show Formulas is View's switch; Calculate Now is F9. Calculation Options, Calculate Sheet, Recently Used,
+ * Error Checking and Remove Arrows have no engine behind them yet, so they are not listed.
+ */
+const XLSX_FORMULAS = [
+  {
+    g: "Function Library",
+    big: [it("formulas.insert-function", "insertFunction", "Insert Function", "Insert Function (Shift+F3): pick a function from the list"), autosumMenu()],
+  },
+  {
+    g: "Defined Names",
+    big: [
+      it("formulas.name-manager", "nameManager", "Name Manager", "Name Manager (Ctrl+F3): the names defined in this workbook"),
+      it("formulas.define-name", "defineName", "Define Name", "Define Name: give the selected cells a name"),
+    ],
+  },
+  {
+    g: "Formula Auditing",
+    big: [
+      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents (Ctrl+[): select the cells the active cell's formula reads"),
+      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents (Ctrl+]): select the cells whose formulas read the active cell"),
+      it("formulas.show-formulas", "showFormulas", "Show Formulas", "Show Formulas (Ctrl+`): show the formulas in the cells instead of their values", { p: 1, vw: "vf" }),
+    ],
+  },
+  {
+    g: "Calculation",
+    big: [it("formulas.calculate-now", "calcNow", "Calculate Now", "Calculate Now (F9): recalculate volatile formulas such as NOW and TODAY")],
+  },
+];
+
 const XLSX_DATA = [
   {
     g: "Sort & Filter",
@@ -642,14 +709,34 @@ const XLSX_DATA = [
   },
 ];
 
-const slideShow = {
-  g: "Start Slide Show",
-  big: [
-    { i: "slideShowStart", l: "From Beginning", t: "Start the slide show from the first slide (F5)", ss: "begin" },
-    { i: "slideShowCurrent", l: "From Current Slide", t: "Start the slide show from the current slide (Shift+F5)", ss: "current" },
-    { i: "slideShowPresenter", l: "Presenter View", t: "Start the slide show with Presenter View: notes, next slide and a timer in a second window (Alt+F5: in this window)", ss: "presenter" },
-  ],
-};
+/** Review > Notes: Excel's legacy comments. New and Edit open the inline editor in `xlsx-notes.js`; the others are engine commands. */
+const XLSX_REVIEW = [
+  {
+    g: "Notes",
+    big: [
+      it("review.new-note", "noteAdd", "New Note", "New Note (Shift+F2)"),
+      it("review.edit-note", "noteEdit", "Edit Note", "Edit Note (Shift+F2)"),
+      it("review.delete-note", "noteDel", "Delete Note"),
+      it("review.toggle-note", "noteShow", "Show/Hide Note"),
+      it("review.show-all-notes", "noteShowAll", "Show All Notes"),
+    ],
+  },
+];
+
+/** PowerPoint's Slide Show groups for the controls the viewer has: Start Slide Show, then Monitors (Presenter View). */
+const slideShow = [
+  {
+    g: "Start Slide Show",
+    big: [
+      { i: "slideShowStart", l: "From Beginning", t: "Start the slide show from the first slide (F5)", ss: "begin" },
+      { i: "slideShowCurrent", l: "From Current Slide", t: "Start the slide show from the current slide (Shift+F5)", ss: "current" },
+    ],
+  },
+  {
+    g: "Monitors",
+    big: [{ i: "slideShowPresenter", l: "Use Presenter View", t: "Start the slide show with Presenter View: notes, next slide and a timer in a second window (Alt+F5: in this window)", tid: "presenter-view", ss: "presenter" }],
+  },
+];
 /**
  * @param {'xlsx'|'docx'|'pptx'} format
  * @param {string} unit  Sheet | Page | Slide
@@ -684,6 +771,47 @@ const TABLE_LAYOUT = [
       it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the caret's row"),
       it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the caret's column"),
       it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table"),
+    ],
+  },
+];
+
+/**
+ * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`),
+ * Delete, Merge (Merge Cells on the cells selected as a range, Split Cells from the cell with the caret, which opens a
+ * small dialog: `spl`) and Alignment (where the text of the selected cells sits in them). Cell Size, Table Size, Arrange and
+ * Text Direction are not here: the engine has no cell sizes to set, and the painter draws no vertical text.
+ */
+const PPTX_TABLE_LAYOUT = [
+  {
+    g: "Rows & Columns",
+    big: [
+      it("tablelayout.row-above", "rowAdd", "Insert Above"),
+      it("tablelayout.row-below", "rowAdd", "Insert Below"),
+      it("tablelayout.col-left", "colAdd", "Insert Left"),
+      it("tablelayout.col-right", "colAdd", "Insert Right"),
+    ],
+  },
+  {
+    g: "Delete",
+    big: [
+      it("tablelayout.delete-column", "colDel", "Delete Columns"),
+      it("tablelayout.delete-row", "rowDel", "Delete Rows"),
+      it("table.delete", "tableDel", "Delete Table"),
+    ],
+  },
+  {
+    g: "Merge",
+    big: [
+      it("tablelayout.merge", "mergeCenter", "Merge Cells", "Merge the selected cells into one cell"),
+      it("tablelayout.split", "splitCells", "Split Cells", "Split the merged cell back into its cells", { spl: 1 }),
+    ],
+  },
+  {
+    g: "Alignment",
+    big: [
+      it("tablelayout.anchor-top", "alignTop", "Align Top", "Align the text to the top of the cell", { p: 1 }),
+      it("tablelayout.anchor-middle", "alignMiddle", "Center Vertically", "Center the text between the top and bottom of the cell", { p: 1 }),
+      it("tablelayout.anchor-bottom", "alignBottom", "Align Bottom", "Align the text to the bottom of the cell", { p: 1 }),
     ],
   },
 ];
@@ -729,11 +857,14 @@ export function tabsFor(format, unit, edit) {
       ? {
           Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]],
           Insert: XLSX_INSERT,
+          Formulas: XLSX_FORMULAS,
           Data: XLSX_DATA,
+          Review: XLSX_REVIEW,
         }
       : format === "pptx" && edit
         ? {
             Home: [pptxClip, pptxSlides, pptxFont, pptxParagraph, pptxDrawing, pptxEditing],
+            // PowerPoint's Insert groups, in its order, for the controls the editor has. Row and column commands live on Table Layout.
             Insert: [
               {
                 g: "Slides",
@@ -741,25 +872,20 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Tables",
-                big: [
-                  it("insert.table", "table", "Table", "Insert a table"),
-                  it("table.insert-row", "rowAdd", "Insert Row"),
-                  it("table.delete-row", "rowDel", "Delete Row"),
-                  it("table.insert-column", "colAdd", "Insert Column"),
-                  it("table.delete-column", "colDel", "Delete Column"),
-                  it("table.delete", "tableDel", "Delete Table", "Delete the table"),
-                ],
+                // `tbl`: a press opens the rows x columns grid picker (ribbon/table-picker.js), which sends `insert.table` with a size.
+                big: [it("insert.table", "table", "Table", "Insert a table", { tbl: 1, m: [] })],
               },
               {
-                g: "Pictures",
-                big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
+                g: "Images",
+                big: [it("insert.picture", "picture", "Pictures", "Insert a picture")],
               },
               {
                 g: "Illustrations",
-                big: [
-                  shapesMenu("Shape"),
-                  { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
-                ],
+                big: [shapesMenu("Shapes")],
+              },
+              {
+                g: "Text",
+                big: [{ c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" }],
               },
             ],
           }
@@ -849,10 +975,11 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
-  if (format === "pptx") tabs["Slide Show"] = [slideShow];
+  if (format === "pptx") tabs["Slide Show"] = slideShow;
   tabs.View = view(format, edit);
-  // Contextual: shown only while the caret is in a table (see CONTEXT_TABS).
+  // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
+  if (format === "pptx" && edit) tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;
   for (const [tab, groups] of Object.entries(tabs)) {

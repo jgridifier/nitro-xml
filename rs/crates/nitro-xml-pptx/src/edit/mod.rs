@@ -2,11 +2,13 @@
 //! PowerPoint shape, slide, text and table edits on the shared command registry (#84, #85, #86).
 //! Undo/redo uses the shared [`EditHistory`] (#64).
 
+pub mod cell_format;
 pub mod color;
 pub mod find;
 pub mod font_catalog;
 pub mod host;
 pub mod layouts;
+pub mod line_end;
 pub mod painter;
 pub mod paste;
 pub mod picture;

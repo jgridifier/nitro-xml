@@ -25,6 +25,7 @@ use nitro_xml_opc::xml::ns;
 use nitro_xml_opc::xml::{parse_xml_str, Attr, Document, Element, Node};
 
 use crate::edit::host::{EditableElement, EditableSlide};
+use crate::edit::line_end::LineEnd;
 use crate::edit::shapes::{BulletInfoSnap, TextStyleSnap};
 
 use super::clones::CloneSources;
@@ -409,6 +410,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
             el.stroke_dash.as_deref(),
         );
     }
+    apply_line_ends(shape, el.head_end.as_ref(), el.tail_end.as_ref());
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
     let text_changed = el.text.is_some() && el.text != el.orig_text;
@@ -491,7 +493,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
-    apply_table(shape, el);
+    apply_table(shape, el)?;
     Ok(())
 }
 
@@ -776,18 +778,14 @@ fn color_node(color: &str) -> Element {
     clr
 }
 
-fn solid_fill_of(color: &str) -> Element {
+pub(super) fn solid_fill_of(color: &str) -> Element {
     let mut fill = elem(ns::A, "solidFill");
     fill.children.push(Node::Element(color_node(color)));
     fill
 }
 
-/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
-/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
-/// the authored `a:prstDash` (a solid line is the default).
-fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
-    let has_line_style =
-        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+/// The shape's own `a:ln`, added in schema order (before effects and the extension list) when it has none.
+fn ensure_ln(shape: &mut Element) -> Option<&mut Element> {
     let sp_pr = ensure_child(shape, "spPr", ns::P);
     if child_index(sp_pr, "ln", ns::A).is_none() {
         let at = sp_pr
@@ -806,7 +804,58 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
             .unwrap_or(sp_pr.children.len());
         sp_pr.children.insert(at, Node::Element(elem(ns::A, "ln")));
     }
-    let Some(ln) = child_mut(sp_pr, "ln", ns::A) else {
+    child_mut(sp_pr, "ln", ns::A)
+}
+
+/// Write the arrowheads the model carries onto the shape's `a:ln`: `a:headEnd` then `a:tailEnd`, after the dash and join
+/// and before any extension list. An end the file already has keeps its position and any attribute the edit did not set.
+fn apply_line_ends(shape: &mut Element, head: Option<&LineEnd>, tail: Option<&LineEnd>) {
+    if head.is_none() && tail.is_none() {
+        return;
+    }
+    let Some(ln) = ensure_ln(shape) else {
+        return;
+    };
+    for (local, end, before) in [
+        ("headEnd", head, &["tailEnd", "extLst"][..]),
+        ("tailEnd", tail, &["extLst"][..]),
+    ] {
+        let Some(end) = end else { continue };
+        if child_index(ln, local, ns::A).is_none() {
+            let at = ln
+                .children
+                .iter()
+                .position(|c| match c {
+                    Node::Element(el) => {
+                        el.ns.as_deref() == Some(ns::A) && before.contains(&el.local.as_str())
+                    }
+                    _ => false,
+                })
+                .unwrap_or(ln.children.len());
+            ln.children.insert(at, Node::Element(elem(ns::A, local)));
+        }
+        let Some(node) = child_mut(ln, local, ns::A) else {
+            continue;
+        };
+        for (name, value) in [
+            ("type", end.type_.as_deref()),
+            ("w", end.w.as_deref()),
+            ("len", end.len.as_deref()),
+        ] {
+            if let Some(value) = value {
+                set_attr(node, name, value);
+            }
+        }
+    }
+}
+
+/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
+/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
+/// the authored `a:prstDash` (a solid line is the default).
+fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
+    let has_line_style =
+        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+    let Some(ln) = ensure_ln(shape) else {
         return;
     };
     let had_width = attr(ln, "w").is_some();
@@ -875,6 +924,24 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
         typeface: seg.typeface.clone(),
         ..TextStyleSnap::default()
     }
+}
+
+/// The run-level style an `a:rPr` carries, read the way the editor model reads a run.
+fn rpr_style(rpr: &Element) -> TextStyleSnap {
+    let mut run = elem(ns::A, "r");
+    run.children.push(Node::Element(rpr.clone()));
+    let mut text = elem(ns::A, "t");
+    set_text(&mut text, "x");
+    run.children.push(Node::Element(text));
+    let mut paragraph = elem(ns::A, "p");
+    paragraph.children.push(Node::Element(run));
+    let mut body = elem(ns::P, "txBody");
+    body.children.push(Node::Element(paragraph));
+    crate::edit::text::parse_editor_text(&body)
+        .segments
+        .first()
+        .map(segment_style)
+        .unwrap_or_default()
 }
 
 /// Per-run style edits (`setShapeRunStyle`): a segment whose style differs from what the node
@@ -1414,17 +1481,33 @@ fn rewrite_paragraph(
             continue;
         }
         let mut r = elem(ns::A, "r");
+        // What the copied `a:rPr` says, to write only what the segment has on top of it (text typed with a character
+        // format held, a run split by a format and then edited).
+        let mut copied_style = None;
         if let Some(rpr) = from_src.or_else(|| rpr_of(false, n)) {
+            copied_style = Some(rpr_style(&rpr));
             r.children.push(Node::Element(rpr));
         } else if runs.is_empty() {
             // First text in an empty paragraph, as PowerPoint writes it.
             let mut rpr = elem(ns::A, "rPr");
             set_attr(&mut rpr, "lang", "en-US");
             r.children.push(Node::Element(rpr));
+            // The first typed text has no run to copy: only the formats a caret can hold (bold, italic, ...) are
+            // written, not the size or colour the model carries from the paragraph.
+            let own = segment_style(seg);
+            copied_style = Some(TextStyleSnap {
+                font_size: own.font_size,
+                color: own.color,
+                typeface: own.typeface,
+                ..TextStyleSnap::default()
+            });
         }
         let mut t = elem(ns::A, "t");
         set_text(&mut t, &seg.text);
         r.children.push(Node::Element(t));
+        if let Some(copied) = copied_style {
+            upsert_rpr(&mut r, &segment_style(seg), Some(&copied));
+        }
         fresh.push(Node::Element(r));
     }
     let at = runs.first().copied().unwrap_or_else(|| {
@@ -1580,7 +1663,7 @@ fn rpr_child_rank(el: &Element) -> u8 {
     }
 }
 
-fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
+pub(super) fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
     remove_children(rpr, ns::A, replaces);
     rpr.children.push(Node::Element(node));
     rpr.children.sort_by_key(|n| match n {
@@ -1904,20 +1987,20 @@ fn new_table_frame(el: &EditableElement, id: i64) -> Element {
 
 /// Replace `a:tbl` grid and rows from the edited model. `a:tblPr` already on the
 /// frame is kept so an existing table style id survives a row or column edit.
-fn apply_table(shape: &mut Element, el: &EditableElement) {
+fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     if !el.table_authored {
-        return;
+        return Ok(());
     }
     let Some(model) = el.table.as_ref() else {
-        return;
+        return Ok(());
     };
     if shape.local != "graphicFrame" || shape.ns.as_deref() != Some(ns::P) {
-        return;
+        return Ok(());
     }
     let Some(data) =
         child_mut(shape, "graphic", ns::A).and_then(|g| child_mut(g, "graphicData", ns::A))
     else {
-        return;
+        return Ok(());
     };
     let tbl = ensure_child(data, "tbl", ns::A);
     let kept_pr = child_index(tbl, "tblPr", ns::A).and_then(|i| match &tbl.children[i] {
@@ -1925,17 +2008,21 @@ fn apply_table(shape: &mut Element, el: &EditableElement) {
         Node::Text(_) => None,
     });
     let opened_rows = super::table_cells::source_rows(tbl);
+    let opened_columns = super::table_cells::source_columns(tbl);
     tbl.children.clear();
     tbl.children
         .push(Node::Element(kept_pr.unwrap_or_else(default_tbl_pr)));
-    tbl.children.push(Node::Element(table_grid(el, model)));
+    tbl.children
+        .push(Node::Element(table_grid(el, model, &opened_columns)));
+    let mut row_ids = super::table_cells::FreshIds::for_rows(&opened_rows);
     for row in &model.rows {
-        tbl.children
-            .push(Node::Element(super::table_cells::table_row(
-                row,
-                &opened_rows,
-            )));
+        let mut tr = super::table_cells::table_row(row, &opened_rows)?;
+        if row.fresh_row_id {
+            row_ids.renew(&mut tr);
+        }
+        tbl.children.push(Node::Element(tr));
     }
+    Ok(())
 }
 
 fn default_tbl_pr() -> Element {
@@ -1945,11 +2032,27 @@ fn default_tbl_pr() -> Element {
     pr
 }
 
-fn table_grid(el: &EditableElement, model: &crate::edit::table::TableModel) -> Element {
+/// The `a:tblGrid`. A column that came from the opened file is that `a:gridCol` (its extension list with `a16:colId`
+/// stays), with the width the model gives it; one made by copying a column takes a new `a16:colId` in place of the
+/// copied one, and a made-up column has none.
+fn table_grid(
+    el: &EditableElement,
+    model: &crate::edit::table::TableModel,
+    opened: &[Element],
+) -> Element {
     let mut grid = elem(ns::A, "tblGrid");
-    for width in column_emus(el, model) {
-        let mut col = elem(ns::A, "gridCol");
+    let mut col_ids = super::table_cells::FreshIds::for_columns(opened);
+    for (i, width) in column_emus(el, model).into_iter().enumerate() {
+        let column = model.columns.get(i);
+        let mut col = column
+            .and_then(|c| c.source_col)
+            .and_then(|s| opened.get(s))
+            .cloned()
+            .unwrap_or_else(|| elem(ns::A, "gridCol"));
         set_attr(&mut col, "w", &width.to_string());
+        if column.is_some_and(|c| c.fresh_col_id) {
+            col_ids.renew(&mut col);
+        }
         grid.children.push(Node::Element(col));
     }
     grid
@@ -2359,7 +2462,7 @@ fn has_child(el: &Element, local: &str, uri: &str) -> bool {
     child_index(el, local, uri).is_some()
 }
 
-fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
+pub(super) fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
     el.children.retain(|n| match n {
         Node::Element(e) => !(e.ns.as_deref() == Some(uri) && locals.contains(&e.local.as_str())),
         _ => true,

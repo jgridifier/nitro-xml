@@ -4,20 +4,48 @@
 use super::connector_geometry::is_straight_line_preset;
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_style};
+use super::shape_autofit_resize::{is_turned, TextExtents};
 use crate::presentation::Slide;
 use crate::slide::DumpElement;
 
 /// Topmost element under the slide point `(x, y)`. A straight line is hit within `line_tolerance` (slide
 /// pixels, on top of half its stroke width) of its stroke, not anywhere in its frame: a diagonal line's
-/// frame is mostly empty slide.
-pub fn hit_top_level(slide: &Slide, x: f64, y: f64, line_tolerance: f64) -> Option<String> {
+/// frame is mostly empty slide. A text shape is also hit where its text is painted past its frame
+/// (`extents`, as PowerPoint lets overflowing text be clicked and edited where it is drawn); a shape in
+/// front of that text still wins, as the last element under the point does.
+pub fn hit_top_level(
+    slide: &Slide,
+    x: f64,
+    y: f64,
+    line_tolerance: f64,
+    extents: &TextExtents,
+) -> Option<String> {
+    hit_elements(&slide.elements, x, y, line_tolerance, extents)
+}
+
+fn hit_elements(
+    elements: &[DumpElement],
+    x: f64,
+    y: f64,
+    line_tolerance: f64,
+    extents: &TextExtents,
+) -> Option<String> {
     let mut found = None;
-    for el in &slide.elements {
-        if element_contains(el, x, y, line_tolerance) {
+    for el in elements {
+        if element_contains(el, x, y, line_tolerance) || text_overhang_contains(el, x, y, extents) {
             found = Some(el.id.clone());
         }
     }
     found
+}
+
+/// Whether the slide point `(x, y)` is on `el`'s painted text (its measured extent, which leaves the frame when the
+/// text overflows it). A turned or flipped shape has none: its extent is not in slide axes.
+fn text_overhang_contains(el: &DumpElement, x: f64, y: f64, extents: &TextExtents) -> bool {
+    let Some([left, top, right, bottom]) = extents.get(&el.id).filter(|_| !is_turned(el)) else {
+        return false;
+    };
+    x >= el.x + left && x <= el.x + right && y >= el.y + top && y <= el.y + bottom
 }
 
 /// Whether the slide point `(x, y)` is on `el`: a straight line's stroke band, any other element's frame.
@@ -640,6 +668,66 @@ mod tests {
         let turned = line_el(100.0, 100.0, 200.0, 0.0, false, false, 90.0);
         assert!(element_contains(&turned, 201.0, 150.0, tol));
         assert!(!element_contains(&turned, 150.0, 100.0, tol));
+    }
+
+    /// A plain element with the given id and frame, from a fixture deck.
+    fn framed(id: &str, x: f64, y: f64, w: f64, h: f64) -> DumpElement {
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut pres = crate::Presentation::open(bytes.as_slice()).expect("open");
+        let mut el = pres.slide(0).expect("slide").elements[0].clone();
+        el.id = id.to_owned();
+        el.shape_type = None;
+        (el.x, el.y, el.width, el.height) = (x, y, w, h);
+        (el.rotation, el.flip_horizontal, el.flip_vertical) = (None, false, false);
+        el
+    }
+
+    #[test]
+    fn catches_overflowing_text_hit_through_the_card_behind_it() {
+        // Catches: a click on text drawn below its box's bottom edge landing on the card behind the box (the frame was
+        // the whole hit area), while a shape in front of the overflow, or a point beside the text, must not be taken by
+        // the text box.
+        let slide = [
+            framed("card", 0.0, 0.0, 300.0, 300.0),
+            framed("box", 20.0, 100.0, 200.0, 100.0),
+            framed("cover", 0.0, 260.0, 300.0, 40.0),
+        ];
+        // The box's text runs 80 px past its bottom edge (frame bottom 200, text bottom 280) and 5 px past its right.
+        let mut extents = TextExtents::new();
+        extents.insert("box".to_owned(), [0.0, 0.0, 205.0, 180.0]);
+        let hit = |x, y, extents: &TextExtents| hit_elements(&slide, x, y, 4.0, extents);
+        assert_eq!(
+            hit(60.0, 230.0, &extents).as_deref(),
+            Some("box"),
+            "an overflowing line"
+        );
+        assert_eq!(
+            hit(60.0, 230.0, &TextExtents::new()).as_deref(),
+            Some("card"),
+            "no read-back yet: the frame"
+        );
+        assert_eq!(
+            hit(60.0, 270.0, &extents).as_deref(),
+            Some("cover"),
+            "the cover is in front of the text"
+        );
+        assert_eq!(
+            hit(230.0, 230.0, &extents).as_deref(),
+            Some("card"),
+            "beside the text"
+        );
+        assert_eq!(
+            hit(60.0, 150.0, &extents).as_deref(),
+            Some("box"),
+            "inside the frame"
+        );
+        // A turned box has no extent in slide axes.
+        let mut turned = slide.clone();
+        turned[1].rotation = Some(30.0);
+        assert_eq!(
+            hit_elements(&turned, 60.0, 230.0, 4.0, &extents).as_deref(),
+            Some("card")
+        );
     }
 
     #[test]

@@ -274,10 +274,7 @@ pub(super) fn moved_cf_dv_cross(host: &XlsxHost, spec: &MoveSpec) -> Result<Vec<
         if !(changed_cf || changed_dv) {
             continue;
         }
-        if changed_cf
-            && (host.cf_base.contains_key(&sheet.sheet_id)
-                || host.cf_ops.contains_key(&sheet.sheet_id))
-        {
+        if changed_cf && host.cf_authored(sheet.sheet_id) {
             return Err(refuse(
                 "move_cells_cfdv_authored",
                 "You can't do that here: this sheet's conditional formats were edited in this session and would not follow the cells. Save and reopen the file first.",
@@ -296,6 +293,172 @@ pub(super) fn moved_cf_dv_cross(host: &XlsxHost, spec: &MoveSpec) -> Result<Vec<
         });
     }
     Ok(out)
+}
+
+/// What the conditional formats of sheet `rect.to` become when the cells `rect.src()` of sheet `rect.from` are copied
+/// onto it (`rect.dest()`), as Excel's Paste does (#778): the rules that cover the block arrive over the pasted cells
+/// (formulas read at the new place, ranking below every rule the sheet has), and the sheet's own rules lose the cells
+/// the paste covers. `None` when nothing changes; the reason to refuse otherwise. Nothing is changed.
+pub(super) fn copied_cf_cross(
+    host: &XlsxHost,
+    rect: &super::move_cells::MoveRect,
+) -> Result<Option<Moved>, EditError> {
+    let (src, dest) = (rect.src(), rect.dest());
+    let from = host.sheet(rect.from).map_err(sheet_err)?;
+    let to = host.sheet(rect.to).map_err(sheet_err)?;
+    let imports = from
+        .conditional_formats
+        .iter()
+        .any(|b| !cut(&b.ranges, src).1.is_empty());
+    let replaces = to
+        .conditional_formats
+        .iter()
+        .any(|b| !cut(&b.ranges, dest).1.is_empty());
+    if !imports && !replaces {
+        return Ok(None);
+    }
+    for (sheet, area) in [(from, src), (to, dest)] {
+        if ext_overlaps(sheet, area) {
+            return Err(refuse(
+                "paste_cells_cf_ext",
+                "You can't paste here: a conditional format stored in the file's extension data covers these cells, and this editor cannot copy those between sheets yet.",
+            ));
+        }
+    }
+    let dest_max = to
+        .conditional_formats
+        .iter()
+        .flat_map(|b| b.rules.iter().cloned())
+        .map(|mut r| *priority_mut(&mut r))
+        .max()
+        .unwrap_or(0);
+    let mut imported = Vec::new();
+    for block in &from.conditional_formats {
+        let (_, inside) = cut(&block.ranges, src);
+        if inside.is_empty() {
+            continue;
+        }
+        let (by_r, by_c) = offset(&block.ranges, &inside);
+        let by = (by_r + rect.dr, by_c + rect.dc);
+        let rules = block
+            .rules
+            .iter()
+            .map(|rule| {
+                let mut next = move_rule(rule, &from.name, &|f, _| rebased(f, by))?;
+                *priority_mut(&mut next) += dest_max;
+                Ok(next)
+            })
+            .collect::<Result<Vec<_>, EditError>>()?;
+        imported.push(ConditionalFormat {
+            uid: 0,
+            ranges: inside
+                .iter()
+                .map(|r| range_of(shifted(rect_of(r), rect)))
+                .collect(),
+            rules,
+        });
+    }
+    let mut cfs = Vec::new();
+    for block in &to.conditional_formats {
+        let (stay, _) = cut(&block.ranges, dest);
+        if stay.len() > MAX_SPLIT_AREAS {
+            return Err(refuse(
+                "paste_cells_cf_split",
+                "You can't paste here: it would split a conditional format into too many areas.",
+            ));
+        }
+        if stay.is_empty() {
+            continue;
+        }
+        let by = offset(&block.ranges, &stay);
+        let rules = block
+            .rules
+            .iter()
+            .map(|r| move_rule(r, &to.name, &|f, _| rebased(f, by)))
+            .collect::<Result<Vec<_>, _>>()?;
+        cfs.push(ConditionalFormat {
+            uid: block.uid,
+            ranges: stay,
+            rules,
+        });
+    }
+    let first_uid = cfs
+        .iter()
+        .map(|b| b.uid)
+        .filter(|u| *u >= IMPORTED_UID_BASE)
+        .max()
+        .map_or(IMPORTED_UID_BASE, |u| u + 1);
+    for (uid, block) in (first_uid..).zip(imported) {
+        cfs.push(ConditionalFormat { uid, ..block });
+    }
+    if cfs == to.conditional_formats {
+        return Ok(None);
+    }
+    let authored = |id: u32| host.cf_authored(id);
+    if (imports && authored(from.sheet_id)) || authored(to.sheet_id) {
+        return Err(refuse(
+            "paste_cells_cf_authored",
+            "You can't paste here: the conditional formats of one of these sheets were edited in this session and would not follow the cells. Save and reopen the file first.",
+        ));
+    }
+    if !host.sheet_renames.is_empty() {
+        return Err(refuse(
+            "paste_cells_cf_rename",
+            "You can't paste here: a sheet was renamed in this session, so the references in conditional formats cannot be followed. Save and reopen the file first.",
+        ));
+    }
+    Ok(Some(Moved {
+        sheet: rect.to as usize,
+        conditional_formats: cfs,
+        data_validations: to.data_validations.clone(),
+    }))
+}
+
+/// The carried markup after one copy to another sheet (see [`copied_cf_cross`]): the source keeps its rules, the
+/// destination loses the cells the paste covers and gains the pieces of the source's rules over the block.
+fn replay_copy(sheets: &mut [SimSheet], rect: &super::move_cells::MoveRect) -> Result<(), String> {
+    let (src, dest) = (rect.src(), rect.dest());
+    let (fi, ti) = (rect.from as usize, rect.to as usize);
+    if fi >= sheets.len() || ti >= sheets.len() {
+        return Err(format!("copy recorded for missing sheet {}", fi.max(ti)));
+    }
+    let to_before = std::mem::take(&mut sheets[ti].cf);
+    let dest_max = max_priority(&to_before.concat());
+    let mut imported = Vec::new();
+    for chunk in &sheets[fi].cf {
+        let Some((span, ranges)) = area_of(chunk)? else {
+            continue;
+        };
+        let (_, inside) = cut(&ranges, src);
+        if inside.is_empty() {
+            continue;
+        }
+        let (by_r, by_c) = offset(&ranges, &inside);
+        let by = (by_r + rect.dr, by_c + rect.dc);
+        let moved: Vec<CellRange> = inside
+            .iter()
+            .map(|r| range_of(shifted(rect_of(r), rect)))
+            .collect();
+        let text = without_uids(&with_sqref(chunk, span, &moved));
+        let text = map_carried_formulas(&text, &|f| rebased(f, by));
+        imported.push(bump_priorities(&text, dest_max));
+    }
+    let mut stay = Vec::new();
+    for chunk in to_before {
+        let (kept, _, _) = trim_chunk(&chunk, dest, &|f| f.to_owned())?;
+        stay.extend(kept);
+    }
+    stay.extend(imported);
+    sheets[ti].cf = stay;
+    Ok(())
+}
+
+/// Replays the copies recorded after `at` shifts and before the next one.
+fn replay_copies(host: &XlsxHost, sheets: &mut [SimSheet], at: usize) -> Result<(), String> {
+    for copy in host.cf_copies.iter().filter(|c| c.at as usize == at) {
+        replay_copy(sheets, &copy.rect)?;
+    }
+    Ok(())
 }
 
 /// How a link on the source sheet names its target, so it can be given to another sheet's relationships.
@@ -381,6 +544,11 @@ pub(crate) fn parse_links(chunk: &str, rels: &[Relationship]) -> Result<Vec<Link
         rest = &tail[end..];
     }
     Ok(out)
+}
+
+/// The (escaped) value of attribute `name` on a link's tag.
+pub(crate) fn link_attr<'a>(link: &'a Link, name: &str) -> Option<&'a str> {
+    attr_span(&link.tag, name).map(|(s, e)| &link.tag[s..e])
 }
 
 /// The relationship id a link's tag names.
@@ -500,7 +668,8 @@ fn trim_chunk(chunk: &str, area: Rect, follow: &dyn Fn(&str) -> String) -> Resul
 pub(crate) fn simulate(host: &XlsxHost, start: Vec<SimSheet>) -> Result<Vec<SimSheet>, String> {
     let mut sheets = start;
     let names: Vec<String> = host.sheets.iter().map(|s| s.name.clone()).collect();
-    for rec in &host.axis_shifts {
+    for (i, rec) in host.axis_shifts.iter().enumerate() {
+        replay_copies(host, &mut sheets, i)?;
         let formula = formula_shift_of(host, rec)?;
         let Some(rect) = rec.rect.filter(|m| m.from != m.to) else {
             let banded = [banded_of(rec)];
@@ -599,5 +768,6 @@ pub(crate) fn simulate(host: &XlsxHost, start: Vec<SimSheet>) -> Result<Vec<SimS
             .retain(|link| overlap(rect_of(&link.range), dest).is_none());
         sheets[ti].links.extend(carried);
     }
+    replay_copies(host, &mut sheets, host.axis_shifts.len())?;
     Ok(sheets)
 }

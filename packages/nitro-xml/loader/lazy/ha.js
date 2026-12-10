@@ -17,12 +17,16 @@ export async function attach(el) {
   if (el.localName === "nitro-docx") (await import("./docx-comments.js")).attach(el);
   if (el.localName === "nitro-xlsx") await (await import("./xlsx-selection.js")).attach(el);
   if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-drag-move.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-validation.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-cell-shift.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-names.js")).attach(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-formulas.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-fill.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-pivot.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-rules.js")).attach(el);
+  // Notes are shown in a read-only viewer too; New / Edit Note need the editor.
+  if (el.localName === "nitro-xlsx") (await import("./xlsx-notes.js")).attach(el);
   if ((el.localName === "nitro-xlsx" || el.localName === "nitro-pptx") && !el._readonly) (await import("./find-replace.js")).attach(el);
   await (await import("./host-ribbon.js")).attachRibbon(el);
   await (await import("./ext.js")).attach(el);
@@ -31,5 +35,6 @@ export async function attach(el) {
   // Before the cell menu: its capture-phase handlers see a chart's right-click first.
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-chart-menu.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-ctxmenu.js")).attach(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-cell-menu.js")).attach(el);
   if (el.localName === "nitro-pptx" && !el._readonly) (await import("./pptx-ctxmenu.js")).attach(el);
 }

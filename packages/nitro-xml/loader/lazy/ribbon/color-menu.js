@@ -210,11 +210,11 @@ export function attachColorPickers(o) {
     if (none) h += item(none[0], none[1], `data-v="${none[2] || "none"}"`);
     h += item("More Colors…", "color-more", 'data-more="1"');
     if (k === "outline") {
-      for (const [grp, label, tid] of [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"]]) {
+      for (const [grp, label, tid] of [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"], ["arrows", "Arrows", "color-arrows"]]) {
         h += `<button type="button" role="menuitem" class="it sub" tabindex="-1" data-testid="${tid}" data-sub="${grp}" aria-haspopup="menu" aria-expanded="false"><span>${label}</span><i aria-hidden="true">▸</i></button>`;
         h += `<div class="dm cpm-fly" role="menu" aria-label="${label}" data-fly="${grp}" hidden>${it.m
           .filter((m) => m.grp === grp)
-          .map((m) => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${esc(o.testId(m))}" data-c="${esc(m.c)}">${grp === "weight" ? preview(Number(m.c.split(":")[1]) * 1.333, "") : preview(2, DASH_ARRAYS[m.dash])}<span>${esc(m.l)}</span></button>`)
+          .map((m) => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${esc(o.testId(m))}" data-c="${esc(m.c)}">${grp === "weight" ? preview(Number(m.c.split(":")[1]) * 1.333, "") : grp === "dash" ? preview(2, DASH_ARRAYS[m.dash]) : ""}<span>${esc(m.l)}</span></button>`)
           .join("")}</div>`;
       }
     }

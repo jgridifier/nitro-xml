@@ -3,16 +3,17 @@
 import { applyChromePatch } from "./chrome-patch.js";
 export function bindShell() {
 const g = (o, a) => this.shellAction(o, a || "");
+// A refusal of a key reaches the host (`error` / `nitro-error`); it belongs to that key alone, so nothing else carries it.
+const fail = (err) => this._emitError(err);
 const ch = this._ch;
 ch.onclick = (e) => {
 const b = e.target.closest && e.target.closest("[data-a]");
 if (!b) return;
-const run = g(b.dataset.a, b.dataset.g);
 // Like Office's message bar, dismissing the repair notice hands focus back to the document.
-if (b.dataset.a == "repair-dismiss") Promise.resolve(run).then(() => this._v && this._v.focus({ preventScroll: true }));
+g(b.dataset.a, b.dataset.g).then(() => b.dataset.a == "repair-dismiss" && this._v && this._v.focus({ preventScroll: true })).catch(fail);
 };
 ch.oninput = (e) => {
-e.target.classList.contains("q") && g("find-query", e.target.value);
+e.target.classList.contains("q") && g("find-query", e.target.value).catch(fail);
 };
 const mac=typeof navigator!="undefined"&&/mac|iphone|ipad|ipod/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||"");
 this.onkeydown = (e) => {
@@ -37,9 +38,9 @@ const i = p.indexOf(":");
 if (p.slice(0, i) === k) {
 // An editable pptx/docx keeps arrows for the caret and the shape nudge, even while the chrome still carries the read-only table (it is rebuilt one round trip after the editor opens).
 if (this._readonly === false && /^Arrow/.test(k)) break;
-if (k == "Escape" && this._d.editorKey) return this._d.editorKey(e, mac).then((x) => (x && x.handled ? paintEdit(x) : g("find-close")));
+if (k == "Escape" && this._d.editorKey) return this._d.editorKey(e, mac).then((x) => (x && x.handled ? paintEdit(x) : g("find-close"))).catch(fail);
 e.preventDefault();
-return g(p.slice(i + 1));
+return g(p.slice(i + 1)).catch(fail);
 }
 }
 const inFind = (e.composedPath ? e.composedPath() : []).some(
@@ -59,15 +60,15 @@ const run = g("cmd", hit.command);
 // Ctrl+D / Ctrl+R with nothing to fill take the same path: the message box (input-proxy) and the host's error.
 if (/^home\.(format-|fill-(down|right|up|left)$)/.test(hit.command)) run.then((r) => r && r.pe && this._emitError(Object.assign(new Error(r.pe.message), { code: r.pe.code })), (err) => this._emitError(err));
 }
-else if (hit.action === "help") g("diagnostics-toggle");
+else if (hit.action === "help") g("diagnostics-toggle").catch(fail);
 return;
 }
-if (!inFind && this._d.editorKey) return this._d.editorKey(e, mac).then(paintEdit);
+if (!inFind && this._d.editorKey) return this._d.editorKey(e, mac).then(paintEdit).catch(fail);
 });
 return;
 }
 if (!this._readonly && !inFind && this._d.editorKey) {
-void this._d.editorKey(e, mac).then(paintEdit);
+void this._d.editorKey(e, mac).then(paintEdit).catch(fail);
 }
 };
 }

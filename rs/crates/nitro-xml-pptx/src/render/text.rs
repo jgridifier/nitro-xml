@@ -10,7 +10,7 @@ use super::dom::{
 };
 use super::field_substitution;
 use super::font_substitution::substitute_font_family_stack;
-use super::shape_autofit_resize::queue_sp_autofit_scroll_height;
+use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
 use crate::east_asian_breaks::{split_east_asian_breaks, EastAsianBreakOptions};
 use crate::slide::DumpElement;
 use crate::text_body_rect::{resolve_text_body_rect_padding, TextBodyRectPadding};
@@ -149,6 +149,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
 
     let block = paint_text_body(ctx, id, text, TextBodyPaint::from_element(el));
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+    queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
     let font_size_prop = ctx.intern.intern("font-size");
     ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);
@@ -1047,6 +1048,21 @@ fn paint_bullet_marker<I: StringIntern>(
     stack: &str,
     bullet_color: Option<&str>,
 ) {
+    let bullet = append_bullet_marker(ctx, para, marker, text_indent_px);
+    paint_run_typography(ctx, bullet, paint, size, stack);
+    if let Some(color) = bullet_color {
+        set_style(ctx, bullet, "color", color);
+    }
+}
+
+/// The span that holds a list marker at the start of a paragraph (shape text and table cells): it hangs in the
+/// indent when the paragraph has a hanging indent, else a gap follows it. The caller sets its typography.
+pub(super) fn append_bullet_marker<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    para: u32,
+    marker: &str,
+    text_indent_px: Option<f64>,
+) -> u32 {
     let bullet = create_child(ctx, para, "span");
     set_attr(ctx, bullet, "data-pptx-bullet-marker", "");
     set_style(ctx, bullet, "display", "inline-block");
@@ -1057,10 +1073,7 @@ fn paint_bullet_marker<I: StringIntern>(
         set_style(ctx, bullet, "margin-inline-end", "0.35em");
     }
     set_text_content(ctx, bullet, marker);
-    paint_run_typography(ctx, bullet, paint, size, stack);
-    if let Some(color) = bullet_color {
-        set_style(ctx, bullet, "color", color);
-    }
+    bullet
 }
 
 #[allow(clippy::too_many_arguments)]

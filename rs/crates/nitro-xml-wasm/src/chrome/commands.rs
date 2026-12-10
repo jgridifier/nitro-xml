@@ -286,7 +286,38 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("chart.type-line", "Change to Line Chart", None, true),
     chrome_cmd!("chart.type-pie", "Change to Pie Chart", None, true),
     chrome_cmd!("review.new-comment", "New comment", None, true),
+    chrome_cmd!("review.new-note", "New Note", Some("Shift+F2"), true),
+    chrome_cmd!("review.edit-note", "Edit Note", None, true),
+    chrome_cmd!("review.delete-note", "Delete Note", None, true),
+    chrome_cmd!("review.toggle-note", "Show/Hide Note", None, true),
+    chrome_cmd!("review.show-all-notes", "Show All Notes", None, true),
     chrome_cmd!("formulas.calculate-now", "Calculate Now", None, true),
+    chrome_cmd!("edit.repeat", "Repeat", Some("F4"), true),
+    chrome_cmd!(
+        "formulas.insert-function",
+        "Insert Function...",
+        Some("Shift+F3"),
+        true
+    ),
+    chrome_cmd!(
+        "formulas.name-manager",
+        "Name Manager...",
+        Some("Ctrl+F3"),
+        true
+    ),
+    chrome_cmd!("formulas.define-name", "Define Name...", None, true),
+    chrome_cmd!(
+        "formulas.trace-precedents",
+        "Trace Precedents",
+        Some("Ctrl+["),
+        false
+    ),
+    chrome_cmd!(
+        "formulas.trace-dependents",
+        "Trace Dependents",
+        Some("Ctrl+]"),
+        false
+    ),
 ];
 
 /// Chrome command facade: opc registry + ribbon-action tracking + metadata map.
@@ -573,7 +604,18 @@ mod tests {
             "chart.type-line",
             "chart.type-pie",
             "review.new-comment",
+            "review.new-note",
+            "review.edit-note",
+            "review.delete-note",
+            "review.toggle-note",
+            "review.show-all-notes",
             "formulas.calculate-now",
+            "edit.repeat",
+            "formulas.insert-function",
+            "formulas.name-manager",
+            "formulas.define-name",
+            "formulas.trace-precedents",
+            "formulas.trace-dependents",
         ];
         for id in js_ids {
             assert!(

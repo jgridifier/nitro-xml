@@ -361,6 +361,11 @@ pub fn auto_filter_xml(sheet: &ActiveWorksheet) -> String {
     let Some(af) = &sheet.auto_filter else {
         return String::new();
     };
+    auto_filter_element(af)
+}
+
+/// The `<autoFilter>` element of `af`: the sheet's own, or a table's (`xl/tables/tableN.xml`).
+pub fn auto_filter_element(af: &crate::model::AutoFilter) -> String {
     let ref_attr = attr_str("ref", Some(&format_range(&af.range)));
     let mut cols = String::new();
     for fc in &af.filter_columns {

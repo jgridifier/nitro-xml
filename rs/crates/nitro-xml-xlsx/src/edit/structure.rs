@@ -119,7 +119,7 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         cells: Vec::new(),
         cell_pos: Default::default(),
         data_validations: Vec::new(),
-        comment_addresses: Vec::new(),
+        notes: Vec::new(),
         hyperlinks: Vec::new(),
         ext_lst: Vec::new(),
         sparkline_groups: Vec::new(),
@@ -508,6 +508,13 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
         return Err(EditError::Other {
             message: "A workbook must contain at least one visible sheet.".into(),
         });
+    }
+    // The conditional formats pasted onto another sheet are saved by replaying the copy over this sheet's own markup.
+    if host.cf_copies.iter().any(|c| c.rect.from == index) {
+        return Err(EditError::refused(
+            "delete_sheet_cf_copied",
+            "You can't delete this sheet yet: conditional formatting copied from it to another sheet in this session would be lost. Save and reopen the file first.",
+        ));
     }
     let removed = host.sheets.remove(idx);
     // Charts go with their sheet (undo brings both back from the snapshot).
@@ -1080,6 +1087,14 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
                 .ok_or_else(|| size_err("setRowHeight", "missing height".into()))?;
             set_row_height(h, sheet, &rows, height)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "setRowHeight").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("autoFitRowHeight", "autoFitRowHeight").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            super::autosize::autofit_command(h, args)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "autoFitRowHeight").with_sheet(sheet))
         }),
     );
 }

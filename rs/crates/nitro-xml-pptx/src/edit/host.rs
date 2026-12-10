@@ -149,7 +149,7 @@ pub struct TextStylePatch<'a> {
 }
 
 /// A new shape appended at the front of the slide (z-order end).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct NewShape<'a> {
     pub shape_type: &'a str,
     pub x: f64,
@@ -160,6 +160,9 @@ pub struct NewShape<'a> {
     /// A line drawn right to left or bottom to top starts at the frame's opposite corner.
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
+    /// Arrowheads of an inserted line (PowerPoint's Arrow and Double Arrow). Ignored for shapes that are not lines.
+    pub head_end: Option<super::line_end::LineEnd>,
+    pub tail_end: Option<super::line_end::LineEnd>,
 }
 
 /// One slide's editable element list (layout/master decorations are not included).
@@ -279,6 +282,12 @@ pub struct EditableElement {
     /// Authored `a:ln/a:prstDash/@val` (`dash`). Omitted when the line is solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_dash: Option<String>,
+    /// Arrowhead at the start (`a:ln/a:headEnd`) and end (`a:ln/a:tailEnd`) of a line, as edited this session. Fields left
+    /// `None` keep what the file has. Omitted when unset so an unedited host snapshot keeps its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_end: Option<super::line_end::LineEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_end: Option<super::line_end::LineEnd>,
     #[serde(default)]
     pub children: Vec<EditableElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -409,6 +418,8 @@ impl EditableElement {
             stroke_color: None,
             stroke_width: None,
             stroke_dash: None,
+            head_end: None,
+            tail_end: None,
             children: Vec::new(),
             shape_type: None,
             placeholder: None,
@@ -714,6 +725,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_color: None,
         stroke_width: None,
         stroke_dash: None,
+        head_end: None,
+        tail_end: None,
         children: el
             .children
             .as_ref()
@@ -1085,6 +1098,8 @@ impl PptxHost {
                 Some(shapes::DEFAULT_LINE_WIDTH_PX),
                 None,
             );
+            el.head_end = shape.head_end;
+            el.tail_end = shape.tail_end;
         } else {
             // ElementFactory default solid fill.
             el.patch_fill(
@@ -1106,11 +1121,22 @@ impl PptxHost {
         width: f64,
         height: f64,
     ) -> Result<(), String> {
+        self.add_table_grid(slide_index, id, (x, y, width, height), (2, 2))
+    }
+
+    /// Append an empty `rows` × `cols` table on the slide, in the box `(x, y, width, height)`.
+    pub fn add_table_grid(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        (x, y, width, height): (f64, f64, f64, f64),
+        (rows, cols): (usize, usize),
+    ) -> Result<(), String> {
         {
             let slide = self.slide_mut(slide_index)?;
             let mut el = EditableElement::blank(id, "table");
             el.set_box(x, y, width, height, 0.0);
-            el.table = Some(super::table::TableModel::blank_grid(2, 2));
+            el.table = Some(super::table::TableModel::blank_grid(rows, cols));
             el.table_authored = true;
             slide.elements.push(el);
         }
@@ -1371,6 +1397,35 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Edit a line's arrowheads. `head` is the start of the line, `tail` its end; a field of either left `None` keeps
+    /// what the line has. Refused for a shape that is not a line or connector, as PowerPoint disables Arrows there.
+    pub fn set_line_ends(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        head: Option<&super::line_end::LineEnd>,
+        tail: Option<&super::line_end::LineEnd>,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        let idx = Self::resolve_index(slide, element_id, element_index)?;
+        let el = &mut slide.elements[idx];
+        let is_line =
+            el.type_ == "connector" || crate::render::is_open_line_preset(el.shape_type.as_deref());
+        if !is_line {
+            return Err(format!(
+                "arrowheads apply to lines and connectors, and {} is not one",
+                el.id
+            ));
+        }
+        for (slot, patch) in [(&mut el.head_end, head), (&mut el.tail_end, tail)] {
+            if let Some(patch) = patch {
+                slot.get_or_insert_with(Default::default).merge(patch);
+            }
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_line(
         &mut self,
         slide_index: u32,
@@ -1512,6 +1567,38 @@ impl PptxHost {
         }
         let slide = self.slides.remove(from);
         self.slides.insert(to, slide);
+        self.structure_dirty = true;
+        Ok(())
+    }
+
+    /// Move the slides at `slides` (strictly ascending, each in range) together, keeping their order, so that the first
+    /// of them ends up at index `to` of the deck. `to` is counted in the final deck, so it can be at most
+    /// `len - slides.len()`.
+    pub fn move_slides(&mut self, slides: &[u32], to: u32) -> Result<(), String> {
+        let len = self.slides.len();
+        if slides.is_empty() {
+            return Err("no slides to move".into());
+        }
+        if slides.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("slide indexes must be strictly ascending".into());
+        }
+        if slides.iter().any(|&i| i as usize >= len) {
+            return Err("slide index out of range".into());
+        }
+        let to = to as usize;
+        if to + slides.len() > len {
+            return Err(format!(
+                "cannot put {} slides at index {to} of {len}",
+                slides.len()
+            ));
+        }
+        let mut taken: Vec<_> = slides
+            .iter()
+            .rev()
+            .map(|&i| self.slides.remove(i as usize))
+            .collect();
+        taken.reverse();
+        self.slides.splice(to..to, taken);
         self.structure_dirty = true;
         Ok(())
     }

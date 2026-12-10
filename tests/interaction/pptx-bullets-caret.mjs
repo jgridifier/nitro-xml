@@ -68,12 +68,14 @@ async function open() {
 	return page;
 }
 const lineLocator = (page) => page.locator('nitro-pptx').getByText('To provide', { exact: false }).first();
-/** Bullets on, then a caret in the second paragraph. */
+/** Bullets on for the whole body (they act on the paragraphs the selection touches, #1241), then a caret in the second paragraph. */
 async function bulleted(page, kind = 'bullets') {
 	await lineLocator(page).click();
+	await page.keyboard.press('Control+a');
 	await page.locator(`.ox .rbn [data-testid="ribbon-command-home.${kind}"]`).click();
+	// "Purpose: " has no bullet of its own: its marker appears once every paragraph has the list.
 	await page.waitForFunction(() => {
-		const p = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].find((q) => q.textContent.includes('To provide'));
+		const p = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].find((q) => q.textContent.includes('Purpose'));
 		return !!p?.querySelector('[data-pptx-bullet-marker]');
 	}, null, WAIT);
 	await lineLocator(page).click();

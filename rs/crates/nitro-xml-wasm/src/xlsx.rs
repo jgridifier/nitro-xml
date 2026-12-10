@@ -23,9 +23,9 @@ use std::sync::Arc;
 use nitro_xml_xlsx::{
     cell_range_json, cell_values_json, clipped_dims, column_display_texts, hyperlink_at,
     load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
-    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
-    visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
-    ViewportRect, WorkbookSlice,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_sheets, search_workbook,
+    visible_cell_text_tsv, visible_cell_text_tsv_dense, visible_sheets_json, FirstView,
+    GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -481,6 +481,11 @@ impl XlsxState {
         bytes: &[u8],
         load: fn(&[u8], &WorkbookSlice, usize) -> Result<ActiveWorksheet, String>,
     ) -> Result<(), String> {
+        // With an edit session every sheet is already in the edit host (the viewer's copy is synced from it):
+        // loading again would re-parse the file as opened over the edits (`materialise_full` in lazy mode).
+        if self.edit.is_some() {
+            return Ok(());
+        }
         let active = self.active;
         let Some(sheet) = self.sheet_ref(active) else {
             return Ok(());
@@ -654,19 +659,26 @@ impl XlsxState {
     /// Plan the active sheet's printout and keep the plan for [`Self::print_page`]. Parses the whole
     /// sheet: the viewer's first view holds only the rows near the screen.
     pub fn print_plan(&mut self, bytes: &[u8]) -> Result<Value, nitro_xml_xlsx::print::PrintError> {
-        self.materialise_full(bytes)
-            .map_err(|message| nitro_xml_xlsx::print::PrintError {
-                code: "open_failed",
-                message,
-            })?;
+        // With an edit session the host holds the whole, current workbook. `materialise_full` re-parses
+        // the file as opened, so using it here would print the sheet without the edits made since
+        // (a fill leaves the viewer's copy to a later sync, and an empty file printed as empty).
+        if self.edit.is_none() {
+            self.materialise_full(bytes)
+                .map_err(|message| nitro_xml_xlsx::print::PrintError {
+                    code: "open_failed",
+                    message,
+                })?;
+        }
         let active = self.active;
-        let sheet = self
-            .sheet_ref(active)
-            .ok_or_else(|| nitro_xml_xlsx::print::PrintError {
-                code: "print_empty",
-                message: "the active sheet is not loaded".into(),
-            })?;
-        let plan = nitro_xml_xlsx::print::plan_sheet(bytes, &self.workbook, active, sheet)?;
+        let (workbook, sheet) = match self.edit.as_ref() {
+            Some(edit) => (&edit.host().workbook, edit.host().sheets.get(active)),
+            None => (&self.workbook, self.sheet_ref(active)),
+        };
+        let sheet = sheet.ok_or_else(|| nitro_xml_xlsx::print::PrintError {
+            code: "print_empty",
+            message: "the active sheet is not loaded".into(),
+        })?;
+        let plan = nitro_xml_xlsx::print::plan_sheet(bytes, workbook, active, sheet)?;
         let json = plan.to_json(&sheet.name);
         self.print = Some((plan, None));
         Ok(json)
@@ -1833,6 +1845,7 @@ impl XlsxState {
         col_id: Option<u32>,
         any_row: bool,
     ) -> Result<Value, String> {
+        // Without an edit session the file as opened is the model; with one, the host answers below.
         if self.edit.is_none() {
             self.materialise_full(bytes)?;
             self.ensure_sheet_parsed(bytes, sheet_index)?;
@@ -1841,6 +1854,21 @@ impl XlsxState {
             .sheet_ref(sheet_index)
             .and_then(|s| s.view.selection.as_ref())
             .map(|sel| sel.active);
+        // Alt+Down on a table's header cell opens that table's menu, not a sheet filter's.
+        let table_hit = if col_id.is_none() && !any_row {
+            active.and_then(|at| {
+                let sheet = match self.edit.as_ref() {
+                    Some(e) => e.host().sheets.get(sheet_index),
+                    None => self.sheets.get(sheet_index).and_then(|s| s.as_ref()),
+                }?;
+                nitro_xml_xlsx::edit::table_filter::header_button_at(sheet, at.row, at.col)
+            })
+        } else {
+            None
+        };
+        if let Some((table_id, table_col)) = table_hit {
+            return self.table_menu(bytes, sheet_index, table_id, table_col);
+        }
         let host = self.edit.as_ref().map(|e| e.host());
         let sheet = match host {
             Some(h) => h.sheets.get(sheet_index),
@@ -1882,6 +1910,44 @@ impl XlsxState {
         }
     }
 
+    /// The filter menu payload of one column of table `table_id` (its header button): the sheet filter menu's, plus
+    /// `table` and `tableName`.
+    pub fn table_menu(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        table_id: u32,
+        col_id: u32,
+    ) -> Result<Value, String> {
+        // Without an edit session the file as opened is the model; with one, the host answers below.
+        if self.edit.is_none() {
+            self.materialise_full(bytes)?;
+            self.ensure_sheet_parsed(bytes, sheet_index)?;
+        }
+        let out_of_range = || format!("sheet index {} out of range", sheet_index);
+        match self.edit.as_ref().map(|e| e.host()) {
+            Some(h) => nitro_xml_xlsx::edit::table_filter::table_menu_json(
+                &h.workbook,
+                h.sheets.get(sheet_index).ok_or_else(out_of_range)?,
+                sheet_index,
+                Some(AllSheetsRef::Dense(&h.sheets)),
+                table_id,
+                col_id,
+            ),
+            None => nitro_xml_xlsx::edit::table_filter::table_menu_json(
+                &self.workbook,
+                self.sheets
+                    .get(sheet_index)
+                    .and_then(|s| s.as_ref())
+                    .ok_or_else(out_of_range)?,
+                sheet_index,
+                Some(AllSheetsRef::Sparse(&self.sheets)),
+                table_id,
+                col_id,
+            ),
+        }
+    }
+
     /// Custom Sort dialog start state for the current selection.
     pub fn sort_dialog(&mut self) -> Result<Value, String> {
         let target = self.selection_target();
@@ -1911,6 +1977,15 @@ impl XlsxState {
     /// `values`+`blank`, `custom`, or `clear`.
     pub fn view_filter(&mut self, bytes: &[u8], spec: &Value) -> Result<(), String> {
         use nitro_xml_xlsx::edit::filter::{commit_plan, plan_column_filter};
+        // As-opened on purpose: a read-only viewer that was never editable has no edit session, so the file
+        // as opened is its model. A viewer that was edited and then set read-only keeps its session (the host
+        // owns the grid and paints from it), so refuse rather than filter a copy that is not what is shown.
+        if self.edit.is_some() {
+            return Err(
+                "this document was edited in this session: filtering a read-only view is not available for it"
+                    .into(),
+            );
+        }
         self.materialise_full(bytes)?;
         let idx = self.active;
         self.ensure_sheet_parsed(bytes, idx)?;
@@ -1954,6 +2029,14 @@ impl XlsxState {
     ) -> Result<Option<Value>, String> {
         let r = parse_range(range).ok_or_else(|| format!("invalid range {}", range))?;
         let sheet = if let Some(host) = self.edit_host_grid() {
+            // Once editing, the copy also snapshots the block's formats, merges and validations, so a paste
+            // inside the workbook brings them (the text clipboard carries none).
+            let clip =
+                nitro_xml_xlsx::edit::paste_cells::capture_clip(host, sheet_index as u32, &r, cap)
+                    .map_err(|e| e.to_string())?;
+            if clip.is_some() {
+                return Ok(clip);
+            }
             host.sheets
                 .get(sheet_index)
                 .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?
@@ -1963,7 +2046,7 @@ impl XlsxState {
         };
         Ok(
             nitro_xml_xlsx::editor::cell_inputs_block(&self.workbook, sheet, &r, cap).map(
-                |rows| serde_json::json!({ "row": r.start.row, "col": r.start.col, "rows": rows }),
+                |rows| serde_json::json!({ "sheet": sheet_index, "row": r.start.row, "col": r.start.col, "rows": rows }),
             ),
         )
     }
@@ -2129,6 +2212,16 @@ impl XlsxState {
         row: u32,
         col: u32,
     ) -> Result<Option<Value>, String> {
+        // With an edit session the host holds the current workbook, hyperlinks included: it
+        // answers, and a sheet it lacks is an error (never the file as opened).
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {sheet_index} out of range"))?;
+            return Ok(hyperlink_at(&host.workbook, sheet, sheet_index, row, col));
+        }
         self.materialise_full(bytes)?;
         let workbook = &self.workbook;
         let sheet = self
@@ -2145,6 +2238,17 @@ impl XlsxState {
         query: &str,
         opts: SearchOptions,
     ) -> Result<Value, String> {
+        // With an edit session the host holds the current cells: `materialise_full` re-parses the
+        // file as opened, so Find would miss typed or filled text and still find deleted text.
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            return Ok(search_sheets(
+                &host.workbook,
+                AllSheetsRef::Dense(&host.sheets),
+                query,
+                opts,
+            ));
+        }
         self.materialise_full(bytes)?;
         Ok(search_workbook(&self.workbook, &self.sheets, query, opts))
     }

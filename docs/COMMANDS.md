@@ -34,6 +34,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.caps | All Caps | — | no |
 | home.delete | Delete | — | no |
 | home.delete-slide | Delete Slide | — | no |
+| home.delete-slides | Delete Slides | — | no |
 | home.double-strike | Double Strikethrough | — | no |
 | home.duplicate | Duplicate | — | no |
 | home.font-color | Font Color | — | no |
@@ -42,6 +43,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.group | Group | — | no |
 | home.grow-font | Grow Font | — | no |
 | home.hide-slide | Hide Slide | — | no |
+| home.hide-slides | Hide Slides | — | no |
 | home.indent | Increase Indent | — | no |
 | home.italic | Italic | — | no |
 | home.layout | Layout | — | no |
@@ -62,9 +64,11 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.underline | Underline | — | no |
 | home.ungroup | Ungroup | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
+| insert.duplicate-slides | Duplicate Slides | — | no |
 | insert.move-slide-down | Move Slide Down | — | no |
 | insert.move-slide-to | Move Slide To | — | no |
 | insert.move-slide-up | Move Slide Up | — | no |
+| insert.move-slides-to | Move Slides To | — | no |
 | insert.picture | Picture | — | no |
 | insert.shape | Shape | — | no |
 | insert.slide | New Slide | — | no |
@@ -75,6 +79,17 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | table.delete-row | Delete Row | — | no |
 | table.insert-column | Insert Column | — | no |
 | table.insert-row | Insert Row | — | no |
+| tablelayout.anchor-bottom | Align Bottom | — | no |
+| tablelayout.anchor-middle | Center Vertically | — | no |
+| tablelayout.anchor-top | Align Top | — | no |
+| tablelayout.col-left | Insert Left | — | no |
+| tablelayout.col-right | Insert Right | — | no |
+| tablelayout.delete-column | Delete Columns | — | no |
+| tablelayout.delete-row | Delete Rows | — | no |
+| tablelayout.merge | Merge Cells | — | no |
+| tablelayout.row-above | Insert Above | — | no |
+| tablelayout.row-below | Insert Below | — | no |
+| tablelayout.split | Split Cells | — | no |
 
 ## Word (docx)
 
@@ -192,6 +207,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | edit.insert-date | Insert the current date | — | no |
 | edit.insert-time | Insert the current time | — | no |
 | edit.redo | Redo | — | no |
+| edit.repeat | Repeat | — | no |
 | edit.select-column | Select the entire column | — | no |
 | edit.select-row | Select the entire row | — | no |
 | edit.undo | Undo | — | no |
@@ -212,7 +228,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | format.unhide-columns | Unhide Columns | — | no |
 | format.unhide-rows | Unhide Rows | — | no |
 | formulas.calculate-now | Calculate Now | — | no |
+| formulas.define-name | Define Name... | — | no |
+| formulas.insert-function | Insert Function... | — | no |
+| formulas.name-manager | Name Manager... | — | no |
 | formulas.show-formulas | Show Formulas | — | no |
+| formulas.trace-dependents | Trace Dependents | — | yes |
+| formulas.trace-precedents | Trace Precedents | — | yes |
 | home.accounting | Accounting Number Format | — | no |
 | home.accounting-more | More Accounting Formats... | — | no |
 | home.align-bottom | Bottom Align | — | no |
@@ -321,8 +342,13 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
 | insert.table | Create a table | — | no |
+| review.delete-note | Delete Note | — | no |
+| review.edit-note | Edit Note | — | no |
 | review.new-comment | New comment | — | no |
+| review.new-note | New Note | — | no |
 | review.protect-sheet | Protect Sheet | — | no |
+| review.show-all-notes | Show All Notes | — | no |
+| review.toggle-note | Show/Hide Note | — | no |
 | sheet.delete | Delete Sheet | — | no |
 | sheet.hide | Hide Sheet | — | no |
 | sheet.insert | Insert Sheet | — | no |

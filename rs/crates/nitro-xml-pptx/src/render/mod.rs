@@ -79,8 +79,8 @@ use nitro_xml_render::{CommandBuffer, LayoutReadBatch};
 
 use crate::presentation::Presentation;
 
-pub use shape_autofit_resize::SpAutofitPaintState;
 use shape_autofit_resize::SpAutofitPaintState as SpAutofitState;
+pub use shape_autofit_resize::{SpAutofitPaintState, TextExtents};
 
 pub struct SlidePaintViewport {
     pub slide_index: usize,

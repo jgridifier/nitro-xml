@@ -353,6 +353,9 @@ pub enum LayoutReadKind {
     ComputedStyle = 3,
     /// `HTMLImageElement.naturalWidth/Height` → w, h (P5 `image-native-size.ts`).
     NaturalWidth = 4,
+    /// A pptx shape's frame grown to the text painted in it (its lines, and its glyphs sideways), relative to the
+    /// shape's top-left in unscaled px → left, top, right, bottom.
+    ContentRect = 5,
 }
 
 impl LayoutReadKind {
@@ -362,6 +365,7 @@ impl LayoutReadKind {
             2 => Some(Self::ScrollHeight),
             3 => Some(Self::ComputedStyle),
             4 => Some(Self::NaturalWidth),
+            5 => Some(Self::ContentRect),
             _ => None,
         }
     }

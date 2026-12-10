@@ -15,7 +15,7 @@ fn session() -> EditorSession {
     sheet.conditional_formats.clear();
     sheet.data_validations.clear();
     sheet.hyperlinks.clear();
-    sheet.comment_addresses.clear();
+    sheet.notes.clear();
     sheet.drawings.clear();
     sheet.merges.clear();
     s.apply_raw("addSheet", json!({ "name": "Other" }))
@@ -160,8 +160,8 @@ fn catches_cross_sheet_move_keeping_refs_to_the_old_sheet() {
 
 #[test]
 fn catches_hyperlink_left_behind_and_comment_orphaned_by_a_move() {
-    // Catches: a hyperlink staying on the emptied cell, a link on an overwritten destination surviving, and a comment
-    // silently left on the old cell (the comments part is copied on save, so it must be refused, not half moved).
+    // Catches: a hyperlink staying on the emptied cell, a link on an overwritten destination surviving, and a threaded
+    // comment silently left on the old cell (its conversation lives in a part this editor does not move: refuse).
     let mut s = session();
     put(&mut s, 0, "A1", "x");
     let link = |at: &str| HyperlinkInfo {
@@ -198,9 +198,17 @@ fn catches_hyperlink_left_behind_and_comment_orphaned_by_a_move() {
     s.host_mut()
         .sheet_mut(0)
         .unwrap()
-        .comment_addresses
-        .push(CellAddress { row: 0, col: 0 });
-    assert!(code(mv(&mut s, "A1", "C3")).contains("move_cells_comment"));
+        .notes
+        .push(crate::notes::Note {
+        row: 0,
+        col: 0,
+        author: "tc={25AB8A16-5B76-4506-8058-D0056FBA0EEA}".into(),
+        xml: "<comment ref=\"A1\" authorId=\"0\"><text><t>[Threaded comment]</t></text></comment>"
+            .into(),
+        visible: false,
+        shape_at: None,
+    });
+    assert!(code(mv(&mut s, "A1", "C3")).contains("move_cells_note_threaded"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Excel-style speech for the grid (lazy): moving the active cell says "B3, 42, formula, merged, comment";
+// Excel-style speech for the grid (lazy): moving the active cell says "B3, 42, formula, merged, comment: <the note's text>";
 // a multi-cell selection says "A1 to C5 selected". Values come from the painted cell (what the user sees),
 // "formula" from the formula bar's content, state from the cell's own marks.
 import { announce, announceMore } from "./sr-live.js";
@@ -14,7 +14,11 @@ export function describeCell(el, ref) {
   if (bar && bar.textContent.trim().startsWith("=")) parts.push("formula");
   if (cell) {
     if (cell.classList.contains("xg-merged")) parts.push("merged");
-    if (cell.querySelector(".xg-cm")) parts.push("comment");
+    if (cell.querySelector(".xg-cm")) {
+      // The note's own text, once the notes module has read it; the bare word before that.
+      const note = el._nxNoteTexts && el._nxNoteTexts.get(ref);
+      parts.push(note ? `comment: ${note.replace(/\s+/g, " ").trim()}` : "comment");
+    }
     if (cell.querySelector(".xg-er")) parts.push("error");
   }
   return parts.join(", ");

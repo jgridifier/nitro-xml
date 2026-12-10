@@ -1491,6 +1491,48 @@ export function attach(el) {
     },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
+    /** The cell under a client point as `{ row, col }` (clamped into the grid), or null off the cells. */
+    cellAt: (clientX, clientY) => {
+      if (!readGridMetrics()) return null;
+      const h = hitTestClient(clientX, clientY);
+      return h && h.area === "cell" ? { row: h.row, col: h.col } : null;
+    },
+    /** Client box `{ left, top, right, bottom }` of a range of cells as drawn now, or null before the grid is up. */
+    rangeBox: (rg) => {
+      if (!readGridMetrics()) return null;
+      const root = el._r && el._r.querySelector(".xg-root");
+      if (!root) return null;
+      const gr = root.getBoundingClientRect();
+      const { headerW: hw, headerH: hh, frozenW: fw, frozenH: fh, scrollX: sx, scrollY: sy } = state;
+      const c0 = colRect(rg.c0), c1 = colRect(rg.c1), r0 = rowRect(rg.r0), r1 = rowRect(rg.r1);
+      return {
+        left: gr.left + hw + c0.left - (c0.left < fw ? 0 : sx),
+        top: gr.top + hh + r0.top - (r0.top < fh ? 0 : sy),
+        right: gr.left + hw + c1.left + c1.width - (c1.left < fw ? 0 : sx),
+        bottom: gr.top + hh + r1.top + r1.height - (r1.top < fh ? 0 : sy),
+      };
+    },
+    /**
+     * The selected range when a client point lies on its border (3px either side), where Excel shows the move cursor
+     * and a drag moves the cells; null for any other point, the fill handle, a multiple or whole-line selection.
+     */
+    borderAt: (clientX, clientY) => {
+      if (el._readonly !== false || state.ranges.length !== 1 || state.ranges[0].kind !== "cell") return null;
+      if (!readGridMetrics()) return null;
+      const h = hitTestClient(clientX, clientY);
+      if (!h || h.area !== "cell" || hitsFillHandle(h.vx, h.vy)) return null;
+      const rg = state.ranges[0];
+      const edge = 3;
+      for (const q of quadrants()) {
+        if (h.vx < q.x || h.vx > q.x + q.w || h.vy < q.y || h.vy > q.y + q.h) continue;
+        const b = boxInQuad(rg, q);
+        const x0 = q.x + b.x0, y0 = q.y + b.y0, x1 = q.x + b.x1, y1 = q.y + b.y1;
+        const outer = h.vx >= x0 - edge && h.vx <= x1 + edge && h.vy >= y0 - edge && h.vy <= y1 + edge;
+        const inner = h.vx > x0 + edge && h.vx < x1 - edge && h.vy > y0 + edge && h.vy < y1 - edge;
+        if (outer && !inner) return { ...rg };
+      }
+      return null;
+    },
     /** Repaints the overlay (the cut outline, `el._nxCut`, changed). */
     repaint: () => schedulePaint(true),
     onDocAttach: () => {

@@ -18,13 +18,16 @@ import { createPainter } from "./painter.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { attachLiveThumbs } from "./thumb-live.js";
 import { attachThumbMenu } from "./thumb-menu.js";
+import { attachThumbSelect } from "./thumb-select.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
 import { attachColorPickers } from "./color-menu.js";
 import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
+import { attachTableGallery } from "./table-gallery.js";
 import { attachShapeGallery } from "./shape-gallery.js";
+import { attachTablePicker } from "./table-picker.js";
 import { attachFontList } from "./font-list.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
@@ -208,6 +211,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // centre's fractional position in the scroll height survives the repaint.
     const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
+    // Rail with several slides selected: Delete, Duplicate and Hide Slide act on the whole set, as one undo step.
+    if (op === "cmd" && rail) {
+      if (arg === "edit.undo" || arg === "edit.redo") rail.clear();
+      else {
+        const multi = rail.command(arg);
+        if (multi) return multi;
+      }
+    }
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
     // Accept / Reject act on the change Previous / Next just selected: at a boundary between two adjacent
     // changes the caret alone cannot say which one is meant.
@@ -236,9 +247,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync() }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
-  const place = (kind, now) => {
+  const place = (kind, now, ends) => {
     cancelPlace && cancelPlace();
-    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now);
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now, ends);
   };
 
   // ---- injected rules for the viewer's shadow root ----
@@ -252,6 +263,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
+  let rail = null; // the rail's multi-selection (thumb-select.js), once the rail exists
   const fontBoxes =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
@@ -263,7 +275,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   const shapes =
     o.format === "pptx" && edit && full
-      ? attachShapeGallery({ root, el: o.el, place: (kind, now) => place(kind, now), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      : null;
+  // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
+  const tablePick =
+    o.format === "pptx" && edit && full
+      ? attachTablePicker({ root, el: o.el, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const pickers =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
@@ -272,6 +289,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const layouts =
     o.format === "pptx" && edit && full
       ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      : null;
+  // xlsx Format as Table: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
+  const tables =
+    o.format === "xlsx" && edit && full
+      ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
@@ -288,10 +310,22 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
   const loadNotes = () =>
     (notesLoad ||= import("../pptx-notes.js").then((m) => (notes = m.attachNotes({ root, el: o.el, stage, button: notesBtn, edit, onEdit: () => (track && track.touch(), sync()) }))));
-  notesBtn &&
-    notesBtn.addEventListener("click", () =>
-      loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
-    );
+  // Find (find-replace.js) searches the notes too: it shows a match through this, and redraws the pane after a Replace.
+  if (notesBtn) {
+    o.el._nxNotesPane = {
+      reveal: async (start, end) => (await loadNotes()).reveal(start, end),
+      refresh: async () => {
+        if (notes && notes.open) await notes.refreshNow();
+      },
+      flush: async () => {
+        if (notes) await notes.flush();
+      },
+    };
+  }
+  // The status bar's Notes button and View > Show > Notes toggle the same pane; the ribbon's pressed state follows the button.
+  const toggleNotes = () =>
+    loadNotes().then((n) => (n.toggle(), sync())).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e));
+  notesBtn && notesBtn.addEventListener("click", () => void toggleNotes());
   let io = null;
   let railFocus = false; // the rail held focus when sync() rebuilt it
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
@@ -360,6 +394,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     skin();
     if (!full) return;
+    // PowerPoint offers Table Layout while a table, or a cell of one, is selected (the engine's chrome says so).
+    if (o.format === "pptx" && edit) setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
@@ -414,6 +450,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
+        // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
+        if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
         const lab = b.querySelector("span");
@@ -428,6 +466,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";
         dis = dis || view === "sorter";
+      } else if (it.nt) {
+        on = notesBtn?.getAttribute("aria-pressed") === "true";
+        dis = dis || !notesBtn || notesBtn.disabled;
       } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
@@ -494,6 +535,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       });
       if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
       railFocus = false;
+      rail && rail.paint();
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
       $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
@@ -657,7 +699,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
+      if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t));
+      if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
+      if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
@@ -668,6 +713,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
+      if (it.nt) return void toggleNotes();
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
@@ -676,6 +722,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) {
+      // Ctrl+click and Shift+click build a selection of slides; the main view still shows the one just clicked.
+      if (rail && view !== "sorter" && t.closest(".pane")) rail.click(e, t);
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
@@ -703,7 +751,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       menu(false);
       if (t.dataset.f === "open") pick.click();
       else if (t.dataset.f === "sample") o.onSample();
-      else if (t.dataset.f === "save") act("cmd", "file.save");
+      else if (t.dataset.f === "save") act("cmd", "file.save").catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
       else o.onClose && o.onClose();
     }
@@ -736,7 +784,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     pickers && pickers.close();
     layouts && layouts.close();
+    tablePick && tablePick.close();
     shapes && shapes.close();
+    tablePick && tablePick.close();
     fontList && fontList.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
@@ -762,6 +812,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
+    // A value menu (Line Spacing) shows what the text selection's paragraphs hold: the engine reads that off the
+    // selection, which only the caret layer knows, so it is asked as the menu opens and the checks follow its answer.
+    const refresh = it.m.some((m) => m.chk) && o.el._nxPptxRefreshSelectionState;
+    if (refresh) {
+      refresh().then(
+        () => {
+          if (dm.hidden || dm._for !== btn) return;
+          dm.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-checked", mode(it.m[i])));
+        },
+        (e) => o.el._emitError(e),
+      );
+    }
     const r = (btn.closest(".fb") || btn).getBoundingClientRect();
     const b = root.getBoundingClientRect();
     dm.style.left = r.left - b.left + "px";
@@ -918,7 +980,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     dropdown(false);
     pickers && pickers.close();
     layouts && layouts.close();
+    tablePick && tablePick.close();
     shapes && shapes.close();
+    tablePick && tablePick.close();
     fontList && fontList.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
@@ -1098,11 +1162,33 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
-  // search box → the same find-open / find-query / find-next ops the Rust bar uses
+  // A presentation's Find is the Find dialog (find-replace.js) however it is opened: the header search box hands what is
+  // typed to it (the one query, the one match count) and goes on typing there; Ctrl+F and Ctrl+H reach it from anywhere
+  // in the frame (this box, the notes pane, the rail), not only from the slide.
+  const dialogFind = () => o.format === "pptx" && !!o.el._nxFrOpen;
+  if (o.format === "pptx" && full) {
+    root.addEventListener(
+      "keydown",
+      (e) => {
+        const k = (e.key || "").toLowerCase();
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (k !== "f" && k !== "h") || !dialogFind()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        o.el._nxFrOpen(k === "f" ? "find" : "replace");
+      },
+      true,
+    );
+  }
+  // Elsewhere the box drives the Rust find bar: the same find-open / find-query / find-next ops.
   const si = $(".srch input");
   if (si) {
     let opened = false;
     si.addEventListener("input", async () => {
+      if (dialogFind()) {
+        const query = si.value;
+        si.value = "";
+        return o.el._nxFrSearch(query);
+      }
       if (!opened) {
         opened = true;
         await act("find-open");
@@ -1110,7 +1196,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       act("find-query", si.value);
     });
     si.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") act(e.shiftKey ? "find-prev" : "find-next");
+      if (dialogFind()) {
+        if (e.key === "Enter") o.el._nxFrOpen("find");
+      } else if (e.key === "Enter") act(e.shiftKey ? "find-prev" : "find-next");
       else if (e.key === "Escape") {
         si.value = "";
         opened = false;
@@ -1198,6 +1286,34 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     sync();
     // A drag leaves focus on <body> (the lifted thumbnail was rebuilt under the pointer): hand it to the moved slide,
     // so Ctrl+Z, Ctrl+Y and Ctrl+Up / Down work right after the drop.
+    if (pl && pl.children[to] && !pl.contains(root.getRootNode().activeElement)) pl.children[to].focus({ preventScroll: true });
+  }
+  // The rail's multi-selection (thumb-select.js): ONE engine command for the whole set (one undo step), then show slide `show`,
+  // refresh the thumbnails and select `picked` (null: just the shown slide).
+  async function railEdit(command, slides, extra, show, picked) {
+    const d = o.el._d;
+    if (!d || !edit) return;
+    await d.applyEdit(JSON.stringify({ command, slides, ...extra }));
+    await o.el.shellAction("sheet", String(show));
+    track && track.touch();
+    await refreshThumbs();
+    sync();
+    if (picked) rail.set(picked);
+    else rail.clear();
+  }
+  // Drag a set of slides so the first lands at index `to`; the thumbnails already rendered move with their slides.
+  async function moveSlides(slides, to) {
+    const d = o.el._d;
+    if (!d || !edit) return;
+    const count = slideCount();
+    await d.applyEdit(JSON.stringify({ command: "insert.move-slides-to", slides, to }));
+    await o.el.shellAction("sheet", String(to));
+    track && track.touch();
+    thumbs.reorderMany(slides, to, count, await d.save(), docName);
+    const pl = $(".pl");
+    if (pl) pl.dataset.sig = "";
+    sync();
+    rail.set(slides.map((_, i) => to + i));
     if (pl && pl.children[to] && !pl.contains(root.getRootNode().activeElement)) pl.children[to].focus({ preventScroll: true });
   }
   // Slides the viewer's chrome lists now (null while it lists none).
@@ -1327,9 +1443,22 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           if (cmd) {
             e.preventDefault();
             e.stopPropagation();
-            act("cmd", cmd);
+            act("cmd", cmd).catch((x) => o.el._emitError(x));
             return;
           }
+        }
+        // Shift+Up / Shift+Down extend the selected slides from the anchor; the main view follows the moving end.
+        if (rail && rb && edit && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault();
+          e.stopPropagation();
+          const end = rail.extend(e.key === "ArrowDown" ? 1 : -1);
+          const b = end === null ? null : $(".pl").children[end];
+          if (b) {
+            act("sheet", b.dataset.g).catch((err) => o.el._emitError(err));
+            b.focus({ preventScroll: true });
+            b.scrollIntoView({ block: "nearest" });
+          }
+          return;
         }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
@@ -1339,6 +1468,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             e.preventDefault();
             e.stopPropagation();
             const b = items[Math.max(0, Math.min(items.length - 1, to))];
+            rail && rail.collapse(items.indexOf(b));
             act("sheet", b.dataset.g);
             b.focus({ preventScroll: true });
             b.scrollIntoView({ block: "nearest" });
@@ -1379,7 +1509,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             if (cmd) {
               e.preventDefault();
               e.stopPropagation();
-              act("cmd", cmd);
+              act("cmd", cmd).catch((x) => o.el._emitError(x));
             }
           }
         }
@@ -1408,10 +1538,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (!mod && e.key === "PageUp") go(at - 1);
       else if (!mod && e.key === "Home") go(0);
       else if (!mod && e.key === "End") go(items.length - 1);
-      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");
-      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide");
-      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo");
-      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo");
+      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide").catch((x) => o.el._emitError(x));
+      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide").catch((x) => o.el._emitError(x));
+      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo").catch((x) => o.el._emitError(x));
+      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo").catch((x) => o.el._emitError(x));
       else handled = false;
       if (handled) {
         e.preventDefault();
@@ -1437,7 +1567,44 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         })
       : null;
   liveThumbs && liveThumbs.watch();
-  thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
+  // F6 / Shift+F6 move focus to the next / previous region (the shortcut table lists them): ribbon tabs, slide rail, the slide, the
+  // notes, the status bar. The slide's Tab cycles its shapes (pptx-caret.js), so this is how a keyboard user leaves the slide.
+  full &&
+    root.addEventListener("keydown", (e) => {
+      if (e.key !== "F6" || e.ctrlKey || e.altKey || e.metaKey) return;
+      const shown = (n) => !!n && !n.closest("[hidden]") && n.getClientRects().length > 0;
+      const regions = [
+        $(".tabs [role=tab][aria-selected=true]"),
+        $(".pl [aria-current=true]"),
+        host()._v || host(),
+        $(".nts textarea"),
+        $(".sb input"),
+      ].filter((n) => n === (host()._v || host()) || shown(n));
+      const path = e.composedPath();
+      const at = regions.findIndex((n) => path.includes(n) || (n === (host()._v || host()) && path.includes(host())));
+      const to = regions[(Math.max(at, 0) + (e.shiftKey ? regions.length - 1 : 1)) % regions.length];
+      e.preventDefault();
+      e.stopPropagation();
+      to.focus({ preventScroll: true });
+    });
+  rail = thumbs && edit && $(".pl") ? attachThumbSelect({ pl: $(".pl"), run: railEdit }) : null;
+  // A press on a thumbnail of the selected set drags the whole set; a right-click outside the set selects just that slide.
+  rail &&
+    $(".pl").addEventListener(
+      "contextmenu",
+      (e) => {
+        const b = e.target.closest && e.target.closest("button[data-g]");
+        if (b && !rail.has(b)) rail.clear();
+      },
+      true,
+    );
+  thumbs &&
+    $(".pl") &&
+    attachThumbDrag($(".pl"), {
+      enabled: () => edit && !!o.el._d,
+      selected: (b) => (rail && rail.has(b) ? rail.indices() : []),
+      move: (a, b, set) => (set.length > 1 ? moveSlides(set, b) : moveSlide(a, b)).catch((e) => o.el._emitError(e)),
+    });
   thumbs &&
     edit &&
     $(".pl") &&
@@ -1591,6 +1758,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         track.rebase().then(() => o.el._nxRepairNeedsSave && track.force());
       } else setState(status, status === "Read-only" ? "ro" : "");
       notes && notes.refresh();
+      // The style drawings follow the workbook's theme: a new document draws them again.
+      tables && tables.reset();
     },
     /** Hand the opened file to the thumbnail renderer (pptx pane). */
     opened(bytes, name) {
@@ -1629,12 +1798,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       liveThumbs && liveThumbs.destroy();
       thumbs && thumbs.stop();
       notes && notes.destroy();
+      delete o.el._nxNotesPane;
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
       fontList && fontList.destroy();
       shapes && shapes.destroy();
+      tablePick && tablePick.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
+      tablePick && tablePick.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

@@ -8,7 +8,7 @@ use crate::shell::{push_text_hits, FindMatch};
 use crate::transport::StringTable;
 use nitro_xml_pptx::render::{
     contains_id, copy_text, fit_slide_scale_in, fit_slide_scale_up_in, hit_top_level,
-    shape_paragraph_run_lens, top_level_ids, SpAutofitPaintState, StringIntern,
+    shape_paragraph_run_lens, top_level_ids, SpAutofitPaintState, StringIntern, TextExtents,
 };
 use nitro_xml_pptx::{paint_slide_frame, Presentation, SlidePaintViewport};
 use serde_json::{json, Value};
@@ -30,6 +30,42 @@ pub(crate) struct PptxTextCaret {
     pub shape_id: String,
     /// Code-point offset within the shape's flat text (paragraphs joined by '\n').
     pub offset: usize,
+}
+
+/// The text selection the ribbon reads its paragraph state from (which paragraphs the Bullets and Numbering buttons
+/// press for, which Line Spacing value is checked). The loader keeps the selection's anchor; the engine only knows the
+/// caret, so the loader tells it the range. Valid only while the caret is still at one end of it.
+pub(crate) struct PptxRibbonSelection {
+    pub shape_id: String,
+    pub from: usize,
+    pub to: usize,
+}
+
+/// The cells of a table selected as a range (a drag across cells, or Shift+click in another cell): the rectangle between
+/// two corner cells, `(row, column)` 0-based. The loader draws and keeps the range; the engine only needs it to say what
+/// Merge Cells and the cell alignments act on and when they are enabled. It goes with any edit and with the selection.
+#[derive(Clone)]
+pub(crate) struct PptxCellRange {
+    pub table: String,
+    pub from: (usize, usize),
+    pub to: (usize, usize),
+}
+
+impl PptxCellRange {
+    /// `(first row, first column, last row, last column)`.
+    pub fn bounds(&self) -> (usize, usize, usize, usize) {
+        (
+            self.from.0.min(self.to.0),
+            self.from.1.min(self.to.1),
+            self.from.0.max(self.to.0),
+            self.from.1.max(self.to.1),
+        )
+    }
+
+    /// The range holds more than one cell.
+    pub fn is_multi(&self) -> bool {
+        self.from != self.to
+    }
 }
 
 /// Clear desk around the slide in the Normal view, in CSS px (PowerPoint-style).
@@ -88,6 +124,10 @@ pub struct PptxState {
     pub(crate) guides: Vec<nitro_xml_pptx::render::Guide>,
     /// Character-level text caret within a shape text box (#561).
     pub(crate) text_caret: Option<PptxTextCaret>,
+    /// The selection range the ribbon's paragraph state follows (see [`PptxRibbonSelection`]).
+    pub(crate) ribbon_selection: Option<PptxRibbonSelection>,
+    /// The cells selected as a range in the selected table (see [`PptxCellRange`]).
+    pub(crate) cell_range: Option<PptxCellRange>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
     /// Where the caret was and went for each table cell edit still in the undo list, so Undo and Redo put the
@@ -156,6 +196,8 @@ impl PptxState {
             pending_edits: Vec::new(),
             guides: Vec::new(),
             text_caret: None,
+            ribbon_selection: None,
+            cell_range: None,
             typing: None,
             cell_marks: Vec::new(),
             cell_redo: Vec::new(),
@@ -231,6 +273,44 @@ impl PptxState {
         ok
     }
 
+    /// Tab / Shift+Tab with no text being edited: select the next (or previous) top-level shape in z-order, wrapping
+    /// round, as PowerPoint does. With nothing selected Tab takes the first (back-most) shape and Shift+Tab the last
+    /// (front-most); with several selected it steps from the front-most (Tab) or back-most (Shift+Tab) of them.
+    /// Returns the new shape's `(id, name)` (a shape may have no name), or `None` on a slide with no shapes. A selection that names a shape this
+    /// slide does not have is refused rather than treated as "nothing selected".
+    pub fn select_adjacent_shape(
+        &mut self,
+        backwards: bool,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        let active = self.active;
+        let slide = self.pres.slide(active).map_err(|e| e.to_string())?;
+        let count = slide.elements.len();
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut positions = Vec::with_capacity(self.selected_ids.len());
+        for id in &self.selected_ids {
+            let at = slide
+                .elements
+                .iter()
+                .position(|el| &el.id == id)
+                .ok_or_else(|| format!("selected shape `{id}` is not on slide {}", active + 1))?;
+            positions.push(at);
+        }
+        let target = match (backwards, positions.iter().min(), positions.iter().max()) {
+            (false, _, Some(last)) => (last + 1) % count,
+            (true, Some(first), _) => (first + count - 1) % count,
+            (false, _, None) => 0,
+            (true, None, _) => count - 1,
+        };
+        let el = &slide.elements[target];
+        let picked = (el.id.clone(), el.name.clone());
+        self.selected_ids = vec![picked.0.clone()];
+        self.text_edit = false;
+        self.text_caret = None;
+        Ok(Some(picked))
+    }
+
     /// Joined text of the selected shapes, paint order, `\n` between elements.
     pub fn selected_text(&mut self) -> String {
         let ids = self.selected_ids.clone();
@@ -246,6 +326,8 @@ impl PptxState {
     /// `paragraphs` is `[[runLen, ...], ...]` (code-point length per run per paragraph).
     pub fn host_shape(&mut self, id: &str) -> Value {
         let active = self.active;
+        // The edit session's runs are the live text; the painted deck's drop trailing empty paragraphs (#1254).
+        let live = self.live_run_lens(id);
         let Ok(slide) = self.pres.slide(active) else {
             return json!({});
         };
@@ -256,7 +338,7 @@ impl PptxState {
             "shapeId": el.id,
             "shapeName": el.name,
             "shapeText": copy_text(slide, &[id.to_owned()]),
-            "paragraphs": shape_paragraph_run_lens(slide, id),
+            "paragraphs": live.unwrap_or_else(|| shape_paragraph_run_lens(slide, id)),
         })
     }
 
@@ -327,7 +409,9 @@ impl PptxState {
         let sy = f64::from(y) / scale;
         let active = self.active;
         let slide = self.pres.slide(active).ok()?;
-        hit_top_level(slide, sx, sy, LINE_HIT_PX / scale)
+        let no_overflow = TextExtents::new();
+        let extents = self.sp_autofit.text_extents(active).unwrap_or(&no_overflow);
+        hit_top_level(slide, sx, sy, LINE_HIT_PX / scale, extents)
     }
 
     pub fn viewport(&self) -> SlidePaintViewport {
@@ -621,6 +705,43 @@ mod tests {
         );
         drop(state);
         assert_eq!(Arc::strong_count(&bytes), before);
+    }
+
+    #[test]
+    fn tab_cycles_shapes_in_z_order_and_wraps() {
+        // Catches: Tab with nothing selected picking the last shape (or none), Shift+Tab not wrapping from the back-most shape
+        // to the front-most, Tab not wrapping past the front-most, or a selection that is not on the slide being treated as
+        // "nothing selected" instead of refused.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(bytes).expect("open");
+        let ids = top_level_ids(state.pres.slide(0).expect("slide"));
+        assert!(ids.len() >= 2, "the fixture slide has several shapes");
+        let step = |state: &mut PptxState, back: bool| {
+            state
+                .select_adjacent_shape(back)
+                .expect("step")
+                .expect("a shape")
+                .0
+        };
+        assert_eq!(step(&mut state, false), ids[0], "Tab from nothing");
+        assert_eq!(step(&mut state, false), ids[1]);
+        assert_eq!(step(&mut state, true), ids[0]);
+        assert_eq!(
+            step(&mut state, true),
+            ids[ids.len() - 1],
+            "Shift+Tab wraps"
+        );
+        assert_eq!(step(&mut state, false), ids[0], "Tab wraps");
+        state.selected_ids.clear();
+        assert_eq!(
+            step(&mut state, true),
+            ids[ids.len() - 1],
+            "Shift+Tab from nothing"
+        );
+        state.selected_ids = vec!["no-such-shape".to_owned()];
+        assert!(state.select_adjacent_shape(false).is_err());
     }
 
     #[test]

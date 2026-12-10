@@ -18,8 +18,9 @@ use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
     register_chart_commands, register_dv_commands, register_fill_commands,
-    register_filter_commands, register_merge_commands, register_move_cells_commands,
-    register_name_commands, register_painter_commands, register_replace_commands,
+    register_filter_commands, register_link_commands, register_merge_commands,
+    register_move_cells_commands, register_name_commands, register_note_commands,
+    register_painter_commands, register_paste_cells_commands, register_replace_commands,
     register_shift_cells_commands, register_shift_commands, register_sort_commands,
     register_structure_commands, register_table_commands, XlsxHost,
 };
@@ -37,7 +38,9 @@ use super::commands::{
 };
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
-use super::session_calc::{needs_open_calc, SessionCalculator, StepMode, WarmProgress};
+use super::session_calc::{
+    needs_open_calc, needs_open_calc_before_paint, SessionCalculator, StepMode, WarmProgress,
+};
 
 /// Most cells one Ctrl+Enter enters into (`commit_edit_into`).
 pub const ENTER_INTO_CELLS_CAP: u64 = 100_000;
@@ -48,6 +51,8 @@ const FORMAT_COPY_ID: &str = "home.format-painter";
 const FORMAT_COPY_SHORTCUT_ID: &str = "home.format-copy";
 /// Paint the copied formatting over the selection (the painter's click, Ctrl+Shift+V).
 pub const FORMAT_PASTE_ID: &str = "home.format-paste";
+/// Calculate Now (F9): recalculate the volatile formulas (`NOW`, `TODAY`) and anything left uncalculated.
+pub const CALCULATE_NOW_ID: &str = "formulas.calculate-now";
 
 /// What a Replace did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,6 +95,57 @@ pub struct EditorSession {
     format_clip: Option<FormatClip>,
     /// Cells the last Format Painter paint wrote (the viewer re-reads them).
     last_paint: Option<CellRange>,
+    /// The last command F4 (Repeat) can run again on a new selection: a format, an insert or delete of
+    /// rows or columns, or a Format Painter paste.
+    last_repeat: Option<String>,
+}
+
+/// Command id of Excel's Repeat (F4 outside editing; inside a formula F4 cycles a reference instead).
+pub const REPEAT_ID: &str = "edit.repeat";
+
+/// Whether F4 can run `id` again: the format commands (font, fill and font colour, borders, alignment, number
+/// format, Format Cells), insert and delete of rows or columns, and a Format Painter paste. Everything else
+/// (a dialog's OK, sort, fill, undo, selection) is not repeatable, and F4 then does nothing.
+fn is_repeatable(id: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "home.bold",
+        "home.italic",
+        "home.underline",
+        "home.underline-double",
+        "home.strikethrough",
+        "home.grow-font",
+        "home.shrink-font",
+        "home.wrap-text",
+        "home.align-top",
+        "home.align-middle",
+        "home.align-bottom",
+        "home.align-left",
+        "home.align-center",
+        "home.align-right",
+        "home.accounting",
+        "home.percent",
+        "home.comma",
+        "home.decimal-increase",
+        "home.decimal-decrease",
+        "home.format-general",
+        "home.format-currency",
+        "home.format-percent",
+        "home.format-scientific",
+        "home.format-date",
+        "home.format-time",
+        "home.format-number",
+        "cells.insert-rows",
+        "cells.delete-rows",
+        "cells.insert-columns",
+        "cells.delete-columns",
+        FORMAT_PASTE_ID,
+    ];
+    EXACT.contains(&id)
+        || BORDER_COMMANDS.contains(&id)
+        || id.starts_with(super::commands::NUMBER_FORMAT_PREFIX)
+        || id.starts_with(super::commands::FORMAT_APPLY_PREFIX)
+        || color_pick::split_color_id(id).is_some()
+        || super::font_pick::split_font_id(id).is_some()
 }
 
 impl EditorSession {
@@ -99,12 +155,27 @@ impl EditorSession {
     }
 
     pub fn from_host(host: XlsxHost) -> Self {
+        let now = needs_open_calc(&host);
+        Self::from_host_with(host, now)
+    }
+
+    /// As [`Self::from_host`], but a formula that only reads the clock (`NOW`, `TODAY`) keeps its cached value
+    /// for now: a long calculation is not on the way to the first paint, the load report or a scroll. The values
+    /// of those formulas and of what depends on them are replaced by today's when the background build of the
+    /// engine ([`Self::warm_calc`]) is done, by the first calculation an edit needs before that, or by Calculate
+    /// Now, whichever comes first (Excel recalculates volatile cells on open too).
+    pub fn from_host_clock_later(host: XlsxHost) -> Self {
+        let now = needs_open_calc_before_paint(&host);
+        Self::from_host_with(host, now)
+    }
+
+    fn from_host_with(host: XlsxHost, calculate_now: bool) -> Self {
         let mut host = host;
         // #680: a formula without a cached value (openpyxl output) must show its computed
         // value from open, not only after the first edit recalculates — otherwise the grid
         // the editor paints goes blank the moment editing starts. Nothing is marked dirty,
         // so an unedited save still returns the original bytes (#68).
-        if needs_open_calc(&host) {
+        if calculate_now {
             let mut calc = SessionCalculator::from_host(&host);
             calc.calculate_on_open(&mut host);
         }
@@ -120,11 +191,14 @@ impl EditorSession {
         register_shift_commands(&mut registry);
         register_shift_cells_commands(&mut registry);
         register_move_cells_commands(&mut registry);
+        register_note_commands(&mut registry);
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
         register_painter_commands(&mut registry);
+        register_paste_cells_commands(&mut registry);
         register_name_commands(&mut registry);
+        register_link_commands(&mut registry);
         register_table_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
@@ -137,6 +211,7 @@ impl EditorSession {
             last_border: None,
             format_clip: None,
             last_paint: None,
+            last_repeat: None,
         }
     }
 
@@ -170,11 +245,36 @@ impl EditorSession {
         if !self.session.host.warm_stale_table(deadline_ms) {
             return WarmProgress::Working(95);
         }
-        if self.apply_deferred() {
+        let applied = self.apply_deferred();
+        // The engine is built and holds the file's values: the clock formulas take today's, on that engine.
+        let clock = match self.calculator.as_mut() {
+            Some(calc) => calc
+                .get_mut()
+                .expect("calculator lock")
+                .settle_clock(&mut self.session.host),
+            None => false,
+        };
+        if clock {
+            self.session.host.refresh_charts();
+        }
+        if applied || clock {
             WarmProgress::Applied
         } else {
             WarmProgress::Ready
         }
+    }
+
+    /// Calculate Now: every volatile formula takes the current time, and edits the engine has not
+    /// taken yet are calculated. No undo step, as in Excel.
+    pub fn calculate_now(&mut self) {
+        self.flush_deferred();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
+        });
+        calc.get_mut()
+            .expect("calculator lock")
+            .now(&mut self.session.host, false);
+        self.session.host.refresh_charts();
     }
 
     /// Finish the engine build now, and calculate the edits taken during it. For what restores
@@ -347,8 +447,32 @@ impl EditorSession {
         self.save(original)
     }
 
-    /// Ribbon, shortcut, and headless chrome ids.
+    /// Ribbon, shortcut, and headless chrome ids. A repeatable command that was applied becomes what F4 repeats.
     pub fn dispatch_chrome(
+        &mut self,
+        id: &str,
+        target: &SelectionTarget,
+    ) -> Result<ChromeEffect, EditError> {
+        let effect = self.dispatch_chrome_now(id, target)?;
+        if matches!(effect, ChromeEffect::Applied { .. }) {
+            // The Borders button repeats as the preset it drew.
+            let ran = if id == BORDERS_BUTTON {
+                self.last_border
+            } else {
+                Some(id)
+            };
+            // Excel repeats the last action: one that cannot be repeated (undo, a sort, a fill) leaves F4 with nothing.
+            self.last_repeat = ran.filter(|ran| is_repeatable(ran)).map(str::to_owned);
+        }
+        Ok(effect)
+    }
+
+    /// The command F4 runs again, when there is one.
+    pub fn repeat_command(&self) -> Option<&str> {
+        self.last_repeat.as_deref()
+    }
+
+    fn dispatch_chrome_now(
         &mut self,
         id: &str,
         target: &SelectionTarget,
@@ -386,6 +510,10 @@ impl EditorSession {
                 return Ok(ChromeEffect::Unmapped);
             }
             FORMAT_PASTE_ID => return self.paste_format(target),
+            CALCULATE_NOW_ID => {
+                self.calculate_now();
+                return Ok(ChromeEffect::Applied { structure: false });
+            }
             _ => {}
         }
         match map_chrome_command(id, target, &self.session.host) {
@@ -795,6 +923,58 @@ impl EditorSession {
         Ok(())
     }
 
+    /// F4 while a cell is edited: cycle the reference at the caret (or every one in the selection) through
+    /// `A1`, `$A$1`, `A$1`, `$A1`. False when no cell is edited or no reference is there; nothing changes then.
+    pub fn cycle_reference(&mut self) -> bool {
+        if !self.cell.is_editing() {
+            return false;
+        }
+        let Some(cycled) = super::ref_cycle::cycle_references(
+            self.cell.text(),
+            self.cell.anchor(),
+            self.cell.focus(),
+        ) else {
+            return false;
+        };
+        self.cell
+            .set_buffer(cycled.text, cycled.anchor, cycled.focus);
+        true
+    }
+
+    /// Insert Function's OK: `NAME(` goes in at the caret of the formula being edited (replacing its selection),
+    /// or starts a formula in the active cell, and the caret sits after the parenthesis. A cell holding plain
+    /// text is replaced by the formula, as Excel does. `name` must be a function the engine implements.
+    pub fn insert_function_call(
+        &mut self,
+        target: &SelectionTarget,
+        name: &str,
+    ) -> Result<(), EditError> {
+        let name = name.to_ascii_uppercase();
+        if !crate::formula::function_names().any(|known| known == name) {
+            return Err(EditError::refused(
+                "unknown_function",
+                format!("{name} is not a function this workbook can calculate."),
+            ));
+        }
+        let call = format!("{name}(");
+        if !self.cell.is_editing() {
+            return self.begin_edit(target, Some(format!("={call}")));
+        }
+        if !self.cell.text().starts_with('=') {
+            let text = format!("={call}");
+            let end = text.len();
+            self.cell.set_buffer(text, end, end);
+            return Ok(());
+        }
+        let (anchor, focus) = (self.cell.anchor(), self.cell.focus());
+        let (start, end) = (anchor.min(focus), anchor.max(focus));
+        let mut buffer = self.cell.text().to_owned();
+        buffer.replace_range(start..end, &call);
+        let caret = start + call.len();
+        self.cell.set_buffer(buffer, caret, caret);
+        Ok(())
+    }
+
     /// A chart sheet has no cells: an edit aimed at its (invisible) grid is refused, not applied.
     /// Sheet-level commands name the sheet by `index` or `from`, not `sheet`, and still run.
     fn refuse_chart_sheet(&self, sheet: u32) -> Result<(), EditError> {
@@ -833,6 +1013,8 @@ impl EditorSession {
         if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
             self.refuse_chart_sheet(sheet as u32)?;
         }
+        // Typing, pasting and every other edit is now the last action: F4 no longer repeats an older one.
+        self.last_repeat = None;
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
         let (kind, mut scopes) = if id == "replaceCells" {
             (
@@ -841,6 +1023,8 @@ impl EditorSession {
             )
         } else if id == "paintFormat" {
             painter::op_scope(&args)?
+        } else if id == "pasteCells" {
+            crate::edit::paste_cells::op_scope(&self.session.host, &args)?
         } else if id == "fillSeries" {
             // A stop value on one seed decides how far the series runs: the host's values say, so plan it now.
             let area = crate::edit::series_area(&self.session.host, &args)?;
@@ -1067,7 +1251,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
     // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
-    if matches!(id, "setColumnWidth" | "setRowHeight") {
+    if matches!(id, "setColumnWidth" | "setRowHeight" | "autoFitRowHeight") {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.
@@ -1083,8 +1267,12 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
-    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet.
-    if matches!(id, "sortRange" | "reapplyAutoFilter") {
+    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet. A table's own filter, sort and
+    // style live in the table (carried by the sheet snapshot) as well as in the rows it hides.
+    if matches!(
+        id,
+        "sortRange" | "reapplyAutoFilter" | "applyTableFilter" | "sortTable" | "setTableStyle"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A validation edit changes one sheet's data validations, never its cells.
@@ -1094,6 +1282,33 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             vec![EditScope::Parts {
                 sheet,
                 parts: vec![crate::edit::host::DV_PART.to_owned()],
+            }],
+        );
+    }
+    // A hyperlink edit changes the cell it names (text and look) and the sheet's links.
+    if matches!(id, "setHyperlink" | "removeHyperlink") {
+        let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        return (
+            ChangeKind::Format,
+            vec![
+                EditScope::Cells {
+                    sheet,
+                    ranges: vec![format!("R{}C{}", num("row"), num("col"))],
+                },
+                EditScope::Parts {
+                    sheet,
+                    parts: vec![crate::edit::host::LINK_PART.to_owned()],
+                },
+            ],
+        );
+    }
+    // A note edit changes one sheet's notes, never its cells.
+    if matches!(id, "setNote" | "deleteNote" | "showNote" | "showAllNotes") {
+        return (
+            ChangeKind::Format,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::NOTES_PART.to_owned()],
             }],
         );
     }
@@ -1195,7 +1410,15 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         }
         _ => Vec::new(),
     };
-    (kind, vec![EditScope::Cells { sheet, ranges }])
+    let mut scopes = vec![EditScope::Cells { sheet, ranges }];
+    // A paste that copies the notes of the cells it pastes changes the destination sheet's notes too.
+    if id == "setCellBlock" && args.get("fromSheet").is_some() {
+        scopes.push(EditScope::Parts {
+            sheet,
+            parts: vec![crate::edit::host::NOTES_PART.to_owned()],
+        });
+    }
+    (kind, scopes)
 }
 
 #[cfg(test)]
@@ -1541,6 +1764,122 @@ mod tests {
             style_at(&host.workbook.styles, id).font.bold
         };
         assert_eq!(undone == Some(true), before == Some(true));
+    }
+
+    #[test]
+    fn catches_f4_repeating_the_wrong_action_or_as_more_than_one_undo_step() {
+        // Catches: Repeat replaying an older action after a newer one that cannot repeat (undo, clear), acting on the
+        // old selection instead of the new one, or taking more than one undo step per repeat.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let bold_at = |s: &EditorSession, row: u32, col: u32| {
+            let host = s.host();
+            let id = host.sheet(0).ok().and_then(|sh| {
+                sh.cells
+                    .iter()
+                    .find(|c| c.row == row && c.col == col)
+                    .and_then(|c| c.style_id)
+            });
+            style_at(&host.workbook.styles, id).font.bold == Some(true)
+        };
+        let (a1, b2) = (
+            SelectionTarget::cell(0, 0, 0),
+            SelectionTarget::cell(0, 1, 1),
+        );
+        assert_eq!(session.repeat_command(), None, "nothing to repeat yet");
+        session.dispatch_chrome("home.bold", &a1).expect("bold A1");
+        assert_eq!(session.repeat_command(), Some("home.bold"));
+        let steps = session.history_shape().0;
+        let again = session.repeat_command().map(str::to_owned).expect("repeat");
+        session.dispatch_chrome(&again, &b2).expect("repeat on B2");
+        assert!(
+            bold_at(&session, 0, 0) && bold_at(&session, 1, 1),
+            "the new selection took it"
+        );
+        assert_eq!(session.history_shape().0, steps + 1, "one undo step");
+        session.dispatch_chrome("edit.undo", &b2).expect("undo");
+        assert!(
+            bold_at(&session, 0, 0) && !bold_at(&session, 1, 1),
+            "the undo took only the repeat"
+        );
+        assert_eq!(session.repeat_command(), None, "an undo is not repeatable");
+        // A fill colour repeats with its colour, a clear is the last action and cannot repeat.
+        session
+            .dispatch_chrome("home.fill-color=FFFF00", &a1)
+            .expect("fill");
+        assert_eq!(session.repeat_command(), Some("home.fill-color=FFFF00"));
+        session
+            .dispatch_chrome("home.clear-contents", &a1)
+            .expect("clear");
+        assert_eq!(session.repeat_command(), None, "a clear forgets the fill");
+        // Typing is an edit too.
+        session.dispatch_chrome("home.italic", &a1).expect("italic");
+        session
+            .apply_raw(
+                "setCellInput",
+                json!({ "sheet": 0, "row": 0, "col": 0, "text": "x" }),
+            )
+            .expect("type");
+        assert_eq!(session.repeat_command(), None, "typing forgets the italic");
+        // Insert rows repeats on the new selection, once.
+        let rows = |row: u32| SelectionTarget {
+            range: format!("A{0}:B{0}", row + 1),
+            ..SelectionTarget::cell(0, row, 0)
+        };
+        session
+            .dispatch_chrome("cells.insert-rows", &rows(4))
+            .expect("insert");
+        assert_eq!(session.repeat_command(), Some("cells.insert-rows"));
+        let steps = session.history_shape().0;
+        let before = session.input_text(0, 11, 0);
+        session
+            .dispatch_chrome("cells.insert-rows", &rows(9))
+            .expect("repeat insert");
+        assert_eq!(session.history_shape().0, steps + 1, "one undo step");
+        assert_eq!(
+            session.input_text(0, 12, 0),
+            before,
+            "rows moved down by one"
+        );
+    }
+
+    #[test]
+    fn catches_insert_function_replacing_text_it_should_keep_or_leaving_the_caret_outside() {
+        // Catches: Insert Function appending a call after the typed text instead of at the caret, losing the "=",
+        // accepting a name the engine cannot calculate, or leaving the caret before the open parenthesis.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let cell = SelectionTarget::cell(0, 2, 2);
+        session.insert_function_call(&cell, "sum").expect("start");
+        assert_eq!(session.cell().text(), "=SUM(");
+        assert_eq!((session.cell().anchor(), session.cell().focus()), (5, 5));
+        session.cell_mut().set_buffer("=1+()".into(), 4, 4);
+        session
+            .insert_function_call(&cell, "AVERAGE")
+            .expect("insert");
+        assert_eq!(session.cell().text(), "=1+(AVERAGE()");
+        assert_eq!(
+            session.cell().focus(),
+            12,
+            "inside the new call, after its ("
+        );
+        session.cell_mut().set_buffer("=1+2".into(), 1, 4);
+        session
+            .insert_function_call(&cell, "ABS")
+            .expect("replace selection");
+        assert_eq!(session.cell().text(), "=ABS(");
+        session.cell_mut().set_buffer("text".into(), 4, 4);
+        session
+            .insert_function_call(&cell, "ABS")
+            .expect("over text");
+        assert_eq!(
+            session.cell().text(),
+            "=ABS(",
+            "plain text is replaced by the formula"
+        );
+        let refused = session.insert_function_call(&cell, "NOSUCHFN");
+        assert!(refused.is_err());
+        assert_eq!(session.cell().text(), "=ABS(", "a refusal changes nothing");
     }
 
     #[test]

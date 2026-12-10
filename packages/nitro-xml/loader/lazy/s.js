@@ -60,7 +60,7 @@ async function xlsxSel(el, withValues = true) {
  *  collapsed carets attach to the preceding run. */
 export function charOffsetToRunPos(charOff, runLens, isRangeStart = false) {
   if (!Array.isArray(runLens) || !runLens.length) {
-    throw new Error("getSelection: run lengths missing or empty; cannot map offset to a run index");
+    throw nitroError("selection_unmapped", "getSelection: run lengths missing or empty; cannot map offset to a run index");
   }
   let lastNonEmpty = -1;
   for (let i = 0; i < runLens.length; i++) {
@@ -86,7 +86,7 @@ export function charOffsetToRunPos(charOff, runLens, isRangeStart = false) {
  *  `{ paragraph, run, offset }`. */
 export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false) {
   if (!Array.isArray(paragraphs) || !paragraphs.length) {
-    throw new Error("getSelection: shape paragraph run lengths missing; cannot map offset to a run index");
+    throw nitroError("selection_unmapped", "getSelection: shape paragraph run lengths missing; cannot map offset to a run index");
   }
   let acc = 0;
   for (let pi = 0; pi < paragraphs.length; pi++) {
@@ -94,6 +94,8 @@ export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false
     let pLen = 0;
     for (const n of runs) pLen += n || 0;
     if (offset <= acc + pLen) {
+      // An empty paragraph (Enter pressed twice) has no run to count: the caret sits at the start of its first.
+      if (!runs.length) return { paragraph: pi, run: 0, offset: 0 };
       const { run, offset: rOff } = charOffsetToRunPos(
         Math.max(0, offset - acc),
         runs,
@@ -103,7 +105,7 @@ export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false
     }
     acc += pLen + 1; // '\n' separator between paragraphs
   }
-  throw new Error(`getSelection: shape offset ${offset} is out of range for the paragraph run lengths`);
+  throw nitroError("selection_unmapped", `getSelection: shape offset ${offset} is out of range for the paragraph run lengths`);
 }
 
 async function docxSel(el) {

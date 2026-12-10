@@ -147,10 +147,9 @@ export function patch(WorkerDocument) {
     if (doc._eR) await doc._eP;
     // Host rAF ticks (element._tick) often overlap mut-frame. Waiting here stops
     // a concurrent take-frame/prepareFrame that rebuilds CellIndex over cells_1m.
-    if (doc._ef) {
-      if (doc._efDone) await doc._efDone;
-      return;
-    }
+    // An edit that arrives while a flush is in flight is flushed after it, not dropped: the flush already took its
+    // queue, so leaving this one in `_eq` with `_er` set would strand it and every later edit (they only queue).
+    while (doc._ef) await doc._efDone;
     doc._er = 0;
     const q = doc._eq;
     if (!q || !q.length) return;
@@ -161,7 +160,15 @@ export function patch(WorkerDocument) {
       releaseFlush = r;
     });
     try {
-      if (doc._ej) await doc._ej();
+      if (doc._ej) {
+        try {
+          await doc._ej();
+        } catch (err) {
+          // The journal's original bytes could not be read: refuse these edits, never leave them waiting.
+          for (const e of q) e.reject(err);
+          return;
+        }
+      }
       const last = q[q.length - 1];
       for (let i = 0; i < q.length - 1; i++) {
         const e = q[i];

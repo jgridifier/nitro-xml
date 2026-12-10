@@ -5,7 +5,8 @@ mod chart_cache;
 mod charts;
 mod cross_markup;
 mod dynamic_array;
-mod fragments;
+pub(crate) mod fragments;
+mod notes;
 mod shared_strings;
 mod sheet_data;
 mod sheet_props;
@@ -175,7 +176,9 @@ pub fn save_xlsx_with_options(
     let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
     let table_sources = table_parts::gather(&mut package, host)?;
+    let table_part_edits = table_parts::edited_parts(&mut package, host)?;
     let cross_sources = cross_markup::gather(&mut package, host)?;
+    let note_sources = notes::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -332,6 +335,19 @@ pub fn save_xlsx_with_options(
         &mut chart_plans,
         &mut table_plans,
     )?;
+    // Notes added, edited, moved or deleted: their parts, relationships and `<legacyDrawing>`.
+    let notes_plan = notes::plan(
+        host,
+        note_sources,
+        &sheet_sources,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &reused,
+        &part_ct,
+        &mut taken,
+        &mut chart_plans,
+        &mut table_plans,
+        &mut cross.own_rels,
+    )?;
 
     let render = |index: usize,
                   part: &str,
@@ -364,6 +380,11 @@ pub fn save_xlsx_with_options(
                 new_drawing_rid: chart_plans
                     .get(&index)
                     .and_then(|p| p.new_drawing_rid.as_deref()),
+                legacy_drawing_rid: notes_plan
+                    .sheets
+                    .get(&index)
+                    .and_then(|p| p.legacy_rid.as_deref()),
+                drop_legacy_drawing: notes_plan.sheets.get(&index).is_some_and(|p| p.drop_legacy),
                 cf_ops: host
                     .cf_ops
                     .get(&host.sheets[index].sheet_id)
@@ -457,7 +478,11 @@ pub fn save_xlsx_with_options(
     for (_, table_plan) in table_plans {
         table_parts::write(&mut writer, table_plan);
     }
+    for (part, xml) in table_part_edits {
+        writer.replace(&part, xml.into_bytes());
+    }
     cross_markup::write(&mut writer, std::mem::take(&mut cross.own_rels));
+    notes::write(&mut writer, notes_plan);
 
     let out_strings = strings_part
         .clone()

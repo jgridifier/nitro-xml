@@ -39,6 +39,15 @@ pub struct AxisShiftRecord {
     pub rect: Option<super::move_cells::MoveRect>,
 }
 
+/// A paste of copied cells onto another sheet (#778): the conditional formats over the copied block were copied with
+/// it. Save replays it over the carried markup, in order with the shifts (`at` is how many of them came before it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CfCopyRecord {
+    pub at: u32,
+    /// The block (`r0..c1`), the sheets (`from`, `to`) and the distance it was copied by (`dr`, `dc`).
+    pub rect: super::move_cells::MoveRect,
+}
+
 /// A sheet's conditional-format model before and after one Insert / Delete Cells (#728). The model is not part of
 /// the undo snapshot (only `cf_ops` is), so the snapshot names the entries in force and restore picks the model.
 #[derive(Debug, Clone)]
@@ -78,12 +87,16 @@ pub struct XlsxHost {
     /// Row/column shifts applied since open, in order. Save uses this to move
     /// conditional-format `sqref`s that are still copied from the source part.
     pub axis_shifts: Vec<AxisShiftRecord>,
+    /// Pastes of cells with conditional formats onto another sheet, in order (see [`CfCopyRecord`]).
+    pub cf_copies: Vec<CfCopyRecord>,
     /// Conditional-format model per sheet id as opened, kept once a sheet is first authored.
     pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
     /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
     pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
     /// Sheet ids whose data validations were edited this session: save regenerates their `<dataValidations>`.
     pub dv_authored: BTreeSet<u32>,
+    /// Sheet ids whose hyperlinks were edited this session: save regenerates their `<hyperlinks>` from the model.
+    pub link_authored: BTreeSet<u32>,
     /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
     pub cf_shift_log: Vec<CfShiftEntry>,
     /// Indexes into `cf_shift_log` that are currently applied, in order.
@@ -164,7 +177,7 @@ impl XlsxHost {
                         cells: Vec::new(),
                         cell_pos: Default::default(),
                         data_validations: Vec::new(),
-                        comment_addresses: Vec::new(),
+                        notes: Vec::new(),
                         hyperlinks: Vec::new(),
                         ext_lst: Vec::new(),
                         sparkline_groups: Vec::new(),
@@ -197,9 +210,11 @@ impl XlsxHost {
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
+            cf_copies: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
+            link_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -240,9 +255,11 @@ impl XlsxHost {
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
+            cf_copies: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
+            link_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -462,10 +479,10 @@ impl XlsxHost {
             }
         }
         self.stale = next;
-        self.axis_shifts = self
+        let mapped: Vec<Option<AxisShiftRecord>> = self
             .axis_shifts
             .iter()
-            .filter_map(|rec| {
+            .map(|rec| {
                 let sheet = map(rec.sheet)?;
                 let rect = match rec.rect {
                     Some(m) => Some(super::move_cells::MoveRect {
@@ -482,6 +499,26 @@ impl XlsxHost {
                 })
             })
             .collect();
+        // A copy is replayed after the shifts recorded before it (`at`): count only the ones that are kept.
+        let kept_before = |at: u32| {
+            let upto = (at as usize).min(mapped.len());
+            mapped[..upto].iter().filter(|m| m.is_some()).count() as u32
+        };
+        self.cf_copies = self
+            .cf_copies
+            .iter()
+            .filter_map(|rec| {
+                Some(CfCopyRecord {
+                    at: kept_before(rec.at),
+                    rect: super::move_cells::MoveRect {
+                        from: map(rec.rect.from)?,
+                        to: map(rec.rect.to)?,
+                        ..rec.rect
+                    },
+                })
+            })
+            .collect();
+        self.axis_shifts = mapped.into_iter().flatten().collect();
     }
 
     /// Formula cells on `sheet` that need a recalc, sorted by row then column.
@@ -559,18 +596,25 @@ impl XlsxHost {
         {
             return Err("This sheet has conditional formats moved from another sheet in this session, and they cannot be edited yet. Save and reopen the file first.".into());
         }
+        // With no edit in force (none yet, or all undone) the model as it stands is the base: cell moves may have changed it.
         let base = match self.cf_base.get(&id) {
-            Some(base) => base.clone(),
-            None => sheet.conditional_formats.clone(),
+            Some(base) if self.cf_authored(id) => base.clone(),
+            _ => sheet.conditional_formats.clone(),
         };
         let mut ops = self.cf_ops.get(&id).cloned().unwrap_or_default();
         ops.push(op);
         let blocks = cf_author::apply_ops(&base, &ops)?;
-        self.cf_base.entry(id).or_insert(base);
+        self.cf_base.insert(id, base);
         self.cf_ops.insert(id, ops);
         self.sheet_mut(index)?.conditional_formats = blocks;
         self.dirty_sheets.insert(index);
         Ok(())
+    }
+
+    /// Whether authored conditional-format edits are in force on the sheet `id`. A sheet whose edits were all undone
+    /// keeps its (empty) entries but is back to its own markup, so cell moves and shifts may carry its rules again.
+    pub fn cf_authored(&self, id: u32) -> bool {
+        self.cf_ops.get(&id).is_some_and(|ops| !ops.is_empty())
     }
 
     /// What a multi-step conditional-format command must put back if one of its steps is refused.
@@ -955,6 +999,37 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // A hyperlink edit touches one sheet's links and its authored flag, besides the cell it names.
+        let link_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == LINK_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
+                            "linkAuthored": self.link_authored.contains(&sh.sheet_id),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        // Note edits (and a paste that copies notes) carry the notes of the sheet they changed.
+        let note_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == NOTES_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         // An edit that may widen columns or grow rows carries the sheet's column widths and the heights of the
         // rows it names (`row:<n>`), so one undo step takes the automatic sizes back with the value.
         let size_meta: Vec<Value> = scopes
@@ -988,6 +1063,8 @@ impl XlsxHost {
             "sheetMeta": sheet_meta,
             "sizeMeta": size_meta,
             "dvMeta": dv_meta,
+            "linkMeta": link_meta,
+            "noteMeta": note_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
@@ -1006,6 +1083,10 @@ impl XlsxHost {
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
                 "rect": rec.rect.map(|m| m.to_json()),
+            })).collect::<Vec<_>>(),
+            "cfCopies": self.cf_copies.iter().map(|rec| json!({
+                "at": rec.at,
+                "rect": rec.rect.to_json(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1064,6 +1145,32 @@ impl XlsxHost {
                 .map(validation_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
+        }
+        // Written by `cells_scope_json` for every snapshot (empty when no hyperlink edit is in scope).
+        let mut link_metas = Vec::new();
+        for meta in req_array(v, "linkMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("linkMeta sheet {sheet} out of range"));
+            }
+            let links = req_array(meta, "hyperlinks")?
+                .iter()
+                .map(hyperlink_from_snap)
+                .collect::<Result<Vec<_>, _>>()?;
+            link_metas.push((sheet, links, req_bool(meta, "linkAuthored")?));
+        }
+        // Written by `cells_scope_json` for every snapshot (empty when no note edit is in scope).
+        let mut note_metas = Vec::new();
+        for meta in req_array(v, "noteMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("noteMeta sheet {sheet} out of range"));
+            }
+            let notes = req_array(meta, "notes")?
+                .iter()
+                .map(note_from_snap)
+                .collect::<Result<Vec<_>, _>>()?;
+            note_metas.push((sheet, notes));
         }
         // Written by `cells_scope_json` for every snapshot (empty when the edit could not resize anything).
         let mut size_metas = Vec::new();
@@ -1135,6 +1242,18 @@ impl XlsxHost {
                 self.dv_authored.remove(&ws.sheet_id);
             }
         }
+        for (sheet, links, authored) in link_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.hyperlinks = links;
+            if authored {
+                self.link_authored.insert(ws.sheet_id);
+            } else {
+                self.link_authored.remove(&ws.sheet_id);
+            }
+        }
+        for (sheet, notes) in note_metas {
+            self.sheets[sheet].notes = notes;
+        }
         self.apply_book_state(book);
         self.apply_cf_ops(cf_plan);
         Ok(())
@@ -1151,6 +1270,7 @@ impl XlsxHost {
         json!({
             "cfOps": self.cf_ops_json(),
             "dvAuthored": self.dv_authored.iter().copied().collect::<Vec<_>>(),
+            "linkAuthored": self.link_authored.iter().copied().collect::<Vec<_>>(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
@@ -1175,7 +1295,7 @@ impl XlsxHost {
                     "merges": sh.merges.iter().map(CellRange::to_json).collect::<Vec<_>>(),
                     "view": view_to_snap(&sh.view),
                     "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
-                    "commentAddresses": sh.comment_addresses.iter().map(|a| json!({ "row": a.row, "col": a.col })).collect::<Vec<_>>(),
+                    "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
                     "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
                     "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
@@ -1198,6 +1318,10 @@ impl XlsxHost {
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
                 "rect": rec.rect.map(|m| m.to_json()),
+            })).collect::<Vec<_>>(),
+            "cfCopies": self.cf_copies.iter().map(|rec| json!({
+                "at": rec.at,
+                "rect": rec.rect.to_json(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1253,6 +1377,14 @@ impl XlsxHost {
                 n.as_u64()
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or("dvAuthored entry is not a sheet id")
+            })
+            .collect::<Result<BTreeSet<u32>, _>>()?;
+        let link_authored = req_array(v, "linkAuthored")?
+            .iter()
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("linkAuthored entry is not a sheet id")
             })
             .collect::<Result<BTreeSet<u32>, _>>()?;
         let book = parse_book_state(v)?;
@@ -1312,7 +1444,7 @@ impl XlsxHost {
                     cells: Vec::new(),
                     cell_pos: Default::default(),
                     data_validations: Vec::new(),
-                    comment_addresses: Vec::new(),
+                    notes: Vec::new(),
                     hyperlinks: Vec::new(),
                     ext_lst: Vec::new(),
                     sparkline_groups: Vec::new(),
@@ -1363,9 +1495,9 @@ impl XlsxHost {
                 .iter()
                 .map(hyperlink_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
-            ws.comment_addresses = req_array(sheet_v, "commentAddresses")?
+            ws.notes = req_array(sheet_v, "notes")?
                 .iter()
-                .map(cell_address_from_json)
+                .map(note_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             ws.data_validations = req_array(sheet_v, "dataValidations")?
                 .iter()
@@ -1396,6 +1528,7 @@ impl XlsxHost {
             .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
         self.apply_cf_ops(cf_plan);
         self.dv_authored = dv_authored;
+        self.link_authored = link_authored;
         self.apply_cf_shifts(cf_shifts);
         self.workbook.sheets = self
             .sheets
@@ -1611,6 +1744,23 @@ fn parse_axis_shifts(v: &Value) -> Result<Vec<AxisShiftRecord>, String> {
         .collect()
 }
 
+/// Reads `cfCopies`, which both snapshot writers always emit (possibly empty).
+fn parse_cf_copies(v: &Value) -> Result<Vec<CfCopyRecord>, String> {
+    req_array(v, "cfCopies")?
+        .iter()
+        .map(|entry| {
+            if !entry.is_object() {
+                return Err("cfCopies entry must be an object".to_owned());
+            }
+            Ok(CfCopyRecord {
+                at: req_u32(entry, "at")?,
+                rect: super::move_cells::MoveRect::from_json(req(entry, "rect")?)?
+                    .ok_or("cfCopies rect is null")?,
+            })
+        })
+        .collect()
+}
+
 /// The dirty and stale bookkeeping both snapshot kinds carry. Every field is required: both
 /// writers emit all of them (empty when there is nothing), so an absent one is a corrupt snapshot.
 struct BookState {
@@ -1622,6 +1772,7 @@ struct BookState {
     dirty_precedents: BTreeSet<(u32, u32, u32)>,
     stale: BTreeMap<u32, BTreeSet<(u32, u32)>>,
     axis_shifts: Vec<AxisShiftRecord>,
+    cf_copies: Vec<CfCopyRecord>,
 }
 
 fn parse_book_state(v: &Value) -> Result<BookState, String> {
@@ -1674,6 +1825,7 @@ fn parse_book_state(v: &Value) -> Result<BookState, String> {
         dirty_precedents,
         stale,
         axis_shifts: parse_axis_shifts(v)?,
+        cf_copies: parse_cf_copies(v)?,
     })
 }
 
@@ -1689,6 +1841,7 @@ impl XlsxHost {
         self.dirty_precedents = book.dirty_precedents;
         self.stale = book.stale;
         self.axis_shifts = book.axis_shifts;
+        self.cf_copies = book.cf_copies;
     }
 }
 
@@ -1762,7 +1915,7 @@ fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -1787,6 +1940,12 @@ pub const FILTER_PART: &str = "autoFilter";
 
 /// `EditScope::Parts` tag for an edit of one sheet's data validations only.
 pub const DV_PART: &str = "dataValidations";
+
+/// `EditScope::Parts` tag for an edit of one sheet's hyperlinks (with the cell it names).
+pub const LINK_PART: &str = "hyperlinks";
+
+/// `EditScope::Parts` tag for an edit of one sheet's notes (insert, edit, delete, show, or a paste that copies them).
+pub const NOTES_PART: &str = "notes";
 
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
 fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
@@ -2014,7 +2173,7 @@ fn band_from_json(v: Option<&Value>) -> Result<Option<(u32, u32)>, String> {
     }
 }
 
-fn validation_to_snap(rule: &DataValidation) -> Value {
+pub(super) fn validation_to_snap(rule: &DataValidation) -> Value {
     let mut m = Map::new();
     m.insert(
         "ranges".into(),
@@ -2051,7 +2210,7 @@ fn validation_to_snap(rule: &DataValidation) -> Value {
     Value::Object(m)
 }
 
-fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
+pub(super) fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
     object(v, "data validation")?;
     // `validation_to_snap` always writes `ranges` and `type`; every other key only when set, and
     // the four flags only when true (absent is false).
@@ -2074,6 +2233,41 @@ fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
         formula1: opt_str(v, "formula1")?,
         formula2: opt_str(v, "formula2")?,
         from_ext: opt_bool(v, "fromExt")?.unwrap_or(false),
+    })
+}
+
+fn note_to_snap(n: &crate::notes::Note) -> Value {
+    json!({
+        "row": n.row,
+        "col": n.col,
+        "author": n.author,
+        "xml": n.xml,
+        "visible": n.visible,
+        "shapeAt": n.shape_at.map(|(r, c)| json!([r, c])),
+    })
+}
+
+fn note_from_snap(v: &Value) -> Result<crate::notes::Note, String> {
+    object(v, "note")?;
+    // `shapeAt` is null for a note made this session, and always present.
+    let shape_at = match req(v, "shapeAt")? {
+        Value::Null => None,
+        Value::Array(p) if p.len() == 2 => match (p[0].as_u64(), p[1].as_u64()) {
+            (Some(r), Some(c)) => Some((
+                u32::try_from(r).map_err(|_| "note shapeAt row too large".to_owned())?,
+                u32::try_from(c).map_err(|_| "note shapeAt column too large".to_owned())?,
+            )),
+            _ => return Err("snapshot note shapeAt is not two numbers".into()),
+        },
+        _ => return Err("snapshot note shapeAt is not null or [row, col]".into()),
+    };
+    Ok(crate::notes::Note {
+        row: req_u32(v, "row")?,
+        col: req_u32(v, "col")?,
+        author: req_str(v, "author")?,
+        xml: req_str(v, "xml")?,
+        visible: req_bool(v, "visible")?,
+        shape_at,
     })
 }
 
@@ -2138,7 +2332,7 @@ fn row_info_from_json(v: &Value) -> Result<(u32, RowInfo), String> {
     ))
 }
 
-fn auto_filter_to_snap(af: &AutoFilter) -> Value {
+pub(crate) fn auto_filter_to_snap(af: &AutoFilter) -> Value {
     json!({
         "range": af.range.to_json(),
         "filterColumns": af.filter_columns.iter().map(|fc| {
@@ -2168,7 +2362,7 @@ fn auto_filter_to_snap(af: &AutoFilter) -> Value {
     })
 }
 
-fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
+pub(crate) fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
     object(v, "autoFilter")?;
     // `auto_filter_to_snap` always writes `range`, `filterColumns` and `sortState` (null: none).
     let range = cell_range_from_json(v.get("range").ok_or("autoFilter missing range")?)?;

@@ -26,10 +26,13 @@ mod docx_refresh;
 mod docx_review;
 mod sheet_selection_tests;
 
+mod cell_menu_op;
+mod clip_op;
 mod edit_spec;
 mod events;
 mod fill_op;
 mod find_replace;
+mod formulas_op;
 mod go_to_special_op;
 mod handle;
 mod host_content;
@@ -39,6 +42,7 @@ mod pptx;
 mod pptx_drag;
 mod pptx_edit;
 mod pptx_incr;
+mod pptx_live_runs;
 mod save;
 mod shell;
 mod spell_ops;
@@ -47,6 +51,7 @@ mod transport;
 mod word_nav;
 mod xlsx;
 mod xlsx_edit;
+mod xlsx_edit_reads_tests;
 
 pub use handle::{Handle, OoxmlError, Warning};
 

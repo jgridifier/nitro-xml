@@ -363,6 +363,22 @@ fn commit(h: &mut XlsxHost, sheet: u32, rules: Vec<DataValidation>) -> Result<()
     Ok(())
 }
 
+/// A paste: the cells of `dest` get exactly the rules in `copies` (ranges already placed on the sheet), and none
+/// of the rules that covered them before.
+pub(super) fn replace_validations(
+    h: &mut XlsxHost,
+    sheet: u32,
+    dest: &CellRange,
+    copies: Vec<DataValidation>,
+) -> Result<(), EditError> {
+    let mut rules = without(
+        &h.sheet(sheet).map_err(refuse)?.data_validations,
+        std::slice::from_ref(dest),
+    )?;
+    rules.extend(copies);
+    commit(h, sheet, rules)
+}
+
 /// `setDataValidation`: the cells of `sqref` get exactly `spec`.
 pub fn set_validation(
     h: &mut XlsxHost,

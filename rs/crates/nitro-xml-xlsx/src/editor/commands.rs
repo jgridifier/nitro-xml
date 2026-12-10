@@ -176,7 +176,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "home.paste"
         | "home.paste-values"
         | "home.paste-formulas"
-        | "home.paste-transpose" => return MappedCommand::Unmapped,
+        | "home.paste-transpose"
+        | "home.paste-formatting" => return MappedCommand::Unmapped,
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
@@ -192,6 +193,62 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
             return MappedCommand::Unmapped
+        }
+        // Formulas tab: Insert Function, Name Manager and Define Name open the loader's dialogs (their OK sends
+        // `host-insert-function` or `defineName`), the two traces select cells, Calculate Now is run by
+        // `EditorSession::dispatch_chrome` and F4's Repeat by the wasm dispatcher before this map.
+        "formulas.insert-function"
+        | "formulas.name-manager"
+        | "formulas.define-name"
+        | "formulas.trace-precedents"
+        | "formulas.trace-dependents"
+        | "formulas.calculate-now"
+        | "edit.repeat" => return MappedCommand::Unmapped,
+        // Insert / Edit Note open the loader's note box, whose commit sends `setNote`.
+        "review.new-note" | "review.edit-note" => return MappedCommand::Unmapped,
+        "review.delete-note" => {
+            return op(
+                "deleteNote",
+                json!({ "sheet": target.sheet, "range": format_address(&CellAddress { row: target.row, col: target.col }) }),
+                false,
+                "Delete Note",
+            );
+        }
+        // Clear > Clear Comments and Notes: the notes of the selection, nothing to do without one.
+        "home.clear-comments" => {
+            let any = host.sheet(target.sheet).is_ok_and(|s| {
+                parse_range(&target.range).is_some_and(|r| {
+                    s.notes.iter().any(|n| {
+                        (r.start.row..=r.end.row).contains(&n.row)
+                            && (r.start.col..=r.end.col).contains(&n.col)
+                    })
+                })
+            });
+            if !any {
+                return MappedCommand::Unmapped;
+            }
+            return op(
+                "deleteNote",
+                json!({ "sheet": target.sheet, "range": target.range }),
+                false,
+                "Clear Comments and Notes",
+            );
+        }
+        "review.toggle-note" => {
+            return op(
+                "showNote",
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col, "show": "toggle" }),
+                false,
+                "Show/Hide Note",
+            );
+        }
+        "review.show-all-notes" => {
+            return op(
+                "showAllNotes",
+                json!({ "sheet": target.sheet, "show": "toggle" }),
+                false,
+                "Show All Notes",
+            );
         }
         "home.clear-contents" => {
             return op(
@@ -231,7 +288,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             );
         }
         // View > Show: flip the active sheet's gridlines / headings / formulas flag.
-        "view.gridlines" | "view.headings" | "view.formulas" => {
+        // Formulas > Show Formulas (Ctrl+`) is the same switch as View > Show > Formulas.
+        "view.gridlines" | "view.headings" | "view.formulas" | "formulas.show-formulas" => {
             let view = host.sheet(target.sheet).ok().map(|s| &s.view);
             let (key, now, label) = match id {
                 "view.gridlines" => (
@@ -328,6 +386,24 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 json!({ "index": target.sheet }),
                 true,
                 "Delete Sheet",
+            );
+        }
+        // Home > Format > AutoFit Row Height: every row the selection touches, fitted in one undo step.
+        "format.autofit-rows" => {
+            let Some(range) = parse_range(&target.range) else {
+                return MappedCommand::Refused(EditError::refused(
+                    "autofit_bad_selection",
+                    format!("`{}` is not a cell range", target.range),
+                ));
+            };
+            return op(
+                "autoFitRowHeight",
+                json!({
+                    "sheet": target.sheet,
+                    "spans": [[range.start.row.min(range.end.row), range.start.row.max(range.end.row)]],
+                }),
+                false,
+                "AutoFit Row Height",
             );
         }
         "cells.insert-rows"

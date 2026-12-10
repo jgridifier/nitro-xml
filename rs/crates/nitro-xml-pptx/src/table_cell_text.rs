@@ -5,6 +5,7 @@
 //! Rich table cell text: runs, paragraph layout and the cell-level text style taken from the first run.
 
 use nitro_xml_opc::xml::{ns, Element};
+use serde::{Deserialize, Serialize};
 
 use crate::inheritance::{attr, child_local, children_local};
 
@@ -30,6 +31,44 @@ pub(crate) struct CellRun {
     pub language: Option<String>,
 }
 
+/// What list a paragraph shows (`a:buChar`, `a:buAutoNum`, or none), its own or the cell's list style's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListKind {
+    #[default]
+    None,
+    Bullet,
+    Numbered,
+}
+
+/// A paragraph's list kind and its list level (`a:pPr/@lvl`, 0 to 8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParaList {
+    pub kind: ListKind,
+    pub level: u8,
+}
+
+impl ParaList {
+    /// No list and the first level: what a paragraph with no `a:pPr` shows.
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The marker a list paragraph paints before its text.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CellMarker {
+    pub text: String,
+    /// `a:buFont/@typeface` when it names a font (a theme font token does not).
+    pub font_family: Option<String>,
+    /// `a:buClr` resolved to a CSS colour.
+    pub color: Option<String>,
+    /// `a:buSzPct` as a percentage of the text size.
+    pub size_pct: Option<f64>,
+    /// The paragraph's first-line indent in px (negative when the marker hangs).
+    pub indent_px: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CellParagraph {
     pub align: Option<String>,
@@ -41,6 +80,10 @@ pub(crate) struct CellParagraph {
     pub space_before: Option<f64>,
     pub space_after: Option<f64>,
     pub end_para_font_size: Option<f64>,
+    /// Set when the paragraph is a bulleted or numbered one.
+    pub list: Option<ParaList>,
+    /// Set when the paragraph has text to put the marker before.
+    pub marker: Option<CellMarker>,
 }
 
 impl CellParagraph {
@@ -69,6 +112,8 @@ pub(crate) struct CellRich {
     pub runs: Option<Vec<CellRun>>,
     pub paragraphs: Option<Vec<CellParagraph>>,
     pub style: CellTextStyle,
+    /// The list each paragraph of the cell shows, one per `a:p`; empty when none shows a list or a level.
+    pub lists: Vec<ParaList>,
 }
 
 fn int_attr(el: &Element, name: &str) -> Option<i64> {
@@ -254,6 +299,14 @@ fn text_style(
 ) -> CellTextStyle {
     let mut style = CellTextStyle::default();
     if let Some(tc_pr) = child_local(cell, "tcPr", ns::A) {
+        // `a:tcPr@anchor`: where the text sits between the cell's top and bottom edge (`just` and `dist` have no
+        // table-cell counterpart and stay at the top).
+        style.v_align = match attr(tc_pr, "anchor") {
+            Some("t") => Some("top"),
+            Some("ctr") => Some("middle"),
+            Some("b") => Some("bottom"),
+            _ => None,
+        };
         // cellPaddingCss: a margin is measured from the grid line, so half the border comes off.
         let border = |name: &str| {
             child_local(tc_pr, name, ns::A)
@@ -326,18 +379,111 @@ pub(crate) fn parse_cell_rich(
 ) -> CellRich {
     let body = child_local(cell, "txBody", ns::A);
     let runs = body.and_then(|b| extract_runs(b, color));
-    let paragraphs = runs.as_ref().and_then(|_| {
-        let read: Vec<CellParagraph> = children_local(body?, "p", ns::A)
-            .iter()
-            .map(|p| read_paragraph(p, default_pt))
-            .collect();
-        read.iter().any(|p| !p.is_empty()).then_some(read)
-    });
+    let mut numbering = crate::auto_number::AutoNumberSequence::default();
+    let mut read: Vec<CellParagraph> = Vec::new();
+    let mut lists: Vec<ParaList> = Vec::new();
+    if let Some(body) = body {
+        for p in children_local(body, "p", ns::A) {
+            let mut para = read_paragraph(p, default_pt);
+            lists.push(read_list(&mut para, p, body, color, &mut numbering));
+            read.push(para);
+        }
+    }
+    if lists.iter().all(ParaList::is_plain) {
+        lists.clear();
+    }
+    let paragraphs = runs
+        .as_ref()
+        .and_then(|_| read.iter().any(|p| !p.is_empty()).then_some(read));
     CellRich {
         runs,
         paragraphs,
         style: text_style(cell, body, color),
+        lists,
     }
+}
+
+/// The kind of list a resolved bullet is.
+fn bullet_kind(bullet: Option<&crate::text::BulletInfo>) -> ListKind {
+    match bullet {
+        Some(b) if !b.none && b.char.is_some() => ListKind::Bullet,
+        Some(b) if !b.none && b.auto_num_type.is_some() => ListKind::Numbered,
+        _ => ListKind::None,
+    }
+}
+
+/// The list paragraph `p` shows, its own or the list style `body` (a `txBody`, or anything holding its `a:lstStyle`)
+/// gives it.
+pub(crate) fn paragraph_list_kind(p: &Element, body: &Element) -> ListKind {
+    bullet_kind(
+        crate::text::resolve_paragraph_bullet_info(p, Some(body), None, false, None, None).as_ref(),
+    )
+}
+
+/// The first of `sources` (a paragraph's own `a:pPr`, then the cell's list style for its level and its default) that
+/// has a child `name`.
+fn list_child<'a>(sources: &[Option<&'a Element>], name: &str) -> Option<&'a Element> {
+    sources
+        .iter()
+        .flatten()
+        .find_map(|s| child_local(s, name, ns::A))
+}
+
+/// The list paragraph `p` of the cell body `body` shows. A paragraph in a list gets the marker it paints, drawn from
+/// the same bullet and indent rules as shape text (`resolve_paragraph_bullet_info`, `paragraph_list_marker`,
+/// `resolve_paragraph_indent_layout`) over the cell's own list style: a table has no placeholder to inherit from.
+fn read_list(
+    out: &mut CellParagraph,
+    p: &Element,
+    body: &Element,
+    color: &dyn Fn(&Element) -> Option<String>,
+    numbering: &mut crate::auto_number::AutoNumberSequence,
+) -> ParaList {
+    let level = crate::text::paragraph_level(p);
+    let bullet = crate::text::resolve_paragraph_bullet_info(p, Some(body), None, false, None, None);
+    let kind = bullet_kind(bullet.as_ref());
+    let list = ParaList {
+        kind,
+        level: u8::try_from(level.clamp(0, 8)).unwrap_or(0),
+    };
+    let has_text = children_local(p, "r", ns::A)
+        .iter()
+        .any(|r| child_local(r, "t", ns::A).is_some_and(|t| !t.text_content().trim().is_empty()));
+    let marker =
+        crate::text_layout::paragraph_list_marker(bullet.as_ref(), has_text, level, numbering);
+    if kind == ListKind::None {
+        return list;
+    }
+    out.list = Some(list);
+    let Some(text) = marker else {
+        return list;
+    };
+    let list_style = child_local(body, "lstStyle", ns::A);
+    let sources = [
+        child_local(p, "pPr", ns::A),
+        list_style.and_then(|l| child_local(l, &format!("lvl{}pPr", level.clamp(0, 8) + 1), ns::A)),
+        list_style.and_then(|l| child_local(l, "defPPr", ns::A)),
+    ];
+    let layout =
+        crate::text::resolve_paragraph_indent_layout(p, Some(body), None, false, None, None, true);
+    out.margin_left = layout.margin_left_px;
+    out.indent = layout.text_indent_px;
+    out.marker = Some(CellMarker {
+        text,
+        indent_px: layout.text_indent_px,
+        // A theme font token (`+mj-lt`) is the text's own font.
+        font_family: list_child(&sources, "buFont")
+            .and_then(|f| attr(f, "typeface"))
+            .map(str::trim)
+            .filter(|f| !f.is_empty() && !f.starts_with('+'))
+            .map(str::to_owned),
+        color: list_child(&sources, "buClr").and_then(color),
+        size_pct: list_child(&sources, "buSzPct")
+            .and_then(|s| int_attr(s, "val"))
+            .map(|v| v as f64 / 1000.0)
+            .filter(|v| (25.0..=400.0).contains(v)),
+    });
+    list
 }
 
 /// One paragraph `<div>` of a cell (`CellParagraphBlock`).
@@ -346,6 +492,10 @@ pub(crate) struct CellBlock {
     pub runs: Vec<CellRun>,
     /// Exact line spacing: runs must not grow the line (`line-height: 0`).
     pub exact_spacing: bool,
+    /// The list marker painted before the paragraph's text.
+    pub marker: Option<CellMarker>,
+    /// The list the paragraph is in (the caret code reads its level off the painted block).
+    pub list: Option<ParaList>,
 }
 
 struct Layout {
@@ -470,6 +620,7 @@ pub(crate) fn paragraph_blocks(rich: &CellRich, cell_text: &str) -> Option<Vec<C
             || has(&layouts[i], "margin-inline-start")
             || has(&layouts[i], "text-indent")
             || has(&layouts[i], "margin-block-end")
+            || paragraphs.get(i).is_some_and(|p| p.marker.is_some())
             || layouts[i]
                 .css
                 .iter()
@@ -485,6 +636,8 @@ pub(crate) fn paragraph_blocks(rich: &CellRich, cell_text: &str) -> Option<Vec<C
             .enumerate()
             .map(|(index, (group, layout))| {
                 let mut css = layout.css;
+                let marker = paragraphs.get(index).and_then(|p| p.marker.clone());
+                let list = paragraphs.get(index).and_then(|p| p.list);
                 let has_content = group.iter().any(|r| !r.text.is_empty() || r.is_line_break);
                 if !has_content {
                     if let Some(end) = paragraphs.get(index).and_then(|p| p.end_para_font_size) {
@@ -497,6 +650,8 @@ pub(crate) fn paragraph_blocks(rich: &CellRich, cell_text: &str) -> Option<Vec<C
                             ..Default::default()
                         }],
                         exact_spacing: false,
+                        marker,
+                        list,
                     };
                 }
                 if let Some(s) = strut_font_size(&group) {
@@ -506,6 +661,8 @@ pub(crate) fn paragraph_blocks(rich: &CellRich, cell_text: &str) -> Option<Vec<C
                     css,
                     runs: group,
                     exact_spacing: layout.run_line_height.is_some(),
+                    marker,
+                    list,
                 }
             })
             .collect(),
@@ -610,6 +767,49 @@ mod tests {
 <a:p><a:r><a:rPr sz="1000"/><a:t>A</a:t></a:r></a:p></a:txBody></a:tc>"#,
         );
         assert!(paragraph_blocks(&plain, "A").is_none());
+    }
+
+    #[test]
+    fn catches_a_table_cell_list_painting_no_marker_or_losing_its_numbers_and_level() {
+        // Catches: a:buChar / a:buAutoNum paragraphs in a table cell painting no marker (so an authored list reads as
+        // plain text), numbered paragraphs not counting 1, 2 (or counting the bulleted one), or the hang and level lost.
+        let rich = cell(
+            r#"<a:tc xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:txBody><a:bodyPr/><a:lstStyle/>
+<a:p><a:pPr marL="342900" indent="-342900"><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>A</a:t></a:r></a:p>
+<a:p><a:pPr marL="342900" indent="-342900"><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>B</a:t></a:r></a:p>
+<a:p><a:pPr marL="742950" lvl="1" indent="-285750"><a:buFont typeface="Arial"/><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>C</a:t></a:r></a:p>
+<a:p><a:r><a:t>D</a:t></a:r></a:p></a:txBody></a:tc>"#,
+        );
+        let blocks = paragraph_blocks(&rich, "A\nB\nC\nD").expect("a list needs paragraph blocks");
+        let markers: Vec<Option<&str>> = blocks
+            .iter()
+            .map(|b| b.marker.as_ref().map(|m| m.text.as_str()))
+            .collect();
+        assert_eq!(markers, [Some("1. "), Some("2. "), Some("\u{2022}"), None]);
+        let hang = blocks[0].marker.as_ref().expect("marker").indent_px;
+        assert_eq!(hang, Some(-36.0), "the marker does not hang in the indent");
+        // A theme font token is the text's own font; a named one is the marker's.
+        assert_eq!(blocks[0].marker.as_ref().expect("marker").font_family, None);
+        assert_eq!(
+            blocks[2]
+                .marker
+                .as_ref()
+                .expect("marker")
+                .font_family
+                .as_deref(),
+            Some("Arial")
+        );
+        assert!(blocks[2]
+            .css
+            .contains(&("margin-inline-start", "78px".to_string())));
+        assert_eq!(
+            blocks[2].list,
+            Some(ParaList {
+                kind: ListKind::Bullet,
+                level: 1
+            })
+        );
+        assert_eq!(blocks[3].list, None);
     }
 
     #[test]

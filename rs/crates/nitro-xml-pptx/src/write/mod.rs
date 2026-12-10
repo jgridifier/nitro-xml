@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+mod cell_format_xml;
 pub(crate) mod clones;
 mod notes;
 mod pictures;
@@ -1358,6 +1359,8 @@ mod tests {
                 id: Some("rect-b"),
                 flip_horizontal: false,
                 flip_vertical: false,
+                head_end: None,
+                tail_end: None,
             },
         )
         .expect("shape");
@@ -2547,6 +2550,44 @@ mod paste_tests {
     }
 
     #[test]
+    fn insert_table_makes_the_grid_asked_for_and_refuses_a_bad_size() {
+        // Catches: the grid picker's N x M being ignored (always 2 x 2), or a zero, huge or half-given size being clamped
+        // into some other table instead of refused.
+        let (mut ed, bytes) = open();
+        ed.dispatch_command("insert.table", &json!({ "rows": 3, "cols": 5 }))
+            .expect("3 x 5");
+        let sized = ed.session.host.slides[0]
+            .elements
+            .last()
+            .and_then(|e| e.table.as_ref())
+            .map(|t| (t.rows.len(), t.rows[0].cells.len(), t.column_widths.len()))
+            .expect("table");
+        assert_eq!(sized, (3, 5, 5));
+        let done = ed.session.history.done().len();
+        let xml = slide_xml(&ed, &bytes);
+        for bad in [
+            json!({ "rows": 0, "cols": 2 }),
+            json!({ "rows": 2, "cols": 76 }),
+            json!({ "rows": 2 }),
+            json!({ "rows": "2", "cols": 2 }),
+            json!({ "rows": 2.5, "cols": 2 }),
+        ] {
+            match ed.dispatch_command("insert.table", &bad) {
+                Err(nitro_xml_opc::edit::EditError::Refused { code, .. }) => {
+                    assert_eq!(code, "table_size_invalid", "{bad}");
+                }
+                other => panic!("{bad}: expected a refusal, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            ed.session.history.done().len(),
+            done,
+            "a refusal added an undo step"
+        );
+        assert_eq!(slide_xml(&ed, &bytes), xml, "a refusal changed the slide");
+    }
+
+    #[test]
     fn every_bad_paste_is_refused_with_a_code_and_changes_nothing() {
         // Catches: a malformed paste being clamped or defaulted (offset past the end pasted at the end, a missing target using the selection) or leaving a half-applied edit and an undo step.
         let (mut ed, bytes) = open();
@@ -2752,6 +2793,8 @@ mod line_save_tests {
                 id: Some("drawn-line"),
                 flip_horizontal: true,
                 flip_vertical: false,
+                head_end: None,
+                tail_end: None,
             },
         )
         .expect("add line");

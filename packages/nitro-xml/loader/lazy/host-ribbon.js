@@ -499,7 +499,8 @@ export function attachRibbon(el) {
       );
       return false;
     }
-    el.shellAction("cmd", id);
+    // The call returns at once; an engine refusal reaches the host as `nitro-error`.
+    el.shellAction("cmd", id).catch((error) => el._emitError(error));
     return true;
   };
 }

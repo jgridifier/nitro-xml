@@ -388,6 +388,24 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Delete Sheet",
             );
         }
+        // Home > Format > AutoFit Row Height: every row the selection touches, fitted in one undo step.
+        "format.autofit-rows" => {
+            let Some(range) = parse_range(&target.range) else {
+                return MappedCommand::Refused(EditError::refused(
+                    "autofit_bad_selection",
+                    format!("`{}` is not a cell range", target.range),
+                ));
+            };
+            return op(
+                "autoFitRowHeight",
+                json!({
+                    "sheet": target.sheet,
+                    "spans": [[range.start.row.min(range.end.row), range.start.row.max(range.end.row)]],
+                }),
+                false,
+                "AutoFit Row Height",
+            );
+        }
         "cells.insert-rows"
         | "cells.delete-rows"
         | "cells.insert-columns"

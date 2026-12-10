@@ -1015,8 +1015,10 @@ impl XlsxState {
                     | "home.autosum-count"
                     | "home.autosum-max"
                     | "home.autosum-min"
+                    | "format.autofit-rows"
             ) {
-                // Fill writes every selected cell (and, for a one-line selection, the line it copies).
+                // Fill writes every selected cell (and, for a one-line selection, the line it copies);
+                // AutoFit Row Height sets the height of every row of the selection that holds a cell.
                 self.sync_model_from_edit();
             } else if id == nitro_xml_xlsx::editor::FORMAT_PASTE_ID {
                 // Format Painter paints the copied block's extent, which a single-cell click grows past

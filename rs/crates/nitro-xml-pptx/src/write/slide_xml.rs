@@ -922,8 +922,24 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
         all_caps: Some(seg.all_caps),
         baseline: seg.baseline,
         typeface: seg.typeface.clone(),
+        spacing: seg.spacing,
+        highlight: seg.highlight.clone(),
         ..TextStyleSnap::default()
     }
+}
+
+/// Clear All Formatting on one run: drop its direct `a:rPr` formatting, keeping the language and spell-check tags
+/// (`lang`, `dirty`, `err`) and a hyperlink, which is a link and not a format.
+pub(super) fn strip_rpr(run: &mut Element) {
+    let Some(rpr) = child_mut(run, "rPr", ns::A) else {
+        return;
+    };
+    rpr.attrs
+        .retain(|a| a.ns.is_none() && matches!(a.local.as_str(), "lang" | "dirty" | "err"));
+    rpr.children.retain(|n| match n {
+        Node::Element(e) => is_a(e, "hlinkClick") || is_a(e, "hlinkMouseOver"),
+        Node::Text(_) => false,
+    });
 }
 
 /// The run-level style an `a:rPr` carries, read the way the editor model reads a run.
@@ -967,7 +983,7 @@ fn apply_run_styles(
         .filter(|&i| {
             !segs[i].is_paragraph_break
                 && !segs[i].is_line_break
-                && segment_style(segs[i]) != segment_style(&before[i])
+                && (segs[i].format_cleared || segment_style(segs[i]) != segment_style(&before[i]))
         })
         .collect();
     if changed.is_empty() {
@@ -1010,11 +1026,14 @@ fn apply_run_styles(
         if let Node::Element(p) = &mut tx.children[ci] {
             if let Node::Element(run) = &mut p.children[ri] {
                 if run.local != "br" {
-                    upsert_rpr(
-                        run,
-                        &segment_style(segs[i]),
-                        Some(&segment_style(&before[i])),
-                    );
+                    // Cleared runs are rebuilt from nothing: the style the model holds is what is written.
+                    let base = if segs[i].format_cleared {
+                        strip_rpr(run);
+                        TextStyleSnap::default()
+                    } else {
+                        segment_style(&before[i])
+                    };
+                    upsert_rpr(run, &segment_style(segs[i]), Some(&base));
                 }
             }
         }
@@ -1502,6 +1521,10 @@ fn rewrite_paragraph(
                 ..TextStyleSnap::default()
             });
         }
+        if seg.format_cleared {
+            strip_rpr(&mut r);
+            copied_style = Some(TextStyleSnap::default());
+        }
         let mut t = elem(ns::A, "t");
         set_text(&mut t, &seg.text);
         r.children.push(Node::Element(t));
@@ -1635,6 +1658,8 @@ fn style_authored(style: &TextStyleSnap) -> bool {
         || style.all_caps.is_some()
         || style.baseline.is_some()
         || style.typeface.is_some()
+        || style.spacing.is_some()
+        || style.highlight.is_some()
         || style.font_size.is_some()
         || style.color.is_some()
 }
@@ -1735,6 +1760,24 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
             Some(0) => remove_attr(rpr, "baseline"),
             Some(n) => set_attr(rpr, "baseline", &n.to_string()),
             None => {}
+        }
+    }
+    if style.spacing != base.spacing {
+        match style.spacing {
+            Some(n) => set_attr(rpr, "spc", &n.to_string()),
+            None => remove_attr(rpr, "spc"),
+        }
+    }
+    if style.highlight != base.highlight {
+        match style.highlight.as_deref().filter(|h| !h.is_empty()) {
+            Some(hex) => {
+                let mut hl = elem(ns::A, "highlight");
+                let mut clr = elem(ns::A, "srgbClr");
+                set_attr(&mut clr, "val", &hex_val(hex));
+                hl.children.push(Node::Element(clr));
+                set_rpr_child(rpr, &["highlight"], hl);
+            }
+            None => remove_children(rpr, ns::A, &["highlight"]),
         }
     }
     if style.color != base.color {

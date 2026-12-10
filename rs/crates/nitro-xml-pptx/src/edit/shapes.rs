@@ -91,6 +91,12 @@ pub struct TextStyleSnap {
     /// `a:rPr/a:latin/@typeface`. `None` leaves the file's latin typeface alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typeface: Option<String>,
+    /// `a:rPr/@spc` in hundredths of a point. `Some(0)` writes an explicit normal spacing; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<i32>,
+    /// `a:rPr/a:highlight` as `RRGGBB`. `Some("")` removes it; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,6 +149,16 @@ pub struct TextSegmentSnap {
     /// `a:latin/@typeface` on this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typeface: Option<String>,
+    /// `a:rPr/@spc` in hundredths of a point (`300` loose, `-150` tight). `Some(0)` is an explicit normal spacing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<i32>,
+    /// `a:rPr/a:highlight` as `RRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    /// Clear All Formatting ran on this run: the writer drops its direct `a:rPr` formatting (all but `lang`, `dirty`
+    /// and `err`) before writing the style above. Not part of the file; omitted when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub format_cleared: bool,
     /// First-paragraph `a:pPr/@marL` in EMUs. `Some(0)` clears a direct indent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent_left_emu: Option<i64>,
@@ -230,6 +246,8 @@ impl TextSegmentSnap {
             color: style.color,
             baseline: style.baseline.filter(|n| *n != 0),
             typeface: style.typeface,
+            spacing: style.spacing,
+            highlight: style.highlight.filter(|h| !h.is_empty()),
             ..Self::default()
         }
     }
@@ -248,6 +266,8 @@ impl TextSegmentSnap {
             color: self.color.clone(),
             baseline: self.baseline,
             typeface: self.typeface.clone(),
+            spacing: self.spacing,
+            highlight: self.highlight.clone(),
             ..Self::default()
         }
     }
@@ -306,6 +326,8 @@ pub fn remap_text_to_segments(
                 color: break_style.and_then(|s| s.color.clone()),
                 baseline: break_style.and_then(|s| s.baseline),
                 typeface: break_style.and_then(|s| s.typeface.clone()),
+                spacing: break_style.and_then(|s| s.spacing),
+                highlight: break_style.and_then(|s| s.highlight.clone()),
                 is_paragraph_break: true,
                 ..TextSegmentSnap::default()
             });
@@ -500,6 +522,9 @@ fn remap_paragraph(
             color: first.color.clone(),
             baseline: first.baseline,
             typeface: first.typeface.clone(),
+            spacing: first.spacing,
+            highlight: first.highlight.clone(),
+            format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
@@ -525,6 +550,9 @@ fn remap_paragraph(
             color: first.color.clone(),
             baseline: first.baseline,
             typeface: first.typeface.clone(),
+            spacing: first.spacing,
+            highlight: first.highlight.clone(),
+            format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
@@ -568,6 +596,9 @@ fn remap_paragraph(
                 color: orig_seg.color.clone(),
                 baseline: orig_seg.baseline,
                 typeface: orig_seg.typeface.clone(),
+                spacing: orig_seg.spacing,
+                highlight: orig_seg.highlight.clone(),
+                format_cleared: orig_seg.format_cleared,
                 align: if i == 0 { orig_seg.align.clone() } else { None },
                 indent_left_emu: if i == 0 {
                     orig_seg.indent_left_emu
@@ -606,6 +637,9 @@ fn remap_paragraph(
             color: first.color.clone(),
             baseline: first.baseline,
             typeface: first.typeface.clone(),
+            spacing: first.spacing,
+            highlight: first.highlight.clone(),
+            format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
@@ -996,6 +1030,12 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                         .and_then(|v| v.as_i64())
                         .map(|n| n as i32),
                     typeface: args.get("typeface").and_then(|v| v.as_str()),
+                    spacing: args
+                        .get("spacing")
+                        .and_then(|v| v.as_i64())
+                        .map(|n| n as i32),
+                    highlight: args.get("highlight").and_then(|v| v.as_str()),
+                    clear: false,
                 },
             )
             .map_err(map_err)?;

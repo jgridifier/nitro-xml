@@ -304,15 +304,31 @@ fn rewrite_text(tc: &mut Element, text: &str) {
             .first()
             .map_or(Origin::Bare(para_at), |_| Origin::Run(para_at, 0)),
     };
-    let mut atoms: Vec<(char, Origin)> = old[..pre].to_vec();
-    atoms.extend(new[pre..new.len() - suf].iter().map(|&c| {
-        if c == '\n' {
-            (c, Origin::Break(para_at))
-        } else {
-            (c, style)
-        }
-    }));
-    atoms.extend_from_slice(&old[old.len() - suf..]);
+    // A text whose characters only changed case (Change Case) keeps each character in the run it was in, so the run
+    // boundaries and their formats stay where they were.
+    let case_only = old.len() == new.len()
+        && old
+            .iter()
+            .zip(&new)
+            .all(|((o, _), n)| o == n || o.to_lowercase().eq(n.to_lowercase()));
+    let mut atoms: Vec<(char, Origin)> = if case_only {
+        old.iter()
+            .zip(&new)
+            .map(|((_, origin), &c)| (c, *origin))
+            .collect()
+    } else {
+        old[..pre].to_vec()
+    };
+    if !case_only {
+        atoms.extend(new[pre..new.len() - suf].iter().map(|&c| {
+            if c == '\n' {
+                (c, Origin::Break(para_at))
+            } else {
+                (c, style)
+            }
+        }));
+        atoms.extend_from_slice(&old[old.len() - suf..]);
+    }
 
     let mut rebuilt: Vec<Node> = Vec::new();
     let mut last_template = para_at;

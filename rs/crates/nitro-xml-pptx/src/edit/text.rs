@@ -109,6 +109,8 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 font_size: run.size_pt.map(pt_to_px),
                 color: run.color.as_ref().and_then(css_srgb),
                 baseline: xml_runs.get(ri).and_then(|el| run_baseline(el)),
+                spacing: xml_runs.get(ri).and_then(|el| run_spacing(el)),
+                highlight: xml_runs.get(ri).and_then(|el| run_highlight(el)),
                 typeface: run.typeface.clone(),
                 is_line_break: line_break,
                 field: field.filter(|_| !run.text.is_empty()),
@@ -190,6 +192,23 @@ fn run_baseline(run: &Element) -> Option<i32> {
     } else {
         Some(n)
     }
+}
+
+/// `a:rPr/@spc` in hundredths of a point. A zero is kept: it is an explicit normal spacing over an inherited one.
+fn run_spacing(run: &Element) -> Option<i32> {
+    child_local(run, "rPr", ns::A)
+        .and_then(|rpr| attr(rpr, "spc"))?
+        .parse::<i32>()
+        .ok()
+}
+
+/// `a:rPr/a:highlight/a:srgbClr/@val` as `RRGGBB`. Other colour kinds read as none: the editor writes only `srgbClr`.
+fn run_highlight(run: &Element) -> Option<String> {
+    let rpr = child_local(run, "rPr", ns::A)?;
+    let hl = child_local(rpr, "highlight", ns::A)?;
+    let clr = child_local(hl, "srgbClr", ns::A)?;
+    let val = attr(clr, "val")?;
+    (val.len() == 6 && val.bytes().all(|b| b.is_ascii_hexdigit())).then(|| val.to_ascii_uppercase())
 }
 
 fn paragraph_indent_emu(p_pr: Option<&Element>) -> Option<i64> {

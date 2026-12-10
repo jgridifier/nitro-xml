@@ -10,8 +10,9 @@ mod shortcuts;
 
 pub use commands::{
     command_applies, hidden_slide_indexes, pressed_commands, pressed_commands_for,
-    pressed_commands_many, shape_font_state, shape_line_spacing_state, step_shape_font_px,
-    CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS, SELECTION_COMMANDS,
+    pressed_commands_many, shape_char_spacing_state, shape_font_state, shape_line_spacing_state,
+    step_shape_font_px, CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
+    SELECTION_COMMANDS,
 };
 pub use ribbon::{ribbon_html, slide_nav_html};
 pub use selection::SelectionState;

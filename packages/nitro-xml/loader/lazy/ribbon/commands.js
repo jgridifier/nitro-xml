@@ -245,6 +245,26 @@ const wordParagraph = {
     ],
   ],
 };
+/**
+ * Character Spacing's list, in points (`a:rPr/@spc` is hundredths): a pick is `home.char-spacing=<points>`. The check shows
+ * the caret's or selection's own spacing (`data-pcharspacing` on the chrome; none for a mix). More Spacing opens a dialog
+ * for a typed value (spacing-dialog.js).
+ */
+const CHAR_SPACINGS = [
+  ["-3", "Very Tight"],
+  ["-1.5", "Tight"],
+  ["0", "Normal"],
+  ["3", "Loose"],
+  ["6", "Very Loose"],
+];
+/** Change Case's list: a pick is `home.change-case=<mode>`; the engine rewrites the characters and keeps the runs. */
+const CASE_MODES = [
+  ["sentence", "Sentence case."],
+  ["lower", "lowercase"],
+  ["upper", "UPPERCASE"],
+  ["each-word", "Capitalize Each Word"],
+  ["toggle", "tOGGLE cASE"],
+];
 // PowerPoint Font. The font name and size boxes send `home.font-name=<face>` / `home.font-size=<pt>` and show the
 // selection's own value (blank for no text or a mixed selection).
 const pptxFont = {
@@ -255,6 +275,7 @@ const pptxFont = {
       fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
       it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size (Ctrl+Shift+>)"),
       it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size (Ctrl+Shift+<)"),
+      it("home.clear-format", "clear", "Clear All Formatting", "Clear All Formatting"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
@@ -263,6 +284,23 @@ const pptxFont = {
       it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
       it("home.subscript", "subscript", "Subscript"),
       it("home.superscript", "superscript", "Superscript"),
+      {
+        ...menu(
+          "expandSpacing",
+          "Character Spacing",
+          [
+            ...CHAR_SPACINGS.map(([v, l]) => it(`home.char-spacing=${v}`, "expandSpacing", l, `Character spacing: ${l}`, { chk: "pcharspacing", v })),
+            { ...it("home.char-spacing", "expandSpacing", "More Spacing…", "Character spacing: a value in points"), dlg: "spacing" },
+          ],
+          "Character Spacing",
+        ),
+        tid: "char-spacing",
+      },
+      {
+        ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"),
+        tid: "change-case",
+      },
+      ...colorSplit("home.highlight", "highlight", "Text Highlight Color", "highlight"),
       ...colorSplit("home.font-color", "color", "Font Color", "font"),
       // PowerPoint keeps these in the Font dialog; there is no "Effects" menu, so this one is named for what it holds.
       {

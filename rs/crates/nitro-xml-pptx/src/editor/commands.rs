@@ -86,6 +86,83 @@ fn size_arg_px(args: &Value) -> Result<Option<f64>, EditError> {
     Ok(Some(pt * (96.0 / 72.0)))
 }
 
+/// The colour choice of a character-format command's arguments: what is left once the keys that say where it applies
+/// (`rangeFrom` / `rangeTo`, `caretAt`, `cellRow` / `cellCol`) are taken out. The colour parser refuses any key that is
+/// not a colour argument, so a pick made on selected text would otherwise be refused for naming its range.
+fn colour_choice(args: &Value) -> Value {
+    match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(k, _)| {
+                    !matches!(
+                        k.as_str(),
+                        "rangeFrom" | "rangeTo" | "caretAt" | "cellRow" | "cellCol"
+                    )
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Widest character spacing, in points either way (`a:rPr/@spc` is -400000..=400000 hundredths).
+pub const MAX_SPACING_PT: f64 = 4000.0;
+
+/// The character spacing `home.char-spacing` was asked for, in hundredths of a point (`a:rPr/@spc`): the `points`
+/// argument, negative for tighter, 0 for Normal. Never rounded into a different spacing.
+fn spacing_arg(args: &Value) -> Result<i32, EditError> {
+    let pt = args
+        .get("points")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| EditError::Other {
+            message: "home.char-spacing: `points` must be a finite number of points".into(),
+        })?;
+    if pt.abs() > MAX_SPACING_PT {
+        return Err(EditError::Other {
+            message: format!(
+                "home.char-spacing: spacing must be within {MAX_SPACING_PT} points either way"
+            ),
+        });
+    }
+    // `a:rPr/@spc` stores hundredths of a point: a finer spacing would not survive a save.
+    if ((pt * 100.0).round() - pt * 100.0).abs() > 1e-6 {
+        return Err(EditError::Other {
+            message: "home.char-spacing: spacing has more than two decimals".into(),
+        });
+    }
+    Ok((pt * 100.0).round() as i32)
+}
+
+/// The Change Case mode `home.change-case` was asked for (the `mode` argument).
+fn case_mode_arg(args: &Value) -> Result<&str, EditError> {
+    let name = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EditError::Other {
+            message: "home.change-case: `mode` must name a case".into(),
+        })?;
+    if crate::edit::range::CaseMode::parse(name).is_none() {
+        return Err(EditError::Other {
+            message: format!(
+                "home.change-case: `{name}` is not sentence, lower, upper, each-word or toggle"
+            ),
+        });
+    }
+    Ok(name)
+}
+
+/// The registry op that puts a character-format `patch` on a text range: Change Case rewrites characters, the rest
+/// set run properties.
+fn range_op(patch: &Value) -> &'static str {
+    if patch.get("mode").is_some() {
+        "setShapeRangeCase"
+    } else {
+        "setShapeRangeStyle"
+    }
+}
+
 /// The slides a multi-slide command (`home.delete-slides`, ...) acts on: the `slides` argument, a non-empty list of
 /// distinct zero-based slide indexes, each below `len`. Returned ascending. Anything else is refused, never guessed at.
 fn slide_list_arg(id: &str, args: &Value, len: u32) -> Result<Vec<u32>, EditError> {
@@ -167,6 +244,29 @@ pub fn shape_line_spacing_state(
         seen = Some(value);
     }
     seen
+}
+
+/// The character spacing (points; 0 is Normal) the selected shapes' text agrees on, for the Character Spacing menu's
+/// check. `range` is the caret or selection inside the one shape being edited (offsets into its text). `None` for a
+/// mix, for no text, and for a selection with no shape.
+pub fn shape_char_spacing_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    range: Option<(usize, usize)>,
+) -> Option<f64> {
+    let s = session.host.slide(slide).ok()?;
+    let range = range.filter(|_| ids.len() == 1);
+    let mut seen: Option<i32> = None;
+    for id in ids {
+        let el = s.elements.iter().find(|e| e.id == *id)?;
+        let value = crate::edit::range::shared_spacing(el, range)?;
+        if seen.is_some_and(|v| v != value) {
+            return None;
+        }
+        seen = Some(value);
+    }
+    seen.map(|v| f64::from(v) / 100.0)
 }
 
 /// Indexes of the slides hidden from the show (`p:sld/@show="0"`), for the rail's dimming.
@@ -312,6 +412,10 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "home.subscript",
     "home.superscript",
     "home.font-name",
+    "home.highlight",
+    "home.char-spacing",
+    "home.change-case",
+    "home.clear-format",
     "home.shape-fill",
     "home.shape-outline",
     "home.shape-dash",
@@ -534,6 +638,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.subscript", "Subscript", None, true),
     pptx_cmd!("home.superscript", "Superscript", None, true),
     pptx_cmd!("home.font-name", "Font", None, true),
+    pptx_cmd!("home.highlight", "Text Highlight Color", None, true),
+    pptx_cmd!("home.char-spacing", "Character Spacing", None, true),
+    pptx_cmd!("home.change-case", "Change Case", None, true),
+    pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
     pptx_cmd!("home.shape-dash", "Dashed Outline", None, true),
@@ -1152,6 +1260,23 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                     "typeface": next,
                 });
+                self.run_shape_op("setShapeTextStyle", &patch, session)
+            }
+            // Only reached for a shape with no run text (a shape with text takes the range path above). A highlight
+            // or a spacing is held in the shape's text style for the text typed in later; Change Case and Clear All
+            // Formatting have no text to act on.
+            "home.highlight" | "home.char-spacing" | "home.change-case" | "home.clear-format" => {
+                let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
+                    message: format!("{id} needs a selected shape"),
+                })?;
+                let mut patch = json!({
+                    "slideIndex": selection.slide_index,
+                    "elementId": element_id,
+                });
+                character_format_patch(id, args, &|_| Ok(false), &mut patch)?;
+                if patch.get("mode").is_some() || patch.get("clear").is_some() {
+                    return Ok(());
+                }
                 self.run_shape_op("setShapeTextStyle", &patch, session)
             }
             "home.shape-fill" => {
@@ -1925,7 +2050,10 @@ impl PptxCommandSurface {
                 if has_text(el)? {
                     patch["from"] = json!(0);
                     patch["to"] = json!(crate::edit::range::text_len(el));
-                    ops.push(("setShapeRangeStyle", patch));
+                    ops.push((range_op(&patch), patch));
+                } else if patch.get("mode").is_some() || patch.get("clear").is_some() {
+                    // No run text to rewrite or to clear: a shape without text is skipped.
+                    continue;
                 } else {
                     if let Some(step) = patch.as_object_mut().and_then(|o| o.remove("fontStep")) {
                         let current = el.text_style.as_ref().and_then(|s| s.font_size);
@@ -2336,7 +2464,7 @@ impl PptxCommandSurface {
             };
             character_format_patch(id, args, &all, &mut patch)?;
         }
-        self.run_shape_op("setShapeRangeStyle", &patch, session)
+        self.run_shape_op(range_op(&patch), &patch, session)
     }
 
     /// A character format with only a caret at `at` and no word under it: no edit happens. The format is held for the
@@ -2383,6 +2511,11 @@ impl PptxCommandSurface {
         base: TextSegmentSnap,
         fallback_px: Option<f64>,
     ) -> Result<(), EditError> {
+        // Change Case rewrites characters: with no word under the caret there is nothing to rewrite or to hold.
+        if id == "home.change-case" {
+            case_mode_arg(args)?;
+            return Ok(());
+        }
         let mut held = self
             .pending_run_format
             .take()
@@ -2582,7 +2715,12 @@ impl PptxCommandSurface {
             };
             character_format_patch(id, args, &all, &mut patch)?;
         }
-        self.run_shape_op("setCellRangeStyle", &patch, session)
+        let op = if patch.get("mode").is_some() {
+            "setCellRangeCase"
+        } else {
+            "setCellRangeStyle"
+        };
+        self.run_shape_op(op, &patch, session)
     }
 }
 
@@ -2651,7 +2789,7 @@ fn character_format_patch(
             patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
         }
         "home.font-color" => {
-            patch["color"] = match color::parse(id, args, color::FONT_COLOR)? {
+            patch["color"] = match color::parse(id, &colour_choice(args), color::FONT_COLOR)? {
                 None => json!("C00000"),
                 Some(color::ColorArgs {
                     paint: Some(color::Paint::Color(c)),
@@ -2662,6 +2800,32 @@ fn character_format_patch(
         }
         "home.grow-font" => patch["fontStep"] = json!("grow"),
         "home.shrink-font" => patch["fontStep"] = json!("shrink"),
+        "home.highlight" => {
+            // `""` is No Highlight. Only an sRGB colour can highlight (the painter has no theme to resolve against).
+            patch["highlight"] = match color::parse(id, &colour_choice(args), color::HIGHLIGHT)? {
+                None => json!("FFFF00"),
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::None),
+                    ..
+                }) => json!(""),
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::Color(c)),
+                    ..
+                }) if color::scheme_parts(&c).is_none() => json!(c),
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::Color(_)),
+                    ..
+                }) => {
+                    return Err(EditError::Other {
+                        message: format!("{id}: highlight takes an RGB colour, not a theme colour"),
+                    })
+                }
+                Some(_) => return Err(no_color(id)),
+            };
+        }
+        "home.char-spacing" => patch["spacing"] = json!(spacing_arg(args)?),
+        "home.change-case" => patch["mode"] = json!(case_mode_arg(args)?),
+        "home.clear-format" => patch["clear"] = json!(true),
         other => {
             return Err(EditError::Other {
                 message: format!("{other} does not take a text range"),
@@ -2757,6 +2921,10 @@ const RANGE_STYLE_COMMANDS: &[&str] = &[
     "home.font-color",
     "home.grow-font",
     "home.shrink-font",
+    "home.highlight",
+    "home.char-spacing",
+    "home.change-case",
+    "home.clear-format",
 ];
 
 /// The code-point range of text a command names (`rangeFrom` and `rangeTo` go together). `None` for a caret
@@ -3045,7 +3213,9 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeRangeStyle"
+        | "setShapeRangeCase"
         | "setCellRangeStyle"
+        | "setCellRangeCase"
         | "setCellParagraphsStyle"
         | "setShapeParagraphsAlign"
         | "setShapeParagraphIndent"

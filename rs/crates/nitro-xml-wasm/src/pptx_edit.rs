@@ -39,6 +39,10 @@ const TABLE_TEXT_COMMANDS: &[&str] = &[
     "home.line-spacing",
     "home.subscript",
     "home.superscript",
+    "home.highlight",
+    "home.char-spacing",
+    "home.change-case",
+    "home.clear-format",
 ];
 
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
@@ -98,6 +102,7 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
         "home.font-color",
+        "home.highlight",
         "home.shape-fill",
         "home.shape-outline",
         "home.shape-dash",
@@ -153,6 +158,26 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
         json!({ "color": value })
     };
     Some((base, args))
+}
+
+/// `home.char-spacing=<points>` (Character Spacing: -3, -1.5, 0, 3, 6 or a typed value) and `home.change-case=<mode>`
+/// (`sentence`, `lower`, `upper`, `each-word`, `toggle`). A spacing that is no number goes to the engine as the text it
+/// is, which refuses it, like the mode it does not know.
+fn char_format_args(id: &str) -> Option<(&'static str, Value)> {
+    if let Some(value) = id.strip_prefix("home.char-spacing=") {
+        let points = match value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+        {
+            Some(n) => Value::Number(n),
+            None => Value::from(value),
+        };
+        return Some(("home.char-spacing", serde_json::json!({ "points": points })));
+    }
+    let mode = id.strip_prefix("home.change-case=")?;
+    Some(("home.change-case", serde_json::json!({ "mode": mode })))
 }
 
 /// `insert.slide=<v>` and `home.layout=<v>` name a layout: a whole number is its index in the deck's layout list, anything
@@ -254,6 +279,34 @@ impl PptxState {
             .map(|e| e.id.clone())
             .collect();
         (host.len() == painted.len()).then_some((host, painted))
+    }
+
+    /// The viewer's selection as the edit session names it, for the ribbon (which only borrows `self`). A shape
+    /// added in the session (an inserted table) has a session id the painted deck does not share, so reading
+    /// `selected_ids` raw would leave it unselected as far as the ribbon is concerned.
+    fn selected_session_ids(&self) -> Vec<String> {
+        let (Some(edit), Some(painted)) =
+            (self.edit.as_ref(), self.pres.slide_if_loaded(self.active))
+        else {
+            return self.selected_ids.clone();
+        };
+        let Ok(host) = edit.session.host.slide(self.active as u32) else {
+            return self.selected_ids.clone();
+        };
+        if host.elements.len() != painted.elements.len() {
+            return self.selected_ids.clone();
+        }
+        let map = |id: &str| match painted.elements.iter().position(|e| e.id == id) {
+            Some(i) => host.elements[i].id.clone(),
+            None => id.to_owned(),
+        };
+        self.selected_ids
+            .iter()
+            .map(|id| match split_cell_id(id) {
+                Some((table, row, col)) => cell_id(&map(table), row, col),
+                None => map(id),
+            })
+            .collect()
     }
 
     /// Translate ids between the painted deck (`to_host == true` maps painted to session ids) and the session.
@@ -378,6 +431,8 @@ impl PptxState {
         let font_args = font_args.or_else(|| layout_args(id));
         // And Line Spacing: `home.line-spacing=1.15`.
         let font_args = font_args.or_else(|| line_spacing_args(id));
+        // Character Spacing and Change Case: `home.char-spacing=-1.5`, `home.change-case=upper`.
+        let font_args = font_args.or_else(|| char_format_args(id));
         let (id, mut font_args) = match font_args {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
@@ -563,6 +618,10 @@ impl PptxState {
                 | "home.font-color"
                 | "home.grow-font"
                 | "home.shrink-font"
+                | "home.highlight"
+                | "home.char-spacing"
+                | "home.change-case"
+                | "home.clear-format"
         );
         if !characters
             && !matches!(
@@ -752,6 +811,27 @@ impl PptxState {
             u32::try_from(breaks).ok()
         };
         Some((paragraph(from)?, paragraph(to)?))
+    }
+
+    /// While text is edited in a shape: the caret, or the selected text, as offsets into the shape's text.
+    fn touched_text_range(&self) -> Option<(usize, usize)> {
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let edit = self.edit.as_ref()?;
+        if edit.selection.primary_id() != Some(caret.shape_id.as_str()) {
+            return None;
+        }
+        Some(match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        })
     }
 
     /// While text is edited in a table cell: whether every paragraph of the cell the caret or selection touches shows
@@ -1830,7 +1910,8 @@ impl PptxState {
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
         // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
         let paragraphs = self.touched_paragraphs();
-        let selected: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        let session_ids = self.selected_session_ids();
+        let selected: Vec<&str> = session_ids.iter().map(String::as_str).collect();
         let mut pressed = nitro_xml_pptx::editor::pressed_commands_many(
             &edit.session,
             self.active as u32,
@@ -1992,6 +2073,26 @@ impl PptxState {
             RibbonItem {
                 id: "home.font-name",
                 label: "Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.highlight",
+                label: "Text Highlight Color",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.char-spacing",
+                label: "Character Spacing",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.change-case",
+                label: "Change Case",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.clear-format",
+                label: "Clear All Formatting",
                 enabled: true,
             },
             RibbonItem {
@@ -2262,7 +2363,7 @@ impl PptxState {
         ];
         // A shape command needs a selected shape that can take it: with nothing selected, or only shapes
         // that cannot (a picture has no text), its button is disabled, the same rule the editor refuses by.
-        let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        let ids: Vec<&str> = session_ids.iter().map(String::as_str).collect();
         for item in &mut items {
             if nitro_xml_pptx::editor::SELECTION_COMMANDS.contains(&item.id) {
                 item.enabled = nitro_xml_pptx::editor::command_applies(
@@ -2286,6 +2387,14 @@ impl PptxState {
             &ids,
             paragraphs,
         );
+        // The Character Spacing menu's check (points, 0 is Normal): the caret's run or the selected text while text is
+        // edited, else the whole shape. Blank when the runs differ or there is no text.
+        let char_spacing = nitro_xml_pptx::editor::shape_char_spacing_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            self.touched_text_range(),
+        );
         // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
         let hidden_list = hidden
             .iter()
@@ -2304,7 +2413,7 @@ impl PptxState {
         let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let current = host.layout_index_of(self.active as u32);
         // A table (or a cell of one) is selected: the ribbon offers its Table Layout tab.
-        let table = if self.selected_ids.first().is_some_and(|id| {
+        let table = if session_ids.first().is_some_and(|id| {
             host.slide(self.active as u32)
                 .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ == "table"))
         }) {
@@ -2313,10 +2422,11 @@ impl PptxState {
             ""
         };
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
+            char_spacing.map(|s| s.to_string()).unwrap_or_default(),
             hidden_list,
             esc(&theme),
             current.map(|i| i.to_string()).unwrap_or_default(),

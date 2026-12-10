@@ -1192,6 +1192,7 @@ fn append_paint_run<I: StringIntern>(
                 paint.font_italic,
             );
         }
+        apply_run_character_spacing_and_highlight(ctx, base, run_model);
         let open_rp = create_child(ctx, ruby_el, "rp");
         set_text_content(ctx, open_rp, "(");
         paint_ruby_annotation(ctx, ruby_el, ruby, size, stack);
@@ -1514,6 +1515,24 @@ fn paint_run_span_styles<I: StringIntern>(
             paint.font_italic,
         );
     }
+    apply_run_character_spacing_and_highlight(ctx, run, run_model);
+}
+
+/// `a:rPr/@spc` as the run's letter spacing (it wins over the metric tracking above) and `a:highlight` as the
+/// background behind the run. Only what the run itself carries: an inherited spacing is not read here.
+fn apply_run_character_spacing_and_highlight<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    run: u32,
+    run_model: &TextPaintRun,
+) {
+    if let Some(spc) = run_model.run_spacing_hundredths {
+        // Hundredths of a point to CSS px.
+        let px = f64::from(spc) / 100.0 * (96.0 / 72.0);
+        set_style(ctx, run, "letter-spacing", &format_layout_px(px));
+    }
+    if let Some(color) = run_model.run_highlight.as_deref() {
+        set_style(ctx, run, "background-color", color);
+    }
 }
 
 /// Upstream `splitStyledRun`: skip per-run GDI tracking when the run is one metric piece.
@@ -1752,6 +1771,7 @@ fn paint_css_tab_run<I: StringIntern>(
             paint.font_italic,
         );
     }
+    apply_run_character_spacing_and_highlight(ctx, run, run_model);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1834,6 +1854,7 @@ fn paint_tabbed_run<I: StringIntern>(
                 paint.font_italic,
             );
         }
+        apply_run_character_spacing_and_highlight(ctx, piece, run_model);
     }
 }
 

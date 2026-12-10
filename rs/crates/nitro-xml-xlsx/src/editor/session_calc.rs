@@ -589,9 +589,34 @@ fn is_manual(host: &XlsxHost) -> bool {
 /// reads the clock (`NOW`, `TODAY`), whose cached value is as old as the file. This only decides
 /// whether to calculate; which cells take a new value is the engine's dependency graph.
 pub fn needs_open_calc(host: &XlsxHost) -> bool {
+    needs_open_calc_with(host, true)
+}
+
+/// [`needs_open_calc`] without the clock: what must be calculated before the first paint. A formula that
+/// only reads the clock keeps its cached value until [`reads_clock`] has it settled (the host does that
+/// once the document is loaded).
+pub(super) fn needs_open_calc_before_paint(host: &XlsxHost) -> bool {
+    needs_open_calc_with(host, false)
+}
+
+fn needs_open_calc_with(host: &XlsxHost, clock: bool) -> bool {
     if host.workbook.full_calc_on_load == Some(true) {
         return true;
     }
+    if clock && reads_clock(host) {
+        return true;
+    }
+    host.sheets.iter().any(|sheet| {
+        sheet
+            .cells
+            .iter()
+            .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
+    })
+}
+
+/// Whether a formula in `host`, or a defined name a formula may use, calls `NOW` or `TODAY`. Only decides
+/// whether to calculate; which cells take a new value is the engine's dependency graph.
+pub(super) fn reads_clock(host: &XlsxHost) -> bool {
     // A name that reads the clock reaches the cells that use it, so any formula may need the calculation.
     let name_reads_clock = host
         .workbook
@@ -601,9 +626,7 @@ pub fn needs_open_calc(host: &XlsxHost) -> bool {
     host.sheets.iter().any(|sheet| {
         sheet.cells.iter().any(|cell| {
             cell.formula.as_deref().is_some_and(|formula| {
-                name_reads_clock
-                    || matches!(cell.value, DumpCellValue::Null)
-                    || crate::formula::formula_reads_clock(formula)
+                name_reads_clock || crate::formula::formula_reads_clock(formula)
             })
         })
     })

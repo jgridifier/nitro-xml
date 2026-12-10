@@ -418,10 +418,17 @@ impl FirstView {
         });
     }
 
-    /// One step of the check for `NOW` / `TODAY`, made after the first paint so that it costs the first paint
-    /// nothing: the cached values are shown first, and a workbook that calls the clock has them replaced
-    /// right after (Excel recalculates volatile cells on open too). Each call looks at one worksheet part, so
-    /// the host can yield between calls. Defined names are checked first, which is cheap.
+    /// Whether [`Self::settle_clock_step`] has begun (an edit session built from the file after that holds
+    /// the saved values and has to settle them itself).
+    pub fn clock_check_started(&self) -> bool {
+        !matches!(self.clock_check, ClockCheck::Pending)
+    }
+
+    /// One step of the check for `NOW` / `TODAY`, made after the document is loaded so that it costs neither
+    /// the first paint nor the load report anything: the cached values are shown first, and a workbook that
+    /// calls the clock has them replaced right after (Excel recalculates volatile cells on open too). Each
+    /// call looks at one worksheet part, so the host can yield between calls. Defined names are checked
+    /// first, which is cheap.
     ///
     /// Returns the number of worksheets still to look at (0 or more: call again), -1 when the check is over and
     /// nothing changed, or -2 when the clock was found and the open calculation has run: the windows must take

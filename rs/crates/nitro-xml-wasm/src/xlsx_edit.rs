@@ -336,12 +336,16 @@ impl XlsxState {
             // Soft-share reloads every sheet via parse_worksheet (full part + merges/CF).
             // Skip ensure_sheet_complete SeekTail — it re-streams sheetData only to be discarded.
             self.clear_pending_tail_complete();
-            let (workbook, sheets) = self
-                .lazy_first_view_mut()
-                .expect("lazy first view")
-                .materialize_worksheets_for_edit()?;
+            let lazy = self.lazy_first_view_mut().expect("lazy first view");
+            // The viewer's own check for the clock may have run already: the sheets read here are the file's.
+            let clock_checked = lazy.clock_check_started();
+            let (workbook, sheets) = lazy.materialize_worksheets_for_edit()?;
             let host = XlsxHost::from_parts(workbook, sheets)?;
-            self.edit = Some(EditorSession::from_host(host));
+            let mut edit = EditorSession::from_host_clock_later(host);
+            if clock_checked {
+                edit.settle_clock();
+            }
+            self.edit = Some(edit);
             self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
             self.sheets = vec![None; self.workbook.sheets.len()];
             self.grid_in_host = true;
@@ -350,7 +354,7 @@ impl XlsxState {
                 self.active = active_sheet.min(self.sheets.len().saturating_sub(1));
             }
         } else {
-            self.edit = Some(EditorSession::open(bytes)?);
+            self.edit = Some(EditorSession::from_host_clock_later(XlsxHost::open(bytes)?));
             self.sync_model_from_edit();
         }
         self.seed_tab_color_base();

@@ -97,6 +97,11 @@ const openViewerOnly = async (page, base, bytes) => {
 		const el = document.querySelector('nitro-xlsx');
 		return !!(el && el.shadowRoot && el.document);
 	}, null, { timeout: 60_000, polling: 'raf' }));
+	await page.evaluate(() => {
+		const el = document.querySelector('nitro-xlsx');
+		window.__atLoad = null;
+		el.addEventListener('nitro-load', () => { window.__atLoad = el.shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? ''; });
+	});
 	await page.locator('input[type=file]').setInputFiles({ name: 'stored.xlsx', mimeType: 'application/octet-stream', buffer: bytes });
 	await step('the grid is painted', pollUntil(page, () => {
 		const sr = document.querySelector('nitro-xlsx').shadowRoot;
@@ -246,6 +251,10 @@ const CHECKS = [
 		viewer: true,
 		fn: async (page) => {
 			const before = await dateText(page);
+			await step('nitro-load fires', pollUntil(page, () => window.__atLoad, null, (t) => t !== null, { timeout: TIMEOUT, label: 'nitro-load' }));
+			// A host waits on nitro-load: the check for the clock (seconds on a big workbook) must start after it, not before.
+			const atLoad = await page.evaluate(() => window.__atLoad);
+			if (atLoad !== '4/9/1900') return `nitro-load fired with A1 showing "${atLoad}": the clock settle ran before the load was reported`;
 			await step('A1 leaves the cached date', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? '', null, (t) => t !== '' && t !== '4/9/1900', { timeout: TIMEOUT, label: 'A1 is replaced' }));
 			const got = await shown(page, 'A1');
 			const after = await dateText(page);

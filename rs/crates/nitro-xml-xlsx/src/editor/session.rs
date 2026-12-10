@@ -36,7 +36,10 @@ use super::commands::{
 };
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
-use super::session_calc::{needs_open_calc, SessionCalculator, StepMode, WarmProgress};
+use super::session_calc::{
+    needs_open_calc, needs_open_calc_before_paint, reads_clock, SessionCalculator, StepMode,
+    WarmProgress,
+};
 
 /// Format Painter button: copy the selection's formatting (the painter then arms itself).
 const FORMAT_COPY_ID: &str = "home.format-painter";
@@ -97,12 +100,43 @@ impl EditorSession {
     }
 
     pub fn from_host(host: XlsxHost) -> Self {
+        let now = needs_open_calc(&host);
+        Self::from_host_with(host, now)
+    }
+
+    /// As [`Self::from_host`], but a formula that only reads the clock (`NOW`, `TODAY`) keeps its cached value
+    /// for now: the host calls [`Self::settle_clock`] once the document is loaded, so the calculation is not on
+    /// the way to the first paint or the load report.
+    pub fn from_host_clock_later(host: XlsxHost) -> Self {
+        let now = needs_open_calc_before_paint(&host);
+        Self::from_host_with(host, now)
+    }
+
+    /// Replace the cached value of every formula that reads `NOW` or `TODAY`, directly, through a name or through
+    /// a cell that does, with today's (Excel recalculates volatile cells on open). Nothing is marked dirty, so
+    /// an unedited save still returns the original bytes. Returns whether anything was calculated.
+    pub fn settle_clock(&mut self) -> bool {
+        if !reads_clock(&self.session.host) {
+            return false;
+        }
+        self.flush_deferred();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
+        });
+        calc.get_mut()
+            .expect("calculator lock")
+            .calculate_on_open(&mut self.session.host);
+        self.session.host.refresh_charts();
+        true
+    }
+
+    fn from_host_with(host: XlsxHost, calculate_now: bool) -> Self {
         let mut host = host;
         // #680: a formula without a cached value (openpyxl output) must show its computed
         // value from open, not only after the first edit recalculates — otherwise the grid
         // the editor paints goes blank the moment editing starts. Nothing is marked dirty,
         // so an unedited save still returns the original bytes (#68).
-        if needs_open_calc(&host) {
+        if calculate_now {
             let mut calc = SessionCalculator::from_host(&host);
             calc.calculate_on_open(&mut host);
         }

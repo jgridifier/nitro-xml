@@ -113,6 +113,8 @@ async function loaded(el, d, ev) {
     await new Promise((r) => scheduleRaf(r));
   }
   ev.emit("nitro-load", {});
+  // Loaded: the worker may now spend its time on the check for NOW / TODAY (xlsx; the others ignore it).
+  d._worker?.postMessage({ type: "settle-clock" });
 }
 // One load's event channel travels from loadUrl/loadFile into loadBuffer without widening the public options.
 const EV = Symbol("nitro-load-events");

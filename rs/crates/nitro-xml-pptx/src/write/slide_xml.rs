@@ -25,6 +25,7 @@ use nitro_xml_opc::xml::ns;
 use nitro_xml_opc::xml::{parse_xml_str, Attr, Document, Element, Node};
 
 use crate::edit::host::{EditableElement, EditableSlide};
+use crate::edit::line_end::LineEnd;
 use crate::edit::shapes::{BulletInfoSnap, TextStyleSnap};
 
 use super::clones::CloneSources;
@@ -409,6 +410,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
             el.stroke_dash.as_deref(),
         );
     }
+    apply_line_ends(shape, el.head_end.as_ref(), el.tail_end.as_ref());
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
     let text_changed = el.text.is_some() && el.text != el.orig_text;
@@ -782,12 +784,8 @@ pub(super) fn solid_fill_of(color: &str) -> Element {
     fill
 }
 
-/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
-/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
-/// the authored `a:prstDash` (a solid line is the default).
-fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
-    let has_line_style =
-        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+/// The shape's own `a:ln`, added in schema order (before effects and the extension list) when it has none.
+fn ensure_ln(shape: &mut Element) -> Option<&mut Element> {
     let sp_pr = ensure_child(shape, "spPr", ns::P);
     if child_index(sp_pr, "ln", ns::A).is_none() {
         let at = sp_pr
@@ -806,7 +804,58 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
             .unwrap_or(sp_pr.children.len());
         sp_pr.children.insert(at, Node::Element(elem(ns::A, "ln")));
     }
-    let Some(ln) = child_mut(sp_pr, "ln", ns::A) else {
+    child_mut(sp_pr, "ln", ns::A)
+}
+
+/// Write the arrowheads the model carries onto the shape's `a:ln`: `a:headEnd` then `a:tailEnd`, after the dash and join
+/// and before any extension list. An end the file already has keeps its position and any attribute the edit did not set.
+fn apply_line_ends(shape: &mut Element, head: Option<&LineEnd>, tail: Option<&LineEnd>) {
+    if head.is_none() && tail.is_none() {
+        return;
+    }
+    let Some(ln) = ensure_ln(shape) else {
+        return;
+    };
+    for (local, end, before) in [
+        ("headEnd", head, &["tailEnd", "extLst"][..]),
+        ("tailEnd", tail, &["extLst"][..]),
+    ] {
+        let Some(end) = end else { continue };
+        if child_index(ln, local, ns::A).is_none() {
+            let at = ln
+                .children
+                .iter()
+                .position(|c| match c {
+                    Node::Element(el) => {
+                        el.ns.as_deref() == Some(ns::A) && before.contains(&el.local.as_str())
+                    }
+                    _ => false,
+                })
+                .unwrap_or(ln.children.len());
+            ln.children.insert(at, Node::Element(elem(ns::A, local)));
+        }
+        let Some(node) = child_mut(ln, local, ns::A) else {
+            continue;
+        };
+        for (name, value) in [
+            ("type", end.type_.as_deref()),
+            ("w", end.w.as_deref()),
+            ("len", end.len.as_deref()),
+        ] {
+            if let Some(value) = value {
+                set_attr(node, name, value);
+            }
+        }
+    }
+}
+
+/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
+/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
+/// the authored `a:prstDash` (a solid line is the default).
+fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
+    let has_line_style =
+        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+    let Some(ln) = ensure_ln(shape) else {
         return;
     };
     let had_width = attr(ln, "w").is_some();

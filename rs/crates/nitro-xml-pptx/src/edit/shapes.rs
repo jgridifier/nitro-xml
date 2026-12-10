@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::host::{EditableElement, GeometryPatch, NewShape, PptxHost, TextStylePatch};
+use super::line_end::LineEnd;
 
 /// Duplicate nudge in CSS pixels (`DUPLICATE_OFFSET_PX` / `DEFAULT_DUPLICATE_OFFSET`).
 pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
@@ -27,7 +28,7 @@ pub const DEFAULT_LINE_COLOR: &str = "#2F528F";
 pub const DEFAULT_LINE_WIDTH_PX: f64 = 12_700.0 / EMU_PER_PIXEL as f64;
 
 /// `a:prstGeom/@prst` values `addShape` (Insert > Shape) accepts. Anything else is rejected.
-pub const INSERTABLE_SHAPE_PRESETS: [&str; 16] = [
+pub const INSERTABLE_SHAPE_PRESETS: [&str; 17] = [
     "rect",
     "roundRect",
     "ellipse",
@@ -42,6 +43,7 @@ pub const INSERTABLE_SHAPE_PRESETS: [&str; 16] = [
     "downArrow",
     "star5",
     "line",
+    "straightConnector1",
     "chevron",
     "wedgeRectCallout",
 ];
@@ -839,6 +841,15 @@ fn arg_flag(args: &Value, key: &str) -> Result<Option<bool>, EditError> {
     }
 }
 
+/// `headEnd` and `tailEnd`: the arrowheads at the start and end of a line (`{ type, w, len }`, each optional).
+fn arg_line_ends(args: &Value) -> Result<(Option<LineEnd>, Option<LineEnd>), EditError> {
+    let end = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => LineEnd::parse(key, v).map(Some),
+    };
+    Ok((end("headEnd")?, end("tailEnd")?))
+}
+
 pub(super) fn arg_id(args: &Value) -> Option<&str> {
     args.get("elementId").and_then(|v| v.as_str())
 }
@@ -985,6 +996,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             let id = args.get("id").and_then(|v| v.as_str());
             let flip_horizontal = arg_flag(args, "flipH")?.unwrap_or(false);
             let flip_vertical = arg_flag(args, "flipV")?.unwrap_or(false);
+            let (head_end, tail_end) = arg_line_ends(args)?;
             h.add_shape(
                 slide,
                 NewShape {
@@ -996,6 +1008,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     id,
                     flip_horizontal,
                     flip_vertical,
+                    head_end,
+                    tail_end,
                 },
             )
             .map_err(map_err)?;
@@ -1102,6 +1116,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         Command::stub("setShapeLine", "setShapeLine").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
+            let (head_end, tail_end) = arg_line_ends(args)?;
             h.set_line(
                 slide,
                 arg_id(args),
@@ -1111,6 +1126,16 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 arg_nullable_string(args, "strokeDash"),
             )
             .map_err(map_err)?;
+            if head_end.is_some() || tail_end.is_some() {
+                h.set_line_ends(
+                    slide,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                    head_end.as_ref(),
+                    tail_end.as_ref(),
+                )
+                .map_err(map_err)?;
+            }
             Ok(change(h, slide, ChangeKind::Format, "setShapeLine"))
         }),
     );

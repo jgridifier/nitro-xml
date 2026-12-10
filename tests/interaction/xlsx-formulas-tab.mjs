@@ -69,16 +69,18 @@ const CHECKS = [
 	{
 		id: 'xlsx.f4-cycles-the-reference-in-the-formula-bar',
 		// Catches: F4 working in the cell editor but not when the formula is edited in the formula bar, or the bar and cell
-		// editor disagreeing afterwards.
+		// editor disagreeing afterwards; and the first characters typed straight after a click on the bar being lost while the
+		// edit is still starting (the CPU is throttled here so the race is certain, as on a slow machine).
 		fn: async (page) => {
 			await goTo(page, 'D5');
+			// The Name Box hands focus back to the sheet a moment after it moved the selection; a press before that is the
+			// Name Box's business, not the formula bar's.
+			await step('focus left the Name Box', page.waitForFunction(() => !document.querySelector('nitro-xlsx').shadowRoot.activeElement?.classList.contains('xfb-name'), null, { timeout: TIMEOUT, polling: 'raf' }));
+			const cdp = await page.context().newCDPSession(page);
+			await cdp.send('Emulation.setCPUThrottlingRate', { rate: 20 });
 			await page.locator('.xfb-field').click();
-			// Focus lands on the bar at once but the engine starts the edit a beat later; keys typed before that are lost.
-			await step('formula bar is editing', page.waitForFunction(() => {
-				const sr = document.querySelector('nitro-xlsx').shadowRoot;
-				return !!sr.querySelector('.xfb.xfb-editing') && sr.activeElement?.classList.contains('xfb-field');
-			}, null, { timeout: TIMEOUT, polling: 'raf' }));
 			await page.keyboard.type('=A1');
+			await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 			await waitBar(page, '=A1');
 			await page.keyboard.press('F4');
 			await waitBar(page, '=$A$1');

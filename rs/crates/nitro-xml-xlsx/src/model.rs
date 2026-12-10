@@ -1349,7 +1349,8 @@ pub struct ActiveWorksheet {
     /// `(row,col) → index` into [`Self::cells`]. Cache only (`PartialEq` ignores it).
     pub cell_pos: crate::sheet_access::CellIndex,
     pub data_validations: Vec<DataValidation>,
-    pub comment_addresses: Vec<CellAddress>,
+    /// The sheet's notes (legacy comments), in file order.
+    pub notes: Vec<crate::notes::Note>,
     pub hyperlinks: Vec<HyperlinkInfo>,
     /// Preserved `extLst` XML fragments (sparklines and other extensions).
     pub ext_lst: Vec<String>,

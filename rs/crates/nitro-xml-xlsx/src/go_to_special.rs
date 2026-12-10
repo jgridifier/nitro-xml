@@ -545,7 +545,7 @@ pub fn go_to_special_linked(
         Special::Notes => {
             let wide = scope_wide(selection);
             let cells: Vec<(u32, u32)> = sheet
-                .comment_addresses
+                .notes
                 .iter()
                 .filter(|a| wide.iter().any(|r| in_range(r, a.row, a.col)))
                 .map(|a| (a.row, a.col))

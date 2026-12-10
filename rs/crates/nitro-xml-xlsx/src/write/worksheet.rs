@@ -88,6 +88,10 @@ pub struct SheetWriteExtra<'a> {
     pub dynamic_used: &'a mut bool,
     /// Relationship id of a drawing part the writer just created for this sheet (Insert Chart).
     pub new_drawing_rid: Option<&'a str>,
+    /// Relationship id of the VML drawing a sheet got with its first note: it gets a `<legacyDrawing>`.
+    pub legacy_drawing_rid: Option<&'a str>,
+    /// The sheet's last note went and its VML drawing with it: the carried `<legacyDrawing>` is dropped.
+    pub drop_legacy_drawing: bool,
     /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
     pub cf_ops: &'a [CfOp],
     pub cf_first_dxf: usize,
@@ -163,6 +167,9 @@ pub fn worksheet_xml(
             }
         }
     }
+    if extra.drop_legacy_drawing {
+        grouped.remove("legacyDrawing");
+    }
     let moves: Vec<_> = extra.shifts.iter().filter_map(|b| b.rect).collect();
     if !moves.is_empty() {
         if let Some(chunks) = grouped.get_mut("hyperlinks") {
@@ -197,6 +204,10 @@ pub fn worksheet_xml(
         } else if *name == "drawing" && !grouped.contains_key("drawing") {
             if let Some(rid) = extra.new_drawing_rid {
                 body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
+            }
+        } else if *name == "legacyDrawing" && !grouped.contains_key("legacyDrawing") {
+            if let Some(rid) = extra.legacy_drawing_rid {
+                body.push_str(&format!("<legacyDrawing r:id=\"{rid}\"/>"));
             }
         } else if let (true, Some(rids)) = (*name == "tableParts", extra.table_parts) {
             body.push_str(&super::table_parts::table_parts_xml(rids));

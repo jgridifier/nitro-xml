@@ -167,6 +167,11 @@ const CHROME_META = [
   { id: "chart.type-line",         label: "Change to Line Chart",            shortcut: null,            editing: true  },
   { id: "chart.type-pie",          label: "Change to Pie Chart",             shortcut: null,            editing: true  },
   { id: "review.new-comment",      label: "New comment",                     shortcut: null,            editing: true  },
+  { id: "review.new-note",         label: "New Note",                        shortcut: "Shift+F2",      editing: true  },
+  { id: "review.edit-note",        label: "Edit Note",                       shortcut: null,            editing: true  },
+  { id: "review.delete-note",      label: "Delete Note",                     shortcut: null,            editing: true  },
+  { id: "review.toggle-note",      label: "Show/Hide Note",                  shortcut: null,            editing: true  },
+  { id: "review.show-all-notes",   label: "Show All Notes",                  shortcut: null,            editing: true  },
   { id: "formulas.calculate-now",  label: "Calculate Now",                   shortcut: null,            editing: true  },
   // Pptx/docx office commands (from ribbon/commands.js — editor ops)
   { id: "home.shape-fill",         label: "Shape fill",                      shortcut: null,            editing: true  },

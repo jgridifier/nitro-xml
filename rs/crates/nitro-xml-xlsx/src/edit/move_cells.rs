@@ -14,7 +14,8 @@
 //! To another sheet, a formula that read the block reads it on the destination sheet (`=Sheet2!D9`, or `=D9` on that
 //! sheet), and a moved formula's unqualified references to cells that stayed gain the old sheet's name.
 //!
-//! The merges inside the block move with it, and so do the hyperlinks. Conditional-format and data-validation areas
+//! The merges inside the block move with it, and so do the hyperlinks and the notes (a note the paste lands on is
+//! removed; the notes are written from the model at save). Conditional-format and data-validation areas
 //! move the part of each area inside the block and lose the part the move overwrites; to another sheet, the part
 //! inside the block becomes a rule of the destination sheet ([`super::move_cells_cfdv`]). The model is changed here;
 //! the carried `sqref`s, hyperlink `ref`s and formulas of the source part are rewritten at save from the [`MoveRect`]
@@ -27,7 +28,7 @@
 //!
 //! Refused with a message naming the object, before anything changes: off the sheet, onto itself, onto or out of a
 //! PivotTable, an array or spill, a merge the block or its destination cuts, a table's header or totals row or a whole
-//! table, a comment in either area (the comments part is copied from the source on save), and, to another sheet, a
+//! table, a threaded comment in either area (its conversation lives in a part this editor does not move), and, to another sheet, a
 //! chart made this session that reaches the block or its destination, a rule stored in the file's extension data, or
 //! a link that jumps to a cell of its own sheet, plus what the cell shifts refuse for conditional formats and
 //! validations.
@@ -57,7 +58,7 @@ pub const MOVE_REFUSAL_CODES: &[&str] = &[
     "move_cells_merge",
     "move_cells_table_header",
     "move_cells_table_whole",
-    "move_cells_comment",
+    "move_cells_note_threaded",
     "move_cells_hyperlink",
     "move_cells_cfdv_ext",
     "move_cells_cfdv_split",
@@ -487,17 +488,17 @@ fn validate(host: &XlsxHost, m: &MoveRect) -> Result<(), EditError> {
                 rect,
             )?;
         }
-        // The comments part is copied from the source file on save, so a comment cannot follow the cells yet.
-        if let Some(at) = sheet
-            .comment_addresses
+        // A note moves with its cell; a threaded comment's conversation is a separate part, so it cannot follow.
+        if let Some(note) = sheet
+            .notes
             .iter()
-            .find(|a| inside(cell_rect(a.row, a.col), rect))
+            .find(|n| n.is_threaded() && inside(cell_rect(n.row, n.col), rect))
         {
             return Err(refuse(
-                "move_cells_comment",
+                "move_cells_note_threaded",
                 format!(
-                    "You can't move cells here: {} has a comment, and this editor cannot move comments yet. Remove the comment first.",
-                    crate::address::format_address(at)
+                    "You can't move cells here: {} has a threaded comment, and this editor cannot move those yet. Delete the comment first.",
+                    crate::address::format_address(&note.address())
                 ),
             ));
         }
@@ -731,10 +732,34 @@ pub fn move_cell_block(
             .hyperlinks
             .retain(|link| overlap(rect_of(&link.range), dest_rect).is_none());
     }
+    // The notes inside the block go with it; the ones the paste lands on are removed. Another sheet's drawing has no
+    // shape for a note that arrives, so it gets a new one.
+    let mut carried_notes = Vec::new();
+    {
+        let sheet = host.sheet_mut(from).map_err(sheet_err)?;
+        let mut left = Vec::with_capacity(sheet.notes.len());
+        for mut note in std::mem::take(&mut sheet.notes) {
+            if inside(cell_rect(note.row, note.col), src_rect) {
+                note.row = (i64::from(note.row) + dr) as u32;
+                note.col = (i64::from(note.col) + dc) as u32;
+                if rect.cross() {
+                    note.shape_at = None;
+                }
+                carried_notes.push(note);
+            } else {
+                left.push(note);
+            }
+        }
+        sheet.notes = left;
+    }
     {
         let landed = host.sheet_mut(to).map_err(sheet_err)?;
         landed.merges.extend(carried_merges);
         landed.hyperlinks.extend(carried_links);
+        landed
+            .notes
+            .retain(|n| !inside(cell_rect(n.row, n.col), dest_rect));
+        landed.notes.extend(carried_notes);
     }
     charts.apply(host);
     for (sheet, r, c) in touched {

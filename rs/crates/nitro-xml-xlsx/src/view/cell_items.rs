@@ -227,17 +227,10 @@ pub fn build_items(input: &BuildInput, measure: &mut dyn TextMeasure) -> Vec<Cel
     let mut cf_cache = CfPaintCache::default();
     // Style→font/fill/borders once per style_id (cells_1k shares style 0; #30).
     let mut style_cache = StylePaintCache::default();
-    let comment_set: Option<HashSet<(u32, u32)>> = if input.sheet.comment_addresses.is_empty() {
+    let comment_set: Option<HashSet<(u32, u32)>> = if input.sheet.notes.is_empty() {
         None
     } else {
-        Some(
-            input
-                .sheet
-                .comment_addresses
-                .iter()
-                .map(|a| (a.row, a.col))
-                .collect(),
-        )
+        Some(input.sheet.notes.iter().map(|a| (a.row, a.col)).collect())
     };
     let comment_lookup = |r: u32, c: u32| -> bool {
         comment_set
@@ -420,7 +413,7 @@ mod tests {
             }],
             cell_pos: Default::default(),
             data_validations: vec![],
-            comment_addresses: vec![],
+            notes: vec![],
             hyperlinks: vec![],
             ext_lst: vec![],
             sparkline_groups: vec![],

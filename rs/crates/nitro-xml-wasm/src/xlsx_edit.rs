@@ -224,6 +224,46 @@ impl XlsxState {
         Ok(out)
     }
 
+    /// The notes of a sheet for the note boxes (`xlsx-notes`). The arg is `{"sheet"?: n}` (none = the active
+    /// sheet). A read: it changes nothing and adds no undo step. The answer is
+    /// `{"sheet": n, "notes": [{row, col, author, text, visible, threaded}]}`, text being what Excel shows in the box.
+    pub fn notes_get(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value = if arg.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arg).map_err(|e| format!("bad xlsx-notes argument: {e}"))?
+        };
+        let sheet = match spec.get("sheet") {
+            None | Some(serde_json::Value::Null) => self.active,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("`sheet` must be a non-negative integer")?,
+        };
+        // The sheet being painted already carries its notes; the edit session is opened only when it is not loaded.
+        if self.sheet_ref(sheet).is_none() {
+            self.ensure_edit(bytes)?;
+        }
+        let ws = self
+            .sheet_ref(sheet)
+            .ok_or_else(|| format!("no sheet {sheet}"))?;
+        let notes: Vec<serde_json::Value> = ws
+            .notes
+            .iter()
+            .map(|n| {
+                serde_json::json!({
+                    "row": n.row,
+                    "col": n.col,
+                    "author": n.author,
+                    "text": n.display_text(),
+                    "visible": n.visible,
+                    "threaded": n.is_threaded(),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({ "sheet": sheet, "notes": notes }))
+    }
+
     /// What a rule spec looks like in the Manage Rules list (`host-cf-describe`), or why it is refused.
     /// Arg `{"sheet": n, "rule": {...}, "id"?: "uid.rule"}`; a read, like [`Self::cf_rules`].
     pub fn cf_describe(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
@@ -513,6 +553,26 @@ impl XlsxState {
         let blocks = host_sh.conditional_formats.clone();
         match self.sheets.get_mut(sheet as usize) {
             Some(Some(sh)) => sh.conditional_formats = blocks,
+            _ => self.sync_model_from_edit(),
+        }
+    }
+
+    /// Copy one sheet's notes host → viewer, so the red indicator follows an insert, delete or move at once.
+    /// Nothing to copy while the host's grid is painted directly.
+    pub(crate) fn sync_notes_from_edit(&mut self, sheet: u32) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+            self.sync_model_from_edit();
+            return;
+        };
+        let notes = host_sh.notes.clone();
+        match self.sheets.get_mut(sheet as usize) {
+            Some(Some(sh)) => sh.notes = notes,
             _ => self.sync_model_from_edit(),
         }
     }
@@ -887,6 +947,8 @@ impl XlsxState {
                 if !self.grid_in_host {
                     self.sync_model_from_edit();
                 }
+            } else if id.starts_with("review.") || id == "home.clear-comments" {
+                self.sync_notes_from_edit(target.sheet);
             } else if id.starts_with("view.") {
                 self.sync_view_flags_from_edit(target.sheet);
             } else if id.starts_with("home.cf-") {
@@ -1076,6 +1138,13 @@ impl XlsxState {
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let col = args.get("col").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_cells_from_edit(sheet, &[(row, col)]);
+        } else if matches!(
+            command.as_str(),
+            "setNote" | "deleteNote" | "showNote" | "showAllNotes"
+        ) {
+            // Only the sheet's notes changed: no cell is copied.
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.sync_notes_from_edit(sheet);
         } else if command == "setCellBlock" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -1090,6 +1159,10 @@ impl XlsxState {
                     .flat_map(|r| (col..col + w).map(move |c| (r, c)))
                     .collect();
                 self.sync_cells_from_edit(sheet, &coords);
+                if args.get("fromSheet").is_some() {
+                    // A paste from a copied range carries its notes along.
+                    self.sync_notes_from_edit(sheet);
+                }
             } else {
                 self.sync_model_from_edit();
             }

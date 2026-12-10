@@ -1409,6 +1409,9 @@ impl Handle {
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.formulas_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
@@ -3854,6 +3857,11 @@ impl Handle {
                             },
                         }
                     }
+                    // F4 ran a command again and Excel would refuse it here: the loader reports it, never swallows it.
+                    Err(e) if id == nitro_xml_xlsx::editor::REPEAT_ID => match pivot_refusal(&e) {
+                        Some(r) => refusal = Some(r),
+                        None => return Err(xlsx_edit_error(e)),
+                    },
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }

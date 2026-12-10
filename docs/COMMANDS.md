@@ -207,6 +207,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | edit.insert-date | Insert the current date | — | no |
 | edit.insert-time | Insert the current time | — | no |
 | edit.redo | Redo | — | no |
+| edit.repeat | Repeat | — | no |
 | edit.select-column | Select the entire column | — | no |
 | edit.select-row | Select the entire row | — | no |
 | edit.undo | Undo | — | no |
@@ -227,7 +228,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | format.unhide-columns | Unhide Columns | — | no |
 | format.unhide-rows | Unhide Rows | — | no |
 | formulas.calculate-now | Calculate Now | — | no |
+| formulas.define-name | Define Name... | — | no |
+| formulas.insert-function | Insert Function... | — | no |
+| formulas.name-manager | Name Manager... | — | no |
 | formulas.show-formulas | Show Formulas | — | no |
+| formulas.trace-dependents | Trace Dependents | — | yes |
+| formulas.trace-precedents | Trace Precedents | — | yes |
 | home.accounting | Accounting Number Format | — | no |
 | home.accounting-more | More Accounting Formats... | — | no |
 | home.align-bottom | Bottom Align | — | no |

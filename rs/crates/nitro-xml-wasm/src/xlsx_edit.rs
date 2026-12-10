@@ -794,7 +794,42 @@ impl XlsxState {
         }
     }
 
+    /// F4: inside a formula it cycles the reference at the caret; otherwise it runs the last repeatable command
+    /// again on the current selection (one undo step, like the original). With nothing to cycle or repeat it does
+    /// nothing, as in Excel.
+    fn repeat_or_cycle(&mut self) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        if edit.cell().is_editing() {
+            return Ok(if edit.cycle_reference() {
+                ChromeEffect::Applied { structure: false }
+            } else {
+                ChromeEffect::Unmapped
+            });
+        }
+        let Some(last) = edit.repeat_command().map(str::to_owned) else {
+            return Ok(ChromeEffect::Unmapped);
+        };
+        self.dispatch_chrome(&last)
+    }
+
+    /// Insert Function's OK: `NAME(` at the caret of the cell being edited, or a new formula in the active cell.
+    pub fn insert_function_call(&mut self, name: &str) -> Result<(), String> {
+        let target = self.selection_target();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.insert_function_call(&target, name)
+            .map_err(|e| refusal_message(&e))
+    }
+
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        if id == nitro_xml_xlsx::editor::REPEAT_ID {
+            return self.repeat_or_cycle();
+        }
         self.last_fill = None;
         let frozen = self.frozen_state();
         // The bare Fill / Font Color command applies the last-used colour; a pick carries its colour in the id.
@@ -836,6 +871,12 @@ impl XlsxState {
     }
 
     fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        // Formulas > Show Formulas (Ctrl+`) is View > Show > Formulas: one switch, one view-flag sync below.
+        let id = if id == "formulas.show-formulas" {
+            "view.formulas"
+        } else {
+            id
+        };
         let mut target = self.selection_target();
         if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
             // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.

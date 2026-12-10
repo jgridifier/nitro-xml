@@ -79,6 +79,11 @@ const CELL_REFUSAL_CODES: &[&str] = &[
     "table_cell_format",
     "table_row_range",
     "table_not_table",
+    "table_merge_single",
+    "table_merge_shape",
+    "table_merge_partial",
+    "table_split_size",
+    "table_split_unsupported",
 ];
 
 /// A table cell refusal (possibly wrapped by the history's `rolled back ...: `) as `(code, message)`.
@@ -88,6 +93,23 @@ pub(crate) fn cell_refusal(e: &str) -> Option<(String, String)> {
         let at = e.find(&format!("{code}: "))?;
         Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
     })
+}
+
+/// `tablelayout.split=<columns>x<rows>` (the Split Cells dialog's answer) as the command and its arguments. A size that
+/// is not two whole numbers goes to the engine as it was, which refuses it.
+fn split_args(id: &str) -> Option<(&'static str, Value)> {
+    let size = id.strip_prefix("tablelayout.split=")?;
+    let number = |n: Option<&str>| n.and_then(|n| n.trim().parse::<u64>().ok());
+    let mut parts = size.split('x');
+    let (cols, rows) = (number(parts.next()), number(parts.next()));
+    let extra = parts.next().is_some();
+    Some((
+        "tablelayout.split",
+        serde_json::json!({
+            "cols": if extra { None } else { cols },
+            "rows": if extra { None } else { rows },
+        }),
+    ))
 }
 
 /// `home.font-color=<v>`, `home.shape-fill=<v>`, `home.shape-outline=<v>` and `home.shape-dash=<preset>` carry their
@@ -417,6 +439,8 @@ impl PptxState {
         let font_args = font_args.or_else(|| line_spacing_args(id));
         // The Shape Format size boxes: `format.height=2 in`.
         let font_args = font_args.or_else(|| format_args(id));
+        // And Split Cells: `tablelayout.split=<columns>x<rows>`.
+        let font_args = font_args.or_else(|| split_args(id));
         let (id, mut font_args) = match font_args {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
@@ -451,13 +475,37 @@ impl PptxState {
         }
         // Table Layout acts on the cell the caret is in; with none (the table selected as a whole) the engine takes the
         // whole table.
-        let layout_cell = if id.starts_with("tablelayout.") {
+        let mut layout_cell = if id.starts_with("tablelayout.") {
             self.caret_cell_of_selected_table()
         } else {
             None
         };
-        if let Some((row, col)) = layout_cell {
-            font_args = serde_json::json!({ "cellRow": row, "cellCol": col });
+        // Merge Cells and the cell alignments act on the cells selected as a range, when there is one.
+        let ranged = matches!(
+            id,
+            "tablelayout.merge"
+                | "tablelayout.anchor-top"
+                | "tablelayout.anchor-middle"
+                | "tablelayout.anchor-bottom"
+        );
+        let range = if ranged {
+            self.selected_cell_range().cloned()
+        } else {
+            None
+        };
+        if let Some(range) = &range {
+            let (r0, c0, r1, c1) = range.bounds();
+            font_args =
+                serde_json::json!({ "fromRow": r0, "fromCol": c0, "toRow": r1, "toCol": c1 });
+            layout_cell = u32::try_from(r0).ok().zip(u32::try_from(c0).ok());
+        } else if let Some((row, col)) = layout_cell {
+            let mut args = match font_args.take() {
+                Value::Object(args) => args,
+                _ => serde_json::Map::new(),
+            };
+            args.insert("cellRow".to_owned(), Value::from(row));
+            args.insert("cellCol".to_owned(), Value::from(col));
+            font_args = Value::Object(args);
         }
         let caret_before = self.text_caret.clone();
         if let Some(at) = at {
@@ -505,6 +553,10 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
+        // An edit ends a cell range, which names cells as they were; the alignments leave the cells selected.
+        if !id.starts_with("tablelayout.anchor-") {
+            self.cell_range = None;
+        }
         if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
             self.follow_table_layout(id, (row, col), before);
         }
@@ -539,6 +591,8 @@ impl PptxState {
             _ => vec![(row, col)],
         };
         let deleted = id.starts_with("tablelayout.delete");
+        // A merged cell takes the caret, at the end of the text the merge gathered into it.
+        let merged = id == "tablelayout.merge";
         let landed = candidates.into_iter().find_map(|(r, c)| {
             let cell = cell_id(&table, r, c);
             let len = self.shape_text_on_slide(slide, &cell)?.chars().count();
@@ -551,7 +605,13 @@ impl PptxState {
         };
         let after = crate::pptx::PptxTextCaret {
             shape_id: cell,
-            offset: if deleted { 0 } else { before.offset.min(len) },
+            offset: if deleted {
+                0
+            } else if merged {
+                len
+            } else {
+                before.offset.min(len)
+            },
         };
         self.mark_cell_edit(before, after.clone(), false);
         self.text_caret = Some(after);
@@ -1910,6 +1970,23 @@ impl PptxState {
         toggles.push(("arrange.align-to-selection", !to_slide));
         let hidden = nitro_xml_pptx::editor::hidden_slide_indexes(&edit.session);
         toggles.push(("home.hide-slide", hidden.contains(&self.active)));
+        // Table Layout > Alignment: the button for where the caret's cell sits its text is pressed.
+        {
+            use nitro_xml_pptx::edit::table::CellAnchor;
+            let anchor = self.caret_cell_anchor();
+            toggles.push(("tablelayout.anchor-top", anchor == Some(CellAnchor::Top)));
+            toggles.push((
+                "tablelayout.anchor-middle",
+                anchor == Some(CellAnchor::Middle),
+            ));
+            toggles.push((
+                "tablelayout.anchor-bottom",
+                anchor == Some(CellAnchor::Bottom),
+            ));
+        }
+        // Merge Cells needs a range of more than one cell; Split Cells needs the caret in a merged cell.
+        let merge_enabled = self.selected_cell_range().is_some_and(|r| r.is_multi());
+        let split_span = self.caret_merge_span();
         // Shape Format > Size: the selected shapes' shared height, width and rotation, and whether all are locked.
         let size = nitro_xml_pptx::editor::format::size_state(
             &edit.session,
@@ -2299,6 +2376,31 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "tablelayout.merge",
+                label: "Merge Cells",
+                enabled: merge_enabled,
+            },
+            RibbonItem {
+                id: "tablelayout.split",
+                label: "Split Cells",
+                enabled: split_span.is_some(),
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-top",
+                label: "Align Top",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-middle",
+                label: "Center Vertically",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-bottom",
+                label: "Align Bottom",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "insert.slide",
                 label: "New Slide",
                 enabled: true,
@@ -2395,8 +2497,12 @@ impl PptxState {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
                 .unwrap_or_default()
         };
+        // The columns and rows of the merged cell the caret is in (`<columns>x<rows>`), where Split Cells starts from.
+        let span = split_span
+            .map(|(cols, rows)| format!("{cols}x{rows}"))
+            .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -2507,17 +2613,97 @@ impl PptxState {
         Some((u32::try_from(row).ok()?, u32::try_from(col).ok()?))
     }
 
+    /// The cell range, while it is in the table that is selected (a range in another table, or with no table selected, is
+    /// stale and names nothing).
+    fn selected_cell_range(&self) -> Option<&crate::pptx::PptxCellRange> {
+        let table = self.selected_table()?;
+        self.cell_range.as_ref().filter(|r| r.table == table.id)
+    }
+
+    /// The loader's cell range (`<table id>:<row>:<col>:<row>:<col>`, painted ids and 0-based), or none for an empty
+    /// argument. A range outside the table is refused.
+    pub(crate) fn set_cell_range(&mut self, arg: &str) -> Result<(), String> {
+        if arg.is_empty() {
+            self.cell_range = None;
+            return Ok(());
+        }
+        let bad =
+            || format!("pptx-cell-range: expected <table>:<row>:<col>:<row>:<col>, got {arg}");
+        let mut parts = arg.rsplitn(5, ':');
+        let mut next = || -> Result<usize, String> {
+            parts
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .ok_or_else(bad)
+        };
+        let (c1, r1, c0, r0) = (next()?, next()?, next()?, next()?);
+        let painted = parts.next().ok_or_else(bad)?;
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index as usize)
+            .unwrap_or(self.active);
+        let table = self.host_shape_id(slide, painted);
+        let (rows, cols) = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slide(slide as u32).ok())
+            .and_then(|s| {
+                s.elements
+                    .iter()
+                    .find(|e| e.id == table && e.type_ == "table")
+            })
+            .and_then(|e| e.table.as_ref())
+            .map(|t| (t.rows.len(), t.column_widths.len()))
+            .ok_or_else(|| format!("table_not_table: {painted} is not a table of the slide"))?;
+        if r0.max(r1) >= rows || c0.max(c1) >= cols {
+            return Err(format!(
+                "table_cell_range: the table has no cell at row {}, column {}",
+                r0.max(r1) + 1,
+                c0.max(c1) + 1
+            ));
+        }
+        self.cell_range = Some(crate::pptx::PptxCellRange {
+            table,
+            from: (r0, c0),
+            to: (r1, c1),
+        });
+        Ok(())
+    }
+
+    /// The selected table's cell the caret is in, with the number of columns and rows a merge makes it span, when the
+    /// cell is the one a merge is anchored in. What the Split Cells button needs and the dialog starts from.
+    fn caret_merge_span(&self) -> Option<(u32, u32)> {
+        let table = self.selected_table()?;
+        let (row, col) = self.caret_cell_of_selected_table()?;
+        let cell = nitro_xml_pptx::edit::cell_format::cell_ref(table, row, col)?;
+        (!cell.is_covered() && (cell.grid_span > 1 || cell.row_span > 1))
+            .then(|| (cell.grid_span.max(1), cell.row_span.max(1)))
+    }
+
+    /// Where the text of the cell the caret is in sits (the top when the file names none), for the alignment buttons.
+    fn caret_cell_anchor(&self) -> Option<nitro_xml_pptx::edit::table::CellAnchor> {
+        let table = self.selected_table()?;
+        let (row, col) = self.caret_cell_of_selected_table()?;
+        let cell = nitro_xml_pptx::edit::cell_format::cell_ref(table, row, col)?;
+        Some(
+            cell.anchor
+                .unwrap_or(nitro_xml_pptx::edit::table::CellAnchor::Top),
+        )
+    }
+
     /// The selected element when it is a table.
     fn selected_table(&self) -> Option<&nitro_xml_pptx::edit::host::EditableElement> {
         let edit = self.edit.as_ref()?;
-        let id = edit.selection.primary_id()?;
+        // The pointer press selects the table before the editor's own selection follows, so the viewer's selection leads.
+        let id = self.selected_ids.first()?;
         edit.session
             .host
-            .slide(edit.selection.slide_index)
+            .slide(self.active as u32)
             .ok()?
             .elements
             .iter()
-            .find(|e| e.id == id && e.type_ == "table")
+            .find(|e| e.id == *id && e.type_ == "table")
     }
 
     /// Tab (`back` false) or Shift+Tab in a table: the caret goes to the next (previous) cell in reading order,

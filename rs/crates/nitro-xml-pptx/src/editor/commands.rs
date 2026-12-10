@@ -488,7 +488,7 @@ pub fn command_applies(
 }
 use crate::edit::host::EditableElement;
 use crate::edit::shapes::register_shape_commands;
-use crate::edit::table::register_table_commands;
+use crate::edit::table::{register_table_commands, CellAnchor};
 use crate::edit::text::register_text_commands;
 use crate::editor::selection::SelectionState;
 
@@ -607,6 +607,11 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("tablelayout.col-right", "Insert Right", None, true),
     pptx_cmd!("tablelayout.delete-row", "Delete Rows", None, true),
     pptx_cmd!("tablelayout.delete-column", "Delete Columns", None, true),
+    pptx_cmd!("tablelayout.merge", "Merge Cells", None, true),
+    pptx_cmd!("tablelayout.split", "Split Cells", None, true),
+    pptx_cmd!("tablelayout.anchor-top", "Align Top", None, true),
+    pptx_cmd!("tablelayout.anchor-middle", "Center Vertically", None, true),
+    pptx_cmd!("tablelayout.anchor-bottom", "Align Bottom", None, true),
     pptx_cmd!("insert.slide", "New Slide", Some("Ctrl+M"), true),
     pptx_cmd!("insert.duplicate-slide", "Duplicate Slide", None, true),
     pptx_cmd!("insert.move-slide-up", "Move Slide Up", None, true),
@@ -1633,6 +1638,11 @@ impl PptxCommandSurface {
             | "tablelayout.col-right"
             | "tablelayout.delete-row"
             | "tablelayout.delete-column" => dispatch_table_layout(id, args, selection, session),
+            "tablelayout.merge"
+            | "tablelayout.split"
+            | "tablelayout.anchor-top"
+            | "tablelayout.anchor-middle"
+            | "tablelayout.anchor-bottom" => dispatch_table_cells(id, args, selection, session),
             "table.insert-row"
             | "table.delete-row"
             | "table.insert-column"
@@ -3009,6 +3019,185 @@ fn dispatch_table_layout(
                 _ => host
                     .delete_slide_column(slide, el, None, col.unwrap_or(0))
                     .map_err(|e| EditError::Other { message: e }),
+            }
+        },
+    )?;
+    Ok(())
+}
+
+/// The cells a Table Layout command names, 0-based: `cells` (a list of `[row, col]` pairs, which need not form a
+/// rectangle), or the rectangle between `fromRow`/`fromCol` and `toRow`/`toCol`, or the one cell `cellRow`/`cellCol`
+/// the caret is in. `None` when none is named. A cell outside the table is refused with `table_cell_range`.
+fn named_cells(
+    id: &str,
+    args: &Value,
+    rows: usize,
+    cols: usize,
+) -> Result<Option<Vec<(usize, usize)>>, EditError> {
+    let bad = |what: &str| {
+        EditError::refused(
+            "table_cell_range",
+            format!("{id}: {what} is not a row and column of this table."),
+        )
+    };
+    let index = |key: &str, count: usize| -> Result<Option<usize>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n < count)
+                .map(Some)
+                .ok_or_else(|| bad(&format!("`{key}`"))),
+        }
+    };
+    if let Some(list) = args.get("cells") {
+        let pairs = list.as_array().ok_or_else(|| bad("`cells`"))?;
+        let mut out = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            let at = pair
+                .as_array()
+                .filter(|p| p.len() == 2)
+                .and_then(|p| Some((p[0].as_u64()?, p[1].as_u64()?)))
+                .and_then(|(r, c)| Some((usize::try_from(r).ok()?, usize::try_from(c).ok()?)))
+                .filter(|(r, c)| *r < rows && *c < cols)
+                .ok_or_else(|| bad("a cell of `cells`"))?;
+            out.push(at);
+        }
+        return Ok(Some(out));
+    }
+    let corners = (
+        index("fromRow", rows)?,
+        index("fromCol", cols)?,
+        index("toRow", rows)?,
+        index("toCol", cols)?,
+    );
+    match corners {
+        (Some(r0), Some(c0), Some(r1), Some(c1)) => {
+            let (r0, r1) = (r0.min(r1), r0.max(r1));
+            let (c0, c1) = (c0.min(c1), c0.max(c1));
+            Ok(Some(
+                (r0..=r1)
+                    .flat_map(|r| (c0..=c1).map(move |c| (r, c)))
+                    .collect(),
+            ))
+        }
+        (None, None, None, None) => Ok(match (index("cellRow", rows)?, index("cellCol", cols)?) {
+            (Some(r), Some(c)) => Some(vec![(r, c)]),
+            (None, None) => None,
+            _ => return Err(bad("`cellRow` without `cellCol` (or the other way round)")),
+        }),
+        _ => Err(bad(
+            "a range without all of `fromRow`, `fromCol`, `toRow` and `toCol`",
+        )),
+    }
+}
+
+/// Table Layout's Merge Cells, Split Cells and the cell alignments, on the cells the command names (see
+/// [`named_cells`]). Merge needs the cells of a rectangle, Split the cell (`cellRow` / `cellCol`) and the `cols` and
+/// `rows` it is split into, the alignments the cells to align (the whole table when none are named). Each is one undo
+/// step, and a refusal changes nothing.
+fn dispatch_table_cells(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let slide = selection.slide_index;
+    let element_id = selection
+        .primary_id()
+        .filter(|sel| {
+            session.host.slide(slide).is_ok_and(|s| {
+                s.elements
+                    .iter()
+                    .any(|el| el.id == *sel && el.type_ == "table")
+            })
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            EditError::refused(
+                "table_not_selected",
+                "Click in a table cell or select a table first.",
+            )
+        })?;
+    let (rows, cols, all_cells) = session
+        .host
+        .slide(slide)
+        .ok()
+        .and_then(|s| s.elements.iter().find(|el| el.id == element_id))
+        .and_then(|el| el.table.as_ref())
+        .map(|t| {
+            let all: Vec<(usize, usize)> = t
+                .rows
+                .iter()
+                .enumerate()
+                .flat_map(|(r, row)| (0..row.cells.len()).map(move |c| (r, c)))
+                .collect();
+            (t.rows.len(), t.column_widths.len(), all)
+        })
+        .ok_or_else(|| EditError::refused("table_not_selected", "The table has no cells."))?;
+    let named = named_cells(id, args, rows, cols)?;
+    /// What the command does to the table, decided (and its arguments checked) before the edit opens.
+    enum CellsEdit {
+        Merge(Vec<(usize, usize)>),
+        Split((usize, usize), (u32, u32)),
+        Anchor(Vec<(usize, usize)>, CellAnchor),
+    }
+    let (kind, edit) = match id {
+        "tablelayout.merge" => {
+            let cells = named.filter(|c| !c.is_empty()).ok_or_else(|| {
+                EditError::refused("table_merge_single", "Select two or more cells to merge.")
+            })?;
+            (ChangeKind::Structure, CellsEdit::Merge(cells))
+        }
+        "tablelayout.split" => {
+            let size = |key: &str| -> Result<u32, EditError> {
+                args.get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        EditError::refused(
+                            "table_split_size",
+                            format!("{id}: `{key}` must be a whole number of at least 1."),
+                        )
+                    })
+            };
+            let split = (size("cols")?, size("rows")?);
+            let at = match named.as_deref() {
+                Some([at]) => *at,
+                _ => {
+                    return Err(EditError::refused(
+                        "table_cell_range",
+                        "Click in the merged cell to split first.",
+                    ))
+                }
+            };
+            (ChangeKind::Structure, CellsEdit::Split(at, split))
+        }
+        _ => {
+            let anchor = match id {
+                "tablelayout.anchor-top" => CellAnchor::Top,
+                "tablelayout.anchor-middle" => CellAnchor::Middle,
+                _ => CellAnchor::Bottom,
+            };
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Anchor(cells, anchor))
+        }
+    };
+    session.run(
+        id,
+        kind,
+        vec![EditScope::Workbook],
+        move |host| -> Result<(), EditError> {
+            let el = Some(element_id.as_str());
+            match &edit {
+                CellsEdit::Merge(cells) => host.merge_slide_cells(slide, el, cells).map(|_| ()),
+                CellsEdit::Split(at, size) => {
+                    host.split_slide_cell(slide, el, *at, *size).map(|_| ())
+                }
+                CellsEdit::Anchor(cells, anchor) => {
+                    host.anchor_slide_cells(slide, el, cells, *anchor)
+                }
             }
         },
     )?;

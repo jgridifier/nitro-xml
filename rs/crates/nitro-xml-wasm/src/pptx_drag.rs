@@ -245,7 +245,15 @@ impl PptxState {
         match self.hit_id(x, y) {
             Some(id) => {
                 let held = self.selected_ids.contains(&id);
-                if toggle {
+                // Shift+click in the selected table extends the range of cells (the page script picks it up); it does not
+                // toggle the table out of the selection as it would a shape.
+                let extends_cells =
+                    held && mods & MOD_SHIFT != 0
+                        && mods & (MOD_CTRL | MOD_META) == 0
+                        && self.pres.slide(self.active).is_ok_and(|s| {
+                            s.elements.iter().any(|e| e.id == id && e.type_ == "table")
+                        });
+                if toggle && !extends_cells {
                     if held {
                         self.selected_ids.retain(|s| s != &id);
                     } else {

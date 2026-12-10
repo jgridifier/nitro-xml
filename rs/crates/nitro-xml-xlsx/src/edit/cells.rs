@@ -159,6 +159,16 @@ pub fn refuse_in_pivot(
     crate::pivot::refuse_pivot_cell(sheet, row, col)
 }
 
+/// Excel (en-US) shows a typed year-first date (`2026-03-12`) as a short date, `3/12/2026`, not as typed.
+/// The input parser keeps the reference engine's `yyyy-mm-dd` (the differential corpus pins it), so the
+/// entry applies the format Excel gives.
+fn entry_date_format(num_fmt: String) -> String {
+    match num_fmt.strip_prefix("yyyy-mm-dd") {
+        Some(rest) => format!("m/d/yyyy{rest}"),
+        None => num_fmt,
+    }
+}
+
 /// Writes typed text into a cell without opening an undo step.
 pub fn write_input(
     host: &mut XlsxHost,
@@ -212,7 +222,10 @@ pub fn write_input(
         },
     );
 
-    let num_fmt_patch = parsed.num_fmt.filter(|_| format == "General");
+    let num_fmt_patch = parsed
+        .num_fmt
+        .map(entry_date_format)
+        .filter(|_| format == "General");
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
         let cell = ensure_cell(sheet, row, col);

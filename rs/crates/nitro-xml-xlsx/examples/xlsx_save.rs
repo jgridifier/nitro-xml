@@ -22,6 +22,8 @@ fn usage() -> ! {
 }
 
 fn main() {
+    // The roundtrip and edit-parity gates compare against the reference engine's fixed test clock.
+    let _clock = nitro_xml_xlsx::pin_harness_clock();
     let args: Vec<String> = env::args().skip(1).collect();
     let mut positional = Vec::new();
     let mut script: Option<String> = None;

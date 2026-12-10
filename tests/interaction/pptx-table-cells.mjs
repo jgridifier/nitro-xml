@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 /**
- * PowerPoint table cell editing on the built pptx-full demo (Chromium), #1211 slice 2: click selects a cell, typing replaces
- * its text, double-click / F2 edit it, Tab and Shift+Tab move (Tab in the last cell adds a row), Esc leaves the cell with
- * the table selected, Undo restores text and cell, and a merged cell refuses with a message.
+ * PowerPoint table behaviour on the built pptx-full demo (Chromium), #1211: a click puts the caret at the click point in the
+ * cell (Shift+click, Shift+arrows, a drag, a double-click select text inside it), a click on the table's frame selects the
+ * table, typing on a table with no cell picked does nothing, Tab and Shift+Tab move to the next and previous cell and select
+ * its text (Tab in the last cell adds a row), Esc leaves the cell with the table selected, F2 edits a cell, Undo restores text
+ * and caret, a cell of one space is a cell of text and not an empty one, a merged cell refuses with a message, and
+ * Insert > Table opens a columns x rows grid picker (mouse and keyboard) and an "Insert Table..." dialog.
  * Run: node tests/interaction/pptx-table-cells.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
 import { createServer } from 'node:http';
@@ -126,6 +129,8 @@ const cellTexts = (xml) =>
 
 try {
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+	// A locator that never resolves reports itself after 15 s, not 30 (a failing step should fail, not hang the stage).
+	page.setDefaultTimeout(15_000);
 	const pageErrors = [];
 	page.on('pageerror', (e) => pageErrors.push(String(e)));
 	await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -134,13 +139,14 @@ try {
 		return e && e.readonly === false && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
 	}, null, { timeout: 60_000 });
 	// The demo is still opening its sample: the slide paints before the "Opening..." veil is lifted and before the open is
-	// finished (the document name is set last). A load or click now lands on the veil, or on the error the sample's open
-	// reports when this test replaces its deck under it. Wait for the open to finish.
-	await page.waitForFunction(() => {
+	// finished (the document name is set last). A load or click now lands on the veil (`div.drop`), or on the error the
+	// sample's open reports when this test replaces its deck under it. Wait for the open to finish.
+	const veilGone = () => {
 		const veil = document.querySelector('.over');
 		const name = document.querySelector('[data-doc]');
-		return !!veil && veil.hidden && !!name && name.textContent === 'deck.pptx';
-	}, null, { timeout: 60_000 });
+		return !!veil && veil.hidden && [...document.querySelectorAll('div.drop')].every((d) => d.getClientRects().length === 0) && !!name && name.textContent === 'deck.pptx';
+	};
+	await page.waitForFunction(veilGone, null, { timeout: 60_000 });
 	const errors = [];
 	await page.exposeFunction('__nxErr', (m) => errors.push(m));
 	await page.evaluate(() => document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__nxErr(String((e.detail && e.detail.code) || (e.detail && e.detail.message) || e.detail))));
@@ -153,6 +159,11 @@ try {
 			await document.querySelector('nitro-pptx').loadBuffer(u8.buffer, n);
 		}, [bytes.toString('base64'), name]);
 		await until(() => page.evaluate(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('td[data-row-index="1"][data-cell-index="0"]')));
+		// No veil over the slide (a click would land on `div.drop`) before the next press.
+		await page.waitForFunction(() => {
+			const veil = document.querySelector('.over');
+			return !!veil && veil.hidden && [...document.querySelectorAll('div.drop')].every((d) => d.getClientRects().length === 0);
+		}, null, { timeout: 60_000 });
 	};
 	const td = (r, c) => `td[data-row-index="${r}"][data-cell-index="${c}"]`;
 	const rect = (sel) =>
@@ -162,6 +173,7 @@ try {
 			const r = n.getBoundingClientRect();
 			return { x: r.x, y: r.y, w: r.width, h: r.height };
 		}, sel);
+	const inSlide = (sel) => page.evaluate((s) => !!document.querySelector('nitro-pptx').shadowRoot.querySelector(s), sel);
 	const barrier = () => page.evaluate(() => document.querySelector('nitro-pptx').getContent());
 	const saved = async () => zipEntries(Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save()))));
 	const slideXml = async () => {
@@ -169,11 +181,7 @@ try {
 		return (await saved())['ppt/slides/slide1.xml']().toString('utf8');
 	};
 	const texts = async () => cellTexts(await slideXml());
-	const sameCell = async (r, c) => {
-		const box = await rect('[data-testid="table-cell-selected"]');
-		const cell = await rect(td(r, c));
-		return !!box && !!cell && Math.abs(box.x - cell.x) < 2 && Math.abs(box.y - cell.y) < 2 && Math.abs(box.w - cell.w) < 3 && Math.abs(box.h - cell.h) < 3;
-	};
+	const textsAre = (want) => async () => JSON.stringify(await texts()) === JSON.stringify(want);
 	const caretIn = (r, c) =>
 		page.evaluate(([row, col]) => {
 			const sr = document.querySelector('nitro-pptx').shadowRoot;
@@ -185,6 +193,19 @@ try {
 			return b.left >= t.left - 1 && b.right <= t.right + 1 && b.top >= t.top - 1 && b.bottom <= t.bottom + 1;
 		}, [r, c]);
 	const caretHidden = () => page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[part="pptx-caret"]').style.display === 'none');
+	/** The selection highlight rectangles drawn inside cell (r, c): its text is selected. */
+	const highlightIn = (r, c) =>
+		page.evaluate(([row, col]) => {
+			const sr = document.querySelector('nitro-pptx').shadowRoot;
+			const cell = sr.querySelector(`td[data-row-index="${row}"][data-cell-index="${col}"]`);
+			const t = cell.getBoundingClientRect();
+			return [...sr.querySelectorAll('.nxph-r')].some((n) => {
+				const b = n.getBoundingClientRect();
+				return b.width > 0 && b.left >= t.left - 1 && b.right <= t.right + 1 && b.top >= t.top - 1 && b.bottom <= t.bottom + 1;
+			});
+		}, [r, c]);
+	/** The caret is in cell (r, c): shown there, or its text is selected (a selection hides the caret bar). */
+	const inCell = async (r, c) => (await caretIn(r, c)) || (await highlightIn(r, c));
 	const message = () => page.evaluate(() => {
 		const n = document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-testid="table-cell-message"]');
 		return n && !n.hidden ? n.textContent : '';
@@ -209,6 +230,19 @@ try {
 		});
 		return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
 	};
+	/** The text of cell (r, c): its box, and the x of the boundary before character `k` (0 = its left edge). */
+	const textBox = async (r, c) => {
+		await centre(`${td(r, c)} span`);
+		return rect(`${td(r, c)} span`);
+	};
+	const boundaryX = (r, c, k) =>
+		page.evaluate(([row, col, at]) => {
+			const sp = document.querySelector('nitro-pptx').shadowRoot.querySelector(`td[data-row-index="${row}"][data-cell-index="${col}"] span`);
+			const rng = document.createRange();
+			rng.setStart(sp.firstChild, at);
+			rng.setEnd(sp.firstChild, at);
+			return rng.getBoundingClientRect().left;
+		}, [r, c, k]);
 	/** What the click point lands on, for a failure message that says why a click did nothing. */
 	const probe = (pt) =>
 		page.evaluate(([x, y]) => {
@@ -216,134 +250,328 @@ try {
 			const top = sr.elementFromPoint(x, y);
 			return JSON.stringify({ x, y, viewport: [innerWidth, innerHeight], scroll: [scrollX, scrollY], top: top && `${top.localName}.${top.className}`, cell: top && !!top.closest('td') });
 		}, [pt.x, pt.y]);
+	const FIXTURE = [['Name', 'Value'], ['Alpha', '42']];
+	/** Undo until the table holds the fixture texts again. */
+	const undoTo = async (want, why) => {
+		await page.keyboard.press('Control+z');
+		check(await until(textsAre(want)), why);
+	};
 
 	// ---- a deck with a formatted table ----
 	await open(DECK, 'table.pptx');
 	const original = await slideXml();
-	check(JSON.stringify(cellTexts(original)) === '[["Name","Value"],["Alpha","42"]]', `the fixture table is not what the test expects: ${JSON.stringify(cellTexts(original))}`);
+	check(JSON.stringify(cellTexts(original)) === JSON.stringify(FIXTURE), `the fixture table is not what the test expects: ${JSON.stringify(cellTexts(original))}`);
 
-	// Click selects the cell; typing replaces its text.
-	let p = await centre(td(1, 0));
-	await page.mouse.click(p.x, p.y);
-	// Catches: a click on a table cell selecting only the table, so the cell the next keys act on is unknown (and unseen).
-	check(await until(() => sameCell(1, 0)), `a click on a cell did not select that cell: ${await probe(p)} ${pageErrors}`);
-	check((await selection()).shapeId, 'the click did not select the table');
-	await page.keyboard.type('Z');
-	// Catches: typing on a selected cell appending to its text or being refused, instead of replacing it as PowerPoint does.
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Z","42"]]'), `typing over a selected cell: ${JSON.stringify(await texts())}`);
+	// A click puts the caret at the click point, in the cell: the left edge of "Alpha".
+	let box = await textBox(1, 0);
+	let at = { x: box.x + 1, y: box.y + box.h / 2 };
+	await page.mouse.click(at.x, at.y);
+	// Catches: a click on a cell selecting the whole cell (or only the table) instead of putting the caret in it.
+	check(await until(() => caretIn(1, 0)), `a click did not put the caret in the cell: ${await probe(at)} ${pageErrors}`);
+	check(!(await inSlide('[data-testid="table-cell-selected"]')), 'a clicked cell shows as selected as a whole');
+	check(!!(await selection()).shapeId, 'the click did not select the table');
+	await page.keyboard.type('Q');
+	// Catches: the caret landing at the end of the cell text (or replacing it) wherever the click was.
+	check(await until(textsAre([['Name', 'Value'], ['QAlpha', '42']])), `typing after a click at the start of "Alpha": ${JSON.stringify(await texts())}`);
 	let xml = await slideXml();
 	// Catches: the cell write-back rebuilding the cell bare, so it loses its 12pt size, its colour and its margins.
-	check(xml.includes('<a:rPr dirty="0" lang="en-US" sz="1200"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:rPr><a:t>Z</a:t>'), 'the edited run lost its run properties');
+	check(xml.includes('<a:rPr dirty="0" lang="en-US" sz="1200"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:rPr><a:t>QAlpha</a:t>'), 'the edited run lost its run properties');
 	check(xml.split('marT="45720"').length - 1 === 4, 'a cell edit changed the cell properties of the table');
-	// Undo restores the text and the selected cell.
-	await page.keyboard.press('Control+z');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","42"]]'), 'Undo did not restore the cell text');
-	// Catches: Undo restoring the text but not the selected cell (the next typed key lands nowhere, or replaces nothing).
-	check(await until(() => sameCell(1, 0)), 'Undo did not restore the selected cell');
-	await page.keyboard.type('Y');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Y","42"]]'), 'typing after Undo did not replace the restored cell');
-	await page.keyboard.press('Control+z');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","42"]]'), 'second Undo did not restore the cell text');
+	await undoTo(FIXTURE, 'Undo did not restore the cell text');
+	check(await until(() => caretIn(1, 0)), 'Undo did not put the caret back in the cell');
 
-	// Double-click edits the cell with the caret at the point clicked (here past the end of "42").
-	await centre(`${td(1, 1)} span`); // scrolls the text into view
-	const t11 = await rect(`${td(1, 1)} span`);
-	await page.mouse.dblclick(t11.x + t11.w - 0.5, t11.y + t11.h / 2);
-	// Catches: a double-click selecting a word, or the whole cell, instead of putting the caret in the cell.
-	check(await until(() => caretIn(1, 1)), 'a double-click did not put the caret in the cell');
-	check(!(await rect('[data-testid="table-cell-selected"]')), 'a double-clicked cell still shows as selected as a whole');
+	// A click between "Al" and "pha".
+	at = { x: await boundaryX(1, 0, 2), y: box.y + box.h / 2 };
+	await page.mouse.click(at.x, at.y);
+	await page.keyboard.type('-');
+	check(await until(textsAre([['Name', 'Value'], ['Al-pha', '42']])), `typing after a click in the middle of "Alpha": ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (middle click)');
+
+	// A click past the end of the text goes to its end.
+	at = { x: box.x + box.w + 3, y: box.y + box.h / 2 };
+	await page.mouse.click(at.x, at.y);
+	await page.keyboard.type('Z');
+	check(await until(textsAre([['Name', 'Value'], ['AlphaZ', '42']])), `typing after a click past the end of "Alpha": ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (end click)');
+
+	// Shift+click extends the selection inside the cell.
+	await page.mouse.click(box.x + 1, box.y + box.h / 2);
+	check(await until(() => caretIn(1, 0)), 'the click at the start did not put the caret in the cell');
+	await page.keyboard.down('Shift');
+	await page.mouse.click(box.x + box.w + 3, box.y + box.h / 2);
+	await page.keyboard.up('Shift');
+	check(await until(() => highlightIn(1, 0)), 'Shift+click did not select text in the cell');
+	await page.keyboard.type('W');
+	// Catches: Shift+click dropping the cell for the table (or selecting nothing), so the typed letter lands elsewhere.
+	check(await until(textsAre([['Name', 'Value'], ['W', '42']])), `typing over a Shift+click selection: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (Shift+click)');
+
+	// Shift+Arrow extends it too.
+	await page.mouse.click(box.x + 1, box.y + box.h / 2);
+	check(await until(() => caretIn(1, 0)), 'the click before Shift+Arrow did not put the caret in the cell');
+	await page.keyboard.press('Shift+ArrowRight');
+	await page.keyboard.press('Shift+ArrowRight');
+	await page.keyboard.type('X');
+	check(await until(textsAre([['Name', 'Value'], ['Xpha', '42']])), `typing over a Shift+Arrow selection: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (Shift+Arrow)');
+
+	// A drag along the text selects it.
+	await page.mouse.move(box.x + 1, box.y + box.h / 2);
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.w + 3, box.y + box.h / 2, { steps: 6 });
+	await page.mouse.up();
+	await page.keyboard.type('D');
+	// Catches: a drag in a cell moving the table (or selecting nothing) instead of selecting the cell's text.
+	check(await until(textsAre([['Name', 'Value'], ['D', '42']])), `typing over a dragged selection: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (drag)');
+
+	// A double-click selects the word.
+	await page.mouse.dblclick(box.x + box.w / 2, box.y + box.h / 2);
+	await page.keyboard.type('Y');
+	check(await until(textsAre([['Name', 'Value'], ['Y', '42']])), `typing over a double-clicked word: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (double-click)');
+
+	// A click on the table's frame selects the table: no caret, and typing does nothing to any cell.
+	const slide = await rect('[aria-roledescription=slide]');
+	await page.mouse.click(slide.x + slide.w - 8, slide.y + slide.h - 8);
+	check(await until(async () => !(await selection()).shapeId), 'a click on the empty slide did not clear the selection');
+	const frame = await rect('[data-pptx-kind="table"]');
+	await page.mouse.click(frame.x + 2, frame.y + frame.h / 2);
+	// Catches: a click on the frame putting the caret into a cell (or doing nothing), instead of selecting the table.
+	check(await until(async () => !!(await selection()).shapeId), `a click on the table's frame did not select the table: ${JSON.stringify(await selection())}`);
+	check(await caretHidden(), 'a click on the table frame left a caret showing');
+	const tableId = (await selection()).shapeId;
+	const errsTyping = errors.length;
+	await page.keyboard.type('kz');
+	await page.keyboard.press('Enter');
+	await barrier();
+	// Catches: typing on a table selected as a whole silently editing cell (0,0), a cell nobody picked.
+	check(JSON.stringify(await texts()) === JSON.stringify(FIXTURE), `typing on a table with no cell picked edited a cell: ${JSON.stringify(await texts())}`);
+	check(errors.length === errsTyping, `typing on a selected table raised error events: ${errors.slice(errsTyping)}`);
+	check((await selection()).shapeId === tableId, 'typing on a selected table dropped the table selection');
+	check(await caretHidden(), 'typing on a selected table started a caret');
+
+	// Tab from the whole table goes to the first cell and selects its text.
+	await page.keyboard.press('Tab');
+	check(await until(() => inCell(0, 0)), 'Tab on a selected table did not go to the first cell');
+	check(await until(() => highlightIn(0, 0)), 'Tab did not select the text of the first cell');
+	await page.keyboard.type('N');
+	check(await until(textsAre([['N', 'Value'], ['Alpha', '42']])), `typing after Tab replaces the cell's text: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the first cell');
+
+	// Esc leaves the cell: the table stays selected, no caret, and typing still does nothing.
+	box = await textBox(1, 1);
+	await page.mouse.click(box.x + box.w + 3, box.y + box.h / 2);
+	check(await until(() => caretIn(1, 1)), 'a click on the last cell did not put the caret in it');
 	await page.keyboard.type('5');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","425"]]'), `typing after a double-click: ${JSON.stringify(await texts())}`);
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '425']])), `typing at the end of "42": ${JSON.stringify(await texts())}`);
 	await page.keyboard.press('Backspace');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","42"]]'), 'Backspace in a cell did not delete a character');
+	check(await until(textsAre(FIXTURE)), 'Backspace in a cell did not delete a character');
 	await page.keyboard.press('Home');
 	await page.keyboard.type('1');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","142"]]'), 'Home then typing did not insert at the start of the cell');
-
-	// Esc leaves the cell: the table stays selected, the cell is selected as a whole, typing replaces its text.
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '142']])), 'Home then typing did not insert at the start of the cell');
 	await page.keyboard.press('Escape');
 	// Catches: Esc dropping the table selection, or leaving the caret blinking in the cell.
-	check(await until(() => sameCell(1, 1)), 'Esc did not leave the cell selected');
-	check(await caretHidden(), 'the caret still shows after Esc');
-	const tableId = (await selection()).shapeId;
-	check(!!tableId, 'Esc dropped the table selection');
-	// F2 edits the last clicked cell, the caret at its end.
+	check(await until(() => caretHidden()), 'the caret still shows after Esc');
+	check((await selection()).shapeId === tableId, 'Esc dropped the table selection');
+	await page.keyboard.type('v');
+	await barrier();
+	check(JSON.stringify(await texts()) === JSON.stringify([['Name', 'Value'], ['Alpha', '142']]), `typing after Esc edited the cell it left: ${JSON.stringify(await texts())}`);
+	// F2 edits the last cell, the caret at its end.
 	await page.keyboard.press('F2');
 	check(await until(() => caretIn(1, 1)), 'F2 did not put the caret in the cell');
 	await page.keyboard.type('7');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","1427"]]'), `F2 then typing: ${JSON.stringify(await texts())}`);
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '1427']])), `F2 then typing: ${JSON.stringify(await texts())}`);
 	// Enter makes a new paragraph in the cell.
 	await page.keyboard.press('Enter');
 	await page.keyboard.type('8');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","1427\\n8"]]'), `Enter in a cell: ${JSON.stringify(await texts())}`);
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '1427\n8']])), `Enter in a cell: ${JSON.stringify(await texts())}`);
 	await page.keyboard.press('Control+z');
 	// The typing run (7, Enter, 8) is one undo step, as in a text box; the caret is back in the cell.
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","142"]]'), `Undo after 7, Enter and 8: ${JSON.stringify(await texts())}`);
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '142']])), `Undo after 7, Enter and 8: ${JSON.stringify(await texts())}`);
 	check(await until(() => caretIn(1, 1)), 'Undo of the typing run did not put the caret back in the cell');
-	await page.keyboard.type('7');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","1427"]]'), `typing after the Undo: ${JSON.stringify(await texts())}`);
+	// Then the "1", the Backspace and the "5" are one step each.
+	for (const want of ['42', '425', '42']) {
+		await page.keyboard.press('Control+z');
+		check(await until(textsAre([['Name', 'Value'], ['Alpha', want]])), `Undo of the earlier typing: wanted ${want}, got ${JSON.stringify(await texts())}`);
+	}
 
 	// Tab and Shift+Tab move between cells and select their text.
-	p = await centre(td(0, 0));
-	await page.mouse.click(p.x, p.y);
-	check(await until(() => sameCell(0, 0)), 'the click on the first cell did not select it');
+	box = await textBox(0, 0);
+	await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
+	check(await until(() => caretIn(0, 0)), 'the click on the first cell did not put the caret in it');
 	await page.keyboard.press('Tab');
 	// Catches: Tab leaving the table (focus) or demoting a paragraph, instead of going to the next cell.
-	check(await until(() => sameCell(0, 1)), 'Tab did not select the next cell');
+	check(await until(() => inCell(0, 1)), 'Tab did not go to the next cell');
+	// Catches: Tab moving the caret to the next cell without selecting its text (the typed letter would append to "Value").
+	check(await until(() => highlightIn(0, 1)), 'Tab did not select the text of the next cell');
+	await page.keyboard.type('T');
+	check(await until(textsAre([['Name', 'T'], ['Alpha', '42']])), `typing after Tab: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell after Tab and typing');
 	await page.keyboard.press('Tab');
-	check(await until(() => sameCell(1, 0)), 'Tab at the end of a row did not wrap to the next row');
+	check(await until(() => inCell(1, 0)), 'Tab at the end of a row did not wrap to the next row');
 	await page.keyboard.press('Shift+Tab');
-	check(await until(() => sameCell(0, 1)), 'Shift+Tab did not go back to the previous row');
+	check(await until(() => inCell(0, 1)), 'Shift+Tab did not go back to the previous row');
+	await page.keyboard.press('Shift+Tab');
+	check(await until(() => inCell(0, 0)), 'Shift+Tab did not go to the previous cell');
+	check(await until(() => highlightIn(0, 0)), 'Shift+Tab did not select the text of the previous cell');
+	await page.keyboard.type('S');
+	check(await until(textsAre([['S', 'Value'], ['Alpha', '42']])), `typing after Shift+Tab: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell after Shift+Tab and typing');
 
 	// Tab in the last cell adds a row (as one undo step), copying the last row's cell properties and height.
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('Tab');
-	check(await until(() => sameCell(1, 1)), 'Tab did not reach the last cell');
+	box = await textBox(1, 1);
+	await page.mouse.click(box.x + box.w + 3, box.y + box.h / 2);
+	check(await until(() => caretIn(1, 1)), 'the click on the last cell did not put the caret in it');
 	const rowsBefore = (await texts()).length;
 	await page.keyboard.press('Tab');
 	// Catches: Tab in the last cell doing nothing, or adding a row that is not the last row's style.
 	check(await until(async () => (await texts()).length === rowsBefore + 1), 'Tab in the last cell did not add a row');
-	check(await until(() => sameCell(2, 0)), 'Tab in the last cell did not select the first cell of the new row');
+	check(await until(() => caretIn(2, 0)), 'Tab in the last cell did not put the caret in the first cell of the new row');
 	xml = await slideXml();
 	check(xml.split('<a:tr h="457200"').length - 1 === 3, 'the added row does not have the last row\'s height');
 	check(xml.split('marT="45720"').length - 1 === 6, `the added row's cells do not have the last row's cell properties: ${xml.slice(xml.lastIndexOf('<a:tr'))}`);
+	// An empty cell is the painter's stand-in; a cell holding one space is a cell of text, in the DOM and for the caret.
+	check(await inSlide(`${td(2, 0)} [data-pptx-empty-cell]`), 'an empty cell is not marked as the painter\'s empty-cell stand-in');
+	await page.keyboard.type(' ');
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '42'], [' ', '']])), `typing a space in the new cell: ${JSON.stringify(await texts())}`);
+	// Catches: a cell holding one space painting the empty-cell stand-in, which the caret code reads as no text.
+	check(await until(async () => !(await inSlide(`${td(2, 0)} [data-pptx-empty-cell]`))), 'a cell holding one space looks like an empty cell in the DOM');
+	// Catches: the caret code reading a one-space cell as empty, so the caret sits at the cell's left edge, before the space.
+	const caretLeft = () => page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[part="pptx-caret"]').getBoundingClientRect().left);
+	check(await until(async () => Math.abs((await caretLeft()) - (await boundaryX(2, 0, 1))) < 1.5), `the caret in a one-space cell is not after the space: caret ${await caretLeft()}, end of the space ${await boundaryX(2, 0, 1)}`);
+	await page.keyboard.type('a');
+	// Catches: the caret treating a one-space cell as empty, so the next letter lands before the space.
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '42'], [' a', '']])), `typing after a space in a cell: ${JSON.stringify(await texts())}`);
+	await page.keyboard.press('Backspace');
+	await page.keyboard.press('Backspace');
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '42'], ['', '']])), `Backspace over "a" and the space: ${JSON.stringify(await texts())}`);
+	check(await until(() => inSlide(`${td(2, 0)} [data-pptx-empty-cell]`)), 'a cell emptied again is not marked as empty');
 	await page.keyboard.type('n');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","1427"],["n",""]]'), `typing in the new row: ${JSON.stringify(await texts())}`);
+	check(await until(textsAre([['Name', 'Value'], ['Alpha', '42'], ['n', '']])), `typing in the new row: ${JSON.stringify(await texts())}`);
 	xml = await slideXml();
 	check(xml.includes('sz="1200"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:rPr><a:t>n</a:t>') || /sz="1200"[^>]*>(<a:[^>]*>)*<a:t>n<\/a:t>/.test(xml), 'text typed into the new row lost the last row\'s text size');
-	await page.keyboard.press('Control+z');
-	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","1427"],["",""]]'), 'Undo did not take back the typed letter');
-	await page.keyboard.press('Control+z');
+	// Undo takes back the letter, the Backspaces, the letters typed, then the row (each run of one kind is one step).
+	for (let n = 0; n < 4 && (await texts()).length > rowsBefore; n++) {
+		await page.keyboard.press('Control+z');
+		await barrier();
+	}
 	// Catches: the added row needing two undo steps (the row and its cells), or Undo leaving the caret in a cell that is gone.
-	check(await until(async () => (await texts()).length === rowsBefore), 'one more Undo did not remove the added row');
+	check(await until(async () => (await texts()).length === rowsBefore), `Undo did not remove the added row: ${JSON.stringify(await texts())}`);
 	check(await until(() => caretIn(1, 1)), 'Undo of the added row did not put the caret back in the last cell');
 	await page.keyboard.press('Control+y');
 	check(await until(async () => (await texts()).length === rowsBefore + 1), 'Redo did not bring the row back');
 
 	check(errors.length === 0, `error events during normal editing: ${errors}`);
 
+	// ---- Insert > Table: a columns x rows grid picker ----
+	await open(DECK, 'picker.pptx');
+	const rowsOf = async () => ((await slideXml()).match(/<a:tr[ >]/g) || []).length;
+	const colsOf = async () => ((await slideXml()).match(/<a:gridCol[ >]/g) || []).length;
+	const tableCount = async () => ((await slideXml()).match(/<a:tbl>/g) || []).length;
+	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
+	const tableBtn = page.getByRole('button', { name: 'Insert a table' });
+	const picker = page.locator('[data-testid="table-picker"]');
+	const label = page.locator('[data-testid="table-picker-label"]');
+	const cell = (c, r) => page.locator(`[data-testid="table-picker-cell-${c}x${r}"]`);
+	const lit = () => page.locator('[data-testid="table-picker-grid"] [data-on]').count();
+	// Catches: a table the picker inserts changing the document before a size is chosen.
+	check((await tableCount()) === 1 && (await rowsOf()) === 2 && (await colsOf()) === 2, 'the fixture does not start with one 2 x 2 table');
+
+	// Mouse: hover highlights a block and names it; a click inserts that size, selected.
+	await tableBtn.click();
+	check(await until(() => picker.isVisible()), 'the Table button did not open the grid picker');
+	check((await picker.locator('[data-testid="table-picker-dialog"]').textContent()) === 'Insert Table...', 'the picker has no "Insert Table..." item under the grid');
+	await cell(4, 3).hover();
+	// Catches: hover highlighting the wrong block, or the label not naming the size (columns x rows, as Office does).
+	check(await until(async () => (await label.textContent()) === '4 x 3 Table'), `the label for 4 columns and 3 rows reads ${JSON.stringify(await label.textContent())}`);
+	check((await lit()) === 12, `hovering 4 x 3 highlighted ${await lit()} cells`);
+	await cell(2, 1).hover();
+	check(await until(async () => (await label.textContent()) === '2 x 1 Table'), 'the label did not follow the hover back to 2 x 1');
+	check((await lit()) === 2, `hovering 2 x 1 highlighted ${await lit()} cells`);
+	await cell(4, 3).click();
+	check(await until(async () => (await tableCount()) === 2), 'a click on the grid did not insert a table');
+	// Catches: the picker's N x M being ignored (always 2 x 2), or rows and columns swapped.
+	check((await rowsOf()) === 2 + 3 && (await colsOf()) === 2 + 4, `the 4 x 3 table has ${(await rowsOf()) - 2} rows and ${(await colsOf()) - 2} columns`);
+	check(!(await picker.isVisible()), 'the picker stayed open after an insert');
+	check(await until(async () => !!(await selection()).shapeId && (await selection()).shapeId !== tableId), 'the inserted table is not the selection');
+
+	// Keyboard: Enter opens the picker with the grid focused; the arrows grow and shrink; Enter inserts; Esc closes.
+	await tableBtn.focus();
+	await page.keyboard.press('Enter');
+	check(await until(() => picker.isVisible()), 'Enter on the Table button did not open the picker');
+	check(await until(async () => (await label.textContent()) === '1 x 1 Table'), `the keyboard picker starts at ${JSON.stringify(await label.textContent())}`);
+	for (const key of ['ArrowRight', 'ArrowRight', 'ArrowDown']) await page.keyboard.press(key);
+	check(await until(async () => (await label.textContent()) === '3 x 2 Table'), `Right, Right, Down gave ${JSON.stringify(await label.textContent())}`);
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('ArrowUp');
+	// Catches: an arrow growing without limit, or shrinking past one cell.
+	check(await until(async () => (await label.textContent()) === '2 x 1 Table'), `Left, Up gave ${JSON.stringify(await label.textContent())}`);
+	for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowUp']) await page.keyboard.press(key);
+	check((await label.textContent()) === '1 x 1 Table', `shrinking past one cell gave ${JSON.stringify(await label.textContent())}`);
+	for (let n = 0; n < 12; n++) await page.keyboard.press('ArrowRight');
+	for (let n = 0; n < 10; n++) await page.keyboard.press('ArrowDown');
+	check((await label.textContent()) === '10 x 8 Table', `growing past the grid gave ${JSON.stringify(await label.textContent())}`);
+	for (let n = 0; n < 7; n++) await page.keyboard.press('ArrowLeft');
+	for (let n = 0; n < 5; n++) await page.keyboard.press('ArrowUp');
+	check((await label.textContent()) === '3 x 3 Table', `Left x7 and Up x5 gave ${JSON.stringify(await label.textContent())}`);
+	await page.keyboard.press('Enter');
+	check(await until(async () => (await tableCount()) === 3), 'Enter in the picker did not insert a table');
+	check((await rowsOf()) === 2 + 3 + 3 && (await colsOf()) === 2 + 4 + 3, 'the 3 x 3 table from the keyboard has the wrong size');
+	check(!(await picker.isVisible()), 'the picker stayed open after Enter');
+	await tableBtn.focus();
+	await page.keyboard.press('Enter');
+	check(await until(() => picker.isVisible()), 'the picker did not open the second time');
+	await page.keyboard.press('Escape');
+	// Catches: Esc leaving the picker open, or inserting.
+	check(await until(async () => !(await picker.isVisible())), 'Esc did not close the picker');
+	check((await tableCount()) === 3, 'Esc inserted a table');
+	check(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Insert a table'), 'focus did not return to the Table button after Esc');
+
+	// "Insert Table..." opens a rows and columns dialog.
+	await tableBtn.click();
+	await picker.locator('[data-testid="table-picker-dialog"]').click();
+	const dialog = page.locator('[data-testid="table-dialog"]');
+	check(await until(() => dialog.isVisible()), 'the "Insert Table..." item did not open the dialog');
+	check(!(await picker.isVisible()), 'the picker stayed open under the dialog');
+	await page.locator('[data-testid="table-dialog-cols"]').fill('0');
+	await page.locator('[data-testid="table-dialog-ok"]').click();
+	// Catches: a size of zero being clamped into a table instead of refused with a message.
+	check(await until(async () => /whole number/.test((await dialog.locator('[data-e]').textContent()) || '')), 'a size of 0 columns showed no message');
+	check((await tableCount()) === 3, 'a refused size inserted a table');
+	await page.locator('[data-testid="table-dialog-cols"]').fill('6');
+	await page.locator('[data-testid="table-dialog-rows"]').fill('4');
+	await page.keyboard.press('Enter');
+	check(await until(async () => (await tableCount()) === 4), 'Enter in the dialog did not insert a table');
+	check((await rowsOf()) === 2 + 3 + 3 + 4 && (await colsOf()) === 2 + 4 + 3 + 6, 'the dialog\'s 6 x 4 table has the wrong size');
+	check(!(await dialog.isVisible().catch(() => false)), 'the dialog stayed open after OK');
+	await page.keyboard.press('Control+z');
+	check(await until(async () => (await tableCount()) === 3), 'Undo did not take the dialog table back out in one step');
+	check(errors.length === 0, `error events from the table picker: ${errors}`);
+
 	// ---- a table of merged cells refuses, with a message and an error event ----
 	await open(mergedDeck(), 'merged.pptx');
 	const mergedXml = await slideXml();
 	const errs0 = errors.length;
-	p = await centre(td(0, 0));
-	await page.mouse.click(p.x, p.y);
-	check(await until(() => sameCell(0, 0)), 'a click on a merged cell did not select it');
+	box = await textBox(0, 0);
+	await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
+	check(await until(() => caretIn(0, 0)), 'a click on a merged cell did not put the caret in it');
 	await page.keyboard.type('x');
 	// Catches: typing into a merged cell being a silent no-op, or an uncaught page error.
 	check(await until(async () => /merged/i.test(await message())), `typing into a merged cell showed no message: ${JSON.stringify(await message())}`);
 	check(await until(() => errors.length > errs0), 'typing into a merged cell raised no error event');
 	check(errors.slice(errs0).every((c) => c === 'table_cell_merged'), `the refusal has the wrong code: ${errors.slice(errs0)}`);
 	check((await slideXml()) === mergedXml, 'typing into a merged cell changed the file');
-	check(await sameCell(0, 0), 'a refused key dropped the cell selection');
-	check((await selection()).shapeId === tableId || !!(await selection()).shapeId, 'a refused key dropped the table selection');
-	// The same for F2 + typing, and for Tab past the last cell (it would add a row beside a merged one).
+	check(!!(await selection()).shapeId, 'a refused key dropped the table selection');
 	await page.keyboard.press('Escape');
 	await page.keyboard.press('Control+b');
 	// Catches: Bold on a table throwing a rolled-back text_body_missing, or doing nothing silently.
 	check(await until(async () => /format/i.test(await message())), `Bold on a table showed no message: ${JSON.stringify(await message())}`);
+	// Tab in a merged table goes cell to cell; Tab past the last cell would add a row beside a merged one, and is refused.
 	await page.keyboard.press('Tab');
-	check(await until(() => sameCell(1, 0)), 'Tab in a merged table did not go to the next cell');
+	check(await until(() => inCell(0, 0)), 'Tab on a merged table did not go to its first cell');
+	await page.keyboard.press('Tab');
+	check(await until(() => inCell(1, 0)), 'Tab in a merged table did not go to the next cell');
 	const rows = (await texts()).length;
 	await page.keyboard.press('Tab');
 	check(await until(async () => /merged/i.test(await message())), `Tab past a merged last row showed no message: ${JSON.stringify(await message())}`);
@@ -360,4 +588,4 @@ if (failures.length) {
 	console.error('FAIL pptx table cells:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx table cells: click selects, typing replaces, double-click / F2 edit, Tab moves and adds a row, Esc leaves, Undo restores text and cell, merged cells refuse with a message');
+console.log('ok pptx table cells: click puts the caret at the click point, Shift+click / Shift+arrows / drag / double-click select in the cell, the frame selects the table, typing on a selected table does nothing, Tab selects the next cell\'s text and adds a row at the end, Esc leaves, a one-space cell is text, Undo restores, merged cells refuse, the Insert > Table grid and dialog');

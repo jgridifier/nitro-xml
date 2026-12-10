@@ -194,6 +194,16 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
             return MappedCommand::Unmapped
         }
+        // Formulas tab: Insert Function, Name Manager and Define Name open the loader's dialogs (their OK sends
+        // `host-insert-function` or `defineName`), the two traces select cells, Calculate Now is run by
+        // `EditorSession::dispatch_chrome` and F4's Repeat by the wasm dispatcher before this map.
+        "formulas.insert-function"
+        | "formulas.name-manager"
+        | "formulas.define-name"
+        | "formulas.trace-precedents"
+        | "formulas.trace-dependents"
+        | "formulas.calculate-now"
+        | "edit.repeat" => return MappedCommand::Unmapped,
         // Insert / Edit Note open the loader's note box, whose commit sends `setNote`.
         "review.new-note" | "review.edit-note" => return MappedCommand::Unmapped,
         "review.delete-note" => {
@@ -278,7 +288,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             );
         }
         // View > Show: flip the active sheet's gridlines / headings / formulas flag.
-        "view.gridlines" | "view.headings" | "view.formulas" => {
+        // Formulas > Show Formulas (Ctrl+`) is the same switch as View > Show > Formulas.
+        "view.gridlines" | "view.headings" | "view.formulas" | "formulas.show-formulas" => {
             let view = host.sheet(target.sheet).ok().map(|s| &s.view);
             let (key, now, label) = match id {
                 "view.gridlines" => (

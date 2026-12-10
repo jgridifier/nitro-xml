@@ -22,6 +22,10 @@ pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
 /// Default solid fill from `createShapeElement` (`ElementFactory`).
 pub const DEFAULT_SHAPE_FILL: &str = "#4472C4";
 
+/// Outline of an inserted Line: Office's default line (accent 1, darkened 50%) at 1 pt (12700 EMU).
+pub const DEFAULT_LINE_COLOR: &str = "#2F528F";
+pub const DEFAULT_LINE_WIDTH_PX: f64 = 12_700.0 / EMU_PER_PIXEL as f64;
+
 /// `a:prstGeom/@prst` values `addShape` (Insert > Shape) accepts. Anything else is rejected.
 pub const INSERTABLE_SHAPE_PRESETS: [&str; 16] = [
     "rect",
@@ -824,6 +828,17 @@ pub(super) fn arg_bool_opt(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(|v| v.as_bool())
 }
 
+/// An optional boolean argument: absent is `None`, present but not a boolean is refused rather than read as false.
+fn arg_flag(args: &Value, key: &str) -> Result<Option<bool>, EditError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(EditError::Other {
+            message: format!("`{key}` must be a boolean"),
+        }),
+    }
+}
+
 pub(super) fn arg_id(args: &Value) -> Option<&str> {
     args.get("elementId").and_then(|v| v.as_str())
 }
@@ -886,6 +901,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         Command::stub("patchShapeGeometry", "patchShapeGeometry").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
+            let flip_horizontal = arg_flag(args, "flipH")?;
+            let flip_vertical = arg_flag(args, "flipV")?;
             h.patch_geometry(
                 slide,
                 arg_id(args),
@@ -896,6 +913,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     width: arg_f64_opt(args, "width"),
                     height: arg_f64_opt(args, "height"),
                     rotation: arg_f64_opt(args, "rotation"),
+                    flip_horizontal,
+                    flip_vertical,
                 },
             )
             .map_err(map_err)?;
@@ -964,6 +983,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 message: "addShape missing height".into(),
             })?;
             let id = args.get("id").and_then(|v| v.as_str());
+            let flip_horizontal = arg_flag(args, "flipH")?.unwrap_or(false);
+            let flip_vertical = arg_flag(args, "flipV")?.unwrap_or(false);
             h.add_shape(
                 slide,
                 NewShape {
@@ -973,6 +994,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     width,
                     height,
                     id,
+                    flip_horizontal,
+                    flip_vertical,
                 },
             )
             .map_err(map_err)?;

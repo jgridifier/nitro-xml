@@ -14,6 +14,7 @@ mod comments;
 mod compound_line;
 mod connector;
 mod connector_geometry;
+pub use connector_geometry::{is_open_line_preset, is_straight_line_preset};
 mod connector_markers;
 mod content_part;
 mod context;
@@ -64,7 +65,8 @@ pub use field_substitution::FieldSubstitutionContext;
 pub use print::print_slide_html;
 pub use raster_export::export_slide_png;
 pub use selection::{
-    contains_id, copy_text, handle_centers, hit_top_level, rotate_about, shape_paragraph_run_lens,
+    constrain_to_45_degrees, contains_id, copy_text, handle_centers, hit_top_level,
+    line_box_from_end_points, line_end_points, rotate_about, shape_paragraph_run_lens,
     top_level_ids, Guide, SelectionBox, HANDLE_PX, RESIZE_HANDLES, ROTATE_STEM_PX,
 };
 pub use smartart3d::paint as paint_smartart3d;

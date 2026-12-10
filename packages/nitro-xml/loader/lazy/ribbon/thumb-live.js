@@ -35,6 +35,10 @@ export function attachLiveThumbs(o) {
     const slide = dom.querySelector("[aria-roledescription=slide]");
     // A shape mid-drag is drawn through a preview wrapper: wait for the commit.
     if (!slide || slide.querySelector("[data-pptx-live]")) return;
+    // Shapes still being measured or outlined: this paint is partial, and a copy of it would be a blank thumbnail.
+    // Look again once the viewer has settled.
+    const doc = o.el.document;
+    if (doc && ((doc.measureCount | 0) > 0 || (doc.outlineCount | 0) > 0)) return arm();
     const r = o.thumbs.capture(o.el, g);
     // Null: the paint on screen is not slide g's (a slide change is in flight); that paint re-arms this.
     if (r) o.show(g, r);

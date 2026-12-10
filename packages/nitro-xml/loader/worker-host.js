@@ -205,10 +205,11 @@ return;
 if (msg.type === "error") {
 const error = Object.assign(new Error(msg.message), { code: msg.code, limit: msg.limit, actual: msg.actual, part: msg.part });
 if (!this._pending.size) this.onError?.(error);
-// The worker answers in order, so a refused shell command belongs to the oldest request alone: a tick in flight beside it
-// must not inherit the refusal (it would put the whole viewer on the error screen under the message box).
+// The worker answers in order, so a refused shell command or edit belongs to the oldest request alone: a tick or a position
+// read in flight beside it must not inherit the refusal (a tick would put the whole viewer on the error screen under the
+// message box, a read would take the document for changed).
 const [oid, oldest] = this._pending.entries().next().value || [];
-if (oldest && oldest.expect === "sa") {
+if (oldest && /^(sa|mut-frame|editor-key|apply-edit)$/.test(oldest.expect)) {
 this._pending.get(oid).reject(error);
 return;
 }

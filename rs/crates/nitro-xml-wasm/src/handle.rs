@@ -1397,6 +1397,9 @@ impl Handle {
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.clip_op(op, arg) {
+            return r;
+        }
         if op == "cmd" {
             if self.pptx.is_some() && self.events.len() > 0 {
                 // A click right before Delete / Ctrl+V must select before the command acts.
@@ -2327,6 +2330,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;

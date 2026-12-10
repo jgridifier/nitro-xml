@@ -491,7 +491,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
-    apply_table(shape, el);
+    apply_table(shape, el)?;
     Ok(())
 }
 
@@ -776,7 +776,7 @@ fn color_node(color: &str) -> Element {
     clr
 }
 
-fn solid_fill_of(color: &str) -> Element {
+pub(super) fn solid_fill_of(color: &str) -> Element {
     let mut fill = elem(ns::A, "solidFill");
     fill.children.push(Node::Element(color_node(color)));
     fill
@@ -1614,7 +1614,7 @@ fn rpr_child_rank(el: &Element) -> u8 {
     }
 }
 
-fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
+pub(super) fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
     remove_children(rpr, ns::A, replaces);
     rpr.children.push(Node::Element(node));
     rpr.children.sort_by_key(|n| match n {
@@ -1938,20 +1938,20 @@ fn new_table_frame(el: &EditableElement, id: i64) -> Element {
 
 /// Replace `a:tbl` grid and rows from the edited model. `a:tblPr` already on the
 /// frame is kept so an existing table style id survives a row or column edit.
-fn apply_table(shape: &mut Element, el: &EditableElement) {
+fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     if !el.table_authored {
-        return;
+        return Ok(());
     }
     let Some(model) = el.table.as_ref() else {
-        return;
+        return Ok(());
     };
     if shape.local != "graphicFrame" || shape.ns.as_deref() != Some(ns::P) {
-        return;
+        return Ok(());
     }
     let Some(data) =
         child_mut(shape, "graphic", ns::A).and_then(|g| child_mut(g, "graphicData", ns::A))
     else {
-        return;
+        return Ok(());
     };
     let tbl = ensure_child(data, "tbl", ns::A);
     let kept_pr = child_index(tbl, "tblPr", ns::A).and_then(|i| match &tbl.children[i] {
@@ -1968,8 +1968,9 @@ fn apply_table(shape: &mut Element, el: &EditableElement) {
             .push(Node::Element(super::table_cells::table_row(
                 row,
                 &opened_rows,
-            )));
+            )?));
     }
+    Ok(())
 }
 
 fn default_tbl_pr() -> Element {
@@ -2393,7 +2394,7 @@ fn has_child(el: &Element, local: &str, uri: &str) -> bool {
     child_index(el, local, uri).is_some()
 }
 
-fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
+pub(super) fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
     el.children.retain(|n| match n {
         Node::Element(e) => !(e.ns.as_deref() == Some(uri) && locals.contains(&e.local.as_str())),
         _ => true,

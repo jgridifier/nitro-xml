@@ -183,7 +183,7 @@ pub fn isolate_range(
 }
 
 /// Set the fields `patch` names on one run.
-fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>) {
+pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>) {
     if let Some(v) = patch.bold {
         seg.bold = v;
     }
@@ -220,7 +220,7 @@ fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>) {
 }
 
 /// The character format fields `setShapeRangeStyle` takes, read from its arguments.
-fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
+pub(super) fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
     TextStylePatch {
         bold: arg_bool_opt(args, "bold"),
         italic: arg_bool_opt(args, "italic"),

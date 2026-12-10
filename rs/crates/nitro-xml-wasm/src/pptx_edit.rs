@@ -121,6 +121,7 @@ const CELL_REFUSAL_CODES: &[&str] = &[
     "table_cell_merged",
     "table_cell_rich",
     "table_cell_range",
+    "table_cell_format",
     "table_row_range",
     "table_not_table",
 ];
@@ -440,13 +441,18 @@ impl PptxState {
             return self.paste_format();
         }
         self.ensure_shape_if_needed(id);
-        // The table model keeps a cell's text flat: Bold, alignment, lists, font and the like have nowhere to go.
-        // Refuse them out loud rather than failing on a missing text body (before any text range is looked up).
+        // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
+        // selected as a whole and no cell picked there is no text to format: refuse out loud rather than failing on a
+        // missing text body (before any text range is looked up).
+        let mut in_cell = None;
         if TABLE_TEXT_COMMANDS.contains(&id) && self.selected_table().is_some() {
-            return Ok(OfficeEffect::Refused {
-                code: "table_cell_format".to_owned(),
-                message: "Formatting text in a table cell isn't supported here yet.".to_owned(),
-            });
+            in_cell = at.and_then(|_| self.caret_cell_of_selected_table());
+            if in_cell.is_none() {
+                return Ok(OfficeEffect::Refused {
+                    code: "table_cell_format".to_owned(),
+                    message: "Formatting table text needs the caret in a cell: click in a cell, or press Tab to select a cell's text.".to_owned(),
+                });
+            }
         }
         // While text is edited and the loader did not say where (`@at`), a paragraph command goes to the paragraph
         // with the caret; with a shape selected it goes to all of them.
@@ -461,11 +467,16 @@ impl PptxState {
         }
         let font_args = match at {
             Some(at) => {
-                let mut range = self.text_range_args(id, at)?;
+                let mut range = self.text_range_args(id, at, in_cell)?;
                 // The font boxes and colour pickers carry their choice next to the range.
                 if let (Some(range), Some(choice)) = (range.as_object_mut(), font_args.as_object())
                 {
                     range.extend(choice.clone());
+                }
+                // The cell the offsets are in.
+                if let (Some(range), Some((row, col))) = (range.as_object_mut(), in_cell) {
+                    range.insert("cellRow".to_owned(), Value::from(row));
+                    range.insert("cellCol".to_owned(), Value::from(col));
                 }
                 range
             }
@@ -485,8 +496,14 @@ impl PptxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &font_args)
-            .map_err(|e| e.to_string())?;
+        if let Err(e) = edit.dispatch_command(id, &font_args) {
+            let message = e.to_string();
+            // A refusal (a cell with line breaks, a list in a cell) is an answer for the viewer, not a failure.
+            return match cell_refusal(&message) {
+                Some((code, message)) => Ok(OfficeEffect::Refused { code, message }),
+                None => Err(message),
+            };
+        }
         if history_move {
             self.restore_cell_caret();
         }
@@ -518,7 +535,12 @@ impl PptxState {
     /// paragraphs joined by `\n`): the paragraphs they touch for a paragraph command, the characters themselves for a
     /// character format. A character format with only a caret acts on the word the caret is inside, else on the next
     /// typed text (`caretAt`). A malformed or out-of-range pair is refused.
-    fn text_range_args(&self, id: &str, at: &str) -> Result<Value, String> {
+    fn text_range_args(
+        &self,
+        id: &str,
+        at: &str,
+        in_cell: Option<(u32, u32)>,
+    ) -> Result<Value, String> {
         let characters = matches!(
             id,
             "home.bold"
@@ -569,10 +591,18 @@ impl PptxState {
             .iter()
             .find(|e| e.id == element_id)
             .ok_or_else(|| format!("{id}: shape {element_id} is not on the slide"))?;
-        let flat: Vec<char> = shape_plain(el).chars().collect();
+        // A table's offsets are those of the text of the cell the caret is in.
+        let flat: Vec<char> = match in_cell {
+            Some((row, col)) => nitro_xml_pptx::edit::cell_format::cell_ref(el, row, col)
+                .ok_or_else(|| format!("table_cell_range: the table has no cell {row},{col}"))?
+                .text
+                .chars()
+                .collect(),
+            None => shape_plain(el).chars().collect(),
+        };
         if from > to || to > flat.len() {
             return Err(format!(
-                "{id}@at:{at}: the shape's text has {} code points",
+                "{id}@at:{at}: the text has {} code points",
                 flat.len()
             ));
         }
@@ -1493,9 +1523,8 @@ impl PptxState {
             self.mark_cell_edit(before, after, continues);
         }
         // A character format held for the caret (Ctrl+B at a word edge) goes on the text just typed, in the same undo
-        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there. A table
-        // cell's text is written through its own path, which holds no format: the held format is dropped.
-        if kind == "ins" && !is_enter && !in_cell {
+        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there.
+        if kind == "ins" && !is_enter {
             self.format_typed_text(slide, &id_for_caret, caret_cp, new_cp)?;
         } else if let Some(edit) = self.edit.as_mut() {
             edit.commands.caret_moved_to(&id_for_caret, new_cp);
@@ -1535,10 +1564,22 @@ impl PptxState {
         };
         let mut args = Value::Object(style);
         args["slideIndex"] = serde_json::json!(slide);
-        args["elementId"] = serde_json::json!(id);
         args["from"] = serde_json::json!(from);
         args["to"] = serde_json::json!(to);
-        edit.dispatch_command("setShapeRangeStyle", &args)
+        // A table cell takes it through its own command: the cell is named by table, row and column.
+        let command = match split_cell_id(id) {
+            Some((table, row, col)) => {
+                args["elementId"] = serde_json::json!(table);
+                args["row"] = serde_json::json!(row);
+                args["col"] = serde_json::json!(col);
+                "setCellRangeStyle"
+            }
+            None => {
+                args["elementId"] = serde_json::json!(id);
+                "setShapeRangeStyle"
+            }
+        };
+        edit.dispatch_command(command, &args)
             .map_err(|e| e.to_string())?;
         edit.session.history.merge_last_into_previous();
         edit.commands.pending_follows_typing(to);
@@ -2213,6 +2254,18 @@ impl PptxState {
             self.text_caret = None;
             self.typing = None;
         }
+    }
+
+    /// The `(row, column)` of the cell the text caret is in, when the selected element is a table and the caret is in one
+    /// of its cells.
+    fn caret_cell_of_selected_table(&self) -> Option<(u32, u32)> {
+        let table = self.selected_table()?;
+        let caret = self.text_caret.as_ref()?;
+        let (t, row, col) = split_cell_id(&caret.shape_id)?;
+        if t != table.id {
+            return None;
+        }
+        Some((u32::try_from(row).ok()?, u32::try_from(col).ok()?))
     }
 
     /// The selected element when it is a table.
@@ -3352,6 +3405,76 @@ mod tests {
         assert_eq!(
             state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
             Some(new_cell.as_str())
+        );
+    }
+
+    #[test]
+    fn catches_a_format_held_in_a_table_cell_missing_the_typed_text_or_taking_two_undo_steps() {
+        // Catches: Italic at the end of a cell's text being dropped because the cell's text path held no format (the typed
+        // text plain), reaching the "42" already there, or leaving two undo steps (the typing, then the format).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let cell = cell_id(&table, 1, 1);
+        state.set_text_caret(&cell, 2);
+        let before = done_len(&state);
+        state
+            .dispatch_chrome("home.italic@at:2:2")
+            .expect("italic at the end of 42");
+        assert_eq!(done_len(&state), before, "holding a format is no edit");
+        type_str(&mut state, &["7", "8"]);
+        assert_eq!(state.shape_text_on_slide(0, &cell).as_deref(), Some("4278"));
+        let formats = || {
+            state
+                .edit
+                .as_ref()
+                .expect("edit")
+                .session
+                .host
+                .slide(0)
+                .expect("slide")
+                .elements
+                .iter()
+                .find(|e| e.id == table)
+                .and_then(|e| e.table.as_ref())
+                .expect("table")
+                .rows[1]
+                .cells[1]
+                .formats
+                .iter()
+                .filter(|f| !f.opened)
+                .map(|f| (f.from, f.to, f.style.get("italic").and_then(Value::as_bool)))
+                .collect::<Vec<_>>()
+        };
+        let held = formats();
+        assert!(
+            !held.is_empty()
+                && held
+                    .iter()
+                    .all(|f| f.2 == Some(true) && f.0 >= 2 && f.1 <= 4),
+            "the held Italic is not exactly on the typed text: {held:?}"
+        );
+        assert_eq!(
+            done_len(&state),
+            before + 1,
+            "the typing and its format are not one undo step"
         );
     }
 

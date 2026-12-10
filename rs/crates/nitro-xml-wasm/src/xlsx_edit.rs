@@ -1034,6 +1034,9 @@ impl XlsxState {
                 command.as_str(),
                 "createTable"
                     | "convertTableToRange"
+                    | "applyTableFilter"
+                    | "sortTable"
+                    | "setTableStyle"
                     | "insertRows"
                     | "deleteRows"
                     | "insertColumns"

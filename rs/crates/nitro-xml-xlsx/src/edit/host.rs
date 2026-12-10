@@ -2138,7 +2138,7 @@ fn row_info_from_json(v: &Value) -> Result<(u32, RowInfo), String> {
     ))
 }
 
-fn auto_filter_to_snap(af: &AutoFilter) -> Value {
+pub(crate) fn auto_filter_to_snap(af: &AutoFilter) -> Value {
     json!({
         "range": af.range.to_json(),
         "filterColumns": af.filter_columns.iter().map(|fc| {
@@ -2168,7 +2168,7 @@ fn auto_filter_to_snap(af: &AutoFilter) -> Value {
     })
 }
 
-fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
+pub(crate) fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
     object(v, "autoFilter")?;
     // `auto_filter_to_snap` always writes `range`, `filterColumns` and `sortState` (null: none).
     let range = cell_range_from_json(v.get("range").ok_or("autoFilter missing range")?)?;

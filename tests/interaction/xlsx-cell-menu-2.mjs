@@ -105,7 +105,14 @@ const CHECKS = [
 			await rightClick(page, 'M25');
 			const rows = await menuLabels(page);
 			if (rows.includes('Link…') || !['Edit Link…', 'Open Link', 'Remove Link'].every((l) => rows.includes(l))) return `linked cell menu: ${rows}`;
+			// The menu closes on the click, but the removal lands later (the dialogs module, then two worker round trips): the
+			// edit's own `nitro-edit` event is the state to wait on, or the next menu is built from the link still there.
+			await page.evaluate(() => {
+				window.__removeEdits = 0;
+				document.querySelector('nitro-xlsx').addEventListener('nitro-edit', () => { window.__removeEdits++; });
+			});
 			await page.getByRole('menuitem', { name: 'Remove Link', exact: true }).click();
+			await pollUntil(page, () => window.__removeEdits, null, (v) => v > 0, { timeout: TIMEOUT, label: 'Remove Link edit landed' });
 			await pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-cx') === null, null, (v) => v === true, { timeout: TIMEOUT, label: 'menu closed' });
 			await rightClick(page, 'M25');
 			if (!(await menuLabels(page)).includes('Link…')) return 'Remove Link left the link';

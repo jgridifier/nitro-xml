@@ -466,14 +466,47 @@ pub fn parse_text_paint_paragraphs(tx_body: &Element) -> Vec<TextPaintParagraph>
     parse_text_paint_paragraphs_with_list_styles(tx_body, None)
 }
 
+/// The list marker a paragraph paints (the bullet character, or its auto-number with a trailing space), shared by shape
+/// text and table cells. `shows` is whether the paragraph has text to put a marker before: an empty paragraph paints
+/// none and a numbered one does not take a number. `seq` counts the numbered run the paragraph is in; a paragraph that
+/// is not numbered ends the run at its level.
+pub(crate) fn paragraph_list_marker(
+    bullet: Option<&crate::text::BulletInfo>,
+    shows: bool,
+    level: i32,
+    seq: &mut crate::auto_number::AutoNumberSequence,
+) -> Option<String> {
+    use crate::auto_number::{break_auto_number_run, format_auto_number_bullet, next_auto_number};
+    let auto_num_scheme = bullet.and_then(|b| {
+        if !b.none && b.char.is_none() {
+            b.auto_num_type.clone()
+        } else {
+            None
+        }
+    });
+    let mut marker = None;
+    if let Some(info) = bullet {
+        if !info.none && shows {
+            if let Some(ch) = &info.char {
+                marker = Some(ch.clone());
+            } else if let Some(scheme) = auto_num_scheme.as_ref() {
+                let ord = next_auto_number(seq, level, scheme, info.auto_num_start_at);
+                marker = Some(format_auto_number_bullet(scheme, ord));
+            }
+        }
+    }
+    if auto_num_scheme.is_none() {
+        break_auto_number_run(seq, level);
+    }
+    marker
+}
+
 /// Like [`parse_text_paint_paragraphs`] but resolves bullets and indents from merged txStyles.
 pub fn parse_text_paint_paragraphs_with_list_styles(
     tx_body: &Element,
     list_styles: Option<&TextPaintListStyleCtx<'_>>,
 ) -> Vec<TextPaintParagraph> {
-    use crate::auto_number::{
-        break_auto_number_run, format_auto_number_bullet, next_auto_number, AutoNumberSequence,
-    };
+    use crate::auto_number::AutoNumberSequence;
     use crate::text::{
         paragraph_has_renderable_content, resolve_paragraph_bullet_info,
         resolve_paragraph_indent_layout,
@@ -575,29 +608,12 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
                     ctx.effective_level_styles,
                     ctx.presentation_level_styles,
                 );
-                let auto_num_scheme = bullet.as_ref().and_then(|b| {
-                    if !b.none && b.char.is_none() {
-                        b.auto_num_type.clone()
-                    } else {
-                        None
-                    }
-                });
-                let level = paragraph_level(p);
-                let mut marker = None;
-                if let Some(ref info) = bullet {
-                    if !info.none && has_renderable {
-                        if let Some(ch) = &info.char {
-                            marker = Some(ch.clone());
-                        } else if let Some(scheme) = auto_num_scheme.as_ref() {
-                            let start = info.auto_num_start_at;
-                            let ord = next_auto_number(&mut auto_seq, level, scheme, start);
-                            marker = Some(format_auto_number_bullet(scheme, ord));
-                        }
-                    }
-                }
-                if auto_num_scheme.is_none() {
-                    break_auto_number_run(&mut auto_seq, level);
-                }
+                let marker = paragraph_list_marker(
+                    bullet.as_ref(),
+                    has_renderable,
+                    paragraph_level(p),
+                    &mut auto_seq,
+                );
                 let has_bullet = marker.is_some();
                 let indent = resolve_paragraph_indent_layout(
                     p,

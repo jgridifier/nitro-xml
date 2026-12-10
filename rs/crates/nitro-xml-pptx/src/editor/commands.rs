@@ -1840,6 +1840,33 @@ impl PptxCommandSurface {
         Ok(())
     }
 
+    /// Cell `(row, col)` of the selected table, for reading what its paragraphs show.
+    fn cell_of_selected_table<'a>(
+        session: &'a EditSession<PptxHost, EditHistory>,
+        selection: &SelectionState,
+        id: &str,
+        row: u32,
+        col: u32,
+    ) -> Result<&'a crate::edit::table::TableCellModel, EditError> {
+        let table_id = selection.primary_id().ok_or_else(|| EditError::Other {
+            message: format!("{id} needs a selected table"),
+        })?;
+        let el = session
+            .host
+            .slide(selection.slide_index)
+            .ok()
+            .and_then(|s| s.elements.iter().find(|e| e.id == table_id))
+            .ok_or_else(|| EditError::Other {
+                message: format!("{id}: table {table_id} is not on the slide"),
+            })?;
+        crate::edit::cell_format::cell_ref(el, row, col).ok_or_else(|| {
+            EditError::refused(
+                "table_cell_range",
+                format!("The table has no cell at row {row}, column {col}."),
+            )
+        })
+    }
+
     /// A character or paragraph format on the text of one table cell (`cellRow` / `cellCol` name it; the offsets are
     /// code points of the cell's own text, paragraphs joined by `\n`). The same rules as slide text: a range formats
     /// those characters, a caret with no word under it holds the format for the next typed text, and a paragraph
@@ -1861,6 +1888,14 @@ impl PptxCommandSurface {
             let mut patch = json!({
                 "slideIndex": slide, "elementId": table_id, "row": row, "col": col,
             });
+            let (from, to) = paragraph_range_args(id, args)?;
+            let (Some(from), Some(to)) = (from, to) else {
+                return Err(EditError::Other {
+                    message: format!(
+                        "{id}: a table cell needs the paragraphs `fromParagraph` and `toParagraph`"
+                    ),
+                });
+            };
             match id {
                 "home.align-left" | "home.align-center" | "home.align-right"
                 | "home.align-justify" => {
@@ -1873,19 +1908,43 @@ impl PptxCommandSurface {
                     })?;
                     patch["lineSpacingPct"] = json!(pct);
                 }
-                _ => return Err(EditError::refused(
-                    "table_cell_format",
-                    "Bullets, numbering and list levels in a table cell aren't supported here yet.",
-                )),
+                "home.bullets" | "home.numbering" => {
+                    // A toggle, as on a shape: when every paragraph already shows the kind the list goes off.
+                    let pressed = if id == "home.bullets" {
+                        crate::edit::cell_format::ListKind::Bullet
+                    } else {
+                        crate::edit::cell_format::ListKind::Numbered
+                    };
+                    let kind = {
+                        let cell = Self::cell_of_selected_table(session, selection, id, row, col)?;
+                        crate::edit::cell_format::toggled_kind(cell, pressed, from, to)
+                            .map_err(|message| EditError::Other { message })?
+                    };
+                    patch["listKind"] = json!(match kind {
+                        crate::edit::cell_format::ListKind::Bullet => "bullet",
+                        crate::edit::cell_format::ListKind::Numbered => "numbered",
+                        crate::edit::cell_format::ListKind::None => "none",
+                    });
+                }
+                "home.indent" | "home.outdent" => {
+                    let delta: i32 = if id == "home.indent" { 1 } else { -1 };
+                    let changes = {
+                        let cell = Self::cell_of_selected_table(session, selection, id, row, col)?;
+                        crate::edit::cell_format::level_would_change(cell, from, to, delta)
+                            .map_err(|message| EditError::Other { message })?
+                    };
+                    // Nothing to change (Decrease at the first level, Increase at the last): no edit and no undo step.
+                    if !changes {
+                        return Ok(());
+                    }
+                    patch["levelDelta"] = json!(delta);
+                }
+                other => {
+                    return Err(EditError::Other {
+                        message: format!("{other} is not a table cell paragraph format"),
+                    })
+                }
             }
-            let (from, to) = paragraph_range_args(id, args)?;
-            let (Some(from), Some(to)) = (from, to) else {
-                return Err(EditError::Other {
-                    message: format!(
-                        "{id}: a table cell needs the paragraphs `fromParagraph` and `toParagraph`"
-                    ),
-                });
-            };
             patch["fromParagraph"] = json!(from);
             patch["toParagraph"] = json!(to);
             return self.run_shape_op("setCellParagraphsStyle", &patch, session);

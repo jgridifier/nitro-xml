@@ -829,6 +829,25 @@ export function attach(el) {
     updateSel(); place(true); drawHighlights();
   };
 
+  /**
+   * What Tab (`back` false) or Shift+Tab does in a table cell with a collapsed caret at the start of a bulleted or numbered
+   * paragraph that can still change level: `home.indent` or `home.outdent`. Null everywhere else (the key moves to another
+   * cell). The painted paragraph block carries its list kind and level.
+   */
+  const listLevelCommand = (back) => {
+    if (!editing || !caret || !splitCell(caret.shapeId)) return null;
+    const [lo, hi] = selRange();
+    if (lo !== hi) return null;
+    const before = [...shapeTextOf(caret.shapeId)].slice(0, lo);
+    if (before.length && before[before.length - 1] !== "\n") return null;
+    const td = cellEl(dom, caret.shapeId);
+    const block = td && cellParas(td)[before.filter((c) => c === "\n").length]?.nodes[0];
+    if (!block || !block.getAttribute || block.getAttribute("data-pptx-list-kind") === null) return null;
+    const level = Number(block.getAttribute("data-pptx-list-level"));
+    if (back ? level === 0 : level >= 8) return null;
+    return back ? "home.outdent" : "home.indent";
+  };
+
   // ---- Pointer events ----
 
   listen(v, "pointerdown", (e) => {
@@ -1213,12 +1232,21 @@ export function attach(el) {
     }
 
     // Tab and Shift+Tab in a table go to the next and the previous cell; Tab in the last cell adds a row. They never
-    // leave the table, and never demote a paragraph.
+    // leave the table. Like PowerPoint, with the caret at the start of a bulleted or numbered paragraph they change its
+    // list level instead (a plain Tab never types a tab in a cell).
     if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && (firstCellOfSelectedTable() || (caret && splitCell(caret.shapeId) && editing))) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      const go = () => tracked(moveCell(e.shiftKey));
-      (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).then(() => el._tick(), (err) => el._fail && el._fail(err));
+      // The decision waits for the keys already queued; the action is issued after the queue call returns (it is not re-entrant).
+      const decide = async () => listLevelCommand(e.shiftKey);
+      const decided = el._nxPptxKeys ? el._nxPptxKeys.order(decide) : decide();
+      decided
+        .then((cmd) => {
+          if (cmd) return el.shellAction("cmd", cmd);
+          const go = () => tracked(moveCell(e.shiftKey));
+          return el._nxPptxKeys ? el._nxPptxKeys.order(go) : go();
+        })
+        .then(() => el._tick(), (err) => el._fail && el._fail(err));
       return;
     }
 

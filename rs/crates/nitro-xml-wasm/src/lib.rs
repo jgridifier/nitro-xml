@@ -49,6 +49,7 @@ mod transport;
 mod word_nav;
 mod xlsx;
 mod xlsx_edit;
+mod xlsx_edit_reads_tests;
 
 pub use handle::{Handle, OoxmlError, Warning};
 

@@ -174,6 +174,14 @@ const FORMATS = {
 			}
 			return null;
 		});
+		// Catches: a "save request while typing" that is the deck's own open finishing late (slow WebKit): the demo shows the first paint, and
+		// the test starts, before the open is over. The open then asks the edit worker for the journal's original bytes (`_ej`) and starts the rail's hidden
+		// read-only renderer (`ui.opened`), which opens a second document and asks that worker for its original bytes. Wait for both before counting.
+		await pollUntil(page, () => {
+			const main = document.querySelector('nitro-pptx');
+			const rail = document.querySelector('nitro-pptx[aria-hidden=true][readonly]');
+			return !!(main && main._d && main._d._journal && rail && rail.document);
+		}, null, Boolean, { label: 'the deck to finish opening (journal and the rail thumbnail renderer)', timeout: 30_000 });
 		await script(page, 'pptx', {
 			click: async () => {
 				const p = await word();

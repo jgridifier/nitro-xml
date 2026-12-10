@@ -65,6 +65,8 @@ export function mountSelStats(el, span, getChrome) {
         label: a.label,
         id: `status-${a.id}`,
         checked: enabled.has(a.id),
+        // Excel keeps the list open while aggregates are ticked, until a click outside or Escape.
+        stay: true,
         run: () => {
           if (!enabled.delete(a.id)) enabled.add(a.id);
           saveEnabled(enabled);

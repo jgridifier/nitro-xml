@@ -26,6 +26,8 @@ pub const MAX_TYPEFACE_CHARS: usize = 31;
 /// PowerPoint's font size range, in points (`a:rPr/@sz` is 100..=400000 hundredths).
 pub const MIN_FONT_PT: f64 = 1.0;
 pub const MAX_FONT_PT: f64 = 4000.0;
+/// Most rows, and most columns, `insert.table` makes (the Insert Table dialog's limit in PowerPoint).
+pub const MAX_TABLE_SIDE: u64 = 75;
 
 /// The typeface `home.font-name` was asked for. `Ok(None)`: no `typeface` argument (the argument-less
 /// form the embedded toolbar and host commands still send). Never trimmed into a different name, never defaulted.
@@ -1244,12 +1246,49 @@ impl PptxCommandSurface {
                     .map(|s| s.elements.len())
                     .unwrap_or(0);
                 let id = format!("table-{slide}-{n}");
+                // `rows` and `cols` (both or neither, 1 to MAX_TABLE_SIDE): the grid picker's and the dialog's size. Without
+                // them the table is the 2 x 2 the Table button has always inserted.
+                let side = |key: &str| {
+                    match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_u64()
+                        .filter(|n| (1..=MAX_TABLE_SIDE).contains(n))
+                        .map(|n| Some(n as usize))
+                        .ok_or_else(|| {
+                            EditError::refused(
+                                "table_size_invalid",
+                                format!(
+                                    "insert.table `{key}` must be a whole number from 1 to {MAX_TABLE_SIDE}"
+                                ),
+                            )
+                        }),
+                }
+                };
+                let (rows, cols, sized) = match (side("rows")?, side("cols")?) {
+                    (None, None) => (2, 2, false),
+                    (Some(rows), Some(cols)) => (rows, cols, true),
+                    _ => {
+                        return Err(EditError::refused(
+                            "table_size_invalid",
+                            "insert.table needs both `rows` and `cols`, or neither",
+                        ))
+                    }
+                };
                 session.run(
                     "insert.table",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_table(slide, &id, 80.0, 80.0, 360.0, 120.0)
+                        let bounds = if sized {
+                            // 180 px a column and 40 px a row (the inserted row height), kept on the slide.
+                            let width =
+                                (180.0 * cols as f64).min((host.slide_px.0 - 160.0).max(180.0));
+                            (80.0, 80.0, width, 40.0 * rows as f64)
+                        } else {
+                            (80.0, 80.0, 360.0, 120.0)
+                        };
+                        host.add_table_grid(slide, &id, bounds, (rows, cols))
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
                     },

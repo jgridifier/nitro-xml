@@ -1106,11 +1106,22 @@ impl PptxHost {
         width: f64,
         height: f64,
     ) -> Result<(), String> {
+        self.add_table_grid(slide_index, id, (x, y, width, height), (2, 2))
+    }
+
+    /// Append an empty `rows` × `cols` table on the slide, in the box `(x, y, width, height)`.
+    pub fn add_table_grid(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        (x, y, width, height): (f64, f64, f64, f64),
+        (rows, cols): (usize, usize),
+    ) -> Result<(), String> {
         {
             let slide = self.slide_mut(slide_index)?;
             let mut el = EditableElement::blank(id, "table");
             el.set_box(x, y, width, height, 0.0);
-            el.table = Some(super::table::TableModel::blank_grid(2, 2));
+            el.table = Some(super::table::TableModel::blank_grid(rows, cols));
             el.table_authored = true;
             slide.elements.push(el);
         }

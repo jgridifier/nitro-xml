@@ -299,7 +299,9 @@ try {
 	check(errors.length === 3, `unexpected error events: ${errors.slice(3)}`);
 
 	// ---- #1211: typing, F2 and a double-click on a selected table edit a cell without errors ----
+	// Insert > Table opens the columns x rows grid; the 2 x 2 block inserts the table the ribbon button used to insert.
 	await page.getByRole('button', { name: 'Insert a table' }).click();
+	await page.locator('[data-testid="table-picker-cell-2x2"]').click();
 	// Catches: Insert > Table not adding the table the next checks type on.
 	check(await until(async () => (await slideXml()).includes('<a:tbl>')), 'Insert > Table did not add a table');
 	// Catches: the inserted table not being the selection.
@@ -325,16 +327,23 @@ try {
 		return null;
 	}, table);
 	check(!!box, 'no point of the table is clickable');
+	// Typing, F2 and Backspace on the table, with no cell picked, edit nothing (the table is selected as a whole).
+	await barrier();
+	check((await slideXml()) === xmlBefore, 'typing on a table with no cell picked changed the slide');
 	await page.mouse.dblclick(box.x, box.y);
 	await page.keyboard.type('z');
-	await barrier();
+	// The key reaches the engine through a queue: wait for the cell to hold it.
+	const cellEdited = async () => {
+		const xmlAfter = await slideXml();
+		return /<a:tc><a:txBody>(?:(?!<\/a:tc>).)*<a:t>[^<]+<\/a:t>/s.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>')));
+	};
+	const edited = await until(cellEdited);
 	// Catches: typing, F2 or a double-click on a table throwing an uncaught page error (rolled back setShapeText: text_body_missing).
 	check(pageErrors.length === 0, `typing on a table threw an uncaught page error: ${pageErrors}`);
 	// Catches: a cell edit surfacing as an error event.
 	check(errors.length === errsBefore, `typing on a table raised error events: ${errors.slice(errsBefore)}`);
 	// Catches: typing on a table not reaching a cell (it is a cell now, not a stray text body).
-	const xmlAfter = await slideXml();
-	check(/<a:tc><a:txBody>(?:(?!<\/a:tc>).)*<a:t>[^<]+<\/a:t>/s.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>'))),'typing on a table did not edit a cell');
+	check(edited, 'typing in a clicked cell of the table did not edit it');
 	// Catches: the cell edit dropping the table selection.
 	check((await selection()).shapeId === table, `the table lost its selection: ${JSON.stringify(await selection())}`);
 } finally {

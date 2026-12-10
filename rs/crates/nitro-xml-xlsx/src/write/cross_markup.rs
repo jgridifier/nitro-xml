@@ -41,6 +41,8 @@ fn involved(host: &XlsxHost) -> BTreeSet<usize> {
         .filter_map(|rec| rec.rect)
         .filter(|m| m.from != m.to)
         .flat_map(|m| [m.from as usize, m.to as usize])
+        // A paste of cells with conditional formats onto another sheet: that sheet's markup changes.
+        .chain(host.cf_copies.iter().map(|c| c.rect.to as usize))
         .collect()
 }
 

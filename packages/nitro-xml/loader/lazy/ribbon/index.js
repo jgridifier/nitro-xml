@@ -18,6 +18,7 @@ import { createPainter } from "./painter.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { attachLiveThumbs } from "./thumb-live.js";
 import { attachThumbMenu } from "./thumb-menu.js";
+import { attachThumbSelect } from "./thumb-select.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
@@ -210,6 +211,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // centre's fractional position in the scroll height survives the repaint.
     const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
+    // Rail with several slides selected: Delete, Duplicate and Hide Slide act on the whole set, as one undo step.
+    if (op === "cmd" && rail) {
+      if (arg === "edit.undo" || arg === "edit.redo") rail.clear();
+      else {
+        const multi = rail.command(arg);
+        if (multi) return multi;
+      }
+    }
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
     // Accept / Reject act on the change Previous / Next just selected: at a boundary between two adjacent
     // changes the caret alone cannot say which one is meant.
@@ -254,6 +263,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
+  let rail = null; // the rail's multi-selection (thumb-select.js), once the rail exists
   const fontBoxes =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
@@ -518,6 +528,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       });
       if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
       railFocus = false;
+      rail && rail.paint();
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
       $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
@@ -702,6 +713,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) {
+      // Ctrl+click and Shift+click build a selection of slides; the main view still shows the one just clicked.
+      if (rail && view !== "sorter" && t.closest(".pane")) rail.click(e, t);
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
@@ -1266,6 +1279,34 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // so Ctrl+Z, Ctrl+Y and Ctrl+Up / Down work right after the drop.
     if (pl && pl.children[to] && !pl.contains(root.getRootNode().activeElement)) pl.children[to].focus({ preventScroll: true });
   }
+  // The rail's multi-selection (thumb-select.js): ONE engine command for the whole set (one undo step), then show slide `show`,
+  // refresh the thumbnails and select `picked` (null: just the shown slide).
+  async function railEdit(command, slides, extra, show, picked) {
+    const d = o.el._d;
+    if (!d || !edit) return;
+    await d.applyEdit(JSON.stringify({ command, slides, ...extra }));
+    await o.el.shellAction("sheet", String(show));
+    track && track.touch();
+    await refreshThumbs();
+    sync();
+    if (picked) rail.set(picked);
+    else rail.clear();
+  }
+  // Drag a set of slides so the first lands at index `to`; the thumbnails already rendered move with their slides.
+  async function moveSlides(slides, to) {
+    const d = o.el._d;
+    if (!d || !edit) return;
+    const count = slideCount();
+    await d.applyEdit(JSON.stringify({ command: "insert.move-slides-to", slides, to }));
+    await o.el.shellAction("sheet", String(to));
+    track && track.touch();
+    thumbs.reorderMany(slides, to, count, await d.save(), docName);
+    const pl = $(".pl");
+    if (pl) pl.dataset.sig = "";
+    sync();
+    rail.set(slides.map((_, i) => to + i));
+    if (pl && pl.children[to] && !pl.contains(root.getRootNode().activeElement)) pl.children[to].focus({ preventScroll: true });
+  }
   // Slides the viewer's chrome lists now (null while it lists none).
   const slideCount = () => (ch() ? ch().querySelectorAll(".t button").length : 0) || null;
   // The slides in the order the viewer lists them: each tab's slide part (`data-sk`), so a reorder that keeps the
@@ -1397,6 +1438,19 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             return;
           }
         }
+        // Shift+Up / Shift+Down extend the selected slides from the anchor; the main view follows the moving end.
+        if (rail && rb && edit && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault();
+          e.stopPropagation();
+          const end = rail.extend(e.key === "ArrowDown" ? 1 : -1);
+          const b = end === null ? null : $(".pl").children[end];
+          if (b) {
+            act("sheet", b.dataset.g).catch((err) => o.el._emitError(err));
+            b.focus({ preventScroll: true });
+            b.scrollIntoView({ block: "nearest" });
+          }
+          return;
+        }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
           const at = items.indexOf(rb);
@@ -1405,6 +1459,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             e.preventDefault();
             e.stopPropagation();
             const b = items[Math.max(0, Math.min(items.length - 1, to))];
+            rail && rail.collapse(items.indexOf(b));
             act("sheet", b.dataset.g);
             b.focus({ preventScroll: true });
             b.scrollIntoView({ block: "nearest" });
@@ -1503,7 +1558,44 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         })
       : null;
   liveThumbs && liveThumbs.watch();
-  thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
+  // F6 / Shift+F6 move focus to the next / previous region (the shortcut table lists them): ribbon tabs, slide rail, the slide, the
+  // notes, the status bar. The slide's Tab cycles its shapes (pptx-caret.js), so this is how a keyboard user leaves the slide.
+  full &&
+    root.addEventListener("keydown", (e) => {
+      if (e.key !== "F6" || e.ctrlKey || e.altKey || e.metaKey) return;
+      const shown = (n) => !!n && !n.closest("[hidden]") && n.getClientRects().length > 0;
+      const regions = [
+        $(".tabs [role=tab][aria-selected=true]"),
+        $(".pl [aria-current=true]"),
+        host()._v || host(),
+        $(".nts textarea"),
+        $(".sb input"),
+      ].filter((n) => n === (host()._v || host()) || shown(n));
+      const path = e.composedPath();
+      const at = regions.findIndex((n) => path.includes(n) || (n === (host()._v || host()) && path.includes(host())));
+      const to = regions[(Math.max(at, 0) + (e.shiftKey ? regions.length - 1 : 1)) % regions.length];
+      e.preventDefault();
+      e.stopPropagation();
+      to.focus({ preventScroll: true });
+    });
+  rail = thumbs && edit && $(".pl") ? attachThumbSelect({ pl: $(".pl"), run: railEdit }) : null;
+  // A press on a thumbnail of the selected set drags the whole set; a right-click outside the set selects just that slide.
+  rail &&
+    $(".pl").addEventListener(
+      "contextmenu",
+      (e) => {
+        const b = e.target.closest && e.target.closest("button[data-g]");
+        if (b && !rail.has(b)) rail.clear();
+      },
+      true,
+    );
+  thumbs &&
+    $(".pl") &&
+    attachThumbDrag($(".pl"), {
+      enabled: () => edit && !!o.el._d,
+      selected: (b) => (rail && rail.has(b) ? rail.indices() : []),
+      move: (a, b, set) => (set.length > 1 ? moveSlides(set, b) : moveSlide(a, b)).catch((e) => o.el._emitError(e)),
+    });
   thumbs &&
     edit &&
     $(".pl") &&

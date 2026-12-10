@@ -207,7 +207,19 @@ export function createThumbs(TAG = "nitro-pptx") {
    * already rendered, under their new positions.
    */
   function reorder(from, to, bytes, name) {
-    const at = (g) => (g === from ? to : from < to ? (g > from && g <= to ? g - 1 : g) : g >= to && g < from ? g + 1 : g);
+    carry((g) => (g === from ? to : from < to ? (g > from && g <= to ? g - 1 : g) : g >= to && g < from ? g + 1 : g), bytes, name);
+  }
+
+  /** Several slides moved together (ascending `moved`, the first landing at `to`) in a deck of `count` slides. */
+  function reorderMany(moved, to, count, bytes, name) {
+    const order = [...Array(count).keys()].filter((i) => !moved.includes(i));
+    order.splice(to, 0, ...moved);
+    const now = new Map(order.map((was, i) => [was, i]));
+    carry((g) => now.get(g), bytes, name);
+  }
+
+  /** Reopen on the new bytes, keeping each rendered thumbnail under the slide position `at` maps its old one to. */
+  function carry(at, bytes, name) {
     const kept = [...cache].filter(([g]) => done.has(String(g))).map(([g, job]) => [String(at(Number(g))), job, got.get(String(g)), parts.get(String(g))]);
     start(bytes, name, slides);
     for (const [g, job, r, part] of kept) {
@@ -221,5 +233,5 @@ export function createThumbs(TAG = "nitro-pptx") {
   /** The slide's finished render if there is one yet (lets a rebuilt rail mount at once, with no placeholder frame). */
   const peek = (g) => got.get(String(g)) || null;
 
-  return { start, stop, render, mount, fit, reorder, capture, peek };
+  return { start, stop, render, mount, fit, reorder, reorderMany, capture, peek };
 }

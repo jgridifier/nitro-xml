@@ -243,6 +243,44 @@ impl PptxState {
         ok
     }
 
+    /// Tab / Shift+Tab with no text being edited: select the next (or previous) top-level shape in z-order, wrapping
+    /// round, as PowerPoint does. With nothing selected Tab takes the first (back-most) shape and Shift+Tab the last
+    /// (front-most); with several selected it steps from the front-most (Tab) or back-most (Shift+Tab) of them.
+    /// Returns the new shape's `(id, name)` (a shape may have no name), or `None` on a slide with no shapes. A selection that names a shape this
+    /// slide does not have is refused rather than treated as "nothing selected".
+    pub fn select_adjacent_shape(
+        &mut self,
+        backwards: bool,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        let active = self.active;
+        let slide = self.pres.slide(active).map_err(|e| e.to_string())?;
+        let count = slide.elements.len();
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut positions = Vec::with_capacity(self.selected_ids.len());
+        for id in &self.selected_ids {
+            let at = slide
+                .elements
+                .iter()
+                .position(|el| &el.id == id)
+                .ok_or_else(|| format!("selected shape `{id}` is not on slide {}", active + 1))?;
+            positions.push(at);
+        }
+        let target = match (backwards, positions.iter().min(), positions.iter().max()) {
+            (false, _, Some(last)) => (last + 1) % count,
+            (true, Some(first), _) => (first + count - 1) % count,
+            (false, _, None) => 0,
+            (true, None, _) => count - 1,
+        };
+        let el = &slide.elements[target];
+        let picked = (el.id.clone(), el.name.clone());
+        self.selected_ids = vec![picked.0.clone()];
+        self.text_edit = false;
+        self.text_caret = None;
+        Ok(Some(picked))
+    }
+
     /// Joined text of the selected shapes, paint order, `\n` between elements.
     pub fn selected_text(&mut self) -> String {
         let ids = self.selected_ids.clone();
@@ -635,6 +673,43 @@ mod tests {
         );
         drop(state);
         assert_eq!(Arc::strong_count(&bytes), before);
+    }
+
+    #[test]
+    fn tab_cycles_shapes_in_z_order_and_wraps() {
+        // Catches: Tab with nothing selected picking the last shape (or none), Shift+Tab not wrapping from the back-most shape
+        // to the front-most, Tab not wrapping past the front-most, or a selection that is not on the slide being treated as
+        // "nothing selected" instead of refused.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(bytes).expect("open");
+        let ids = top_level_ids(state.pres.slide(0).expect("slide"));
+        assert!(ids.len() >= 2, "the fixture slide has several shapes");
+        let step = |state: &mut PptxState, back: bool| {
+            state
+                .select_adjacent_shape(back)
+                .expect("step")
+                .expect("a shape")
+                .0
+        };
+        assert_eq!(step(&mut state, false), ids[0], "Tab from nothing");
+        assert_eq!(step(&mut state, false), ids[1]);
+        assert_eq!(step(&mut state, true), ids[0]);
+        assert_eq!(
+            step(&mut state, true),
+            ids[ids.len() - 1],
+            "Shift+Tab wraps"
+        );
+        assert_eq!(step(&mut state, false), ids[0], "Tab wraps");
+        state.selected_ids.clear();
+        assert_eq!(
+            step(&mut state, true),
+            ids[ids.len() - 1],
+            "Shift+Tab from nothing"
+        );
+        state.selected_ids = vec!["no-such-shape".to_owned()];
+        assert!(state.select_adjacent_shape(false).is_err());
     }
 
     #[test]

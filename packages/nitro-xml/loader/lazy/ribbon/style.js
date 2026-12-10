@@ -232,7 +232,9 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .pane .pl{user-select:none}
 .pane .pl[data-lift] button{will-change:transform;cursor:grabbing}
 .pane .pl[data-lift] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
-.pane .pl[data-lift] button.lifted{visibility:hidden}
+.pane .pl[data-lift] button.lifted{opacity:.4}
+.ox.nx-ghost .nx-ins{position:absolute;background:var(--acc);border-radius:var(--rs);pointer-events:none}
+.ox.nx-ghost .nx-badge{position:absolute;top:-6px;right:-6px;min-width:20px;height:20px;padding:0 5px;box-sizing:border-box;border-radius:var(--r2);background:var(--acc);color:var(--acf);font-size:var(--t-xs);font-weight:600;line-height:20px;text-align:center}
 .ox.nx-ghost .pane{position:static!important;display:block;width:100%;padding:0;border:0;background:none;overflow:visible}
 .ox.nx-ghost button{will-change:transform;cursor:grabbing;pointer-events:none;background:var(--bg);border-radius:var(--r2);box-shadow:var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22));transition:none}
 .ox.nx-ghost[data-settle] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),box-shadow var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));box-shadow:none}
@@ -240,6 +242,9 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{outline:2px solid var(--acc);outline-offset:2px}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
+.pane button[data-picked]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+.pane button[data-picked] .th{outline:2px solid var(--acc);outline-offset:2px}
+.pane button[data-picked] .n{color:var(--acc);font-weight:600}
 .pane button[data-hidden] .th{opacity:.4}
 .pane button[data-hidden] .n{text-decoration:line-through}
 .nav-pane{flex:none;width:230px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-right:1px solid var(--bd);overflow:hidden}

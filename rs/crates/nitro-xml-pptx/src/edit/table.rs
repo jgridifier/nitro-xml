@@ -60,7 +60,8 @@ pub struct TableCellModel {
     /// Character formats of the cell's text (the opened runs', then those an edit set), as ranges of `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formats: Vec<super::cell_format::CellFormat>,
-    /// What an edit set on each paragraph of the cell (alignment, line spacing); empty until one was formatted.
+    /// What an edit set on each paragraph of the cell (alignment, line spacing, list), with the list each showed when
+    /// the file was opened; empty until one was formatted, and while no paragraph shows a list or a level.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -90,7 +91,8 @@ impl TableCellModel {
 
     /// Whether an edit set a format on this cell, which save writes over the opened runs.
     pub fn has_authored_format(&self) -> bool {
-        self.formats.iter().any(|f| !f.opened) || !self.paragraph_formats.is_empty()
+        self.formats.iter().any(|f| !f.opened)
+            || self.paragraph_formats.iter().any(|p| p.is_authored())
     }
 
     /// Why the cell cannot be typed into, as `(code, message)`. Merged cells and cells with line breaks or fields
@@ -164,7 +166,7 @@ impl TableModel {
                             source: Some((ri, ci)),
                             rich_content: cell.has_break_or_field,
                             formats: super::cell_format::opened_formats(cell),
-                            paragraph_formats: Vec::new(),
+                            paragraph_formats: super::cell_format::opened_paragraph_formats(cell),
                         })
                         .collect(),
                     source_row: Some(ri),

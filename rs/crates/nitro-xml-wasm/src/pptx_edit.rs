@@ -525,7 +525,7 @@ impl PptxState {
             .ok_or_else(|| "no edit session".to_string())?;
         if let Err(e) = edit.dispatch_command(id, &font_args) {
             let message = e.to_string();
-            // A refusal (a cell with line breaks, a list in a cell) is an answer for the viewer, not a failure.
+            // A refusal (a cell with line breaks, a format with no cell picked) is an answer for the viewer, not a failure.
             return match cell_refusal(&message) {
                 Some((code, message)) => Ok(OfficeEffect::Refused { code, message }),
                 None => Err(message),
@@ -820,6 +820,54 @@ impl PptxState {
             u32::try_from(breaks).ok()
         };
         Some((paragraph(from)?, paragraph(to)?))
+    }
+
+    /// While text is edited in a table cell: whether every paragraph of the cell the caret or selection touches shows
+    /// bullets, and whether every one shows numbering (what the Bullets and Numbering buttons read as pressed). `None`
+    /// outside a cell. This only paints the ribbon; a range the cell does not have reads as nothing pressed, and the
+    /// commands themselves refuse it.
+    fn cell_list_state(&self) -> Option<(bool, bool)> {
+        use nitro_xml_pptx::edit::cell_format::{cell_ref, touched_kinds, ListKind};
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let (table, row, col) = split_cell_id(&caret.shape_id)?;
+        let edit = self.edit.as_ref()?;
+        let el = edit
+            .session
+            .host
+            .slide(self.active as u32)
+            .ok()?
+            .elements
+            .iter()
+            .find(|e| e.id == table)?;
+        let cell = cell_ref(el, u32::try_from(row).ok()?, u32::try_from(col).ok()?)?;
+        let (from, to) = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let paragraph = |offset: usize| {
+            let breaks = cell
+                .text
+                .chars()
+                .take(offset)
+                .filter(|c| *c == '\n')
+                .count();
+            u32::try_from(breaks).ok()
+        };
+        let kinds = touched_kinds(cell, paragraph(from)?, paragraph(to)?).ok();
+        let all = |want: ListKind| {
+            kinds
+                .as_ref()
+                .is_some_and(|k| !k.is_empty() && k.iter().all(|k| *k == want))
+        };
+        Some((all(ListKind::Bullet), all(ListKind::Numbered)))
     }
 
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
@@ -1830,12 +1878,22 @@ impl PptxState {
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
         // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
         let paragraphs = self.touched_paragraphs();
-        let pressed = nitro_xml_pptx::editor::pressed_commands_for(
+        let mut pressed = nitro_xml_pptx::editor::pressed_commands_for(
             &edit.session,
             self.active as u32,
             self.selected_ids.first().map(String::as_str),
             paragraphs,
         );
+        // In a table cell the list buttons read the cell's paragraphs the caret or selection touches.
+        if let Some((bullets, numbering)) = self.cell_list_state() {
+            pressed.retain(|id| !matches!(*id, "home.bullets" | "home.numbering"));
+            if bullets {
+                pressed.push("home.bullets");
+            }
+            if numbering {
+                pressed.push("home.numbering");
+            }
+        }
         let to_slide = edit.commands.align_to_slide();
         let mut toggles: Vec<(&str, bool)> = PRESSABLE
             .iter()

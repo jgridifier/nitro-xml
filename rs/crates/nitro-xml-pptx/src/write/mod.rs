@@ -1358,6 +1358,8 @@ mod tests {
                 id: Some("rect-b"),
                 flip_horizontal: false,
                 flip_vertical: false,
+                head_end: None,
+                tail_end: None,
             },
         )
         .expect("shape");
@@ -2790,6 +2792,8 @@ mod line_save_tests {
                 id: Some("drawn-line"),
                 flip_horizontal: true,
                 flip_vertical: false,
+                head_end: None,
+                tail_end: None,
             },
         )
         .expect("add line");

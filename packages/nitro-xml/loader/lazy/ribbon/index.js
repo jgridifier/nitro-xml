@@ -238,9 +238,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync() }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
-  const place = (kind, now) => {
+  const place = (kind, now, ends) => {
     cancelPlace && cancelPlace();
-    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now);
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now, ends);
   };
 
   // ---- injected rules for the viewer's shadow root ----
@@ -265,10 +265,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   const shapes =
     o.format === "pptx" && edit && full
-      ? attachShapeGallery({ root, el: o.el, place: (kind, now) => place(kind, now), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
-  const tables =
+  const tablePick =
     o.format === "pptx" && edit && full
       ? attachTablePicker({ root, el: o.el, touched: () => (track && track.touch(), sync()), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
@@ -671,7 +671,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t));
-      if (it.tbl && tables) return void (group(null), tables.press(t, e.detail === 0));
+      if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
@@ -750,7 +750,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     pickers && pickers.close();
     layouts && layouts.close();
-    tables && tables.close();
+    tablePick && tablePick.close();
     shapes && shapes.close();
     tables && tables.close();
     fontList && fontList.close();
@@ -946,7 +946,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     dropdown(false);
     pickers && pickers.close();
     layouts && layouts.close();
-    tables && tables.close();
+    tablePick && tablePick.close();
     shapes && shapes.close();
     tables && tables.close();
     fontList && fontList.close();
@@ -1665,7 +1665,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       fontBoxes && fontBoxes.destroy();
       fontList && fontList.destroy();
       shapes && shapes.destroy();
-      tables && tables.destroy();
+      tablePick && tablePick.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
       tables && tables.destroy();

@@ -153,7 +153,7 @@ try {
 	const thicken = () => page.evaluate(() => document.querySelector('nitro-pptx').shellAction('cmd', 'home.shape-outline=weight:6'));
 	const insertWith = async (tile, from, to, shift = false) => {
 		await page.getByRole('tab', { name: 'Insert', exact: true }).click();
-		await page.getByRole('button', { name: 'Shape', exact: true }).click();
+		await page.getByRole('button', { name: 'Shapes', exact: true }).click();
 		await page.getByTestId(`shape-item-${tile}`).click();
 		if (shift) await page.keyboard.down('Shift');
 		await page.mouse.move(from.x, from.y);
@@ -166,7 +166,7 @@ try {
 
 	// ---- The Lines row: Line, Arrow, Double Arrow, in PowerPoint's order ----
 	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
-	await page.getByRole('button', { name: 'Shape', exact: true }).click();
+	await page.getByRole('button', { name: 'Shapes', exact: true }).click();
 	await page.getByTestId('shape-gallery').waitFor({ state: 'visible' });
 	const row = await page.evaluate(() => [...document.querySelectorAll('[data-testid=shape-gallery] [data-cat=Lines] button.sgi')].map((b) => b.getAttribute('aria-label')));
 	check(row.join() === 'Line,Arrow,Double Arrow', `the Lines row is ${JSON.stringify(row)}, want Line, Arrow, Double Arrow`);

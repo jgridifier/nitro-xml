@@ -322,10 +322,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       },
     };
   }
-  notesBtn &&
-    notesBtn.addEventListener("click", () =>
-      loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
-    );
+  // The status bar's Notes button and View > Show > Notes toggle the same pane; the ribbon's pressed state follows the button.
+  const toggleNotes = () =>
+    loadNotes().then((n) => (n.toggle(), sync())).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e));
+  notesBtn && notesBtn.addEventListener("click", () => void toggleNotes());
   let io = null;
   let railFocus = false; // the rail held focus when sync() rebuilt it
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
@@ -394,6 +394,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     skin();
     if (!full) return;
+    // PowerPoint offers Table Layout while a table, or a cell of one, is selected (the engine's chrome says so).
+    if (o.format === "pptx" && edit) setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
@@ -462,6 +464,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";
         dis = dis || view === "sorter";
+      } else if (it.nt) {
+        on = notesBtn?.getAttribute("aria-pressed") === "true";
+        dis = dis || !notesBtn || notesBtn.disabled;
       } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
@@ -705,6 +710,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
+      if (it.nt) return void toggleNotes();
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));

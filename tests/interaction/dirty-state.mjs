@@ -22,7 +22,7 @@ const dirtyNow = (page, fmt) =>
 	page.evaluate((tag) => ({ el: document.querySelector(tag).dirty === true, frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty') }), TAGS[fmt]);
 
 /** Wait until the element and the frame both read `want`. */
-const expectDirty = (page, fmt, want, label) =>
+export const expectDirty = (page, fmt, want, label) =>
 	pollUntil(page, (tag) => ({ el: document.querySelector(tag).dirty === true, frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty') }), TAGS[fmt],
 		(s) => s.el === want && s.frame === want, { label, timeout: 15_000 });
 
@@ -47,7 +47,7 @@ async function stillState(page, fmt, want, label) {
 const typedLanded = (page, fmt) =>
 	pollUntil(page, ([tag, text]) => (document.querySelector(tag).shadowRoot.textContent || '').includes(text), [TAGS[fmt], TYPED], Boolean, { label: 'the typed text to land', timeout: 30_000 });
 
-const save = (page, fmt) => page.evaluate(async (tag) => { await document.querySelector(tag).download('dirty-state'); }, TAGS[fmt]);
+export const save = (page, fmt) => page.evaluate(async (tag) => { await document.querySelector(tag).download('dirty-state'); }, TAGS[fmt]);
 
 /** The shared script once the format's `edit(page)` has been typed into. */
 async function script(page, fmt, { edit, view, click }) {
@@ -205,7 +205,7 @@ const FORMATS = {
 };
 
 /** Leave the open document edited (dirty), by typing as a user would. */
-const EDIT = {
+export const EDIT = {
 	xlsx: async (page) => {
 		const p = await xlsxCell(page, 1, 2);
 		await page.mouse.click(p.x, p.y);

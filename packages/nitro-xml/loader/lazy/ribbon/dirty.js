@@ -8,7 +8,9 @@
 
 // A query belongs to the document (the worker handle `el._d`) it was asked of. If that document is replaced or
 // disposed while the query is in flight, its answer, or its "document disposed" rejection, is stale: it is dropped
-// and never applied to, or reported against, the document that replaced it. A failure on the live document is reported.
+// and never applied to, or reported against, the document that replaced it (null). A failure on the live document is
+// reported and returned as FAILED: the state of the document is then unknown, which is never "no changes".
+const FAILED = Symbol("failed");
 async function position(el, onError) {
   const d = el._d;
   if (!d || !d._worker || !d._request) return null;
@@ -19,8 +21,9 @@ async function position(el, onError) {
     if (!msg || typeof msg.ep !== "number") throw new Error("unsaved-changes: the worker sent no edit position");
     return msg.ep;
   } catch (e) {
-    if (!stale()) onError(e);
-    return null;
+    if (stale()) return null;
+    onError(e);
+    return FAILED;
   }
 }
 
@@ -56,7 +59,7 @@ function onMutation(el, touch) {
 
 /**
  * @param {(e: unknown) => void} onError a failed position query or an unmatched save; the state stays as it was
- * @returns {{ rebase(silent?: boolean): Promise<void>, pause(): void, force(): void, touch(): void, saved(bytes: Uint8Array): void, destroy(): void }}
+ * @returns {{ readonly dirty: boolean, rebase(silent?: boolean): Promise<void>, pause(): void, force(): void, touch(): void, saved(bytes: Uint8Array): void, destroy(): void }}
  */
 export function trackDirty(el, onChange, onEdit, onError) {
   const fail = (e) => (onError || ((x) => el._emitError(x)))(e);
@@ -76,6 +79,8 @@ export function trackDirty(el, onChange, onEdit, onError) {
     asking = true;
     const now = await position(el, fail).finally(() => (asking = false));
     if (current !== generation || !live || forced || now == null || base == null) return;
+    // The read failed (already reported): whether the document changed is unknown, so it reads as changed.
+    if (now === FAILED) return set(true);
     const edited = seen != null && now !== seen;
     seen = now;
     set(now !== base);
@@ -99,6 +104,9 @@ export function trackDirty(el, onChange, onEdit, onError) {
   (el._dirtyTouch ||= new Set()).add(touch);
   onMutation(el, mutated);
   return {
+    get dirty() {
+      return dirty;
+    },
     pause() {
       clearTimeout(timer);
       generation++;
@@ -109,11 +117,22 @@ export function trackDirty(el, onChange, onEdit, onError) {
       const current = ++generation;
       forced = false;
       onMutation(el, mutated);
-      const next = await position(el, fail);
+      // The baseline is where the document stood when it opened (or was last saved), as the worker told then. Asking now
+      // would name the state after any edit made while the page was still wiring up (the first edit would read as the
+      // saved state, and the document as clean for the whole session).
+      const known = el._d && el._d._basePos;
+      const next = typeof known === "number" ? known : await position(el, fail);
       if (!live || current !== generation) return;
+      if (next === FAILED) {
+        // No baseline to compare with: unsaved until a save gives one.
+        forced = true;
+        return set(true);
+      }
       base = seen = next;
       if (silent) dirty = false;
       else set(false);
+      // Edits made before the baseline was in place are found by one read now.
+      if (typeof known === "number") void check();
     },
     force() {
       forced = true;
@@ -125,6 +144,7 @@ export function trackDirty(el, onChange, onEdit, onError) {
       if (typeof at !== "number") return fail(new Error("unsaved-changes: saved bytes did not come from this document's save"));
       forced = false;
       base = seen = at;
+      el._d._basePos = at;
       set(false);
     },
     destroy() {

@@ -98,10 +98,13 @@ describe("Office ribbon manifests", () => {
       // Home > Editing > Select > Select All selects every shape on the slide (Ctrl+A); the engine maps it.
       "home.select-all",
       "insert.table",
-      "table.insert-row",
-      "table.delete-row",
-      "table.insert-column",
-      "table.delete-column",
+      // Table Layout tab (contextual): the row and column commands live there, not on Insert.
+      "tablelayout.row-above",
+      "tablelayout.row-below",
+      "tablelayout.col-left",
+      "tablelayout.col-right",
+      "tablelayout.delete-row",
+      "tablelayout.delete-column",
       "table.delete",
       "insert.slide",
       "insert.duplicate-slide",
@@ -125,7 +128,12 @@ describe("Office ribbon manifests", () => {
       "home.send-to-back",
       "insert.picture",
       "insert.table",
-      "table.insert-row",
+      "tablelayout.row-above",
+      "tablelayout.row-below",
+      "tablelayout.col-left",
+      "tablelayout.col-right",
+      "tablelayout.delete-row",
+      "tablelayout.delete-column",
       "table.delete",
       "home.cut",
       "home.copy",
@@ -462,8 +470,13 @@ describe("Office ribbon manifests", () => {
     assert.ok(insertCmds.has("insert.picture"), "Picture must stay on Insert");
     assert.ok(insertCmds.has("insert.shape"), "Shape must stay on Insert");
     assert.ok(insertCmds.has("insert.text-box"), "Text Box must stay on Insert");
-    const pictures = tabs.Insert.find((g) => g.g === "Pictures");
-    assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Pictures");
+    // PowerPoint's Insert groups, in its order, for the controls the editor has.
+    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Text"]);
+    const pictures = tabs.Insert.find((g) => g.g === "Images");
+    assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
+    assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
+    assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
+    assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete"]);
     assert.ok(!homeOps.has("nav-prev"), "nav-prev must not be on PowerPoint Home");
     assert.ok(viewOps.has("nav-prev"), "nav-prev must be on PowerPoint View");
     assert.ok(!tabs.Layout, "PowerPoint must not have a Word Layout tab");

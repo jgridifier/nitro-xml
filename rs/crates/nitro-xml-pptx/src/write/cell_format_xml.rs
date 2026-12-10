@@ -15,6 +15,7 @@ use super::slide_xml::{
     set_rpr_child, set_text, solid_fill_of,
 };
 use crate::edit::table::TableCellModel;
+use crate::table_cell_text::ListKind;
 
 /// Write the authored formats of `cell` onto `tc`. A cell nothing was formatted on is left as it is.
 pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Result<(), String> {
@@ -37,8 +38,16 @@ pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Res
         style_runs(body, &chars, f.from, f.to, &f.style)?;
     }
     merge_equal_runs(body);
-    if cell.paragraph_formats.is_empty() {
+    if !cell.paragraph_formats.iter().any(|p| p.is_authored()) {
         return Ok(());
+    }
+    // `a:lstStyle` stands in for the body while a paragraph is borrowed from it: it decides the list a paragraph with
+    // no `a:buChar` of its own shows.
+    let mut list_style_holder = elem(ns::A, "txBody");
+    if let Some(list_style) = child_ref(body, "lstStyle", ns::A) {
+        list_style_holder
+            .children
+            .push(Node::Element(list_style.clone()));
     }
     let paras: Vec<&mut Element> = body
         .children
@@ -56,6 +65,9 @@ pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Res
         ));
     }
     for (p, f) in paras.into_iter().zip(&cell.paragraph_formats) {
+        if f.list.is_some() || f.level.is_some() {
+            write_list(p, &list_style_holder, f)?;
+        }
         if f.align.is_none() && f.line_spacing_pct.is_none() {
             continue;
         }
@@ -83,6 +95,126 @@ pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Res
             ppr.children.insert(0, Node::Element(ln));
         }
     }
+    Ok(())
+}
+
+/// One list level in EMU: what Increase List Level adds to a paragraph's left margin.
+const LEVEL_EMU: i64 = 457_200;
+
+/// `(marL, indent)` in EMU of a paragraph at `level` showing `kind`, as PowerPoint writes them: a bullet hangs by
+/// 285750, a number by 342900, and no list has no hang.
+fn list_indent(kind: ListKind, level: u8) -> (i64, i64) {
+    let step = LEVEL_EMU * i64::from(level);
+    match kind {
+        ListKind::None => (step, 0),
+        ListKind::Bullet => (285_750 + step, -285_750),
+        ListKind::Numbered => (342_900 + step, -342_900),
+    }
+}
+
+/// The `a:pPr` children that hold a paragraph's list marker (and its font), replaced as a unit.
+const LIST_MARKER_CHILDREN: [&str; 6] = [
+    "buFontTx",
+    "buFont",
+    "buNone",
+    "buChar",
+    "buAutoNum",
+    "buBlip",
+];
+
+/// Make paragraph `p` show the list kind and level the cell model has for it (`f`), writing only what differs from the
+/// file: the marker when the kind changed, `lvl` when the level did, and the margin and hanging indent with either. A
+/// paragraph that already shows both is left as it was, so its own bullet character and font stay. Every other `a:pPr`
+/// attribute and child (alignment, spacing, bullet colour and size, tabs) is kept.
+fn write_list(
+    p: &mut Element,
+    list_style: &Element,
+    f: &crate::edit::cell_format::CellParaFormat,
+) -> Result<(), String> {
+    let have_kind = crate::table_cell_text::paragraph_list_kind(p, list_style);
+    let have_level = match child_ref(p, "pPr", ns::A).and_then(|pp| attr(pp, "lvl")) {
+        None => 0,
+        Some(v) => v
+            .trim()
+            .parse::<u8>()
+            .map_err(|_| format!("`{v}` is not a list level (a:pPr/@lvl)"))?,
+    };
+    let (want_kind, want_level) = (f.kind(), f.level_now());
+    if have_kind == want_kind && have_level == want_level {
+        return Ok(());
+    }
+    if child_ref(p, "pPr", ns::A).is_none() {
+        p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+    }
+    let ppr = child_mut(p, "pPr", ns::A).ok_or("the paragraph has no a:pPr")?;
+    let have_margin = attr(ppr, "marL").map(str::to_owned);
+    let have_hang = attr(ppr, "indent").map(str::to_owned);
+    let (mar_l, indent) = if have_kind != want_kind {
+        // A new kind of list sets its own margin and hang.
+        list_indent(want_kind, want_level)
+    } else {
+        // The same list one level over: the margin moves by a level, the hang stays as authored.
+        let parse = |name: &str, v: &Option<String>| -> Result<Option<i64>, String> {
+            v.as_deref()
+                .map(|v| {
+                    v.trim()
+                        .parse::<i64>()
+                        .map_err(|_| format!("`{v}` is not a margin (a:pPr/@{name})"))
+                })
+                .transpose()
+        };
+        let (std_margin, std_hang) = list_indent(want_kind, have_level);
+        let margin = parse("marL", &have_margin)?.unwrap_or(std_margin);
+        let hang = parse("indent", &have_hang)?.unwrap_or(std_hang);
+        (
+            (margin + (i64::from(want_level) - i64::from(have_level)) * LEVEL_EMU).max(0),
+            hang,
+        )
+    };
+    if have_kind != want_kind {
+        remove_children(ppr, ns::A, &LIST_MARKER_CHILDREN);
+        // The marker follows `a:buClr` / `a:buSz*` and its font, and comes before tabs, the default run properties
+        // and the extension list.
+        let at = ppr
+            .children
+            .iter()
+            .position(|c| {
+                matches!(c, Node::Element(e) if is_a(e, "tabLst") || is_a(e, "defRPr") || is_a(e, "extLst"))
+            })
+            .unwrap_or(ppr.children.len());
+        let marker = match want_kind {
+            ListKind::None => elem(ns::A, "buNone"),
+            ListKind::Bullet => {
+                let mut bu = elem(ns::A, "buChar");
+                set_attr(&mut bu, "char", "\u{2022}");
+                bu
+            }
+            ListKind::Numbered => {
+                let mut bu = elem(ns::A, "buAutoNum");
+                set_attr(&mut bu, "type", "arabicPeriod");
+                bu
+            }
+        };
+        ppr.children.insert(at, Node::Element(marker));
+        let face = match want_kind {
+            ListKind::None => None,
+            ListKind::Bullet => Some("Arial"),
+            // The heading font, so the number matches the text's weight as PowerPoint's own numbering does.
+            ListKind::Numbered => Some("+mj-lt"),
+        };
+        if let Some(face) = face {
+            let mut bu_font = elem(ns::A, "buFont");
+            set_attr(&mut bu_font, "typeface", face);
+            ppr.children.insert(at, Node::Element(bu_font));
+        }
+    }
+    if want_level == 0 {
+        remove_attr(ppr, "lvl");
+    } else {
+        set_attr(ppr, "lvl", &want_level.to_string());
+    }
+    set_attr(ppr, "marL", &mar_l.to_string());
+    set_attr(ppr, "indent", &indent.to_string());
     Ok(())
 }
 

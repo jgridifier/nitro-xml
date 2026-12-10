@@ -61,6 +61,9 @@ const open = async (page, base) => {
 		return [...el.shadowRoot.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join();
 	}, null, (t) => t === 'Find', { timeout: TIMEOUT, label: 'sheet tabs' }));
 	await step('the workbook is painted', waitCell(page, 'A1', 'a'));
+	// Catches: an edit sent while the opened workbook is still parsing (`edit_not_ready`, "still loading"): the wait above was for the
+	// sample the page opened with, and this file is a second document whose editing unlocks later (slow WebKit).
+	await step('editing is unlocked on the opened workbook', page.waitForFunction(() => !document.querySelector('nitro-xlsx').document._eR, null, { timeout: 60_000, polling: 'raf' }));
 };
 
 const geom = (page) =>

@@ -3,8 +3,11 @@
 
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_style, set_text_content};
+use super::font_substitution::substitute_font_family_stack;
+use super::text::append_bullet_marker;
 use crate::slide::DumpElement;
 use crate::table::TableData;
+use crate::table_cell_text::ListKind;
 
 /// HTML `<table>` from parsed `a:tbl` cells. Merged continuation cells are skipped.
 pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
@@ -165,6 +168,33 @@ fn append_cell_text<I: StringIntern>(
             set_style(ctx, div, "display", "block");
             for (k, v) in &block.css {
                 set_style(ctx, div, k, v);
+            }
+            if let Some(list) = block.list {
+                // The caret code reads the list a paragraph is in (and its level) off the painted block.
+                let kind = match list.kind {
+                    ListKind::Bullet => "bullet",
+                    ListKind::Numbered => "numbered",
+                    ListKind::None => "none",
+                };
+                set_attr(ctx, div, "data-pptx-list-kind", kind);
+                set_attr(ctx, div, "data-pptx-list-level", &list.level.to_string());
+            }
+            if let Some(marker) = &block.marker {
+                let span = append_bullet_marker(ctx, div, &marker.text, marker.indent_px);
+                if let Some(face) = &marker.font_family {
+                    set_style(
+                        ctx,
+                        span,
+                        "font-family",
+                        &substitute_font_family_stack(Some(face)),
+                    );
+                }
+                if let Some(pct) = marker.size_pct {
+                    set_style(ctx, span, "font-size", &format!("{pct}%"));
+                }
+                if let Some(color) = &marker.color {
+                    set_style(ctx, span, "color", color);
+                }
             }
             for run in &block.runs {
                 append_run(ctx, div, run, block.exact_spacing);

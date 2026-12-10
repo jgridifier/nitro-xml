@@ -683,6 +683,8 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
         && axis_is(xfrm, "ext", "cx", cx)
         && axis_is(xfrm, "ext", "cy", cy)
         && rot_is(xfrm, rot)
+        && flip_is(xfrm, "flipH", el.flip_horizontal)
+        && flip_is(xfrm, "flipV", el.flip_vertical)
     {
         return;
     }
@@ -691,6 +693,23 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     set_axis(xfrm, "ext", "cx", cx);
     set_axis(xfrm, "ext", "cy", cy);
     set_attr(xfrm, "rot", &rot.to_string());
+    set_flip(xfrm, "flipH", el.flip_horizontal);
+    set_flip(xfrm, "flipV", el.flip_vertical);
+}
+
+/// Whether `a:xfrm/@flipH` or `@flipV` reads as `want` (`1` and `true` are set; absent or `0` is not).
+fn flip_is(xfrm: &Element, name: &str, want: bool) -> bool {
+    let set = matches!(attr(xfrm, name), Some("1") | Some("true"));
+    set == want
+}
+
+/// Write a flip attribute only when it is on; an unflipped frame carries none, as PowerPoint writes it.
+fn set_flip(xfrm: &mut Element, name: &str, on: bool) {
+    if on {
+        set_attr(xfrm, name, "1");
+    } else if attr(xfrm, name).is_some() {
+        remove_attr(xfrm, name);
+    }
 }
 
 fn axis_is(xfrm: &Element, child: &str, attr_name: &str, want: i64) -> bool {
@@ -1742,6 +1761,8 @@ fn new_shape_xml(
     set_attr(&mut ext, "cy", &cy.to_string());
     let mut xfrm = elem(ns::A, "xfrm");
     set_attr(&mut xfrm, "rot", &rot.to_string());
+    set_flip(&mut xfrm, "flipH", el.flip_horizontal);
+    set_flip(&mut xfrm, "flipV", el.flip_vertical);
     xfrm.children.push(Node::Element(off));
     xfrm.children.push(Node::Element(ext));
 

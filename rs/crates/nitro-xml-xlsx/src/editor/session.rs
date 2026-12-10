@@ -20,10 +20,9 @@ use crate::edit::{
     register_chart_commands, register_dv_commands, register_fill_commands,
     register_filter_commands, register_link_commands, register_merge_commands,
     register_move_cells_commands, register_name_commands, register_note_commands,
-    register_painter_commands,
-    register_paste_cells_commands, register_replace_commands, register_shift_cells_commands,
-    register_shift_commands, register_sort_commands, register_structure_commands,
-    register_table_commands, XlsxHost,
+    register_painter_commands, register_paste_cells_commands, register_replace_commands,
+    register_shift_cells_commands, register_shift_commands, register_sort_commands,
+    register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};

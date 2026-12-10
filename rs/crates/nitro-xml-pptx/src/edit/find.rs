@@ -2,7 +2,8 @@
 //! Find and Replace over a deck's shape text. Matching is on the flat text of each top-level shape
 //! (paragraphs joined by `\n`, the same offsets the text caret uses). A replacement edits the run
 //! segments in place: the new text takes the formatting of the first run the match touched, and the
-//! text around it keeps its own runs. Notes, tables and grouped shapes are not searched yet.
+//! text around it keeps its own runs. A slide's speaker notes are searched after its shapes (a hit whose shape id is
+//! [`NOTES_TARGET`]). Tables and grouped shapes are not searched yet.
 
 use super::host::{EditableElement, PptxHost};
 use super::shapes::{flat_text_of, remap_text_to_segments, stored_text_of, TextSegmentSnap};
@@ -29,6 +30,9 @@ pub struct TextHit {
 
 /// Where one replacement goes: a slide, a shape and the start offset of the match inside it.
 pub type MatchAt<'a> = (u32, &'a str, usize);
+
+/// The `shape_id` of a hit in a slide's speaker notes (no shape id starts with `#`).
+pub const NOTES_TARGET: &str = "#notes";
 
 fn fold(c: char, match_case: bool) -> char {
     if match_case {
@@ -86,31 +90,46 @@ pub fn find_text(host: &PptxHost, q: &TextQuery) -> Vec<TextHit> {
         for (ei, el) in slide.elements.iter().enumerate() {
             let text = flat_text(el);
             for (start, end) in find_in_text(&text, q) {
-                let paragraph_start = text
-                    .chars()
-                    .take(start)
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .rposition(|c| *c == '\n')
-                    .map_or(0, |p| p + 1);
-                let context: String = text
-                    .chars()
-                    .skip(paragraph_start)
-                    .take_while(|c| *c != '\n')
-                    .take(160)
-                    .collect();
                 out.push(TextHit {
                     slide: si as u32,
                     element: ei as u32,
                     shape_id: el.id.clone(),
                     start,
                     end,
-                    context,
+                    context: paragraph_around(&text, start),
                 });
             }
         }
+        // The slide's speaker notes come after its shapes, as PowerPoint's Find walks a slide.
+        let notes = slide.notes.as_deref().unwrap_or_default();
+        for (start, end) in find_in_text(notes, q) {
+            out.push(TextHit {
+                slide: si as u32,
+                element: slide.elements.len() as u32,
+                shape_id: NOTES_TARGET.to_owned(),
+                start,
+                end,
+                context: paragraph_around(notes, start),
+            });
+        }
     }
     out
+}
+
+/// The paragraph of `text` holding code point `start`, for a result list.
+fn paragraph_around(text: &str, start: usize) -> String {
+    let paragraph_start = text
+        .chars()
+        .take(start)
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |p| p + 1);
+    text.chars()
+        .skip(paragraph_start)
+        .take_while(|c| *c != '\n')
+        .take(160)
+        .collect()
 }
 
 /// Replace `[s, e)` (code points of the flat text) by `with`, in the first run the range touches.
@@ -218,6 +237,26 @@ pub fn replace_text(
         }
         if changed {
             host.touch(si as u32)?;
+        }
+        if only.is_none_or(|(s, id, _)| s as usize == si && id == NOTES_TARGET) {
+            let notes = host.slides[si].notes.clone().unwrap_or_default();
+            let mut ranges = find_in_text(&notes, q);
+            if let Some((_, _, start)) = only {
+                ranges.retain(|r| r.0 == start);
+            }
+            if !ranges.is_empty() {
+                let chars: Vec<char> = notes.chars().collect();
+                let mut next = String::new();
+                let mut from = 0;
+                for &(s, e) in &ranges {
+                    next.extend(&chars[from..s]);
+                    next.push_str(with);
+                    from = e;
+                }
+                next.extend(&chars[from..]);
+                host.set_notes_text(si as u32, &next)?;
+                total += ranges.len();
+            }
         }
     }
     Ok(total)

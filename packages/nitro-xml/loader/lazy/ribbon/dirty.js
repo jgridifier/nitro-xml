@@ -70,9 +70,11 @@ export function trackDirty(el, onChange, onEdit, onError) {
   const set = (v) => {
     if (v !== dirty) onChange((dirty = v));
   };
+  let asking = false;
   async function check() {
     const current = generation;
-    const now = await position(el, fail);
+    asking = true;
+    const now = await position(el, fail).finally(() => (asking = false));
     if (current !== generation || !live || forced || now == null || base == null) return;
     const edited = seen != null && now !== seen;
     seen = now;
@@ -83,11 +85,19 @@ export function trackDirty(el, onChange, onEdit, onError) {
     clearTimeout(timer);
     timer = setTimeout(check, 350);
   };
+  // The engine has just answered a key, paste or command that may have edited: while the file reads unchanged, ask for
+  // its position now, so the first edit shows at once, as in PowerPoint. The question is one counter read, and it is
+  // not asked again while one is out. Later edits (the file already reads changed) and undo back onto the saved state
+  // keep the debounce above.
+  const mutated = () => {
+    touch();
+    if (!dirty && !asking && base != null) void check();
+  };
   // Typed edits go through the element's key handler, so listen for key and clipboard activity too.
   const evs = ["keyup", "input", "paste", "cut", "pointerup"];
   for (const e of evs) el.addEventListener(e, touch);
   (el._dirtyTouch ||= new Set()).add(touch);
-  onMutation(el, touch);
+  onMutation(el, mutated);
   return {
     pause() {
       clearTimeout(timer);
@@ -98,7 +108,7 @@ export function trackDirty(el, onChange, onEdit, onError) {
       clearTimeout(timer);
       const current = ++generation;
       forced = false;
-      onMutation(el, touch);
+      onMutation(el, mutated);
       const next = await position(el, fail);
       if (!live || current !== generation) return;
       base = seen = next;
@@ -121,7 +131,7 @@ export function trackDirty(el, onChange, onEdit, onError) {
       live = false;
       clearTimeout(timer);
       el._dirtyTouch.delete(touch);
-      if (el._d && el._d._mutationTouches) el._d._mutationTouches.delete(touch);
+      if (el._d && el._d._mutationTouches) el._d._mutationTouches.delete(mutated);
       for (const e of evs) el.removeEventListener(e, touch);
     },
   };

@@ -300,6 +300,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
   const loadNotes = () =>
     (notesLoad ||= import("../pptx-notes.js").then((m) => (notes = m.attachNotes({ root, el: o.el, stage, button: notesBtn, edit, onEdit: () => (track && track.touch(), sync()) }))));
+  // Find (find-replace.js) searches the notes too: it shows a match through this, and redraws the pane after a Replace.
+  if (notesBtn) {
+    o.el._nxNotesPane = {
+      reveal: async (start, end) => (await loadNotes()).reveal(start, end),
+      refresh: async () => {
+        if (notes && notes.open) await notes.refreshNow();
+      },
+      flush: async () => {
+        if (notes) await notes.flush();
+      },
+    };
+  }
   notesBtn &&
     notesBtn.addEventListener("click", () =>
       loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
@@ -1128,11 +1140,33 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
-  // search box → the same find-open / find-query / find-next ops the Rust bar uses
+  // A presentation's Find is the Find dialog (find-replace.js) however it is opened: the header search box hands what is
+  // typed to it (the one query, the one match count) and goes on typing there; Ctrl+F and Ctrl+H reach it from anywhere
+  // in the frame (this box, the notes pane, the rail), not only from the slide.
+  const dialogFind = () => o.format === "pptx" && !!o.el._nxFrOpen;
+  if (o.format === "pptx" && full) {
+    root.addEventListener(
+      "keydown",
+      (e) => {
+        const k = (e.key || "").toLowerCase();
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || (k !== "f" && k !== "h") || !dialogFind()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        o.el._nxFrOpen(k === "f" ? "find" : "replace");
+      },
+      true,
+    );
+  }
+  // Elsewhere the box drives the Rust find bar: the same find-open / find-query / find-next ops.
   const si = $(".srch input");
   if (si) {
     let opened = false;
     si.addEventListener("input", async () => {
+      if (dialogFind()) {
+        const query = si.value;
+        si.value = "";
+        return o.el._nxFrSearch(query);
+      }
       if (!opened) {
         opened = true;
         await act("find-open");
@@ -1140,7 +1174,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       act("find-query", si.value);
     });
     si.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") act(e.shiftKey ? "find-prev" : "find-next");
+      if (dialogFind()) {
+        if (e.key === "Enter") o.el._nxFrOpen("find");
+      } else if (e.key === "Enter") act(e.shiftKey ? "find-prev" : "find-next");
       else if (e.key === "Escape") {
         si.value = "";
         opened = false;
@@ -1661,6 +1697,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       liveThumbs && liveThumbs.destroy();
       thumbs && thumbs.stop();
       notes && notes.destroy();
+      delete o.el._nxNotesPane;
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
       fontList && fontList.destroy();

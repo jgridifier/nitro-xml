@@ -169,6 +169,17 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .lgi .th{display:block;position:relative;box-sizing:border-box;width:146px;height:82px;overflow:hidden;border:1px solid var(--bd);background:var(--bg)}
 .lgi .lgn{font-size:var(--t-xs);text-align:center;white-space:normal}
 .lgm-s{height:1px;margin:4px 0;background:var(--bd)}
+/* Format as Table gallery: Light, Medium and Dark sections of style thumbnails (7 across). The thumbnail is a sample table on document paper. */
+.tgm{max-height:min(80vh,42rem);overflow-y:auto;padding:calc(var(--sp) * 1) 0;min-width:0;background:var(--nx-surface-2,var(--bg))}
+.tgm-g{display:grid;grid-template-columns:repeat(7,auto);gap:4px;justify-content:start;padding:4px calc(var(--sp) * 1.75) 6px}
+.dm.tgm button.tgi{display:block;width:auto;height:auto;padding:2px;border:1px solid transparent;border-radius:var(--r);background:transparent}
+.dm.tgm button.tgi::before{content:none;display:none}
+.dm.tgm button.tgi:hover:not(:disabled){background:var(--hov);border-color:var(--bd)}
+.dm.tgm button.tgi:focus-visible{outline:2px solid var(--focus);outline-offset:1px;box-shadow:none;background:var(--hov)}
+.tgi .tg-p{display:block;width:48px;height:36px;line-height:0;border:1px solid var(--bd);background:var(--nx-paper,#fff)}
+.dm.tgm button.tgi svg{display:block;width:48px;height:36px}
+.tgi .tg-d{stroke:var(--nx-paper-ink,#595959)}
+.tgm-n{min-height:1.5em;padding:2px calc(var(--sp) * 1.75) 4px;color:var(--mut);font-size:var(--t-xs)}
 /* Shapes gallery (Home > Shapes, Insert > Shape): category headings over grids of icon tiles. */
 .sgm{min-width:0;max-height:min(75vh,34rem);padding:calc(var(--sp) * 1) 0}
 .sgm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}

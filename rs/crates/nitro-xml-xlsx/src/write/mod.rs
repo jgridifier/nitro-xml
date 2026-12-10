@@ -175,6 +175,7 @@ pub fn save_xlsx_with_options(
     let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
     let table_sources = table_parts::gather(&mut package, host)?;
+    let table_part_edits = table_parts::edited_parts(&mut package, host)?;
     let cross_sources = cross_markup::gather(&mut package, host)?;
     drop(package);
 
@@ -456,6 +457,9 @@ pub fn save_xlsx_with_options(
     }
     for (_, table_plan) in table_plans {
         table_parts::write(&mut writer, table_plan);
+    }
+    for (part, xml) in table_part_edits {
+        writer.replace(&part, xml.into_bytes());
     }
     cross_markup::write(&mut writer, std::mem::take(&mut cross.own_rels));
 

@@ -28,10 +28,10 @@ pub(super) fn source_rows(tbl: &Element) -> Vec<Element> {
         .collect()
 }
 
-/// The `a16:rowId` elements of a row (inside its extension list).
-fn row_id_elements(tr: &mut Element) -> Vec<&mut Element> {
+/// The identity elements named `local` (`rowId`, `colId`) of a row or grid column (inside its extension list).
+fn identity_elements<'a>(owner: &'a mut Element, local: &str) -> Vec<&'a mut Element> {
     let mut found = Vec::new();
-    for ext_list in tr.children.iter_mut() {
+    for ext_list in owner.children.iter_mut() {
         let Node::Element(list) = ext_list else {
             continue;
         };
@@ -42,7 +42,7 @@ fn row_id_elements(tr: &mut Element) -> Vec<&mut Element> {
             let Node::Element(ext) = ext else { continue };
             for id in ext.children.iter_mut() {
                 if let Node::Element(id) = id {
-                    if id.local == "rowId" {
+                    if id.local == local {
                         found.push(id);
                     }
                 }
@@ -52,31 +52,59 @@ fn row_id_elements(tr: &mut Element) -> Vec<&mut Element> {
     found
 }
 
-/// Hands out `a16:rowId` values for rows that copy another row: the largest id the opened table has, plus one, wrapping
-/// at 2^32 and skipping any id in use. Deterministic, so a save is reproducible.
-pub(super) struct RowIds {
+/// The `a:gridCol`s of the `a:tbl` as opened, which the edited model's `source_col` indexes point into.
+pub(super) fn source_columns(tbl: &Element) -> Vec<Element> {
+    tbl.children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(grid) if is_a(grid, "tblGrid") => Some(grid),
+            _ => None,
+        })
+        .flat_map(|grid| {
+            grid.children.iter().filter_map(|n| match n {
+                Node::Element(col) if is_a(col, "gridCol") => Some(col.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// Hands out `a16:rowId` / `a16:colId` values for rows and columns that copy another: the largest id the opened table
+/// has, plus one, wrapping at 2^32 and skipping any id in use. Deterministic, so a save is reproducible.
+pub(super) struct FreshIds {
+    local: &'static str,
     used: std::collections::BTreeSet<u32>,
     last: u32,
 }
 
-impl RowIds {
-    pub(super) fn new(source: &[Element]) -> Self {
+impl FreshIds {
+    /// Ids of the `a16:rowId`s of the opened rows.
+    pub(super) fn for_rows(source: &[Element]) -> Self {
+        Self::new(source, "rowId")
+    }
+
+    /// Ids of the `a16:colId`s of the opened grid columns.
+    pub(super) fn for_columns(source: &[Element]) -> Self {
+        Self::new(source, "colId")
+    }
+
+    fn new(source: &[Element], local: &'static str) -> Self {
         let mut used = std::collections::BTreeSet::new();
-        for tr in source {
-            let mut tr = tr.clone();
-            for id in row_id_elements(&mut tr) {
+        for owner in source {
+            let mut owner = owner.clone();
+            for id in identity_elements(&mut owner, local) {
                 if let Some(v) = attr(id, "val").and_then(|v| v.parse::<u32>().ok()) {
                     used.insert(v);
                 }
             }
         }
         let last = used.last().copied().unwrap_or(0);
-        Self { used, last }
+        Self { local, used, last }
     }
 
-    /// Give the row a new id in place of the copied one. A row that has no `a16:rowId` gets none.
+    /// Give the row or column a new id in place of the copied one. One that has no id gets none.
     pub(super) fn renew(&mut self, tr: &mut Element) {
-        for id in row_id_elements(tr) {
+        for id in identity_elements(tr, self.local) {
             let mut next = self.last.wrapping_add(1);
             while self.used.contains(&next) {
                 next = next.wrapping_add(1);
@@ -168,7 +196,27 @@ fn unformatted_cell(cell: &TableCellModel, source: &[Element]) -> Element {
     if cell.text != crate::table::cell_text(original) {
         rewrite_text(&mut tc, &cell.text);
     }
+    if let Some(anchor) = cell.anchor {
+        set_anchor(&mut tc, anchor);
+    }
     tc
+}
+
+/// Set `a:tcPr@anchor`, adding an empty `a:tcPr` after the text body when the cell has none. The rest of the cell's
+/// properties stay as they were.
+fn set_anchor(tc: &mut Element, anchor: crate::edit::table::CellAnchor) {
+    if child_ref(tc, "tcPr", ns::A).is_none() {
+        // `a:tcPr` follows `a:txBody` and comes before the cell's extension list.
+        let at = tc
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(c) if is_a(c, "extLst")))
+            .unwrap_or(tc.children.len());
+        tc.children.insert(at, Node::Element(elem(ns::A, "tcPr")));
+    }
+    if let Some(pr) = child_mut(tc, "tcPr", ns::A) {
+        set_attr(pr, "anchor", anchor.attr_value());
+    }
 }
 
 /// A cell the model made up: an empty `a:tcPr` and one paragraph per line of its text.
@@ -209,6 +257,9 @@ fn new_cell(cell: &TableCellModel) -> Element {
     }
     tc.children.push(Node::Element(body));
     tc.children.push(Node::Element(elem(ns::A, "tcPr")));
+    if let Some(anchor) = cell.anchor {
+        set_anchor(&mut tc, anchor);
+    }
     tc
 }
 
@@ -561,7 +612,7 @@ mod tests {
 
     #[test]
     fn catches_merged_cell_edit_changing_the_file_instead_of_refusing() {
-        // Catches: typing into a merged cell (or adding a row after a merged last row) silently rewriting it, or doing nothing.
+        // Catches: typing into a cell a merge covers (which holds no text of its own) silently rewriting it, or doing nothing.
         let (mut host, id) = open();
         {
             let table = host.slides[0]
@@ -579,21 +630,22 @@ mod tests {
             other => panic!("expected {code}, got {other:?}"),
         };
         refused(
-            host.set_slide_cell_text(0, Some(&id), None, 0, 0, "x"),
+            host.set_slide_cell_text(0, Some(&id), None, 0, 1, "x"),
             "table_cell_merged",
         );
         refused(
-            host.set_slide_cell_text(0, Some(&id), None, 0, 1, "x"),
+            host.set_slide_cell_text(0, Some(&id), None, 1, 0, "x"),
             "table_cell_merged",
         );
         refused(
             host.set_slide_cell_text(0, Some(&id), None, 5, 0, "x"),
             "table_cell_range",
         );
-        refused(
-            host.insert_slide_row(0, Some(&id), None, 1, "below", true),
-            "table_cell_merged",
-        );
         assert!(!host.is_dirty(), "a refusal changed the document");
+        // The cell the merge is anchored in is an ordinary cell: it takes text, and a row added after the last row copies it.
+        host.set_slide_cell_text(0, Some(&id), None, 0, 0, "x")
+            .expect("the anchor takes text");
+        host.insert_slide_row(0, Some(&id), None, 1, "below", true)
+            .expect("a row after a last row that holds a covered cell");
     }
 }

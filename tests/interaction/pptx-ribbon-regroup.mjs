@@ -212,6 +212,8 @@ try {
 	await tabGroups('Table Layout', [
 		['Rows & Columns', ['Insert Above', 'Insert Below', 'Insert Left', 'Insert Right']],
 		['Delete', ['Delete Columns', 'Delete Rows', 'Delete Table']],
+		['Merge', ['Merge Cells', 'Split Cells']],
+		['Alignment', ['Align Top', 'Center Vertically', 'Align Bottom']],
 	]);
 	// Catches: the open Table Layout tab going when its context ends but leaving the ribbon on no tab (it must fall back to Home).
 	await clickEmptySlide();

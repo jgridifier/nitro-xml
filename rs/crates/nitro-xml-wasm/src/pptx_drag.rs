@@ -615,6 +615,52 @@ mod tests {
         assert_eq!(h.save_document().expect("redone"), after, "redo");
     }
 
+    #[test]
+    fn catches_arrow_insert_and_arrowhead_menu_pick_losing_heads_on_save_or_needing_two_undos() {
+        // Catches: the gallery's Arrow dragged onto the slide saving without its tail head; a Shape Outline > Arrows pick
+        // (the id grammar the ribbon sends) not reaching the engine, taking two Ctrl+Z, or not round-tripping through a
+        // save and reopen; and an undo that leaves the pick's heads in the saved file.
+        // The refusal of a bad value is tested in the pptx crate: it builds a JS error, which a native test cannot.
+        let bytes = include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut h = crate::handle::Handle::new(bytes.to_vec());
+        h.open_document("slides.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let spec = r#"{"command":"insert.shape","shapeType":"straightConnector1","x":100,"y":100,"width":200,"height":120,"flipH":true,"tailEnd":{"type":"triangle","w":"med","len":"med"}}"#;
+        h.pptx
+            .as_mut()
+            .unwrap()
+            .apply_raw_edit(spec)
+            .expect("insert arrow");
+        let ends = |bytes: &[u8]| {
+            let mut pres = nitro_xml_pptx::Presentation::open(bytes).expect("reopen");
+            let slide = pres.slide(0).expect("slide");
+            let el = slide
+                .elements
+                .iter()
+                .find(|e| e.shape_type.as_deref() == Some("straightConnector1"))
+                .expect("the arrow");
+            (
+                el.connector_start_arrow.clone(),
+                el.connector_end_arrow.clone(),
+                el.flip_horizontal,
+            )
+        };
+        let inserted = h.save_document().expect("save inserted");
+        assert_eq!(ends(&inserted), (None, Some("triangle".into()), true));
+        let depth = undo_depth(&h);
+        h.shell_action(
+            "cmd",
+            "home.shape-outline=arrows:head.type=oval+tail.type=none",
+        )
+        .expect("arrows");
+        assert_eq!(undo_depth(&h), depth + 1, "not one history step");
+        let picked = h.save_document().expect("save picked");
+        assert_eq!(ends(&picked), (Some("oval".into()), None, true));
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(h.save_document().expect("undone"), inserted, "undo");
+    }
+
     /// Two shapes on slide 0, both selected, and their current boxes.
     fn two_selected() -> (crate::handle::Handle, Vec<(String, f64, f64)>) {
         let bytes = include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx");

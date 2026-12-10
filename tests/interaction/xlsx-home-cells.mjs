@@ -148,14 +148,17 @@ const CHECKS = [
 			await page.keyboard.press('Control+y');
 			await until('Redo', async () => rowTag(await sheetXml(page), 6).ht === '30');
 			await format(page, 'format.autofit-rows');
-			await until('AutoFit Row Height gives the standard 15 pt', async () => {
+			// The engine fits each row to its content and makes it automatic again: empty rows leave the hand-set 30 pt.
+			await until('AutoFit Row Height frees both rows from the hand-set 30 pt', async () => {
 				const x = await sheetXml(page);
-				return rowTag(x, 5).ht === '15' && rowTag(x, 6).ht === '15';
+				return rowTag(x, 5).ht !== '30' && rowTag(x, 6).ht !== '30' && rowTag(x, 5).customHeight !== '1' && rowTag(x, 6).customHeight !== '1';
 			});
+			const fitted = rowTag(await sheetXml(page), 5);
 			await format(page, 'format.row-height');
 			await answer(page, 'abc');
 			await waitError(page, 'row_height_invalid');
-			if (rowTag(await sheetXml(page), 5).ht !== '15') return 'a refused Row Height changed the row';
+			const after = rowTag(await sheetXml(page), 5);
+			if (after.ht !== fitted.ht || after.customHeight !== fitted.customHeight) return 'a refused Row Height changed the row';
 			return null;
 		},
 	},

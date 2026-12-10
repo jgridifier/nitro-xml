@@ -1409,6 +1409,9 @@ impl Handle {
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.formulas_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
@@ -2124,7 +2127,18 @@ impl Handle {
                 "layout_read_len_mismatch",
                 e.to_string(),
             ))
-        })
+        })?;
+        // Where each text shape's text is painted decides what a click lands on, so it is kept as the reply comes
+        // in rather than at the next paint (which also takes the reply for the refits).
+        if let Some(p) = self.pptx.as_mut() {
+            if self.layout_reads.awaiting() == 0 {
+                let active = p.active;
+                p.sp_autofit
+                    .slide_mut(active)
+                    .absorb_text_extents(&self.layout_reads.values);
+            }
+        }
+        Ok(())
     }
 
     /// Decode and enqueue a compact event batch from the loader (≤1 batch/frame).
@@ -3853,6 +3867,11 @@ impl Handle {
                     }
                     // Home > Format's sizes and Hide & Unhide: a refusal is an error the host hears, never dropped.
                     Err(e) if id.starts_with("format.") => return Err(xlsx_edit_error(e)),
+                    // F4 ran a command again and Excel would refuse it here: the loader reports it, never swallows it.
+                    Err(e) if id == nitro_xml_xlsx::editor::REPEAT_ID => match pivot_refusal(&e) {
+                        Some(r) => refusal = Some(r),
+                        None => return Err(xlsx_edit_error(e)),
+                    },
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }

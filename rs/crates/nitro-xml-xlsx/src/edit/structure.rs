@@ -1151,6 +1151,14 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             Ok(ChangeSet::new(ChangeKind::Structure, "setRowHeight").with_sheet(sheet))
         }),
     );
+    registry.register(
+        Command::stub("autoFitRowHeight", "autoFitRowHeight").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            super::autosize::autofit_command(h, args)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "autoFitRowHeight").with_sheet(sheet))
+        }),
+    );
 }
 
 fn size_err(cmd: &str, what: String) -> EditError {

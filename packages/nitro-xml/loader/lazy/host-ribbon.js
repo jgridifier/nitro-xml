@@ -177,6 +177,12 @@ const CHROME_META = [
   { id: "review.toggle-note",      label: "Show/Hide Note",                  shortcut: null,            editing: true  },
   { id: "review.show-all-notes",   label: "Show All Notes",                  shortcut: null,            editing: true  },
   { id: "formulas.calculate-now",  label: "Calculate Now",                   shortcut: null,            editing: true  },
+  { id: "edit.repeat",             label: "Repeat",                          shortcut: "F4",            editing: true  },
+  { id: "formulas.insert-function", label: "Insert Function...",             shortcut: "Shift+F3",      editing: true  },
+  { id: "formulas.name-manager",   label: "Name Manager...",                 shortcut: "Ctrl+F3",       editing: true  },
+  { id: "formulas.define-name",    label: "Define Name...",                  shortcut: null,            editing: true  },
+  { id: "formulas.trace-precedents", label: "Trace Precedents",              shortcut: "Ctrl+[",        editing: false },
+  { id: "formulas.trace-dependents", label: "Trace Dependents",              shortcut: "Ctrl+]",        editing: false },
   // Pptx/docx office commands (from ribbon/commands.js — editor ops)
   { id: "home.shape-fill",         label: "Shape fill",                      shortcut: null,            editing: true  },
   { id: "home.shape-outline",      label: "Shape outline",                   shortcut: null,            editing: true  },
@@ -497,7 +503,8 @@ export function attachRibbon(el) {
       );
       return false;
     }
-    el.shellAction("cmd", id);
+    // The call returns at once; an engine refusal reaches the host as `nitro-error`.
+    el.shellAction("cmd", id).catch((error) => el._emitError(error));
     return true;
   };
 }

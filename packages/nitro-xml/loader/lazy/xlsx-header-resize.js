@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Hover-resize cursor, drag-to-resize (to 0 hides), multi-select resize, and double-click AutoFit (column: widest
-// displayed text; row: default height) for xlsx column/row headers. Attached for editable documents only.
+// displayed text; row: the height its content needs, fitted by the engine) for xlsx column/row headers. Attached for editable documents only.
 // Column widths are in Excel character units; row heights are in points.
 // Inverse formulas match rs/crates/nitro-xml-xlsx/src/view/units.rs.
 
@@ -20,7 +20,6 @@ function pixelsToPoints(px) {
   return Math.round(Math.max(0, px) * 0.75 * 100) / 100;
 }
 
-const DEFAULT_ROW_PT = 15;
 const CELL_PAD_PX = 8;
 const AUTOFIT_MAX_CHARS = 255;
 
@@ -191,6 +190,9 @@ export function attach(el) {
 
   const v = sr.querySelector('.v');
   if (!v) return;
+  // Opening a second document attaches again to the same surface: one set of handlers, or a double-click fits twice (two undo steps).
+  if (v._headerResizeBound) return;
+  v._headerResizeBound = true;
 
   v.addEventListener('pointermove', (e) => {
     if (drag) {
@@ -321,8 +323,8 @@ export function attach(el) {
       }
       await commit({ command: 'setColumnWidth', sheet, cols: lines, widths });
     } else {
-      // Rows hold single-line text, so AutoFit is the default row height (15pt).
-      await commit({ command: 'setRowHeight', sheet, rows: lines, height: DEFAULT_ROW_PT });
+      // The engine fits each row to its tallest font and wrapped text (merged cells ignored) and makes it automatic again.
+      await commit({ command: 'autoFitRowHeight', sheet, rows: lines });
     }
     if (hover) hover.lines = null;
   }

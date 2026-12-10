@@ -24,6 +24,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+:, Mod+Shift+; | edit.insert-time | Insert the current time |
 | docx, pptx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
 | xlsx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
+| xlsx | F4 | edit.repeat | Repeat the last action, or cycle a reference in a formula |
 | xlsx | Mod+  | edit.select-column | Select the entire column |
 | xlsx | Shift+  | edit.select-row | Select the entire row |
 | docx, pptx | Mod+Z | edit.undo | Undo |
@@ -43,7 +44,11 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+), Mod+Shift+code:Digit0 | format.unhide-columns | Unhide the hidden columns in the selection |
 | xlsx | Mod+Shift+(, Mod+Shift+code:Digit9 | format.unhide-rows | Unhide the hidden rows in the selection |
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
+| xlsx | Shift+F3 | formulas.insert-function | Insert Function |
+| xlsx | Mod+F3 | formulas.name-manager | Name Manager |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |
+| xlsx | Mod+] | formulas.trace-dependents | Trace Dependents |
+| xlsx | Mod+[ | formulas.trace-precedents | Trace Precedents |
 | docx | Mod+E | home.align-center | Center |
 | pptx | Mod+E | home.align-center | Center |
 | docx | Mod+J | home.align-justify | Justify |

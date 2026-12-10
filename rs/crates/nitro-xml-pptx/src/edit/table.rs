@@ -33,6 +33,10 @@ pub struct TableRowModel {
     /// serialised host), so Undo does not turn the table into one the model made up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_row: Option<usize>,
+    /// The row was made by copying `source_row`: on save it takes a new `a16:rowId` (unique in the table) in place of
+    /// the copied one, and keeps the rest of the row's extension list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_row_id: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -132,6 +136,7 @@ impl TableModel {
                     height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
                     cells: (0..cols).map(|_| TableCellModel::blank()).collect(),
                     source_row: None,
+                    fresh_row_id: false,
                 })
                 .collect(),
         }
@@ -163,6 +168,7 @@ impl TableModel {
                         })
                         .collect(),
                     source_row: Some(ri),
+                    fresh_row_id: false,
                 })
                 .collect(),
             default_font_px: data
@@ -257,6 +263,7 @@ pub fn insert_row(table: &mut TableModel, row_idx: usize, position: &str) {
         height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
         cells: new_cells,
         source_row: None,
+        fresh_row_id: false,
     };
     let at = insert_idx.min(table.rows.len());
     table.rows.insert(at, row);
@@ -289,6 +296,7 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
             })
             .collect(),
         source_row: source.source_row,
+        fresh_row_id: source.source_row.is_some(),
     };
     table.rows.insert(row_idx + 1, row);
     Ok(())
@@ -327,6 +335,7 @@ pub fn insert_row_copying(
     let row = &mut table.rows[new_at];
     row.height = from.height;
     row.source_row = from.source_row;
+    row.fresh_row_id = from.source_row.is_some();
     for (cell, source) in row.cells.iter_mut().zip(&from.cells) {
         if !cell.v_merge {
             *cell = emptied_copy(source);

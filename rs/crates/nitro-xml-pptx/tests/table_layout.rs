@@ -300,3 +300,70 @@ fn catches_a_refused_table_layout_command_changing_the_deck_or_the_history() {
         "a refusal changed the document"
     );
 }
+
+/// The `val` of every `a16:rowId` in the slide, in document order.
+fn row_ids(xml: &str) -> Vec<u32> {
+    xml.split("<a16:rowId")
+        .skip(1)
+        .map(|rest| {
+            let val = rest.split("val=\"").nth(1).expect("a val");
+            val.split('"').next().unwrap().parse().expect("a u32 id")
+        })
+        .collect()
+}
+
+#[test]
+fn catches_an_inserted_row_copying_the_row_id_of_the_row_it_came_from() {
+    // Catches: Insert Above / Below and Tab-adds-row copying the source row's `a16:rowId` extension as it was, so two rows
+    // of one table share an id (PowerPoint may repair the file, and co-authoring loses the rows' identity); also an
+    // existing id changing, or an id not surviving a save and reopen.
+    const IDS: &[u8] = include_bytes!(
+        "../../../../fixtures/upstream/pptx/e0dce36d2088_table-paragraph-layout.pptx"
+    );
+    let mut ed = PptxEditor::open(IDS).expect("open");
+    let id = ed.session.host.slides[0]
+        .elements
+        .iter()
+        .find(|e| e.type_ == "table")
+        .expect("table")
+        .id
+        .clone();
+    ed.select_elements([id.clone()]);
+    let opened = row_ids(&slide_xml(IDS));
+    assert_eq!(opened, [10000, 10001, 10002, 10003, 10004, 10005]);
+    at(&mut ed, "tablelayout.row-above", 2, 0).expect("above");
+    at(&mut ed, "tablelayout.row-below", 0, 0).expect("below");
+    at(&mut ed, "tablelayout.col-left", 1, 0).expect("left");
+    at(&mut ed, "tablelayout.col-right", 1, 1).expect("right");
+    let last = ed.session.host.slides[0]
+        .elements
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.table.as_ref())
+        .map(|t| t.rows.len() - 1)
+        .expect("rows") as u32;
+    ed.session
+        .host
+        .insert_slide_row(0, Some(&id), None, last, "below", true)
+        .expect("Tab adds a row");
+    let saved = save_pptx(&ed.session.host, IDS).expect("save");
+    let ids = row_ids(&slide_xml(&saved));
+    assert_eq!(ids.len(), 9, "3 rows were added");
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ids.len(), "two rows share an id: {ids:?}");
+    for old in &opened {
+        assert!(ids.contains(old), "row id {old} was changed: {ids:?}");
+    }
+    assert!(
+        ids.iter().all(|i| *i > 10005 || opened.contains(i)),
+        "{ids:?}"
+    );
+    let again = save_pptx(
+        &PptxEditor::open(&saved).expect("reopen").session.host,
+        &saved,
+    )
+    .expect("save again");
+    assert_eq!(row_ids(&slide_xml(&again)), ids, "ids changed on reopen");
+}

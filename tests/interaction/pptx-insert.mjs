@@ -102,7 +102,7 @@ try {
 	} else check(false, 'text box has no xfrm');
 
 	// Shape gallery: it lists the presets and Oval is placed by dragging.
-	await page.getByRole('button', { name: 'Shape', exact: true }).click();
+	await page.getByRole('button', { name: 'Shapes', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Oval', exact: true }).waitFor();
 	const items = await page.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
 	await shot('shape-gallery.png');
@@ -117,7 +117,7 @@ try {
 	check(/prst="ellipse"/.test(xml), 'Oval was not saved as an ellipse');
 
 	// Rounded rectangle by a plain click: default size at the click, and a second insert gets its own id.
-	await page.getByRole('button', { name: 'Shape', exact: true }).click();
+	await page.getByRole('button', { name: 'Shapes', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Rectangle: Rounded Corners', exact: true }).click();
 	await page.mouse.click(r.x + 700, r.y + 300);
 	await until(async () => (await slideXml()).includes('prst="roundRect"'));

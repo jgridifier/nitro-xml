@@ -3,6 +3,8 @@
 import { applyChromePatch } from "./chrome-patch.js";
 export function bindShell() {
 const g = (o, a) => this.shellAction(o, a || "");
+// A refusal of a key reaches the host (`error` / `nitro-error`); it belongs to that key alone, so nothing else carries it.
+const fail = (err) => this._emitError(err);
 const ch = this._ch;
 ch.onclick = (e) => {
 const b = e.target.closest && e.target.closest("[data-a]");
@@ -37,7 +39,7 @@ const i = p.indexOf(":");
 if (p.slice(0, i) === k) {
 // An editable pptx/docx keeps arrows for the caret and the shape nudge, even while the chrome still carries the read-only table (it is rebuilt one round trip after the editor opens).
 if (this._readonly === false && /^Arrow/.test(k)) break;
-if (k == "Escape" && this._d.editorKey) return this._d.editorKey(e, mac).then((x) => (x && x.handled ? paintEdit(x) : g("find-close")));
+if (k == "Escape" && this._d.editorKey) return this._d.editorKey(e, mac).then((x) => (x && x.handled ? paintEdit(x) : g("find-close"))).catch(fail);
 e.preventDefault();
 return g(p.slice(i + 1));
 }
@@ -62,15 +64,15 @@ if (/^(home\.(format-|fill-(down|right|up|left)$)|format\.)/.test(hit.command)) 
 }
 else if (hit.action === "help") g("diagnostics-toggle");
 // Ctrl+Shift+U: the same toggle as the formula bar's expand arrow.
-else if (hit.action === "formula-expand") g("formula-expand").catch((err) => this._emitError(err));
+else if (hit.action === "formula-expand") g("formula-expand").catch(fail);
 return;
 }
-if (!inFind && this._d.editorKey) return this._d.editorKey(e, mac).then(paintEdit);
+if (!inFind && this._d.editorKey) return this._d.editorKey(e, mac).then(paintEdit).catch(fail);
 });
 return;
 }
 if (!this._readonly && !inFind && this._d.editorKey) {
-void this._d.editorKey(e, mac).then(paintEdit);
+void this._d.editorKey(e, mac).then(paintEdit).catch(fail);
 }
 };
 }

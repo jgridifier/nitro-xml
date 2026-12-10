@@ -62,6 +62,35 @@ describe("trackDirty", () => {
     t.destroy();
   });
 
+  it("the baseline is the position the document opened at, so an edit made before the tracker looks reads dirty", async () => {
+    // Catches: a baseline read after the first edit (the frame learns of the open late) taking the edited state as the saved one, so the document reads "No changes" for the whole session.
+    const el = makeEl();
+    el._d._basePos = 0;
+    el.ep = 4; // the edit landed before rebase ran
+    const events = [];
+    const t = trackDirty(el, (d) => events.push(d));
+    await t.rebase();
+    await wait(20);
+    assert.deepEqual(events, [true]);
+    assert.equal(t.dirty, true);
+    t.destroy();
+  });
+
+  it("a failed read of a clean document reads as changed, and is reported", async () => {
+    // Catches: a failed position read leaving the document "clean", so a tab with unsaved edits closes without a warning.
+    const el = makeEl();
+    const errors = [];
+    const events = [];
+    const t = trackDirty(el, (d) => events.push(d), null, (e) => errors.push(e));
+    await t.rebase();
+    el.fail = true;
+    t.touch();
+    await wait(400);
+    assert.equal(errors.length, 1);
+    assert.deepEqual(events, [true]);
+    t.destroy();
+  });
+
   it("bytes that no save of this document produced are reported, not taken as the saved state", async () => {
     // Catches: a stray nitro-save event clearing unsaved changes that were never written out.
     const el = makeEl();

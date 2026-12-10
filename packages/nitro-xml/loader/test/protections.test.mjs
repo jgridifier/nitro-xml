@@ -22,6 +22,16 @@ test('worker size errors retain metadata and reject open/save requests', async (
   for (const promise of [open, save]) await assert.rejects(promise, { code: 'part_too_large', limit: 25, actual: 26, part: 'word/document.xml' });
   assert.equal(d._pending.size, 0);
 });
+test('a refused key belongs to its own request, not to a position read in flight beside it', async () => {
+  // Catches: a chart sheet's refusal of a typed key rejecting the unsaved-changes tracker's edit-pos read, which then read as "changed" (WebKit and Firefox, where the read was in flight).
+  const d = doc();
+  const key = d._request('editor-key', () => {});
+  const read = d._request('edit-pos', () => {});
+  d._onMessage({ type: 'error', code: 'chart_sheet_no_cells', message: 'chart sheet' });
+  await assert.rejects(key, { code: 'chart_sheet_no_cells' });
+  d._onMessage({ type: 'edit-pos', ep: 0 });
+  assert.equal((await read).ep, 0);
+});
 test('stuck worker terminates at the existing budget; future requests reject', async () => {
   // Catches: a synchronous WASM loop preventing open rejection forever.
   const d = doc();

@@ -88,7 +88,11 @@ export function attach(el) {
   // The viewer's input layer and the placement code ask this: true while keys act on text, false while a shape is selected.
   el._nxPptxEditing = () => editing;
   // Only text editing shows the caret: a selected shape nudges with the arrows, so a blinking caret would mislead.
-  const setEditing = (on) => {
+  let textEntered = false; // the edit was entered on text (a glyph, typing, a selection), not by a press on an empty part of the box
+  const setEditing = (on, byEmptyPress) => {
+    if (!on) textEntered = false;
+    else if (!byEmptyPress) textEntered = true;
+    else if (!editing) textEntered = false;
     if (editing === !!on) return;
     editing = !!on;
     // The engine draws the outline (dashed in edit, solid in select), so it needs to know.
@@ -367,9 +371,10 @@ export function attach(el) {
     const ci = x <= r.left ? 0 : x >= r.right ? cpLen(span.firstChild.data) : hitSpanAt(span, x) ?? cpLen(span.firstChild.data);
     const utf16Off = cpToUtf16(span.firstChild.data, ci);
     const off = domToShapeOffset(shapeEl, span.firstChild, utf16Off);
-    // In the text being edited, anywhere in a paragraph's box (between its wrapped lines, after a short line) is a text press at the
-    // nearest character, so a drag from there selects text and does not move the shape. Elsewhere in the frame it only selects it.
-    const inPara = editing && caret && caret.shapeId === shapeId && parasOf(shapeEl).some((p) => {
+    // In text the user is working in (entered on a glyph or by typing, not by a press on an empty part of the box), anywhere in a
+    // paragraph's box (between its wrapped lines, after a short line) is a text press at the nearest character, so a drag from
+    // there selects text and does not move the shape. Elsewhere in the frame, or after an empty press, it only selects the shape.
+    const inPara = editing && textEntered && caret && caret.shapeId === shapeId && parasOf(shapeEl).some((p) => {
       const b = p.getBoundingClientRect();
       return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
     });
@@ -1015,7 +1020,7 @@ export function attach(el) {
     anchorK = null;
     el._nxPptxSel = null;
     caret = { shapeId: hit.shapeId, offset: hit.offset };
-    setEditing(edit);
+    setEditing(edit, !hit.direct && !hit.cell);
     v.setPointerCapture(e.pointerId);
     place(true);
     const clickSeq = syncSeq + 1;

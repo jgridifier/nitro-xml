@@ -243,6 +243,28 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'pptx.overflow-hit.empty-press-then-drag-still-moves-the-box',
+		// Catches: a box entered by a press on an empty part of it (no glyph) counting as text being edited, so the next press
+		// inside its paragraph box and drag selected text where it must move the shape.
+		async fn(page) {
+			const TITLE = 'ppt/slides/slide1.xml-shape-0';
+			const rect = () => page.evaluate((id) => { const b = document.querySelector('nitro-pptx').shadowRoot.querySelector(`[data-element-id="${id}"]`).getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; }, TITLE);
+			const r0 = await rect();
+			const y = r0.y + r0.h / 2;
+			await page.mouse.click(r0.x + r0.w - 14, y); // right of the title's text: selects the box (and edits it)
+			const bad = await selectedIs(page, TITLE, 'the title selected by a press on an empty part of it');
+			if (bad) return bad;
+			// A second press 26 px away (so not a double click), still on no glyph and inside the paragraph box, then a drag.
+			await page.mouse.move(r0.x + r0.w - 40, y);
+			await page.mouse.down();
+			for (let i = 1; i <= 6; i++) await page.mouse.move(r0.x + r0.w - 40 + i * 10, y + i * 6);
+			await page.mouse.up();
+			const moved = await pollUntil(page, (id) => document.querySelector('nitro-pptx').shadowRoot.querySelector(`[data-element-id="${id}"]`).getBoundingClientRect().x, TITLE, (x) => x > r0.x + 40, { timeout: T, label: 'the title moved by the drag' }).catch((e) => ({ err: e.message }));
+			if (moved.err) return moved.err;
+			return '';
+		},
+	},
+	{
 		id: 'pptx.overflow-hit.beside-the-overflowing-text-still-hits-the-shape-behind',
 		// Catches: the hit area growing to the whole strip below the box (or to the box's full width and height), so a click
 		// where no text is drawn is taken by the text box instead of the card behind it.

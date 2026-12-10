@@ -1471,6 +1471,9 @@ impl Handle {
         if op == "pptx-cell" {
             return self.pptx_cell_op(arg);
         }
+        if op == "pptx-cell-range" {
+            return self.pptx_cell_range_op(arg);
+        }
         if op == "pptx-discard-empty" {
             return self.pptx_discard_empty_op();
         }
@@ -3133,8 +3136,14 @@ impl Handle {
         let offset: usize = offset_str.parse().unwrap_or(0);
         pptx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let before = pptx.text_caret.as_ref().map(|c| c.shape_id.clone());
         let (k, released) = pptx.set_text_caret_reporting(shape_id, offset);
-        if released {
+        // The caret moved to another cell: the alignment buttons and Split Cells follow the cell it is in.
+        let to_other_cell = pptx.text_caret.as_ref().is_some_and(|c| {
+            crate::pptx_edit::split_cell_id(&c.shape_id).is_some()
+                && before.as_ref() != Some(&c.shape_id)
+        });
+        if released || to_other_cell {
             // A character format held for the next typed text went with the caret move: Bold lets go.
             return Ok(self.chrome_payload_with_caret(k));
         }
@@ -3184,6 +3193,20 @@ impl Handle {
                 to: number(to)?,
             })
         };
+        Ok(self.chrome_payload_with_caret(serde_json::Value::Null))
+    }
+
+    /// `pptx-cell-range`: the loader tells the engine which cells of the selected table are selected as a range
+    /// (`<table>:<row>:<col>:<row>:<col>`, or nothing when no range is), so Merge Cells and the cell alignments know what
+    /// they act on and the ribbon enables Merge Cells only for more than one cell. Replies with the chrome.
+    fn pptx_cell_range_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.set_cell_range(arg)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)))?;
         Ok(self.chrome_payload_with_caret(serde_json::Value::Null))
     }
 

@@ -79,12 +79,17 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | table.delete-row | Delete Row | — | no |
 | table.insert-column | Insert Column | — | no |
 | table.insert-row | Insert Row | — | no |
+| tablelayout.anchor-bottom | Align Bottom | — | no |
+| tablelayout.anchor-middle | Center Vertically | — | no |
+| tablelayout.anchor-top | Align Top | — | no |
 | tablelayout.col-left | Insert Left | — | no |
 | tablelayout.col-right | Insert Right | — | no |
 | tablelayout.delete-column | Delete Columns | — | no |
 | tablelayout.delete-row | Delete Rows | — | no |
+| tablelayout.merge | Merge Cells | — | no |
 | tablelayout.row-above | Insert Above | — | no |
 | tablelayout.row-below | Insert Below | — | no |
+| tablelayout.split | Split Cells | — | no |
 
 ## Word (docx)
 

@@ -41,6 +41,33 @@ pub(crate) struct PptxRibbonSelection {
     pub to: usize,
 }
 
+/// The cells of a table selected as a range (a drag across cells, or Shift+click in another cell): the rectangle between
+/// two corner cells, `(row, column)` 0-based. The loader draws and keeps the range; the engine only needs it to say what
+/// Merge Cells and the cell alignments act on and when they are enabled. It goes with any edit and with the selection.
+#[derive(Clone)]
+pub(crate) struct PptxCellRange {
+    pub table: String,
+    pub from: (usize, usize),
+    pub to: (usize, usize),
+}
+
+impl PptxCellRange {
+    /// `(first row, first column, last row, last column)`.
+    pub fn bounds(&self) -> (usize, usize, usize, usize) {
+        (
+            self.from.0.min(self.to.0),
+            self.from.1.min(self.to.1),
+            self.from.0.max(self.to.0),
+            self.from.1.max(self.to.1),
+        )
+    }
+
+    /// The range holds more than one cell.
+    pub fn is_multi(&self) -> bool {
+        self.from != self.to
+    }
+}
+
 /// Clear desk around the slide in the Normal view, in CSS px (PowerPoint-style).
 pub(crate) const VIEW_MARGIN_PX: f64 = 24.0;
 
@@ -99,6 +126,8 @@ pub struct PptxState {
     pub(crate) text_caret: Option<PptxTextCaret>,
     /// The selection range the ribbon's paragraph state follows (see [`PptxRibbonSelection`]).
     pub(crate) ribbon_selection: Option<PptxRibbonSelection>,
+    /// The cells selected as a range in the selected table (see [`PptxCellRange`]).
+    pub(crate) cell_range: Option<PptxCellRange>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
     /// Where the caret was and went for each table cell edit still in the undo list, so Undo and Redo put the
@@ -168,6 +197,7 @@ impl PptxState {
             guides: Vec::new(),
             text_caret: None,
             ribbon_selection: None,
+            cell_range: None,
             typing: None,
             cell_marks: Vec::new(),
             cell_redo: Vec::new(),

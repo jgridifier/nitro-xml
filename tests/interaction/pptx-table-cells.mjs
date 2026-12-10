@@ -4,7 +4,7 @@
  * cell (Shift+click, Shift+arrows, a drag, a double-click select text inside it), a click on the table's frame selects the
  * table, typing on a table with no cell picked does nothing, Tab and Shift+Tab move to the next and previous cell and select
  * its text (Tab in the last cell adds a row), Esc leaves the cell with the table selected, F2 edits a cell, Undo restores text
- * and caret, a cell of one space is a cell of text and not an empty one, a merged cell refuses with a message, and
+ * and caret, a cell of one space is a cell of text and not an empty one, a merged cell is edited and Tab skips the cells it covers, and
  * Insert > Table opens a columns x rows grid picker (mouse and keyboard) and an "Insert Table..." dialog.
  * Run: node tests/interaction/pptx-table-cells.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -549,7 +549,7 @@ try {
 	check(await until(async () => (await tableCount()) === 3), 'Undo did not take the dialog table back out in one step');
 	check(errors.length === 0, `error events from the table picker: ${errors}`);
 
-	// ---- a table of merged cells refuses, with a message and an error event ----
+	// ---- a table of merged cells: the cell a merge starts in is edited like any cell; the cells it covers are not painted ----
 	await open(mergedDeck(), 'merged.pptx');
 	const mergedXml = await slideXml();
 	const errs0 = errors.length;
@@ -557,26 +557,29 @@ try {
 	await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
 	check(await until(() => caretIn(0, 0)), 'a click on a merged cell did not put the caret in it');
 	await page.keyboard.type('x');
-	// Catches: typing into a merged cell being a silent no-op, or an uncaught page error.
-	check(await until(async () => /merged/i.test(await message())), `typing into a merged cell showed no message: ${JSON.stringify(await message())}`);
-	check(await until(() => errors.length > errs0), 'typing into a merged cell raised no error event');
-	check(errors.slice(errs0).every((c) => c === 'table_cell_merged'), `the refusal has the wrong code: ${errors.slice(errs0)}`);
-	check((await slideXml()) === mergedXml, 'typing into a merged cell changed the file');
-	check(!!(await selection()).shapeId, 'a refused key dropped the table selection');
+	// Catches: a merged cell refusing text (it was refused before Merge Cells existed), or typing into it changing another cell.
+	check(await until(async () => (await slideXml()) !== mergedXml), 'typing into a merged cell changed nothing');
+	check(JSON.stringify(cellTexts(await slideXml())[0]).includes('x') && JSON.stringify(cellTexts(await slideXml())[1]) === JSON.stringify(cellTexts(mergedXml)[1]), `typing into a merged cell gave ${JSON.stringify(cellTexts(await slideXml()))}`);
+	check(errors.length === errs0, `typing into a merged cell raised an error event: ${errors.slice(errs0)}`);
+	check(!!(await selection()).shapeId, 'typing in a merged cell dropped the table selection');
+	await page.keyboard.press('Control+z');
+	check(await until(async () => (await slideXml()) === mergedXml), 'Ctrl+Z did not take the typed letter out of the merged cell');
 	await page.keyboard.press('Escape');
 	await page.keyboard.press('Control+b');
 	// Catches: Bold on a table throwing a rolled-back text_body_missing, or doing nothing silently.
 	check(await until(async () => /format/i.test(await message())), `Bold on a table showed no message: ${JSON.stringify(await message())}`);
-	// Tab in a merged table goes cell to cell; Tab past the last cell would add a row beside a merged one, and is refused.
+	// Tab in a merged table goes cell to cell, over the cells a merge covers; Tab past the last cell adds a row after a merged one.
+	const errsTab = errors.length;
 	await page.keyboard.press('Tab');
 	check(await until(() => inCell(0, 0)), 'Tab on a merged table did not go to its first cell');
 	await page.keyboard.press('Tab');
-	check(await until(() => inCell(1, 0)), 'Tab in a merged table did not go to the next cell');
+	check(await until(() => inCell(1, 0)), 'Tab in a merged table did not skip to the next cell it paints');
 	const rows = (await texts()).length;
 	await page.keyboard.press('Tab');
-	check(await until(async () => /merged/i.test(await message())), `Tab past a merged last row showed no message: ${JSON.stringify(await message())}`);
-	check((await texts()).length === rows, 'Tab past a merged last row added a row');
-	check((await slideXml()) === mergedXml, 'the refusals changed the file');
+	check(await until(async () => (await texts()).length === rows + 1), 'Tab past a merged last row did not add a row');
+	check(errors.length === errsTab, `Tab in a merged table raised an error event: ${errors.slice(errsTab)}`);
+	await page.keyboard.press('Control+z');
+	check(await until(async () => (await slideXml()) === mergedXml), 'one Ctrl+Z did not take the added row out of the merged table');
 
 	// Catches: any of this throwing an uncaught page error.
 	check(pageErrors.length === 0, `uncaught page errors: ${pageErrors}`);
@@ -588,4 +591,4 @@ if (failures.length) {
 	console.error('FAIL pptx table cells:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx table cells: click puts the caret at the click point, Shift+click / Shift+arrows / drag / double-click select in the cell, the frame selects the table, typing on a selected table does nothing, Tab selects the next cell\'s text and adds a row at the end, Esc leaves, a one-space cell is text, Undo restores, merged cells refuse, the Insert > Table grid and dialog');
+console.log('ok pptx table cells: click puts the caret at the click point, Shift+click / Shift+arrows / drag / double-click select in the cell, the frame selects the table, typing on a selected table does nothing, Tab selects the next cell\'s text and adds a row at the end, Esc leaves, a one-space cell is text, Undo restores, a merged cell is edited and Tab skips what it covers, the Insert > Table grid and dialog');

@@ -19,6 +19,7 @@ use super::range::{apply_patch, patch_from_args, FontStep};
 use super::shapes::{arg_id, arg_u32, arg_u32_opt, host_mut, map_err, TextSegmentSnap};
 use super::table::TableCellModel;
 use crate::editor::step_shape_font_px;
+pub use crate::table_cell_text::{ListKind, ParaList};
 
 /// Character format fields set on `from..to` of a cell's text, named like the `setShapeRangeStyle` arguments.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -31,7 +32,7 @@ pub struct CellFormat {
     pub opened: bool,
 }
 
-/// What an edit set on one paragraph of a cell.
+/// What an edit set on one paragraph of a cell, and the list the opened file's paragraph showed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct CellParaFormat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,13 +44,50 @@ pub struct CellParaFormat {
         rename = "lineSpacingPct"
     )]
     pub line_spacing_pct: Option<i32>,
+    /// The list and level the paragraph showed when the file was opened. It is never written back: it is what a
+    /// Bullets or Numbering toggle reads, and what an edit's `list` and `level` are measured against.
+    #[serde(default, skip_serializing_if = "ParaList::is_plain")]
+    pub opened: ParaList,
+    /// The list kind an edit set, when it differs from the opened one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListKind>,
+    /// The list level (0 to 8) an edit set, when it differs from the opened one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
 }
+
+impl CellParaFormat {
+    /// The list kind the paragraph shows now.
+    pub fn kind(&self) -> ListKind {
+        self.list.unwrap_or(self.opened.kind)
+    }
+
+    /// The list level the paragraph is at now.
+    pub fn level_now(&self) -> u8 {
+        self.level.unwrap_or(self.opened.level)
+    }
+
+    /// Whether an edit set something on the paragraph (what save has to write).
+    pub fn is_authored(&self) -> bool {
+        self.align.is_some()
+            || self.line_spacing_pct.is_some()
+            || self.list.is_some()
+            || self.level.is_some()
+    }
+}
+
+/// The deepest list level (PowerPoint has nine, `lvl` 0 to 8).
+pub const MAX_LIST_LEVEL: u8 = 8;
 
 /// What a paragraph command sets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ParaChange {
     Align(String),
     LineSpacingPct(i32),
+    /// Bullets, numbering or no list.
+    List(ListKind),
+    /// Increase (`1`) or Decrease (`-1`) List Level, one step each, within 0..=8.
+    LevelDelta(i32),
 }
 
 /// Point size of the text of a cell that names none (PowerPoint's own default for table text).
@@ -131,6 +169,23 @@ pub(crate) fn opened_formats(cell: &crate::table::TableCell) -> Vec<CellFormat> 
     }
     out.extend(per_run);
     out
+}
+
+/// The list each paragraph of an opened cell shows, so a Bullets or Numbering toggle knows whether to turn off. Empty
+/// when no paragraph shows a list or a level (the common cell), or when the cell's paragraphs are not the text's.
+pub(crate) fn opened_paragraph_formats(cell: &crate::table::TableCell) -> Vec<CellParaFormat> {
+    let paragraphs = 1 + cell.text.chars().filter(|c| *c == '\n').count();
+    if cell.rich.lists.len() != paragraphs {
+        return Vec::new();
+    }
+    cell.rich
+        .lists
+        .iter()
+        .map(|opened| CellParaFormat {
+            opened: *opened,
+            ..CellParaFormat::default()
+        })
+        .collect()
 }
 
 /// The cell's formats as patches, in order, ready to lay over a run.
@@ -279,9 +334,88 @@ pub fn format_paragraphs(
         match change {
             ParaChange::Align(a) => p.align = Some(a.clone()),
             ParaChange::LineSpacingPct(pct) => p.line_spacing_pct = Some(*pct),
+            // What the opened file already shows is no edit: save leaves such a paragraph as authored.
+            ParaChange::List(kind) => p.list = (*kind != p.opened.kind).then_some(*kind),
+            ParaChange::LevelDelta(delta) => {
+                let next = step_level(p.level_now(), *delta);
+                p.level = (next != p.opened.level).then_some(next);
+            }
         }
     }
     Ok(())
+}
+
+/// A list level moved by `delta` steps, kept within 0..=8.
+fn step_level(level: u8, delta: i32) -> u8 {
+    let next = (i32::from(level) + delta).clamp(0, i32::from(MAX_LIST_LEVEL));
+    u8::try_from(next).unwrap_or(MAX_LIST_LEVEL)
+}
+
+/// The list kind each of paragraphs `from..=to` of the cell shows now.
+pub fn touched_kinds(cell: &TableCellModel, from: u32, to: u32) -> Result<Vec<ListKind>, String> {
+    let count = paragraph_count(cell);
+    let (lo, hi) = (from as usize, to as usize);
+    if lo > hi || hi >= count {
+        return Err(format!(
+            "paragraphs {lo}..={hi} are outside the cell's {count} paragraph(s)"
+        ));
+    }
+    Ok((lo..=hi)
+        .map(|i| {
+            cell.paragraph_formats
+                .get(i)
+                .map_or(ListKind::None, CellParaFormat::kind)
+        })
+        .collect())
+}
+
+/// The kind the Bullets (`Bullet`) or Numbering (`Numbered`) button sets on paragraphs `from..=to`: it is a toggle, so
+/// when every one of them already shows that kind it turns the list off, otherwise it turns it on for all of them.
+pub fn toggled_kind(
+    cell: &TableCellModel,
+    pressed: ListKind,
+    from: u32,
+    to: u32,
+) -> Result<ListKind, String> {
+    let kinds = touched_kinds(cell, from, to)?;
+    Ok(if kinds.iter().all(|k| *k == pressed) {
+        ListKind::None
+    } else {
+        pressed
+    })
+}
+
+/// Whether Increase (`1`) or Decrease (`-1`) List Level would change any of paragraphs `from..=to`.
+pub fn level_would_change(
+    cell: &TableCellModel,
+    from: u32,
+    to: u32,
+    delta: i32,
+) -> Result<bool, String> {
+    let count = paragraph_count(cell);
+    let (lo, hi) = (from as usize, to as usize);
+    if lo > hi || hi >= count {
+        return Err(format!(
+            "paragraphs {lo}..={hi} are outside the cell's {count} paragraph(s)"
+        ));
+    }
+    Ok((lo..=hi).any(|i| {
+        let now = cell
+            .paragraph_formats
+            .get(i)
+            .map_or(0, CellParaFormat::level_now);
+        step_level(now, delta) != now
+    }))
+}
+
+/// The list kind and level of paragraph `index` of the cell now.
+pub fn paragraph_list(cell: &TableCellModel, index: usize) -> ParaList {
+    cell.paragraph_formats
+        .get(index)
+        .map_or(ParaList::default(), |p| ParaList {
+            kind: p.kind(),
+            level: p.level_now(),
+        })
 }
 
 /// The cell's text becomes `new_text`: every format range moves with the text, and the paragraph formats follow the
@@ -492,19 +626,45 @@ pub fn register_cell_format_commands(registry: &mut CommandRegistry) {
         Command::stub("setCellParagraphsStyle", "setCellParagraphsStyle").with_runner(
             |host, args| {
                 let h = host_mut(host)?;
+                let list = match args.get("listKind").map(Value::as_str) {
+                    None => None,
+                    Some(Some("bullet")) => Some(ListKind::Bullet),
+                    Some(Some("numbered")) => Some(ListKind::Numbered),
+                    Some(Some("none")) => Some(ListKind::None),
+                    Some(_) => {
+                        return Err(EditError::Other {
+                            message: "setCellParagraphsStyle: `listKind` must be bullet, numbered or none".into(),
+                        })
+                    }
+                };
+                let delta = match args.get("levelDelta").map(Value::as_i64) {
+                    None => None,
+                    Some(Some(d @ (-1 | 1))) => Some(i32::try_from(d).unwrap_or(0)),
+                    Some(_) => {
+                        return Err(EditError::Other {
+                            message: "setCellParagraphsStyle: `levelDelta` must be 1 or -1".into(),
+                        })
+                    }
+                };
                 let change = match (
                     args.get("align").and_then(Value::as_str),
                     args.get("lineSpacingPct").and_then(Value::as_i64),
+                    list,
+                    delta,
                 ) {
-                    (Some(a), None) if matches!(a, "left" | "center" | "right" | "justify") => {
+                    (Some(a), None, None, None)
+                        if matches!(a, "left" | "center" | "right" | "justify") =>
+                    {
                         ParaChange::Align(a.to_owned())
                     }
-                    (None, Some(p)) if (10_000..=999_000).contains(&p) => {
+                    (None, Some(p), None, None) if (10_000..=999_000).contains(&p) => {
                         ParaChange::LineSpacingPct(p as i32)
                     }
+                    (None, None, Some(kind), None) => ParaChange::List(kind),
+                    (None, None, None, Some(d)) => ParaChange::LevelDelta(d),
                     _ => {
                         return Err(EditError::Other {
-                            message: "setCellParagraphsStyle: name one of `align` (left, center, right, justify) or `lineSpacingPct`".into(),
+                            message: "setCellParagraphsStyle: name one of `align` (left, center, right, justify), `lineSpacingPct`, `listKind` or `levelDelta`".into(),
                         })
                     }
                 };
@@ -577,6 +737,7 @@ mod tests {
     use nitro_xml_opc::opc::Package;
     use serde_json::json;
 
+    use super::{ListKind, ParaList};
     use crate::editor::PptxEditor;
 
     const DECK: &[u8] = include_bytes!("../../../../../fixtures/agent-generated/pptxgenjs.pptx");
@@ -692,6 +853,118 @@ mod tests {
         assert!(
             para.contains(r#"algn="ctr""#),
             "the paragraph with the caret is not centred"
+        );
+    }
+
+    /// The `a:p` of the run whose text is exactly `text`, up to that run.
+    fn para_head<'a>(xml: &'a str, text: &str) -> &'a str {
+        let at = xml
+            .find(&format!("<a:t>{text}</a:t>"))
+            .unwrap_or_else(|| panic!("no run `{text}` in {xml}"));
+        &xml[xml[..at].rfind("<a:p>").expect("a:p")..at]
+    }
+
+    #[test]
+    fn catches_a_cell_list_edit_bulleting_neighbours_losing_pr_attributes_or_taking_several_undo_steps(
+    ) {
+        // Catches: Bullets, List Level or Numbering on one paragraph of a table cell bulleting the others, dropping the
+        // a:pPr alignment it did not touch, taking more than one undo step, not turning off when pressed again, or not
+        // reading back as the paragraph's list after save.
+        let (mut ed, table) = open();
+        set_text(&mut ed, &table, "one\ntwo");
+        let second = json!({ "cellRow": 1, "cellCol": 0, "fromParagraph": 1, "toParagraph": 1 });
+        ed.dispatch_command("home.align-center", &second)
+            .expect("centre");
+        let steps = |ed: &PptxEditor| ed.session.history.done().len();
+        let before = steps(&ed);
+        ed.dispatch_command("home.bullets", &second)
+            .expect("bullets");
+        assert_eq!(steps(&ed), before + 1, "Bullets is not one undo step");
+        let xml = slide_xml(&mut ed);
+        let two = para_head(&xml, "two");
+        for needle in [
+            r#"algn="ctr""#,
+            r#"marL="285750""#,
+            r#"indent="-285750""#,
+            r#"<a:buChar char="•"/>"#,
+        ] {
+            assert!(two.contains(needle), "{needle} missing from {two}");
+        }
+        let one = para_head(&xml, "one");
+        assert!(
+            !one.contains("<a:buChar") && !one.contains("<a:buAutoNum"),
+            "the other paragraph was bulleted: {one}"
+        );
+        // Increase List Level moves the margin one level and keeps the hang.
+        ed.dispatch_command("home.indent", &second).expect("indent");
+        let xml = slide_xml(&mut ed);
+        let two = para_head(&xml, "two");
+        for needle in [
+            r#"lvl="1""#,
+            r#"marL="742950""#,
+            r#"indent="-285750""#,
+            r#"algn="ctr""#,
+        ] {
+            assert!(two.contains(needle), "{needle} missing from {two}");
+        }
+        // Pressing Bullets on a bulleted paragraph turns the list off, one step, and Undo brings it back.
+        let before = steps(&ed);
+        ed.dispatch_command("home.bullets", &second).expect("off");
+        assert_eq!(
+            steps(&ed),
+            before + 1,
+            "turning Bullets off is not one undo step"
+        );
+        let xml = slide_xml(&mut ed);
+        let two = para_head(&xml, "two");
+        assert!(
+            two.contains("<a:buNone/>") && !two.contains("buChar"),
+            "{two}"
+        );
+        assert!(
+            two.contains(r#"marL="457200""#) && two.contains(r#"indent="0""#),
+            "{two}"
+        );
+        ed.session.undo().expect("undo");
+        let saved = ed.save().expect("save");
+        // The saved paragraph reads back as a level-1 bullet, and Numbering over it converts rather than toggles off.
+        let mut again = PptxEditor::open(&saved).expect("reopen");
+        let id = again.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("table")
+            .id
+            .clone();
+        again.select_elements(vec![id]);
+        let cell = &again.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .and_then(|e| e.table.as_ref())
+            .expect("table")
+            .rows[1]
+            .cells[0];
+        assert_eq!(
+            cell.paragraph_formats[1].opened,
+            ParaList {
+                kind: ListKind::Bullet,
+                level: 1
+            },
+            "the saved list does not read back"
+        );
+        again
+            .dispatch_command("home.numbering", &second)
+            .expect("numbering");
+        let xml = slide_xml(&mut again);
+        let two = para_head(&xml, "two");
+        assert!(
+            two.contains(r#"<a:buAutoNum type="arabicPeriod"/>"#) && !two.contains("buChar"),
+            "{two}"
+        );
+        assert!(
+            two.contains(r#"lvl="1""#) && two.contains(r#"marL="800100""#),
+            "{two}"
         );
     }
 }

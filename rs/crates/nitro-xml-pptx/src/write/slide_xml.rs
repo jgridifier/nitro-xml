@@ -2012,12 +2012,13 @@ fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> 
     tbl.children
         .push(Node::Element(kept_pr.unwrap_or_else(default_tbl_pr)));
     tbl.children.push(Node::Element(table_grid(el, model)));
+    let mut row_ids = super::table_cells::RowIds::new(&opened_rows);
     for row in &model.rows {
-        tbl.children
-            .push(Node::Element(super::table_cells::table_row(
-                row,
-                &opened_rows,
-            )?));
+        let mut tr = super::table_cells::table_row(row, &opened_rows)?;
+        if row.fresh_row_id {
+            row_ids.renew(&mut tr);
+        }
+        tbl.children.push(Node::Element(tr));
     }
     Ok(())
 }

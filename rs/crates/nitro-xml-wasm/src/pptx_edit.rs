@@ -478,6 +478,17 @@ impl PptxState {
                 font_args["toParagraph"] = Value::from(to);
             }
         }
+        // Table Layout acts on the cell the caret is in; with none (the table selected as a whole) the engine takes the
+        // whole table.
+        let layout_cell = if id.starts_with("tablelayout.") {
+            self.caret_cell_of_selected_table()
+        } else {
+            None
+        };
+        if let Some((row, col)) = layout_cell {
+            font_args = serde_json::json!({ "cellRow": row, "cellCol": col });
+        }
+        let caret_before = self.text_caret.clone();
         if let Some(at) = at {
             self.remember_ribbon_selection(id, at)?;
         }
@@ -514,7 +525,7 @@ impl PptxState {
             .ok_or_else(|| "no edit session".to_string())?;
         if let Err(e) = edit.dispatch_command(id, &font_args) {
             let message = e.to_string();
-            // A refusal (a cell with line breaks, a list in a cell) is an answer for the viewer, not a failure.
+            // A refusal (a cell with line breaks, a format with no cell picked) is an answer for the viewer, not a failure.
             return match cell_refusal(&message) {
                 Some((code, message)) => Ok(OfficeEffect::Refused { code, message }),
                 None => Err(message),
@@ -523,9 +534,56 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
+        if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
+            self.follow_table_layout(id, (row, col), before);
+        }
         self.pull_editor_selection();
         self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
+    }
+
+    /// After a Table Layout command the caret stays in the cell it was in, which an insert above or to the left moved
+    /// down or right. A deleted row or column leaves it in the cell that took its place (the last one when it was the
+    /// last), and a deleted table leaves no caret. Undo and Redo bring the caret back as they do for any cell edit.
+    fn follow_table_layout(
+        &mut self,
+        id: &str,
+        (row, col): (u32, u32),
+        before: crate::pptx::PptxTextCaret,
+    ) {
+        let Some(slide) = self.edit.as_ref().map(|e| e.selection.slide_index) else {
+            return;
+        };
+        let Some((table, ..)) =
+            split_cell_id(&before.shape_id).map(|(t, r, c)| (t.to_owned(), r, c))
+        else {
+            return;
+        };
+        let (row, col) = (row as usize, col as usize);
+        let candidates: Vec<(usize, usize)> = match id {
+            "tablelayout.row-above" => vec![(row + 1, col)],
+            "tablelayout.col-left" => vec![(row, col + 1)],
+            "tablelayout.delete-row" => vec![(row, col), (row.saturating_sub(1), col)],
+            "tablelayout.delete-column" => vec![(row, col), (row, col.saturating_sub(1))],
+            _ => vec![(row, col)],
+        };
+        let deleted = id.starts_with("tablelayout.delete");
+        let landed = candidates.into_iter().find_map(|(r, c)| {
+            let cell = cell_id(&table, r, c);
+            let len = self.shape_text_on_slide(slide, &cell)?.chars().count();
+            Some((cell, len))
+        });
+        let Some((cell, len)) = landed else {
+            self.text_caret = None;
+            self.typing = None;
+            return;
+        };
+        let after = crate::pptx::PptxTextCaret {
+            shape_id: cell,
+            offset: if deleted { 0 } else { before.offset.min(len) },
+        };
+        self.mark_cell_edit(before, after.clone(), false);
+        self.text_caret = Some(after);
     }
 
     /// A command named by `home.indent@at:<from>:<to>` acts on a text range of the caret's shape: the ribbon's
@@ -762,6 +820,54 @@ impl PptxState {
             u32::try_from(breaks).ok()
         };
         Some((paragraph(from)?, paragraph(to)?))
+    }
+
+    /// While text is edited in a table cell: whether every paragraph of the cell the caret or selection touches shows
+    /// bullets, and whether every one shows numbering (what the Bullets and Numbering buttons read as pressed). `None`
+    /// outside a cell. This only paints the ribbon; a range the cell does not have reads as nothing pressed, and the
+    /// commands themselves refuse it.
+    fn cell_list_state(&self) -> Option<(bool, bool)> {
+        use nitro_xml_pptx::edit::cell_format::{cell_ref, touched_kinds, ListKind};
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let (table, row, col) = split_cell_id(&caret.shape_id)?;
+        let edit = self.edit.as_ref()?;
+        let el = edit
+            .session
+            .host
+            .slide(self.active as u32)
+            .ok()?
+            .elements
+            .iter()
+            .find(|e| e.id == table)?;
+        let cell = cell_ref(el, u32::try_from(row).ok()?, u32::try_from(col).ok()?)?;
+        let (from, to) = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let paragraph = |offset: usize| {
+            let breaks = cell
+                .text
+                .chars()
+                .take(offset)
+                .filter(|c| *c == '\n')
+                .count();
+            u32::try_from(breaks).ok()
+        };
+        let kinds = touched_kinds(cell, paragraph(from)?, paragraph(to)?).ok();
+        let all = |want: ListKind| {
+            kinds
+                .as_ref()
+                .is_some_and(|k| !k.is_empty() && k.iter().all(|k| *k == want))
+        };
+        Some((all(ListKind::Bullet), all(ListKind::Numbered)))
     }
 
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
@@ -1772,12 +1878,22 @@ impl PptxState {
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
         // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
         let paragraphs = self.touched_paragraphs();
-        let pressed = nitro_xml_pptx::editor::pressed_commands_for(
+        let mut pressed = nitro_xml_pptx::editor::pressed_commands_for(
             &edit.session,
             self.active as u32,
             self.selected_ids.first().map(String::as_str),
             paragraphs,
         );
+        // In a table cell the list buttons read the cell's paragraphs the caret or selection touches.
+        if let Some((bullets, numbering)) = self.cell_list_state() {
+            pressed.retain(|id| !matches!(*id, "home.bullets" | "home.numbering"));
+            if bullets {
+                pressed.push("home.bullets");
+            }
+            if numbering {
+                pressed.push("home.numbering");
+            }
+        }
         let to_slide = edit.commands.align_to_slide();
         let mut toggles: Vec<(&str, bool)> = PRESSABLE
             .iter()
@@ -2113,6 +2229,36 @@ impl PptxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "tablelayout.row-above",
+                    label: "Insert Above",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.row-below",
+                    label: "Insert Below",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.col-left",
+                    label: "Insert Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.col-right",
+                    label: "Insert Right",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-row",
+                    label: "Delete Rows",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-column",
+                    label: "Delete Columns",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "insert.slide",
                     label: "New Slide",
                     enabled: true,
@@ -2175,8 +2321,17 @@ impl PptxState {
         let names: Vec<&str> = host.layouts().iter().map(|l| l.name.as_str()).collect();
         let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let current = host.layout_index_of(self.active as u32);
+        // A table (or a cell of one) is selected: the ribbon offers its Table Layout tab.
+        let table = if self.selected_ids.first().is_some_and(|id| {
+            host.slide(self.active as u32)
+                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ == "table"))
+        }) {
+            "1"
+        } else {
+            ""
+        };
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

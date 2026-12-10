@@ -22,7 +22,7 @@ const dirtyNow = (page, fmt) =>
 	page.evaluate((tag) => ({ el: document.querySelector(tag).dirty === true, frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty') }), TAGS[fmt]);
 
 /** Wait until the element and the frame both read `want`. */
-const expectDirty = (page, fmt, want, label) =>
+export const expectDirty = (page, fmt, want, label) =>
 	pollUntil(page, (tag) => ({ el: document.querySelector(tag).dirty === true, frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty') }), TAGS[fmt],
 		(s) => s.el === want && s.frame === want, { label, timeout: 15_000 });
 
@@ -47,7 +47,7 @@ async function stillState(page, fmt, want, label) {
 const typedLanded = (page, fmt) =>
 	pollUntil(page, ([tag, text]) => (document.querySelector(tag).shadowRoot.textContent || '').includes(text), [TAGS[fmt], TYPED], Boolean, { label: 'the typed text to land', timeout: 30_000 });
 
-const save = (page, fmt) => page.evaluate(async (tag) => { await document.querySelector(tag).download('dirty-state'); }, TAGS[fmt]);
+export const save = (page, fmt) => page.evaluate(async (tag) => { await document.querySelector(tag).download('dirty-state'); }, TAGS[fmt]);
 
 /** The shared script once the format's `edit(page)` has been typed into. */
 async function script(page, fmt, { edit, view, click }) {
@@ -122,11 +122,31 @@ const FORMATS = {
 			const r = hd.getBoundingClientRect();
 			return { x: r.right - 2, y: (box.top + box.bottom) / 2 };
 		});
+		// Say what became of the drag if it never reads dirty: no edit issued (the press missed the border), an edit
+		// issued and still waiting (dropped), refused, or applied (the column is wider) with the tracker missing it.
+		await page.evaluate(() => {
+			const d = document.querySelector('nitro-xlsx').document;
+			const issue = Object.getPrototypeOf(d).applyEdit;
+			window.__resize = { issued: 0, settled: [] };
+			d.applyEdit = function (spec) {
+				window.__resize.issued++;
+				const p = issue.call(this, spec);
+				p.then(() => window.__resize.settled.push('applied'), (e) => window.__resize.settled.push(`refused: ${e && e.message}`));
+				return p;
+			};
+		});
+		const widthOf = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3)?.getBoundingClientRect().width);
+		const widthBefore = await widthOf();
 		await page.mouse.move(hdr.x, hdr.y);
 		await page.mouse.down();
 		await page.mouse.move(hdr.x + 60, hdr.y, { steps: 6 });
 		await page.mouse.up();
-		await expectDirty(page, 'xlsx', true, 'header-drag column resize');
+		try {
+			await expectDirty(page, 'xlsx', true, 'header-drag column resize');
+		} catch (e) {
+			const r = await page.evaluate(() => window.__resize);
+			throw new Error(`${e.message}; column D ${widthBefore}px -> ${await widthOf()}px, edits issued ${r.issued}, settled [${r.settled.join(', ')}]`);
+		}
 		await page.keyboard.press('Control+z');
 		await expectDirty(page, 'xlsx', false, 'undo of the column resize');
 	},
@@ -205,7 +225,7 @@ const FORMATS = {
 };
 
 /** Leave the open document edited (dirty), by typing as a user would. */
-const EDIT = {
+export const EDIT = {
 	xlsx: async (page) => {
 		const p = await xlsxCell(page, 1, 2);
 		await page.mouse.click(p.x, p.y);
@@ -288,6 +308,28 @@ const editThenReopen = (fmt) => async (page) => {
 	if (errs.length) throw new Error(`nitro-error after reopening: ${errs.join('; ')}`);
 };
 
+/**
+ * Catches: an edit made while the first edit is still being flushed (the first one reads the journal's original bytes, a worker round trip) never
+ * applied or resolved: it stayed in the queue behind a flush that had already taken its own, and so did every edit after it, so a column resize
+ * (or any edit) made in that window was silently dropped and the workbook stayed clean.
+ */
+const editsInFlight = async (page) => {
+	await page.evaluate(async () => {
+		const d = document.querySelector('nitro-xlsx').document;
+		const cmd = (col, width) => JSON.stringify({ command: 'setColumnWidth', sheet: 0, cols: [col], width });
+		window.__both = { first: 'waiting', second: 'waiting' };
+		const note = (k, p) => p.then(() => (window.__both[k] = 'applied'), (e) => (window.__both[k] = `refused: ${e && e.message}`));
+		note('first', d.applyEdit(cmd(3, 20)));
+		await Promise.resolve(); // the flush of the first edit starts in the microtask the first call queued
+		if (!d._ef) throw new Error('the first edit is not being flushed yet: the test no longer overlaps two edits');
+		note('second', d.applyEdit(cmd(4, 25)));
+	});
+	await pollUntil(page, () => window.__both, null, (s) => s.first !== 'waiting' && s.second !== 'waiting', { label: 'both edits to settle', timeout: 15_000 });
+	const s = await page.evaluate(() => window.__both);
+	if (s.first !== 'applied' || s.second !== 'applied') throw new Error(`two edits made back to back: first ${s.first}, second ${s.second}`);
+	await expectDirty(page, 'xlsx', true, 'two edits made back to back');
+};
+
 const DAMAGED_FILES = { xlsx: DAMAGED, docx: DAMAGED_DOCX, pptx: DAMAGED_PPTX };
 const SAMPLE = { xlsx: 'sample.xlsx', docx: 'notes.docx', pptx: 'deck.pptx' };
 const reopenDamaged = (page, fmt) =>
@@ -330,7 +372,7 @@ export async function runDirtyStateChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx'), 'xlsx-repair': repairedReadsDirty('xlsx'), 'docx-repair': repairedReadsDirty('docx'), 'pptx-repair': repairedReadsDirty('pptx') })) {
+				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-inflight': editsInFlight, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx'), 'xlsx-repair': repairedReadsDirty('xlsx'), 'docx-repair': repairedReadsDirty('docx'), 'pptx-repair': repairedReadsDirty('pptx') })) {
 					if (process.env.DIRTY_ONLY && process.env.DIRTY_ONLY !== fmt) continue;
 					const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
 					await context.addInitScript(() => {

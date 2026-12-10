@@ -173,7 +173,7 @@ try {
 	};
 	const insertLine = async (from, to, shift = false) => {
 		await page.getByRole('tab', { name: 'Insert', exact: true }).click();
-		await page.getByRole('button', { name: 'Shape', exact: true }).click();
+		await page.getByRole('button', { name: 'Shapes', exact: true }).click();
 		// The category tile, not the Recently Used copy that appears after the first insert.
 		await page.getByTestId('shape-item-line').click();
 		if (shift) await page.keyboard.down('Shift');

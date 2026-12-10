@@ -33,6 +33,10 @@ pub struct TableRowModel {
     /// serialised host), so Undo does not turn the table into one the model made up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_row: Option<usize>,
+    /// The row was made by copying `source_row`: on save it takes a new `a16:rowId` (unique in the table) in place of
+    /// the copied one, and keeps the rest of the row's extension list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_row_id: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,7 +60,8 @@ pub struct TableCellModel {
     /// Character formats of the cell's text (the opened runs', then those an edit set), as ranges of `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formats: Vec<super::cell_format::CellFormat>,
-    /// What an edit set on each paragraph of the cell (alignment, line spacing); empty until one was formatted.
+    /// What an edit set on each paragraph of the cell (alignment, line spacing, list), with the list each showed when
+    /// the file was opened; empty until one was formatted, and while no paragraph shows a list or a level.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -86,7 +91,8 @@ impl TableCellModel {
 
     /// Whether an edit set a format on this cell, which save writes over the opened runs.
     pub fn has_authored_format(&self) -> bool {
-        self.formats.iter().any(|f| !f.opened) || !self.paragraph_formats.is_empty()
+        self.formats.iter().any(|f| !f.opened)
+            || self.paragraph_formats.iter().any(|p| p.is_authored())
     }
 
     /// Why the cell cannot be typed into, as `(code, message)`. Merged cells and cells with line breaks or fields
@@ -132,6 +138,7 @@ impl TableModel {
                     height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
                     cells: (0..cols).map(|_| TableCellModel::blank()).collect(),
                     source_row: None,
+                    fresh_row_id: false,
                 })
                 .collect(),
         }
@@ -159,10 +166,11 @@ impl TableModel {
                             source: Some((ri, ci)),
                             rich_content: cell.has_break_or_field,
                             formats: super::cell_format::opened_formats(cell),
-                            paragraph_formats: Vec::new(),
+                            paragraph_formats: super::cell_format::opened_paragraph_formats(cell),
                         })
                         .collect(),
                     source_row: Some(ri),
+                    fresh_row_id: false,
                 })
                 .collect(),
             default_font_px: data
@@ -257,6 +265,7 @@ pub fn insert_row(table: &mut TableModel, row_idx: usize, position: &str) {
         height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
         cells: new_cells,
         source_row: None,
+        fresh_row_id: false,
     };
     let at = insert_idx.min(table.rows.len());
     table.rows.insert(at, row);
@@ -289,8 +298,83 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
             })
             .collect(),
         source_row: source.source_row,
+        fresh_row_id: source.source_row.is_some(),
     };
     table.rows.insert(row_idx + 1, row);
+    Ok(())
+}
+
+/// An empty cell that keeps the cell properties (`a:tcPr`) and the run properties of the empty text of `from`, with no
+/// merge: what PowerPoint puts in a row or column it inserts next to `from`.
+fn emptied_copy(from: &TableCellModel) -> TableCellModel {
+    TableCellModel {
+        source: from.source,
+        ..TableCellModel::blank()
+    }
+}
+
+/// Table Layout > Insert Above / Insert Below: [`insert_row`], and the new row copies the height, the row's own
+/// properties and every cell's properties of row `row_idx`, the row the caret is in, as PowerPoint does. A cell the
+/// insertion continues a vertical merge into stays a continuation. Refused when the row does not exist.
+pub fn insert_row_copying(
+    table: &mut TableModel,
+    row_idx: usize,
+    position: &str,
+) -> Result<(), EditError> {
+    if row_idx >= table.rows.len() {
+        return Err(EditError::refused(
+            "table_row_range",
+            format!("The table has no row {}.", row_idx + 1),
+        ));
+    }
+    insert_row(table, row_idx, position);
+    let (new_at, from_at) = if position == "above" {
+        (row_idx, row_idx + 1)
+    } else {
+        (row_idx + 1, row_idx)
+    };
+    let from = table.rows[from_at].clone();
+    let row = &mut table.rows[new_at];
+    row.height = from.height;
+    row.source_row = from.source_row;
+    row.fresh_row_id = from.source_row.is_some();
+    for (cell, source) in row.cells.iter_mut().zip(&from.cells) {
+        if !cell.v_merge {
+            *cell = emptied_copy(source);
+        }
+    }
+    Ok(())
+}
+
+/// Table Layout > Insert Left / Insert Right: [`insert_column`], and each row's new cell copies the cell properties of
+/// that row's cell in column `col_idx`, the column the caret is in. Refused when the column does not exist.
+pub fn insert_column_copying(
+    table: &mut TableModel,
+    col_idx: usize,
+    position: &str,
+) -> Result<(), EditError> {
+    if col_idx >= table.column_widths.len() {
+        return Err(EditError::refused(
+            "table_col_range",
+            format!("The table has no column {}.", col_idx + 1),
+        ));
+    }
+    insert_column(table, col_idx, position);
+    let (new_at, from_at) = if position == "left" {
+        (col_idx, col_idx + 1)
+    } else {
+        (col_idx + 1, col_idx)
+    };
+    for row in &mut table.rows {
+        let Some(source) = row.cells.get(from_at).cloned() else {
+            continue;
+        };
+        if let Some(cell) = row.cells.get_mut(new_at) {
+            if !cell.h_merge {
+                *cell = emptied_copy(&source);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -639,6 +723,55 @@ impl PptxHost {
             self.touch(slide_index).map_err(map_err)?;
         }
         Ok(())
+    }
+
+    /// Table Layout > Insert Above / Below: one new row copying row `row` (see [`insert_row_copying`]).
+    pub fn insert_slide_row_copying(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        row: u32,
+        position: &str,
+    ) -> Result<(), EditError> {
+        if !matches!(position, "above" | "below") {
+            return Err(map_err(format!("insert row position {position}")));
+        }
+        self.edit_table_structure(slide_index, element_id, |table| {
+            insert_row_copying(table, row as usize, position)
+        })
+    }
+
+    /// Table Layout > Insert Left / Right: one new column copying column `col` (see [`insert_column_copying`]).
+    pub fn insert_slide_column_copying(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        col: u32,
+        position: &str,
+    ) -> Result<(), EditError> {
+        if !matches!(position, "left" | "right") {
+            return Err(map_err(format!("insert column position {position}")));
+        }
+        self.edit_table_structure(slide_index, element_id, |table| {
+            insert_column_copying(table, col as usize, position)
+        })
+    }
+
+    /// Run `edit` on the table `element_id` of the slide; a table it changed is written back on save.
+    fn edit_table_structure(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        edit: impl FnOnce(&mut TableModel) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        {
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, None).map_err(map_err)?;
+            let table = require_table(&mut slide.elements[idx]).map_err(map_err)?;
+            edit(table)?;
+            slide.elements[idx].table_authored = true;
+        }
+        self.touch(slide_index).map_err(map_err)
     }
 
     pub fn delete_slide_row(

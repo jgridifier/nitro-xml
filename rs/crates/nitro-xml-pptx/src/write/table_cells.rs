@@ -28,6 +28,66 @@ pub(super) fn source_rows(tbl: &Element) -> Vec<Element> {
         .collect()
 }
 
+/// The `a16:rowId` elements of a row (inside its extension list).
+fn row_id_elements(tr: &mut Element) -> Vec<&mut Element> {
+    let mut found = Vec::new();
+    for ext_list in tr.children.iter_mut() {
+        let Node::Element(list) = ext_list else {
+            continue;
+        };
+        if !is_a(list, "extLst") {
+            continue;
+        }
+        for ext in list.children.iter_mut() {
+            let Node::Element(ext) = ext else { continue };
+            for id in ext.children.iter_mut() {
+                if let Node::Element(id) = id {
+                    if id.local == "rowId" {
+                        found.push(id);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Hands out `a16:rowId` values for rows that copy another row: the largest id the opened table has, plus one, wrapping
+/// at 2^32 and skipping any id in use. Deterministic, so a save is reproducible.
+pub(super) struct RowIds {
+    used: std::collections::BTreeSet<u32>,
+    last: u32,
+}
+
+impl RowIds {
+    pub(super) fn new(source: &[Element]) -> Self {
+        let mut used = std::collections::BTreeSet::new();
+        for tr in source {
+            let mut tr = tr.clone();
+            for id in row_id_elements(&mut tr) {
+                if let Some(v) = attr(id, "val").and_then(|v| v.parse::<u32>().ok()) {
+                    used.insert(v);
+                }
+            }
+        }
+        let last = used.last().copied().unwrap_or(0);
+        Self { used, last }
+    }
+
+    /// Give the row a new id in place of the copied one. A row that has no `a16:rowId` gets none.
+    pub(super) fn renew(&mut self, tr: &mut Element) {
+        for id in row_id_elements(tr) {
+            let mut next = self.last.wrapping_add(1);
+            while self.used.contains(&next) {
+                next = next.wrapping_add(1);
+            }
+            self.last = next;
+            self.used.insert(next);
+            set_attr(id, "val", &next.to_string());
+        }
+    }
+}
+
 pub(super) fn table_row(row: &TableRowModel, source: &[Element]) -> Result<Element, String> {
     let px = row.height.filter(|h| *h > 0.0).unwrap_or(40.0);
     let original = row.source_row.and_then(|i| source.get(i));

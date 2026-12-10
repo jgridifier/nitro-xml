@@ -324,7 +324,12 @@ impl XlsxState {
         match self.edit.as_mut().map(|edit| edit.warm_calc(budget)) {
             Some(WarmProgress::Working(percent)) => i32::from(percent),
             Some(WarmProgress::Ready) | None => -1,
-            Some(WarmProgress::Applied) => -2,
+            Some(WarmProgress::Applied) => {
+                // Edits taken during the build, or the clock formulas, now hold calculated values: a grid
+                // that is not the edit host's own takes them.
+                self.sync_cells_from_edit(0, &[]);
+                -2
+            }
         }
     }
 
@@ -337,15 +342,9 @@ impl XlsxState {
             // Skip ensure_sheet_complete SeekTail — it re-streams sheetData only to be discarded.
             self.clear_pending_tail_complete();
             let lazy = self.lazy_first_view_mut().expect("lazy first view");
-            // The viewer's own check for the clock may have run already: the sheets read here are the file's.
-            let clock_checked = lazy.clock_check_started();
             let (workbook, sheets) = lazy.materialize_worksheets_for_edit()?;
             let host = XlsxHost::from_parts(workbook, sheets)?;
-            let mut edit = EditorSession::from_host_clock_later(host);
-            if clock_checked {
-                edit.settle_clock();
-            }
-            self.edit = Some(edit);
+            self.edit = Some(EditorSession::from_host_clock_later(host));
             self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
             self.sheets = vec![None; self.workbook.sheets.len()];
             self.grid_in_host = true;

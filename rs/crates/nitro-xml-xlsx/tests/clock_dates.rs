@@ -6,7 +6,7 @@
 mod common;
 
 use nitro_xml_xlsx::edit::XlsxHost;
-use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget, SessionCalculator};
+use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget, SessionCalculator, WarmProgress};
 use nitro_xml_xlsx::model::DumpCellValue;
 use nitro_xml_xlsx::numfmt::{parse_cell_input, CellValue, FormatOptions};
 use nitro_xml_xlsx::pin_clock;
@@ -286,8 +286,9 @@ fn catches_cells_reading_a_clock_cell_keeping_the_value_saved_with_the_file_on_o
     // Catches: open-time calculation replacing only the cell that calls TODAY(), so `=A1+1` beside it, `=Sheet1!B1`
     // on another sheet and `=Doubled` (a name over that cell) opened showing the day the file was saved while A1
     // showed today; Excel recalculates everything that reads a volatile cell. Also with the clock cell on a
-    // sheet that is not the one shown first, and the check for the clock running before the first paint (every
-    // worksheet part inflated ahead of the first window of a large workbook) instead of after it.
+    // sheet that is not the one shown first, an edit made before the background build of the engine is done,
+    // and the values still being the cached ones when the session opens (no engine run on the way to the first
+    // paint or the first scroll; they are replaced when the background build of the engine is done).
     let (secs, today) = secs_of("5/20/2031", 7, 0);
     let _pin = pin_clock(secs);
     let expected = [
@@ -296,12 +297,6 @@ fn catches_cells_reading_a_clock_cell_keeping_the_value_saved_with_the_file_on_o
         (1, 0, 0, today + 1.0),
         (1, 0, 1, (today + 1.0) * 2.0),
     ];
-    let view = nitro_xml_xlsx::ViewportRect {
-        r0: 0,
-        c0: 0,
-        r1: 10,
-        c1: 10,
-    };
     // What the file holds for those cells.
     let cached = [
         (0, 0, 0, 100.0),
@@ -309,56 +304,58 @@ fn catches_cells_reading_a_clock_cell_keeping_the_value_saved_with_the_file_on_o
         (1, 0, 0, 101.0),
         (1, 0, 1, 202.0),
     ];
-    for active in [0, 1] {
+    let shown = |editor: &EditorSession, sheet: usize, row: u32, col: u32| {
+        editor
+            .host()
+            .sheet(sheet as u32)
+            .expect("sheet")
+            .cells
+            .iter()
+            .find(|c| c.row == row && c.col == col)
+            .map(|c| c.value.clone())
+    };
+    // Whether the edit comes before the background build of the engine is done.
+    for (active, edit_first) in [(0, false), (1, false), (0, true)] {
         let bytes = stale_book(active);
-        let editor = EditorSession::open(&bytes).expect("open in the editor");
-        let mut viewer = nitro_xml_xlsx::open_first_view(&bytes, view).expect("open in the viewer");
-        // The first paint is the cached values: the check for the clock is not on its path.
+        let host = XlsxHost::open(&bytes).expect("open");
+        let mut editor = EditorSession::from_host_clock_later(host);
+        // The first paint is the cached values: no calculation is on its path.
         for (sheet, row, col, was) in cached {
-            if sheet != active {
-                continue;
-            }
-            let first = viewer
-                .sheet(sheet)
-                .expect("sheet")
-                .cells
-                .iter()
-                .find(|c| c.row == row && c.col == col)
-                .map(|c| c.value.clone());
             assert_eq!(
-                first,
+                shown(&editor, sheet, row, col),
                 Some(DumpCellValue::Number(was)),
-                "the first paint of sheet {sheet} cell ({row},{col}) is the cached value"
+                "the open of sheet {sheet} cell ({row},{col}) is the cached value"
             );
         }
-        // After it: the check runs a worksheet at a time, and ends with the values to paint again.
-        let mut last = viewer.settle_clock_step();
-        while last >= 0 {
-            last = viewer.settle_clock_step();
+        if edit_first {
+            // An edit before the build is done builds the engine itself and calculates with it.
+            enter(&mut editor, 4, 4, "5");
+        } else {
+            // The background build, a few milliseconds at a time, ends with the values to paint again.
+            let mut last = WarmProgress::Working(0);
+            let mut slices = 0;
+            while matches!(last, WarmProgress::Working(_)) {
+                last = editor.warm_calc(std::time::Duration::from_millis(1));
+                slices += 1;
+                assert!(slices < 100_000, "the build does not finish");
+            }
+            assert_eq!(
+                last,
+                WarmProgress::Applied,
+                "the workbook calls TODAY(), so the grid is to be painted again"
+            );
         }
-        assert_eq!(
-            last, -2,
-            "the workbook calls TODAY(), so the windows are to be painted again"
-        );
-        viewer.ensure_sheet(1 - active, view).expect("other sheet");
         for (sheet, row, col, want) in expected {
-            let shown = |cells: &[nitro_xml_xlsx::model::DumpCell]| {
-                cells
-                    .iter()
-                    .find(|c| c.row == row && c.col == col)
-                    .map(|c| c.value.clone())
-            };
-            let viewed = shown(&viewer.sheet(sheet).expect("sheet").cells);
             assert_eq!(
-                viewed,
+                shown(&editor, sheet, row, col),
                 Some(DumpCellValue::Number(want)),
-                "viewer, sheet {sheet} cell ({row},{col}), first sheet {active}"
+                "editor, sheet {sheet} cell ({row},{col}), first sheet {active}, edit first {edit_first}"
             );
-            let edited = shown(&editor.host().sheet(sheet as u32).expect("sheet").cells);
-            assert_eq!(
-                edited,
-                Some(DumpCellValue::Number(want)),
-                "editor, sheet {sheet} cell ({row},{col}), first sheet {active}"
+        }
+        if !edit_first {
+            assert!(
+                !editor.host().is_dirty(),
+                "the open-time calculation is not an edit: an unedited save stays the original file"
             );
         }
     }

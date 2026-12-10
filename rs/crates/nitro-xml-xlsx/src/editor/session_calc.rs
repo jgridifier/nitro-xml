@@ -80,6 +80,9 @@ pub struct SessionCalculator {
     /// Set while [`Self::calculate_on_open`] runs: its results are not edits, so save does not
     /// patch them into parts it keeps.
     opening: bool,
+    /// A formula reads the clock (`NOW`, `TODAY`) and the values the file was saved with have not been
+    /// replaced yet: [`Self::settle_clock`] does it once the engine is built, or any calculation does it first.
+    clock_pending: bool,
 }
 
 /// Where a background engine build stands: the grid is copied cell by cell, then the dependency
@@ -136,6 +139,7 @@ impl SessionCalculator {
             export_all: true,
             pending: Vec::new(),
             opening: false,
+            clock_pending: false,
         })
     }
 
@@ -172,7 +176,25 @@ impl SessionCalculator {
             export_all: false,
             pending: Vec::new(),
             opening: false,
+            clock_pending: reads_clock(host),
         }
+    }
+
+    /// Give every formula that reads `NOW` or `TODAY`, directly, through a name or through a cell that does,
+    /// today's value, on the engine that is already built (no second build). Nothing is marked dirty, so an
+    /// unedited save still returns the original bytes. Does nothing while the engine is still being built, or
+    /// when uncalculated edits wait (manual calculation): returns whether any value was calculated.
+    pub fn settle_clock(&mut self, host: &mut XlsxHost) -> bool {
+        if !self.clock_pending || self.warming.is_some() || !self.pending.is_empty() {
+            return false;
+        }
+        self.clock_pending = false;
+        // Manual calculation: nothing is recalculated until the user asks (Excel does not on open either).
+        if !self.enabled || !self.dirty.is_empty() || is_manual(host) {
+            return false;
+        }
+        self.calculate_on_open(host);
+        true
     }
 
     /// Build for about `budget` more, then yield. The host must not change in between; the
@@ -553,6 +575,8 @@ impl SessionCalculator {
         self.stale_graph = false;
         self.dirty.clear();
         self.calculated = Some(settings_of(host));
+        // Every calculation recalculates the volatile formulas, so the saved clock values are gone.
+        self.clock_pending = false;
     }
 }
 
@@ -593,8 +617,8 @@ pub fn needs_open_calc(host: &XlsxHost) -> bool {
 }
 
 /// [`needs_open_calc`] without the clock: what must be calculated before the first paint. A formula that
-/// only reads the clock keeps its cached value until [`reads_clock`] has it settled (the host does that
-/// once the document is loaded).
+/// only reads the clock keeps its cached value until [`SessionCalculator::settle_clock`] has it settled (the
+/// background build of the engine does that once it is done).
 pub(super) fn needs_open_calc_before_paint(host: &XlsxHost) -> bool {
     needs_open_calc_with(host, false)
 }
@@ -616,7 +640,7 @@ fn needs_open_calc_with(host: &XlsxHost, clock: bool) -> bool {
 
 /// Whether a formula in `host`, or a defined name a formula may use, calls `NOW` or `TODAY`. Only decides
 /// whether to calculate; which cells take a new value is the engine's dependency graph.
-pub(super) fn reads_clock(host: &XlsxHost) -> bool {
+fn reads_clock(host: &XlsxHost) -> bool {
     // A name that reads the clock reaches the cells that use it, so any formula may need the calculation.
     let name_reads_clock = host
         .workbook

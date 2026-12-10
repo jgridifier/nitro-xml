@@ -37,8 +37,7 @@ use super::commands::{
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{
-    needs_open_calc, needs_open_calc_before_paint, reads_clock, SessionCalculator, StepMode,
-    WarmProgress,
+    needs_open_calc, needs_open_calc_before_paint, SessionCalculator, StepMode, WarmProgress,
 };
 
 /// Format Painter button: copy the selection's formatting (the painter then arms itself).
@@ -105,29 +104,13 @@ impl EditorSession {
     }
 
     /// As [`Self::from_host`], but a formula that only reads the clock (`NOW`, `TODAY`) keeps its cached value
-    /// for now: the host calls [`Self::settle_clock`] once the document is loaded, so the calculation is not on
-    /// the way to the first paint or the load report.
+    /// for now: a long calculation is not on the way to the first paint, the load report or a scroll. The values
+    /// of those formulas and of what depends on them are replaced by today's when the background build of the
+    /// engine ([`Self::warm_calc`]) is done, by the first calculation an edit needs before that, or by Calculate
+    /// Now, whichever comes first (Excel recalculates volatile cells on open too).
     pub fn from_host_clock_later(host: XlsxHost) -> Self {
         let now = needs_open_calc_before_paint(&host);
         Self::from_host_with(host, now)
-    }
-
-    /// Replace the cached value of every formula that reads `NOW` or `TODAY`, directly, through a name or through
-    /// a cell that does, with today's (Excel recalculates volatile cells on open). Nothing is marked dirty, so
-    /// an unedited save still returns the original bytes. Returns whether anything was calculated.
-    pub fn settle_clock(&mut self) -> bool {
-        if !reads_clock(&self.session.host) {
-            return false;
-        }
-        self.flush_deferred();
-        let calc = self.calculator.get_or_insert_with(|| {
-            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
-        });
-        calc.get_mut()
-            .expect("calculator lock")
-            .calculate_on_open(&mut self.session.host);
-        self.session.host.refresh_charts();
-        true
     }
 
     fn from_host_with(host: XlsxHost, calculate_now: bool) -> Self {
@@ -202,7 +185,19 @@ impl EditorSession {
         if !self.session.host.warm_stale_table(deadline_ms) {
             return WarmProgress::Working(95);
         }
-        if self.apply_deferred() {
+        let applied = self.apply_deferred();
+        // The engine is built and holds the file's values: the clock formulas take today's, on that engine.
+        let clock = match self.calculator.as_mut() {
+            Some(calc) => calc
+                .get_mut()
+                .expect("calculator lock")
+                .settle_clock(&mut self.session.host),
+            None => false,
+        };
+        if clock {
+            self.session.host.refresh_charts();
+        }
+        if applied || clock {
             WarmProgress::Applied
         } else {
             WarmProgress::Ready

@@ -50,30 +50,6 @@ export function chromeFromResult(result) {
   }
 }
 
-/**
- * xlsx: the check for NOW / TODAY, one worksheet part per turn so paint and scroll messages run between steps.
- * The host sends `settle-clock` once it has reported `nitro-load`, so neither the first paint nor the load
- * handshake waits for it (the worker is busy while it runs). The grid shows the cached values until then; when
- * the workbook reads the clock its formulas then hold today's values, and the host repaints (the `calc`
- * message with `r`, as after a calculation that finished).
- */
-export async function settleClock(handle, workerSelf) {
-  if (typeof handle.settleClock !== "function" || handle.documentFormat?.() !== "xlsx") return;
-  const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
-  try {
-    let step;
-    do {
-      await turn();
-      // The document was replaced or disposed while this waited: nothing is left to settle.
-      if (!handle.__wbg_ptr) return;
-      step = handle.settleClock();
-    } while (step >= 0);
-    if (step === -2) workerSelf.postMessage({ type: "calc", p: -1, r: 1 });
-  } catch (err) {
-    console.error("nitro-xml: checking the workbook for NOW and TODAY failed", err);
-  }
-}
-
 export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   const pendingChrome = workerSelf._pendingEditorChrome === 1;
   const erOwed = workerSelf._erOwed === 1;

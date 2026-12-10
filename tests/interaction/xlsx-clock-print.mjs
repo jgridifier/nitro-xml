@@ -53,6 +53,18 @@ const STORED = () => workbook([
 	['<c r="A1" s="1"><f>TODAY()</f><v>100</v></c>', '<c r="B1" s="1"><f>A1+1</f><v>101</v></c>'],
 ]);
 
+/**
+ * As STORED, with 20,000 rows of formulas under it, so the engine takes long enough to build in the background that the load
+ * is reported well before it is done.
+ */
+const STORED_BIG = () => workbook([
+	['<c r="A1" s="1"><f>TODAY()</f><v>100</v></c>', '<c r="B1" s="1"><f>A1+1</f><v>101</v></c>'],
+	...Array.from({ length: 20_000 }, (_, i) => {
+		const r = i + 2;
+		return [`<c r="A${r}"><v>${r}</v></c>`, `<c r="B${r}"><f>A${r}*2</f><v>${r * 2}</v></c>`, `<c r="C${r}"><f>B${r}+A${r}</f><v>${r * 3}</v></c>`];
+	}),
+]);
+
 const step = (label, p) =>
 	p.catch((e) => {
 		throw new Error(`${label}: ${String(e.message || e).split('\n')[0]}`);
@@ -67,6 +79,12 @@ const open = async (page, base, bytes) => {
 	await page.evaluate(() => {
 		window.__errors = [];
 		window.__rejections = [];
+		window.__atLoad = null;
+		// The page opens a sample of its own first: only the load that shows a date in A1 is the file this test opens.
+		document.querySelector('nitro-xlsx').addEventListener('nitro-load', () => {
+			const a1 = document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? '';
+			if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(a1)) window.__atLoad = a1;
+		});
 		document.querySelector('nitro-xlsx').addEventListener('error', (e) => window.__errors.push({ code: e.detail && e.detail.code, message: e.detail && e.detail.message }));
 		window.addEventListener('unhandledrejection', (e) => window.__rejections.push(String((e.reason && e.reason.message) || e.reason)));
 		// A headless browser has no print dialog: record the print layout at the moment the browser would print it.
@@ -244,18 +262,35 @@ const CHECKS = [
 		},
 	})),
 	{
-		id: 'xlsx.clock.stored-today-in-a-viewer-only-open-shows-today',
-		// Catches: a viewer-only open (no editor, so no open-time calculation of the editor's own) showing the TODAY() a file was saved
-		// with, and the cell that reads it (`=A1+1`) showing the day after that, instead of today and tomorrow; or the check for
-		// the clock delaying the first paint (the grid is up on the cached values before the dates are replaced).
+		id: 'xlsx.clock.stored-today-in-a-viewer-only-open-shows-the-saved-value',
+		// Catches: a viewer-only open running an engine on the way to the load report or the first scroll (a multi-second stall on a
+		// big workbook) to replace the TODAY() a file was saved with: the open must paint, report the load and scroll like a
+		// file without a clock, which shows the values as saved (refreshing them needs a build of the engine that does not block).
 		viewer: true,
+		fn: async (page) => {
+			await step('nitro-load fires', pollUntil(page, () => window.__atLoad, null, (t) => t !== null, { timeout: TIMEOUT, label: 'nitro-load' }));
+			const atLoad = await page.evaluate(() => window.__atLoad);
+			if (atLoad !== '4/9/1900') return `nitro-load fired with A1 showing "${atLoad}", not the saved 4/9/1900`;
+			// After a worker round trip (the worker answers once any step it was running is over) the grid is still as saved.
+			await page.evaluate(() => document.querySelector('nitro-xlsx').shellAction('ui'));
+			const [a1, b1] = [await shown(page, 'A1'), await shown(page, 'B1')];
+			if (a1 !== '4/9/1900' || b1 !== '4/10/1900') return `a viewer-only open shows A1 "${a1}" and B1 "${b1}", not the saved 4/9/1900 and 4/10/1900`;
+			const failed = await page.evaluate(() => ({ errors: window.__errors || [] }));
+			if (failed.errors.length) return `errors ${JSON.stringify(failed.errors)}`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.clock.stored-today-in-an-editable-open-shows-today-after-the-load',
+		// Catches: an editable open that keeps the TODAY() a file was saved with (and `=A1+1` beside it) instead of today and tomorrow,
+		// or that calculates them before the load is reported (a blocking engine run: nitro-load fired late and scrolling stalled).
+		big: true,
 		fn: async (page) => {
 			const before = await dateText(page);
 			await step('nitro-load fires', pollUntil(page, () => window.__atLoad, null, (t) => t !== null, { timeout: TIMEOUT, label: 'nitro-load' }));
-			// A host waits on nitro-load: the check for the clock (seconds on a big workbook) must start after it, not before.
 			const atLoad = await page.evaluate(() => window.__atLoad);
-			if (atLoad !== '4/9/1900') return `nitro-load fired with A1 showing "${atLoad}": the clock settle ran before the load was reported`;
-			await step('A1 leaves the cached date', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? '', null, (t) => t !== '' && t !== '4/9/1900', { timeout: TIMEOUT, label: 'A1 is replaced' }));
+			if (atLoad !== '4/9/1900') return `nitro-load fired with A1 showing "${atLoad}", not the saved 4/9/1900: the clock was calculated before the load was reported`;
+			await step('A1 leaves the saved date', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? '', null, (t) => t !== '' && t !== '4/9/1900', { timeout: 60_000, label: 'A1 is replaced' }));
 			const got = await shown(page, 'A1');
 			const after = await dateText(page);
 			if (got !== before && got !== after) return `=TODAY() shows "${got}", the browser's date is ${before}`;
@@ -303,8 +338,9 @@ export async function runXlsxClockPrintChecks(browserNames) {
 						if (c.viewer) {
 							await openViewerOnly(page, server.url, STORED());
 						} else {
-							await open(page, server.url, c.empty ? EMPTY() : DATA());
-							if (!c.empty) await step('the workbook is painted', waitCell(page, 'A1', 'a'));
+							await open(page, server.url, c.empty ? EMPTY() : c.big ? STORED_BIG() : DATA());
+							if (c.big) await step('the workbook is painted', waitCell(page, 'A1', '4/9/1900'));
+							else if (!c.empty) await step('the workbook is painted', waitCell(page, 'A1', 'a'));
 						}
 						msg = await c.fn(page, server);
 					} catch (e) {

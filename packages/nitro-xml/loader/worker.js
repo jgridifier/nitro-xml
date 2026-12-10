@@ -131,9 +131,6 @@ if (!handle) throw new Error("no document");
 if (msg.type === "editor-key") unlockChrome();
 {const{v}=await import("./lazy/worker-extra.js");self.postMessage(v(handle,msg));}
 break;
-case "settle-clock":
-if (handle) (await import("./lazy/frame-build.js")).settleClock(handle, self);
-break;
 case "editor-chrome":
 case "host-mode":
 if (!handle) throw new Error("no document");

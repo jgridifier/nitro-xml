@@ -73,8 +73,11 @@ const CHECKS = [
 		fn: async (page) => {
 			await goTo(page, 'D5');
 			await page.locator('.xfb-field').click();
-			// Keys typed next go to the bar only once it holds focus.
-			await step('formula bar has focus', page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.activeElement?.classList.contains('xfb-field'), null, { timeout: TIMEOUT, polling: 'raf' }));
+			// Focus lands on the bar at once but the engine starts the edit a beat later; keys typed before that are lost.
+			await step('formula bar is editing', page.waitForFunction(() => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				return !!sr.querySelector('.xfb.xfb-editing') && sr.activeElement?.classList.contains('xfb-field');
+			}, null, { timeout: TIMEOUT, polling: 'raf' }));
 			await page.keyboard.type('=A1');
 			await waitBar(page, '=A1');
 			await page.keyboard.press('F4');

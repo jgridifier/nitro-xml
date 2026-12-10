@@ -27,6 +27,12 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |
+| format.height | Shape Height | — | no |
+| format.height-step | Step Shape Height | — | no |
+| format.lock-aspect | Lock Aspect Ratio | — | no |
+| format.rotation | Shape Rotation | — | no |
+| format.width | Shape Width | — | no |
+| format.width-step | Step Shape Width | — | no |
 | home.align-center | Center | — | no |
 | home.align-justify | Justify | — | no |
 | home.align-left | Align Left | — | no |

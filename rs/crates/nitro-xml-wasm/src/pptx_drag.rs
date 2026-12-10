@@ -50,8 +50,13 @@ pub(crate) struct Drag {
     /// Press point in screen pixels.
     start: (f64, f64),
     orig: Vec<SelectionBox>,
+    /// For each of `orig`: its aspect ratio is locked (a picture, or `noChangeAspect`), so a resize keeps proportion
+    /// unless Shift is held.
+    locked: Vec<bool>,
+    /// Which of `orig` the handle belongs to: the shape the pointer drives, the others follow by the same change.
+    grab: usize,
     active: bool,
-    /// Pointer angle about the shape centre at press, for rotate.
+    /// Pointer angle about the grabbed shape's centre at press, for rotate.
     angle0: f64,
     /// Plain press on a shape inside a multi-selection: a release without a drag collapses the
     /// selection to this shape (PowerPoint), while a drag keeps moving the whole selection.
@@ -68,6 +73,8 @@ impl Drag {
         Self {
             kind,
             start,
+            locked: vec![false; orig.len()],
+            grab: 0,
             orig,
             active: false,
             angle0: 0.0,
@@ -90,6 +97,16 @@ impl PptxState {
         let slide = self.pres.slide(active).ok()?;
         let el = slide.elements.iter().find(|e| e.id == id)?;
         Some(SelectionBox::of(el))
+    }
+
+    /// The box of shape `id` and whether its aspect ratio is locked: what its locks say, and a picture that says
+    /// nothing is locked.
+    fn box_and_lock(&mut self, id: &str) -> Option<(SelectionBox, bool)> {
+        let active = self.active;
+        let slide = self.pres.slide(active).ok()?;
+        let el = slide.elements.iter().find(|e| e.id == id)?;
+        let locked = el.lock_aspect.unwrap_or(el.type_ == "picture");
+        Some((SelectionBox::of(el), locked))
     }
 
     /// Snap offset and guides for moving `orig` by `(dx, dy)` against the other top-level shapes.
@@ -184,23 +201,44 @@ impl PptxState {
             return false;
         }
         let (sx, sy) = (f64::from(x) / scale, f64::from(y) / scale);
-        if self.interactive && self.selected_ids.len() == 1 {
-            let id = self.selected_ids[0].clone();
-            if let Some(b) = self.box_of(&id) {
-                for (name, cx, cy) in handle_centers(&b, scale) {
-                    if (sx - cx).hypot(sy - cy) * scale <= HANDLE_HIT_PX {
-                        let kind = match name {
-                            "rot" => Kind::Rotate,
-                            "start" | "end" => Kind::LineEnd(name),
-                            _ => Kind::Resize(name),
-                        };
-                        self.drag = Some(Drag {
-                            angle0: deg_at(&b, sx, sy),
-                            ..Drag::press(kind, x, y, vec![b])
-                        });
-                        return false;
+        // Every selected shape shows its handles; the one nearest the press takes it, and resizing or turning it does the
+        // same to all the selected shapes.
+        if self.interactive && !self.selected_ids.is_empty() {
+            let ids = self.selected_ids.clone();
+            let shapes: Vec<(SelectionBox, bool)> =
+                ids.iter().filter_map(|i| self.box_and_lock(i)).collect();
+            let mut nearest: Option<(f64, usize, &'static str)> = None;
+            for (at, (b, _)) in shapes.iter().enumerate() {
+                for (name, cx, cy) in handle_centers(b, scale) {
+                    let away = (sx - cx).hypot(sy - cy) * scale;
+                    if away <= HANDLE_HIT_PX && nearest.is_none_or(|(best, ..)| away < best) {
+                        nearest = Some((away, at, name));
                     }
                 }
+            }
+            if let Some((_, at, name)) = nearest {
+                let kind = match name {
+                    "rot" => Kind::Rotate,
+                    "start" | "end" => Kind::LineEnd(name),
+                    _ => Kind::Resize(name),
+                };
+                let angle0 = deg_at(&shapes[at].0, sx, sy);
+                // A line's end moves alone; every other handle takes the whole selection.
+                let (orig, locked, grab): (Vec<_>, Vec<_>, usize) =
+                    if matches!(kind, Kind::LineEnd(_)) {
+                        let (b, l) = shapes[at].clone();
+                        (vec![b], vec![l], 0)
+                    } else {
+                        let (b, l): (Vec<_>, Vec<_>) = shapes.into_iter().unzip();
+                        (b, l, at)
+                    };
+                self.drag = Some(Drag {
+                    angle0,
+                    locked,
+                    grab,
+                    ..Drag::press(kind, x, y, orig)
+                });
+                return false;
             }
         }
         let toggle = mods & (MOD_SHIFT | MOD_CTRL | MOD_META) != 0;
@@ -304,18 +342,13 @@ impl PptxState {
                     })
                     .collect()
             }
-            Kind::Rotate => {
-                let o = &d.orig[0];
-                let mut rot = o.rotation + deg_at(o, px, py) - d.angle0;
-                if shift {
-                    rot = (rot / SNAP_DEG).round() * SNAP_DEG;
-                }
-                vec![SelectionBox {
-                    rotation: rot.rem_euclid(360.0),
-                    ..o.clone()
-                }]
-            }
-            Kind::Resize(name) => vec![resized(&d.orig[0], name, px, py, shift)],
+            Kind::Rotate => rotated_all(
+                &d.orig,
+                d.grab,
+                deg_at(&d.orig[d.grab], px, py) - d.angle0,
+                shift,
+            ),
+            Kind::Resize(name) => resized_all(&d.orig, &d.locked, d.grab, name, px, py, shift),
             Kind::LineEnd(name) => vec![dragged_line_end(&d.orig[0], name, (px, py), shift)],
         };
         self.drag = Some(d);
@@ -485,38 +518,129 @@ fn dragged_line_end(o: &SelectionBox, name: &str, to: (f64, f64), constrain: boo
     }
 }
 
-/// New box for dragging resize handle `name` to slide point `(px, py)`. The opposite edge
-/// (or corner) stays where it is on the slide, also when the shape is rotated.
-fn resized(o: &SelectionBox, name: &str, px: f64, py: f64, keep_aspect: bool) -> SelectionBox {
-    let Some(&(_, fx, fy, _)) = RESIZE_HANDLES.iter().find(|h| h.0 == name) else {
-        return o.clone();
-    };
+/// Which way handle `name` faces `(sx, sy)` (each -1, 0 or 1), and the width and height the pointer at slide point
+/// `(px, py)` asks of `o`. The side the handle does not move keeps its size.
+fn pointer_size(o: &SelectionBox, name: &str, px: f64, py: f64) -> Option<(f64, f64, f64, f64)> {
+    let &(_, fx, fy, _) = RESIZE_HANDLES.iter().find(|h| h.0 == name)?;
     let (sx, sy) = (fx * 2.0 - 1.0, fy * 2.0 - 1.0);
+    let (ax, ay) = anchor_of(o, sx, sy);
+    let (lx, ly) = rotate_about(px, py, ax, ay, -o.rotation);
+    let (lx, ly) = (lx - ax, ly - ay);
+    let w = if sx != 0.0 {
+        (sx * lx).max(MIN_SIZE)
+    } else {
+        o.width
+    };
+    let h = if sy != 0.0 {
+        (sy * ly).max(MIN_SIZE)
+    } else {
+        o.height
+    };
+    Some((sx, sy, w, h))
+}
+
+/// The slide point of the edge (or corner) opposite a handle facing `(sx, sy)`: the one a resize leaves where it is.
+fn anchor_of(o: &SelectionBox, sx: f64, sy: f64) -> (f64, f64) {
     let (cx, cy) = (o.x + o.width / 2.0, o.y + o.height / 2.0);
-    let (ax, ay) = rotate_about(
+    rotate_about(
         o.x + (0.5 - sx * 0.5) * o.width,
         o.y + (0.5 - sy * 0.5) * o.height,
         cx,
         cy,
         o.rotation,
-    );
-    let (lx, ly) = rotate_about(px, py, ax, ay, -o.rotation);
-    let (lx, ly) = (lx - ax, ly - ay);
-    let mut w = if sx != 0.0 {
-        (sx * lx).max(MIN_SIZE)
+    )
+}
+
+/// `w` by `h` brought to the proportions of `o`: a corner takes the larger of the two factors, a side its own.
+fn in_proportion(o: &SelectionBox, w: f64, h: f64, sx: f64, sy: f64) -> (f64, f64) {
+    if o.width <= 0.0 || o.height <= 0.0 {
+        return (w, h);
+    }
+    let f = if sx != 0.0 && sy != 0.0 {
+        (w / o.width).max(h / o.height)
+    } else if sx != 0.0 {
+        w / o.width
     } else {
-        o.width
+        h / o.height
     };
-    let mut h = if sy != 0.0 {
-        (sy * ly).max(MIN_SIZE)
-    } else {
-        o.height
+    (o.width * f, o.height * f)
+}
+
+/// New box for dragging resize handle `name` to slide point `(px, py)`. The opposite edge
+/// (or corner) stays where it is on the slide, also when the shape is rotated.
+fn resized(o: &SelectionBox, name: &str, px: f64, py: f64, keep_aspect: bool) -> SelectionBox {
+    let Some((sx, sy, mut w, mut h)) = pointer_size(o, name, px, py) else {
+        return o.clone();
     };
     if keep_aspect && sx != 0.0 && sy != 0.0 {
-        let f = (w / o.width).max(h / o.height);
-        w = o.width * f;
-        h = o.height * f;
+        (w, h) = in_proportion(o, w, h, sx, sy);
     }
+    placed(o, sx, sy, w, h)
+}
+
+/// Every selected shape resized by the change the pointer makes to the grabbed one (`orig[grab]`): each grows or
+/// shrinks by the same width and height, about its own anchor (its edge or corner opposite the handle). A locked
+/// shape keeps its proportions, and Shift unlocks it; Shift on a shape that is not locked keeps them at a corner.
+fn resized_all(
+    orig: &[SelectionBox],
+    locked: &[bool],
+    grab: usize,
+    name: &str,
+    px: f64,
+    py: f64,
+    shift: bool,
+) -> Vec<SelectionBox> {
+    let g = &orig[grab];
+    let Some((sx, sy, gw, gh)) = pointer_size(g, name, px, py) else {
+        return orig.to_vec();
+    };
+    let (dw, dh) = (gw - g.width, gh - g.height);
+    let corner = sx != 0.0 && sy != 0.0;
+    orig.iter()
+        .zip(locked)
+        .map(|(o, &lock)| {
+            let mut w = if sx != 0.0 {
+                (o.width + dw).max(MIN_SIZE)
+            } else {
+                o.width
+            };
+            let mut h = if sy != 0.0 {
+                (o.height + dh).max(MIN_SIZE)
+            } else {
+                o.height
+            };
+            let keep = if corner {
+                lock != shift
+            } else {
+                lock && !shift
+            };
+            if keep {
+                (w, h) = in_proportion(o, w, h, sx, sy);
+            }
+            placed(o, sx, sy, w, h)
+        })
+        .collect()
+}
+
+/// Every selected shape turned by the angle the pointer turns the grabbed one (`orig[grab]`) by, each about its own
+/// centre. With Shift the grabbed shape lands on a multiple of 15 degrees and the others turn by that same amount.
+fn rotated_all(orig: &[SelectionBox], grab: usize, delta: f64, shift: bool) -> Vec<SelectionBox> {
+    let mut turn = delta;
+    if shift {
+        let landed = orig[grab].rotation + delta;
+        turn = (landed / SNAP_DEG).round() * SNAP_DEG - orig[grab].rotation;
+    }
+    orig.iter()
+        .map(|o| SelectionBox {
+            rotation: (o.rotation + turn).rem_euclid(360.0),
+            ..o.clone()
+        })
+        .collect()
+}
+
+/// `o` at size `w` by `h` with the edge (or corner) opposite a handle facing `(sx, sy)` held where it is on the slide.
+fn placed(o: &SelectionBox, sx: f64, sy: f64, w: f64, h: f64) -> SelectionBox {
+    let (ax, ay) = anchor_of(o, sx, sy);
     let (ncx, ncy) = rotate_about(ax + sx * w / 2.0, ay + sy * h / 2.0, ax, ay, o.rotation);
     SelectionBox {
         id: o.id.clone(),
@@ -602,6 +726,103 @@ mod tests {
         assert!((a0.0 - a1.0).abs() < 1e-6 && (a0.1 - a1.1).abs() < 1e-6);
         let (b1x, b1y) = corner(&n, 1.0, 1.0);
         assert!((b1x - tx).abs() < 1e-6 && (b1y - ty).abs() < 1e-6);
+    }
+
+    fn boxed(id: &str, x: f64, y: f64, w: f64, h: f64, rotation: f64) -> SelectionBox {
+        SelectionBox {
+            id: id.into(),
+            x,
+            y,
+            width: w,
+            height: h,
+            rotation,
+            flip_horizontal: false,
+            flip_vertical: false,
+            end_point_handles: false,
+        }
+    }
+
+    #[test]
+    fn catches_multi_shape_resize_scaling_by_ratio_or_moving_the_anchor() {
+        // Catches: dragging one handle of a multi-selection resizing the others by the grabbed shape's RATIO (a small
+        // shape would balloon) or about the wrong point, instead of every shape growing by the same width and height
+        // about its own opposite corner.
+        let a = boxed("a", 100.0, 100.0, 200.0, 100.0, 0.0);
+        let b = boxed("b", 400.0, 300.0, 50.0, 40.0, 0.0);
+        let c = boxed("c", 600.0, 100.0, 100.0, 60.0, 30.0);
+        let orig = vec![a.clone(), b.clone(), c.clone()];
+        // Pull a's south-east corner 60 right and 25 down.
+        let out = resized_all(&orig, &[false; 3], 0, "se", 360.0, 225.0, false);
+        let size = |s: &SelectionBox| (s.width, s.height);
+        assert_eq!(size(&out[0]), (260.0, 125.0));
+        assert_eq!(size(&out[1]), (110.0, 65.0));
+        assert_eq!(size(&out[2]), (160.0, 85.0));
+        // Each shape's own north-west corner stays where it was on the slide.
+        for (before, after) in orig.iter().zip(&out) {
+            let corner = |s: &SelectionBox| {
+                rotate_about(
+                    s.x,
+                    s.y,
+                    s.x + s.width / 2.0,
+                    s.y + s.height / 2.0,
+                    s.rotation,
+                )
+            };
+            let (p, q) = (corner(before), corner(after));
+            assert!(
+                (p.0 - q.0).abs() < 1e-9 && (p.1 - q.1).abs() < 1e-9,
+                "{}",
+                before.id
+            );
+        }
+        // A side handle changes one dimension only, and nothing shrinks below the minimum.
+        let out = resized_all(&orig, &[false; 3], 0, "e", -300.0, 150.0, false);
+        assert_eq!(size(&out[1]), (MIN_SIZE, 40.0));
+        assert_eq!(size(&out[0]), (MIN_SIZE, 100.0));
+    }
+
+    #[test]
+    fn catches_multi_shape_rotate_turning_about_one_shared_centre_or_by_each_own_angle() {
+        // Catches: rotating a multi-selection from one shape's handle setting every shape to that shape's angle (they
+        // lose their own), or turning them about a shared centre (they swing apart) instead of each turning about its
+        // own centre by the same angle; and Shift snapping the others independently.
+        let orig = vec![
+            boxed("a", 100.0, 100.0, 200.0, 100.0, 0.0),
+            boxed("b", 400.0, 300.0, 50.0, 40.0, 40.0),
+        ];
+        let out = rotated_all(&orig, 0, 25.0, false);
+        assert!((out[0].rotation - 25.0).abs() < 1e-9);
+        assert!((out[1].rotation - 65.0).abs() < 1e-9);
+        assert_eq!((out[1].x, out[1].y), (400.0, 300.0));
+        let out = rotated_all(&orig, 0, 22.0, true);
+        assert!((out[0].rotation - 15.0).abs() < 1e-9);
+        assert!((out[1].rotation - 55.0).abs() < 1e-9);
+        let out = rotated_all(&orig, 1, -50.0, false);
+        assert!((out[1].rotation - 350.0).abs() < 1e-9);
+        assert!((out[0].rotation - 310.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn catches_locked_shape_dragged_out_of_proportion_or_shift_not_unlocking_it() {
+        // Catches: a picture (locked by default) distorting on a corner drag, Shift not releasing the lock, and Shift on
+        // a free shape not keeping proportion.
+        let o = vec![boxed("p", 100.0, 100.0, 200.0, 100.0, 0.0)];
+        // The pointer asks for 300 wide by 110 high at the south-east corner.
+        let ratio = |b: &SelectionBox| b.width / b.height;
+        let locked = resized_all(&o, &[true], 0, "se", 400.0, 210.0, false);
+        assert!((ratio(&locked[0]) - 2.0).abs() < 1e-9, "{:?}", locked[0]);
+        assert_eq!(locked[0].width, 300.0);
+        let unlocked = resized_all(&o, &[true], 0, "se", 400.0, 210.0, true);
+        assert_eq!((unlocked[0].width, unlocked[0].height), (300.0, 110.0));
+        let free = resized_all(&o, &[false], 0, "se", 400.0, 210.0, false);
+        assert_eq!((free[0].width, free[0].height), (300.0, 110.0));
+        let free_shift = resized_all(&o, &[false], 0, "se", 400.0, 210.0, true);
+        assert!((ratio(&free_shift[0]) - 2.0).abs() < 1e-9);
+        // A locked shape also keeps proportion from a side handle; a free shape does not.
+        let side = resized_all(&o, &[true], 0, "e", 400.0, 150.0, false);
+        assert_eq!((side[0].width, side[0].height), (300.0, 150.0));
+        let side_free = resized_all(&o, &[false], 0, "e", 400.0, 150.0, true);
+        assert_eq!((side_free[0].width, side_free[0].height), (300.0, 100.0));
     }
 
     #[test]

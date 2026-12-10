@@ -5,7 +5,8 @@
 
 mod common;
 
-use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget};
+use nitro_xml_xlsx::edit::XlsxHost;
+use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget, SessionCalculator};
 use nitro_xml_xlsx::model::DumpCellValue;
 use nitro_xml_xlsx::numfmt::{parse_cell_input, CellValue, FormatOptions};
 use nitro_xml_xlsx::pin_clock;
@@ -210,4 +211,50 @@ fn catches_an_iso_date_kept_as_typed_instead_of_a_short_date() {
     let reopened = EditorSession::open(&saved).expect("reopen");
     assert_eq!(number(&reopened, 0, 3), serial);
     assert_eq!(format_of(&reopened, 0, 3), "m/d/yyyy");
+}
+
+#[test]
+fn catches_a_stored_today_keeping_the_day_the_file_was_saved_on_when_it_is_opened() {
+    // Catches: open-time calculation leaving a formula that has a cached value alone, so `=TODAY()` opened a
+    // day (or a month) after the save still shows the old date; only a file that asks for `fullCalcOnLoad`
+    // was recalculated, and Excel recalculates volatile formulas on every open.
+    let (mut s, bytes) = session();
+    let (secs_a, day_a) = secs_of("5/17/2031", 8, 30);
+    let pin = pin_clock(secs_a);
+    enter(&mut s, 0, 3, "=TODAY()");
+    enter(&mut s, 1, 3, "=A1+1");
+    let saved = s.save_settled(&bytes).expect("save");
+    drop(pin);
+
+    let mut host = XlsxHost::open(&saved).expect("open");
+    // The file as most writers leave it: no request to recalculate on load.
+    host.workbook.full_calc_on_load = None;
+    let stored = |host: &XlsxHost, row: u32| match host
+        .sheet(0)
+        .unwrap()
+        .cells
+        .iter()
+        .find(|c| c.row == row && c.col == 3)
+    {
+        Some(cell) => cell.value.clone(),
+        None => panic!("no cell at row {row}"),
+    };
+    assert!(
+        matches!(stored(&host, 0), DumpCellValue::Number(n) if n == day_a),
+        "the saved value is the saved day"
+    );
+
+    let (secs_b, day_b) = secs_of("5/20/2031", 7, 0);
+    let _pin = pin_clock(secs_b);
+    let mut calc = SessionCalculator::from_host(&host);
+    calc.calculate_on_open(&mut host);
+    assert!(
+        matches!(stored(&host, 0), DumpCellValue::Number(n) if n == day_b),
+        "TODAY() on open must be the day it is opened, got {:?}",
+        stored(&host, 0)
+    );
+    assert!(
+        !host.is_dirty(),
+        "open-time calculation is not an edit: an unedited save stays the original file"
+    );
 }

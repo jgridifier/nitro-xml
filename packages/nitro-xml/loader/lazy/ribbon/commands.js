@@ -743,7 +743,8 @@ export function tabsFor(format, unit, edit) {
               {
                 g: "Tables",
                 big: [
-                  it("insert.table", "table", "Table", "Insert a table"),
+                  // `tbl`: a press opens the rows x columns grid picker (ribbon/table-picker.js), which sends `insert.table` with a size.
+                  it("insert.table", "table", "Table", "Insert a table", { tbl: 1, m: [] }),
                   it("table.insert-row", "rowAdd", "Insert Row"),
                   it("table.delete-row", "rowDel", "Delete Row"),
                   it("table.insert-column", "colAdd", "Insert Column"),

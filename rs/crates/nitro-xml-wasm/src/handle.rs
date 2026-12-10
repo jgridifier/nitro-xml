@@ -3186,6 +3186,11 @@ impl Handle {
         // Only an outline on screen needs repainting; a press about to select paints the new mode itself.
         let changed = !pptx.selected_ids.is_empty() && (pptx.text_edit != edit || clear);
         pptx.text_edit = edit;
+        // Out of text editing there is no caret in a table cell: the table is selected as a whole, and typing
+        // must not go to the cell the caret was last in.
+        if !edit {
+            pptx.drop_cell_caret();
+        }
         if clear {
             pptx.selected_ids.clear();
             pptx.text_caret = None;

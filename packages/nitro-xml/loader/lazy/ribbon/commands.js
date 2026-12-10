@@ -275,6 +275,10 @@ const pptxFont = {
       fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
       it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size (Ctrl+Shift+>)"),
       it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size (Ctrl+Shift+<)"),
+      {
+        ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"),
+        tid: "change-case",
+      },
       it("home.clear-format", "clear", "Clear All Formatting", "Clear All Formatting"),
     ],
     [
@@ -295,10 +299,6 @@ const pptxFont = {
           "Character Spacing",
         ),
         tid: "char-spacing",
-      },
-      {
-        ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"),
-        tid: "change-case",
       },
       ...colorSplit("home.highlight", "highlight", "Text Highlight Color", "highlight"),
       ...colorSplit("home.font-color", "color", "Font Color", "font"),

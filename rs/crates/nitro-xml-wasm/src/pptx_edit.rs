@@ -2720,14 +2720,15 @@ impl PptxState {
     fn selected_table(&self) -> Option<&nitro_xml_pptx::edit::host::EditableElement> {
         let edit = self.edit.as_ref()?;
         // The pointer press selects the table before the editor's own selection follows, so the viewer's selection leads.
-        let id = self.selected_ids.first()?;
+        // A table inserted this session has a session id that differs from the painted one (#1287).
+        let id = self.selected_session_ids().into_iter().next()?;
         edit.session
             .host
             .slide(self.active as u32)
             .ok()?
             .elements
             .iter()
-            .find(|e| e.id == *id && e.type_ == "table")
+            .find(|e| e.id == id && e.type_ == "table")
     }
 
     /// Tab (`back` false) or Shift+Tab in a table: the caret goes to the next (previous) cell in reading order,

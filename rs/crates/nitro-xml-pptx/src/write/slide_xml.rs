@@ -2008,11 +2008,13 @@ fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> 
         Node::Text(_) => None,
     });
     let opened_rows = super::table_cells::source_rows(tbl);
+    let opened_columns = super::table_cells::source_columns(tbl);
     tbl.children.clear();
     tbl.children
         .push(Node::Element(kept_pr.unwrap_or_else(default_tbl_pr)));
-    tbl.children.push(Node::Element(table_grid(el, model)));
-    let mut row_ids = super::table_cells::RowIds::new(&opened_rows);
+    tbl.children
+        .push(Node::Element(table_grid(el, model, &opened_columns)));
+    let mut row_ids = super::table_cells::FreshIds::for_rows(&opened_rows);
     for row in &model.rows {
         let mut tr = super::table_cells::table_row(row, &opened_rows)?;
         if row.fresh_row_id {
@@ -2030,11 +2032,27 @@ fn default_tbl_pr() -> Element {
     pr
 }
 
-fn table_grid(el: &EditableElement, model: &crate::edit::table::TableModel) -> Element {
+/// The `a:tblGrid`. A column that came from the opened file is that `a:gridCol` (its extension list with `a16:colId`
+/// stays), with the width the model gives it; one made by copying a column takes a new `a16:colId` in place of the
+/// copied one, and a made-up column has none.
+fn table_grid(
+    el: &EditableElement,
+    model: &crate::edit::table::TableModel,
+    opened: &[Element],
+) -> Element {
     let mut grid = elem(ns::A, "tblGrid");
-    for width in column_emus(el, model) {
-        let mut col = elem(ns::A, "gridCol");
+    let mut col_ids = super::table_cells::FreshIds::for_columns(opened);
+    for (i, width) in column_emus(el, model).into_iter().enumerate() {
+        let column = model.columns.get(i);
+        let mut col = column
+            .and_then(|c| c.source_col)
+            .and_then(|s| opened.get(s))
+            .cloned()
+            .unwrap_or_else(|| elem(ns::A, "gridCol"));
         set_attr(&mut col, "w", &width.to_string());
+        if column.is_some_and(|c| c.fresh_col_id) {
+            col_ids.renew(&mut col);
+        }
         grid.children.push(Node::Element(col));
     }
     grid

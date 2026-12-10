@@ -117,6 +117,7 @@ this._worker.postMessage(
 );
 });
 this._t = opened.t !== false;
+this._basePos = opened.ep;
 return opened;
 }
 async loadEditorChrome() {

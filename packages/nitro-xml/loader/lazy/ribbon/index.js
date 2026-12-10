@@ -450,6 +450,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
+        // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
+        if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
         const lab = b.querySelector("span");

@@ -162,10 +162,16 @@ try {
 			}
 		};
 		// The last text box of the slide gets two more paragraphs (nothing sits below it for its growth to overlap): three paragraphs.
-		const first = await page.evaluate(() => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].pop().textContent);
+		// Its own text is replaced by a short word first: a paragraph that wraps (it does in a wider fallback font) makes End stop at the end of
+		// the visual line, as in PowerPoint, and the new paragraphs then split the old text and overflow the box they are clicked in.
+		const old = await page.evaluate(() => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].pop().textContent);
+		const first = 'First';
 		const paras = [first, 'Second', 'Third'];
-		const at0 = await centre(page, first);
+		const at0 = await centre(page, old);
 		await page.mouse.click(at0.x, at0.y);
+		await page.keyboard.press('Control+a');
+		await page.keyboard.type(first);
+		await page.waitForFunction((w) => window.__s.canvas().includes(w), first, WAIT);
 		await page.keyboard.press('End');
 		await page.keyboard.press('Enter');
 		await page.keyboard.type('Second');

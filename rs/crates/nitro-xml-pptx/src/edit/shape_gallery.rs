@@ -21,7 +21,12 @@ struct Category {
 }
 
 const CATEGORIES: &[Category] = &[
-    // No "Lines" category: the painter fills a `line` preset as a box (it has no line painter yet), so Line stays out.
+    // Lines: the painter strokes a `line` preset (#1246). The arrow lines wait for the edit model to write a:headEnd/a:tailEnd.
+    Category {
+        name: "Lines",
+        size: (100.0, 100.0),
+        shapes: &[("line", "Line")],
+    },
     Category {
         name: "Rectangles",
         size: (100.0, 70.0),
@@ -240,6 +245,14 @@ fn compact_path(d: &str) -> String {
 /// The icon for one preset, or `None` when the evaluator has no geometry for it, draws nothing, or only an open line
 /// (a preset the slide renderer would paint as an empty or unfilled shape).
 fn icon_svg(preset: &str, (w, h): (f64, f64)) -> Option<String> {
+    // A line is open by nature: its icon is the diagonal stroke the slide paints, not a closed outline.
+    if preset == "line" {
+        return Some(format!(
+            "<svg viewBox=\"-4 -4 {} {}\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M0 0L{w} {h}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"5\" stroke-linecap=\"round\"/></svg>",
+            w + 8.0,
+            h + 8.0
+        ));
+    }
     let eval = evaluate_preset_shape(preset, w, h, None)?;
     if eval.svg_path.is_empty() || eval.fill_none {
         return None;
@@ -317,7 +330,7 @@ mod tests {
     #[test]
     fn catches_gallery_entry_the_renderer_cannot_draw_or_would_draw_as_another_shape() {
         // Catches: a gallery preset that is misspelt, has no evaluator geometry, or is one the painter draws as another
-        // shape (snipped corners as round corners, `can` as a rounded box, `line` as a filled box), so the icon promises
+        // shape (snipped corners as round corners, `can` as a rounded box), so the icon promises
         // a shape the slide lacks.
         assert_eq!(GALLERY.1, 0, "a gallery preset has no drawable geometry");
         let mut seen = HashSet::new();
@@ -338,7 +351,6 @@ mod tests {
                             | "snip2samerect"
                             | "can"
                             | "cylinder"
-                            | "line"
                     ),
                     "{preset} is painted as a different shape"
                 );
@@ -364,6 +376,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "Lines",
                 "Rectangles",
                 "Basic Shapes",
                 "Block Arrows",

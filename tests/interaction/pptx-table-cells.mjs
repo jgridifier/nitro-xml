@@ -133,6 +133,14 @@ try {
 		const e = document.querySelector('nitro-pptx');
 		return e && e.readonly === false && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
 	}, null, { timeout: 60_000 });
+	// The demo is still opening its sample: the slide paints before the "Opening..." veil is lifted and before the open is
+	// finished (the document name is set last). A load or click now lands on the veil, or on the error the sample's open
+	// reports when this test replaces its deck under it. Wait for the open to finish.
+	await page.waitForFunction(() => {
+		const veil = document.querySelector('.over');
+		const name = document.querySelector('[data-doc]');
+		return !!veil && veil.hidden && !!name && name.textContent === 'deck.pptx';
+	}, null, { timeout: 60_000 });
 	const errors = [];
 	await page.exposeFunction('__nxErr', (m) => errors.push(m));
 	await page.evaluate(() => document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__nxErr(String((e.detail && e.detail.code) || (e.detail && e.detail.message) || e.detail))));

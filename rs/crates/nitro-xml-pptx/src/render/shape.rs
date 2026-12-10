@@ -369,8 +369,6 @@ mod tests {
     use super::super::view_ir::ViewIrCollector;
     use crate::slide::DumpElement;
 
-    use super::paint;
-
     struct Intern(Vec<String>);
 
     impl StringIntern for Intern {
@@ -516,8 +514,112 @@ mod tests {
             crate::render::FieldSubstitutionContext::default(),
             slide_autofit,
         );
-        paint(&mut ctx, el, 1);
+        // Through the dispatcher, so a line preset reaches the line painter as it does on a real slide.
+        super::super::dispatch::paint_element(&mut ctx, el, 1);
         intern
+    }
+
+    fn line_el(prst: &str, w: f64, h: f64, flip_h: bool, flip_v: bool) -> DumpElement {
+        let mut el = shape_el(None);
+        el.shape_type = Some(prst.to_owned());
+        // A solid fill that a box painter would show, in a colour nothing else on the element uses.
+        el.fill_color = Some("#FF00FF".to_owned());
+        (el.width, el.height) = (w, h);
+        el.flip_horizontal = flip_h;
+        el.flip_vertical = flip_v;
+        el
+    }
+
+    #[test]
+    fn catches_line_painting_as_a_filled_box_or_on_the_wrong_diagonal() {
+        // Catches: prst="line" painted as a filled rectangle (#1246), a flipH/flipV line drawn on the unflipped
+        // diagonal, and a zero-height (horizontal) line dropped because its frame has no area.
+        for (prst, fh, fv, w, h, want) in [
+            (
+                "line",
+                false,
+                false,
+                200.0,
+                120.0,
+                "x1=\"0\" y1=\"0\" x2=\"200\" y2=\"120\"",
+            ),
+            (
+                "line",
+                true,
+                false,
+                200.0,
+                120.0,
+                "x1=\"200\" y1=\"0\" x2=\"0\" y2=\"120\"",
+            ),
+            (
+                "line",
+                false,
+                true,
+                200.0,
+                120.0,
+                "x1=\"0\" y1=\"120\" x2=\"200\" y2=\"0\"",
+            ),
+            (
+                "line",
+                true,
+                true,
+                200.0,
+                120.0,
+                "x1=\"200\" y1=\"120\" x2=\"0\" y2=\"0\"",
+            ),
+            (
+                "line",
+                false,
+                false,
+                200.0,
+                0.0,
+                "x1=\"0\" y1=\"0\" x2=\"200\" y2=\"0\"",
+            ),
+            (
+                "line",
+                false,
+                false,
+                0.0,
+                90.0,
+                "x1=\"0\" y1=\"0\" x2=\"0\" y2=\"90\"",
+            ),
+            (
+                "straightConnector1",
+                false,
+                false,
+                200.0,
+                120.0,
+                "x1=\"0\" y1=\"0\" x2=\"200\" y2=\"120\"",
+            ),
+        ] {
+            let intern = paint_shape(&line_el(prst, w, h, fh, fv));
+            let joined = intern.0.join("\n");
+            assert!(
+                joined.contains(&format!("<line {want}")) && joined.contains("stroke=\"#4472C4\""),
+                "{prst} flip {fh}/{fv} {w}x{h}: no stroked line {want} in {joined}"
+            );
+            assert!(
+                !intern.0.iter().any(|s| s.contains("#FF00FF")),
+                "{prst} {w}x{h} painted its fill: {:?}",
+                intern.0
+            );
+        }
+    }
+
+    #[test]
+    fn catches_line_ends_dropped_from_a_line_shape() {
+        // Catches: head/tail ends on a prst="line" shape ignored, so an inserted arrow paints as a bare line.
+        let mut el = line_el("line", 200.0, 0.0, false, false);
+        el.connector_start_arrow = Some("diamond".to_owned());
+        el.connector_end_arrow = Some("stealth".to_owned());
+        let joined = paint_shape(&el).0.join("\n");
+        assert!(
+            joined.contains("marker-start=\"url(#shp-1-start)\"")
+                && joined.contains("marker-end=\"url(#shp-1-end)\"")
+                && joined.contains("<marker id=\"shp-1-start\"")
+                && joined.contains("<marker id=\"shp-1-end\""),
+            "{joined}"
+        );
     }
 
     #[test]

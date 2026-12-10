@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 
 const DEFAULT_W: i32 = 800;
 const DEFAULT_H: i32 = 600;
+/// Screen pixels around a line's stroke that still hit it, so a hairline can be clicked.
+pub(crate) const LINE_HIT_PX: f64 = 4.0;
 
 impl StringIntern for StringTable {
     fn intern(&mut self, s: &str) -> u32 {
@@ -325,7 +327,7 @@ impl PptxState {
         let sy = f64::from(y) / scale;
         let active = self.active;
         let slide = self.pres.slide(active).ok()?;
-        hit_top_level(slide, sx, sy)
+        hit_top_level(slide, sx, sy, LINE_HIT_PX / scale)
     }
 
     pub fn viewport(&self) -> SlidePaintViewport {

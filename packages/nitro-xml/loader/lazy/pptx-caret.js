@@ -321,6 +321,8 @@ export function attach(el) {
     const hits = sr.elementsFromPoint(x, y);
     const cell = cellHitAt(hits, x, y, press);
     if (cell) return cell;
+    // The shape painted topmost under the point takes it: text under a shape stacked above it (a card, a picture) is not hit.
+    const topShape = hits.find((h) => dom.contains(h) && h.closest && h.closest("[data-pptx-element]"))?.closest("[data-pptx-element]");
     for (const el of hits) {
       if (!dom.contains(el)) continue;
       const actualSpan = el.tagName === "SPAN" && !el.hasAttribute("data-pptx-bullet-marker") &&
@@ -328,6 +330,7 @@ export function attach(el) {
       if (!actualSpan) continue;
       const shapeEl = shapeOf(actualSpan);
       if (!shapeEl) continue;
+      if (topShape && topShape !== shapeEl.closest("[data-pptx-element]")) continue;
       const shapeId = shapeEl.dataset.elementId;
       if (!shapeId) continue;
       const ci = hitSpanAt(actualSpan, x);

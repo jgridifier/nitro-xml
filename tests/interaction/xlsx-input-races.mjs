@@ -192,6 +192,8 @@ export async function runXlsxInputRacesChecks(browserNames) {
 				for (const c of CHECKS) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 					const page = await context.newPage();
+					// RACES_THROTTLE=<rate> slows the page's CPU (Chromium only), to meet a slow runner's timing.
+					if (process.env.RACES_THROTTLE) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.RACES_THROTTLE) });
 					let msg;
 					try {
 						await open(page, server.url);

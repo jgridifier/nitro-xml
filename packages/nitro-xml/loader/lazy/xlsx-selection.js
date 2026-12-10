@@ -1214,6 +1214,9 @@ export function attach(el) {
   }
 
   el.shellAction = async (op, arg = "") => {
+    // A click into the formula bar begins the edit in the engine. Keys typed right after it are links of the same chain, so they
+    // must come after the begin (they were sent first and the begin then reset the bar to the cell's content, losing them).
+    if (op === "formula-focus") return ctrlObj.chain(() => origShell(op, arg));
     await state.syncPending;
     if (op === "cmd" && arg === "home.clear-contents") {
       await clearRanges(state.ranges);

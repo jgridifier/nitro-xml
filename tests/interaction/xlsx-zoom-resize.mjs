@@ -46,6 +46,8 @@ const open = async (page, base, bytes = fixture(CF)) => {
 		const b2 = el.shadowRoot.querySelector('[data-testid="cell-B2"]');
 		return tabs.join() === 'Sheet1,Lists' && !!b2 && b2.textContent.trim() === 'Closed';
 	}, null, { timeout: TIMEOUT, polling: 'raf' }));
+	// Editing stays locked while the workbook parses; an edit before that is refused (as it should be).
+	await step('editing unlocks', page.waitForFunction(() => !document.querySelector('nitro-xlsx').document._eR, null, { timeout: 60_000, polling: 'raf' }));
 };
 
 /** The painted header of column `i`: edges and the middle of the header band, in screen px. */

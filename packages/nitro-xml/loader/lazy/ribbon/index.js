@@ -700,6 +700,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t));
+      if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
@@ -749,7 +750,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       menu(false);
       if (t.dataset.f === "open") pick.click();
       else if (t.dataset.f === "sample") o.onSample();
-      else if (t.dataset.f === "save") act("cmd", "file.save");
+      else if (t.dataset.f === "save") act("cmd", "file.save").catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
       else o.onClose && o.onClose();
     }
@@ -1442,7 +1443,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           if (cmd) {
             e.preventDefault();
             e.stopPropagation();
-            act("cmd", cmd);
+            act("cmd", cmd).catch((x) => o.el._emitError(x));
             return;
           }
         }
@@ -1508,7 +1509,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             if (cmd) {
               e.preventDefault();
               e.stopPropagation();
-              act("cmd", cmd);
+              act("cmd", cmd).catch((x) => o.el._emitError(x));
             }
           }
         }
@@ -1537,10 +1538,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (!mod && e.key === "PageUp") go(at - 1);
       else if (!mod && e.key === "Home") go(0);
       else if (!mod && e.key === "End") go(items.length - 1);
-      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");
-      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide");
-      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo");
-      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo");
+      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide").catch((x) => o.el._emitError(x));
+      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide").catch((x) => o.el._emitError(x));
+      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo").catch((x) => o.el._emitError(x));
+      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo").catch((x) => o.el._emitError(x));
       else handled = false;
       if (handled) {
         e.preventDefault();

@@ -752,7 +752,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     layouts && layouts.close();
     tablePick && tablePick.close();
     shapes && shapes.close();
-    tables && tables.close();
+    tablePick && tablePick.close();
     fontList && fontList.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
@@ -948,7 +948,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     layouts && layouts.close();
     tablePick && tablePick.close();
     shapes && shapes.close();
-    tables && tables.close();
+    tablePick && tablePick.close();
     fontList && fontList.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
@@ -1668,7 +1668,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       tablePick && tablePick.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
-      tables && tables.destroy();
+      tablePick && tablePick.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

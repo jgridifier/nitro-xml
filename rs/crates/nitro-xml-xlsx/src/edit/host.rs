@@ -95,6 +95,8 @@ pub struct XlsxHost {
     pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
     /// Sheet ids whose data validations were edited this session: save regenerates their `<dataValidations>`.
     pub dv_authored: BTreeSet<u32>,
+    /// Sheet ids whose hyperlinks were edited this session: save regenerates their `<hyperlinks>` from the model.
+    pub link_authored: BTreeSet<u32>,
     /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
     pub cf_shift_log: Vec<CfShiftEntry>,
     /// Indexes into `cf_shift_log` that are currently applied, in order.
@@ -212,6 +214,7 @@ impl XlsxHost {
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
+            link_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -256,6 +259,7 @@ impl XlsxHost {
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
+            link_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -995,6 +999,22 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // A hyperlink edit touches one sheet's links and its authored flag, besides the cell it names.
+        let link_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == LINK_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
+                            "linkAuthored": self.link_authored.contains(&sh.sheet_id),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         // Note edits (and a paste that copies notes) carry the notes of the sheet they changed.
         let note_meta: Vec<Value> = scopes
             .iter()
@@ -1043,6 +1063,7 @@ impl XlsxHost {
             "sheetMeta": sheet_meta,
             "sizeMeta": size_meta,
             "dvMeta": dv_meta,
+            "linkMeta": link_meta,
             "noteMeta": note_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
@@ -1124,6 +1145,19 @@ impl XlsxHost {
                 .map(validation_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
+        }
+        // Written by `cells_scope_json` for every snapshot (empty when no hyperlink edit is in scope).
+        let mut link_metas = Vec::new();
+        for meta in req_array(v, "linkMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("linkMeta sheet {sheet} out of range"));
+            }
+            let links = req_array(meta, "hyperlinks")?
+                .iter()
+                .map(hyperlink_from_snap)
+                .collect::<Result<Vec<_>, _>>()?;
+            link_metas.push((sheet, links, req_bool(meta, "linkAuthored")?));
         }
         // Written by `cells_scope_json` for every snapshot (empty when no note edit is in scope).
         let mut note_metas = Vec::new();
@@ -1208,6 +1242,15 @@ impl XlsxHost {
                 self.dv_authored.remove(&ws.sheet_id);
             }
         }
+        for (sheet, links, authored) in link_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.hyperlinks = links;
+            if authored {
+                self.link_authored.insert(ws.sheet_id);
+            } else {
+                self.link_authored.remove(&ws.sheet_id);
+            }
+        }
         for (sheet, notes) in note_metas {
             self.sheets[sheet].notes = notes;
         }
@@ -1227,6 +1270,7 @@ impl XlsxHost {
         json!({
             "cfOps": self.cf_ops_json(),
             "dvAuthored": self.dv_authored.iter().copied().collect::<Vec<_>>(),
+            "linkAuthored": self.link_authored.iter().copied().collect::<Vec<_>>(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
@@ -1333,6 +1377,14 @@ impl XlsxHost {
                 n.as_u64()
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or("dvAuthored entry is not a sheet id")
+            })
+            .collect::<Result<BTreeSet<u32>, _>>()?;
+        let link_authored = req_array(v, "linkAuthored")?
+            .iter()
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("linkAuthored entry is not a sheet id")
             })
             .collect::<Result<BTreeSet<u32>, _>>()?;
         let book = parse_book_state(v)?;
@@ -1476,6 +1528,7 @@ impl XlsxHost {
             .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
         self.apply_cf_ops(cf_plan);
         self.dv_authored = dv_authored;
+        self.link_authored = link_authored;
         self.apply_cf_shifts(cf_shifts);
         self.workbook.sheets = self
             .sheets
@@ -1862,7 +1915,7 @@ fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == NOTES_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -1887,6 +1940,9 @@ pub const FILTER_PART: &str = "autoFilter";
 
 /// `EditScope::Parts` tag for an edit of one sheet's data validations only.
 pub const DV_PART: &str = "dataValidations";
+
+/// `EditScope::Parts` tag for an edit of one sheet's hyperlinks (with the cell it names).
+pub const LINK_PART: &str = "hyperlinks";
 
 /// `EditScope::Parts` tag for an edit of one sheet's notes (insert, edit, delete, show, or a paste that copies them).
 pub const NOTES_PART: &str = "notes";

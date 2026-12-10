@@ -321,6 +321,7 @@ export function attach(el) {
   let lastCopy = ""; // fallback for ribbon Paste when the browser denies clipboard reads
   // xlsx: input texts (formulas included) of the last in-app copy, so pasting it back keeps formulas.
   let lastCells = null;
+  el._nxpHoldsCells = () => !!lastCells;
   // Copy Formatting (Format Painter) was used after the last copy: Ctrl+Shift+V paints that, not the copied cells' formats.
   let painterNewer = false;
   /** Remember what a copy put on the clipboard (Ctrl+C via the shortcut table, copy event, ribbon, menu). */
@@ -835,7 +836,7 @@ export function attach(el) {
   el._detachInput = () => {
     listeners.abort(); st.remove(); ta.remove();
     el.shellAction = originalAction;
-    el._nxp = 0; el._nxpTa = null; el._nxpPaste = null; el._nxClip = null;
+    el._nxp = 0; el._nxpTa = null; el._nxpPaste = null; el._nxpHoldsCells = null; el._nxClip = null;
     dropPaste();
   };
 }

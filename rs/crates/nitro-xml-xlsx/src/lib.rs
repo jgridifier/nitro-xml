@@ -6,6 +6,7 @@
 //! text in [`display_text`] (#130). Grid painters (#18) encode through [`nitro_xml_render`].
 
 pub mod address;
+pub mod autocomplete;
 pub mod builtin_formats;
 pub mod cells;
 pub mod cf;

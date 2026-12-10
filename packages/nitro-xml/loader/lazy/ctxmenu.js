@@ -31,7 +31,7 @@ const deepActive = () => {
 
 /**
  * Open a context menu inside `root` (a shadow root or an element) and focus its first enabled row.
- * `items`: `{ label, run, disabled?, reason?, id?, shortcut?, sub?, checked? }` rows (`reason` is the tooltip of a disabled row; `sub` is a list of rows opening a submenu; `checked` makes the row a checkbox) and `"-"` separators; `area` names the menu for host rows (cell, row, col, shape, slide). Choosing an enabled row closes the menu,
+ * `items`: `{ label, run, disabled?, reason?, id?, shortcut?, sub?, checked?, stay? }` rows (`reason` is the tooltip of a disabled row; `sub` is a list of rows opening a submenu; `checked` makes the row a checkbox; `stay` on a checkbox row leaves the menu open after it is ticked) and `"-"` separators; `area` names the menu for host rows (cell, row, col, shape, slide). Choosing an enabled row closes the menu,
  * returns focus to where it was (or `fallback()`) and runs `run`; a rejected `run` goes to `onError`.
  * Esc and Tab close and restore focus; a press outside, a resize and a window blur just close.
  * @returns {{ close: (restore?: boolean) => void }}
@@ -92,6 +92,16 @@ export function openMenu({ root, x, y, label, items, fallback, onError, area }) 
       b.addEventListener("click", () => {
         if (it.disabled) return;
         if (it.sub) return openSub(b, it, m);
+        // A `stay` toggle (the status bar's Customize list) keeps the menu open: it flips its tick and runs, and the
+        // menu closes on Escape or a press outside, as the Office list does.
+        if (it.stay && toggle) {
+          it.checked = !it.checked;
+          b.setAttribute("aria-checked", String(it.checked));
+          Promise.resolve()
+            .then(it.run)
+            .catch(onError);
+          return;
+        }
         close(true);
         Promise.resolve()
           .then(it.run)

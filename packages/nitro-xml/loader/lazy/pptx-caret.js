@@ -367,7 +367,13 @@ export function attach(el) {
     const ci = x <= r.left ? 0 : x >= r.right ? cpLen(span.firstChild.data) : hitSpanAt(span, x) ?? cpLen(span.firstChild.data);
     const utf16Off = cpToUtf16(span.firstChild.data, ci);
     const off = domToShapeOffset(shapeEl, span.firstChild, utf16Off);
-    return { shapeId, offset: off, direct: false };
+    // In the text being edited, anywhere in a paragraph's box (between its wrapped lines, after a short line) is a text press at the
+    // nearest character, so a drag from there selects text and does not move the shape. Elsewhere in the frame it only selects it.
+    const inPara = editing && caret && caret.shapeId === shapeId && parasOf(shapeEl).some((p) => {
+      const b = p.getBoundingClientRect();
+      return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+    });
+    return { shapeId, offset: off, direct: !!inPara };
   };
 
   /** Find the shape element for a given shapeId. */

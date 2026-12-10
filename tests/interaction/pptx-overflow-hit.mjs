@@ -170,11 +170,75 @@ const CHECKS = [
 			// The box is being edited (the lines were typed into it): press on its first line and drag down.
 			await page.mouse.move(from.x, from.y);
 			await page.mouse.down();
+			// The press must be taken as a text press before the pointer moves: the caret leaves the end of the text for line 1.
+			const first = [...s.paras[0].text].length;
+			const placed = await pollUntil(page, readCaret, null, (c) => c && c[0] === BOX && c[1] <= first, { timeout: T, label: 'the press on the first line placing the caret there' }).catch((e) => ({ err: e.message }));
+			if (placed.err) return placed.err;
 			await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
 			await page.mouse.move(to.x, to.y, { steps: 4 });
 			await page.mouse.up();
 			const o = await pollUntil(page, readState, null, (x) => x.text && x.text.includes(`Line ${k - 1}`), { timeout: T, label: `the selection reaching line ${k}` }).catch((e) => ({ err: e.message }));
 			if (o.err) return o.err;
+			if (Math.abs(o.frame.top - s.frame.top) > 1) return `the drag moved the box from ${s.frame.top} to ${o.frame.top}`;
+			return '';
+		},
+	},
+	{
+		id: 'pptx.overflow-hit.press-in-a-wrapped-paragraph-beyond-a-line-end-selects-text-not-moves-the-box',
+		// Catches: a press inside an edited paragraph's box but on no glyph (after a wrapped line's last word, between its lines)
+		// being taken as a press on the shape, so dragging from there moved the text box instead of selecting text.
+		async fn(page) {
+			await typeLines(page);
+			await page.keyboard.press('Control+End');
+			await page.keyboard.press('Enter');
+			await page.keyboard.type('wrap '.repeat(14));
+			const wrapped = await pollUntil(
+				page,
+				() => {
+					const sr = document.querySelector('nitro-pptx').shadowRoot;
+					const box = sr.querySelector('[data-element-id="ppt/slides/slide2.xml-shape-4"]');
+					const ps = [...box.querySelectorAll('.pptxv-para')];
+					const p = ps[ps.length - 1];
+					const rg = document.createRange();
+					rg.selectNodeContents(p);
+					const lines = [];
+					for (const r of rg.getClientRects()) {
+						if (!r.width) continue;
+						const same = lines.find((l) => Math.abs(l.top - r.top) < 3);
+						if (same) {
+							same.left = Math.min(same.left, r.left);
+							same.right = Math.max(same.right, r.right);
+						} else lines.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+					}
+					const pr = p.getBoundingClientRect();
+					const f = box.getBoundingClientRect();
+					return { count: ps.length, lines, para: { left: pr.left, right: pr.right }, frameTop: f.top, text: p.textContent };
+				},
+				null,
+				(o) => o.count === EXTRA + 2 && o.lines.length >= 2 && o.text.length >= 70,
+				{ timeout: T, label: 'the typed paragraph wrapped onto lines' },
+			).catch((e) => ({ err: e.message }));
+			if (wrapped.err) return wrapped.err;
+			const l0 = wrapped.lines[0];
+			const last = wrapped.lines[wrapped.lines.length - 1];
+			// After the first line's last word, inside the paragraph's box: no glyph is there.
+			const from = { x: Math.min(l0.right + 10, wrapped.para.right - 2), y: (l0.top + l0.bottom) / 2 };
+			if (!(from.x > l0.right + 2)) return `no room after the first line (ends ${l0.right}, paragraph ends ${wrapped.para.right})`;
+			const onSpan = await page.evaluate(([x, y]) => document.querySelector('nitro-pptx').shadowRoot.elementsFromPoint(x, y).some((e) => e.localName === 'span' && e.textContent), [from.x, from.y]);
+			if (onSpan) return `the press point ${JSON.stringify(from)} is on a glyph span, not beyond the line end`;
+			const to = { x: last.left + 30, y: (last.top + last.bottom) / 2 };
+			await page.mouse.move(from.x, from.y);
+			await page.mouse.down();
+			const first = [...wrapped.text].length;
+			const total = 77 + 1 + first; // the typed paragraph is the last: the caret leaves the end of the whole text
+			const placed = await pollUntil(page, readCaret, null, (c) => c && c[0] === BOX && c[1] < total, { timeout: T, label: 'the press beyond the line end placing the caret in the text' }).catch((e) => ({ err: e.message }));
+			if (placed.err) return placed.err;
+			await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+			await page.mouse.move(to.x, to.y, { steps: 4 });
+			await page.mouse.up();
+			const o = await pollUntil(page, readState, null, (x) => !!x.text && x.text.length > 3, { timeout: T, label: 'text selected by the drag' }).catch((e) => ({ err: e.message }));
+			if (o.err) return o.err;
+			if (Math.abs(o.frame.top - wrapped.frameTop) > 1) return `the drag moved the box from ${wrapped.frameTop} to ${o.frame.top}`;
 			return '';
 		},
 	},

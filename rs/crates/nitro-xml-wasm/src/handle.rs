@@ -1201,6 +1201,18 @@ impl Handle {
             };
             // "cell" is the cell context menu's question: the active cell's column on any row of the filter.
             let any_row = arg.trim() == "cell";
+            // `table:<id>:<colId>` is a table header button's menu.
+            if let Some(spec) = arg.trim().strip_prefix("table:") {
+                let bad = || JsValue::from(OoxmlError::with_code("bad_col", "invalid table menu"));
+                let (table_id, col_id) = spec.split_once(':').ok_or_else(bad)?;
+                let table_id = table_id.parse::<u32>().map_err(|_| bad())?;
+                let col_id = col_id.parse::<u32>().map_err(|_| bad())?;
+                let sheet_idx = x.active;
+                return x
+                    .table_menu(&self.bytes, sheet_idx, table_id, col_id)
+                    .map(|v| v.to_string())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+            }
             let col_id = match arg.trim() {
                 "" | "active" | "cell" => None,
                 n => Some(n.parse::<u32>().map_err(|_| {
@@ -1260,6 +1272,16 @@ impl Handle {
                 .table_detect(&self.bytes, arg)
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
+        }
+        if op == "host-table-styles" {
+            // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
         }
         if op == "host-cf-describe" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -1375,6 +1397,9 @@ impl Handle {
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.clip_op(op, arg) {
+            return r;
+        }
         if op == "cmd" {
             if self.pptx.is_some() && self.events.len() > 0 {
                 // A click right before Delete / Ctrl+V must select before the command acts.
@@ -1418,6 +1443,9 @@ impl Handle {
         }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
+        }
+        if op == "pptx-sel-state" {
+            return self.pptx_sel_state_op(arg);
         }
         if op == "pptx-mode" {
             return self.pptx_mode_op(arg);
@@ -2302,6 +2330,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
@@ -3083,8 +3112,58 @@ impl Handle {
         let offset: usize = offset_str.parse().unwrap_or(0);
         pptx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let k = pptx.set_text_caret(shape_id, offset);
+        let (k, released) = pptx.set_text_caret_reporting(shape_id, offset);
+        if released {
+            // A character format held for the next typed text went with the caret move: Bold lets go.
+            return Ok(self.chrome_payload_with_caret(k));
+        }
         Ok(serde_json::json!({ "k": k }).to_string())
+    }
+
+    /// The chrome as it stands now (the ribbon reads the caret and the held format), with the caret `k`.
+    fn chrome_payload_with_caret(&mut self, k: serde_json::Value) -> String {
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+        }
+        payload.to_string()
+    }
+
+    /// `pptx-sel-state`: the loader tells the engine which text range is selected (`shape:from:to`, or nothing when the
+    /// shape itself is selected) so the ribbon's paragraph state (Bullets, Numbering, the Line Spacing check) follows
+    /// the paragraphs it touches. Replies with the chrome.
+    fn pptx_sel_state_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let bad = |message: String| JsValue::from(OoxmlError::with_code("bad_argument", message));
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.ribbon_selection = if arg.is_empty() {
+            None
+        } else {
+            // "shape:from:to": the shape id has no colon after its last hyphen, so split from the right.
+            let mut parts = arg.rsplitn(3, ':');
+            let (to, from, shape) = (parts.next(), parts.next(), parts.next());
+            let (Some(to), Some(from), Some(shape)) = (to, from, shape) else {
+                return Err(bad(format!(
+                    "pptx-sel-state: expected shape:from:to, got {arg}"
+                )));
+            };
+            let number = |n: &str| {
+                n.parse::<usize>()
+                    .map_err(|_| bad(format!("pptx-sel-state: {n} is not a text offset")))
+            };
+            let slide = pptx.active;
+            Some(crate::pptx::PptxRibbonSelection {
+                shape_id: pptx.host_shape_id(slide, shape),
+                from: number(from)?,
+                to: number(to)?,
+            })
+        };
+        Ok(self.chrome_payload_with_caret(serde_json::Value::Null))
     }
 
     /// Set what the selection outline shows: `edit` (dashed, the caret is in the selected shape's text),

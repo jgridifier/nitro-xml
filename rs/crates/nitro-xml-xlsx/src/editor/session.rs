@@ -19,9 +19,9 @@ use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
     register_chart_commands, register_dv_commands, register_fill_commands,
     register_filter_commands, register_merge_commands, register_move_cells_commands,
-    register_name_commands, register_painter_commands, register_replace_commands,
-    register_shift_cells_commands, register_shift_commands, register_sort_commands,
-    register_structure_commands, register_table_commands, XlsxHost,
+    register_name_commands, register_painter_commands, register_paste_cells_commands,
+    register_replace_commands, register_shift_cells_commands, register_shift_commands,
+    register_sort_commands, register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -120,6 +120,7 @@ impl EditorSession {
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
         register_painter_commands(&mut registry);
+        register_paste_cells_commands(&mut registry);
         register_name_commands(&mut registry);
         register_table_commands(&mut registry);
         Self {
@@ -744,6 +745,8 @@ impl EditorSession {
             )
         } else if id == "paintFormat" {
             painter::op_scope(&args)?
+        } else if id == "pasteCells" {
+            crate::edit::paste_cells::op_scope(&self.session.host, &args)?
         } else if id == "fillSeries" {
             // A stop value on one seed decides how far the series runs: the host's values say, so plan it now.
             let area = crate::edit::series_area(&self.session.host, &args)?;
@@ -986,8 +989,12 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
-    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet.
-    if matches!(id, "sortRange" | "reapplyAutoFilter") {
+    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet. A table's own filter, sort and
+    // style live in the table (carried by the sheet snapshot) as well as in the rows it hides.
+    if matches!(
+        id,
+        "sortRange" | "reapplyAutoFilter" | "applyTableFilter" | "sortTable" | "setTableStyle"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A validation edit changes one sheet's data validations, never its cells.

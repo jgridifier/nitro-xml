@@ -1469,7 +1469,16 @@ export function attach(el) {
   /** Commands that format characters; the font boxes and colour pickers append `=<choice>`. */
   const CHARACTER_FORMATS = /^home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|$)/;
   /** Every format command: the selection the user made is still theirs afterwards. */
-  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing)(@|$))/;
+  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
+  /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
+  const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)$/;
+  // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
+  // (nothing when the shape itself is selected) and the engine answers with the chrome that holds the check mark.
+  el._nxPptxRefreshSelectionState = async () => {
+    await el._nxPptxSynced();
+    const arg = editing && caret ? `${caret.shapeId}:${selRange().join(":")}` : "";
+    await origAction("pptx-sel-state", arg);
+  };
   const cmdAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
@@ -1487,14 +1496,15 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    // Paragraph commands (list level, alignment) act on the paragraphs the caret or selection touches, and only those;
-    // character formats act on the selected characters. Say where they are. A caret alone names no characters, so a
-    // character format then stays on the whole shape.
-    const paragraphCmd = op === "cmd" && /^home\.(indent|outdent|align-(left|center|right|justify))$/.test(arg);
+    // Paragraph commands (list level, alignment, bullets, numbering, line spacing) act on the paragraphs the caret or
+    // selection touches, and only those; character formats act on the selected characters, or with only a caret on the
+    // word the caret is inside, else on the next typed text (the engine decides). Say where they are. The shape selected
+    // (not its text) names no range: the commands then act on the whole shape.
+    const paragraphCmd = op === "cmd" && PARAGRAPH_FORMATS.test(arg);
     const characterCmd = op === "cmd" && CHARACTER_FORMATS.test(arg);
     if (editing && caret && (paragraphCmd || characterCmd)) {
       const [lo, hi] = selRange();
-      if (paragraphCmd || lo !== hi) arg = `${arg}@at:${lo}:${hi}`;
+      arg = `${arg}@at:${lo}:${hi}`;
     }
     // A format keeps what is selected, as PowerPoint does: the same characters stay selected for the next command.
     const keptSelection = op === "cmd" && editing && caret && anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset && KEEPS_SELECTION.test(arg)

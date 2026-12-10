@@ -36,6 +36,7 @@ pub(super) fn apply_cell_formats(tc: &mut Element, cell: &TableCellModel) -> Res
     for f in cell.formats.iter().filter(|f| !f.opened) {
         style_runs(body, &chars, f.from, f.to, &f.style)?;
     }
+    merge_equal_runs(body);
     if cell.paragraph_formats.is_empty() {
         return Ok(());
     }
@@ -156,6 +157,40 @@ fn style_runs(
         ));
     }
     Ok(())
+}
+
+/// Runs next to each other with the same `a:rPr` are one run: formats set one character at a time (typing with a held
+/// format) leave one run per character otherwise.
+fn merge_equal_runs(body: &mut Element) {
+    for child in &mut body.children {
+        let Node::Element(p) = child else { continue };
+        if !is_a(p, "p") {
+            continue;
+        }
+        let mut merged: Vec<Node> = Vec::with_capacity(p.children.len());
+        for node in std::mem::take(&mut p.children) {
+            if let (Some(Node::Element(prev)), Node::Element(run)) = (merged.last_mut(), &node) {
+                let plain = |r: &Element| {
+                    is_a(r, "r")
+                        && r.children.iter().all(
+                            |c| matches!(c, Node::Element(e) if is_a(e, "rPr") || is_a(e, "t")),
+                        )
+                };
+                if plain(prev)
+                    && plain(run)
+                    && child_ref(prev, "rPr", ns::A) == child_ref(run, "rPr", ns::A)
+                {
+                    let text = format!("{}{}", run_text(prev), run_text(run));
+                    if let Some(t) = child_mut(prev, "t", ns::A) {
+                        set_text(t, &text);
+                        continue;
+                    }
+                }
+            }
+            merged.push(node);
+        }
+        p.children = merged;
+    }
 }
 
 fn flag(style: &Map<String, Value>, key: &str) -> Option<bool> {

@@ -277,7 +277,7 @@ export function attach(el) {
         }
         // A press or key made after this one was sent already chose the selection; the engine's answer predates it.
         if (res && res.handled && res.selection && gen === state.localGen) {
-          adoptSingleOrMultiRef(res.selection);
+          adoptSingleOrMultiRef(res.selection, res.active);
           schedulePaint();
         }
         return res;
@@ -499,12 +499,18 @@ export function attach(el) {
     return state.ranges.map(rangeRef).join(",");
   }
 
-  function adoptSingleOrMultiRef(str) {
+  /**
+   * Take the engine's selection. `activeRef` is the engine's active cell (Enter and Tab walk it through a range, so it is
+   * not always the range's top-left corner); without one, or outside the last range, the corner is the active cell.
+   */
+  function adoptSingleOrMultiRef(str, activeRef) {
     const parsed = parseSelectionString(str);
     if (!parsed.length) return;
     state.ranges = parsed;
     const last = parsed[parsed.length - 1];
-    state.active = { row: last.r0, col: last.c0 };
+    const at = activeRef ? parseAddr(activeRef) : null;
+    const inside = at && at.row >= last.r0 && at.row <= last.r1 && at.col >= last.c0 && at.col <= last.c1;
+    state.active = inside ? { row: at.row, col: at.col } : { row: last.r0, col: last.c0 };
     state.anchor = { row: last.r0, col: last.c0 };
     state.anchors = parsed.map((r) => ({ row: r.r0, col: r.c0 }));
   }
@@ -527,9 +533,15 @@ export function attach(el) {
     // While the Name Box is being typed into it is the person's text, not the selection's address.
     if (!nb || sr.activeElement === nb) return;
     const txt = selectionText();
-    // Rust renders the defined name the selection exactly is (data-name, for the range in data-addr); any other
-    // selection shows its address. data-sel is the address the stats read, whatever the box displays.
-    const shown = nb.dataset.name && nb.dataset.addr === txt ? nb.dataset.name : txt;
+    // Rust renders the defined name the selection exactly is (data-name, for the range in data-addr). Any other
+    // selection shows its active cell, as Excel does, and its size while the pointer is still dragging it out ("3R x 2C").
+    // data-sel is the range the stats read, whatever the box displays.
+    let own = formatAddr(state.active.row, state.active.col);
+    if (state.dragging) {
+      const rg = state.ranges[state.ranges.length - 1];
+      own = `${rg.r1 - rg.r0 + 1}R x ${rg.c1 - rg.c0 + 1}C`;
+    }
+    const shown = nb.dataset.name && nb.dataset.addr === txt ? nb.dataset.name : own;
     if (nb.value === shown && nb.dataset.sel === txt) return;
     nb.value = shown;
     nb.dataset.sel = txt;
@@ -867,7 +879,9 @@ export function attach(el) {
     const keys = state.keysChained;
     state.localGen++;
     const last = state.ranges[state.ranges.length - 1];
-    const ref = rangeRef(last);
+    // The engine types into its active cell: tell it which cell of the range that is (a Shift+Up selection has it at the bottom).
+    const { row: ar, col: ac } = state.active;
+    const ref = rangeRef(last) + (ar >= last.r0 && ar <= last.r1 && ac >= last.c0 && ac <= last.c1 && (ar !== last.r0 || ac !== last.c0) ? `|${formatAddr(ar, ac)}` : "");
     const run = async () => {
       // A newer press may supersede this one, unless a key was sent after it: that key must find this selection in the worker.
       if (seq !== state.syncSeq && keys === state.keysChained) return;
@@ -1182,15 +1196,12 @@ export function attach(el) {
         altKey: false,
       });
       doc._events && doc._events.flushNow && doc._events.flushNow();
-      void doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" })).then((msg) => {
-        try {
-          const r = JSON.parse(msg.result || "{}");
-          if (r.ui && r.ui.selection) {
-            adoptSingleOrMultiRef(r.ui.selection);
-            schedulePaint();
-          }
-        } catch (error) { console.error("[nitro-xlsx] Failed to parse select-all response:", error); }
-      });
+      void engineUi().then((r) => {
+        if (r.ui && r.ui.selection) {
+          adoptSingleOrMultiRef(r.ui.selection, r.ui.active);
+          schedulePaint();
+        }
+      }).catch((error) => console.error("[nitro-xlsx] Failed to read the select-all response:", error));
     }
   }, true);
   sr.addEventListener("keydown", clearSuppress, false);
@@ -1285,7 +1296,7 @@ export function attach(el) {
     if (op === "sheet" || op === "zoom-in" || op === "zoom-out" || op === "zoom-set") {
       state.colMap.clear();
       state.rowMap.clear();
-      if (op === "sheet" && res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      if (op === "sheet" && res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection, res.ui.active);
       schedulePaint();
     }
     updateNameBox();
@@ -1310,6 +1321,18 @@ export function attach(el) {
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection
   // without this overlay's state: take the engine's answer, or the Name Box would be rewritten with the old cell (#729).
+  /**
+   * The engine's UI snapshot. The engine takes the chrome it owes the page (the formula bar of the cell the selection moved
+   * to) when it answers, and sends it once: a reply read for its selection alone dropped the bar's update for good. Every
+   * snapshot read goes through here so its chrome reaches the page.
+   */
+  async function engineUi() {
+    const doc = el.document;
+    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
+    const reply = JSON.parse(msg.result || "{}");
+    if (el._ch && (reply.h != null || reply.hf != null)) applyChromePatch(el._ch, reply);
+    return reply;
+  }
   let engineSyncs = 0;
   let forcedSync = 0; // the newest forced read: a plain read started later (and likely bailing on `live`) must not cancel it
   async function adoptEngineSelection(force) {
@@ -1320,13 +1343,15 @@ export function attach(el) {
     const gen = state.localGen;
     await state.syncPending;
     if (doc._events && doc._events.flushNow) doc._events.flushNow();
-    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
+    const reply = await engineUi();
     if ((force ? mine !== forcedSync : mine !== engineSyncs) || gen !== state.localGen || (state.live && !force) || state.dragging || gridEditorMounted()) return;
-    const ref = (JSON.parse(msg.result || "{}").ui || {}).selection;
+    const { selection: ref, active } = reply.ui || {};
     const next = parseSelectionString(ref);
-    const same = next.length === state.ranges.length && next.every((r, i) => ["r0", "c0", "r1", "c1"].every((k) => r[k] === state.ranges[i][k]));
+    const at = active ? parseAddr(active) : null;
+    const same = next.length === state.ranges.length && next.every((r, i) => ["r0", "c0", "r1", "c1"].every((k) => r[k] === state.ranges[i][k]))
+      && (!at || (at.row === state.active.row && at.col === state.active.col));
     if (next.length && !same) {
-      adoptSingleOrMultiRef(ref);
+      adoptSingleOrMultiRef(ref, active);
       schedulePaint(true);
     }
     updateNameBox();
@@ -1432,7 +1457,7 @@ export function attach(el) {
       state.localGen++;
       state.colMap.clear();
       state.rowMap.clear();
-      if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection, res.ui.active);
       // Go To Special names the active cell (the first match), which is not the last range's corner.
       const first = res && res.active ? parseSingleRange(res.active) : null;
       if (first) {

@@ -216,9 +216,10 @@ const CHECKS = [
 		// a second press (or the other key) not selecting the sheet, or Space not typing while a cell is edited.
 		async fn(page) {
 			await start(page);
+			// The Name Box shows the active cell (D7 throughout: every selection here grows from it), not the range (#1260).
 			const at = async (what, want) => {
-				const ok = await until(page, async () => (await selection(page)) === want && (await nameBox(page)) === want, 3000);
-				return ok ? null : `${what}: selection "${await selection(page)}", name box "${await nameBox(page)}", want ${want}`;
+				const ok = await until(page, async () => (await selection(page)) === want && (await nameBox(page)) === 'D7', 3000);
+				return ok ? null : `${what}: selection "${await selection(page)}", name box "${await nameBox(page)}", want ${want} with D7`;
 			};
 			await page.keyboard.press('Shift+Space');
 			let m = await at('Shift+Space on D7', '7:7');

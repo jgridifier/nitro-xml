@@ -14,6 +14,8 @@ pub struct FormulaBarView {
     pub read_only: bool,
     /// The selection's address, always.
     pub name: String,
+    /// The active cell's address: what the Name Box shows for a selection of several cells.
+    pub active: String,
     /// The defined name the selection is exactly, which the Name Box shows instead of the address.
     pub defined_name: Option<String>,
     pub text: String,
@@ -69,7 +71,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
         editing = editing,
         expanded = expanded,
         name = esc(&view.name),
-        shown = esc(view.defined_name.as_deref().unwrap_or(&view.name)),
+        shown = esc(view.defined_name.as_deref().unwrap_or(&view.active)),
         data_name = view
             .defined_name
             .as_deref()
@@ -150,6 +152,7 @@ mod tests {
         let view = FormulaBarView {
             read_only: true,
             name: "A1".into(),
+            active: "A1".into(),
             defined_name: None,
             text: "=A1".into(),
             caret: 3,
@@ -168,6 +171,7 @@ mod tests {
         let view = FormulaBarView {
             read_only: false,
             name: "A1".into(),
+            active: "A1".into(),
             defined_name: None,
             text: "=SUM(A1)".into(),
             caret: 4,
@@ -191,6 +195,7 @@ mod tests {
         let view = FormulaBarView {
             read_only: false,
             name: "B2".into(),
+            active: "B2".into(),
             defined_name: None,
             text: "1".into(),
             caret: 1,
@@ -207,5 +212,29 @@ mod tests {
             "accessible name must include visible fx text for axe label-content-name-mismatch"
         );
         assert!(html.contains("<span aria-hidden=\"true\">▾</span>"));
+    }
+
+    #[test]
+    fn name_box_shows_the_active_cell_of_a_range_and_the_name_of_an_exact_match() {
+        // Catches: the Name Box reading "H2:I4" for a selected range (Excel shows the active cell "H2"), or the defined
+        // name losing to the active cell when the selection is exactly that name.
+        let mut view = FormulaBarView {
+            read_only: false,
+            name: "H2:I4".into(),
+            active: "I3".into(),
+            defined_name: None,
+            text: String::new(),
+            caret: 0,
+            editing: false,
+            expanded: false,
+        };
+        let html = formula_bar_html(&view);
+        assert!(html.contains("value=\"I3\" data-addr=\"H2:I4\">"), "{html}");
+        view.defined_name = Some("Region".into());
+        let html = formula_bar_html(&view);
+        assert!(
+            html.contains("value=\"Region\" data-addr=\"H2:I4\" data-name=\"Region\">"),
+            "{html}"
+        );
     }
 }

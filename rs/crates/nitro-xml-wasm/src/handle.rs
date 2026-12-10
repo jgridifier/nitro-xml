@@ -2283,6 +2283,10 @@ impl Handle {
         if let Some(pending) = self.xlsx.as_ref().and_then(|x| x.pending_validation_json()) {
             payload["validation"] = pending;
         }
+        // The selection text alone cannot say where the cursor is inside a range (Enter and Tab walk it).
+        if let Some(active) = self.xlsx.as_ref().map(|x| x.active_cell_ref()) {
+            payload["active"] = serde_json::json!(active);
+        }
         if payload.get("handled").and_then(|v| v.as_bool()) == Some(true) {
             if let Some(obj) = payload.as_object_mut() {
                 Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
@@ -2481,6 +2485,9 @@ impl Handle {
     }
 
     pub(crate) fn refresh_formula_bar(&mut self) {
+        // The one place every move of the active cell is read back: the bar below and the `active` the loader is told
+        // both come from the same selection, so neither can lag the other.
+        self.shell.active_cell = self.xlsx.as_ref().map(|xlsx| xlsx.active_cell_ref());
         if self.editor.read_only() || !self.editor.loaded() {
             self.editor.set_formula_html(String::new());
             self.editor.set_office_ribbon(String::new());

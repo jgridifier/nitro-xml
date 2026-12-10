@@ -1154,7 +1154,8 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(b.x, b.y, { steps: 3 });
 			// Still held: the live selection must already follow the pointer.
-			if (!(await until(page, async () => (await nameBox(page)) === 'B12:E19', 1500))) return `mid-drag name box=${await nameBox(page)}, want B12:E19`;
+			// The Name Box shows the dragged size while the button is down, like Excel (#1260): B12:E19 is 8 rows by 4 columns.
+			if (!(await until(page, async () => (await nameBox(page)) === '8R x 4C', 1500))) return `mid-drag name box=${await nameBox(page)}, want 8R x 4C`;
 			await page.mouse.up();
 			if (!(await until(page, async () => (await selection(page)) === 'B12:E19'))) return `after release selection=${await selection(page)}, want B12:E19`;
 			// Ctrl+click adds a second range instead of replacing.

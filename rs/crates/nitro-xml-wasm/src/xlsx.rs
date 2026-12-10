@@ -271,10 +271,30 @@ impl XlsxState {
 
     /// Apply an A1 selection ref to the active sheet view (paints `.xg-outline`).
     /// Returns the normalized ref string (`A1` / `A1:B2`) for shell UI parity.
+    ///
+    /// `A1:C5|B2` selects the range with `B2` as its active cell (the cell typing goes into); without the `|` the
+    /// active cell is the range's top-left corner. An active cell outside the range is refused.
     pub fn apply_selection_ref(&mut self, range_ref: &str) -> Result<String, String> {
         self.selected_chart = None;
         let _ = self.ensure_merges_ready();
+        let (range_ref, active_ref) = match range_ref.split_once('|') {
+            Some((range, active)) => (range, Some(active)),
+            None => (range_ref, None),
+        };
         let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {range_ref}"))?;
+        let active = match active_ref {
+            None => range.start,
+            Some(text) => {
+                let cell = nitro_xml_xlsx::address::parse_address(text)
+                    .ok_or_else(|| format!("invalid active cell {text}"))?;
+                let inside = (range.start.row..=range.end.row).contains(&cell.row)
+                    && (range.start.col..=range.end.col).contains(&cell.col);
+                if !inside {
+                    return Err(format!("active cell {text} is outside {range_ref}"));
+                }
+                cell
+            }
+        };
         // The viewer syncs its own selection here: any other block than the one just filled ends the fill's options.
         if self.last_fill.as_ref().is_some_and(|l| l.area() != range) {
             self.last_fill = None;
@@ -283,7 +303,7 @@ impl XlsxState {
             .sheet_mut(self.active)
             .ok_or_else(|| "no active sheet".to_string())?;
         let selection = SheetSelection {
-            active: range.start,
+            active,
             anchor: range.start,
             ranges: vec![CellRange {
                 start: range.start,

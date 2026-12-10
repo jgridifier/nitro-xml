@@ -335,4 +335,7 @@ export function attach(el) {
     if (e.timeStamp - autoFitAt <= DBL_MS) return; // the press pair already ran AutoFit
     await autoFit(hover.kind, hover.lines || targetLines(el, hover.kind, hover.index));
   }, { capture: true });
+
+  // Home > Cells > Format > AutoFit Row Height / AutoFit Column Width (xlsx-home-cells.js) fit the selection's lines the same way.
+  el._nxHeaderAutoFit = autoFit;
 }

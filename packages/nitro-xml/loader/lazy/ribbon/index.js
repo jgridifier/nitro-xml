@@ -84,7 +84,13 @@ export function mountOffice(o) {
   const byKey = new Map();
   for (const x of qat) byKey.set(x.k, x);
   for (const groups of Object.values(tabsSpec))
-    for (const g of groups) for (const x of [...g.big, ...g.rows.flat()]) if (!x.r) [x, ...(x.m || [])].forEach((y) => byKey.set(y.k, y));
+    for (const g of groups)
+      for (const x of [...g.big, ...g.rows.flat()])
+        if (!x.r) {
+          // A menu entry can open a submenu of its own (Format > Hide & Unhide): every level is looked up by key.
+          const reg = (y) => (byKey.set(y.k, y), (y.m || []).forEach(reg));
+          reg(x);
+        }
   const root = document.createElement("div");
   root.className = "ox";
   root.dataset.app = o.format;
@@ -677,6 +683,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
       const opener = dm._for;
+      // A submenu replaces this menu's entries in place.
+      if (m && m.m) return void dropdown(true, false, opener, m);
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
@@ -799,7 +807,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="sub" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
@@ -1150,7 +1158,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek ? renderRibbon() : ribbonFit && ribbonFit.fit())).observe(root);
   full && document.fonts && document.fonts.ready.then(() => ribbonFit.fit());
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
-  edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
+  if (edit && full && o.format === "xlsx") o.el._nxSheetTabs = attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
   // A presentation's Find is the Find dialog (find-replace.js) however it is opened: the header search box hands what is

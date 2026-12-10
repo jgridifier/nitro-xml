@@ -2350,6 +2350,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::editor::HOME_CELLS_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -3820,6 +3821,15 @@ impl Handle {
                             },
                         }
                     }
+                    // Hiding the last visible sheet: the tab bar's `sheet_failed`, as for the sheet bar's own Hide.
+                    Err(e) if id == "sheet.hide" => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "sheet_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // Home > Format's sizes and Hide & Unhide: a refusal is an error the host hears, never dropped.
+                    Err(e) if id.starts_with("format.") => return Err(xlsx_edit_error(e)),
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }

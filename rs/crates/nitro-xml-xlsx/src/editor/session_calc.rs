@@ -461,7 +461,8 @@ impl SessionCalculator {
         self.opening = false;
     }
 
-    /// Calculate Now: dirty cells since the last calculation, or everything when `full`.
+    /// Calculate Now (F9): dirty cells since the last calculation and every volatile formula, or
+    /// everything when `full`.
     pub fn now(&mut self, host: &mut XlsxHost, full: bool) {
         self.settle(host);
         if !self.enabled {
@@ -475,7 +476,12 @@ impl SessionCalculator {
             return;
         }
         let changed = std::mem::take(&mut self.dirty);
-        self.incremental(host, &changed);
+        for cell in &changed {
+            sync_host_cell(&mut self.engine, host, *cell);
+        }
+        // Volatile formulas (`NOW`, `TODAY`) recalculate on every calculation, even with nothing dirty.
+        self.engine.recalculate_from(&changed);
+        self.finish(host);
     }
 
     /// Recalculates one sheet's formulas and their dependents.
@@ -579,16 +585,19 @@ fn is_manual(host: &XlsxHost) -> bool {
 }
 
 /// Whether opening `host` should compute formulas before first paint (#680): the
-/// workbook asks for `fullCalcOnLoad`, or a formula cell has no cached value.
+/// workbook asks for `fullCalcOnLoad`, a formula cell has no cached value, or a formula
+/// reads the clock (`NOW`, `TODAY`), whose cached value is as old as the file.
 pub fn needs_open_calc(host: &XlsxHost) -> bool {
     if host.workbook.full_calc_on_load == Some(true) {
         return true;
     }
     host.sheets.iter().any(|sheet| {
-        sheet
-            .cells
-            .iter()
-            .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
+        sheet.cells.iter().any(|cell| {
+            cell.formula.as_deref().is_some_and(|formula| {
+                matches!(cell.value, DumpCellValue::Null)
+                    || crate::formula::formula_reads_clock(formula)
+            })
+        })
     })
 }
 

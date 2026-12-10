@@ -398,11 +398,7 @@ impl FirstView {
             .sheets
             .get(sheet)
             .and_then(|s| s.as_ref())
-            .is_some_and(|ws| {
-                ws.cells
-                    .iter()
-                    .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
-            });
+            .is_some_and(|ws| ws.cells.iter().any(needs_open_value));
         self.ensure_open_calc(has_unvalued);
         let Some(cache) = self.open_calc.as_ref() else {
             return;
@@ -417,11 +413,10 @@ impl FirstView {
     /// hyperlink path materialises every sheet outside the lazy loader, so it would
     /// otherwise lose the values [`Self::apply_open_calc`] paints in windows.
     pub fn apply_open_calc_to(&mut self, sheets: &mut [Option<ActiveWorksheet>]) {
-        let has_unvalued = sheets.iter().flatten().any(|ws| {
-            ws.cells
-                .iter()
-                .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
-        });
+        let has_unvalued = sheets
+            .iter()
+            .flatten()
+            .any(|ws| ws.cells.iter().any(needs_open_value));
         self.ensure_open_calc(has_unvalued);
         let Some(cache) = self.open_calc.as_ref() else {
             return;
@@ -646,10 +641,18 @@ fn apply_open_calc_values(cache: &OpenCalc, sheet: u32, ws: &mut ActiveWorksheet
         let Some(computed) = cache.values.get(&(sheet, cell.row, cell.col)) else {
             continue;
         };
-        if cache.full || matches!(cell.value, DumpCellValue::Null) {
+        if cache.full || needs_open_value(cell) {
             cell.value = computed.clone();
         }
     }
+}
+
+/// A formula whose stored value cannot be shown as it is: it has none, or it reads the clock and
+/// the stored one is as old as the file.
+fn needs_open_value(cell: &crate::model::DumpCell) -> bool {
+    cell.formula.as_deref().is_some_and(|formula| {
+        matches!(cell.value, DumpCellValue::Null) || crate::formula::formula_reads_clock(formula)
+    })
 }
 
 fn expand_view(view: ViewportRect) -> ViewportRect {

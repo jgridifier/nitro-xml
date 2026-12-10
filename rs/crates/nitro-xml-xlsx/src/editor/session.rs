@@ -44,6 +44,8 @@ const FORMAT_COPY_ID: &str = "home.format-painter";
 const FORMAT_COPY_SHORTCUT_ID: &str = "home.format-copy";
 /// Paint the copied formatting over the selection (the painter's click, Ctrl+Shift+V).
 pub const FORMAT_PASTE_ID: &str = "home.format-paste";
+/// Calculate Now (F9): recalculate the volatile formulas (`NOW`, `TODAY`) and anything left uncalculated.
+pub const CALCULATE_NOW_ID: &str = "formulas.calculate-now";
 
 /// What a Replace did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -171,6 +173,19 @@ impl EditorSession {
         } else {
             WarmProgress::Ready
         }
+    }
+
+    /// Calculate Now: every volatile formula takes the current time, and edits the engine has not
+    /// taken yet are calculated. No undo step, as in Excel.
+    pub fn calculate_now(&mut self) {
+        self.flush_deferred();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
+        });
+        calc.get_mut()
+            .expect("calculator lock")
+            .now(&mut self.session.host, false);
+        self.session.host.refresh_charts();
     }
 
     /// Finish the engine build now, and calculate the edits taken during it. For what restores
@@ -380,6 +395,10 @@ impl EditorSession {
                 return Ok(ChromeEffect::Unmapped);
             }
             FORMAT_PASTE_ID => return self.paste_format(target),
+            CALCULATE_NOW_ID => {
+                self.calculate_now();
+                return Ok(ChromeEffect::Applied { structure: false });
+            }
             _ => {}
         }
         match map_chrome_command(id, target, &self.session.host) {

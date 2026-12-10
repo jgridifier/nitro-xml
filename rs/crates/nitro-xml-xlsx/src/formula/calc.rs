@@ -511,8 +511,9 @@ impl CalcEngine {
         self.run(all, true);
     }
 
-    /// Evaluate formula cells that have no cached value, plus formulas that read them.
-    /// Formulas with a cached value keep it: Excel only recomputes those on open when
+    /// Evaluate formula cells that have no cached value, plus formulas that read them, plus the
+    /// formulas that call `NOW` or `TODAY` (their cached value is as old as the file).
+    /// Other formulas with a cached value keep it: Excel only recomputes those on open when
     /// the workbook asks for `fullCalcOnLoad` (see [`Self::recalculate_all`]).
     /// Used for open-time calculation (#680); seeds are read off the live grid rather
     /// than `unvalued_ids`, which a prior [`Self::recalculate_all`] clears.
@@ -532,7 +533,9 @@ impl CalcEngine {
             .iter()
             .enumerate()
             .filter(|(_, node)| {
-                node.alive && self.cell_scalar(node.sheet, node.row, node.col).is_empty()
+                node.alive
+                    && (formula_reads_clock(&node.formula)
+                        || self.cell_scalar(node.sheet, node.row, node.col).is_empty())
             })
             .map(|(id, _)| id as u32)
             .collect();
@@ -2675,8 +2678,9 @@ impl EvalHost for EngineHost {
     }
 
     fn now_serial(&self) -> f64 {
+        // The live clock; only a harness that pinned this thread's clock sees a fixed time.
         let engine = unsafe { &*self.engine };
-        crate::formula::fns::pinned_now_serial(engine.date1904)
+        crate::clock::now_serial(engine.date1904)
     }
 
     fn row_hidden(&self, sheet: usize, row: i32) -> bool {
@@ -3941,6 +3945,30 @@ fn parse_table_xml(xml: &str) -> Option<TableMeta> {
         totals,
         columns,
     })
+}
+
+/// Whether a stored formula calls `NOW()` or `TODAY()`: its cached value is the time the file was saved,
+/// so opening the workbook must calculate it again (Excel recalculates volatile formulas on open).
+pub(crate) fn formula_reads_clock(formula: &str) -> bool {
+    let bytes = formula.as_bytes();
+    let mut from = 0;
+    while let Some(at) = formula[from..].find("()") {
+        let end = from + at;
+        let named = |name: &str| {
+            end >= name.len()
+                && bytes[end - name.len()..end].eq_ignore_ascii_case(name.as_bytes())
+                && (end == name.len() || !is_name_byte(bytes[end - name.len() - 1]))
+        };
+        if named("NOW") || named("TODAY") {
+            return true;
+        }
+        from = end + 2;
+    }
+    false
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.'
 }
 
 /// Open `bytes` and build a calc engine.

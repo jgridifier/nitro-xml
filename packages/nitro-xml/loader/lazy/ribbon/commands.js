@@ -661,6 +661,20 @@ const XLSX_DATA = [
   },
 ];
 
+/** Review > Notes: Excel's legacy comments. New and Edit open the inline editor in `xlsx-notes.js`; the others are engine commands. */
+const XLSX_REVIEW = [
+  {
+    g: "Notes",
+    big: [
+      it("review.new-note", "noteAdd", "New Note", "New Note (Shift+F2)"),
+      it("review.edit-note", "noteEdit", "Edit Note", "Edit Note (Shift+F2)"),
+      it("review.delete-note", "noteDel", "Delete Note"),
+      it("review.toggle-note", "noteShow", "Show/Hide Note"),
+      it("review.show-all-notes", "noteShowAll", "Show All Notes"),
+    ],
+  },
+];
+
 const slideShow = {
   g: "Start Slide Show",
   big: [
@@ -749,6 +763,7 @@ export function tabsFor(format, unit, edit) {
           Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]],
           Insert: XLSX_INSERT,
           Data: XLSX_DATA,
+          Review: XLSX_REVIEW,
         }
       : format === "pptx" && edit
         ? {

@@ -444,10 +444,7 @@ pub fn cell_view_with_cf_cache(
         icon: cf.as_ref().and_then(|c| c.icon.clone().map(Into::into)),
         has_comment: match comment_at {
             Some(f) => f(row, col),
-            None => sheet
-                .comment_addresses
-                .iter()
-                .any(|a| a.row == row && a.col == col),
+            None => sheet.notes.iter().any(|a| a.row == row && a.col == col),
         },
         has_hyperlink: false,
         validation_list: sheet.data_validations.iter().any(|dv| {
@@ -604,7 +601,7 @@ mod tests {
             ],
             cell_pos: Default::default(),
             data_validations: vec![],
-            comment_addresses: vec![],
+            notes: vec![],
             hyperlinks: vec![],
             ext_lst: vec![],
             sparkline_groups: vec![],

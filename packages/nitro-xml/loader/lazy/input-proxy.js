@@ -358,12 +358,14 @@ export function attach(el) {
     el._tick();
   };
   /** One undoable setCellBlock for a grid of cell input texts. True when written; false when refused (and said so). */
-  const writeBlock = async (sheet, row, col, rows, from) => {
+  const writeBlock = async (sheet, row, col, rows, from, withNotes) => {
     const d = el.document;
     if (!d || !d.applyEdit) return false;
     let last;
     try {
-      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
+      // A plain paste of a copy brings the copied cells' notes; the paste options (Values, Formulas, ...) do not.
+      const fromSheet = withNotes && from ? from.sheet : undefined;
+      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col, fromSheet }));
     } catch (e) {
       // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
       if (!(e && e.code === "pivot_cell_read_only")) throw e;
@@ -613,7 +615,7 @@ export function attach(el) {
         rows = tileGrid(clip.rows, t);
       } else {
         rows = ours ? lastCells.rows : parseTsv(text);
-        if (!(await writeBlock(sheet, row, col, rows, ours && !lastCells.cut ? lastCells : null))) return null;
+        if (!(await writeBlock(sheet, row, col, rows, ours && !lastCells.cut ? lastCells : null, true))) return null;
       }
       return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
     }

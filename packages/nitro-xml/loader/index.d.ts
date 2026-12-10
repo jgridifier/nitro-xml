@@ -466,6 +466,7 @@ export type NitroCommandId =
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
+  | "review.new-note" | "review.edit-note" | "review.delete-note" | "review.toggle-note" | "review.show-all-notes"
   | "home.shape-fill" | "home.shape-outline" | "home.shape-dash"
   | "home.duplicate" | "home.delete" | "home.group" | "home.ungroup"
   | "home.bring-forward" | "home.send-backward" | "home.bring-to-front" | "home.send-to-back"
@@ -841,6 +842,11 @@ export class NitroXmlElement extends ShellViewerElement {}
 
 export function defineNitroXlsx(): void;
 export class NitroXlsxElement extends ShellViewerElement {
+  /**
+   * The author a new note (Review > New Note, Shift+F2) is written as: the note starts with this name and a colon,
+   * as in Excel. Unset or empty, it is "Author". Read when the note is created; a plain property.
+   */
+  reviewAuthor?: string;
   /** Sheet list with used ranges; `offset` / `limit` do not apply to workbooks. */
   getContent(): Promise<NitroXlsxContent>;
   /**

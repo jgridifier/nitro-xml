@@ -430,7 +430,7 @@ mod tests {
             cells: vec![],
             cell_pos: Default::default(),
             data_validations: vec![],
-            comment_addresses: vec![],
+            notes: vec![],
             hyperlinks: vec![],
             ext_lst: vec![],
             sparkline_groups: vec![],

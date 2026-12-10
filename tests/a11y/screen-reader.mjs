@@ -328,8 +328,8 @@ async function excel(browser, base, r) {
 		};
 		await click('A1');
 		await page.keyboard.press('ArrowDown');
-		const withComment = await waitLive(page, 'xlsx', /^A2, .+, comment$/);
-		r.check('xlsx move to a commented cell says "A2, <value>, comment"', true, withComment);
+		const withComment = await waitLive(page, 'xlsx', /^A2, .+, comment: .+$/);
+		r.check('xlsx move to a commented cell says "A2, <value>, comment: <the note\'s text>"', true, withComment);
 
 		await countLiveWrites(page, 'xlsx');
 		for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');

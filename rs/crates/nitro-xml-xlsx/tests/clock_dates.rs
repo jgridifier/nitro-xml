@@ -258,3 +258,73 @@ fn catches_a_stored_today_keeping_the_day_the_file_was_saved_on_when_it_is_opene
         "open-time calculation is not an edit: an unedited save stays the original file"
     );
 }
+
+/// Sheet1 `A1 =TODAY()`, `B1 =A1+1`; Sheet2 `A1 =Sheet1!B1`, `B1 =Doubled` (a name for `Sheet1!$B$1*2`). Every
+/// cached value is from a day long past, and nothing asks for `fullCalcOnLoad`. `active` is the sheet shown first.
+fn stale_book(active: usize) -> Vec<u8> {
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+    let ns = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let sheet = |cells: &str| {
+        format!(
+            "{head}<worksheet {ns}><sheetData><row r=\"1\">{cells}</row></sheetData></worksheet>"
+        )
+    };
+    let parts = [
+        ("[Content_Types].xml", format!("{head}<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>")),
+        ("_rels/.rels", format!("{head}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{rel}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")),
+        ("xl/workbook.xml", format!("{head}<workbook {ns} xmlns:r=\"{rel}\"><bookViews><workbookView activeTab=\"{active}\"/></bookViews><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Sheet2\" sheetId=\"2\" r:id=\"rId2\"/></sheets><definedNames><definedName name=\"Doubled\">Sheet1!$B$1*2</definedName></definedNames></workbook>")),
+        ("xl/_rels/workbook.xml.rels", format!("{head}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>")),
+        ("xl/worksheets/sheet1.xml", sheet("<c r=\"A1\"><f>TODAY()</f><v>100</v></c><c r=\"B1\"><f>A1+1</f><v>101</v></c>")),
+        ("xl/worksheets/sheet2.xml", sheet("<c r=\"A1\"><f>Sheet1!B1</f><v>101</v></c><c r=\"B1\"><f>Doubled</f><v>202</v></c>")),
+    ];
+    common::zip(&parts)
+}
+
+#[test]
+fn catches_cells_reading_a_clock_cell_keeping_the_value_saved_with_the_file_on_open() {
+    // Catches: open-time calculation replacing only the cell that calls TODAY(), so `=A1+1` beside it, `=Sheet1!B1`
+    // on another sheet and `=Doubled` (a name over that cell) opened showing the day the file was saved while A1
+    // showed today; Excel recalculates everything that reads a volatile cell. Also with the clock cell on a
+    // sheet that is not the one shown first.
+    let (secs, today) = secs_of("5/20/2031", 7, 0);
+    let _pin = pin_clock(secs);
+    let expected = [
+        (0, 0, 0, today),
+        (0, 0, 1, today + 1.0),
+        (1, 0, 0, today + 1.0),
+        (1, 0, 1, (today + 1.0) * 2.0),
+    ];
+    let view = nitro_xml_xlsx::ViewportRect {
+        r0: 0,
+        c0: 0,
+        r1: 10,
+        c1: 10,
+    };
+    for active in [0, 1] {
+        let bytes = stale_book(active);
+        let editor = EditorSession::open(&bytes).expect("open in the editor");
+        let mut viewer = nitro_xml_xlsx::open_first_view(&bytes, view).expect("open in the viewer");
+        viewer.ensure_sheet(1 - active, view).expect("other sheet");
+        for (sheet, row, col, want) in expected {
+            let shown = |cells: &[nitro_xml_xlsx::model::DumpCell]| {
+                cells
+                    .iter()
+                    .find(|c| c.row == row && c.col == col)
+                    .map(|c| c.value.clone())
+            };
+            let viewed = shown(&viewer.sheet(sheet).expect("sheet").cells);
+            assert_eq!(
+                viewed,
+                Some(DumpCellValue::Number(want)),
+                "viewer, sheet {sheet} cell ({row},{col}), first sheet {active}"
+            );
+            let edited = shown(&editor.host().sheet(sheet as u32).expect("sheet").cells);
+            assert_eq!(
+                edited,
+                Some(DumpCellValue::Number(want)),
+                "editor, sheet {sheet} cell ({row},{col}), first sheet {active}"
+            );
+        }
+    }
+}

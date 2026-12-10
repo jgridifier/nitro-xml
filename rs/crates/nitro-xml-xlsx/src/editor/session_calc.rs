@@ -586,15 +586,23 @@ fn is_manual(host: &XlsxHost) -> bool {
 
 /// Whether opening `host` should compute formulas before first paint (#680): the
 /// workbook asks for `fullCalcOnLoad`, a formula cell has no cached value, or a formula
-/// reads the clock (`NOW`, `TODAY`), whose cached value is as old as the file.
+/// reads the clock (`NOW`, `TODAY`), whose cached value is as old as the file. This only decides
+/// whether to calculate; which cells take a new value is the engine's dependency graph.
 pub fn needs_open_calc(host: &XlsxHost) -> bool {
     if host.workbook.full_calc_on_load == Some(true) {
         return true;
     }
+    // A name that reads the clock reaches the cells that use it, so any formula may need the calculation.
+    let name_reads_clock = host
+        .workbook
+        .defined_names
+        .iter()
+        .any(|name| crate::formula::formula_reads_clock(&name.formula));
     host.sheets.iter().any(|sheet| {
         sheet.cells.iter().any(|cell| {
             cell.formula.as_deref().is_some_and(|formula| {
-                matches!(cell.value, DumpCellValue::Null)
+                name_reads_clock
+                    || matches!(cell.value, DumpCellValue::Null)
                     || crate::formula::formula_reads_clock(formula)
             })
         })

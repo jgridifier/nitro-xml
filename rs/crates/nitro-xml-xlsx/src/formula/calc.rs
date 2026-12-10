@@ -512,7 +512,8 @@ impl CalcEngine {
     }
 
     /// Evaluate formula cells that have no cached value, plus formulas that read them, plus the
-    /// formulas that call `NOW` or `TODAY` (their cached value is as old as the file).
+    /// formulas that call `NOW` or `TODAY` and everything that reads those (their cached value is as old
+    /// as the file; see [`Self::clock_cells`]).
     /// Other formulas with a cached value keep it: Excel only recomputes those on open when
     /// the workbook asks for `fullCalcOnLoad` (see [`Self::recalculate_all`]).
     /// Used for open-time calculation (#680); seeds are read off the live grid rather
@@ -534,12 +535,38 @@ impl CalcEngine {
             .enumerate()
             .filter(|(_, node)| {
                 node.alive
-                    && (formula_reads_clock(&node.formula)
-                        || self.cell_scalar(node.sheet, node.row, node.col).is_empty())
+                    && (node.clock || self.cell_scalar(node.sheet, node.row, node.col).is_empty())
             })
             .map(|(id, _)| id as u32)
             .collect();
         self.run(seeds, false);
+    }
+
+    /// Every formula cell, as `(sheet, row, col)`, whose value comes from `NOW` or `TODAY`: the cells that
+    /// call them (directly or through a defined name) and, by the dependency graph, every cell that reads
+    /// one of those, on any sheet, to a fixed point. Their cached values are as old as the file. Needs a
+    /// built graph (after [`Self::recalculate_unvalued`] or [`Self::recalculate_all`]).
+    pub fn clock_cells(&self) -> HashSet<(u32, u32, u32)> {
+        let mut found = InsSet::default();
+        for (id, node) in self.nodes.iter().enumerate() {
+            if node.alive && node.clock {
+                found.insert(id as u32);
+            }
+        }
+        let mut at = 0;
+        while at < found.order.len() {
+            let node = &self.nodes[found.order[at] as usize];
+            at += 1;
+            self.reverse
+                .dependents(node.sheet, &cell_range(node.row, node.col), &mut found);
+        }
+        found
+            .order
+            .iter()
+            .map(|id| &self.nodes[*id as usize])
+            .filter(|node| node.alive)
+            .map(|node| (node.sheet, node.row, node.col))
+            .collect()
     }
 
     /// Recalculate formulas that read `changes`, plus every volatile formula.
@@ -1047,6 +1074,7 @@ impl CalcEngine {
                 node.deps = info.deps;
                 node.dynamic_deps = info.dynamic_deps;
                 node.volatile = info.volatile;
+                node.clock = info.clock;
                 node.unsupported = info.unsupported;
                 node.has_call = info.has_call;
             }

@@ -74,12 +74,18 @@ pub struct FirstView {
     /// lazy loader materialises so a formula without a cached value paints its computed
     /// value instead of blank (#680). `None` until the first window is checked.
     open_calc: Option<OpenCalc>,
+    /// Whether anything in the workbook calls `NOW` or `TODAY`, found once, on first need (see
+    /// [`FirstView::reads_clock`]).
+    clock_scan: Option<bool>,
 }
 
 /// Values the formula engine computed on open (#680), for viewer windows to paint.
 struct OpenCalc {
     /// Computed value per formula cell.
     values: HashMap<(u32, u32, u32), DumpCellValue>,
+    /// Formula cells that read `NOW` or `TODAY`, or read a cell that does, on any sheet: their cached
+    /// values are as old as the file, so they take the computed value.
+    clock: HashSet<(u32, u32, u32)>,
     /// True when the workbook asks for `fullCalcOnLoad`: every formula cell takes its
     /// computed value, not only cells without a cached value.
     full: bool,
@@ -113,6 +119,7 @@ pub fn open_first_view(bytes: &[u8], view: ViewportRect) -> Result<FirstView, St
         truncated: vec![false; n],
         tail_complete: vec![false; n],
         open_calc: None,
+        clock_scan: None,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -147,6 +154,7 @@ pub fn open_first_view_arc(bytes: Arc<[u8]>, view: ViewportRect) -> Result<First
         truncated: vec![false; n],
         tail_complete: vec![false; n],
         open_calc: None,
+        clock_scan: None,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -221,6 +229,7 @@ pub fn open_first_view_range(
         truncated: vec![false; n],
         tail_complete: vec![false; n],
         open_calc: None,
+        clock_scan: None,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -371,6 +380,7 @@ impl FirstView {
             return;
         }
         let mut values = HashMap::new();
+        let mut clock = HashSet::new();
         // The formula engine needs the whole package; a range source reads it here, explicitly.
         let loaded = self
             .source
@@ -382,24 +392,74 @@ impl FirstView {
             } else {
                 engine.recalculate_unvalued();
             }
+            clock = engine.clock_cells();
             for cell in engine.export_calculated() {
                 if cell.has_formula {
                     values.insert((cell.sheet, cell.row, cell.col), cell.value);
                 }
             }
         }
-        self.open_calc = Some(OpenCalc { values, full });
+        self.open_calc = Some(OpenCalc {
+            values,
+            clock,
+            full,
+        });
+    }
+
+    /// Whether a defined name or a worksheet calls `NOW` or `TODAY`. Decides only whether the engine
+    /// runs on open; which cells take a new value is the engine's dependency graph. The worksheets are
+    /// streamed through a package of their own (the viewer's touched-part lists stay as the window left
+    /// them) and the answer is kept. A part that cannot be read answers yes, so the engine decides.
+    fn reads_clock(&mut self) -> bool {
+        if let Some(known) = self.clock_scan {
+            return known;
+        }
+        let in_names = self
+            .workbook
+            .defined_names
+            .iter()
+            .any(|name| crate::formula::formula_reads_clock(&name.formula));
+        let known = in_names || self.worksheets_mention_clock();
+        self.clock_scan = Some(known);
+        known
+    }
+
+    fn worksheets_mention_clock(&self) -> bool {
+        let Ok(mut pkg) = self.source.open() else {
+            return true;
+        };
+        for stub in &self.workbook.sheets {
+            let Some(part) = stub.part_name.as_deref() else {
+                continue;
+            };
+            let mut carry: Vec<u8> = Vec::new();
+            let mut found = false;
+            let streamed = pkg.stream_part(part, |chunk| {
+                let mut window = std::mem::take(&mut carry);
+                window.extend_from_slice(chunk);
+                found = mentions_clock_call(&window);
+                let keep = window.len().saturating_sub(CLOCK_CALL_CARRY);
+                carry = window.split_off(keep);
+                !found
+            });
+            match streamed {
+                Ok(_) if found => return true,
+                Ok(_) => {}
+                Err(_) => return true,
+            }
+        }
+        false
     }
 
     /// Overwrite formula-cell values in the stored window for `sheet` with open-time
     /// computed values (#680).
     fn apply_open_calc(&mut self, sheet: usize) {
-        let has_unvalued = self
-            .sheets
-            .get(sheet)
-            .and_then(|s| s.as_ref())
-            .is_some_and(|ws| ws.cells.iter().any(needs_open_value));
-        self.ensure_open_calc(has_unvalued);
+        let window = self.sheets.get(sheet).and_then(|s| s.as_ref());
+        let has_unvalued = window.is_some_and(|ws| ws.cells.iter().any(needs_open_value));
+        let has_formula = window.is_some_and(|ws| ws.cells.iter().any(|c| c.formula.is_some()));
+        let wanted =
+            has_unvalued || (has_formula && self.open_calc.is_none() && self.reads_clock());
+        self.ensure_open_calc(wanted);
         let Some(cache) = self.open_calc.as_ref() else {
             return;
         };
@@ -417,7 +477,13 @@ impl FirstView {
             .iter()
             .flatten()
             .any(|ws| ws.cells.iter().any(needs_open_value));
-        self.ensure_open_calc(has_unvalued);
+        let has_formula = sheets
+            .iter()
+            .flatten()
+            .any(|ws| ws.cells.iter().any(|c| c.formula.is_some()));
+        let wanted =
+            has_unvalued || (has_formula && self.open_calc.is_none() && self.reads_clock());
+        self.ensure_open_calc(wanted);
         let Some(cache) = self.open_calc.as_ref() else {
             return;
         };
@@ -641,18 +707,27 @@ fn apply_open_calc_values(cache: &OpenCalc, sheet: u32, ws: &mut ActiveWorksheet
         let Some(computed) = cache.values.get(&(sheet, cell.row, cell.col)) else {
             continue;
         };
-        if cache.full || needs_open_value(cell) {
+        if cache.full
+            || needs_open_value(cell)
+            || cache.clock.contains(&(sheet, cell.row, cell.col))
+        {
             cell.value = computed.clone();
         }
     }
 }
 
-/// A formula whose stored value cannot be shown as it is: it has none, or it reads the clock and
-/// the stored one is as old as the file.
+/// A formula that has no stored value, so it cannot be shown as it is.
 fn needs_open_value(cell: &crate::model::DumpCell) -> bool {
-    cell.formula.as_deref().is_some_and(|formula| {
-        matches!(cell.value, DumpCellValue::Null) || crate::formula::formula_reads_clock(formula)
-    })
+    cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null)
+}
+
+/// How many trailing bytes of a chunk are kept, so a call split across two chunks is still seen.
+const CLOCK_CALL_CARRY: usize = 5;
+
+/// Whether `bytes` holds `NOW(` or `TODAY(`, in any case. A prefilter: a false hit only costs an engine run.
+fn mentions_clock_call(bytes: &[u8]) -> bool {
+    bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"now("))
+        || bytes.windows(6).any(|w| w.eq_ignore_ascii_case(b"today("))
 }
 
 fn expand_view(view: ViewportRect) -> ViewportRect {

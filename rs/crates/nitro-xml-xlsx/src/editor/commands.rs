@@ -194,6 +194,52 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
             return MappedCommand::Unmapped
         }
+        // Insert / Edit Note open the loader's note box, whose commit sends `setNote`.
+        "review.new-note" | "review.edit-note" => return MappedCommand::Unmapped,
+        "review.delete-note" => {
+            return op(
+                "deleteNote",
+                json!({ "sheet": target.sheet, "range": format_address(&CellAddress { row: target.row, col: target.col }) }),
+                false,
+                "Delete Note",
+            );
+        }
+        // Clear > Clear Comments and Notes: the notes of the selection, nothing to do without one.
+        "home.clear-comments" => {
+            let any = host.sheet(target.sheet).is_ok_and(|s| {
+                parse_range(&target.range).is_some_and(|r| {
+                    s.notes.iter().any(|n| {
+                        (r.start.row..=r.end.row).contains(&n.row)
+                            && (r.start.col..=r.end.col).contains(&n.col)
+                    })
+                })
+            });
+            if !any {
+                return MappedCommand::Unmapped;
+            }
+            return op(
+                "deleteNote",
+                json!({ "sheet": target.sheet, "range": target.range }),
+                false,
+                "Clear Comments and Notes",
+            );
+        }
+        "review.toggle-note" => {
+            return op(
+                "showNote",
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col, "show": "toggle" }),
+                false,
+                "Show/Hide Note",
+            );
+        }
+        "review.show-all-notes" => {
+            return op(
+                "showAllNotes",
+                json!({ "sheet": target.sheet, "show": "toggle" }),
+                false,
+                "Show All Notes",
+            );
+        }
         "home.clear-contents" => {
             return op(
                 "setCellInput",

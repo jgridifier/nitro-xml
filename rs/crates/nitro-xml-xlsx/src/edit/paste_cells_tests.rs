@@ -17,7 +17,7 @@ fn session() -> (Vec<u8>, EditorSession) {
     sheet.conditional_formats.clear();
     sheet.data_validations.clear();
     sheet.hyperlinks.clear();
-    sheet.comment_addresses.clear();
+    sheet.notes.clear();
     sheet.drawings.clear();
     sheet.merges.clear();
     (bytes, s)

@@ -116,7 +116,7 @@ export async function runXlsxContextMenuChecks() {
 		const c4 = await cellPoint(page, 2, 3);
 		let m = await rightClick(c4);
 		check(!!m && m.role === 'menu' && m.label === 'Cell', `right-click on a cell: menu ${JSON.stringify(m)}`);
-		const want = ['Cut', 'Copy', 'Paste', 'Insert…', 'Delete…', 'Clear Contents', 'Filter', 'Sort', 'Insert Chart', 'Format Cells…'];
+		const want = ['Cut', 'Copy', 'Paste', 'Insert…', 'Delete…', 'Clear Contents', 'Filter', 'Sort', 'Insert Chart', 'Insert Note', 'Format Cells…'];
 		check(m && JSON.stringify(m.rows.map((r) => r.label)) === JSON.stringify(want), `cell menu rows: ${m && m.rows.map((r) => r.label)}`);
 		check(m && m.rows.every((r) => !r.disabled), `cell menu has a disabled row: ${m && JSON.stringify(m.rows.filter((r) => r.disabled))}`);
 		check((await selection(page)) === 'C4', `right-click outside the selection did not select C4: ${await selection(page)}`);

@@ -286,6 +286,11 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("chart.type-line", "Change to Line Chart", None, true),
     chrome_cmd!("chart.type-pie", "Change to Pie Chart", None, true),
     chrome_cmd!("review.new-comment", "New comment", None, true),
+    chrome_cmd!("review.new-note", "New Note", Some("Shift+F2"), true),
+    chrome_cmd!("review.edit-note", "Edit Note", None, true),
+    chrome_cmd!("review.delete-note", "Delete Note", None, true),
+    chrome_cmd!("review.toggle-note", "Show/Hide Note", None, true),
+    chrome_cmd!("review.show-all-notes", "Show All Notes", None, true),
     chrome_cmd!("formulas.calculate-now", "Calculate Now", None, true),
 ];
 
@@ -573,6 +578,11 @@ mod tests {
             "chart.type-line",
             "chart.type-pie",
             "review.new-comment",
+            "review.new-note",
+            "review.edit-note",
+            "review.delete-note",
+            "review.toggle-note",
+            "review.show-all-notes",
             "formulas.calculate-now",
         ];
         for id in js_ids {

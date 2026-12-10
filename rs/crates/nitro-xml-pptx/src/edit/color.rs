@@ -13,6 +13,8 @@
 use nitro_xml_opc::edit::EditError;
 use serde_json::Value;
 
+use super::line_end::LineEnd;
+
 /// `stroke_color` value for "No Outline".
 pub const NO_LINE: &str = "none";
 const SCHEME_PREFIX: &str = "scheme:";
@@ -59,6 +61,9 @@ pub struct ColorArgs {
     /// Outline weight in CSS px (the editor's unit; 1 pt = 4/3 px).
     pub weight_px: Option<f64>,
     pub dash: Option<String>,
+    /// Shape Outline > Arrows: the start (`head`) and end (`tail`) of a line.
+    pub head_end: Option<LineEnd>,
+    pub tail_end: Option<LineEnd>,
 }
 
 /// Which arguments a command takes.
@@ -68,6 +73,7 @@ pub struct Accepts {
     pub weight: bool,
     pub dash: bool,
     pub paint: bool,
+    pub arrows: bool,
 }
 
 pub const FONT_COLOR: Accepts = Accepts {
@@ -75,24 +81,28 @@ pub const FONT_COLOR: Accepts = Accepts {
     weight: false,
     dash: false,
     paint: true,
+    arrows: false,
 };
 pub const SHAPE_FILL: Accepts = Accepts {
     none: true,
     weight: false,
     dash: false,
     paint: true,
+    arrows: false,
 };
 pub const SHAPE_OUTLINE: Accepts = Accepts {
     none: true,
     weight: true,
     dash: true,
     paint: true,
+    arrows: true,
 };
 pub const SHAPE_DASH: Accepts = Accepts {
     none: false,
     weight: false,
     dash: true,
     paint: false,
+    arrows: false,
 };
 
 fn refuse(cmd: &str, what: &str) -> EditError {
@@ -169,6 +179,7 @@ pub fn parse(cmd: &str, args: &Value, accepts: Accepts) -> Result<Option<ColorAr
             "none" => accepts.paint && accepts.none,
             "weight" => accepts.weight,
             "dash" => accepts.dash,
+            "arrows" => accepts.arrows,
             _ => false,
         };
         if !known {
@@ -233,6 +244,17 @@ pub fn parse(cmd: &str, args: &Value, accepts: Accepts) -> Result<Option<ColorAr
             .filter(|d| DASH_PRESETS.contains(d))
             .ok_or_else(|| refuse(cmd, "dash is not a preset dash type"))?;
         out.dash = Some(dash.to_owned());
+    }
+    if let Some(v) = obj.get("arrows") {
+        let ends = v
+            .as_object()
+            .filter(|m| !m.is_empty() && m.keys().all(|k| k == "head" || k == "tail"))
+            .ok_or_else(|| refuse(cmd, "arrows must give a head and/or tail arrowhead"))?;
+        for (key, slot) in [("head", &mut out.head_end), ("tail", &mut out.tail_end)] {
+            if let Some(end) = ends.get(key) {
+                *slot = Some(LineEnd::parse(&format!("arrows.{key}"), end)?);
+            }
+        }
     }
     Ok(Some(out))
 }

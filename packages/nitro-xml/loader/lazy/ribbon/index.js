@@ -247,9 +247,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync() }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
-  const place = (kind, now) => {
+  const place = (kind, now, ends) => {
     cancelPlace && cancelPlace();
-    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now);
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now, ends);
   };
 
   // ---- injected rules for the viewer's shadow root ----
@@ -275,7 +275,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   const shapes =
     o.format === "pptx" && edit && full
-      ? attachShapeGallery({ root, el: o.el, place: (kind, now) => place(kind, now), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
   const tablePick =
@@ -775,7 +775,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     pickers && pickers.close();
     layouts && layouts.close();
-    tables && tables.close();
+    tablePick && tablePick.close();
     shapes && shapes.close();
     tablePick && tablePick.close();
     fontList && fontList.close();
@@ -971,7 +971,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     dropdown(false);
     pickers && pickers.close();
     layouts && layouts.close();
-    tables && tables.close();
+    tablePick && tablePick.close();
     shapes && shapes.close();
     tablePick && tablePick.close();
     fontList && fontList.close();
@@ -1794,7 +1794,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       fontBoxes && fontBoxes.destroy();
       fontList && fontList.destroy();
       shapes && shapes.destroy();
-      tables && tables.destroy();
+      tablePick && tablePick.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
       tablePick && tablePick.destroy();

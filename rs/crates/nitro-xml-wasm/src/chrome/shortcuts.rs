@@ -319,8 +319,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &["Shift+F2"],
-        label: "New comment",
-        command: Some("review.new-comment"),
+        label: "New note",
+        command: Some("review.new-note"),
         arg: None,
         action: None,
         global: false,

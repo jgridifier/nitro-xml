@@ -38,7 +38,9 @@ use super::cells::{
     base_style_id, ensure_cell, get_cell, host_mut, prune_cell, refuse_in_pivot, set_style_id,
     write_input,
 };
-use super::host::{validation_from_snap, validation_to_snap, CfCopyRecord, XlsxHost, DV_PART};
+use super::host::{
+    validation_from_snap, validation_to_snap, CfCopyRecord, XlsxHost, DV_PART, NOTES_PART,
+};
 use super::move_cells::{overlap, range_of, rect_of, subtract, MoveRect, Rect};
 use super::move_cells_cfdv::copied_cf_cross;
 use super::shift_cells::apply_moved;
@@ -493,6 +495,13 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
             parts: vec![DV_PART.to_owned()],
         });
     }
+    // A paste copies the notes of the copied cells and replaces the ones it lands on: the sheet's notes are snapshotted.
+    if plan.mode == PasteMode::All {
+        scopes.push(EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![NOTES_PART.to_owned()],
+        });
+    }
     Ok((kind, scopes))
 }
 
@@ -694,10 +703,40 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             "You can't paste here: the copied cells have conditional formatting and the selection holds too many copies of them. Select fewer cells.",
         ));
     }
+    // Paste (not Paste Formatting) copies the notes of the copied cells. Every copy is planned before the first cell is
+    // written, so a refusal (a threaded comment) changes nothing and the source is read before any tile lands on it.
+    let mut note_copies = Vec::new();
+    if plan.mode == PasteMode::All {
+        for i in 0..down {
+            for j in 0..across {
+                let tile = plan.tile(i, j);
+                let copies = super::notes::plan_paste(
+                    host,
+                    tile.clip.sheet,
+                    (tile.clip.row, tile.clip.col),
+                    tile.sheet,
+                    (tile.row, tile.col),
+                    tile.clip.height(),
+                    tile.clip.width(),
+                )?;
+                note_copies.push((tile, copies));
+            }
+        }
+    }
     for i in 0..down {
         for j in 0..across {
             paste_one(host, &plan.tile(i, j))?;
         }
+    }
+    for (tile, copies) in note_copies {
+        super::notes::apply_paste(
+            host,
+            tile.sheet,
+            (tile.row, tile.col),
+            tile.clip.height(),
+            tile.clip.width(),
+            copies,
+        )?;
     }
     host.dirty_sheets.insert(plan.sheet);
     host.styles_dirty = true;

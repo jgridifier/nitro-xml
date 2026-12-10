@@ -45,6 +45,40 @@
     }
   },
   "$defs": {
+    "lineEnd": {
+      "description": "An arrowhead (a:headEnd at a line's start, a:tailEnd at its end). A field left out keeps the line's value.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "none",
+            "triangle",
+            "stealth",
+            "diamond",
+            "oval",
+            "arrow"
+          ]
+        },
+        "w": {
+          "type": "string",
+          "enum": [
+            "sm",
+            "med",
+            "lg"
+          ]
+        },
+        "len": {
+          "type": "string",
+          "enum": [
+            "sm",
+            "med",
+            "lg"
+          ]
+        }
+      }
+    },
     "op": {
       "type": "object",
       "required": [
@@ -720,6 +754,14 @@
               },
               "rotation": {
                 "type": "number"
+              },
+              "flipH": {
+                "type": "boolean",
+                "description": "a:xfrm/@flipH: a line starts at the frame's right edge."
+              },
+              "flipV": {
+                "type": "boolean",
+                "description": "a:xfrm/@flipV: a line starts at the frame's bottom edge."
               }
             }
           }
@@ -808,6 +850,20 @@
               },
               "id": {
                 "type": "string"
+              },
+              "flipH": {
+                "type": "boolean",
+                "description": "A line drawn right to left starts at the frame's right edge (a:xfrm/@flipH)."
+              },
+              "flipV": {
+                "type": "boolean",
+                "description": "A line drawn bottom to top starts at the frame's bottom edge (a:xfrm/@flipV)."
+              },
+              "headEnd": {
+                "$ref": "#/$defs/lineEnd"
+              },
+              "tailEnd": {
+                "$ref": "#/$defs/lineEnd"
               }
             }
           }
@@ -1143,6 +1199,12 @@
               },
               "strokeWidth": {
                 "type": "number"
+              },
+              "headEnd": {
+                "$ref": "#/$defs/lineEnd"
+              },
+              "tailEnd": {
+                "$ref": "#/$defs/lineEnd"
               }
             }
           }

@@ -979,6 +979,14 @@ impl PptxCommandSurface {
                     if let Some(dash) = chosen.dash {
                         patch["strokeDash"] = json!(dash);
                     }
+                    for (key, end) in [("headEnd", chosen.head_end), ("tailEnd", chosen.tail_end)] {
+                        if let Some(end) = end {
+                            patch[key] =
+                                serde_json::to_value(end).map_err(|e| EditError::Other {
+                                    message: format!("{id}: {key}: {e}"),
+                                })?;
+                        }
+                    }
                     return self.run_shape_op("setShapeLine", &patch, session);
                 }
                 let already = session
@@ -1195,8 +1203,9 @@ impl PptxCommandSurface {
                     "height": height,
                     "id": id,
                 });
-                // A line drawn right to left or bottom to top: the frame plus which corner it starts at.
-                for key in ["flipH", "flipV"] {
+                // A line drawn right to left or bottom to top: the frame plus which corner it starts at. An Arrow
+                // or Double Arrow carries its arrowheads.
+                for key in ["flipH", "flipV", "headEnd", "tailEnd"] {
                     if let (Some(flag), Some(map)) = (args.get(key), op_args.as_object_mut()) {
                         map.insert(key.to_owned(), flag.clone());
                     }

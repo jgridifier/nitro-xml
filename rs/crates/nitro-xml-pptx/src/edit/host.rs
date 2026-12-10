@@ -149,7 +149,7 @@ pub struct TextStylePatch<'a> {
 }
 
 /// A new shape appended at the front of the slide (z-order end).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct NewShape<'a> {
     pub shape_type: &'a str,
     pub x: f64,
@@ -160,6 +160,9 @@ pub struct NewShape<'a> {
     /// A line drawn right to left or bottom to top starts at the frame's opposite corner.
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
+    /// Arrowheads of an inserted line (PowerPoint's Arrow and Double Arrow). Ignored for shapes that are not lines.
+    pub head_end: Option<super::line_end::LineEnd>,
+    pub tail_end: Option<super::line_end::LineEnd>,
 }
 
 /// One slide's editable element list (layout/master decorations are not included).
@@ -279,6 +282,12 @@ pub struct EditableElement {
     /// Authored `a:ln/a:prstDash/@val` (`dash`). Omitted when the line is solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_dash: Option<String>,
+    /// Arrowhead at the start (`a:ln/a:headEnd`) and end (`a:ln/a:tailEnd`) of a line, as edited this session. Fields left
+    /// `None` keep what the file has. Omitted when unset so an unedited host snapshot keeps its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_end: Option<super::line_end::LineEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_end: Option<super::line_end::LineEnd>,
     #[serde(default)]
     pub children: Vec<EditableElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -409,6 +418,8 @@ impl EditableElement {
             stroke_color: None,
             stroke_width: None,
             stroke_dash: None,
+            head_end: None,
+            tail_end: None,
             children: Vec::new(),
             shape_type: None,
             placeholder: None,
@@ -714,6 +725,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_color: None,
         stroke_width: None,
         stroke_dash: None,
+        head_end: None,
+        tail_end: None,
         children: el
             .children
             .as_ref()
@@ -1085,6 +1098,8 @@ impl PptxHost {
                 Some(shapes::DEFAULT_LINE_WIDTH_PX),
                 None,
             );
+            el.head_end = shape.head_end;
+            el.tail_end = shape.tail_end;
         } else {
             // ElementFactory default solid fill.
             el.patch_fill(
@@ -1379,6 +1394,35 @@ impl PptxHost {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
         slide.elements[idx].patch_fill(color, mode);
+        self.touch(slide_index)
+    }
+
+    /// Edit a line's arrowheads. `head` is the start of the line, `tail` its end; a field of either left `None` keeps
+    /// what the line has. Refused for a shape that is not a line or connector, as PowerPoint disables Arrows there.
+    pub fn set_line_ends(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        head: Option<&super::line_end::LineEnd>,
+        tail: Option<&super::line_end::LineEnd>,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        let idx = Self::resolve_index(slide, element_id, element_index)?;
+        let el = &mut slide.elements[idx];
+        let is_line =
+            el.type_ == "connector" || crate::render::is_open_line_preset(el.shape_type.as_deref());
+        if !is_line {
+            return Err(format!(
+                "arrowheads apply to lines and connectors, and {} is not one",
+                el.id
+            ));
+        }
+        for (slot, patch) in [(&mut el.head_end, head), (&mut el.tail_end, tail)] {
+            if let Some(patch) = patch {
+                slot.get_or_insert_with(Default::default).merge(patch);
+            }
+        }
         self.touch(slide_index)
     }
 

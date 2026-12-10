@@ -325,8 +325,13 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
 | insert.table | Create a table | — | no |
+| review.delete-note | Delete Note | — | no |
+| review.edit-note | Edit Note | — | no |
 | review.new-comment | New comment | — | no |
+| review.new-note | New Note | — | no |
 | review.protect-sheet | Protect Sheet | — | no |
+| review.show-all-notes | Show All Notes | — | no |
+| review.toggle-note | Show/Hide Note | — | no |
 | sheet.delete | Delete Sheet | — | no |
 | sheet.hide | Hide Sheet | — | no |
 | sheet.insert | Insert Sheet | — | no |

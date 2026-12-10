@@ -1356,6 +1356,8 @@ mod tests {
                 width: 160.0,
                 height: 80.0,
                 id: Some("rect-b"),
+                flip_horizontal: false,
+                flip_vertical: false,
             },
         )
         .expect("shape");
@@ -2668,5 +2670,133 @@ mod paste_tests {
                 "{what} changed the slide"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod line_save_tests {
+    use super::*;
+    use crate::edit::host::{GeometryPatch, NewShape, PptxHost};
+
+    const LINES_DECK: &[u8] =
+        include_bytes!("../../../../../fixtures/real/pptx/python-pptx-test_slides.pptx");
+
+    fn slide_part(bytes: &[u8], path: &str) -> String {
+        let mut pkg = Package::open(bytes).expect("package");
+        pkg.text(path)
+            .expect("read")
+            .expect("slide part")
+            .to_owned()
+    }
+
+    fn connectors(xml: &str) -> Vec<&str> {
+        xml.match_indices("<p:cxnSp>")
+            .map(|(at, _)| {
+                let end = xml[at..].find("</p:cxnSp>").expect("cxnSp end");
+                &xml[at..at + end + "</p:cxnSp>".len()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn catches_untouched_deck_line_rewritten_when_a_neighbour_is_edited() {
+        // Catches: saving a slide re-deriving a connector's xfrm (rot, flipH, flipV) from the editor model, so a
+        // line nobody touched changes bytes (or loses its flip) when another shape on the slide is moved.
+        // Slide 1 of this deck ends in a horizontal straightConnector1 (cy = 0) at the top level.
+        let mut host = PptxHost::open(LINES_DECK).expect("open");
+        let path = host.slides[0].path.clone();
+        let before = slide_part(LINES_DECK, &path);
+        let originals = connectors(&before);
+        assert_eq!(originals.len(), 1, "fixture lost its connector");
+        let neighbour = host.slides[0]
+            .elements
+            .iter()
+            .find(|el| el.type_ == "shape" || el.type_ == "text")
+            .expect("a neighbouring shape")
+            .id
+            .clone();
+        host.patch_geometry(
+            0,
+            Some(&neighbour),
+            None,
+            GeometryPatch {
+                x: Some(40.0),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("move neighbour");
+        let saved = save_pptx(&host, LINES_DECK).expect("save");
+        let after = slide_part(&saved, &path);
+        assert_ne!(after, before, "the neighbour's move was not saved");
+        assert_eq!(
+            connectors(&after),
+            originals,
+            "the untouched line changed on save"
+        );
+    }
+
+    #[test]
+    fn catches_line_flips_dropped_or_stuck_on_save() {
+        // Catches: an end-point drag that turns a line onto the other diagonal saving the new frame without its
+        // flips (the line reopens on the old diagonal), and a flip that can never be switched back off.
+        let mut host = PptxHost::open(LINES_DECK).expect("open");
+        let path = host.slides[0].path.clone();
+        host.add_shape(
+            0,
+            NewShape {
+                shape_type: "line",
+                x: 100.0,
+                y: 60.0,
+                width: 200.0,
+                height: 0.0,
+                id: Some("drawn-line"),
+                flip_horizontal: true,
+                flip_vertical: false,
+            },
+        )
+        .expect("add line");
+        let saved = save_pptx(&host, LINES_DECK).expect("save");
+        let xml = slide_part(&saved, &path);
+        let drawn = xml
+            .split("<p:sp>")
+            .find(|sp| sp.contains("prst=\"line\""))
+            .expect("the drawn line");
+        assert!(drawn.contains("flipH=\"1\""), "{drawn}");
+        assert!(!drawn.contains("flipV"), "{drawn}");
+        let fill_at = drawn.find("<a:noFill/>").expect("a line has no fill");
+        assert!(
+            fill_at < drawn.find("<a:ln").expect("an outline"),
+            "{drawn}"
+        );
+        assert!(drawn.contains("w=\"12700\""), "{drawn}");
+        let reopened = PptxHost::open(&saved).expect("reopen");
+        let line = reopened.slides[0]
+            .elements
+            .iter()
+            .find(|el| el.shape_type.as_deref() == Some("line"))
+            .expect("line");
+        assert!(line.flip_horizontal && !line.flip_vertical);
+        // Turn it onto the other diagonal and then upright again: the flips follow each save.
+        host.patch_geometry(
+            0,
+            Some("drawn-line"),
+            None,
+            GeometryPatch {
+                height: Some(80.0),
+                flip_horizontal: Some(false),
+                flip_vertical: Some(true),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("turn");
+        let xml = slide_part(&save_pptx(&host, LINES_DECK).expect("save"), &path);
+        let turned = xml
+            .split("<p:sp>")
+            .find(|sp| sp.contains("prst=\"line\""))
+            .expect("the turned line");
+        assert!(
+            turned.contains("flipV=\"1\"") && !turned.contains("flipH"),
+            "{turned}"
+        );
     }
 }

@@ -440,12 +440,24 @@ impl PptxState {
             return self.paste_format();
         }
         self.ensure_shape_if_needed(id);
-        // While text is edited the spacing goes to the paragraph with the caret, as PowerPoint applies it to the
-        // paragraphs of the selection; with a shape selected it goes to all of them.
-        if id == "home.line-spacing" && font_args.get("spacing").is_some() {
-            if let Some(paragraph) = self.caret_paragraph() {
-                font_args["paragraph"] = Value::from(paragraph);
+        // The table model keeps a cell's text flat: Bold, alignment, lists, font and the like have nowhere to go.
+        // Refuse them out loud rather than failing on a missing text body (before any text range is looked up).
+        if TABLE_TEXT_COMMANDS.contains(&id) && self.selected_table().is_some() {
+            return Ok(OfficeEffect::Refused {
+                code: "table_cell_format".to_owned(),
+                message: "Formatting text in a table cell isn't supported here yet.".to_owned(),
+            });
+        }
+        // While text is edited and the loader did not say where (`@at`), a paragraph command goes to the paragraph
+        // with the caret; with a shape selected it goes to all of them.
+        if at.is_none() && id == "home.line-spacing" && font_args.get("spacing").is_some() {
+            if let Some((from, to)) = self.touched_paragraphs() {
+                font_args["fromParagraph"] = Value::from(from);
+                font_args["toParagraph"] = Value::from(to);
             }
+        }
+        if let Some(at) = at {
+            self.remember_ribbon_selection(id, at)?;
         }
         let font_args = match at {
             Some(at) => {
@@ -465,14 +477,6 @@ impl PptxState {
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
             return self.clipboard_command(id, text_mode);
         }
-        // The table model keeps a cell's text flat: Bold, alignment, lists, font and the like have nowhere to go.
-        // Refuse them out loud rather than failing on a missing text body.
-        if TABLE_TEXT_COMMANDS.contains(&id) && self.selected_table().is_some() {
-            return Ok(OfficeEffect::Refused {
-                code: "table_cell_format".to_owned(),
-                message: "Formatting text in a table cell isn't supported here yet.".to_owned(),
-            });
-        }
         let history_move = matches!(id, "edit.undo" | "edit.redo");
         if !history_move {
             self.cell_redo.clear();
@@ -491,9 +495,29 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
+    /// A command named by `home.indent@at:<from>:<to>` acts on a text range of the caret's shape: the ribbon's
+    /// paragraph state follows that range until the caret moves off its ends.
+    fn remember_ribbon_selection(&mut self, id: &str, at: &str) -> Result<(), String> {
+        let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let (from, to): (usize, usize) = (
+            from.parse().map_err(|_| bad())?,
+            to.parse().map_err(|_| bad())?,
+        );
+        let shape_id = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.selection.primary_id())
+            .map(str::to_owned);
+        self.ribbon_selection =
+            shape_id.map(|shape_id| crate::pptx::PptxRibbonSelection { shape_id, from, to });
+        Ok(())
+    }
+
     /// The range a command named by `home.indent@at:<from>:<to>` acts on (offsets into the selected shape's flat text,
     /// paragraphs joined by `\n`): the paragraphs they touch for a paragraph command, the characters themselves for a
-    /// character format. A malformed or out-of-range pair is refused.
+    /// character format. A character format with only a caret acts on the word the caret is inside, else on the next
+    /// typed text (`caretAt`). A malformed or out-of-range pair is refused.
     fn text_range_args(&self, id: &str, at: &str) -> Result<Value, String> {
         let characters = matches!(
             id,
@@ -521,6 +545,9 @@ impl PptxState {
                     | "home.align-center"
                     | "home.align-right"
                     | "home.align-justify"
+                    | "home.bullets"
+                    | "home.numbering"
+                    | "home.line-spacing"
             )
         {
             return Err(format!("{id} does not take a text range"));
@@ -548,6 +575,13 @@ impl PptxState {
                 "{id}@at:{at}: the shape's text has {} code points",
                 flat.len()
             ));
+        }
+        if characters && from == to {
+            let flat: String = flat.iter().collect();
+            return Ok(match crate::word_nav::word_around_caret(&flat, from) {
+                Some((start, end)) => serde_json::json!({ "rangeFrom": start, "rangeTo": end }),
+                None => serde_json::json!({ "caretAt": from }),
+            });
         }
         if characters {
             return Ok(serde_json::json!({ "rangeFrom": from, "rangeTo": to }));
@@ -653,9 +687,12 @@ impl PptxState {
         }
     }
 
-    /// The paragraph the text caret is in, while the selected shape's text is being edited: the count of paragraph
-    /// breaks before the caret in the shape's flat text. `None` when no text is being edited in the selected shape.
-    fn caret_paragraph(&self) -> Option<u32> {
+    /// The paragraphs `(from, to)` the caret or the text selection touches, while the selected shape's text is being
+    /// edited: the count of paragraph breaks before each end of the range in the shape's flat text. The selection is
+    /// the range the loader last reported (`pptx-sel-state`, or the `@at` of the last format command) while the caret
+    /// is still at one of its ends, else just the caret. `None` when no text is being edited in the selected shape
+    /// (the shape itself is selected: every paragraph).
+    pub(crate) fn touched_paragraphs(&self) -> Option<(u32, u32)> {
         if !self.text_edit {
             return None;
         }
@@ -665,12 +702,20 @@ impl PptxState {
             return None;
         }
         let text = self.shape_text_on_slide(edit.selection.slide_index, &caret.shape_id)?;
-        let breaks = text
-            .chars()
-            .take(caret.offset)
-            .filter(|c| *c == '\n')
-            .count();
-        u32::try_from(breaks).ok()
+        let (from, to) = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let paragraph = |offset: usize| {
+            let breaks = text.chars().take(offset).filter(|c| *c == '\n').count();
+            u32::try_from(breaks).ok()
+        };
+        Some((paragraph(from)?, paragraph(to)?))
     }
 
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
@@ -1431,7 +1476,8 @@ impl PptxState {
                 edit.session.history.merge_last_into_previous();
             }
         }
-        if split_cell_id(&id).is_some() {
+        let in_cell = split_cell_id(&id).is_some();
+        if in_cell {
             let before = crate::pptx::PptxTextCaret {
                 shape_id: id_for_caret.clone(),
                 offset: caret_cp,
@@ -1442,6 +1488,15 @@ impl PptxState {
             };
             self.mark_cell_edit(before, after, continues);
         }
+        // A character format held for the caret (Ctrl+B at a word edge) goes on the text just typed, in the same undo
+        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there. A table
+        // cell's text is written through its own path, which holds no format: the held format is dropped.
+        if kind == "ins" && !is_enter && !in_cell {
+            self.format_typed_text(slide, &id_for_caret, caret_cp, new_cp)?;
+        } else if let Some(edit) = self.edit.as_mut() {
+            edit.commands.caret_moved_to(&id_for_caret, new_cp);
+        }
+        self.ribbon_selection = None;
         self.text_caret = Some(crate::pptx::PptxTextCaret {
             shape_id: id_for_caret,
             offset: new_cp,
@@ -1453,6 +1508,37 @@ impl PptxState {
             done_len: self.done_len().unwrap_or(0),
         });
         Ok(true)
+    }
+
+    /// Text was typed at `from..to` of shape `id`: when a character format is held for that caret (Ctrl+B with no
+    /// word under the caret), the typed text takes it, folded into the typing's own undo step (one Ctrl+Z takes both),
+    /// and the held format moves on with the caret so the next character takes it too. A caret that is somewhere else
+    /// drops the held format.
+    fn format_typed_text(
+        &mut self,
+        slide: u32,
+        id: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<(), String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let Some(style) = edit.commands.pending_style_at(id, from).cloned() else {
+            edit.commands.caret_moved_to(id, to);
+            return Ok(());
+        };
+        let mut args = Value::Object(style);
+        args["slideIndex"] = serde_json::json!(slide);
+        args["elementId"] = serde_json::json!(id);
+        args["from"] = serde_json::json!(from);
+        args["to"] = serde_json::json!(to);
+        edit.dispatch_command("setShapeRangeStyle", &args)
+            .map_err(|e| e.to_string())?;
+        edit.session.history.merge_last_into_previous();
+        edit.commands.pending_follows_typing(to);
+        Ok(())
     }
 
     /// Enter at code point `at` of a shape's text: a paragraph break. The paste command does the splitting, so both
@@ -1623,10 +1709,13 @@ impl PptxState {
             return String::new();
         };
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
-        let pressed = nitro_xml_pptx::editor::pressed_commands(
+        // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
+        let paragraphs = self.touched_paragraphs();
+        let pressed = nitro_xml_pptx::editor::pressed_commands_for(
             &edit.session,
             self.active as u32,
             self.selected_ids.first().map(String::as_str),
+            paragraphs,
         );
         let to_slide = edit.commands.align_to_slide();
         let mut toggles: Vec<(&str, bool)> = PRESSABLE
@@ -1636,6 +1725,14 @@ impl PptxState {
         // The list buttons read as pressed when every selected paragraph shows that kind of marker, inherited or not.
         for id in ["home.bullets", "home.numbering"] {
             toggles.push((id, pressed.contains(&id)));
+        }
+        // A character format held for the next typed text reads as pressed (and, held off over bold text, as released).
+        if let Some(held) = edit.commands.pending_run_format() {
+            for (id, on) in &mut toggles {
+                if let Some(held_on) = held.pressed(id) {
+                    *on = held_on;
+                }
+            }
         }
         toggles.push(("arrange.align-to-slide", to_slide));
         toggles.push(("arrange.align-to-selection", !to_slide));
@@ -1992,12 +2089,13 @@ impl PptxState {
         let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
         let (face, pt) =
             nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
-        // The Line Spacing menu's check: the caret's paragraph while text is edited, else the whole shape.
+        // The Line Spacing menu's check: the paragraphs the caret or selection touches while text is edited, else the
+        // whole shape.
         let spacing = nitro_xml_pptx::editor::shape_line_spacing_state(
             &edit.session,
             self.active as u32,
             &ids,
-            self.caret_paragraph(),
+            paragraphs,
         );
         // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
         let hidden_list = hidden
@@ -2291,6 +2389,16 @@ impl PptxState {
     /// Set or update the pptx text caret, clamped to the shape text length.
     /// Returns `[shape_id, clamped_offset]` as a JSON value.
     pub(crate) fn set_text_caret(&mut self, shape_id: &str, offset: usize) -> serde_json::Value {
+        self.set_text_caret_reporting(shape_id, offset).0
+    }
+
+    /// [`Self::set_text_caret`], and whether the move dropped a character format held for the next typed text (the
+    /// ribbon's Bold must then let go, so the caller sends the chrome again).
+    pub(crate) fn set_text_caret_reporting(
+        &mut self,
+        shape_id: &str,
+        offset: usize,
+    ) -> (serde_json::Value, bool) {
         let slide = self
             .edit
             .as_ref()
@@ -2301,11 +2409,23 @@ impl PptxState {
         let host = self.host_shape_id(slide as usize, shape_id);
         let text = self.shape_text_on_slide(slide, &host).unwrap_or_default();
         let clamped = offset.min(text.chars().count());
+        let dropped = self
+            .edit
+            .as_mut()
+            .is_some_and(|e| e.commands.caret_moved_to(&host, clamped));
+        // A selection the loader reported stays valid only while the caret is at one of its ends.
+        if self
+            .ribbon_selection
+            .as_ref()
+            .is_some_and(|s| s.shape_id != host || (s.from != clamped && s.to != clamped))
+        {
+            self.ribbon_selection = None;
+        }
         self.text_caret = Some(crate::pptx::PptxTextCaret {
             shape_id: host,
             offset: clamped,
         });
-        serde_json::json!([shape_id, clamped])
+        (serde_json::json!([shape_id, clamped]), dropped)
     }
 
     /// Delete the character range `[from, to)` within a shape's text.
@@ -3379,5 +3499,192 @@ mod tests {
         );
         assert_eq!(done_len(&state), 0);
         assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    /// The title's text with a `b` under each bold letter and a `-` under each plain one (spaces stay spaces).
+    fn title_bold_mask(state: &PptxState) -> String {
+        title_mask(state, 'b', |s| s.bold)
+    }
+
+    /// The same for italics, `i` under each italic letter.
+    fn title_italic_mask(state: &PptxState) -> String {
+        title_mask(state, 'i', |s| s.italic)
+    }
+
+    fn title_mask(
+        state: &PptxState,
+        mark: char,
+        on: fn(&nitro_xml_pptx::edit::shapes::TextSegmentSnap) -> bool,
+    ) -> String {
+        let edit = state.edit.as_ref().expect("edit");
+        edit.session.host.slide(0).expect("slide").elements[0]
+            .text_segments
+            .iter()
+            .flat_map(|s| {
+                s.text
+                    .chars()
+                    .map(|c| match (c, on(s)) {
+                        (' ', _) => ' ',
+                        (_, true) => mark,
+                        (_, false) => '-',
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The deck's title is bold throughout; unbold "XML" so the next steps have a plain word at the end.
+    fn plain_title(state: &mut PptxState, shape_id: &str) {
+        assert_eq!(title_bold_mask(state), "bbbbb bbb", "the deck's title");
+        state.set_text_caret(shape_id, 7);
+        state.dispatch_chrome("home.bold@at:7:7").expect("unbold");
+        assert_eq!(title_bold_mask(state), "bbbbb ---");
+    }
+
+    fn italic_pressed(state: &PptxState) -> bool {
+        state
+            .ribbon_html()
+            .contains("data-g=\"home.italic\" aria-label=\"Italic\" aria-pressed=\"true\"")
+    }
+
+    #[test]
+    fn catches_ctrl_b_with_the_caret_inside_a_word_formatting_the_whole_shape() {
+        // Catches: Ctrl+B with only a caret (the loader sends `@at:3:3`) bolding the whole shape, or none of it, instead of
+        // the word the caret is in; the caret and the next toggle being lost with it.
+        let (mut state, shape_id) = deck_state();
+        let before = done_len(&state);
+        state.set_text_caret(shape_id, 7);
+        state.dispatch_chrome("home.bold@at:7:7").expect("unbold");
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb ---",
+            "only the word under the caret, which was bold, turns plain"
+        );
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        state.set_text_caret(shape_id, 3);
+        state.dispatch_chrome("home.bold@at:3:3").expect("unbold");
+        assert_eq!(title_bold_mask(&state), "----- ---");
+        state.dispatch_chrome("home.bold@at:7:7").expect("bold");
+        assert_eq!(title_bold_mask(&state), "----- bbb");
+        // It reaches the file.
+        let original = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+        )
+        .expect("deck.pptx");
+        let saved = state.save_bytes(&original).expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let mut state_again = deck_state().0;
+        state_again.edit = Some(again);
+        assert_eq!(title_bold_mask(&state_again), "----- bbb");
+    }
+
+    #[test]
+    fn catches_ctrl_b_at_a_word_edge_not_bolding_the_typed_text_or_taking_two_undo_steps() {
+        // Catches: Ctrl+B at the end of a word (no word to format) doing nothing for the text typed next, bolding the
+        // text already there, adding an undo step of its own, or typing with it needing two Ctrl+Z; and the ribbon's Bold not
+        // reading the held format.
+        let (mut state, shape_id) = deck_state();
+        plain_title(&mut state, shape_id);
+        state.set_text_caret(shape_id, 9);
+        let edits = done_len(&state);
+        state.dispatch_chrome("home.bold@at:9:9").expect("bold");
+        assert_eq!(done_len(&state), edits, "a held format is no edit");
+        assert_eq!(title_bold_mask(&state), "bbbbb ---");
+        type_str(&mut state, &["a", "b"]);
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb ---bb",
+            "only the typed text is bold"
+        );
+        assert_eq!(
+            done_len(&state),
+            edits + 1,
+            "the typing and its format are one undo step"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(title_bold_mask(&state), "bbbbb ---");
+        // Held format "off" over bold text types plain text.
+        state.set_text_caret(shape_id, 5);
+        state
+            .dispatch_chrome("home.bold@at:5:5")
+            .expect("hold plain");
+        type_str(&mut state, &["z"]);
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb- ---",
+            "typed text at the end of a bold word follows the held format, not the word"
+        );
+    }
+
+    #[test]
+    fn catches_text_typed_with_a_held_format_reaching_the_file_plain() {
+        // Catches: the held bold of Ctrl+B at the end of a paragraph being on the typed run in the edit model but not in
+        // the saved `a:rPr`, so the file (and a reopened deck) shows the typed text plain.
+        let (mut state, original, shape_id) = bullets_state();
+        let end = end_of(&state, shape_id, "process for HRBPs");
+        state.set_text_caret(shape_id, end);
+        state
+            .dispatch_chrome(&format!("home.bold@at:{end}:{end}"))
+            .expect("hold bold");
+        type_str(&mut state, &["X", "Y"]);
+        let model: Vec<(String, bool)> = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements[1]
+            .text_segments
+            .iter()
+            .filter(|s| s.text == "X" || s.text == "Y")
+            .map(|s| (s.text.clone(), s.bold))
+            .collect();
+        assert_eq!(
+            model,
+            [("X".to_owned(), true), ("Y".to_owned(), true)],
+            "model"
+        );
+        let body = saved_body(&state, &original);
+        let typed = body.find("<a:t>X</a:t>").expect("typed X is saved");
+        let run_start = body[..typed].rfind("<a:r>").expect("its run");
+        assert!(
+            body[run_start..typed].contains(" b=\"1\""),
+            "typed X is bold in the file: {}",
+            &body[run_start..typed]
+        );
+        let typed = body.find("<a:t>Y</a:t>").expect("typed Y is saved");
+        let run_start = body[..typed].rfind("<a:r>").expect("its run");
+        assert!(
+            body[run_start..typed].contains(" b=\"1\""),
+            "typed Y is bold in the file"
+        );
+    }
+
+    #[test]
+    fn catches_a_held_format_surviving_a_caret_move() {
+        // Catches: the format held for the next typed text still applying (and Italic still pressed) after the caret moved
+        // away and back, instead of being dropped as PowerPoint drops it.
+        let (mut state, shape_id) = deck_state();
+        state.set_text_caret(shape_id, 9);
+        state.dispatch_chrome("home.italic@at:9:9").expect("italic");
+        assert!(italic_pressed(&state), "Italic reads the held format");
+        let (_, released) = state.set_text_caret_reporting(shape_id, 9);
+        assert!(
+            !released,
+            "the same caret position (a re-sync) keeps what is held"
+        );
+        assert!(italic_pressed(&state));
+        let (_, released) = state.set_text_caret_reporting(shape_id, 8);
+        assert!(released, "the move reports that it dropped the format");
+        assert!(!italic_pressed(&state), "Italic lets go");
+        state.set_text_caret(shape_id, 9);
+        type_str(&mut state, &["q"]);
+        assert_eq!(
+            title_italic_mask(&state),
+            "----- ----",
+            "text typed after the caret came back is plain"
+        );
     }
 }

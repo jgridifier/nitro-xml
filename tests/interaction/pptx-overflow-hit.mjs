@@ -80,7 +80,7 @@ async function serveDeck(page) {
 	await page.route('**/samples/deck.pptx', (route) => route.fulfill({ body: deck(), contentType: 'application/octet-stream' }));
 }
 /** On the demo's second slide, type seven lines after the box's first paragraph and wait for them to paint. */
-async function typeLines(page) {
+async function typeLines(page, count = EXTRA) {
 	const thumb = await page.evaluate(() => {
 		const b = document.querySelectorAll('.pl > button')[1].getBoundingClientRect();
 		return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
@@ -89,13 +89,14 @@ async function typeLines(page) {
 	await pollUntil(page, () => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-element-id="ppt/slides/slide2.xml-shape-4"]') !== null, null, Boolean, { timeout: T, label: 'slide 2 painted' });
 	await page.locator('nitro-pptx').first().getByText('Files never leave').first().click();
 	await page.keyboard.press('Control+End');
-	for (let i = 1; i <= EXTRA; i++) {
+	for (let i = 1; i <= count; i++) {
 		await page.keyboard.press('Enter');
 		await page.keyboard.type(`Line ${i}`);
 	}
-	const s = await pollUntil(page, readState, null, (o) => o && o.paras.length === EXTRA + 1 && o.paras[EXTRA].text === `Line ${EXTRA}`, { timeout: T, label: 'seven lines painted' });
+	const s = await pollUntil(page, readState, null, (o) => o && o.paras.length === count + 1 && o.paras[count].text === (count ? `Line ${count}` : 'Files never leave the device'), { timeout: T, label: `${count} lines painted` });
+	if (!count) return s;
 	// The text runs past the box's bottom edge, the card's bottom edge, and down to the cover.
-	const last = s.paras[EXTRA];
+	const last = s.paras[count];
 	if (!(last.top > s.frame.bottom)) throw new Error(`the last line does not overflow the box: ${JSON.stringify({ frame: s.frame, last })}`);
 	return s;
 }
@@ -188,10 +189,10 @@ const CHECKS = [
 		// Catches: a press inside an edited paragraph's box but on no glyph (after a wrapped line's last word, between its lines)
 		// being taken as a press on the shape, so dragging from there moved the text box instead of selecting text.
 		async fn(page) {
-			await typeLines(page);
+			await typeLines(page, 0); // only the box's own line: the wrapped paragraph then clears the cover below it
 			await page.keyboard.press('Control+End');
 			await page.keyboard.press('Enter');
-			await page.keyboard.type('wrap '.repeat(14));
+			await page.keyboard.type('Go extraordinarily to a tremendously wide interesting word '.repeat(2));
 			const wrapped = await pollUntil(
 				page,
 				() => {
@@ -215,22 +216,24 @@ const CHECKS = [
 					return { count: ps.length, lines, para: { left: pr.left, right: pr.right }, frameTop: f.top, text: p.textContent };
 				},
 				null,
-				(o) => o.count === EXTRA + 2 && o.lines.length >= 2 && o.text.length >= 70,
+				(o) => o.count === 2 && o.lines.length >= 3 && o.text.length >= 116,
 				{ timeout: T, label: 'the typed paragraph wrapped onto lines' },
 			).catch((e) => ({ err: e.message }));
 			if (wrapped.err) return wrapped.err;
-			const l0 = wrapped.lines[0];
+			// A wrapped line (not the last) that ends well short of the paragraph's edge, because the next word is too long to fit on
+			// it: the words differ so much in length that one does in any font.
+			const l0 = wrapped.lines.slice(0, -1).find((l) => wrapped.para.right - l.right >= 30);
+			if (!l0) return `no wrapped line ends 30 px or more short of the paragraph's edge ${wrapped.para.right}: ${JSON.stringify(wrapped.lines)}`;
 			const last = wrapped.lines[wrapped.lines.length - 1];
 			// After the first line's last word, inside the paragraph's box: no glyph is there.
-			const from = { x: Math.min(l0.right + 10, wrapped.para.right - 2), y: (l0.top + l0.bottom) / 2 };
-			if (!(from.x > l0.right + 2)) return `no room after the first line (ends ${l0.right}, paragraph ends ${wrapped.para.right})`;
+			const from = { x: l0.right + 12, y: (l0.top + l0.bottom) / 2 };
 			const onSpan = await page.evaluate(([x, y]) => document.querySelector('nitro-pptx').shadowRoot.elementsFromPoint(x, y).some((e) => e.localName === 'span' && e.textContent), [from.x, from.y]);
 			if (onSpan) return `the press point ${JSON.stringify(from)} is on a glyph span, not beyond the line end`;
 			const to = { x: last.left + 30, y: (last.top + last.bottom) / 2 };
 			await page.mouse.move(from.x, from.y);
 			await page.mouse.down();
 			const first = [...wrapped.text].length;
-			const total = 77 + 1 + first; // the typed paragraph is the last: the caret leaves the end of the whole text
+			const total = 28 + 1 + first; // the typed paragraph is the last: the caret leaves the end of the whole text
 			const placed = await pollUntil(page, readCaret, null, (c) => c && c[0] === BOX && c[1] < total, { timeout: T, label: 'the press beyond the line end placing the caret in the text' }).catch((e) => ({ err: e.message }));
 			if (placed.err) return placed.err;
 			await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });

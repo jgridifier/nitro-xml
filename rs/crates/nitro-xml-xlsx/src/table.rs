@@ -12,7 +12,8 @@ use nitro_xml_opc::xml::parse_xml_str;
 use serde_json::{json, Value};
 
 use crate::address::parse_range;
-use crate::model::{ActiveWorksheet, CellAddress, CellRange};
+use crate::model::{ActiveWorksheet, AutoFilter, CellAddress, CellRange, FilterColumn, SortState};
+use crate::sheet_props::{read_auto_filter, read_sort_state};
 use crate::xml_util::{att, bool_attr_or, num_attr, x_children, x_first};
 
 /// One table of a worksheet.
@@ -36,6 +37,14 @@ pub struct Table {
     pub show_last_column: bool,
     /// The table part has an `<autoFilter>`: its header cells carry filter buttons.
     pub auto_filter: bool,
+    /// The table's own filter criteria (`<autoFilter>/<filterColumn>`), by column offset in the table.
+    pub filter_columns: Vec<FilterColumn>,
+    /// The last sort of the table (`<autoFilter>/<sortState>`), so Reapply can repeat it.
+    pub sort_state: Option<SortState>,
+    /// The filter or the style changed this session: save rewrites the `<autoFilter>` and
+    /// `<tableStyleInfo>` of the table's existing part (and nothing else in it). A table made this
+    /// session has no part yet and is always written whole.
+    pub part_edited: bool,
     /// The package part the table was read from; `None` for a table made this session.
     pub part_name: Option<String>,
     /// Converted to a range this session: kept in the list so save knows which part to drop, and
@@ -57,8 +66,34 @@ impl Table {
         self.range.start.row + u32::from(self.header_row)
     }
 
+    /// The last row of the filtered data: the table without its totals row.
+    pub fn last_data_row(&self) -> u32 {
+        self.range.end.row - u32::from(self.totals_row)
+    }
+
+    /// The table's own `<autoFilter>` as the filter engine sees it: the header row over the data
+    /// rows (never the totals row). `None` when the table shows no filter buttons.
+    pub fn filter_model(&self) -> Option<AutoFilter> {
+        (self.auto_filter && self.header_row).then(|| AutoFilter {
+            range: CellRange {
+                start: self.range.start,
+                end: CellAddress {
+                    row: self.last_data_row(),
+                    col: self.range.end.col,
+                },
+            },
+            filter_columns: self.filter_columns.clone(),
+            sort_state: self.sort_state.clone(),
+        })
+    }
+
     /// The snapshot undo and redo restore a table from.
     pub fn to_json(&self) -> Value {
+        let filter = AutoFilter {
+            range: self.range.clone(),
+            filter_columns: self.filter_columns.clone(),
+            sort_state: self.sort_state.clone(),
+        };
         json!({
             "id": self.id,
             "name": self.name,
@@ -73,6 +108,8 @@ impl Table {
             "showFirstColumn": self.show_first_column,
             "showLastColumn": self.show_last_column,
             "autoFilter": self.auto_filter,
+            "filter": crate::edit::host::auto_filter_to_snap(&filter),
+            "partEdited": self.part_edited,
             "partName": self.part_name,
             "removed": self.removed,
         })
@@ -129,6 +166,8 @@ impl Table {
                     .ok_or("table snapshot column name is not a string")
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let filter = crate::edit::host::auto_filter_from_snap(get("filter")?)
+            .map_err(|e| format!("table snapshot `filter`: {e}"))?;
         Ok(Self {
             id: get("id")?
                 .as_u64()
@@ -149,6 +188,9 @@ impl Table {
             show_first_column: flag("showFirstColumn")?,
             show_last_column: flag("showLastColumn")?,
             auto_filter: flag("autoFilter")?,
+            filter_columns: filter.filter_columns,
+            sort_state: filter.sort_state,
+            part_edited: flag("partEdited")?,
             part_name: optional_text("partName")?,
             removed: flag("removed")?,
         })
@@ -194,6 +236,8 @@ pub fn parse_table_xml(xml: &str, part_name: &str) -> Result<Table, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let info = x_first(root, "tableStyleInfo");
+    let filter_node = x_first(root, "autoFilter");
+    let own_filter = read_auto_filter(filter_node);
     Ok(Table {
         id,
         name,
@@ -207,7 +251,17 @@ pub fn parse_table_xml(xml: &str, part_name: &str) -> Result<Table, String> {
         show_column_stripes: bool_attr_or(info, "showColumnStripes", false),
         show_first_column: bool_attr_or(info, "showFirstColumn", false),
         show_last_column: bool_attr_or(info, "showLastColumn", false),
-        auto_filter: x_first(root, "autoFilter").is_some(),
+        auto_filter: filter_node.is_some(),
+        filter_columns: own_filter
+            .as_ref()
+            .map(|f| f.filter_columns.clone())
+            .unwrap_or_default(),
+        // Excel writes a table's sort inside its <autoFilter>; CT_Table also allows a sibling <sortState>
+        // (ECMA-376 18.5.1.2). The sibling is read as the same sort, and a rewrite moves it into the filter.
+        sort_state: own_filter
+            .and_then(|f| f.sort_state)
+            .or_else(|| x_first(root, "sortState").and_then(read_sort_state)),
+        part_edited: false,
         part_name: Some(part_name.to_owned()),
         removed: false,
     })
@@ -290,6 +344,19 @@ mod tests {
             show_first_column: true,
             show_last_column: true,
             auto_filter: true,
+            filter_columns: vec![FilterColumn {
+                col_id: 1,
+                hidden_button: None,
+                show_button: None,
+                filters: Some(crate::model::AutoFilterValues {
+                    blank: true,
+                    values: vec!["x".into()],
+                }),
+                custom: None,
+                raw_xml: None,
+            }],
+            sort_state: None,
+            part_edited: true,
             part_name: Some("xl/tables/table3.xml".into()),
             removed: true,
         };

@@ -1201,6 +1201,18 @@ impl Handle {
             };
             // "cell" is the cell context menu's question: the active cell's column on any row of the filter.
             let any_row = arg.trim() == "cell";
+            // `table:<id>:<colId>` is a table header button's menu.
+            if let Some(spec) = arg.trim().strip_prefix("table:") {
+                let bad = || JsValue::from(OoxmlError::with_code("bad_col", "invalid table menu"));
+                let (table_id, col_id) = spec.split_once(':').ok_or_else(bad)?;
+                let table_id = table_id.parse::<u32>().map_err(|_| bad())?;
+                let col_id = col_id.parse::<u32>().map_err(|_| bad())?;
+                let sheet_idx = x.active;
+                return x
+                    .table_menu(&self.bytes, sheet_idx, table_id, col_id)
+                    .map(|v| v.to_string())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+            }
             let col_id = match arg.trim() {
                 "" | "active" | "cell" => None,
                 n => Some(n.parse::<u32>().map_err(|_| {
@@ -1272,6 +1284,16 @@ impl Handle {
                 .table_detect(&self.bytes, arg)
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
+        }
+        if op == "host-table-styles" {
+            // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
         }
         if op == "host-cf-describe" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -4391,7 +4413,7 @@ mod tests {
             serde_json::from_str(&h.shell_action("pptx-shape-gallery", "").expect("gallery"))
                 .expect("json");
         assert_eq!(
-            g["categories"][0]["shapes"][1]["name"],
+            g["categories"][1]["shapes"][1]["name"],
             "Rectangle: Rounded Corners"
         );
     }

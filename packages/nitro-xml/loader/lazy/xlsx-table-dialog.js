@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
  * Format as Table (#1145): Excel's "Create Table" dialog (range, "My table has headers") behind Ctrl+T, Insert > Table
- * and Home > Format as Table, and Convert to Range. Nothing reaches the sheet until OK; OK is one undo step. The engine
+ * and Home > Format as Table (a style picked inside an existing table restyles it at once), and Convert to Range.
+ * Nothing reaches the sheet until OK; OK is one undo step. The engine
  * decides what is allowed (a range over another table, merged cells or a PivotTable is refused with Excel's words) and
  * the dialog shows its message. Lazy: loaded with the first use.
  */
@@ -44,6 +45,15 @@ async function alertDialog(el, title, message) {
 export async function open(el, { style } = {}) {
   let found;
   try {
+    // A style picked while the cursor is in a table restyles that table (one undo step), as in Excel: no dialog.
+    if (style) {
+      const at = asJson(await hostAction(el, "host-table-detect", JSON.stringify({ onlyTable: true })));
+      if (at.table) {
+        await runEdit(el, { command: "setTableStyle", sheet: at.sheet, row: at.row, col: at.col, style });
+        edited(el);
+        return;
+      }
+    }
     found = asJson(await hostAction(el, "host-table-detect", ""));
   } catch (e) {
     return alertDialog(el, "Create Table", cleanMessage(e));

@@ -487,6 +487,13 @@ impl PptxCommandSurface {
             self.pending_run_format = None;
         }
 
+        // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text.
+        if RANGE_STYLE_COMMANDS.contains(&id) || PARAGRAPH_COMMANDS.contains(&id) {
+            if let Some(cell) = cell_arg(id, args)? {
+                return self.dispatch_cell_format(id, args, cell, selection, session);
+            }
+        }
+
         // Character formats act on the characters a text selection covers (`rangeFrom` / `rangeTo`, code points of
         // the shape's text). Grow / Shrink Font with no selection step every run of the shape.
         if RANGE_STYLE_COMMANDS.contains(&id) {
@@ -1651,17 +1658,29 @@ impl PptxCommandSurface {
                 message: format!("{id}: the caret {at} is outside the shape's {total} code points"),
             });
         }
+        let base = crate::edit::range::style_at(el, at);
+        let fallback_px = el.text_style.as_ref().and_then(|s| s.font_size);
+        self.hold_caret_format(id, args, element_id, at, base, fallback_px)
+    }
+
+    /// Hold the character format `id` for text typed at `at` of `key` (a shape id, or a table cell's `<table>#<row>,<col>`).
+    /// `base` is what typed text looks like with nothing held; `fallback_px` the size a step starts from when no run has one.
+    fn hold_caret_format(
+        &mut self,
+        id: &str,
+        args: &Value,
+        key: &str,
+        at: usize,
+        base: TextSegmentSnap,
+        fallback_px: Option<f64>,
+    ) -> Result<(), EditError> {
         let mut held = self
             .pending_run_format
             .take()
-            .filter(|p| p.shape_id == element_id && p.offset == at)
+            .filter(|p| p.shape_id == key && p.offset == at)
             .map_or_else(serde_json::Map::new, |p| p.style);
         // What typed text would be like now: the run at the caret with what is already held on top.
-        let current = crate::edit::range::with_pending_style(
-            crate::edit::range::style_at(el, at),
-            &Value::Object(held.clone()),
-        );
-        let fallback_px = el.text_style.as_ref().and_then(|s| s.font_size);
+        let current = crate::edit::range::with_pending_style(base, &Value::Object(held.clone()));
         let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| Ok::<bool, EditError>(has(&current));
         let mut patch = json!({});
         character_format_patch(id, args, &all, &mut patch)?;
@@ -1674,11 +1693,128 @@ impl PptxCommandSurface {
             held.extend(fields);
         }
         self.pending_run_format = Some(PendingRunFormat {
-            shape_id: element_id.to_owned(),
+            shape_id: key.to_owned(),
             offset: at,
             style: held,
         });
         Ok(())
+    }
+
+    /// A character or paragraph format on the text of one table cell (`cellRow` / `cellCol` name it; the offsets are
+    /// code points of the cell's own text, paragraphs joined by `\n`). The same rules as slide text: a range formats
+    /// those characters, a caret with no word under it holds the format for the next typed text, and a paragraph
+    /// command acts on the paragraphs the caret or selection touches.
+    fn dispatch_cell_format(
+        &mut self,
+        id: &str,
+        args: &Value,
+        (row, col): (u32, u32),
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        let table_id = selection.primary_id().ok_or_else(|| EditError::Other {
+            message: format!("{id} needs a selected table"),
+        })?;
+        let slide = selection.slide_index;
+        let key = format!("{table_id}#{row},{col}");
+        if PARAGRAPH_COMMANDS.contains(&id) {
+            let mut patch = json!({
+                "slideIndex": slide, "elementId": table_id, "row": row, "col": col,
+            });
+            match id {
+                "home.align-left" | "home.align-center" | "home.align-right"
+                | "home.align-justify" => {
+                    patch["align"] = json!(id.trim_start_matches("home.align-"));
+                }
+                "home.line-spacing" => {
+                    let pct = line_spacing_arg_pct(args)?.ok_or_else(|| EditError::Other {
+                        message: "home.line-spacing: pick a spacing for the cell's paragraphs"
+                            .into(),
+                    })?;
+                    patch["lineSpacingPct"] = json!(pct);
+                }
+                _ => return Err(EditError::refused(
+                    "table_cell_format",
+                    "Bullets, numbering and list levels in a table cell aren't supported here yet.",
+                )),
+            }
+            let (from, to) = paragraph_range_args(id, args)?;
+            let (Some(from), Some(to)) = (from, to) else {
+                return Err(EditError::Other {
+                    message: format!(
+                        "{id}: a table cell needs the paragraphs `fromParagraph` and `toParagraph`"
+                    ),
+                });
+            };
+            patch["fromParagraph"] = json!(from);
+            patch["toParagraph"] = json!(to);
+            return self.run_shape_op("setCellParagraphsStyle", &patch, session);
+        }
+        let (cell_text_len, fallback_px, base_at_caret) = {
+            let el = session
+                .host
+                .slide(slide)
+                .ok()
+                .and_then(|s| s.elements.iter().find(|e| e.id == table_id))
+                .ok_or_else(|| EditError::Other {
+                    message: format!("{id}: table {table_id} is not on the slide"),
+                })?;
+            let cell = crate::edit::cell_format::cell_ref(el, row, col).ok_or_else(|| {
+                EditError::refused(
+                    "table_cell_range",
+                    format!("The table has no cell at row {row}, column {col}."),
+                )
+            })?;
+            let at = caret_at_arg(id, args)?;
+            (
+                crate::edit::cell_format::text_len(cell),
+                crate::edit::cell_format::default_font_px(el),
+                at.map(|at| crate::edit::cell_format::style_at(cell, at)),
+            )
+        };
+        if let Some(at) = caret_at_arg(id, args)? {
+            if at > cell_text_len {
+                return Err(EditError::Other {
+                    message: format!(
+                        "{id}: the caret {at} is outside the cell's {cell_text_len} code points"
+                    ),
+                });
+            }
+            let base = base_at_caret.ok_or_else(|| EditError::Other {
+                message: format!("{id}: the caret in the cell has no text format to read"),
+            })?;
+            return self.hold_caret_format(id, args, &key, at, base, Some(fallback_px));
+        }
+        let Some((from, to)) = text_range_arg(id, args)? else {
+            return Err(EditError::Other {
+                message: format!("{id}: a table cell needs the text range or the caret to format"),
+            });
+        };
+        let mut patch = json!({
+            "slideIndex": slide, "elementId": table_id, "row": row, "col": col, "from": from, "to": to,
+        });
+        {
+            let el = session
+                .host
+                .slide(slide)
+                .ok()
+                .and_then(|s| s.elements.iter().find(|e| e.id == table_id))
+                .ok_or_else(|| EditError::Other {
+                    message: format!("{id}: table {table_id} is not on the slide"),
+                })?;
+            let cell = crate::edit::cell_format::cell_ref(el, row, col).ok_or_else(|| {
+                EditError::refused(
+                    "table_cell_range",
+                    format!("The table has no cell at row {row}, column {col}."),
+                )
+            })?;
+            let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| {
+                crate::edit::cell_format::range_all(cell, from, to, has)
+                    .map_err(|message| EditError::Other { message })
+            };
+            character_format_patch(id, args, &all, &mut patch)?;
+        }
+        self.run_shape_op("setCellRangeStyle", &patch, session)
     }
 }
 
@@ -1800,6 +1936,27 @@ const PARAGRAPH_COMMANDS: &[&str] = &[
     "home.outdent",
     "home.line-spacing",
 ];
+
+/// The table cell a format command names (`cellRow` and `cellCol` go together): `Ok(None)` when it names none.
+fn cell_arg(id: &str, args: &Value) -> Result<Option<(u32, u32)>, EditError> {
+    let get = |k: &str| match args.get(k) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| EditError::Other {
+                message: format!("{id}: `{k}` must be a row or column number"),
+            }),
+    };
+    match (get("cellRow")?, get("cellCol")?) {
+        (None, None) => Ok(None),
+        (Some(row), Some(col)) => Ok(Some((row, col))),
+        _ => Err(EditError::Other {
+            message: format!("{id}: `cellRow` and `cellCol` go together"),
+        }),
+    }
+}
 
 /// Where a character format with only a caret acts (`caretAt`, a code point offset of the shape's text): `Ok(None)`
 /// when the command names no caret.
@@ -1999,6 +2156,8 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeRangeStyle"
+        | "setCellRangeStyle"
+        | "setCellParagraphsStyle"
         | "setShapeParagraphsAlign"
         | "setShapeParagraphIndent"
         | "setShapeParagraphLevel"

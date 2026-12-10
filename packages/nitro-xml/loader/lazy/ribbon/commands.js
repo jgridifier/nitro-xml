@@ -641,6 +641,48 @@ const XLSX_HOME = [
   },
 ];
 
+/** AutoSum's menu, as Home lists it; a fresh object each time because every control carries its own key. */
+const autosumMenu = () =>
+  menu("sum", "AutoSum", [
+    it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),
+    it("home.autosum-average", "sum", "Average"),
+    it("home.autosum-count", "sum", "Count Numbers"),
+    it("home.autosum-max", "sum", "Max"),
+    it("home.autosum-min", "sum", "Min"),
+  ], "AutoSum (Alt+=)");
+
+/**
+ * Excel's Formulas tab, with the controls that work. Insert Function, Name Manager and Define Name open dialogs
+ * (`xlsx-formulas.js`); the traces select the cells a formula reads or that read it (Ctrl+[ and Ctrl+]; no arrows are
+ * drawn); Show Formulas is View's switch; Calculate Now is F9. Calculation Options, Calculate Sheet, Recently Used,
+ * Error Checking and Remove Arrows have no engine behind them yet, so they are not listed.
+ */
+const XLSX_FORMULAS = [
+  {
+    g: "Function Library",
+    big: [it("formulas.insert-function", "insertFunction", "Insert Function", "Insert Function (Shift+F3): pick a function from the list"), autosumMenu()],
+  },
+  {
+    g: "Defined Names",
+    big: [
+      it("formulas.name-manager", "nameManager", "Name Manager", "Name Manager (Ctrl+F3): the names defined in this workbook"),
+      it("formulas.define-name", "defineName", "Define Name", "Define Name: give the selected cells a name"),
+    ],
+  },
+  {
+    g: "Formula Auditing",
+    big: [
+      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents (Ctrl+[): select the cells the active cell's formula reads"),
+      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents (Ctrl+]): select the cells whose formulas read the active cell"),
+      it("formulas.show-formulas", "showFormulas", "Show Formulas", "Show Formulas (Ctrl+`): show the formulas in the cells instead of their values", { p: 1, vw: "vf" }),
+    ],
+  },
+  {
+    g: "Calculation",
+    big: [it("formulas.calculate-now", "calcNow", "Calculate Now", "Calculate Now (F9): recalculate volatile formulas such as NOW and TODAY")],
+  },
+];
+
 const XLSX_DATA = [
   {
     g: "Sort & Filter",
@@ -762,6 +804,7 @@ export function tabsFor(format, unit, edit) {
       ? {
           Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]],
           Insert: XLSX_INSERT,
+          Formulas: XLSX_FORMULAS,
           Data: XLSX_DATA,
           Review: XLSX_REVIEW,
         }

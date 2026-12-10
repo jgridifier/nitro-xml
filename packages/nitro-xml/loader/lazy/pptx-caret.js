@@ -534,11 +534,35 @@ export function attach(el) {
     return null;
   };
 
+  /** The paragraph with no text the flat-text `offset` is in, or null (offsets at the end of a paragraph with text are not here). */
+  const emptyParaAt = (shapeEl, offset) => {
+    let rem = offset;
+    for (const para of parasOf(shapeEl)) {
+      const len = spansOf(para).reduce((n, s) => n + cpLen(s.firstChild.data), 0);
+      if (rem <= len) return len === 0 ? para : null;
+      rem -= len + 1;
+    }
+    return null;
+  };
+
+  /** Caret rect in an empty paragraph that shows its list marker (while its text is edited): just after the marker. */
+  const markerCaret = (para) => {
+    const block = para.nodes ? para.nodes[0] : para;
+    const marker = block && block.querySelector && block.querySelector("[data-pptx-bullet-marker]");
+    if (!marker) return null;
+    const m = marker.getBoundingClientRect();
+    const b = block.getBoundingClientRect();
+    return { x: m.right + (parseFloat(getComputedStyle(marker).marginInlineEnd) || 0), top: b.top, h: b.height };
+  };
+
   /** Convert shape flat-text offset to a {x, top, h} client rect for caret rendering. */
   const caretRect = () => {
     if (!caret) return null;
     const shapeEl = shapeElOf(caret.shapeId);
     if (!shapeEl) return null;
+    const empty = emptyParaAt(shapeEl, caret.offset);
+    const afterMarker = empty && markerCaret(empty);
+    if (afterMarker) return afterMarker;
     const pos = shapeToDomPos(shapeEl, caret.offset);
     if (!pos) return shapeEl.localName === "td" ? emptyCellCaret(shapeEl) : promptCaretRect(caret.shapeId);
     try {

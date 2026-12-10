@@ -99,6 +99,8 @@ pub struct SlidePaintViewport {
     pub handles: bool,
     /// The selected shape's text is being edited: its outline is dashed (`data-mode=edit`), else solid (`select`).
     pub text_edit: bool,
+    /// The id the text caret is in while `text_edit`: a shape's id, or `<table id>#<row>,<col>` for a table cell.
+    pub text_caret_id: Option<String>,
     /// Mark empty placeholders with their prompt (editable deck in Normal view; never Slide Show or a viewer).
     pub prompts: bool,
     /// Desk margin in CSS px kept clear on every side of the slide at fit (0 for Slide Show).
@@ -118,6 +120,7 @@ impl Default for SlidePaintViewport {
             marquee: None,
             handles: false,
             text_edit: false,
+            text_caret_id: None,
             prompts: false,
             margin: 0.0,
         }
@@ -219,6 +222,10 @@ pub fn paint_slide_frame<I: StringIntern>(
         );
         ctx.view_margin = viewport.margin;
         ctx.slide_count = slide_count;
+        ctx.text_caret_id = viewport
+            .text_edit
+            .then(|| viewport.text_caret_id.clone())
+            .flatten();
         stage::paint_slide_stage(
             &mut ctx,
             slide,
@@ -321,6 +328,7 @@ mod tests {
             text_stroke_color: None,
             text_body_layout: None,
             text_paint_paragraphs: None,
+            text_paint_edit_tail: None,
             inherited_level_bullets: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,

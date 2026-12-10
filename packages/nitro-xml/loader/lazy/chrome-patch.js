@@ -3,6 +3,12 @@
 
 export function applyChromePatch(ch, patch) {
   if (!ch || !patch) return;
+  // `answerOrder` is the order the engine answered in (wp.js). Chrome is painted after awaits, so an older answer can reach
+  // here after a newer one; it describes a selection the newer answer already replaced, so it is dropped, never applied.
+  if (patch.answerOrder != null) {
+    if (patch.answerOrder < (ch._nxChromeAnswerOrder | 0)) return;
+    ch._nxChromeAnswerOrder = patch.answerOrder;
+  }
   const hf = patch.hf;
   if (hf != null) {
     const x = ch.querySelector(".xfb");

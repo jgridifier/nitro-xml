@@ -165,6 +165,9 @@ pub struct DumpElement {
     /// Per-paragraph BiDi + runs for painters (not in JSON dump).
     #[serde(skip)]
     pub text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
+    /// The empty bulleted paragraphs after the last content, painted only while the text is edited (not in JSON dump).
+    #[serde(skip)]
+    pub text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     /// Strict kinsoku CSS when the deck defines `p:defaultTextStyle/@eaLnBrk` (paint only).
     #[serde(skip)]
     pub presentation_kinsoku: bool,
@@ -2111,6 +2114,7 @@ fn build_dump(
         text_stroke_color: extras.text_stroke_color,
         text_body_layout: extras.text_body_layout,
         text_paint_paragraphs: extras.text_paint_paragraphs,
+        text_paint_edit_tail: extras.text_paint_edit_tail,
         inherited_level_bullets: extras.inherited_level_bullets,
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
@@ -2475,6 +2479,7 @@ struct PaintExtras {
     text_stroke_color: Option<String>,
     text_body_layout: Option<crate::text_layout::TextBodyLayout>,
     text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
+    text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     inherited_level_bullets: Vec<&'static str>,
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
@@ -2910,8 +2915,9 @@ fn shape_paint_extras(
             inherited_field_type,
             placeholder_type: ph_info.and_then(|ph| ph.type_.clone()),
         };
-        let mut paragraphs =
-            crate::text_layout::parse_text_paint_paragraphs_with_list_styles(tx, Some(&list_ctx));
+        let body = crate::text_layout::parse_text_paint_body(tx, Some(&list_ctx));
+        let mut paragraphs = body.paragraphs;
+        let mut edit_tail = body.edit_tail;
         // Shape colour (first run, then `p:style/fontRef`) outranks the presentation-wide
         // `defaultTextStyle` colour on non-placeholders (upstream seeds fontRef above it).
         let presentation_levels_only = ph_info.is_none() && lst_levels.is_empty();
@@ -2929,17 +2935,17 @@ fn shape_paint_extras(
                     para.level_text_color = level_style_text_color(style, theme);
                 }
             }
-            for para in &mut paragraphs {
-                if para.bullet_text_color.is_some() {
-                    continue;
-                }
-                if let Some(style) = level_style_for(levels, para.list_level) {
-                    para.bullet_text_color =
-                        crate::level_style::level_style_bullet_color(style, &theme);
-                }
+        }
+        // A marker colour that names a theme colour (the paragraph's own `a:buClr`, or its list level's) takes the slide's theme.
+        for para in paragraphs.iter_mut().chain(edit_tail.iter_mut()) {
+            if let Some(color) = para.bullet_drawing_color.take() {
+                para.bullet_text_color =
+                    nitro_xml_opc::drawingml::resolve_drawing_color(&color, Some(&theme), None)
+                        .map(|resolved| resolved.hex);
             }
         }
         extras.text_paint_paragraphs = Some(paragraphs);
+        extras.text_paint_edit_tail = Some(edit_tail).filter(|tail| !tail.is_empty());
         extras.inherited_level_bullets = crate::text::inherited_level_bullet_kinds(
             own_tx,
             inherited_tx,
@@ -3429,7 +3435,13 @@ fn apply_norm_autofit_to_extras(
         }
     };
     extras.font_size_px = Some(scale_px(sz));
-    if let Some(paras) = &mut extras.text_paint_paragraphs {
+    for paras in [
+        &mut extras.text_paint_paragraphs,
+        &mut extras.text_paint_edit_tail,
+    ] {
+        let Some(paras) = paras else {
+            continue;
+        };
         for para in paras.iter_mut() {
             if let Some(level_sz) = para.level_font_size_px {
                 para.level_font_size_px = Some(scale_px(level_sz));

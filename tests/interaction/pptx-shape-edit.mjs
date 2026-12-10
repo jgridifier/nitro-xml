@@ -228,7 +228,7 @@ try {
 	check((await total()) === n0, 'the second Ctrl+Z did not remove the typed text box');
 
 	// ---- Insert > Shape gallery, placement, one undo ----
-	await page.getByRole('button', { name: 'Shape', exact: true }).click();
+	await page.getByRole('button', { name: 'Shapes', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Oval', exact: true }).waitFor();
 	const items = await page.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
 	for (const want of ['Rectangle', 'Rectangle: Rounded Corners', 'Oval', 'Arrow: Right']) check(items.includes(want), `shape gallery lacks ${want}: ${items}`);

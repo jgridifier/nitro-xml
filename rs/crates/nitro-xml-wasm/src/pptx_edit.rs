@@ -478,6 +478,17 @@ impl PptxState {
                 font_args["toParagraph"] = Value::from(to);
             }
         }
+        // Table Layout acts on the cell the caret is in; with none (the table selected as a whole) the engine takes the
+        // whole table.
+        let layout_cell = if id.starts_with("tablelayout.") {
+            self.caret_cell_of_selected_table()
+        } else {
+            None
+        };
+        if let Some((row, col)) = layout_cell {
+            font_args = serde_json::json!({ "cellRow": row, "cellCol": col });
+        }
+        let caret_before = self.text_caret.clone();
         if let Some(at) = at {
             self.remember_ribbon_selection(id, at)?;
         }
@@ -523,9 +534,56 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
+        if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
+            self.follow_table_layout(id, (row, col), before);
+        }
         self.pull_editor_selection();
         self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
+    }
+
+    /// After a Table Layout command the caret stays in the cell it was in, which an insert above or to the left moved
+    /// down or right. A deleted row or column leaves it in the cell that took its place (the last one when it was the
+    /// last), and a deleted table leaves no caret. Undo and Redo bring the caret back as they do for any cell edit.
+    fn follow_table_layout(
+        &mut self,
+        id: &str,
+        (row, col): (u32, u32),
+        before: crate::pptx::PptxTextCaret,
+    ) {
+        let Some(slide) = self.edit.as_ref().map(|e| e.selection.slide_index) else {
+            return;
+        };
+        let Some((table, ..)) =
+            split_cell_id(&before.shape_id).map(|(t, r, c)| (t.to_owned(), r, c))
+        else {
+            return;
+        };
+        let (row, col) = (row as usize, col as usize);
+        let candidates: Vec<(usize, usize)> = match id {
+            "tablelayout.row-above" => vec![(row + 1, col)],
+            "tablelayout.col-left" => vec![(row, col + 1)],
+            "tablelayout.delete-row" => vec![(row, col), (row.saturating_sub(1), col)],
+            "tablelayout.delete-column" => vec![(row, col), (row, col.saturating_sub(1))],
+            _ => vec![(row, col)],
+        };
+        let deleted = id.starts_with("tablelayout.delete");
+        let landed = candidates.into_iter().find_map(|(r, c)| {
+            let cell = cell_id(&table, r, c);
+            let len = self.shape_text_on_slide(slide, &cell)?.chars().count();
+            Some((cell, len))
+        });
+        let Some((cell, len)) = landed else {
+            self.text_caret = None;
+            self.typing = None;
+            return;
+        };
+        let after = crate::pptx::PptxTextCaret {
+            shape_id: cell,
+            offset: if deleted { 0 } else { before.offset.min(len) },
+        };
+        self.mark_cell_edit(before, after.clone(), false);
+        self.text_caret = Some(after);
     }
 
     /// A command named by `home.indent@at:<from>:<to>` acts on a text range of the caret's shape: the ribbon's
@@ -2113,6 +2171,36 @@ impl PptxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "tablelayout.row-above",
+                    label: "Insert Above",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.row-below",
+                    label: "Insert Below",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.col-left",
+                    label: "Insert Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.col-right",
+                    label: "Insert Right",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-row",
+                    label: "Delete Rows",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-column",
+                    label: "Delete Columns",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "insert.slide",
                     label: "New Slide",
                     enabled: true,
@@ -2175,8 +2263,17 @@ impl PptxState {
         let names: Vec<&str> = host.layouts().iter().map(|l| l.name.as_str()).collect();
         let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let current = host.layout_index_of(self.active as u32);
+        // A table (or a cell of one) is selected: the ribbon offers its Table Layout tab.
+        let table = if self.selected_ids.first().is_some_and(|id| {
+            host.slide(self.active as u32)
+                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ == "table"))
+        }) {
+            "1"
+        } else {
+            ""
+        };
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

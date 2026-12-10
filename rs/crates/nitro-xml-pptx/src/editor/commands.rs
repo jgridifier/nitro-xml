@@ -356,6 +356,12 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
     pptx_cmd!("table.delete-column", "Delete Column", None, true),
     pptx_cmd!("table.delete", "Delete Table", None, true),
+    pptx_cmd!("tablelayout.row-above", "Insert Above", None, true),
+    pptx_cmd!("tablelayout.row-below", "Insert Below", None, true),
+    pptx_cmd!("tablelayout.col-left", "Insert Left", None, true),
+    pptx_cmd!("tablelayout.col-right", "Insert Right", None, true),
+    pptx_cmd!("tablelayout.delete-row", "Delete Rows", None, true),
+    pptx_cmd!("tablelayout.delete-column", "Delete Columns", None, true),
     pptx_cmd!("insert.slide", "New Slide", Some("Ctrl+M"), true),
     pptx_cmd!("insert.duplicate-slide", "Duplicate Slide", None, true),
     pptx_cmd!("insert.move-slide-up", "Move Slide Up", None, true),
@@ -1332,26 +1338,17 @@ impl PptxCommandSurface {
                 Ok(())
             }
             "table.delete" => {
-                let slide = selection.slide_index;
                 let Some(element_id) = table_target(&session.host, selection) else {
                     return Ok(());
                 };
-                let clear_id = element_id.clone();
-                session.run(
-                    "table.delete",
-                    ChangeKind::Structure,
-                    vec![EditScope::Workbook],
-                    move |host| -> Result<(), EditError> {
-                        host.delete_shape(slide, Some(&element_id), None)
-                            .map_err(|e| EditError::Other { message: e })?;
-                        Ok(())
-                    },
-                )?;
-                if selection.primary_id() == Some(clear_id.as_str()) {
-                    selection.clear();
-                }
-                Ok(())
+                delete_table(id, element_id, selection, session)
             }
+            "tablelayout.row-above"
+            | "tablelayout.row-below"
+            | "tablelayout.col-left"
+            | "tablelayout.col-right"
+            | "tablelayout.delete-row"
+            | "tablelayout.delete-column" => dispatch_table_layout(id, args, selection, session),
             "table.insert-row"
             | "table.delete-row"
             | "table.insert-column"
@@ -2100,6 +2097,127 @@ fn dispatch_table_structure(
                 _ => Ok(()),
             };
             result
+        },
+    )?;
+    Ok(())
+}
+
+/// Remove the table `element_id` from the slide as one undo step; the selection lets go of it.
+fn delete_table(
+    op: &str,
+    element_id: String,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let slide = selection.slide_index;
+    let clear_id = element_id.clone();
+    session.run(
+        op,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| -> Result<(), EditError> {
+            host.delete_shape(slide, Some(&element_id), None)
+                .map_err(|e| EditError::Other { message: e })?;
+            Ok(())
+        },
+    )?;
+    if selection.primary_id() == Some(clear_id.as_str()) {
+        selection.clear();
+    }
+    Ok(())
+}
+
+/// Table Layout's Rows & Columns and Delete commands, on the cell `cellRow` / `cellCol` (0-based) the caret is in. With
+/// no cell given the whole table is selected: Insert Above and Left add at the first row and column, Insert Below and
+/// Right after the last, and Delete Rows and Columns delete the table, as they do in PowerPoint when every row or column
+/// is selected. Deleting the only row or column left deletes the table too (PowerPoint has no table without a row).
+/// Each is one undo step, and a refusal changes nothing.
+fn dispatch_table_layout(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let slide = selection.slide_index;
+    let element_id = selection
+        .primary_id()
+        .filter(|sel| {
+            session.host.slide(slide).is_ok_and(|s| {
+                s.elements
+                    .iter()
+                    .any(|el| el.id == *sel && el.type_ == "table")
+            })
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            EditError::refused(
+                "table_not_selected",
+                "Click in a table cell or select a table first.",
+            )
+        })?;
+    let (rows, cols) = session
+        .host
+        .slide(slide)
+        .ok()
+        .and_then(|s| s.elements.iter().find(|el| el.id == element_id))
+        .and_then(|el| el.table.as_ref())
+        .map(|t| (t.rows.len(), t.column_widths.len()))
+        .ok_or_else(|| EditError::refused("table_not_selected", "The table has no cells."))?;
+    let index = |key: &str, count: usize| -> Result<Option<u32>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .filter(|n| (*n as usize) < count)
+                .and_then(|n| u32::try_from(n).ok())
+                .map(Some)
+                .ok_or_else(|| {
+                    EditError::refused(
+                        "table_cell_range",
+                        format!("{id}: `{key}` is not a row or column of this table."),
+                    )
+                }),
+        }
+    };
+    let row = index("cellRow", rows)?;
+    let col = index("cellCol", cols)?;
+    let last_row = rows.saturating_sub(1) as u32;
+    let last_col = cols.saturating_sub(1) as u32;
+    let whole_table = match id {
+        "tablelayout.delete-row" => row.is_none() || rows <= 1,
+        "tablelayout.delete-column" => col.is_none() || cols <= 1,
+        _ => false,
+    };
+    if whole_table {
+        return delete_table(id, element_id, selection, session);
+    }
+    let op = id.to_owned();
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| -> Result<(), EditError> {
+            let el = Some(element_id.as_str());
+            match op.as_str() {
+                "tablelayout.row-above" => {
+                    host.insert_slide_row_copying(slide, el, row.unwrap_or(0), "above")
+                }
+                "tablelayout.row-below" => {
+                    host.insert_slide_row_copying(slide, el, row.unwrap_or(last_row), "below")
+                }
+                "tablelayout.col-left" => {
+                    host.insert_slide_column_copying(slide, el, col.unwrap_or(0), "left")
+                }
+                "tablelayout.col-right" => {
+                    host.insert_slide_column_copying(slide, el, col.unwrap_or(last_col), "right")
+                }
+                "tablelayout.delete-row" => host
+                    .delete_slide_row(slide, el, None, row.unwrap_or(0))
+                    .map_err(|e| EditError::Other { message: e }),
+                _ => host
+                    .delete_slide_column(slide, el, None, col.unwrap_or(0))
+                    .map_err(|e| EditError::Other { message: e }),
+            }
         },
     )?;
     Ok(())

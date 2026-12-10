@@ -177,6 +177,22 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
         json!({ "weight": num(w) })
     } else if let Some(d) = value.strip_prefix("dash:") {
         json!({ "dash": d })
+    } else if let Some(spec) = value.strip_prefix("arrows:") {
+        // `arrows:head.type=triangle+tail.type=none`: each `<end>.<field>=<value>` joined by `+`. A piece that does not
+        // read this way is sent on as a field the engine does not know, so it is refused there.
+        let mut ends = serde_json::Map::new();
+        for piece in spec.split('+') {
+            let (end, field, val) = piece
+                .split_once('=')
+                .and_then(|(path, val)| path.split_once('.').map(|(e, f)| (e, f, val)))
+                .unwrap_or((piece, "", ""));
+            ends.entry(end.to_owned())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("an object")
+                .insert(field.to_owned(), json!(val));
+        }
+        json!({ "arrows": ends })
     } else {
         json!({ "color": value })
     };

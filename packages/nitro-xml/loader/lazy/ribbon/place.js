@@ -18,14 +18,15 @@ const BAND =
  * @param {string} kind "text-box" or an `a:prstGeom` preset
  * @param {() => void} touched called after the document changed (dirty tracking, panes)
  * @param {boolean} [now] the pick came from the keyboard: place the default size at the default position at once
+ * @param {{ headEnd?: object, tailEnd?: object }} [ends] arrowheads of the line being drawn (Arrow, Double Arrow)
  * @returns {() => void} cancel
  */
-export function armPlacement(el, kind, touched, now) {
+export function armPlacement(el, kind, touched, now, ends) {
   const sr = el.shadowRoot;
   const stage = () => sr && sr.querySelector("[aria-roledescription=slide]");
   const isBox = kind === "text-box";
-  // A Line is drawn from the press point to the release point, not sized as a box (PowerPoint).
-  const isLine = kind === "line";
+  // A Line, Arrow or Double Arrow is drawn from the press point to the release point, not sized as a box (PowerPoint).
+  const isLine = kind === "line" || kind === "straightConnector1";
   const size = DEFAULT[isBox ? "text-box" : isLine ? "line" : "shape"];
   const ac = new AbortController();
   const on = (t, type, fn, opts) => t.addEventListener(type, fn, { ...opts, signal: ac.signal });
@@ -81,6 +82,8 @@ export function armPlacement(el, kind, touched, now) {
         height: Math.abs(by - ay),
         flipH: bx < ax,
         flipV: by < ay,
+        ...(ends && ends.headEnd ? { headEnd: ends.headEnd } : {}),
+        ...(ends && ends.tailEnd ? { tailEnd: ends.tailEnd } : {}),
       };
     } else {
       const dragged = Math.abs(x1 - x0) >= DRAG_PX && Math.abs(y1 - y0) >= DRAG_PX;

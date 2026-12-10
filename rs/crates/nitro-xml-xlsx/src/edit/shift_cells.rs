@@ -225,14 +225,14 @@ fn refuse_objects(
             crate::address::format_range(&link.range)
         )));
     }
-    if let Some(at) = sheet
-        .comment_addresses
+    if let Some(note) = sheet
+        .notes
         .iter()
         .find(|a| point_in_range(a.row, a.col, area))
     {
         return Err(no(format!(
             "a comment ({})",
-            crate::address::format_address(at)
+            crate::address::format_address(&note.address())
         )));
     }
     if let Some(d) = sheet
@@ -646,7 +646,7 @@ mod tests {
         blank.conditional_formats.clear();
         blank.data_validations.clear();
         blank.hyperlinks.clear();
-        blank.comment_addresses.clear();
+        blank.notes.clear();
         blank.drawings.clear();
         blank.merges.clear();
         for (at, text) in cells {
@@ -808,7 +808,7 @@ mod tests {
     fn catches_shift_cells_moving_under_carried_markup_or_straddling_names() {
         // Catches: Insert/Delete Cells leaving a hyperlink, comment, drawing or defined name (print area) behind that no longer matches its cells.
         use crate::model::{
-            CellAddress, DefinedName, DrawingAnchor, DrawingMarker, DrawingObject, HyperlinkInfo,
+            DefinedName, DrawingAnchor, DrawingMarker, DrawingObject, HyperlinkInfo,
         };
         let rng = |t: &str| parse_range(t).expect("range");
         let base = || host_with(&[("A1", "1")]);
@@ -827,8 +827,8 @@ mod tests {
         let mut h = base();
         h.sheet_mut(0)
             .expect("s")
-            .comment_addresses
-            .push(CellAddress { row: 4, col: 1 });
+            .notes
+            .push(crate::notes::Note::made(4, 1, "Author", "x").expect("note"));
         assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("comment (B5)"));
         let mut h = base();
         let marker = |row, col| DrawingMarker {

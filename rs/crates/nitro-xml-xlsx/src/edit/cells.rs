@@ -498,6 +498,40 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                 (Some(r), Some(c)) => r.as_u64().zip(c.as_u64()),
                 _ => None,
             };
+            // `fromSheet`: a plain paste of copied cells, which copies their notes too. Whatever can refuse runs
+            // before the first cell is written.
+            let (block_h, block_w) = (
+                rows.len() as u32,
+                rows.iter()
+                    .filter_map(|l| l.as_array().map(|a| a.len() as u32))
+                    .max()
+                    .unwrap_or(0),
+            );
+            let note_copies = match (args.get("fromSheet"), origin) {
+                (Some(from_sheet), Some((from_r, from_c))) => {
+                    let from_sheet = from_sheet
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| EditError::Other {
+                            message: "setCellBlock `fromSheet` must be a sheet index".into(),
+                        })?;
+                    Some(super::notes::plan_paste(
+                        h,
+                        from_sheet,
+                        (from_r as u32, from_c as u32),
+                        sheet,
+                        (row, col),
+                        block_h,
+                        block_w,
+                    )?)
+                }
+                (Some(_), None) => {
+                    return Err(EditError::Other {
+                        message: "setCellBlock `fromSheet` needs `fromRow` and `fromCol`".into(),
+                    })
+                }
+                _ => None,
+            };
             for (dr, line) in rows.iter().enumerate() {
                 let cells = line.as_array().ok_or_else(|| EditError::Other {
                     message: "setCellBlock rows must be arrays".into(),
@@ -522,6 +556,9 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                         _ => write_input(h, sheet, r, c, text)?,
                     }
                 }
+            }
+            if let Some(copies) = note_copies {
+                super::notes::apply_paste(h, sheet, (row, col), block_h, block_w, copies)?;
             }
             Ok(ChangeSet::new(ChangeKind::Cells, "setCellBlock").with_sheet(sheet))
         }),

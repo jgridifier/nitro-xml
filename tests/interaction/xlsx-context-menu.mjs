@@ -116,7 +116,7 @@ export async function runXlsxContextMenuChecks() {
 		const c4 = await cellPoint(page, 2, 3);
 		let m = await rightClick(c4);
 		check(!!m && m.role === 'menu' && m.label === 'Cell', `right-click on a cell: menu ${JSON.stringify(m)}`);
-		const want = ['Cut', 'Copy', 'Paste', 'Paste Special…', 'Insert…', 'Delete…', 'Clear Contents', 'Filter', 'Sort', 'Insert Chart', 'Format Cells…', 'Pick From Drop-down List…', 'Define Name…', 'Link…'];
+		const want = ['Cut', 'Copy', 'Paste', 'Paste Special…', 'Insert…', 'Delete…', 'Clear Contents', 'Filter', 'Sort', 'Insert Chart', 'Insert Note', 'Format Cells…', 'Pick From Drop-down List…', 'Define Name…', 'Link…'];
 		check(m && JSON.stringify(m.rows.map((r) => r.label)) === JSON.stringify(want), `cell menu rows: ${m && m.rows.map((r) => r.label)}`);
 		// Paste Special… waits for copied cells, as Excel's does for its clipboard.
 		check(m && m.rows.every((r) => !r.disabled || r.label === 'Paste Special…'), `cell menu has a disabled row: ${m && JSON.stringify(m.rows.filter((r) => r.disabled))}`);

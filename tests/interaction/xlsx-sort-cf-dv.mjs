@@ -121,11 +121,14 @@ export async function runXlsxSortCfDvChecks() {
 
 		// ---- keyboard: ArrowRight opens the submenu on its first row, ArrowLeft and Escape step back out ----
 		await rightClick(page, 2, 2);
-		await page.keyboard.press('End');
-		await page.keyboard.press('ArrowUp');
-		await page.keyboard.press('ArrowUp');
 		const focusLabel = () => inEl(page, 'xlsx', (el, sr) => (sr.activeElement && sr.activeElement.getAttribute('role') === 'menuitem' ? sr.activeElement.textContent : null));
-		check(await until(page, async () => (await focusLabel()) === 'Sort'), `keyboard did not reach the Sort row: ${await focusLabel()}`);
+		// Walk down by ArrowDown until the Sort row has focus, whatever rows sit around it (bounded, and the labels passed are reported).
+		const passed = [];
+		for (let i = 0; i < 24 && passed[passed.length - 1] !== 'Sort'; i++) {
+			await page.keyboard.press('ArrowDown');
+			passed.push(await focusLabel());
+		}
+		check(passed[passed.length - 1] === 'Sort', `keyboard did not reach the Sort row; focus passed: ${passed.join(' > ')}`);
 		await page.keyboard.press('ArrowRight');
 		check(await until(page, async () => (await menus(page)).length === 2 && (await focusLabel()) === 'Sort A to Z'), `ArrowRight did not open the Sort submenu on its first row: ${await focusLabel()}`);
 		await page.keyboard.press('ArrowLeft');

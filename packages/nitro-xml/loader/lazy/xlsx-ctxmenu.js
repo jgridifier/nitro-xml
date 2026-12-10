@@ -198,6 +198,14 @@ export function attach(el) {
     ];
   }
 
+  /** Does the active cell carry a note (its painted red mark)? */
+  function activeHasNote() {
+    const box = el._nxGridSel && el._nxGridSel.activeBox();
+    if (!box) return false;
+    const cell = sr.elementsFromPoint(box.left + 3, box.top + 3).find((n) => n.dataset && /^cell-/.test(n.dataset.testid || ""));
+    return !!cell && !!cell.querySelector(".xg-cm");
+  }
+
   function cellItems(fc, link) {
     const sort = [
       dataCmd("Sort A to Z", "data.sort-asc"),
@@ -229,12 +237,18 @@ export function attach(el) {
       chart("Line Chart", "insert.chart-line"),
       chart("Pie Chart", "insert.chart-pie"),
     ];
+    // The note rows are Excel's: Insert Note on a cell with none, Edit / Delete / Show-Hide Note on one that has it.
+    const note = (label, id) => chart(label, id);
+    const notes = activeHasNote()
+      ? [note("Edit Note", "review.edit-note"), note("Delete Note", "review.delete-note"), note("Show/Hide Note", "review.toggle-note")]
+      : [note("Insert Note", "review.new-note")];
     // Excel's order: Filter, Sort, then the cell-level rows. Insert Chart is this editor's own row (before Format Cells).
     return [
       "-",
       { label: "Filter", id: "filter", sub: filter },
       { label: "Sort", id: "sort", sub: sort },
       { label: "Insert Chart", id: "chart", disabled: charts.every((c) => c.disabled), reason: charts[0].reason, sub: charts },
+      ...notes,
       "-",
       ...tailItems(link),
     ];

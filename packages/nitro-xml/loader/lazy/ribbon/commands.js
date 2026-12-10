@@ -100,6 +100,24 @@ const OUTLINE_DASHES = [
   ["lgDashDot", "Long Dash Dot"],
   ["lgDashDotDot", "Long Dash Dot Dot"],
 ].map(([v, l]) => it(`home.shape-dash=${v}`, "borderDash", l, `Dashes: ${l}`, { grp: "dash", dash: v, ...(v === "dash" ? { tid: "home.shape-dash" } : {}) }));
+/**
+ * Shape Outline > Arrows: the arrowhead at the start (Begin) and the end (End) of a line, by `a:headEnd` / `a:tailEnd` type.
+ * Each pick is one command, so it is one undo step. The engine refuses it on a shape that is not a line.
+ */
+const ARROW_TYPES = [
+  ["none", "No Arrow"],
+  ["triangle", "Arrow"],
+  ["stealth", "Stealth Arrow"],
+  ["diamond", "Diamond Arrow"],
+  ["oval", "Oval Arrow"],
+  ["arrow", "Open Arrow"],
+];
+const OUTLINE_ARROWS = [
+  ["head", "Begin"],
+  ["tail", "End"],
+].flatMap(([end, side]) =>
+  ARROW_TYPES.map(([v, l]) => it(`home.shape-outline=arrows:${end}.type=${v}`, "outline", `${side} ${l}`, `${side} Arrow Type: ${l}`, { grp: "arrows" })),
+);
 const pptxDrawing = {
   g: "Drawing",
   big: [
@@ -108,7 +126,7 @@ const pptxDrawing = {
   ],
   rows: [
     colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
-    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES]),
+    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
   ],
 };
 const wordStyles = {
@@ -643,6 +661,20 @@ const XLSX_DATA = [
   },
 ];
 
+/** Review > Notes: Excel's legacy comments. New and Edit open the inline editor in `xlsx-notes.js`; the others are engine commands. */
+const XLSX_REVIEW = [
+  {
+    g: "Notes",
+    big: [
+      it("review.new-note", "noteAdd", "New Note", "New Note (Shift+F2)"),
+      it("review.edit-note", "noteEdit", "Edit Note", "Edit Note (Shift+F2)"),
+      it("review.delete-note", "noteDel", "Delete Note"),
+      it("review.toggle-note", "noteShow", "Show/Hide Note"),
+      it("review.show-all-notes", "noteShowAll", "Show All Notes"),
+    ],
+  },
+];
+
 const slideShow = {
   g: "Start Slide Show",
   big: [
@@ -731,6 +763,7 @@ export function tabsFor(format, unit, edit) {
           Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]],
           Insert: XLSX_INSERT,
           Data: XLSX_DATA,
+          Review: XLSX_REVIEW,
         }
       : format === "pptx" && edit
         ? {

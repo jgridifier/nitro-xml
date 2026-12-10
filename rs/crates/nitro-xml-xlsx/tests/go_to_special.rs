@@ -267,7 +267,13 @@ fn notes_on_blank_cells_far_below_the_data_are_found_from_a_single_cell_but_not_
 ) {
     // Catches: a single-cell search clipped to the used range, which hides notes on empty cells below the data.
     let mut sheet = sheet_of(vec![num("A1")]);
-    sheet.comment_addresses = vec![at("A1"), at("A2"), at("C40")];
+    sheet.notes = ["A1", "A2", "C40"]
+        .iter()
+        .map(|a| {
+            let at = at(a);
+            nitro_xml_xlsx::notes::Note::made(at.row, at.col, "Author", "x").expect("note")
+        })
+        .collect();
     assert_eq!(run(&sheet, "A1", Special::Notes), ["A1:A2", "C40"]);
     assert_eq!(run(&sheet, "A1:B2", Special::Notes), ["A1:A2"]);
     assert!(run(&sheet, "E1:F2", Special::Notes)[0].starts_with("no_cells: "));

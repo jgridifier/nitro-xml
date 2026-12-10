@@ -7,6 +7,7 @@ pub mod find;
 pub mod font_catalog;
 pub mod host;
 pub mod layouts;
+pub mod line_end;
 pub mod painter;
 pub mod paste;
 pub mod picture;

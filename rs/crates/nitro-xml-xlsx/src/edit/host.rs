@@ -177,7 +177,7 @@ impl XlsxHost {
                         cells: Vec::new(),
                         cell_pos: Default::default(),
                         data_validations: Vec::new(),
-                        comment_addresses: Vec::new(),
+                        notes: Vec::new(),
                         hyperlinks: Vec::new(),
                         ext_lst: Vec::new(),
                         sparkline_groups: Vec::new(),
@@ -1015,6 +1015,21 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // Note edits (and a paste that copies notes) carry the notes of the sheet they changed.
+        let note_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == NOTES_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         // An edit that may widen columns or grow rows carries the sheet's column widths and the heights of the
         // rows it names (`row:<n>`), so one undo step takes the automatic sizes back with the value.
         let size_meta: Vec<Value> = scopes
@@ -1049,6 +1064,7 @@ impl XlsxHost {
             "sizeMeta": size_meta,
             "dvMeta": dv_meta,
             "linkMeta": link_meta,
+            "noteMeta": note_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
@@ -1143,6 +1159,19 @@ impl XlsxHost {
                 .collect::<Result<Vec<_>, _>>()?;
             link_metas.push((sheet, links, req_bool(meta, "linkAuthored")?));
         }
+        // Written by `cells_scope_json` for every snapshot (empty when no note edit is in scope).
+        let mut note_metas = Vec::new();
+        for meta in req_array(v, "noteMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("noteMeta sheet {sheet} out of range"));
+            }
+            let notes = req_array(meta, "notes")?
+                .iter()
+                .map(note_from_snap)
+                .collect::<Result<Vec<_>, _>>()?;
+            note_metas.push((sheet, notes));
+        }
         // Written by `cells_scope_json` for every snapshot (empty when the edit could not resize anything).
         let mut size_metas = Vec::new();
         for meta in req_array(v, "sizeMeta")? {
@@ -1222,6 +1251,9 @@ impl XlsxHost {
                 self.link_authored.remove(&ws.sheet_id);
             }
         }
+        for (sheet, notes) in note_metas {
+            self.sheets[sheet].notes = notes;
+        }
         self.apply_book_state(book);
         self.apply_cf_ops(cf_plan);
         Ok(())
@@ -1263,7 +1295,7 @@ impl XlsxHost {
                     "merges": sh.merges.iter().map(CellRange::to_json).collect::<Vec<_>>(),
                     "view": view_to_snap(&sh.view),
                     "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
-                    "commentAddresses": sh.comment_addresses.iter().map(|a| json!({ "row": a.row, "col": a.col })).collect::<Vec<_>>(),
+                    "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
                     "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
                     "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
@@ -1412,7 +1444,7 @@ impl XlsxHost {
                     cells: Vec::new(),
                     cell_pos: Default::default(),
                     data_validations: Vec::new(),
-                    comment_addresses: Vec::new(),
+                    notes: Vec::new(),
                     hyperlinks: Vec::new(),
                     ext_lst: Vec::new(),
                     sparkline_groups: Vec::new(),
@@ -1463,9 +1495,9 @@ impl XlsxHost {
                 .iter()
                 .map(hyperlink_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
-            ws.comment_addresses = req_array(sheet_v, "commentAddresses")?
+            ws.notes = req_array(sheet_v, "notes")?
                 .iter()
-                .map(cell_address_from_json)
+                .map(note_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             ws.data_validations = req_array(sheet_v, "dataValidations")?
                 .iter()
@@ -1883,7 +1915,7 @@ fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -1911,6 +1943,9 @@ pub const DV_PART: &str = "dataValidations";
 
 /// `EditScope::Parts` tag for an edit of one sheet's hyperlinks (with the cell it names).
 pub const LINK_PART: &str = "hyperlinks";
+
+/// `EditScope::Parts` tag for an edit of one sheet's notes (insert, edit, delete, show, or a paste that copies them).
+pub const NOTES_PART: &str = "notes";
 
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
 fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
@@ -2198,6 +2233,41 @@ pub(super) fn validation_from_snap(v: &Value) -> Result<DataValidation, String> 
         formula1: opt_str(v, "formula1")?,
         formula2: opt_str(v, "formula2")?,
         from_ext: opt_bool(v, "fromExt")?.unwrap_or(false),
+    })
+}
+
+fn note_to_snap(n: &crate::notes::Note) -> Value {
+    json!({
+        "row": n.row,
+        "col": n.col,
+        "author": n.author,
+        "xml": n.xml,
+        "visible": n.visible,
+        "shapeAt": n.shape_at.map(|(r, c)| json!([r, c])),
+    })
+}
+
+fn note_from_snap(v: &Value) -> Result<crate::notes::Note, String> {
+    object(v, "note")?;
+    // `shapeAt` is null for a note made this session, and always present.
+    let shape_at = match req(v, "shapeAt")? {
+        Value::Null => None,
+        Value::Array(p) if p.len() == 2 => match (p[0].as_u64(), p[1].as_u64()) {
+            (Some(r), Some(c)) => Some((
+                u32::try_from(r).map_err(|_| "note shapeAt row too large".to_owned())?,
+                u32::try_from(c).map_err(|_| "note shapeAt column too large".to_owned())?,
+            )),
+            _ => return Err("snapshot note shapeAt is not two numbers".into()),
+        },
+        _ => return Err("snapshot note shapeAt is not null or [row, col]".into()),
+    };
+    Ok(crate::notes::Note {
+        row: req_u32(v, "row")?,
+        col: req_u32(v, "col")?,
+        author: req_str(v, "author")?,
+        xml: req_str(v, "xml")?,
+        visible: req_bool(v, "visible")?,
+        shape_at,
     })
 }
 

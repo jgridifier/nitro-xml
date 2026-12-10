@@ -92,6 +92,15 @@ try {
 	// Keyboard: arrows move over the grid, Enter inserts.
 	await activeIs(page, 'Line', 'the gallery opens on its first tile');
 	await page.keyboard.press('ArrowRight');
+	await activeIs(page, 'Arrow', 'ArrowRight from Line');
+	// Down from the second tile of the Lines row lands on the second tile of the next row, and Up comes back.
+	await page.keyboard.press('ArrowDown');
+	await activeIs(page, 'Rectangle: Rounded Corners', 'ArrowDown from Arrow');
+	await page.keyboard.press('ArrowUp');
+	await activeIs(page, 'Arrow', 'ArrowUp back to Arrow');
+	await page.keyboard.press('ArrowRight');
+	await activeIs(page, 'Double Arrow', 'ArrowRight from Arrow');
+	await page.keyboard.press('ArrowRight');
 	await activeIs(page, 'Rectangle', 'ArrowRight into Rectangles');
 	await page.keyboard.press('ArrowRight');
 	await activeIs(page, 'Rectangle: Rounded Corners', 'ArrowRight');
@@ -109,6 +118,10 @@ try {
 	await page.keyboard.press('Enter');
 	await expanded(page, SHAPES, true, 'reopen');
 	await activeIs(page, 'Line', 'reopened on the first tile');
+	await page.keyboard.press('ArrowRight');
+	await activeIs(page, 'Arrow', 'ArrowRight again to Arrow');
+	await page.keyboard.press('ArrowRight');
+	await activeIs(page, 'Double Arrow', 'ArrowRight again to Double Arrow');
 	await page.keyboard.press('ArrowRight');
 	await activeIs(page, 'Rectangle', 'ArrowRight again into Rectangles');
 	await page.keyboard.press('ArrowRight');

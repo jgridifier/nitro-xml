@@ -19,7 +19,8 @@ use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
     register_chart_commands, register_dv_commands, register_fill_commands,
     register_filter_commands, register_link_commands, register_merge_commands,
-    register_move_cells_commands, register_name_commands, register_painter_commands,
+    register_move_cells_commands, register_name_commands, register_note_commands,
+    register_painter_commands,
     register_paste_cells_commands, register_replace_commands, register_shift_cells_commands,
     register_shift_commands, register_sort_commands, register_structure_commands,
     register_table_commands, XlsxHost,
@@ -136,6 +137,7 @@ impl EditorSession {
         register_shift_commands(&mut registry);
         register_shift_cells_commands(&mut registry);
         register_move_cells_commands(&mut registry);
+        register_note_commands(&mut registry);
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
@@ -1074,6 +1076,16 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             ],
         );
     }
+    // A note edit changes one sheet's notes, never its cells.
+    if matches!(id, "setNote" | "deleteNote" | "showNote" | "showAllNotes") {
+        return (
+            ChangeKind::Format,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::NOTES_PART.to_owned()],
+            }],
+        );
+    }
     // Manage Rules edits a sheet's conditional-format ops; the compact undo snapshot carries them.
     if matches!(
         id,
@@ -1172,7 +1184,15 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         }
         _ => Vec::new(),
     };
-    (kind, vec![EditScope::Cells { sheet, ranges }])
+    let mut scopes = vec![EditScope::Cells { sheet, ranges }];
+    // A paste that copies the notes of the cells it pastes changes the destination sheet's notes too.
+    if id == "setCellBlock" && args.get("fromSheet").is_some() {
+        scopes.push(EditScope::Parts {
+            sheet,
+            parts: vec![crate::edit::host::NOTES_PART.to_owned()],
+        });
+    }
+    (kind, scopes)
 }
 
 #[cfg(test)]

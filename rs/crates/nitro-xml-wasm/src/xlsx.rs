@@ -2010,7 +2010,7 @@ impl XlsxState {
         };
         Ok(
             nitro_xml_xlsx::editor::cell_inputs_block(&self.workbook, sheet, &r, cap).map(
-                |rows| serde_json::json!({ "row": r.start.row, "col": r.start.col, "rows": rows }),
+                |rows| serde_json::json!({ "sheet": sheet_index, "row": r.start.row, "col": r.start.col, "rows": rows }),
             ),
         )
     }

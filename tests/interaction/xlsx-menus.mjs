@@ -87,7 +87,7 @@ const CHECKS = [
 			await waitMenu(page, 'Cell');
 			const m = await menuRows(page);
 			const labels = m.items.map((i) => (i === '-' ? '-' : i.label)).join('|');
-			const want = 'Cut|Copy|Paste|Paste Special…|-|Insert…|Delete…|Clear Contents|-|Filter|Sort|Insert Chart|-|Format Cells…|Pick From Drop-down List…|Define Name…|-|Link…';
+			const want = 'Cut|Copy|Paste|Paste Special…|-|Insert…|Delete…|Clear Contents|-|Filter|Sort|Insert Chart|Insert Note|-|Format Cells…|Pick From Drop-down List…|Define Name…|-|Link…';
 			if (labels !== want) return `cell menu rows: ${labels}`;
 			const keys = Object.fromEntries(m.items.filter((i) => i !== '-' && i.key).map((i) => [i.label, i.key]));
 			if (JSON.stringify(keys) !== JSON.stringify({ Cut: 'Ctrl+X', Copy: 'Ctrl+C', Paste: 'Ctrl+V', 'Paste Special…': 'Ctrl+Alt+V', 'Format Cells…': 'Ctrl+1', 'Pick From Drop-down List…': 'Alt+Down', 'Link…': 'Ctrl+K' })) return `shortcut hints: ${JSON.stringify(keys)}`;

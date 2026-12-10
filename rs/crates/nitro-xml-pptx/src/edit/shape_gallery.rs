@@ -12,6 +12,8 @@ use std::sync::LazyLock;
 use nitro_xml_opc::drawingml::evaluate_preset_shape;
 use serde_json::{json, Value};
 
+use super::line_end::LineEnd;
+
 /// One gallery category: its heading, the box its icons are evaluated in, and `(a:prstGeom preset, PowerPoint name)`.
 struct Category {
     name: &'static str,
@@ -21,11 +23,16 @@ struct Category {
 }
 
 const CATEGORIES: &[Category] = &[
-    // Lines: the painter strokes a `line` preset (#1246). The arrow lines wait for the edit model to write a:headEnd/a:tailEnd.
+    // Lines, in PowerPoint's order: Line, Arrow, Double Arrow (a straight connector with triangle ends, see
+    // `ARROW_LINES`). The bent and curved connectors follow once they have handles and a hit test.
     Category {
         name: "Lines",
         size: (100.0, 100.0),
-        shapes: &[("line", "Line")],
+        shapes: &[
+            ("line", "Line"),
+            ("arrow", "Arrow"),
+            ("doubleArrow", "Double Arrow"),
+        ],
     },
     Category {
         name: "Rectangles",
@@ -228,6 +235,29 @@ const CATEGORIES: &[Category] = &[
     },
 ];
 
+/// Gallery entries that are a line with arrowheads, not a preset of their own: `(id, arrowhead at the start too)`.
+/// PowerPoint inserts them as a straight connector (`straightConnector1`) with a triangle `a:tailEnd`, and for the double
+/// arrow a triangle `a:headEnd` as well, both at its default width and length.
+const ARROW_LINES: &[(&str, bool)] = &[("arrow", false), ("doubleArrow", true)];
+const ARROW_LINE_PRESET: &str = "straightConnector1";
+
+/// The `a:prstGeom` preset a gallery entry inserts: the entry itself, or the straight connector an arrow entry is.
+pub fn entry_preset(id: &str) -> &str {
+    if ARROW_LINES.iter().any(|(arrow, _)| *arrow == id) {
+        ARROW_LINE_PRESET
+    } else {
+        id
+    }
+}
+
+/// The `(headEnd, tailEnd)` a gallery entry inserts with: none for a plain preset.
+pub fn entry_ends(id: &str) -> (Option<LineEnd>, Option<LineEnd>) {
+    match ARROW_LINES.iter().find(|(arrow, _)| *arrow == id) {
+        Some((_, both)) => (both.then(LineEnd::triangle), Some(LineEnd::triangle())),
+        None => (None, None),
+    }
+}
+
 /// Round every number in an SVG path to one decimal: the evaluator prints full `f64`s, and an icon needs no more.
 fn compact_path(d: &str) -> String {
     d.split_whitespace()
@@ -246,9 +276,18 @@ fn compact_path(d: &str) -> String {
 /// (a preset the slide renderer would paint as an empty or unfilled shape).
 fn icon_svg(preset: &str, (w, h): (f64, f64)) -> Option<String> {
     // A line is open by nature: its icon is the diagonal stroke the slide paints, not a closed outline.
-    if preset == "line" {
+    if preset == "line" || ARROW_LINES.iter().any(|(arrow, _)| *arrow == preset) {
+        let (head, tail) = entry_ends(preset);
+        // A triangle 22 long and 18 wide on the 45 degree stroke of the 100 x 100 icon, tip on the end point.
+        let mut heads = String::new();
+        if tail.is_some() {
+            heads.push_str("<path d=\"M100 100L78.1 90.8L90.8 78.1Z\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\"/>");
+        }
+        if head.is_some() {
+            heads.push_str("<path d=\"M0 0L21.9 9.2L9.2 21.9Z\" fill=\"currentColor\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\"/>");
+        }
         return Some(format!(
-            "<svg viewBox=\"-4 -4 {} {}\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M0 0L{w} {h}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"5\" stroke-linecap=\"round\"/></svg>",
+            "<svg viewBox=\"-4 -4 {} {}\" aria-hidden=\"true\" focusable=\"false\"><path d=\"M0 0L{w} {h}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"5\" stroke-linecap=\"round\"/>{heads}</svg>",
             w + 8.0,
             h + 8.0
         ));
@@ -290,12 +329,23 @@ fn build() -> (Value, usize) {
             let shapes: Vec<Value> = category
                 .shapes
                 .iter()
-                .filter_map(|(preset, name)| {
-                    let svg = icon_svg(preset, category.size);
+                .filter_map(|(id, name)| {
+                    let svg = icon_svg(id, category.size);
                     if svg.is_none() {
                         dropped += 1;
                     }
-                    svg.map(|svg| json!({ "prst": preset, "name": name, "svg": svg }))
+                    // `id` names the tile, `prst` the preset it inserts; an arrow line also says which ends carry a head.
+                    svg.map(|svg| {
+                        let mut entry =
+                            json!({ "id": id, "prst": entry_preset(id), "name": name, "svg": svg });
+                        let (head, tail) = entry_ends(id);
+                        for (key, end) in [("headEnd", head), ("tailEnd", tail)] {
+                            if let Some(end) = end {
+                                entry[key] = serde_json::to_value(end).expect("a line end is json");
+                            }
+                        }
+                        entry
+                    })
                 })
                 .collect();
             json!({ "name": category.name, "shapes": shapes })
@@ -309,17 +359,21 @@ static GALLERY: LazyLock<(String, usize)> = LazyLock::new(|| {
     (value.to_string(), dropped)
 });
 
-/// The gallery as JSON, `{"categories":[{"name","shapes":[{"prst","name","svg"}]}]}`, built once per process. Presets the
-/// engine cannot draw are left out, so every entry can be inserted with `insert.shape`.
+/// The gallery as JSON, `{"categories":[{"name","shapes":[{"id","prst","name","svg","headEnd"?,"tailEnd"?}]}]}`, built once
+/// per process. Presets the engine cannot draw are left out, so every entry can be inserted with `insert.shape` (the
+/// entry's `prst`, plus its `headEnd` and `tailEnd` when it has them).
 pub fn gallery_json() -> &'static str {
     &GALLERY.0
 }
 
-/// Every preset the gallery offers, in gallery order.
-pub fn gallery_presets() -> impl Iterator<Item = &'static str> {
-    CATEGORIES
-        .iter()
-        .flat_map(|category| category.shapes.iter().map(|(preset, _)| *preset))
+/// Every entry the gallery offers, in gallery order, as `(id, preset to insert)`.
+pub fn gallery_presets() -> impl Iterator<Item = (&'static str, &'static str)> {
+    CATEGORIES.iter().flat_map(|category| {
+        category
+            .shapes
+            .iter()
+            .map(|(id, _)| (*id, entry_preset(id)))
+    })
 }
 
 #[cfg(test)]
@@ -354,13 +408,42 @@ mod tests {
                     ),
                     "{preset} is painted as a different shape"
                 );
+                let inserted = entry_preset(preset);
                 assert_eq!(
-                    nitro_xml_opc::drawingml::canonical_preset_name(preset),
-                    Some(*preset),
+                    nitro_xml_opc::drawingml::canonical_preset_name(inserted),
+                    Some(inserted),
                     "{preset} is not the table spelling"
                 );
             }
         }
+    }
+
+    #[test]
+    fn catches_arrow_lines_missing_or_misordered_or_with_the_wrong_heads() {
+        // Catches: the Lines row not reading Line, Arrow, Double Arrow, or an arrow entry that inserts a plain line or
+        // gives the single Arrow a head at its start (PowerPoint: Arrow has a triangle at its end only, Double Arrow both).
+        let value: Value = serde_json::from_str(gallery_json()).expect("json");
+        let lines = value["categories"][0]["shapes"].as_array().expect("lines");
+        let row: Vec<(&str, &str)> = lines
+            .iter()
+            .map(|s| (s["id"].as_str().unwrap(), s["name"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            row,
+            [
+                ("line", "Line"),
+                ("arrow", "Arrow"),
+                ("doubleArrow", "Double Arrow")
+            ]
+        );
+        assert!(lines[0].get("tailEnd").is_none() && lines[0].get("headEnd").is_none());
+        let triangle = json!({ "type": "triangle", "w": "med", "len": "med" });
+        assert_eq!(lines[1]["prst"], "straightConnector1");
+        assert_eq!(lines[1]["tailEnd"], triangle);
+        assert!(lines[1].get("headEnd").is_none());
+        assert_eq!(lines[2]["prst"], "straightConnector1");
+        assert_eq!(lines[2]["tailEnd"], triangle);
+        assert_eq!(lines[2]["headEnd"], triangle);
     }
 
     #[test]

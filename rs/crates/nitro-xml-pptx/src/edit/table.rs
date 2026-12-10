@@ -18,6 +18,9 @@ pub struct TableModel {
     #[serde(rename = "columnWidths")]
     pub column_widths: Vec<f64>,
     pub rows: Vec<TableRowModel>,
+    /// The size in px of text that names none (the deck's table text size), for stepping a size with Grow Font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_font_px: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,6 +53,16 @@ pub struct TableCellModel {
     /// The source cell holds a line break or a field, which the flat `text` cannot carry back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rich_content: bool,
+    /// Character formats of the cell's text (the opened runs', then those an edit set), as ranges of `text`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<super::cell_format::CellFormat>,
+    /// What an edit set on each paragraph of the cell (alignment, line spacing); empty until one was formatted.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "paragraphFormats"
+    )]
+    pub paragraph_formats: Vec<super::cell_format::CellParaFormat>,
 }
 
 fn span_is_one(n: &u32) -> bool {
@@ -66,7 +79,14 @@ impl TableCellModel {
             v_merge: false,
             source: None,
             rich_content: false,
+            formats: Vec::new(),
+            paragraph_formats: Vec::new(),
         }
+    }
+
+    /// Whether an edit set a format on this cell, which save writes over the opened runs.
+    pub fn has_authored_format(&self) -> bool {
+        self.formats.iter().any(|f| !f.opened) || !self.paragraph_formats.is_empty()
     }
 
     /// Why the cell cannot be typed into, as `(code, message)`. Merged cells and cells with line breaks or fields
@@ -106,6 +126,7 @@ impl TableModel {
         let frac = 1.0 / cols as f64;
         Self {
             column_widths: vec![frac; cols],
+            default_font_px: None,
             rows: (0..rows)
                 .map(|_| TableRowModel {
                     height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
@@ -137,11 +158,17 @@ impl TableModel {
                             v_merge: cell.v_merge,
                             source: Some((ri, ci)),
                             rich_content: cell.has_break_or_field,
+                            formats: super::cell_format::opened_formats(cell),
+                            paragraph_formats: Vec::new(),
                         })
                         .collect(),
                     source_row: Some(ri),
                 })
                 .collect(),
+            default_font_px: data
+                .default_cell_font_size_pt
+                .filter(|p| *p > 0.0)
+                .map(|p| p * 96.0 / 72.0),
         }
     }
 }
@@ -173,6 +200,7 @@ pub fn set_cell_text(
     if let Some((code, message)) = cell.edit_refusal() {
         return Err(EditError::refused(code, message));
     }
+    super::cell_format::rebase(cell, text);
     cell.text = text.to_owned();
     Ok(())
 }
@@ -254,6 +282,9 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
             .iter()
             .map(|cell| TableCellModel {
                 text: String::new(),
+                // The new cell starts empty: what was set on the text above it stays above.
+                formats: Vec::new(),
+                paragraph_formats: Vec::new(),
                 ..cell.clone()
             })
             .collect(),
@@ -442,6 +473,7 @@ fn change(kind: ChangeKind, label: &str) -> ChangeSet {
 }
 
 pub fn register_table_commands(registry: &mut CommandRegistry) {
+    super::cell_format::register_cell_format_commands(registry);
     registry.register(
         Command::stub("setSlideCellText", "setSlideCellText").with_runner(|host, args| {
             let h = host_mut(host)?;

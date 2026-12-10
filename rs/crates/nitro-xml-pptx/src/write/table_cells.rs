@@ -28,7 +28,7 @@ pub(super) fn source_rows(tbl: &Element) -> Vec<Element> {
         .collect()
 }
 
-pub(super) fn table_row(row: &TableRowModel, source: &[Element]) -> Element {
+pub(super) fn table_row(row: &TableRowModel, source: &[Element]) -> Result<Element, String> {
     let px = row.height.filter(|h| *h > 0.0).unwrap_or(40.0);
     let original = row.source_row.and_then(|i| source.get(i));
     let mut tr = match original {
@@ -52,16 +52,23 @@ pub(super) fn table_row(row: &TableRowModel, source: &[Element]) -> Element {
         .iter()
         .position(|n| matches!(n, Node::Element(c) if is_a(c, "extLst")))
         .unwrap_or(tr.children.len());
-    let cells: Vec<Node> = row
+    let cells = row
         .cells
         .iter()
-        .map(|cell| Node::Element(table_cell(cell, source)))
-        .collect();
+        .map(|cell| table_cell(cell, source).map(Node::Element))
+        .collect::<Result<Vec<Node>, String>>()?;
     tr.children.splice(at..at, cells);
-    tr
+    Ok(tr)
 }
 
-fn table_cell(cell: &TableCellModel, source: &[Element]) -> Element {
+/// The cell as the model has it, then the formats an edit set on it.
+fn table_cell(cell: &TableCellModel, source: &[Element]) -> Result<Element, String> {
+    let mut tc = unformatted_cell(cell, source);
+    super::cell_format_xml::apply_cell_formats(&mut tc, cell)?;
+    Ok(tc)
+}
+
+fn unformatted_cell(cell: &TableCellModel, source: &[Element]) -> Element {
     let original = cell.source.and_then(|(r, c)| {
         let tr = source.get(r)?;
         tr.children

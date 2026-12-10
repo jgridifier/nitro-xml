@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+mod cell_format_xml;
 pub(crate) mod clones;
 mod notes;
 mod pictures;

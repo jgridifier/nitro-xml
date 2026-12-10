@@ -85,6 +85,9 @@ export function attach(el) {
       cmd("Delete", "home.delete", "Del"),
     ];
   };
+  /** The chrome strip carries each command's enabled state for the current selection; a selection made a moment ago
+   * (the right-click's own) reaches it only with the next chrome render, and the rows read it. */
+  const freshChrome = () => el.shellAction("ui", el._frameChrome || el.mode == "embedded" ? "f" : "");
   const open = (x, y) => {
     const kind = editingText() ? "text" : selected().length > 0 ? "shape" : "slide";
     const label = { text: "Text", shape: "Shape", slide: "Slide" }[kind];
@@ -94,7 +97,7 @@ export function attach(el) {
   /** Shift+F10 / Menu key: at the selected shape, else the top-left of the slide. */
   function openAtSelection() {
     const box = (selected()[0] || sr.querySelector("[aria-roledescription=slide]") || v).getBoundingClientRect();
-    open(box.left + 8, box.top + 8);
+    freshChrome().then(() => open(box.left + 8, box.top + 8)).catch(fail);
   }
 
   /** Select what is under the pointer as a left click would, and wait until the engine has painted the result. */
@@ -128,7 +131,7 @@ export function attach(el) {
     if (here) return void open(e.clientX, e.clientY);
     const keep = !editingText() && e.composedPath().some((n) => n.classList && n.classList.contains("pptx-sel"));
     const { clientX: x, clientY: y } = e;
-    (keep ? Promise.resolve() : selectUnder(e)).then(() => open(x, y)).catch(fail);
+    (keep ? Promise.resolve() : selectUnder(e)).then(freshChrome).then(() => open(x, y)).catch(fail);
   });
   el.addEventListener(
     "keydown",

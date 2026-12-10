@@ -890,7 +890,6 @@ export function attach(el) {
       // Triple-click: select the paragraph under the pointer, with its paragraph mark (the '\n' that ends it) when a
       // paragraph follows, as PowerPoint does. Ctrl+A still selects the whole shape's text.
       e.preventDefault();
-      cellMode = false; // in a table cell too: the first click of the triple selected the cell as a whole
       const mySeq = ++syncSeq;
       const shapeEl = shapeElOf(hit.shapeId);
       if (!shapeEl) return;

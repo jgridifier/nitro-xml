@@ -295,6 +295,13 @@ pub fn cell_view_with_cf_cache(
                 _ => false,
             });
     let hide_value = cf.as_ref().is_some_and(|c| c.hide_value);
+    // Upstream cell-view.ts: `dxf?.numFmt ?? style.numFmt` (CF can override e.g. #,##0 → #,##0.0).
+    let num_fmt_code = cf
+        .as_ref()
+        .and_then(|c| c.style.as_ref())
+        .and_then(|s| s.num_fmt.as_deref())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(style.num_fmt.as_str());
     let shown = if hide_value {
         (String::new(), None)
     } else if let Some(caption) = pivot_caption {
@@ -302,14 +309,7 @@ pub fn cell_view_with_cf_cache(
     } else if let Some(ft) = &formula_text {
         (ft.clone(), None)
     } else {
-        // Upstream cell-view.ts: `dxf?.numFmt ?? style.numFmt` (CF can override e.g. #,##0 → #,##0.0).
-        let fmt = cf
-            .as_ref()
-            .and_then(|c| c.style.as_ref())
-            .and_then(|s| s.num_fmt.as_deref())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(style.num_fmt.as_str());
-        let (t, c) = display_text(value_ref, fmt, workbook, sheet);
+        let (t, c) = display_text(value_ref, num_fmt_code, workbook, sheet);
         (t, c)
     };
 
@@ -413,6 +413,11 @@ pub fn cell_view_with_cf_cache(
         value_ref,
         DumpCellValue::Number(_) | DumpCellValue::NumberRaw(_)
     ) && formula_text.is_none();
+    // Accounting-style codes (`* ` fill) are laid out against the cell's width when the cell is painted.
+    let num_fill = is_number
+        && !num_fmt_code.is_empty()
+        && !num_fmt_code.eq_ignore_ascii_case("General")
+        && crate::numfmt::has_fill(num_fmt_code);
     let overflow = (formula_text.is_some()
         || matches!(value_ref, DumpCellValue::String(s) if !s.is_empty()))
         && !wrap
@@ -439,6 +444,7 @@ pub fn cell_view_with_cf_cache(
         rotation,
         vertical_text: vertical,
         is_number,
+        num_fill,
         overflow,
         data_bar: cf.as_ref().and_then(|c| c.data_bar.clone()),
         icon: cf.as_ref().and_then(|c| c.icon.clone().map(Into::into)),

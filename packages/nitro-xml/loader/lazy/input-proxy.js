@@ -240,6 +240,11 @@ export function attach(el) {
     // search box and moves focus into that hidden input (focus falls to <body>), so cancel it here, synchronously.
     // The engine still gets the key: preventDefault does not stop the shell's listener.
     if (el.localName === "nitro-xlsx" && CMD_KEY(e) && /^[zy]$/i.test(e.key)) e.preventDefault();
+    // Hide / Unhide Rows and Columns (Ctrl+9, Ctrl+0 and with Shift), the border chords (Ctrl+Shift+&, Ctrl+Shift+_) and
+    // Format Cells on the Font tab (Ctrl+Shift+F, Ctrl+Shift+P) and the formula bar toggle (Ctrl+Shift+U) are matched asynchronously like the keys above, so the
+    // browser's own meaning (Ctrl+9 last tab, Ctrl+0 zoom reset, ...) is cancelled here. A key the browser keeps for
+    // itself (Firefox's Ctrl+Shift+P private window) never reaches the page, and nothing can cancel that one.
+    if (el.localName === "nitro-xlsx" && CMD_KEY(e) && (/^[90()&_]$/.test(e.key) || (e.shiftKey && /^[fpu]$/i.test(e.key)))) e.preventDefault();
     if (CMD_KEY(e) && (e.key === "x" || e.key === "X")) cutKeyAt = performance.now();
     // A textarea with nothing selected may fire no copy / cut event, so the shape clipboard keys are taken here.
     if (CMD_KEY(e) && !e.shiftKey && /^[cx]$/i.test(e.key) && editable() && shapeSelected()) {

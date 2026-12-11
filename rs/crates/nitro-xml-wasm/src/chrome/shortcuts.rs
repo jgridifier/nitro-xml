@@ -6,7 +6,7 @@
 /// `Mod` is Cmd on Apple platforms and Ctrl elsewhere; `code:` matches `KeyboardEvent.code`.
 pub type KeySpec = &'static str;
 
-pub type ShellAction = &'static str; // 'help' | 'keytips' | 'next-region' | 'previous-region' | 'context-menu'
+pub type ShellAction = &'static str; // 'help' | 'keytips' | 'next-region' | 'previous-region' | 'context-menu' | 'formula-expand'
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shortcut {
@@ -339,6 +339,74 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Some("cells.insert"),
         arg: None,
         action: None,
+        global: false,
+    },
+    // Home > Cells > Format and Borders, on the keys Excel gives them. `code:` keys cover layouts where the shifted
+    // digit is another glyph. The browser keeps Ctrl+0 (zoom reset) and Ctrl+9 (last tab) unless the page cancels the key
+    // before the engine answers, which the input proxy does for these chords; Ctrl+Shift+P stays a private window in
+    // Firefox, which no page can cancel.
+    Shortcut {
+        keys: &["Mod+9"],
+        label: "Hide the selected rows",
+        command: Some("format.hide-rows"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+(", "Mod+Shift+code:Digit9"],
+        label: "Unhide the hidden rows in the selection",
+        command: Some("format.unhide-rows"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+0"],
+        label: "Hide the selected columns",
+        command: Some("format.hide-columns"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+)", "Mod+Shift+code:Digit0"],
+        label: "Unhide the hidden columns in the selection",
+        command: Some("format.unhide-columns"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+&", "Mod+Shift+code:Digit7"],
+        label: "Outline border",
+        command: Some("home.border-outside"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+_", "Mod+Shift+code:Minus"],
+        label: "Remove borders",
+        command: Some("home.border-none"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+F", "Mod+Shift+P"],
+        label: "Format Cells, Font tab",
+        command: Some("format.cells-font"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+U"],
+        label: "Expand or collapse the formula bar",
+        command: None,
+        arg: None,
+        action: Some("formula-expand"),
         global: false,
     },
     Shortcut {
@@ -807,6 +875,42 @@ mod tests {
             }
         }
         assert_eq!(command_for("pptx", "1", "Digit1", false), None);
+    }
+
+    #[test]
+    fn home_cells_keys_run_their_commands_on_any_layout_and_only_in_excel() {
+        // Catches: Ctrl+9 / Ctrl+0 / Ctrl+Shift+& / Ctrl+Shift+_ / Ctrl+Shift+F / Ctrl+Shift+P staying dead, the shifted
+        // digit keys missing on layouts where Shift+7 or Shift+9 is not `&` or `(` (the physical key must match), and
+        // Word or PowerPoint answering Excel's hide-rows and border keys.
+        let table = [
+            ("9", "Digit9", false, "format.hide-rows"),
+            ("(", "Digit9", true, "format.unhide-rows"),
+            ("9", "Digit9", true, "format.unhide-rows"),
+            ("0", "Digit0", false, "format.hide-columns"),
+            (")", "Digit0", true, "format.unhide-columns"),
+            ("&", "Digit7", true, "home.border-outside"),
+            ("/", "Digit7", true, "home.border-outside"),
+            ("_", "Minus", true, "home.border-none"),
+            ("F", "KeyF", true, "format.cells-font"),
+            ("P", "KeyP", true, "format.cells-font"),
+        ];
+        for (key, code, shift, want) in table {
+            assert_eq!(command_for("xlsx", key, code, shift), Some(want), "{key}");
+            for format in ["docx", "pptx"] {
+                assert_ne!(
+                    command_for(format, key, code, shift),
+                    Some(want),
+                    "{format} {key}"
+                );
+            }
+        }
+        // Plain Ctrl+F stays Find and Ctrl+P stays Print: only the Shift chords are Format Cells.
+        assert_eq!(command_for("xlsx", "f", "KeyF", false), Some("home.find"));
+        assert_eq!(command_for("xlsx", "p", "KeyP", false), Some("file.print"));
+        assert_eq!(
+            command_for("xlsx", "-", "Minus", false),
+            Some("cells.delete")
+        );
     }
 
     #[test]

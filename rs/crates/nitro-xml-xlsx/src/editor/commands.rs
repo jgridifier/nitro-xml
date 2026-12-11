@@ -26,6 +26,27 @@ pub const FORMAT_APPLY_PREFIX: &str = "format.apply:";
 /// `merge_discards_values`. In a `format.apply:` spec the same answer is the field `"confirm": true`.
 pub const MERGE_CONFIRM_SUFFIX: &str = ":confirm";
 
+/// `format.row-height:<points>`, `format.column-width:<characters>` and `format.default-width:<characters>` are the
+/// answers of Home > Format's size dialogs: the typed number rides in the id and the rows or columns are the
+/// selection's, so one command is one undo step.
+const ROW_HEIGHT_PREFIX: &str = "format.row-height:";
+const COLUMN_WIDTH_PREFIX: &str = "format.column-width:";
+const DEFAULT_WIDTH_PREFIX: &str = "format.default-width:";
+
+/// Refusals of Home > Format's size and visibility commands (the code leads the message, as in the other refusals).
+pub const HOME_CELLS_REFUSAL_CODES: &[&str] = &[
+    "row_height_invalid",
+    "column_width_invalid",
+    "default_width_invalid",
+    "too_many_rows",
+];
+
+/// Excel's limits: a row is at most 409 points tall, a column at most 255 characters wide.
+const MAX_ROW_HEIGHT_PT: f64 = 409.0;
+const MAX_COLUMN_CHARS: f64 = 255.0;
+/// Most rows one Hide, Unhide or Row Height command names: each one is an entry of the sheet and a line of the file.
+const MAX_ROWS_PER_COMMAND: u32 = 100_000;
+
 /// Active cell plus the A1 range the ribbon should format.
 #[derive(Debug, Clone)]
 pub struct SelectionTarget {
@@ -183,9 +204,23 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
         // Create Table (Ctrl+T, Insert > Table, Home > Format as Table) opens the Create Table dialog; its OK sends
         // `createTable`. Convert to Range sends `convertTableToRange` from the cell the dialog layer reads.
+        // `format.cells-font` (Ctrl+Shift+F, Ctrl+Shift+P) opens the same dialog on its Font tab.
         "home.cf-manage"
         | "data.validation"
         | "format.cells"
+        | "format.cells-font"
+        // Home > Cells > Format: the loader asks the question (Row Height, Column Width, Default Width), fits the
+        // columns (AutoFit Column Width) or opens the sheet tab bar's own rename box, Move or Copy dialog, colour menu
+        // and Unhide list. The answer arrives as `format.row-height:<points>` and the like (the prefixes above).
+        // AutoFit Row Height is the engine's own `autoFitRowHeight` (mapped below).
+        | "format.row-height"
+        | "format.column-width"
+        | "format.default-width"
+        | "format.autofit-columns"
+        | "sheet.rename"
+        | "sheet.move-copy"
+        | "sheet.tab-color"
+        | "sheet.unhide"
         | "insert.table"
         | "home.format-as-table"
         | "table.convert-to-range" => return MappedCommand::Unmapped,
@@ -287,6 +322,26 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 true,
                 "Insert Sheet",
             );
+        }
+        // Home > Format > Hide & Unhide: the selection's rows or columns. The last visible sheet cannot be hidden
+        // (the engine refuses it, as Excel does).
+        "format.hide-rows"
+        | "format.hide-columns"
+        | "format.unhide-rows"
+        | "format.unhide-columns" => return hide_op(id, target, host),
+        "sheet.hide" => {
+            return op(
+                "setSheetState",
+                json!({ "index": target.sheet, "state": "hidden" }),
+                true,
+                "Hide Sheet",
+            );
+        }
+        _ if id.starts_with(ROW_HEIGHT_PREFIX)
+            || id.starts_with(COLUMN_WIDTH_PREFIX)
+            || id.starts_with(DEFAULT_WIDTH_PREFIX) =>
+        {
+            return size_op(id, target);
         }
         // View > Show: flip the active sheet's gridlines / headings / formulas flag.
         // Formulas > Show Formulas (Ctrl+`) is the same switch as View > Show > Formulas.
@@ -844,6 +899,166 @@ fn shift_cells_op(id: &str, target: &SelectionTarget) -> MappedCommand {
     )
 }
 
+/// The selection as a range; a selection that is not one is refused, never replaced by the active cell.
+fn selected_range(target: &SelectionTarget) -> Result<crate::model::CellRange, EditError> {
+    parse_range(&target.range).ok_or_else(|| EditError::Other {
+        message: format!("`{}` is not a cell range", target.range),
+    })
+}
+
+/// The first and last row (or column) the selection spans.
+fn span(range: &crate::model::CellRange, rows: bool) -> (u32, u32) {
+    if rows {
+        (range.start.row, range.end.row)
+    } else {
+        (range.start.col, range.end.col)
+    }
+}
+
+fn too_many_rows(count: u32) -> EditError {
+    EditError::refused(
+        "too_many_rows",
+        format!(
+            "{count} rows are too many for one command: select at most {MAX_ROWS_PER_COMMAND} rows"
+        ),
+    )
+}
+
+/// Hide Rows / Columns (Ctrl+9, Ctrl+0) hides every row or column the selection touches. Unhide (Ctrl+Shift+9) shows
+/// the hidden ones inside the selection, and does nothing when none is, as Excel does.
+fn hide_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+    let rows = id.ends_with("rows");
+    let hide = id.starts_with("format.hide");
+    let range = match selected_range(target) {
+        Ok(r) => r,
+        Err(e) => return MappedCommand::Refused(e),
+    };
+    let (first, last) = span(&range, rows);
+    let indices: Vec<u32> = if hide {
+        let count = last - first + 1;
+        if rows && count > MAX_ROWS_PER_COMMAND {
+            return MappedCommand::Refused(too_many_rows(count));
+        }
+        (first..=last).collect()
+    } else {
+        let sheet = match host.sheet(target.sheet) {
+            Ok(s) => s,
+            Err(message) => return MappedCommand::Refused(EditError::Other { message }),
+        };
+        let mut found: Vec<u32> = if rows {
+            sheet
+                .row_info
+                .iter()
+                .filter(|(r, info)| (first..=last).contains(r) && info.hidden == Some(true))
+                .map(|(r, _)| *r)
+                .collect()
+        } else {
+            sheet
+                .columns
+                .iter()
+                .filter(|c| c.hidden == Some(true))
+                .flat_map(|c| c.min.max(first)..=c.max.min(last))
+                .collect()
+        };
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    if indices.is_empty() {
+        return MappedCommand::Unmapped;
+    }
+    let axis = if rows { "row" } else { "col" };
+    let label = match (hide, rows) {
+        (true, true) => "Hide Rows",
+        (true, false) => "Hide Columns",
+        (false, true) => "Unhide Rows",
+        (false, false) => "Unhide Columns",
+    };
+    op(
+        "setHidden",
+        json!({ "sheet": target.sheet, "axis": axis, "indices": indices, "hidden": hide }),
+        false,
+        label,
+    )
+}
+
+/// The dialogs' answers: Row Height and Column Width size the selection's rows or columns (0 hides them), Default
+/// Width sets the sheet's standard column width.
+fn size_op(id: &str, target: &SelectionTarget) -> MappedCommand {
+    let (prefix, code, limit, noun, label) = if id.starts_with(ROW_HEIGHT_PREFIX) {
+        (
+            ROW_HEIGHT_PREFIX,
+            "row_height_invalid",
+            MAX_ROW_HEIGHT_PT,
+            "Row height",
+            "Row Height",
+        )
+    } else if id.starts_with(COLUMN_WIDTH_PREFIX) {
+        (
+            COLUMN_WIDTH_PREFIX,
+            "column_width_invalid",
+            MAX_COLUMN_CHARS,
+            "Column width",
+            "Column Width",
+        )
+    } else {
+        (
+            DEFAULT_WIDTH_PREFIX,
+            "default_width_invalid",
+            MAX_COLUMN_CHARS,
+            "Standard column width",
+            "Default Width",
+        )
+    };
+    let default_width = prefix == DEFAULT_WIDTH_PREFIX;
+    let low = if default_width { "above 0" } else { "from 0" };
+    let value = match id[prefix.len()..].trim().parse::<f64>() {
+        Ok(v) if v.is_finite() && v >= 0.0 && v <= limit && (!default_width || v > 0.0) => v,
+        _ => {
+            return MappedCommand::Refused(EditError::refused(
+                code,
+                format!("{noun} must be a number {low} and up to {limit}."),
+            ))
+        }
+    };
+    if default_width {
+        return op(
+            "setDefaultColumnWidth",
+            json!({ "sheet": target.sheet, "width": value }),
+            false,
+            label,
+        );
+    }
+    let range = match selected_range(target) {
+        Ok(r) => r,
+        Err(e) => return MappedCommand::Refused(e),
+    };
+    if prefix == COLUMN_WIDTH_PREFIX {
+        let (first, last) = span(&range, false);
+        let width = crate::view::units::characters_to_column_width(
+            value,
+            crate::view::units::DEFAULT_MAX_DIGIT_WIDTH,
+        );
+        return op(
+            "setColumnWidth",
+            json!({ "sheet": target.sheet, "cols": (first..=last).collect::<Vec<u32>>(), "width": width }),
+            false,
+            label,
+        );
+    }
+    let (first, last) = span(&range, true);
+    let count = last - first + 1;
+    if count > MAX_ROWS_PER_COMMAND {
+        return MappedCommand::Refused(too_many_rows(count));
+    }
+    op(
+        "setRowHeight",
+        json!({ "sheet": target.sheet, "rows": (first..=last).collect::<Vec<u32>>(), "height": value }),
+        false,
+        label,
+    )
+}
+
 /// Sheet-bar ops by name: the add, rename, move, duplicate, hide/unhide, colour and delete edits.
 fn sheet_do(spec: &str) -> MappedCommand {
     let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(spec) else {
@@ -997,6 +1212,10 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         "home.format-scientific" => Some(num_fmt("0.00E+00")),
         "home.format-date" => Some(num_fmt("d-mmm-yy")),
         "home.format-time" => Some(num_fmt("h:mm AM/PM")),
+        // Number Format list: Long Date is the system long date Excel writes, Fraction is built-in 12, Text is 49.
+        "home.format-long-date" => Some(num_fmt(r"[$-F800]dddd\,\ mmmm\ dd\,\ yyyy")),
+        "home.format-fraction" => Some(num_fmt(builtin(12))),
+        "home.format-text" => Some(num_fmt(builtin(49))),
         "home.border-bottom" => Some(json!({
             "border": { "bottom": { "style": "thin" } }
         })),

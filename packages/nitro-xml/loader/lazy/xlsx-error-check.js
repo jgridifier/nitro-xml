@@ -48,12 +48,13 @@ export function attach(el) {
   const hoverTip = document.createElement("div");
   hoverTip.className = "nx-ec-tip";
   hoverTip.dataset.testid = "error-tip";
-  hoverTip.setAttribute("role", "tooltip");
+  // Like the menu, the tooltip role is set only while the tip shows.
   const errorMenu = document.createElement("div");
   errorMenu.className = "nx-ec-menu";
   errorMenu.dataset.nxUi = "";
   errorMenu.dataset.testid = "error-menu";
-  errorMenu.setAttribute("role", "menu");
+  // The menu role is set only while it is open: a permanent empty `[role=menu]` would be the first one found by
+  // anything that looks for the open cell menu (the notes test, assistive tech).
   errorMenu.tabIndex = -1;
   v.append(smartTagButton, hoverTip, errorMenu);
 
@@ -90,10 +91,12 @@ export function attach(el) {
 
   const hideTip = () => {
     hoverTip.style.display = "none";
+    hoverTip.removeAttribute("role");
   };
   const closeMenu = (refocus) => {
     if (!menuOpen) return;
     menuOpen = false;
+    errorMenu.removeAttribute("role");
     errorMenu.style.display = "none";
     smartTagButton.setAttribute("aria-expanded", "false");
     if (refocus && el._nxpTa) el._nxpTa.focus({ preventScroll: true });
@@ -185,6 +188,7 @@ export function attach(el) {
     addItem("ignore", "Ignore Error");
     addItem("editFormula", "Edit in Formula Bar");
     menuOpen = true;
+    errorMenu.setAttribute("role", "menu");
     hideTip();
     errorMenu.style.display = "block";
     smartTagButton.setAttribute("aria-expanded", "true");
@@ -224,6 +228,7 @@ export function attach(el) {
     const b = document.createElement("b");
     b.textContent = flagged.finding.heading;
     hoverTip.append(b, document.createTextNode(flagged.finding.detail));
+    hoverTip.setAttribute("role", "tooltip");
     hoverTip.style.display = "block";
   });
   listen(smartTagButton, "pointerleave", hideTip);

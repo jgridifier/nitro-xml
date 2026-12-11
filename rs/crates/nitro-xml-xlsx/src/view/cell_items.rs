@@ -161,14 +161,16 @@ fn make_item(
         }
         return item;
     }
-    if item.view.is_number && measured > inner && item.view.rich.is_none() {
+    // An Accounting-style fill (`* `) lays the number out against the cell's width even when it fits.
+    let fill_fit = item.view.num_fill && input.enable_number_fit;
+    if item.view.is_number && (measured > inner || fill_fit) && item.view.rich.is_none() {
         let font = font_memo.get_or_compute(&item.view.font, input.zoom);
         // Catches: General numbers that still fit after Excel-style decimal drop must not
         // become `###` (poi-WithChartSheet D8/D10/D12 live paint vs TS).
         if input.enable_number_fit {
             let measure_ptr: *mut dyn TextMeasure = measure;
             let measure_fn = |text: &str| unsafe { (*measure_ptr).measure(text, font) };
-            item.text = fit_number(
+            let fitted = fit_number(
                 input.workbook,
                 input.sheet,
                 input.index,
@@ -176,8 +178,12 @@ fn make_item(
                 col,
                 inner,
                 &measure_fn,
-            )
-            .unwrap_or_else(|| hashes(inner, measure.measure("#", font)));
+            );
+            match fitted {
+                Some(text) => item.text = text,
+                None if measured > inner => item.text = hashes(inner, measure.measure("#", font)),
+                None => return item,
+            }
         } else {
             item.text = hashes(inner, measure.measure("#", font));
         }

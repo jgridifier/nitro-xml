@@ -838,16 +838,23 @@ fn paint_edit_overlay<I: StringIntern>(
         };
         (sizes.w - sx, sizes.h - sy)
     };
+    // The grid's visible right edge in the plane the editor sits in: the box may widen over the cells to its right
+    // until it gets there, then it wraps and grows downward.
+    let scroll_x = if edit.col < viewport.frozen_cols {
+        0
+    } else {
+        viewport.scroll_x.max(0)
+    };
+    let visible_right = scroll_x + (viewport.width - sizes.w).max(0);
     paint_edit_overlay_body(
         buf,
         intern,
         keys,
         metrics,
         edit,
-        parent,
-        list_parent,
-        list_off_x,
-        list_off_y,
+        (parent, list_parent),
+        (list_off_x, list_off_y),
+        visible_right,
     );
 }
 
@@ -859,10 +866,9 @@ fn paint_edit_overlay_body<I: StringIntern>(
     keys: &PaintKeys,
     metrics: &crate::view::metrics::GridMetrics,
     edit: &super::EditOverlay,
-    parent: u32,
-    list_parent: u32,
-    list_off_x: i32,
-    list_off_y: i32,
+    (parent, list_parent): (u32, u32),
+    (list_off_x, list_off_y): (i32, i32),
+    visible_right: i32,
 ) {
     let div = intern.intern("div");
     let span = intern.intern("span");
@@ -875,8 +881,24 @@ fn paint_edit_overlay_body<I: StringIntern>(
     set_style_v(buf, intern, EDITOR_BOX, keys.position, "absolute");
     buf.set_style(EDITOR_BOX, keys.left, intern_px(intern, left));
     buf.set_style(EDITOR_BOX, keys.top, intern_px(intern, top));
-    buf.set_style(EDITOR_BOX, keys.width, intern_px(intern, w));
-    buf.set_style(EDITOR_BOX, keys.height, intern_px(intern, h));
+    // The box is as wide as its text needs, never narrower than the cell and never past the grid's right edge; text
+    // that no longer fits there wraps (at any character, as one long word does) and the box grows downward.
+    set_style_v(buf, intern, EDITOR_BOX, keys.width, "max-content");
+    let (min_width, max_width, min_height, overflow_wrap) = (
+        intern.intern("minWidth"),
+        intern.intern("maxWidth"),
+        intern.intern("minHeight"),
+        intern.intern("overflowWrap"),
+    );
+    buf.set_style(EDITOR_BOX, min_width, intern_px(intern, w));
+    buf.set_style(
+        EDITOR_BOX,
+        max_width,
+        intern_px(intern, (visible_right - left).max(w)),
+    );
+    set_style_v(buf, intern, EDITOR_BOX, keys.height, "auto");
+    buf.set_style(EDITOR_BOX, min_height, intern_px(intern, h));
+    set_style_v(buf, intern, EDITOR_BOX, overflow_wrap, "anywhere");
     set_style_v(buf, intern, EDITOR_BOX, keys.background, "#fff");
     set_style_v(
         buf,
@@ -888,7 +910,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     set_style_v(buf, intern, EDITOR_BOX, keys.box_sizing, "border-box");
     set_style_v(buf, intern, EDITOR_BOX, keys.z_index, "6");
     set_style_v(buf, intern, EDITOR_BOX, keys.overflow, "hidden");
-    set_style_v(buf, intern, EDITOR_BOX, keys.white_space, "pre");
+    set_style_v(buf, intern, EDITOR_BOX, keys.white_space, "pre-wrap");
     set_style_v(
         buf,
         intern,

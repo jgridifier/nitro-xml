@@ -128,6 +128,12 @@ const CHECKS = [
 		// Options entry, Alt+Shift+F10 doing nothing, the tag showing on an unflagged cell, and an error value's heading
 		// not naming the error.
 		fn: async (page) => {
+			// The error menu and tip exist from the start but must not answer a role query while closed: the notes test
+			// reads the open cell menu as the first `[role=menu]` of the shadow root and got this empty one.
+			await step('the error menu is attached', pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="error-menu"]'), null, (v) => v, { timeout: TIMEOUT, label: 'error menu attached' }));
+			const roles = () => page.evaluate(() => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('[role=menu], [role=tooltip][data-testid="error-tip"]')].map((n) => `${n.getAttribute('role')}:${n.dataset.testid}`));
+			const before = await roles();
+			if (before.length) return `before any flagged cell is visited the shadow root has ${before.join(',')}`;
 			await selectCell(page, 'A1');
 			await step('the smart tag shows beside A1', tag(page).waitFor({ state: 'visible', timeout: TIMEOUT }));
 			await tag(page).hover();
@@ -135,12 +141,16 @@ const CHECKS = [
 			if (!/formatted as text|apostrophe/i.test(tip)) return `the tip says only: ${tip}`;
 			await tag(page).click();
 			await step('the menu opens by mouse', page.getByTestId('error-menu').waitFor({ state: 'visible', timeout: TIMEOUT }));
+			const open = await roles();
+			if (open.join() !== 'menu:error-menu') return `with the error menu open the menu/tooltip roles are ${open.join(',')}, want menu:error-menu`;
 			const heading = await page.getByTestId('error-menu-heading').innerText();
 			if (heading !== 'Number Stored as Text') return `menu heading is "${heading}"`;
 			const items = await page.getByTestId('error-menu-item').allInnerTexts();
 			if (items.join('|') !== 'Convert to Number|Ignore Error|Edit in Formula Bar') return `menu items are ${items.join('|')}`;
 			await page.keyboard.press('Escape');
 			await step('Escape closes the menu', page.getByTestId('error-menu').waitFor({ state: 'hidden', timeout: TIMEOUT }));
+			const closed = await roles();
+			if (closed.length) return `after the menu closes the shadow root still has ${closed.join(',')}`;
 			await page.keyboard.press('Alt+Shift+F10');
 			await step('Alt+Shift+F10 opens the menu', page.getByTestId('error-menu').waitFor({ state: 'visible', timeout: TIMEOUT }));
 			await page.keyboard.press('Escape');

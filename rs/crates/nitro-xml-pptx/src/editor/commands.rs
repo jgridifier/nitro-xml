@@ -335,6 +335,12 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "arrange.rotate-left",
     "arrange.flip-vertical",
     "arrange.flip-horizontal",
+    "format.height",
+    "format.width",
+    "format.height-step",
+    "format.width-step",
+    "format.rotation",
+    "format.lock-aspect",
 ];
 
 /// What a command asks of each shape it is applied to. A shape that cannot take it is skipped when several are
@@ -460,6 +466,10 @@ pub fn command_applies(
     if ids.is_empty() {
         return false;
     }
+    // The Size boxes need a shape that is not a table or a group.
+    if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
+        return crate::editor::format::format_applies(session, slide, ids);
+    }
     // A malformed argument cannot reach here (the ribbon sends none): treat it as "no need" and let the command refuse.
     let Ok(Some(needs)) = needs_of(id, &Value::Null) else {
         return true;
@@ -569,6 +579,12 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("arrange.rotate-left", "Rotate Left 90°", None, true),
     pptx_cmd!("arrange.flip-vertical", "Flip Vertical", None, true),
     pptx_cmd!("arrange.flip-horizontal", "Flip Horizontal", None, true),
+    pptx_cmd!("format.height", "Shape Height", None, true),
+    pptx_cmd!("format.width", "Shape Width", None, true),
+    pptx_cmd!("format.height-step", "Step Shape Height", None, true),
+    pptx_cmd!("format.width-step", "Step Shape Width", None, true),
+    pptx_cmd!("format.rotation", "Shape Rotation", None, true),
+    pptx_cmd!("format.lock-aspect", "Lock Aspect Ratio", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
     pptx_cmd!(
         "arrange.align-to-selection",
@@ -728,6 +744,11 @@ impl PptxCommandSurface {
                 "no_selection",
                 format!("{id} needs a selected shape"),
             ));
+        }
+
+        // Shape Format > Size acts on every selected shape that can be sized, as one undo step.
+        if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
+            return crate::editor::format::dispatch_format(id, args, selection, session);
         }
 
         // A format held for the next typed text goes with any command that is neither a character nor a paragraph

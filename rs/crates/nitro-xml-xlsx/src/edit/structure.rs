@@ -516,6 +516,18 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
             "You can't delete this sheet yet: conditional formatting copied from it to another sheet in this session would be lost. Save and reopen the file first.",
         ));
     }
+    // A cut-paste onto another sheet hands the destination the pieces of this sheet's conditional formats inside the
+    // block; save splits them out of this sheet's own markup, so they are lost with it (#1257).
+    if host
+        .axis_shifts
+        .iter()
+        .any(|rec| rec.rect.is_some_and(|m| m.from == index && m.to != index))
+    {
+        return Err(EditError::refused(
+            "delete_sheet_cf_moved",
+            "You can't delete this sheet yet: cells moved from it to another sheet in this session carry their conditional formatting, which would be lost. Save and reopen the file first.",
+        ));
+    }
     let removed = host.sheets.remove(idx);
     // Charts go with their sheet (undo brings both back from the snapshot).
     host.charts.retain(|c| c.sheet_id != removed.sheet_id);

@@ -18,7 +18,8 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     await act("cmd", "sheet.do:" + JSON.stringify(spec));
     onChange();
   };
-  const fail = (e) => (note(e && e.message ? e.message : String(e)), false);
+  // A refused or failed sheet command is told to the person (live note) and to the host (nitro-error).
+  const fail = (e) => (note(e && e.message ? e.message : String(e)), o.el._emitError && o.el._emitError(e), false);
   const live = root.querySelector("[data-sheet-live]");
   const note = (m) => live && (live.textContent = m);
 

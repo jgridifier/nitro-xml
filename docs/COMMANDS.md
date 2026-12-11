@@ -244,6 +244,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | format.unhide-rows | Unhide Rows | — | no |
 | formulas.calculate-now | Calculate Now | — | no |
 | formulas.define-name | Define Name... | — | no |
+| formulas.error-menu | Error Checking Menu | — | no |
 | formulas.insert-function | Insert Function... | — | no |
 | formulas.name-manager | Name Manager... | — | no |
 | formulas.show-formulas | Show Formulas | — | no |

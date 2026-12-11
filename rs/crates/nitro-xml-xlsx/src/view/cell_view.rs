@@ -634,6 +634,7 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
         };
         let index = CellIndex::build(&sheet);
         let view = cell_view(&workbook, &sheet, &index, 8, 2, CellViewOptions::default());

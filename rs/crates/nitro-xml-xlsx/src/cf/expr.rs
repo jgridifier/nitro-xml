@@ -517,6 +517,7 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
         }
     }
 
@@ -557,6 +558,7 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
         };
         let index = CellIndex::build(&sheet);
         assert_eq!(eval_cf_formula_number(&sheet, &index, "$T$5"), Some(20.0));

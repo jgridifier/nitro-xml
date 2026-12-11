@@ -1412,6 +1412,9 @@ impl Handle {
         if let Some(r) = self.formulas_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.error_check_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }

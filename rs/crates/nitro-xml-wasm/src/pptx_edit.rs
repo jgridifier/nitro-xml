@@ -99,6 +99,17 @@ pub(crate) fn cell_refusal(e: &str) -> Option<(String, String)> {
     })
 }
 
+/// Where the caret or selection a Format Painter command acts on is, inside one shape's (or table cell's) text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PainterPlace {
+    /// `(from, to)` code points as the loader sent them; collapsed for a caret.
+    sel: (usize, usize),
+    /// The word under a collapsed caret.
+    word: Option<(usize, usize)>,
+    /// `(row, column)` of the table cell the text is in.
+    cell: Option<(u32, u32)>,
+}
+
 /// `tablelayout.split=<columns>x<rows>` (the Split Cells dialog's answer) as the command and its arguments. A size that
 /// is not two whole numbers goes to the engine as it was, which refuses it.
 fn split_args(id: &str) -> Option<(&'static str, Value)> {
@@ -479,11 +490,21 @@ impl PptxState {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
         };
-        if matches!(id, "home.format-painter" | "home.format-copy") {
-            return self.copy_format(text_mode);
-        }
-        if id == "home.format-paste" {
-            return self.paste_format();
+        if matches!(
+            id,
+            "home.format-painter" | "home.format-copy" | "home.format-paste"
+        ) {
+            // While text is edited the loader says where the caret or selection is (`@at:<from>:<to>`).
+            let place = if text_mode {
+                self.painter_place(at)?
+            } else {
+                None
+            };
+            return if id == "home.format-paste" {
+                self.paste_format(place)
+            } else {
+                self.copy_format(text_mode, place)
+            };
         }
         self.sync_editor_selection();
         // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
@@ -765,7 +786,35 @@ impl PptxState {
 
     /// Format Painter: remember the selected shape's formatting (`text_mode`: its first run only).
     /// Changes nothing in the deck.
-    fn copy_format(&mut self, text_mode: bool) -> Result<OfficeEffect, String> {
+    fn copy_format(
+        &mut self,
+        text_mode: bool,
+        place: Option<PainterPlace>,
+    ) -> Result<OfficeEffect, String> {
+        // The caret or selection is in a table cell: its character and paragraph formats are the cell's.
+        if let Some(PainterPlace {
+            sel,
+            cell: Some(cell),
+            ..
+        }) = place
+        {
+            let table = self.selected_table().ok_or_else(|| {
+                "painter_no_selection: Select a table cell to copy formatting from.".to_owned()
+            })?;
+            let clip = nitro_xml_pptx::edit::painter::capture_cell(table, cell, Some(sel))
+                .map_err(|e| e.to_string())?;
+            self.format_clip = Some(clip);
+            return Ok(OfficeEffect::Clipboard {
+                text: String::new(),
+                changed: false,
+            });
+        }
+        use nitro_xml_pptx::edit::painter::CaptureScope;
+        let scope = match (text_mode, place) {
+            (_, Some(place)) => CaptureScope::Text(Some(place.sel)),
+            (true, None) => CaptureScope::Text(None),
+            (false, None) => CaptureScope::Shape,
+        };
         let id = self
             .selected_ids
             .first()
@@ -781,15 +830,73 @@ impl PptxState {
                 format!("painter_no_selection: shape `{id}` is not on this slide.")
             })?;
         self.format_clip =
-            Some(nitro_xml_pptx::edit::painter::capture(el, text_mode).map_err(|e| e.to_string())?);
+            Some(nitro_xml_pptx::edit::painter::capture(el, scope).map_err(|e| e.to_string())?);
         Ok(OfficeEffect::Clipboard {
             text: String::new(),
             changed: false,
         })
     }
 
-    /// Format Painter: paint the remembered formatting onto the selected shapes, one undo step.
-    fn paste_format(&mut self) -> Result<OfficeEffect, String> {
+    /// Where the caret or selection a Format Painter command acts on is (`@at:<from>:<to>`): code points of the
+    /// shape's flat text, or of the cell's when the caret is in a table cell.
+    fn painter_place(&mut self, at: Option<&str>) -> Result<Option<PainterPlace>, String> {
+        let Some(at) = at else { return Ok(None) };
+        let bad = || {
+            format!(
+                "painter_bad_argument: expected `<from>:<to>` offsets into the shape's text, got `{at}`"
+            )
+        };
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let (from, to): (usize, usize) = (
+            from.parse().map_err(|_| bad())?,
+            to.parse().map_err(|_| bad())?,
+        );
+        self.sync_editor_selection();
+        let cell = self.caret_cell_of_selected_table();
+        let flat: String = {
+            let edit = self.edit.as_ref().ok_or("no edit session")?;
+            let id = edit.selection.primary_id().ok_or_else(|| {
+                "painter_no_selection: Select a shape or some text first.".to_owned()
+            })?;
+            let el = edit
+                .session
+                .host
+                .slide(edit.selection.slide_index)?
+                .elements
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| {
+                    format!("painter_no_selection: shape `{id}` is not on this slide.")
+                })?;
+            match cell {
+                Some((row, col)) => nitro_xml_pptx::edit::cell_format::cell_ref(el, row, col)
+                    .ok_or_else(|| {
+                        format!("painter_no_selection: the table has no cell {row},{col}.")
+                    })?
+                    .text
+                    .clone(),
+                None => shape_plain(el),
+            }
+        };
+        let total = flat.chars().count();
+        if from > to || to > total {
+            return Err(format!(
+                "painter_bad_argument: the text has {total} code points, not {from}..{to}"
+            ));
+        }
+        let word = (from == to)
+            .then(|| crate::word_nav::word_around_caret(&flat, from))
+            .flatten();
+        Ok(Some(PainterPlace {
+            sel: (from, to),
+            word,
+            cell,
+        }))
+    }
+
+    /// Format Painter: paint the remembered formatting onto the selected shapes, one undo step. With `place` (text
+    /// being edited) the paint goes onto the selection, or the word under a collapsed caret.
+    fn paste_format(&mut self, place: Option<PainterPlace>) -> Result<OfficeEffect, String> {
         let clip = self.format_clip.clone().ok_or_else(|| {
             "painter_nothing_copied: Copy formatting first: select a shape, then click Format Painter."
                 .to_owned()
@@ -800,11 +907,27 @@ impl PptxState {
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         let ids = edit.selection.element_ids.clone();
-        let args = serde_json::json!({
+        let mut args = serde_json::json!({
             "slideIndex": edit.selection.slide_index,
             "elementIds": ids,
             "clip": clip.to_json(),
         });
+        if let Some(place) = place {
+            let ((from, to), word) = match (place.sel, place.word) {
+                ((from, to), None) if from != to => ((from, to), false),
+                (_, Some(word)) => (word, true),
+                _ => {
+                    return Err(
+                        "painter_no_text: Put the caret in a word, or select some text, to paint the formatting."
+                            .to_owned(),
+                    )
+                }
+            };
+            args["range"] = serde_json::json!({ "from": from, "to": to, "word": word });
+            if let Some((row, col)) = place.cell {
+                args["cell"] = serde_json::json!({ "row": row, "col": col });
+            }
+        }
         edit.dispatch_command("paintShapeFormat", &args)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
@@ -4419,6 +4542,41 @@ mod tests {
         state
             .ribbon_html()
             .contains("data-g=\"home.italic\" aria-label=\"Italic\" aria-pressed=\"true\"")
+    }
+
+    #[test]
+    fn catches_format_painter_with_a_caret_painting_the_whole_shape_or_taking_two_undo_steps() {
+        // Catches: Ctrl+Shift+V with only a caret in a word (the loader sends `@at:7:7@text`) restyling the whole shape
+        // instead of the word, a copy from the caret reading another run, a paint with no word under the caret being
+        // silently dropped instead of refused with a painter code, and the word paint needing more than one Ctrl+Z.
+        let (mut state, shape_id) = deck_state();
+        plain_title(&mut state, shape_id);
+        state.set_text_caret(shape_id, 2);
+        state
+            .dispatch_chrome("home.format-copy@at:2:2@text")
+            .expect("copy from the bold word");
+        let before = done_len(&state);
+        state.set_text_caret(shape_id, 7);
+        state
+            .dispatch_chrome("home.format-paste@at:7:7@text")
+            .expect("paint the word");
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb bbb",
+            "the plain word turned bold"
+        );
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        // A caret on the space between the words has no word under it.
+        state.set_text_caret(shape_id, 5);
+        state
+            .dispatch_chrome("home.format-copy@at:2:2@text")
+            .expect("copy again");
+        let err = state
+            .dispatch_chrome("home.format-paste@at:5:5@text")
+            .map(|_| ())
+            .expect_err("no word to paint");
+        assert!(err.starts_with("painter_no_text: "), "{err}");
+        assert_eq!(done_len(&state), before + 1, "a refusal is no step");
     }
 
     #[test]

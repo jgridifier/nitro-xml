@@ -574,7 +574,11 @@ fn offset_arg(args: &Value, key: &str) -> Result<usize, EditError> {
         })
 }
 
-fn cell_of(el: &mut EditableElement, row: u32, col: u32) -> Result<&mut TableCellModel, EditError> {
+pub(super) fn cell_of(
+    el: &mut EditableElement,
+    row: u32,
+    col: u32,
+) -> Result<&mut TableCellModel, EditError> {
     if el.type_ != "table" {
         return Err(EditError::refused(
             "table_not_table",

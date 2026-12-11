@@ -429,56 +429,45 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     let style_changed = style != el.orig_text_style;
     let authored = style.as_ref().is_some_and(style_authored);
-    if el.text_painted {
-        if text_changed {
-            write_text(shape, el)?;
+    // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
+    // that had no run yet gets its style once the text has created one.
+    let mut styled = false;
+    if style_changed && authored {
+        if let Some(style) = style.as_ref() {
+            styled = style_first_run(shape, style, el.orig_text_style.as_ref());
         }
-        if let Some(style) = el.text_style.as_ref() {
-            paint_runs(shape, style);
-        }
-    } else {
-        // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
-        // that had no run yet gets its style once the text has created one.
-        let mut styled = false;
-        if style_changed && authored {
+    }
+    if text_changed {
+        write_text(shape, el)?;
+        if !styled && style_changed && authored {
             if let Some(style) = style.as_ref() {
-                styled = style_first_run(shape, style, el.orig_text_style.as_ref());
-            }
-        }
-        if text_changed {
-            write_text(shape, el)?;
-            if !styled && style_changed && authored {
-                if let Some(style) = style.as_ref() {
-                    style_first_run(shape, style, el.orig_text_style.as_ref());
-                }
+                style_first_run(shape, style, el.orig_text_style.as_ref());
             }
         }
     }
-    if !el.text_painted {
-        // A format on part of a run split it in two (the text is the same, the runs are not): the paragraph is
-        // rebuilt from its segments, each new run starting from the `a:rPr` of the run it was cut from, and the
-        // style the model gives it is then written on top.
-        if !text_changed && run_count(&segments_before) != run_count(&el.text_segments) {
-            write_text(shape, el)?;
-            let rebuilt = node_segments(shape);
-            // A list marker is a segment of the model but never a run of the file.
-            let wanted = el
-                .text_segments
-                .iter()
-                .filter(|s| !s.is_list_marker)
-                .count();
-            if rebuilt.len() != wanted {
-                return Err(format!(
-                    "shape {}: {} runs were written for {} text segments, so their formatting cannot be placed",
-                    el.id,
-                    rebuilt.len(),
-                    wanted
-                ));
-            }
-            apply_run_styles(shape, el, &rebuilt);
-        } else {
-            apply_run_styles(shape, el, &segments_before);
+    // A format on part of a run split it in two (the text is the same, the runs are not): the paragraph is
+    // rebuilt from its segments, each new run starting from the `a:rPr` of the run it was cut from, and the
+    // style the model gives it is then written on top.
+    if !text_changed && run_count(&segments_before) != run_count(&el.text_segments) {
+        write_text(shape, el)?;
+        let rebuilt = node_segments(shape);
+        // A list marker is a segment of the model but never a run of the file.
+        let wanted = el
+            .text_segments
+            .iter()
+            .filter(|s| !s.is_list_marker)
+            .count();
+        if rebuilt.len() != wanted {
+            return Err(format!(
+                "shape {}: {} runs were written for {} text segments, so their formatting cannot be placed",
+                el.id,
+                rebuilt.len(),
+                wanted
+            ));
         }
+        apply_run_styles(shape, el, &rebuilt);
+    } else {
+        apply_run_styles(shape, el, &segments_before);
     }
     let now = ParaProps::of_segments(&el.text_segments);
     if !apply_paragraph_bullets(shape, el) && now.bullet != para_before.bullet {
@@ -487,6 +476,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.indent != para_before.indent {
         apply_paragraph_indent(shape, el);
     }
+    apply_later_paragraph_indents(shape, el);
     // Spacing is compared with the node as the text write left it, not with the file as opened: an earlier edit of the
     // same save may have added paragraphs, and every one the model gives a value must carry it.
     if now.spacing.iter().any(Option::is_some) {
@@ -1236,6 +1226,58 @@ fn apply_paragraph_indent(shape: &mut Element, el: &EditableElement) {
     }
 }
 
+/// `marL` of every paragraph after the first (Format Painter paints a paragraph's indent onto any paragraph): written
+/// where the model gives a value that differs from the node's. A paragraph the model has no value for keeps the file's.
+fn apply_later_paragraph_indents(shape: &mut Element, el: &EditableElement) {
+    let mut wanted: Vec<Option<i64>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start && !seg.is_line_break {
+            if let Some(last) = wanted.last_mut() {
+                *last = seg.indent_left_emu;
+            }
+            at_start = false;
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return;
+    }
+    for (p, want) in paras.into_iter().zip(wanted).skip(1) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A)
+            .and_then(|pp| attr(pp, "marL"))
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        if want.max(0) == have {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            if want <= 0 {
+                remove_attr(p_pr, "marL");
+            } else {
+                set_attr(p_pr, "marL", &want.to_string());
+            }
+        }
+    }
+}
+
 /// `a:lnSpc/a:spcPct` of each paragraph whose value in the model differs from the node's (`in_node`). A paragraph the
 /// model has no value for leaves the file's alone.
 fn apply_paragraph_spacing(
@@ -1617,80 +1659,6 @@ fn style_first_run(
         }
     }
     false
-}
-
-/// Format Painter: the shape's text style is the formatting of every run, so each run's
-/// `a:rPr` is rebuilt from it (a hyperlink and the language tag stay).
-fn paint_runs(node: &mut Element, style: &TextStyleSnap) {
-    if node.local == "r" && node.ns.as_deref() == Some(ns::A) {
-        paint_rpr(node, style);
-        return;
-    }
-    for child in &mut node.children {
-        if let Node::Element(el) = child {
-            paint_runs(el, style);
-        }
-    }
-}
-
-fn paint_rpr(run: &mut Element, style: &TextStyleSnap) {
-    let lang = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| attr(rpr, "lang"))
-        .map(str::to_owned);
-    let link = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| child_ref(rpr, "hlinkClick", ns::A))
-        .cloned();
-    remove_children(run, ns::A, &["rPr"]);
-    let mut rpr = elem(ns::A, "rPr");
-    if let Some(lang) = lang {
-        set_attr(&mut rpr, "lang", &lang);
-    }
-    if let Some(size) = style.font_size {
-        let sz = (size * (72.0 / 96.0) * 100.0).round() as i64;
-        set_attr(&mut rpr, "sz", &sz.to_string());
-    }
-    if style.bold {
-        set_attr(&mut rpr, "b", "1");
-    }
-    if style.italic {
-        set_attr(&mut rpr, "i", "1");
-    }
-    if style.underline == Some(true) {
-        set_attr(&mut rpr, "u", "sng");
-    }
-    if style.double_strike == Some(true) {
-        set_attr(&mut rpr, "strike", "dblStrike");
-    } else if style.strike == Some(true) {
-        set_attr(&mut rpr, "strike", "sngStrike");
-    }
-    if style.all_caps == Some(true) {
-        set_attr(&mut rpr, "cap", "all");
-    } else if style.small_caps == Some(true) {
-        set_attr(&mut rpr, "cap", "small");
-    }
-    if let Some(n) = style.baseline.filter(|n| *n != 0) {
-        set_attr(&mut rpr, "baseline", &n.to_string());
-    }
-    // Schema order: fill, then typeface, then the hyperlink.
-    if let Some(color) = style.color.as_deref() {
-        rpr.children.push(Node::Element(solid_fill_of(color)));
-    }
-    if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
-        let mut latin = elem(ns::A, "latin");
-        set_attr(&mut latin, "typeface", face);
-        rpr.children.push(Node::Element(latin));
-    }
-    if let Some(link) = link {
-        rpr.children.push(Node::Element(link));
-    }
-    let at = run.children.iter().position(|c| match c {
-        Node::Element(el) => el.local == "t" && el.ns.as_deref() == Some(ns::A),
-        _ => false,
-    });
-    match at {
-        Some(i) => run.children.insert(i, Node::Element(rpr)),
-        None => run.children.insert(0, Node::Element(rpr)),
-    }
 }
 
 fn style_authored(style: &TextStyleSnap) -> bool {

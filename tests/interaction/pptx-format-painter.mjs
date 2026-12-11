@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 /**
- * pptx Format Painter (#589): Home > Clipboard copies a shape's fill, line and first-run text format and paints it onto
- * the next shape clicked (once on click, until Esc on double-click), Ctrl+Shift+C / Ctrl+Shift+V do the same from the
- * keyboard, a text selection carries only the run formatting, and each paint is one undo step. Real mouse and keyboard
- * against the pptx demo deck (Chromium by default). Waits on state only: nothing here sleeps for a fixed time.
+ * pptx Format Painter (#589, #1285): Home > Clipboard copies a shape's fill, line and first-run text format and paints it
+ * onto the next shape clicked (once on click, until Esc on double-click, any number of targets), Ctrl+Shift+C /
+ * Ctrl+Shift+V do the same from the keyboard, a text selection carries the run formatting (highlight and character
+ * spacing included) and paints just the word or selection it lands on, and each paint is one undo step. Real mouse and
+ * keyboard against the pptx demo deck (Chromium by default). Waits on state only: nothing here sleeps for a fixed time.
  * Run: node tests/interaction/pptx-format-painter.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
 import { join, dirname } from 'node:path';
@@ -109,6 +110,11 @@ const runs = (sp) => [...sp.matchAll(/<a:rPr\b[^>]*>(?:[\s\S]*?<\/a:rPr>)?/g)].m
 const texts = (sp) => [...sp.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join('');
 const isTitleStyle = (sp) => runs(sp).length > 0 && runs(sp).every((r) => /sz="6600"/.test(r) && /b="1"/.test(r) && /srgbClr val="FFFFFF"/.test(r));
 const isSubtitleStyle = (sp) => runs(sp).length > 0 && runs(sp).every((r) => /sz="2800"/.test(r) && !/b="1"/.test(r) && /srgbClr val="FFE3D9"/.test(r));
+/** The `<a:r>` runs of a shape, whole (properties and text). */
+const runsOf = (sp) => [...sp.matchAll(/<a:r>[\s\S]*?<\/a:r>/g)].map((m) => m[0]);
+const runText = (r) => (r.match(/<a:t>([^<]*)<\/a:t>/) || [])[1] || '';
+const isTitleRun = (r) => /sz="6600"/.test(r) && /b="1"/.test(r) && /srgbClr val="FFFFFF"/.test(r);
+const ribbonButton = (page, id) => page.locator(`.ox .rbn [data-testid="ribbon-command-${id}"]`);
 
 const brushOn = (page, on) =>
 	step(`brush ${on ? 'armed' : 'off'}`, page.waitForFunction(
@@ -260,26 +266,92 @@ const CHECKS = [
 		},
 	},
 	{
-		id: 'pptx.painting-part-of-a-text-box-is-refused',
-		// Catches: a partial text selection silently restyling the whole target text, a refusal with no message or no
-		// painter_text_range_unsupported error event, and a select-all target no longer being painted.
+		id: 'pptx.painting-a-word-paints-only-that-word-and-a-select-all-paints-the-text',
+		// Catches: a word or partial selection restyling the whole target text (or being refused as it was before #1285),
+		// the painted word taking another run's format, the language tag of the word being lost, and a select-all
+		// target no longer being painted.
 		fn: async (page) => {
 			await select(page, TITLE, 0.5, 0.5);
 			await page.keyboard.press('Control+Shift+C');
 			await waitCommand(page, 'home.format-copy');
-			let p = await shapePoint(page, SUBTITLE, 0.1, 0.5);
+			const p = await shapePoint(page, SUBTITLE, 0.1, 0.5);
 			await page.mouse.dblclick(p.x, p.y);
 			await step('text caret in the subtitle', page.waitForFunction(() => !!document.querySelector('nitro-pptx')._nxPptxEditing && document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: TIMEOUT, polling: 'raf' }));
 			await page.keyboard.press('Control+Shift+V');
 			await waitCommand(page, 'home.format-paste');
-			await waitMessage(page, "part of a text box");
-			if (!(await page.evaluate(() => window.__errors)).some((e) => e.code === 'painter_text_range_unsupported')) return 'no painter_text_range_unsupported error event';
-			if (!isSubtitleStyle(spOf(await slideXml(page), SUB))) return 'a partial text selection restyled the text';
+			const xml = await waitSaved(page, 'the word is painted', (x) => runsOf(spOf(x, SUB)).some((r) => isTitleRun(r) && runText(r) !== texts(spOf(x, SUB))));
+			const sp = spOf(xml, SUB);
+			if (texts(sp) !== 'Open Office files in the browser') return `painting a word changed the text: ${texts(sp)}`;
+			const painted = runsOf(sp).filter(isTitleRun);
+			if (painted.length !== 1) return `${painted.length} runs took the format, want the one word`;
+			if (runsOf(sp).filter((r) => !isTitleRun(r)).some((r) => !/sz="2800"/.test(r))) return 'a run outside the word changed';
+			if ((await page.evaluate(() => window.__errors)).length) return 'painting a word raised an error';
 			// The whole text selected: painted.
 			await page.keyboard.press('Home');
 			await page.keyboard.press('Shift+End');
 			await page.keyboard.press('Control+Shift+V');
 			await waitSaved(page, 'a whole-text selection is painted', (x) => isTitleStyle(spOf(x, SUB)));
+			return null;
+		},
+	},
+	{
+		id: 'pptx.highlight-and-spacing-copy-onto-a-word-in-the-saved-file-and-undo',
+		// Catches: the source word's Text Highlight Color or Character Spacing (#1294) not reaching the painted word (the
+		// documented gap), reaching its neighbours, the source losing them, Ctrl+Shift+C reading another run, and the
+		// paint needing more than one Undo.
+		fn: async (page) => {
+			let p = await shapePoint(page, TITLE, 0.1, 0.5);
+			await page.mouse.dblclick(p.x, p.y);
+			await step('text selected in the title', page.waitForFunction(() => !!document.querySelector('nitro-pptx')._nxPptxEditing && document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: TIMEOUT, polling: 'raf' }));
+			await ribbonButton(page, 'home.highlight').click();
+			await ribbonButton(page, 'char-spacing').click();
+			await page.getByRole('menuitem', { name: 'Loose', exact: true }).or(page.getByRole('menuitemradio', { name: 'Loose', exact: true })).click();
+			const loose = (r) => /<a:highlight><a:srgbClr val="FFFF00"\/><\/a:highlight>/.test(r) && /\bspc="300"/.test(r);
+			await waitSaved(page, 'the title word is highlighted and loose', (x) => runsOf(spOf(x, TTL)).some(loose));
+			await page.keyboard.press('Control+Shift+C');
+			await waitCommand(page, 'home.format-copy');
+			await page.keyboard.press('Escape');
+			await step('the title selected, not edited', page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel[data-mode=select]').length === 1, null, { timeout: TIMEOUT, polling: 'raf' }));
+			p = await shapePoint(page, SUBTITLE, 0.1, 0.5);
+			await page.mouse.dblclick(p.x, p.y);
+			await step('text selected in the subtitle', page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel[data-mode=edit]').length === 1, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await page.keyboard.press('Control+Shift+V');
+			await waitCommand(page, 'home.format-paste');
+			const xml = await waitSaved(page, 'the subtitle word takes highlight and spacing', (x) => runsOf(spOf(x, SUB)).some(loose));
+			const sp = spOf(xml, SUB);
+			if (texts(sp) !== 'Open Office files in the browser') return `painting a word changed the text: ${texts(sp)}`;
+			if (runsOf(sp).filter(loose).length !== 1) return 'highlight and spacing reached more than the one word';
+			if (runsOf(sp).filter((r) => !loose(r)).some((r) => /<a:highlight|\bspc=/.test(r))) return 'a neighbour of the word took only half of the format';
+			if (!runsOf(spOf(xml, TTL)).some(loose)) return 'the source word lost its highlight or spacing';
+			await page.keyboard.press('Control+z');
+			await waitSaved(page, 'one Undo takes the subtitle word back', (x) => !/<a:highlight/.test(spOf(x, SUB)) && !/\bspc=/.test(spOf(x, SUB)));
+			if (!runsOf(spOf(await slideXml(page), TTL)).some(loose)) return 'Undo changed the title too';
+			return null;
+		},
+	},
+	{
+		id: 'pptx.double-click-lock-paints-two-targets-until-escape-one-undo-each',
+		// Catches: the locked brush stopping after the first target (or after a second target of another kind), the second
+		// target taking the first one's text format instead of the source's fill, Esc leaving it armed, and either paint
+		// needing more than one Undo.
+		fn: async (page) => {
+			await select(page, TITLE, 0.5, 0.5);
+			await button(page).dblclick();
+			await step('sticky', page.waitForFunction(() => document.querySelector('nitro-pptx').getAttribute('data-painter') === 'sticky', null, { timeout: TIMEOUT, polling: 'raf' }));
+			let p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			await page.mouse.click(p.x, p.y);
+			await waitSaved(page, 'first target painted', (x) => isTitleStyle(spOf(x, SUB)));
+			p = await shapePoint(page, RECT, 0.5, 0.5);
+			await page.mouse.click(p.x, p.y);
+			await waitSaved(page, 'second target painted', (x) => /<a:noFill\/>/.test(spOf(x, RCT).split('<p:txBody>')[0]));
+			if ((await brushMode(page)).mode !== 'sticky') return 'the locked brush turned off after two targets';
+			await page.keyboard.press('Escape');
+			await brushOn(page, false);
+			await page.keyboard.press('Control+z');
+			await waitSaved(page, 'one Undo takes the rectangle back', (x) => /<a:solidFill><a:srgbClr val="FFFFFF"\/><\/a:solidFill>/.test(spOf(x, RCT).split('<p:txBody>')[0]));
+			if (!isTitleStyle(spOf(await slideXml(page), SUB))) return 'the first Undo also took the subtitle back';
+			await page.keyboard.press('Control+z');
+			await waitSaved(page, 'the second Undo takes the subtitle back', (x) => isSubtitleStyle(spOf(x, SUB)));
 			return null;
 		},
 	},

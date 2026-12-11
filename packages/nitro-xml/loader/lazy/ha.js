@@ -32,6 +32,7 @@ export async function attach(el) {
   await (await import("./ext.js")).attach(el);
   (await import("./print.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-header-resize.js")).attach(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-font-advances.js")).attach(el);
   // After the cell-shift dialogs, the header resize and the ribbon's sheet tabs it builds on.
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-home-cells.js")).attach(el);
   // Before the cell menu: its capture-phase handlers see a chart's right-click first.

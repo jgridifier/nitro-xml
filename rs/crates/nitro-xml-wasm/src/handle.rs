@@ -980,6 +980,32 @@ impl Handle {
             }
             return Ok(p.to_string());
         }
+        if op == "host-font-advances" {
+            // The advances (1/2048 em, U+0020..U+007E) of the font the grid paints Calibri text in, measured by the
+            // host, so AutoFit Row Height counts the lines the browser really wraps to (#1262).
+            let bad = |m: String| JsValue::from(OoxmlError::with_code("bad_argument", m));
+            let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(e.to_string()))?;
+            let table = |key: &str| -> Result<Vec<u16>, JsValue> {
+                let items = v
+                    .get(key)
+                    .and_then(|t| t.as_array())
+                    .ok_or_else(|| bad(format!("host-font-advances needs a `{key}` array")))?;
+                items
+                    .iter()
+                    .map(|n| {
+                        n.as_u64()
+                            .and_then(|n| u16::try_from(n).ok())
+                            .ok_or_else(|| bad(format!("`{key}` holds {n}, not an advance")))
+                    })
+                    .collect()
+            };
+            nitro_xml_xlsx::edit::wrap_metrics::set_measured_advances(
+                &table("regular")?,
+                &table("bold")?,
+            )
+            .map_err(bad)?;
+            return Ok("{}".into());
+        }
         if op == "host-column-text" {
             // Header AutoFit (#629): `sheet<TAB>col` -> `{"texts":[...]}` of displayed cell text.
             let Some(x) = self.xlsx.as_ref() else {

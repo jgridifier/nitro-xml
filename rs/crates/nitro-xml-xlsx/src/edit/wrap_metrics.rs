@@ -32,19 +32,55 @@ pub fn is_calibri_family(family: &str) -> bool {
     f.contains("calibri") || f.contains("carlito")
 }
 
+thread_local! {
+    /// Advances the host measured from the font the grid really paints "Calibri" in (regular, bold), when that font
+    /// is not Carlito: a machine without Calibri or Carlito falls back to a wider face, and a cell then wraps onto
+    /// more lines than the table above predicts.
+    static MEASURED: std::cell::RefCell<Option<([u16; 95], [u16; 95])>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Install the advances of the font the host paints Calibri text in, 1/2048 em for U+0020 to U+007E, regular then
+/// bold. Refuses a table of the wrong length or with a zero or absurd advance rather than fitting rows to it.
+pub fn set_measured_advances(regular: &[u16], bold: &[u16]) -> Result<(), String> {
+    let table = |name: &str, v: &[u16]| -> Result<[u16; 95], String> {
+        let t: [u16; 95] = v
+            .try_into()
+            .map_err(|_| format!("{name} advances need 95 entries, got {}", v.len()))?;
+        match t.iter().position(|&a| a == 0 || a > 4096) {
+            Some(i) => Err(format!(
+                "{name} advance {} for U+{:04X} is out of range",
+                t[i],
+                0x20 + i
+            )),
+            None => Ok(t),
+        }
+    };
+    let pair = (table("regular", regular)?, table("bold", bold)?);
+    MEASURED.with(|m| *m.borrow_mut() = Some(pair));
+    Ok(())
+}
+
 /// Width in pixels of `text` set in Calibri at `size_px`. Text outside ASCII is a half em a character, a full em for
 /// CJK, which the grid also treats as double width.
 pub fn calibri_width(text: &str, size_px: f64, bold: bool) -> f64 {
-    let table = if bold { &BOLD } else { &REGULAR };
-    let units: f64 = text
-        .chars()
-        .map(|c| match c as u32 {
-            cp @ 0x20..=0x7e => f64::from(table[(cp - 0x20) as usize]),
-            0x3000..=0x9fff | 0xac00..=0xd7af | 0xff00..=0xffef => 2048.0,
-            _ => 1024.0,
-        })
-        .sum();
-    units / 2048.0 * size_px
+    MEASURED.with(|m| {
+        let m = m.borrow();
+        let table = match (&*m, bold) {
+            (Some((_, b)), true) => b,
+            (Some((r, _)), false) => r,
+            (None, true) => &BOLD,
+            (None, false) => &REGULAR,
+        };
+        let units: f64 = text
+            .chars()
+            .map(|c| match c as u32 {
+                cp @ 0x20..=0x7e => f64::from(table[(cp - 0x20) as usize]),
+                0x3000..=0x9fff | 0xac00..=0xd7af | 0xff00..=0xffef => 2048.0,
+                _ => 1024.0,
+            })
+            .sum();
+        units / 2048.0 * size_px
+    })
 }
 
 #[cfg(test)]
@@ -64,5 +100,18 @@ mod tests {
         assert!(calibri_width("e", px, true) > calibri_width("e", px, false));
         assert!(is_calibri_family("Calibri Light") && is_calibri_family("Carlito"));
         assert!(!is_calibri_family("Arial"));
+    }
+
+    #[test]
+    fn catches_measured_advances_of_the_painted_font_being_ignored_or_accepted_malformed() {
+        // Catches: autofit sizing a wrapped row by Carlito's table when the browser paints a wider fallback face (the
+        // row came out a line short on a machine without Carlito), and a short or zero table being installed silently.
+        let wide: Vec<u16> = vec![1200; 95];
+        assert!(set_measured_advances(&wide[..94], &wide).is_err());
+        assert!(set_measured_advances(&wide, &[0; 95]).is_err());
+        assert_eq!(calibri_width("i", 2048.0, false), 470.0);
+        set_measured_advances(&wide, &wide).unwrap();
+        assert_eq!(calibri_width("iii", 2048.0, false), 3600.0);
+        assert_eq!(calibri_width("iii", 2048.0, true), 3600.0);
     }
 }

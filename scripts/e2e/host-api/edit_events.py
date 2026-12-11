@@ -5,6 +5,7 @@
 Assemble _site as described in scripts/ci/host_api_e2e.sh, then run with pw-venv Python.
 Optional positional port. No synthetic input or model edits.
 """
+import errno
 import functools
 import http.server
 import json
@@ -13,6 +14,18 @@ import threading
 from playwright.sync_api import sync_playwright
 
 import selection_dirty as sd
+
+
+def _bind_server(handler, port):
+    """Bind a local HTTP server, falling back to an ephemeral port if `port` is occupied."""
+    try:
+        return http.server.ThreadingHTTPServer(('127.0.0.1', port), handler)
+    except OSError as err:
+        if err.errno != errno.EADDRINUSE or port == 0:
+            raise
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        print(f'port {port} in use; bound ephemeral port {srv.server_port}', flush=True)
+        return srv
 
 
 def open_page(browser, port, fmt):
@@ -84,8 +97,8 @@ def check(page, fmt):
 def main():
     failures = []
     handler = functools.partial(sd.Handler, directory=str(sd.SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7894
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    with _bind_server(handler, port) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

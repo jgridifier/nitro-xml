@@ -17,12 +17,12 @@ use crate::edit::borders::Ink;
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
-    register_chart_commands, register_dv_commands, register_fill_commands,
-    register_filter_commands, register_link_commands, register_merge_commands,
-    register_move_cells_commands, register_name_commands, register_note_commands,
-    register_painter_commands, register_paste_cells_commands, register_replace_commands,
-    register_shift_cells_commands, register_shift_commands, register_sort_commands,
-    register_structure_commands, register_table_commands, XlsxHost,
+    register_chart_commands, register_dv_commands, register_error_fix_commands,
+    register_fill_commands, register_filter_commands, register_link_commands,
+    register_merge_commands, register_move_cells_commands, register_name_commands,
+    register_note_commands, register_painter_commands, register_paste_cells_commands,
+    register_replace_commands, register_shift_cells_commands, register_shift_commands,
+    register_sort_commands, register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::formula_translate::translate_formula;
@@ -200,6 +200,7 @@ impl EditorSession {
         register_name_commands(&mut registry);
         register_link_commands(&mut registry);
         register_table_commands(&mut registry);
+        register_error_fix_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -665,6 +666,130 @@ impl EditorSession {
         Ok(report)
     }
 
+    /// The cells of the selection that error checking flags, in row-major order: those of every range of `target`
+    /// that sit in a stored cell of its sheet.
+    pub fn error_findings(
+        &self,
+        target: &SelectionTarget,
+    ) -> Result<Vec<(u32, u32, crate::error_check::Finding)>, EditError> {
+        let sheet = self
+            .session
+            .host
+            .sheet(target.sheet)
+            .map_err(|message| EditError::Other { message })?;
+        let mut ranges = Vec::new();
+        for text in std::iter::once(&target.range).chain(&target.extra_ranges) {
+            ranges.push(crate::address::parse_range(text).ok_or_else(|| {
+                EditError::refused(
+                    "error_check_bad_selection",
+                    format!("`{text}` is not a cell range"),
+                )
+            })?);
+        }
+        let get = |r: u32, c: u32| sheet.find_cell_pos(r, c).and_then(|i| sheet.cells.get(i));
+        let mut out = Vec::new();
+        for cell in &sheet.cells {
+            let inside = ranges.iter().any(|r| {
+                cell.row >= r.start.row
+                    && cell.row <= r.end.row
+                    && cell.col >= r.start.col
+                    && cell.col <= r.end.col
+            });
+            if !inside {
+                continue;
+            }
+            if let Some(finding) =
+                crate::error_check::check(&sheet.ignored_errors, &get, cell.row, cell.col)
+            {
+                out.push((cell.row, cell.col, finding));
+            }
+        }
+        out.sort_by_key(|(r, c, _)| (*r, *c));
+        Ok(out)
+    }
+
+    /// Convert to Number: the cells hold a number as text; every one of them becomes a number, as ONE undo step.
+    pub fn convert_to_number(&mut self, cells: &[(u32, u32, u32)]) -> Result<(), EditError> {
+        let list: Vec<Value> = cells
+            .iter()
+            .map(|(sheet, row, col)| serde_json::json!({ "sheet": sheet, "row": row, "col": col }))
+            .collect();
+        self.apply_op(
+            "convertToNumber",
+            serde_json::json!({ "cells": list }),
+            "convertToNumber",
+            false,
+        )
+    }
+
+    /// Copy Formula from Above / Left: the cell takes its neighbour's formula, moved to it, as one undo step.
+    /// Refused unless error checking flags the cell and the neighbour on that side is the formula to copy.
+    pub fn copy_neighbour_formula(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        above: bool,
+    ) -> Result<(), EditError> {
+        let ws = self
+            .session
+            .host
+            .sheet(sheet)
+            .map_err(|message| EditError::Other { message })?;
+        let get = |r: u32, c: u32| ws.find_cell_pos(r, c).and_then(|i| ws.cells.get(i));
+        let offered = match crate::error_check::check(&ws.ignored_errors, &get, row, col) {
+            Some(crate::error_check::Finding::Inconsistent { above: a, left: l }) => {
+                if above {
+                    a
+                } else {
+                    l
+                }
+            }
+            _ => false,
+        };
+        let side = if above { "above" } else { "to the left" };
+        if !offered {
+            return Err(EditError::refused(
+                "error_check_no_fix",
+                format!(
+                    "{} has no formula {side} to copy: it is not flagged as an inconsistent formula.",
+                    format_address(&CellAddress { row, col })
+                ),
+            ));
+        }
+        let formula = crate::error_check::formula_from_neighbour(&get, row, col, above)
+            .ok_or_else(|| {
+                EditError::refused(
+                    "error_check_no_fix",
+                    format!("There is no formula {side} to copy."),
+                )
+            })?;
+        self.apply_op(
+            "setCellBlock",
+            serde_json::json!({
+                "sheet": sheet,
+                "row": row,
+                "col": col,
+                "rows": [[format!("={formula}")]],
+            }),
+            "setCellBlock",
+            false,
+        )
+    }
+
+    /// Ignore Error: leave the check that flagged these cells off for them. Not an undo step (Excel's is not
+    /// either); a save writes `<ignoredErrors>`.
+    pub fn ignore_errors(
+        &mut self,
+        sheet: u32,
+        rule: crate::error_check::Rule,
+        cells: &[(u32, u32)],
+    ) -> Result<(), EditError> {
+        crate::edit::error_fix::ignore_errors(&mut self.session.host, sheet, rule, cells)?;
+        self.note_persisted_change();
+        Ok(())
+    }
+
     /// Direct #66/#67 op (`setCellInput`, `applyStyle`, `addSheet`, …).
     pub fn apply_raw(&mut self, id: &str, args: Value) -> Result<(), EditError> {
         let structure = matches!(
@@ -1021,6 +1146,18 @@ impl EditorSession {
                 ChangeKind::Cells,
                 replace_scopes(&crate::edit::replace::cells_from_args(&args)?),
             )
+        } else if id == "convertToNumber" {
+            // The cells to convert are the scope: one undo step restores them (and the style table) together.
+            let cells: Vec<_> = crate::edit::error_fix::cells_from_args(&args)?
+                .into_iter()
+                .map(|at| crate::edit::replace::CellText {
+                    sheet: at.sheet,
+                    row: at.row,
+                    col: at.col,
+                    text: String::new(),
+                })
+                .collect();
+            (ChangeKind::Cells, replace_scopes(&cells))
         } else if id == "paintFormat" {
             painter::op_scope(&args)?
         } else if id == "pasteCells" {

@@ -554,6 +554,7 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
         };
         sheet.push_cell(crate::model::DumpCell {
             row: 0,

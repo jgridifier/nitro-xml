@@ -1372,6 +1372,8 @@ pub struct ActiveWorksheet {
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from
     /// [`Self::to_json`] so dump parity stays on the full path.
     pub dimension: Option<CellRange>,
+    /// `<ignoredErrors>`: the error checks left off for cells (Ignore Error). Omitted from [`Self::to_json`].
+    pub ignored_errors: Vec<crate::error_check::IgnoredError>,
 }
 
 impl ActiveWorksheet {

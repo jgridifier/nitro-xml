@@ -74,6 +74,7 @@ pub fn parse_worksheet(
         Some(b) => b.shell_xml.as_str(),
         None => xml.as_str(),
     };
+    let page_layout = crate::page_layout::PageLayout::read(shell);
     let doc = match parse_xml_str(shell) {
         Ok(d) => d,
         Err(e) => {
@@ -204,6 +205,7 @@ pub fn parse_worksheet(
         ignored_errors: crate::error_check::read_ignored_errors(
             by_name.get("ignoredErrors").copied(),
         ),
+        page_layout,
     }
 }
 
@@ -242,6 +244,7 @@ fn empty_worksheet(
         tables: Vec::new(),
         dimension: None,
         ignored_errors: Vec::new(),
+        page_layout: Default::default(),
     }
 }
 

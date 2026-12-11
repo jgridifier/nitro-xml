@@ -153,6 +153,34 @@ const VIEW_GRID_COLORS: &[&str] = &[
     "view.gridcolor:20",
 ];
 
+/// The ids the Page Layout ribbon sends (`page_op` reads them). `page.scale` and `page.print-titles` also take a value
+/// after a colon (`page.scale:85`, `page.print-titles:$1:$2`); the Scale box and the Print Titles dialog send those.
+pub const PAGE_LAYOUT_COMMANDS: &[&str] = &[
+    "page.margins:normal",
+    "page.margins:wide",
+    "page.margins:narrow",
+    "page.orientation:portrait",
+    "page.orientation:landscape",
+    "page.size:1",
+    "page.size:5",
+    "page.size:9",
+    "page.size:8",
+    "page.size:3",
+    "page.fit-width:0",
+    "page.fit-width:1",
+    "page.fit-width:2",
+    "page.fit-height:0",
+    "page.fit-height:1",
+    "page.fit-height:2",
+    "page.scale",
+    "page.gridlines-print",
+    "page.headings-print",
+    "page.print-area-set",
+    "page.print-area-clear",
+    // The dialog is the frame's (`xlsx-page-layout.js`); it sends `page.print-titles:<rows>` itself.
+    "page.print-titles-dialog",
+];
+
 /// Borders menu ids: `home.border-<preset>` draws that preset (see `edit::borders`).
 pub const BORDER_COMMANDS: &[&str] = &[
     "home.border-all",
@@ -337,6 +365,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Hide Sheet",
             );
         }
+        // Page Layout tab: `page.<setting>:<value>`, the print area from the selection, the print titles dialog's OK.
+        _ if id.starts_with("page.") => return page_op(id, target, host),
         _ if id.starts_with(ROW_HEIGHT_PREFIX)
             || id.starts_with(COLUMN_WIDTH_PREFIX)
             || id.starts_with(DEFAULT_WIDTH_PREFIX) =>
@@ -1076,6 +1106,122 @@ fn sheet_do(spec: &str) -> MappedCommand {
         _ => return MappedCommand::Unmapped,
     };
     op(id, Value::Object(args), true, label)
+}
+
+/// The Page Layout tab's commands. A value is parsed only far enough to be a number or a name; the op checks its range,
+/// so a bad one is refused in one place with Excel's limits.
+fn page_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+    use crate::page_layout::{refused, PRINT_AREA};
+    let sheet = target.sheet;
+    let set = |key: &str, value: Value, label: &'static str| {
+        op(
+            "setPageLayout",
+            json!({ "sheet": sheet, key: value }),
+            false,
+            label,
+        )
+    };
+    let (name, arg) = match id.split_once(':') {
+        Some((name, arg)) => (name, Some(arg)),
+        None => (id, None),
+    };
+    let number = |text: &str, code: &'static str, what: &str| -> Result<u32, MappedCommand> {
+        text.trim()
+            .trim_end_matches('%')
+            .parse::<u32>()
+            .map_err(|_| {
+                MappedCommand::Refused(refused(
+                    code,
+                    format!("{what} must be a whole number, not `{text}`."),
+                ))
+            })
+    };
+    let layout = host.sheet(sheet).map(|s| &s.page_layout);
+    match (name, arg) {
+        ("page.margins", Some(m)) => set("margins", json!(m), "Margins"),
+        ("page.orientation", Some(o)) => set("orientation", json!(o), "Orientation"),
+        ("page.size", Some(n)) => match number(n, "page_size_invalid", "Paper size") {
+            Ok(n) => set("paperSize", json!(n), "Paper Size"),
+            Err(refusal) => refusal,
+        },
+        ("page.fit-width", Some(n)) => match number(n, "page_fit_invalid", "Pages wide") {
+            Ok(n) => set("fitWidth", json!(n), "Fit to Width"),
+            Err(refusal) => refusal,
+        },
+        ("page.fit-height", Some(n)) => match number(n, "page_fit_invalid", "Pages tall") {
+            Ok(n) => set("fitHeight", json!(n), "Fit to Height"),
+            Err(refusal) => refusal,
+        },
+        ("page.scale", Some(n)) => match number(n, "page_scale_invalid", "Scale") {
+            Ok(n) => set("scale", json!(n), "Scale"),
+            Err(refusal) => refusal,
+        },
+        ("page.gridlines-print" | "page.headings-print", None) => {
+            let grid = name == "page.gridlines-print";
+            let now = layout
+                .ok()
+                .and_then(|l| if grid { l.grid_lines() } else { l.headings() });
+            match now {
+                Some(now) if grid => set("gridLinesPrint", json!(!now), "Print Gridlines"),
+                Some(now) => set("headingsPrint", json!(!now), "Print Headings"),
+                None => MappedCommand::Refused(refused(
+                    "page_layout_unreadable",
+                    "The sheet's print options cannot be read, so they cannot be changed.",
+                )),
+            }
+        }
+        ("page.print-area-set", None) => {
+            if !target.extra_ranges.is_empty() {
+                return MappedCommand::Refused(refused(
+                    "print_area_invalid",
+                    "A print area is one range; select a single range of cells.",
+                ));
+            }
+            op(
+                "setPrintArea",
+                json!({ "sheet": sheet, "range": target.range }),
+                false,
+                "Set Print Area",
+            )
+        }
+        ("page.print-area-clear", None) => {
+            let has = host
+                .workbook
+                .defined_names
+                .iter()
+                .any(|n| n.name == PRINT_AREA && n.local_sheet == Some(sheet));
+            if !has {
+                return MappedCommand::Unmapped;
+            }
+            op(
+                "setPrintArea",
+                json!({ "sheet": sheet, "range": Value::Null }),
+                false,
+                "Clear Print Area",
+            )
+        }
+        ("page.print-titles", Some(rows)) => {
+            let rows = if rows.trim().is_empty() {
+                Value::Null
+            } else {
+                json!(rows)
+            };
+            op(
+                "setPrintTitles",
+                json!({ "sheet": sheet, "rows": rows }),
+                false,
+                "Print Titles",
+            )
+        }
+        ("page.print-titles-dialog", None) => MappedCommand::Refused(refused(
+            "page_layout_invalid",
+            "Print Titles needs its dialog, which this page did not load; use page.print-titles:<rows>.",
+        )),
+        _ => MappedCommand::Refused(refused(
+            "page_layout_invalid",
+            format!("`{id}` is not a Page Layout command."),
+        )),
+    }
 }
 
 fn op(id: &'static str, args: Value, structure: bool, label: &'static str) -> MappedCommand {

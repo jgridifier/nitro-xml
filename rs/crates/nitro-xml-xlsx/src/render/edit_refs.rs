@@ -173,6 +173,7 @@ mod tests {
             tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         }
     }
 

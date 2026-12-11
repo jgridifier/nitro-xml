@@ -107,6 +107,8 @@ pub struct ShellState {
     pub view_extra: (bool, Option<u32>),
     /// xlsx View > Window: the active sheet has frozen panes (the menu then offers Unfreeze Panes).
     pub view_frozen: bool,
+    /// xlsx Page Layout: the active sheet's print setup as the JSON the tab's controls read (`data-pl`); empty without an editor.
+    pub page_layout: String,
     /// Selection anchor for copy (xlsx A1-style; empty = A1).
     pub selection_ref: String,
     /// xlsx: the active cell inside `selection_ref` (a range's active cell is not always its top-left corner).
@@ -140,6 +142,7 @@ impl Default for ShellState {
             view_hidden: (false, false),
             view_extra: (false, None),
             view_frozen: false,
+            page_layout: String::new(),
             selection_ref: "A1".into(),
             active_cell: None,
             pending_hyperlink: None,
@@ -326,6 +329,13 @@ impl ShellState {
     pub fn set_view_extra(&mut self, extra: (bool, Option<u32>)) {
         if self.view_extra != extra {
             self.view_extra = extra;
+            self.touch_chrome_rest();
+        }
+    }
+
+    pub fn set_page_layout(&mut self, state: String) {
+        if self.page_layout != state {
+            self.page_layout = state;
             self.touch_chrome_rest();
         }
     }

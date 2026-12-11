@@ -134,7 +134,12 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
             let (grid, heads) = state.view_hidden;
             let (formulas, color) = state.view_extra;
             format!(
-                "{}{}{}{}{}",
+                "{}{}{}{}{}{}",
+                if state.page_layout.is_empty() {
+                    String::new()
+                } else {
+                    format!(" data-pl=\"{}\"", esc(&state.page_layout))
+                },
                 if grid { " data-vg=\"0\"" } else { "" },
                 if heads { " data-vh=\"0\"" } else { "" },
                 if formulas { " data-vf=\"1\"" } else { "" },

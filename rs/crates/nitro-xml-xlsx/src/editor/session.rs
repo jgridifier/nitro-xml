@@ -20,9 +20,10 @@ use crate::edit::{
     register_chart_commands, register_dv_commands, register_error_fix_commands,
     register_fill_commands, register_filter_commands, register_link_commands,
     register_merge_commands, register_move_cells_commands, register_name_commands,
-    register_note_commands, register_painter_commands, register_paste_cells_commands,
-    register_replace_commands, register_shift_cells_commands, register_shift_commands,
-    register_sort_commands, register_structure_commands, register_table_commands, XlsxHost,
+    register_note_commands, register_page_layout_commands, register_painter_commands,
+    register_paste_cells_commands, register_replace_commands, register_shift_cells_commands,
+    register_shift_commands, register_sort_commands, register_structure_commands,
+    register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::formula_translate::translate_formula;
@@ -198,6 +199,7 @@ impl EditorSession {
         register_painter_commands(&mut registry);
         register_paste_cells_commands(&mut registry);
         register_name_commands(&mut registry);
+        register_page_layout_commands(&mut registry);
         register_link_commands(&mut registry);
         register_table_commands(&mut registry);
         register_error_fix_commands(&mut registry);
@@ -1470,7 +1472,10 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         );
     }
     // Defining a name changes the workbook part and what the calculator resolves: the whole-workbook snapshot.
-    if matches!(id, "setSheetView" | "defineName") {
+    if matches!(
+        id,
+        "setSheetView" | "defineName" | "setPageLayout" | "setPrintArea" | "setPrintTitles"
+    ) {
         return (ChangeKind::Meta, vec![EditScope::Workbook]);
     }
     if id == "fillRange" {

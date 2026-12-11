@@ -743,6 +743,66 @@ const XLSX_FORMULAS = [
   },
 ];
 
+/**
+ * Excel's Page Layout tab, for the settings the engine writes (`page.*` commands: one undo step each, refused with a
+ * code when the value is not valid). Each control follows the active sheet's own setup, which the engine hands the
+ * frame as `data-pl` on the active sheet tab; `pg` names the key a menu entry is checked against, `pgNeed` the key
+ * that must be set for the entry to be enabled. Print Titles opens a small dialog (`xlsx-page-layout.js`). Header and
+ * Footer, Background, Breaks and Themes are not listed: nothing behind them yet. Print Titles are saved but the
+ * viewer's own print does not repeat them on every page yet, and says so.
+ */
+const pageChoice = (c, l, t, pg, i) => it(c, i, l, t, { pg });
+const XLSX_PAGE_LAYOUT = [
+  {
+    g: "Page Setup",
+    big: [
+      menu("moderateMargins", "Margins", [
+        pageChoice("page.margins:normal", "Normal", "Normal margins: 0.75 in top and bottom, 0.7 in left and right", ["m", "normal"], "moderateMargins"),
+        pageChoice("page.margins:wide", "Wide", "Wide margins: 1 in on every side", ["m", "wide"], "wideMargins"),
+        pageChoice("page.margins:narrow", "Narrow", "Narrow margins: 0.75 in top and bottom, 0.25 in left and right", ["m", "narrow"], "narrowMargins"),
+        // Shown only while the sheet holds margins that are none of the three; it reports them and cannot be picked.
+        { ...pageChoice(undefined, "Custom", "This sheet's own margins", ["m", "custom"], "moderateMargins"), tid: "page.margins-custom", pgOnly: "custom" },
+      ],"Margins: how much blank space the printed page keeps around the sheet"),
+      menu("landscape", "Orientation", [pageChoice("page.orientation:portrait", "Portrait", "Print the page upright", ["o", "p"], "landscape"), pageChoice("page.orientation:landscape", "Landscape", "Print the page on its side", ["o", "l"], "landscape")], "Orientation: print upright or on the side"),
+      menu("pageBreak", "Size", [
+        pageChoice("page.size:1", "Letter", "Letter: 8.5 x 11 in", ["p", 1], "pageBreak"),
+        pageChoice("page.size:5", "Legal", "Legal: 8.5 x 14 in", ["p", 5], "pageBreak"),
+        pageChoice("page.size:9", "A4", "A4: 210 x 297 mm", ["p", 9], "pageBreak"),
+        pageChoice("page.size:8", "A3", "A3: 297 x 420 mm", ["p", 8], "pageBreak"),
+        pageChoice("page.size:3", "Tabloid", "Tabloid: 11 x 17 in", ["p", 3], "pageBreak"),
+      ], "Size: the paper this sheet is printed on"),
+      menu("table", "Print Area", [
+        it("page.print-area-set", "table", "Set Print Area", "Print only the selected cells"),
+        it("page.print-area-clear", "table", "Clear Print Area", "Print the whole sheet again", { pgNeed: "pa" }),
+      ], "Print Area: the cells of this sheet that are printed"),
+      it("page.print-titles-dialog", "pageBreak", "Print Titles", "Print Titles: choose the rows that repeat at the top of every printed page"),
+    ],
+  },
+  {
+    g: "Scale to Fit",
+    rows: [
+      [menu("fitWidth", "Width", [pageChoice("page.fit-width:0", "Automatic", "Do not shrink the printout to a number of pages wide", ["fw", 0], "fitWidth"), pageChoice("page.fit-width:1", "1 page", "Shrink the printout to one page wide", ["fw", 1], "fitWidth"), pageChoice("page.fit-width:2", "2 pages", "Shrink the printout to two pages wide", ["fw", 2], "fitWidth")], "Width: shrink the printout to fit this many pages wide")],
+      [menu("fitPage", "Height", [pageChoice("page.fit-height:0", "Automatic", "Do not shrink the printout to a number of pages tall", ["fh", 0], "fitPage"), pageChoice("page.fit-height:1", "1 page", "Shrink the printout to one page tall", ["fh", 1], "fitPage"), pageChoice("page.fit-height:2", "2 pages", "Shrink the printout to two pages tall", ["fh", 2], "fitPage")], "Height: shrink the printout to fit this many pages tall")],
+      [it("page.scale", "zoom100", "Scale", "Scale: stretch or shrink the printout to a percentage of its normal size (10 to 400). Off while Width or Height is set.", { sz: "scale" })],
+    ],
+  },
+  {
+    g: "Sheet Options",
+    rows: [
+      [
+        it("view.gridlines", "accept", "View Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg", tid: "page.gridlines-view" }),
+        it("view.headings", "accept", "View Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh", tid: "page.headings-view" }),
+      ],
+      [
+        it("page.gridlines-print", "accept", "Print Gridlines", "Print the gridlines of this sheet", { cb: 1, pg: "gp" }),
+        it("page.headings-print", "accept", "Print Headings", "Print the row and column headings of this sheet", { cb: 1, pg: "hp" }),
+      ],
+    ],
+  },
+  // The frame's own print (`print.js`, also File > Print and Ctrl+P): a shell command, not an engine edit, so `o`/`a` and not `c`.
+  { g: "Print", big: [{ i: "print", l: "Print", t: "Print (Ctrl+P): open the print preview", o: "cmd", a: "file.print", tid: "page.print" }] },
+];
+
 const XLSX_DATA = [
   {
     g: "Sort & Filter",
@@ -969,6 +1029,7 @@ export function tabsFor(format, unit, edit) {
       ? {
           Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]],
           Insert: XLSX_INSERT,
+          "Page Layout": XLSX_PAGE_LAYOUT,
           Formulas: XLSX_FORMULAS,
           Data: XLSX_DATA,
           Review: XLSX_REVIEW,

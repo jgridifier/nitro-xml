@@ -122,7 +122,7 @@ export function mountOffice(o) {
     tabsSpec[name]
       .map(
         (g) =>
-          `<div class="rg" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
+          `<div class="rg${g.cmp ? " cmp" : ""}" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
             .map((x, i, all) =>
               x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
             )

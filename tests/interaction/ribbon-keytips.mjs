@@ -315,8 +315,9 @@ const CHECKS = [
 		fn: async (page) => {
 			await selectBody(page);
 			if (/\balgn="ctr"/.test(await bodyXml(page))) return 'the card body starts centred';
-			const folded = await page.evaluate(() => document.querySelector('.ox [data-testid="ribbon-command-home.align-center"]').offsetParent === null);
-			if (!folded) return 'the Paragraph group is not folded at this width, so this check proves nothing';
+			// The Home tab fits at 1280 with Paragraph open (#1313), so narrow the window until Paragraph is folded into its chip.
+			await page.setViewportSize({ width: 1100, height: 800 });
+			await until('the Paragraph group folds into its chip at 1100 wide', () => page.evaluate(() => document.querySelector('.ox [data-testid="ribbon-command-home.align-center"]').offsetParent === null));
 			await press(page, 'Alt', 'h');
 			await waitTips(page, 'the folded Align Center badge', has('AC'));
 			await press(page, 'a', 'c');

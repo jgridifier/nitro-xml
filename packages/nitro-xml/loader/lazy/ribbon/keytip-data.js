@@ -100,6 +100,9 @@ export const CONTROL_TIPS = {
       "home.copy": "C",
       "home.format-painter": "FP",
       "home.font-color-options": "FC",
+      // Change Case moved next to Character Spacing in the compact Font group; these two keep the tips they had before it did.
+      "change-case": "H",
+      "char-spacing": "R",
       "insert.slide": "I",
       "home.layout": "L",
       "home.bullets": "U",

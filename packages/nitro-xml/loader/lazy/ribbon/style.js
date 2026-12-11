@@ -229,6 +229,11 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .dm.flm button.fli[data-current]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
+/* Compact Font (PowerPoint's two rows): every formatting button is an icon; a menu button keeps only its chevron beside it and its name stays in aria-label and the tooltip. */
+.rg.cmp .r1>.rb.sm,.rg.cmp .cps>.rb.sm[data-sp=main]{min-width:24px;padding:0 2px}
+.rg.cmp .r1>.rb.sm.dd{min-width:0;gap:0;padding:0 2px 0 3px}
+.rg.cmp .r1>.rb.sm.dd>span{display:none}
+.rg.cmp .r1>.rb.dd svg:last-child{width:10px;height:10px}
 .rb span{white-space:nowrap;font-size:var(--t-sm)}
 .rb:hover:not(:disabled){background:var(--hov);border-color:var(--bd)}
 .rb:active:not(:disabled){background:var(--press)}

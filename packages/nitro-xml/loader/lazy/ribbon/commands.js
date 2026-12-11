@@ -266,19 +266,17 @@ const CASE_MODES = [
   ["toggle", "tOGGLE cASE"],
 ];
 // PowerPoint Font. The font name and size boxes send `home.font-name=<face>` / `home.font-size=<pt>` and show the
-// selection's own value (blank for no text or a mixed selection).
+// selection's own value (blank for no text or a mixed selection). `cmp`: PowerPoint's compact two-row layout (style.js
+// `.rg.cmp`): the boxes and the size/clear buttons on row 1, every formatting control as an icon on row 2, labels in tooltips.
 const pptxFont = {
   g: "Font",
+  cmp: 1,
   rows: [
     [
       fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
       fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
       it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size (Ctrl+Shift+>)"),
       it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size (Ctrl+Shift+<)"),
-      {
-        ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"),
-        tid: "change-case",
-      },
       it("home.clear-format", "clear", "Clear All Formatting", "Clear All Formatting"),
     ],
     [
@@ -299,6 +297,10 @@ const pptxFont = {
           "Character Spacing",
         ),
         tid: "char-spacing",
+      },
+      {
+        ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"),
+        tid: "change-case",
       },
       ...colorSplit("home.highlight", "highlight", "Text Highlight Color", "highlight"),
       ...colorSplit("home.font-color", "color", "Font Color", "font"),

@@ -25,6 +25,19 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Changed
 
+- **Excel Home > Conditional Formatting** (#1262). The flat list is Excel's menu: Highlight Cells Rules (Greater Than, Less
+  Than, Between, Equal To, Text that Contains, Duplicate Values, Unique Values), Top/Bottom Rules, Data Bars, Color Scales and
+  Icon Sets (galleries of preview tiles, drawn from the engine, with Icon Sets grouped Directional, Shapes, Indicators and
+  Ratings), then New Rule, Clear Rules (from Selected Cells, from Entire Sheet) and Manage Rules. Every submenu ends in More
+  Rules, which opens the New Formatting Rule dialog. Arrow keys, Right / Enter / Left / Esc and a hover delay with a diagonal
+  allowance drive it; a submenu that would leave the window opens to the left or higher up. The test ids of the presets are
+  unchanged (`ribbon-command-home.cf-bar-blue`, `cf-gt`, ...); the presets are now found inside their submenu. All twenty
+  icon sets can be applied (twelve new `home.cf-icons-*` ids). Left out because the engine cannot do them: A Date Occurring,
+  Solid Fill data bars, and Clear Rules from this Table or PivotTable. A rule the engine refuses from the New Rule dialog now
+  reaches `nitro-error` (it was dropped).
+  Shortcut: Alt+F1 inserts the embedded clustered column chart of the current region (`insert.chart-column`). F11 (a chart on
+  a new chart sheet) is not bound: the editor cannot add a chart sheet.
+
 - **Excel Home > Cells** (#1262). Format is a dropdown (Row Height, AutoFit Row Height, Column Width, AutoFit Column Width,
   Default Width, Hide & Unhide, Rename Sheet, Move or Copy Sheet, Tab Color, Format Cells); Insert and Delete are split
   buttons (the face acts on the selection, the menu lists Insert/Delete Cells, Sheet Rows, Sheet Columns and Sheet); Merge &

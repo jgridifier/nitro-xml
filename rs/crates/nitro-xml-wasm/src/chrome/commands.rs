@@ -285,7 +285,7 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("insert.table", "Create a table", None, true),
     chrome_cmd!("table.convert-to-range", "Convert to Range", None, true),
     chrome_cmd!("insert.link", "Insert link", Some("Ctrl+K"), true),
-    chrome_cmd!("insert.chart-column", "Column Chart", None, true),
+    chrome_cmd!("insert.chart-column", "Column Chart", Some("Alt+F1"), true),
     chrome_cmd!("insert.chart-bar", "Bar Chart", None, true),
     chrome_cmd!("insert.chart-line", "Line Chart", None, true),
     chrome_cmd!("insert.chart-pie", "Pie Chart", None, true),

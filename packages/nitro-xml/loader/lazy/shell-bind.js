@@ -59,7 +59,8 @@ const run = g("cmd", hit.command);
 // Ctrl+Shift+C / Ctrl+Shift+V (Format Painter): a refusal reaches the host and the painter's message.
 // Ctrl+D / Ctrl+R with nothing to fill take the same path: the message box (input-proxy) and the host's error.
 // Ctrl+9 / Ctrl+0 (Hide Rows / Columns) and Ctrl+Shift+F (Format Cells) are `format.*`: their refusals take it too.
-if (/^(home\.(format-|fill-(down|right|up|left)$)|format\.)/.test(hit.command)) run.then((r) => r && r.pe && this._emitError(Object.assign(new Error(r.pe.message), { code: r.pe.code })), (err) => this._emitError(err));
+// Alt+F1 (embedded chart) is `insert.chart-*`: a refused range (nothing to chart) reaches the host the same way.
+if (/^(home\.(format-|fill-(down|right|up|left)$)|format\.|insert\.chart-)/.test(hit.command)) run.then((r) => r && r.pe && this._emitError(Object.assign(new Error(r.pe.message), { code: r.pe.code })), (err) => this._emitError(err));
 }
 else if (hit.action === "help") g("diagnostics-toggle").catch(fail);
 // Ctrl+Shift+U: the same toggle as the formula bar's expand arrow.

@@ -1295,6 +1295,16 @@ impl Handle {
             };
             return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
         }
+        if op == "host-cf-gallery" {
+            // The Conditional Formatting galleries' previews: the data bar colours, colour scale stops and icon drawings.
+            if self.xlsx.is_none() {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            }
+            return Ok(nitro_xml_xlsx::cf::author::gallery_json().to_string());
+        }
         if op == "host-cf-describe" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(

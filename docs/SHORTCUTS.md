@@ -98,6 +98,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx, pptx | Mod+U | home.underline | Underline |
 | xlsx | Mod+U, Mod+4 | home.underline | Underline |
 | pptx | Mod+Shift+G | home.ungroup | Ungroup |
+| xlsx | Alt+F1 | insert.chart-column | Insert an embedded chart |
 | xlsx | Mod+K | insert.link | Insert link |
 | pptx | Mod+M | insert.slide | New Slide |
 | xlsx | Mod+T, Mod+L | insert.table | Create a table |

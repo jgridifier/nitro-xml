@@ -35,6 +35,8 @@ pub struct PaintContext<'a, I> {
     pub view_margin: f64,
     /// Slides in the deck, for the "Slide 3 of 12" label (0 when unknown).
     pub slide_count: usize,
+    /// The id the text caret is in while text is edited: a shape's id, or `<table id>#<row>,<col>` for a table cell.
+    pub text_caret_id: Option<String>,
     next_id: u32,
 }
 
@@ -72,8 +74,14 @@ impl<'a, I> PaintContext<'a, I> {
             layout_read_records: Vec::new(),
             view_margin: 0.0,
             slide_count: 0,
+            text_caret_id: None,
             next_id: 2,
         }
+    }
+
+    /// Whether the text of the shape `id` is being edited (its caret is in it): empty bulleted paragraphs show their marker.
+    pub fn is_text_edited(&self, id: &str) -> bool {
+        self.text_caret_id.as_deref() == Some(id)
     }
 
     pub fn push_layout_read(

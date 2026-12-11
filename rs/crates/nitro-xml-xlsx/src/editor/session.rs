@@ -1154,7 +1154,14 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
     // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
-    if matches!(id, "setColumnWidth" | "setRowHeight" | "autoFitRowHeight") {
+    if matches!(
+        id,
+        "setColumnWidth"
+            | "setRowHeight"
+            | "autoFitRowHeight"
+            | "setHidden"
+            | "setDefaultColumnWidth"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.

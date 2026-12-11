@@ -1020,6 +1020,9 @@ impl XlsxState {
                 // Fill writes every selected cell (and, for a one-line selection, the line it copies);
                 // AutoFit Row Height sets the height of every row of the selection that holds a cell.
                 self.sync_model_from_edit();
+            } else if is_sheet_layout_command(id) {
+                // Row heights, column widths and hidden lines are the sheet's layout, not cells: re-read it whole.
+                self.sync_model_from_edit();
             } else if id == nitro_xml_xlsx::editor::FORMAT_PASTE_ID {
                 // Format Painter paints the copied block's extent, which a single-cell click grows past
                 // the selection, and whole rows or columns carry their sizes: re-read what it wrote.
@@ -1765,6 +1768,20 @@ fn refusal_message(e: &nitro_xml::opc::edit::EditError) -> String {
         EditError::Refused { message, .. } => message.clone(),
         other => other.to_string(),
     }
+}
+
+/// Home > Format's Hide & Unhide and its Row Height, Column Width and Default Width answers.
+fn is_sheet_layout_command(id: &str) -> bool {
+    matches!(
+        id,
+        "format.hide-rows" | "format.hide-columns" | "format.unhide-rows" | "format.unhide-columns"
+    ) || [
+        "format.row-height:",
+        "format.column-width:",
+        "format.default-width:",
+    ]
+    .iter()
+    .any(|prefix| id.starts_with(prefix))
 }
 
 fn is_chrome_id(id: &str) -> bool {

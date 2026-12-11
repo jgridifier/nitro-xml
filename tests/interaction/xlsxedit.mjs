@@ -170,6 +170,21 @@ const shot = async (page, name) => {
 	await page.screenshot({ path: join(SHOTS, name) });
 	return true;
 };
+/**
+ * An entry of Home > Cells > Insert or Delete (`menu` "insert" | "delete"): the dropdown arrow, then the item, as a person does
+ * now that the four sheet row / column buttons live in those menus. A folded group opens its chip first.
+ */
+const cellsMenuItem = (page, menu, id) => ({
+	click: async () => {
+		const arrow = page.getByTestId(`ribbon-command-${menu}-options`).locator('visible=true');
+		if (!(await arrow.count())) {
+			const chip = page.locator('.ox .rbn .rg').filter({ has: page.getByTestId(`ribbon-command-${menu}-options`) }).locator('.rgc');
+			await chip.first().click();
+		}
+		await arrow.click({ timeout: 15_000 });
+		await page.locator('.dm:not([hidden])').getByTestId(`ribbon-command-${id}`).click({ timeout: 15_000 });
+	},
+});
 /** A ribbon button by accessible name. When its group is folded into a dropdown chip (narrow window) the click opens the chip first, as a person would. */
 const ribbon = (page, name) => {
 	const target = page.getByRole('button', { name, exact: true }).first();
@@ -355,10 +370,10 @@ const CHECKS = [
 			await page.mouse.move(a4.x, a4.y, { steps: 4 });
 			await page.mouse.up();
 			await sleep(page, 200);
-			await ribbon(page, 'Insert sheet rows above the selection').click();
+			await cellsMenuItem(page, 'insert', 'cells.insert-rows').click();
 			if (!(await until(page, async () => (await text(page, a5)) === t3))) return `after Insert rows A5="${await text(page, a5)}", want "${t3}"`;
 			if (await text(page, a3)) return `A3 not blank after inserting two rows: "${await text(page, a3)}"`;
-			await ribbon(page, 'Delete the selected sheet rows').click();
+			await cellsMenuItem(page, 'delete', 'cells.delete-rows').click();
 			if (!(await until(page, async () => (await text(page, a3)) === t3))) return `after Delete rows A3="${await text(page, a3)}", want "${t3}"`;
 			// Columns: select C3:D3, insert two columns, old C3 lands in E3.
 			const e3 = at(g, 4, 2);
@@ -368,9 +383,9 @@ const CHECKS = [
 			await page.mouse.move(d3.x, d3.y, { steps: 4 });
 			await page.mouse.up();
 			await sleep(page, 200);
-			await ribbon(page, 'Insert sheet columns left of the selection').click();
+			await cellsMenuItem(page, 'insert', 'cells.insert-columns').click();
 			if (!(await until(page, async () => (await text(page, e3)) === tc))) return `after Insert columns E3="${await text(page, e3)}", want "${tc}"`;
-			await ribbon(page, 'Delete the selected sheet columns').click();
+			await cellsMenuItem(page, 'delete', 'cells.delete-columns').click();
 			if (!(await until(page, async () => (await text(page, c3)) === tc && (await text(page, d3)) === td))) return `after Delete columns C3="${await text(page, c3)}" D3="${await text(page, d3)}", want "${tc}" "${td}"`;
 			return null;
 		},
@@ -642,7 +657,7 @@ const CHECKS = [
 			const cells = [at(g, 1, 1), at(g, 2, 1), at(g, 1, 2), at(g, 2, 2)];
 			// A structural edit first: it re-materialises the viewer's sheets from the edit host.
 			await page.mouse.click(at(g, 0, 9).x, at(g, 0, 9).y);
-			await ribbon(page, 'Insert sheet rows above the selection').click();
+			await cellsMenuItem(page, 'insert', 'cells.insert-rows').click();
 			await sleep(page, 300);
 			for (const c of cells) if (!(await style(c)) || bold(await style(c))) return `fixture cell ${JSON.stringify(c)} empty or already bold`;
 			await dragSelect(page, g, [1, 1], [2, 2]);

@@ -141,6 +141,22 @@ mod tests {
         h
     }
 
+    /// Select the first shape of the active slide, as a click on it would (shape commands need a selection).
+    fn select_first_shape(h: &mut Handle) {
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let id = pptx
+            .pres
+            .slide(active)
+            .expect("slide")
+            .elements
+            .first()
+            .expect("a shape")
+            .id
+            .clone();
+        pptx.selected_ids = vec![id];
+    }
+
     /// Insert > Picture of a 1x1 PNG on the active slide, the way the loader sends a picked file.
     fn insert_pptx_picture(h: &mut Handle) {
         let data = nitro_xml_pptx::edit::picture::encode_base64(
@@ -266,6 +282,7 @@ mod tests {
     fn catches_pptx_shell_cmd_not_routed_to_the_editor() {
         // Catches: shellAction("cmd") still hitting the xlsx session (no_document) for a deck.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         let ui = h.shell_action("ui", "").expect("ui");
         assert!(
             ui.contains("home.bold"),
@@ -345,6 +362,7 @@ mod tests {
     fn catches_pptx_cut_copy_paste_leaving_the_shape_unchanged() {
         // Catches: cut or paste of shape text not rewriting the slide, so undo cannot restore it.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.editor_key("Q", false, false, false, false, false)
             .expect("seed");
         let seeded = h.save_document().expect("seeded");
@@ -434,6 +452,7 @@ mod tests {
         // Catches: Paste of a copied shape appending its text instead of inserting the shape,
         // or one undo rolling the picture paste and the shape paste back together.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         let before = h
             .pptx
             .as_ref()
@@ -483,6 +502,7 @@ mod tests {
     fn catches_pptx_underline_align_and_typing_missing_after_reopen() {
         // Catches: underline, center, and a typed character never reaching the saved slide XML.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.underline").expect("underline");
         h.shell_action("cmd", "home.align-center").expect("align");
         let typed = h
@@ -523,6 +543,7 @@ mod tests {
     fn catches_pptx_justify_bullets_and_numbering_missing_after_reopen() {
         // Catches: justify, bullets, or numbering applied from the ribbon but absent after save.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.align-justify")
             .expect("justify");
         h.shell_action("cmd", "home.bullets").expect("bullets");
@@ -662,6 +683,7 @@ mod tests {
     fn catches_strike_and_highlight_missing_after_reopen_or_undo() {
         // Catches: strikethrough or highlight never reaching the saved package, or undo failing to restore it.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         pptx.shell_action("cmd", "home.strikethrough")
             .expect("pptx strike");
         let saved = pptx.save_document().expect("pptx save");
@@ -737,6 +759,7 @@ mod tests {
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
         assert!(strip.contains("data-g=\"home.small-caps\""));
         pptx.shell_action("cmd", "home.small-caps")
@@ -765,6 +788,7 @@ mod tests {
     fn catches_all_caps_leaving_cap_off_the_saved_slide() {
         // Catches: All caps leaving a:rPr/@cap="all" off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
         assert!(strip.contains("data-g=\"home.caps\""));
         pptx.shell_action("cmd", "home.caps").expect("all caps");
@@ -797,6 +821,7 @@ mod tests {
     fn catches_double_strike_leaving_dbl_strike_off_the_saved_slide() {
         // Catches: Double strikethrough leaving a:rPr/@strike="dblStrike" off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
         assert!(strip.contains("data-g=\"home.double-strike\""));
         pptx.shell_action("cmd", "home.double-strike")
@@ -874,6 +899,7 @@ mod tests {
         // Catches: `home.font-name=<face>` / `home.font-size=<pt>` not reaching the engine as arguments (the stub
         // values saved instead), a refused size changing the deck, or the strip not reporting the new values.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         pptx.shell_action("cmd", "home.font-name=Verdana")
             .expect("face");
         pptx.shell_action("cmd", "home.font-size=10.5")
@@ -938,6 +964,7 @@ mod tests {
             "slide 1 keeps its layout"
         );
         pptx.shell_action("sheet", "0").expect("first slide");
+        select_first_shape(&mut pptx);
         pptx.shell_action("cmd", "home.line-spacing=1.15")
             .expect("spacing");
         let now = strip(&pptx);
@@ -1004,6 +1031,7 @@ mod tests {
         // arguments (the fixed stub colours saved instead), a refused value changing the deck, or the strip not
         // carrying the deck's theme colours for the grid.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
         assert!(
             strip.contains("data-ptheme=\"FFFFFF,000000,EEECE1,1F497D,4F81BD,C0504D,9BBB59,8064A2,4BACC6,F79646\""),
@@ -1052,6 +1080,7 @@ mod tests {
     fn catches_indent_spacing_script_font_and_word_bullets_missing_after_reopen_or_undo() {
         // Catches: indent, line spacing, subscript/superscript, or font name never reaching the saved package, or undo failing to restore it. Word bullets too.
         let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
         pptx.shell_action("cmd", "home.indent")
             .expect("pptx indent");
         pptx.shell_action("cmd", "home.line-spacing")
@@ -3308,6 +3337,7 @@ mod tests {
     fn catches_pptx_font_size_and_color_missing_after_reopen() {
         // Catches: home.font-size and home.font-color leaving the saved slide run unchanged.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.font-size").expect("size");
         h.shell_action("cmd", "home.font-color").expect("color");
         let saved = h.save_document().expect("save");
@@ -3411,6 +3441,7 @@ mod tests {
         assert!(strip.contains("data-g=\"home.shrink-font\""));
 
         let mut p = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut p);
         let before = pptx_sizes(PPTX);
         p.shell_action("cmd", "home.grow-font").expect("grow slide");
         let grown = p.save_document().expect("save slide grow");
@@ -3695,6 +3726,7 @@ mod tests {
     fn catches_shape_fill_outline_and_layout_missing_after_reopen_or_undo() {
         // Catches: ribbon Fill, Outline, or Layout leaving the saved package unchanged or undo keeping the edit.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         let ui = h.shell_action("ui", "").expect("ui");
         assert!(
             ui.contains("home.shape-fill"),
@@ -3757,6 +3789,7 @@ mod tests {
     fn catches_dashed_outline_leaving_prst_dash_off_the_saved_slide() {
         // Catches: Dashed outline leaving a:prstDash off the saved slide, so reopen paints a solid stroke.
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         let ui = h.shell_action("ui", "").expect("ui");
         assert!(
             ui.contains("home.shape-dash"),
@@ -3828,6 +3861,7 @@ mod tests {
         assert_eq!(before, 1, "slides_10 slide 1 is the one-shape case");
 
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.bring-forward")
             .expect("noop forward");
         h.shell_action("cmd", "home.send-backward")
@@ -3899,6 +3933,7 @@ mod tests {
         assert_eq!(h.save_document().expect("shape undone"), PPTX);
 
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.duplicate").expect("duplicate");
         let saved = h.save_document().expect("save duplicate");
         assert_ne!(saved, PPTX);
@@ -3907,6 +3942,7 @@ mod tests {
         assert_eq!(h.save_document().expect("duplicate undone"), PPTX);
 
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.delete").expect("delete");
         let saved = h.save_document().expect("save delete");
         assert_ne!(saved, PPTX);
@@ -3944,6 +3980,7 @@ mod tests {
         };
 
         let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
         h.shell_action("cmd", "home.bring-to-front")
             .expect("noop front");
         h.shell_action("cmd", "home.send-to-back")

@@ -14,51 +14,6 @@ use crate::pptx::PptxState;
 /// 0.1in in slide px: how far each paste of the same clip moves, like PowerPoint.
 const PASTE_STEP_PX: f64 = 9.6;
 
-const SHAPE_COMMANDS: &[&str] = &[
-    "home.bold",
-    "home.italic",
-    "home.underline",
-    "home.strikethrough",
-    "home.double-strike",
-    "home.small-caps",
-    "home.caps",
-    "home.align-left",
-    "home.align-center",
-    "home.align-right",
-    "home.align-justify",
-    "home.bullets",
-    "home.numbering",
-    "home.font-size",
-    "home.grow-font",
-    "home.shrink-font",
-    "home.font-color",
-    "home.indent",
-    "home.outdent",
-    "home.line-spacing",
-    "home.subscript",
-    "home.superscript",
-    "home.font-name",
-    "home.shape-fill",
-    "home.shape-outline",
-    "home.shape-dash",
-    "home.duplicate",
-    "home.delete",
-    "home.bring-forward",
-    "home.send-backward",
-    "home.bring-to-front",
-    "home.send-to-back",
-    "home.group",
-    "home.ungroup",
-    "arrange.align-left",
-    "arrange.align-center",
-    "arrange.align-right",
-    "arrange.align-top",
-    "arrange.align-middle",
-    "arrange.align-bottom",
-    "arrange.distribute-horizontal",
-    "arrange.distribute-vertical",
-];
-
 /// Text formatting commands: a table cell's text is flat in the model, so they are refused on a selected table.
 const TABLE_TEXT_COMMANDS: &[&str] = &[
     "home.bold",
@@ -282,8 +237,7 @@ impl PptxState {
     }
 
     /// Point the editor at the viewer's active slide and selection.
-    /// A shape command with nothing selected targets the first shape on that slide
-    /// so Bold/Italic from the ribbon changes saved bytes without a prior click.
+    /// A shape command with nothing selected is refused by the editor (no first-shape fallback).
     pub fn sync_editor_selection(&mut self) {
         let slide = self.active as u32;
         let selected = self.editor_ids(slide as usize, &self.selected_ids.clone(), true);
@@ -291,8 +245,7 @@ impl PptxState {
             return;
         };
         let _ = edit.set_slide(slide);
-        // An empty viewer selection leaves the editor's own (a shape just typed into, or the
-        // first-shape target); a click on empty slide clears both, see `pointer_down`.
+        // An empty viewer selection leaves the editor's own (a shape just typed into); a click on empty slide clears both, see `pointer_down`.
         if !selected.is_empty() {
             edit.select_elements(selected);
         }
@@ -378,27 +331,6 @@ impl PptxState {
         ]))
     }
 
-    fn ensure_shape_target(&mut self) {
-        self.sync_editor_selection();
-        let Some(edit) = self.edit.as_mut() else {
-            return;
-        };
-        if edit.selection.primary_id().is_some() {
-            return;
-        }
-        let slide = edit.selection.slide_index as usize;
-        let id = edit
-            .session
-            .host
-            .slides
-            .get(slide)
-            .and_then(|s| s.elements.first())
-            .map(|el| el.id.clone());
-        if let Some(id) = id {
-            edit.select_elements(std::iter::once(id));
-        }
-    }
-
     fn pull_editor_selection(&mut self) {
         let Some(edit) = self.edit.as_ref() else {
             return;
@@ -480,7 +412,7 @@ impl PptxState {
         if id == "home.format-paste" {
             return self.paste_format();
         }
-        self.ensure_shape_if_needed(id);
+        self.sync_editor_selection();
         // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
         // selected as a whole and no cell picked there is no text to format: refuse out loud rather than failing on a
         // missing text body (before any text range is looked up).
@@ -810,7 +742,7 @@ impl PptxState {
         if !text_mode {
             return self.shape_clipboard_command(id);
         }
-        self.ensure_shape_target();
+        self.sync_editor_selection();
         let (slide, element_id, text) = self.shape_plain_target()?;
         match id {
             "home.copy" => {
@@ -943,9 +875,6 @@ impl PptxState {
         self.sync_editor_selection();
         match id {
             "home.copy" | "home.cut" => {
-                if id == "home.copy" {
-                    self.ensure_shape_target();
-                }
                 let (text, clip) = self.selection_clip()?;
                 if clip.is_empty() {
                     return Err("no shape selected".to_string());
@@ -1115,7 +1044,7 @@ impl PptxState {
         if parsed.is_empty() {
             return Err("apply_geometry_batch: no edits".to_string());
         }
-        self.ensure_shape_if_needed("patchShapeGeometry");
+        self.sync_editor_selection();
         let edit = self
             .edit
             .as_mut()
@@ -1147,7 +1076,7 @@ impl PptxState {
             .get("slideIndex")
             .and_then(|v| v.as_u64())
             .map(|v| v as u32);
-        self.ensure_shape_if_needed(&command);
+        self.sync_editor_selection();
         self.text_edited |= command == "setShapeText";
         let before = self.done_len();
         let edit = self
@@ -1234,14 +1163,6 @@ impl PptxState {
             .slide(slide)
             .map(|s| s.notes_text.clone())
             .map_err(|e| e.to_string())
-    }
-
-    fn ensure_shape_if_needed(&mut self, id: &str) {
-        if SHAPE_COMMANDS.contains(&id) {
-            self.ensure_shape_target();
-        } else {
-            self.sync_editor_selection();
-        }
     }
 
     /// Bring the painted deck up to the edit session: what a save would reopen to, keeping the
@@ -1534,8 +1455,27 @@ impl PptxState {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<bool, String> {
-        if !meta && !alt && key.starts_with("Arrow") {
+        if !meta && key.starts_with("Arrow") {
+            // Plain arrows nudge, Shift+Arrow resizes, Alt+Left / Alt+Right rotate; any other mix is not ours.
+            // Resize and rotate act on the selected shapes only (no slide turning) and never while text is edited,
+            // where Shift+Arrow extends the text selection.
+            #[derive(Clone, Copy, PartialEq)]
+            enum Mode {
+                Nudge,
+                Resize,
+                Rotate,
+            }
+            let mode = match (shift, alt) {
+                (false, false) => Mode::Nudge,
+                (true, false) => Mode::Resize,
+                (false, true) if !ctrl => Mode::Rotate,
+                _ => return Ok(false),
+            };
+            if mode != Mode::Nudge && self.text_edit {
+                return Ok(false);
+            }
             // `ArrowRight*3`: the loader folds arrow presses that piled up behind a slow commit into one key.
             // Each press is still its own edit (own undo step), exactly as if the keys had arrived one by one.
             let (key, reps) = match key.split_once('*') {
@@ -1545,14 +1485,26 @@ impl PptxState {
                     _ => return Ok(false),
                 },
             };
+            let aimed = |this: &mut Self, presses: usize| match mode {
+                Mode::Nudge => this.nudge_by(key, ctrl, presses),
+                Mode::Resize => this.resize_by(key, ctrl, presses),
+                Mode::Rotate => this.rotate_by(key, presses),
+            };
             if reps > 1 {
-                // The view is not rebuilt between presses, so press `i` is aimed `i` nudges from where it stands.
+                // The view is not rebuilt between presses, so press `i` is aimed `i` steps from where it stands.
                 for i in 1..=reps {
-                    let Some(specs) = self.nudge_by(key, ctrl, i) else {
+                    let Some(specs) = aimed(self, i) else {
                         return Ok(false);
                     };
                     self.apply_geometry_batch(&specs)?;
                 }
+                return Ok(true);
+            }
+            if mode != Mode::Nudge {
+                let Some(specs) = aimed(self, 1) else {
+                    return Ok(false);
+                };
+                self.apply_geometry_batch(&specs)?;
                 return Ok(true);
             }
             let Some(specs) = self.nudge(key, ctrl) else {
@@ -1938,10 +1890,11 @@ impl PptxState {
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
         // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
         let paragraphs = self.touched_paragraphs();
-        let mut pressed = nitro_xml_pptx::editor::pressed_commands_for(
+        let selected: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        let mut pressed = nitro_xml_pptx::editor::pressed_commands_many(
             &edit.session,
             self.active as u32,
-            self.selected_ids.first().map(String::as_str),
+            &selected,
             paragraphs,
         );
         // In a table cell the list buttons read the cell's paragraphs the caret or selection touches.
@@ -1992,410 +1945,439 @@ impl PptxState {
         // Merge Cells needs a range of more than one cell; Split Cells needs the caret in a merged cell.
         let merge_enabled = self.selected_cell_range().is_some_and(|r| r.is_multi());
         let split_span = self.caret_merge_span();
-        let strip = command_ribbon_pressed(
-            "Presentation",
-            &[
-                RibbonItem {
-                    id: "file.save",
-                    label: "Save",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "edit.undo",
-                    label: "Undo",
-                    enabled: edit.can_undo(),
-                },
-                RibbonItem {
-                    id: "edit.redo",
-                    label: "Redo",
-                    enabled: edit.can_redo(),
-                },
-                RibbonItem {
-                    id: "home.cut",
-                    label: "Cut",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.copy",
-                    label: "Copy",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.paste",
-                    label: "Paste",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.format-painter",
-                    label: "Format Painter",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bold",
-                    label: "Bold",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.italic",
-                    label: "Italic",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.underline",
-                    label: "Underline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.strikethrough",
-                    label: "Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.double-strike",
-                    label: "Double Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.small-caps",
-                    label: "Small Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.caps",
-                    label: "All Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-left",
-                    label: "Align Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-center",
-                    label: "Center",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-right",
-                    label: "Align Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-justify",
-                    label: "Justify",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bullets",
-                    label: "Bullets",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.numbering",
-                    label: "Numbering",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-size",
-                    label: "Font Size",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.grow-font",
-                    label: "Grow Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shrink-font",
-                    label: "Shrink Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-color",
-                    label: "Font Color",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-name",
-                    label: "Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.subscript",
-                    label: "Subscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.superscript",
-                    label: "Superscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.indent",
-                    label: "Increase Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.outdent",
-                    label: "Decrease Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.line-spacing",
-                    label: "Line Spacing",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shape-fill",
-                    label: "Fill",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shape-outline",
-                    label: "Outline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shape-dash",
-                    label: "Dashed Outline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.layout",
-                    label: "Layout",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.shape",
-                    label: "Shape",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.text-box",
-                    label: "Text Box",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.select-all",
-                    label: "Select All",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.duplicate",
-                    label: "Duplicate",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.delete",
-                    label: "Delete",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bring-forward",
-                    label: "Bring Forward",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.send-backward",
-                    label: "Send Backward",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bring-to-front",
-                    label: "Bring to Front",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.send-to-back",
-                    label: "Send to Back",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.group",
-                    label: "Group",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.ungroup",
-                    label: "Ungroup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-left",
-                    label: "Align Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-center",
-                    label: "Align Center",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-right",
-                    label: "Align Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-top",
-                    label: "Align Top",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-middle",
-                    label: "Align Middle",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-bottom",
-                    label: "Align Bottom",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.distribute-horizontal",
-                    label: "Distribute Horizontally",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.distribute-vertical",
-                    label: "Distribute Vertically",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-to-slide",
-                    label: "Align to Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-to-selection",
-                    label: "Align Selected Objects",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.table",
-                    label: "Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.picture",
-                    label: "Picture",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-row",
-                    label: "Insert Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-row",
-                    label: "Delete Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-column",
-                    label: "Insert Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-column",
-                    label: "Delete Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete",
-                    label: "Delete Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.row-above",
-                    label: "Insert Above",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.row-below",
-                    label: "Insert Below",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.col-left",
-                    label: "Insert Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.col-right",
-                    label: "Insert Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-row",
-                    label: "Delete Rows",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.delete-column",
-                    label: "Delete Columns",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.merge",
-                    label: "Merge Cells",
-                    enabled: merge_enabled,
-                },
-                RibbonItem {
-                    id: "tablelayout.split",
-                    label: "Split Cells",
-                    enabled: split_span.is_some(),
-                },
-                RibbonItem {
-                    id: "tablelayout.anchor-top",
-                    label: "Align Top",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.anchor-middle",
-                    label: "Center Vertically",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "tablelayout.anchor-bottom",
-                    label: "Align Bottom",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.slide",
-                    label: "New Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.duplicate-slide",
-                    label: "Duplicate Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.move-slide-up",
-                    label: "Move Slide Up",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.move-slide-down",
-                    label: "Move Slide Down",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.delete-slide",
-                    label: "Delete Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.hide-slide",
-                    label: "Hide Slide",
-                    enabled: true,
-                },
-            ],
-            &toggles,
-        );
+        let mut items = vec![
+            RibbonItem {
+                id: "file.save",
+                label: "Save",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "edit.undo",
+                label: "Undo",
+                enabled: edit.can_undo(),
+            },
+            RibbonItem {
+                id: "edit.redo",
+                label: "Redo",
+                enabled: edit.can_redo(),
+            },
+            RibbonItem {
+                id: "home.cut",
+                label: "Cut",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.copy",
+                label: "Copy",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.paste",
+                label: "Paste",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.format-painter",
+                label: "Format Painter",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bold",
+                label: "Bold",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.italic",
+                label: "Italic",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.underline",
+                label: "Underline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.strikethrough",
+                label: "Strikethrough",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.double-strike",
+                label: "Double Strikethrough",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.small-caps",
+                label: "Small Caps",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.caps",
+                label: "All Caps",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-left",
+                label: "Align Left",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-center",
+                label: "Center",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-right",
+                label: "Align Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-justify",
+                label: "Justify",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bullets",
+                label: "Bullets",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.numbering",
+                label: "Numbering",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.font-size",
+                label: "Font Size",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.grow-font",
+                label: "Grow Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shrink-font",
+                label: "Shrink Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.font-color",
+                label: "Font Color",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.font-name",
+                label: "Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.subscript",
+                label: "Subscript",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.superscript",
+                label: "Superscript",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.indent",
+                label: "Increase Indent",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.outdent",
+                label: "Decrease Indent",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.line-spacing",
+                label: "Line Spacing",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shape-fill",
+                label: "Fill",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shape-outline",
+                label: "Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shape-dash",
+                label: "Dashed Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.layout",
+                label: "Layout",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.shape",
+                label: "Shape",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.text-box",
+                label: "Text Box",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.select-all",
+                label: "Select All",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.duplicate",
+                label: "Duplicate",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.delete",
+                label: "Delete",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bring-forward",
+                label: "Bring Forward",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.send-backward",
+                label: "Send Backward",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bring-to-front",
+                label: "Bring to Front",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.send-to-back",
+                label: "Send to Back",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.group",
+                label: "Group",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.ungroup",
+                label: "Ungroup",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-left",
+                label: "Align Left",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-center",
+                label: "Align Center",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-right",
+                label: "Align Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-top",
+                label: "Align Top",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-middle",
+                label: "Align Middle",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-bottom",
+                label: "Align Bottom",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.distribute-horizontal",
+                label: "Distribute Horizontally",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.distribute-vertical",
+                label: "Distribute Vertically",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.rotate-right",
+                label: "Rotate Right 90°",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.rotate-left",
+                label: "Rotate Left 90°",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.flip-vertical",
+                label: "Flip Vertical",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.flip-horizontal",
+                label: "Flip Horizontal",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-to-slide",
+                label: "Align to Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-to-selection",
+                label: "Align Selected Objects",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.table",
+                label: "Table",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.picture",
+                label: "Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.insert-row",
+                label: "Insert Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.delete-row",
+                label: "Delete Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.insert-column",
+                label: "Insert Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.delete-column",
+                label: "Delete Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.delete",
+                label: "Delete Table",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.row-above",
+                label: "Insert Above",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.row-below",
+                label: "Insert Below",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.col-left",
+                label: "Insert Left",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.col-right",
+                label: "Insert Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.delete-row",
+                label: "Delete Rows",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.delete-column",
+                label: "Delete Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.merge",
+                label: "Merge Cells",
+                enabled: merge_enabled,
+            },
+            RibbonItem {
+                id: "tablelayout.split",
+                label: "Split Cells",
+                enabled: split_span.is_some(),
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-top",
+                label: "Align Top",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-middle",
+                label: "Center Vertically",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-bottom",
+                label: "Align Bottom",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.slide",
+                label: "New Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.duplicate-slide",
+                label: "Duplicate Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.move-slide-up",
+                label: "Move Slide Up",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.move-slide-down",
+                label: "Move Slide Down",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.delete-slide",
+                label: "Delete Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.hide-slide",
+                label: "Hide Slide",
+                enabled: true,
+            },
+        ];
+        // A shape command needs a selected shape that can take it: with nothing selected, or only shapes
+        // that cannot (a picture has no text), its button is disabled, the same rule the editor refuses by.
+        let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        for item in &mut items {
+            if nitro_xml_pptx::editor::SELECTION_COMMANDS.contains(&item.id) {
+                item.enabled = nitro_xml_pptx::editor::command_applies(
+                    &edit.session,
+                    self.active as u32,
+                    &ids,
+                    item.id,
+                );
+            }
+        }
+        let strip = command_ribbon_pressed("Presentation", &items, &toggles);
         // The selected shapes' shared font name and size (points) ride the same chrome refresh as the
         // toggles; the ribbon's boxes read them. Absent for no text, an inherited value or a mixed selection.
-        let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
         let (face, pt) =
             nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
         // The Line Spacing menu's check: the paragraphs the caret or selection touches while text is edited, else the
@@ -2943,7 +2925,7 @@ mod tests {
     fn type_str(state: &mut PptxState, keys: &[&str]) {
         for k in keys {
             assert!(
-                state.type_key(k, false, false, false).expect("type"),
+                state.type_key(k, false, false, false, false).expect("type"),
                 "key {k} handled"
             );
         }
@@ -3338,7 +3320,9 @@ mod tests {
         );
         assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(14));
         assert_eq!(done_len(&state), 1);
-        assert!(!state.type_key("Home", false, false, false).expect("Home"));
+        assert!(!state
+            .type_key("Home", false, false, false, false)
+            .expect("Home"));
     }
 
     #[test]
@@ -3355,12 +3339,12 @@ mod tests {
         };
         let x0 = x_of(&mut folded);
         assert!(folded
-            .type_key("ArrowRight*3", false, false, false)
+            .type_key("ArrowRight*3", false, false, false, false)
             .expect("folded"));
         folded.refresh_view(&bytes).expect("refresh");
         for _ in 0..3 {
             assert!(single
-                .type_key("ArrowRight", false, false, false)
+                .type_key("ArrowRight", false, false, false, false)
                 .expect("single"));
             single.refresh_view(&bytes).expect("refresh");
         }
@@ -3368,6 +3352,117 @@ mod tests {
         assert_eq!(a, b);
         assert!((a - (x0 + 24.0)).abs() < 0.01, "moved {} px", a - x0);
         assert_eq!(done_len(&folded), done_len(&single));
+    }
+
+    /// `(x, y, width, height, rotation)` of the deck's first shape as the painted view has it.
+    fn frame_of(state: &mut PptxState, id: &str) -> (f64, f64, f64, f64, f64) {
+        let slide = state.pres.slide(0).expect("slide");
+        let e = slide.elements.iter().find(|e| e.id == id).expect("shape");
+        (e.x, e.y, e.width, e.height, e.rotation.unwrap_or(0.0))
+    }
+
+    #[test]
+    fn catches_shift_arrow_resize_moving_the_corner_or_costing_more_than_one_undo_per_press() {
+        // Catches: Shift+Arrow resizing from the centre (top-left drifting), the step ignoring Ctrl, a folded
+        // `ArrowRight*3` aiming every press from the same view, a press taking more than one undo step, or the
+        // resize firing while text is edited (where Shift+Arrow extends the text selection).
+        let bytes: Arc<[u8]> = Arc::from(
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+            )
+            .expect("deck.pptx"),
+        );
+        let (mut state, id) = deck_state();
+        let (x, y, w, h, _) = frame_of(&mut state, id);
+        assert!(state
+            .type_key("ArrowRight", false, false, false, true)
+            .expect("grow"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id), (x, y, w + 8.0, h, 0.0));
+        assert_eq!(done_len(&state), 1);
+        assert!(state
+            .type_key("ArrowDown", true, false, false, true)
+            .expect("grow 1px"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id), (x, y, w + 8.0, h + 1.0, 0.0));
+        assert!(state
+            .type_key("ArrowLeft*3", false, false, false, true)
+            .expect("shrink x3"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(
+            frame_of(&mut state, id),
+            (x, y, w + 8.0 - 24.0, h + 1.0, 0.0)
+        );
+        assert_eq!(done_len(&state), 5, "one undo step per press");
+        let before = done_len(&state);
+        state.text_edit = true;
+        assert!(!state
+            .type_key("ArrowRight", false, false, false, true)
+            .expect("text edit"));
+        assert!(!state
+            .type_key("ArrowRight", false, false, true, false)
+            .expect("text edit"));
+        assert_eq!(done_len(&state), before);
+    }
+
+    #[test]
+    fn catches_alt_arrow_rotate_turning_the_wrong_way_or_taking_extra_undo_steps() {
+        // Catches: Alt+Right turning counter-clockwise (or Alt+Left clockwise), the angle not wrapping into
+        // 0..360, a press costing more than one undo step, or Alt with Up/Down rotating.
+        let bytes: Arc<[u8]> = Arc::from(
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+            )
+            .expect("deck.pptx"),
+        );
+        let (mut state, id) = deck_state();
+        assert!(state
+            .type_key("ArrowRight", false, false, true, false)
+            .expect("cw"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id).4, 15.0);
+        assert!(state
+            .type_key("ArrowLeft*2", false, false, true, false)
+            .expect("ccw x2"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id).4, 345.0);
+        assert_eq!(done_len(&state), 3);
+        assert!(!state
+            .type_key("ArrowUp", false, false, true, false)
+            .expect("alt up"));
+        assert_eq!(done_len(&state), 3);
+    }
+
+    #[test]
+    fn catches_shape_commands_with_nothing_selected_acting_on_the_first_shape_or_staying_enabled() {
+        // Catches: Bold / Fill / Rotate with no selection silently landing on the slide's first shape (the old
+        // fallback), or their ribbon buttons staying enabled so the click does nothing visible.
+        let (mut state, _) = deck_state();
+        state.selected_ids.clear();
+        state
+            .edit
+            .as_mut()
+            .expect("edit")
+            .select_elements(Vec::<String>::new());
+        for id in [
+            "home.bold",
+            "home.shape-fill",
+            "arrange.rotate-right",
+            "home.bring-to-front",
+        ] {
+            let err = state.dispatch_chrome(id).expect_err(id);
+            assert!(err.contains("no_selection"), "{id}: {err}");
+        }
+        assert_eq!(done_len(&state), 0);
+        let strip = state.ribbon_html();
+        for id in ["home.bold", "arrange.flip-horizontal"] {
+            let at = strip.find(&format!("data-g=\"{id}\"")).expect(id);
+            let tag_end = strip[at..].find('>').expect("tag end");
+            assert!(
+                strip[at..at + tag_end].contains("disabled"),
+                "{id} enabled: {strip}"
+            );
+        }
     }
 
     #[test]
@@ -3390,7 +3485,7 @@ mod tests {
         );
         assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(1));
         assert!(state
-            .type_key("Backspace", false, false, false)
+            .type_key("Backspace", false, false, false, false)
             .expect("bs"));
         state.refresh_view(&bytes).expect("refresh_view 2");
         assert_eq!(
@@ -3863,7 +3958,9 @@ mod tests {
         let before = state.shape_text_on_slide(0, &first);
         for key in ["x", "Enter", "Backspace"] {
             assert!(
-                !state.type_key(key, false, false, false).expect("type"),
+                !state
+                    .type_key(key, false, false, false, false)
+                    .expect("type"),
                 "key {key} was taken by a table with no cell picked"
             );
         }
@@ -3876,7 +3973,9 @@ mod tests {
         let cell = cell_id(&table, 1, 0);
         state.set_text_caret(&cell, 5);
         state.drop_cell_caret();
-        assert!(!state.type_key("y", false, false, false).expect("type"));
+        assert!(!state
+            .type_key("y", false, false, false, false)
+            .expect("type"));
         assert_eq!(
             state.shape_text_on_slide(0, &cell).as_deref(),
             Some("Alpha"),
@@ -4030,7 +4129,9 @@ mod tests {
         let title_text = state.shape_text_on_slide(0, title).expect("title");
         for key in ["End", "Enter", "x", "Backspace", "Delete"] {
             assert!(
-                !state.type_key(key, false, false, false).expect("key"),
+                !state
+                    .type_key(key, false, false, false, false)
+                    .expect("key"),
                 "{key} must be left unhandled with nothing selected"
             );
         }

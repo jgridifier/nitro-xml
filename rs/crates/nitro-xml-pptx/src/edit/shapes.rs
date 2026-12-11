@@ -670,6 +670,38 @@ pub fn reorder(elements: &[EditableElement], id: &str, op: ZOrder) -> Vec<Editab
     }
 }
 
+/// Z-order of several selected shapes at once. They keep their order among themselves: Bring to Front and Send to
+/// Back move them as a block, Bring Forward and Send Backward move each one step past the neighbour that is not
+/// selected (a selected shape already blocked by another selected one, or by the end of the stack, stays).
+pub fn reorder_many(
+    elements: &[EditableElement],
+    ids: &[String],
+    op: ZOrder,
+) -> Vec<EditableElement> {
+    let picked = |i: usize| ids.contains(&elements[i].id);
+    let n = elements.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    match op {
+        ZOrder::BringToFront => order.sort_by_key(|&i| picked(i)),
+        ZOrder::SendToBack => order.sort_by_key(|&i| !picked(i)),
+        ZOrder::BringForward => {
+            for i in (0..n.saturating_sub(1)).rev() {
+                if picked(order[i]) && !picked(order[i + 1]) {
+                    order.swap(i, i + 1);
+                }
+            }
+        }
+        ZOrder::SendBackward => {
+            for i in 1..n {
+                if picked(order[i]) && !picked(order[i - 1]) {
+                    order.swap(i, i - 1);
+                }
+            }
+        }
+    }
+    order.into_iter().map(|i| elements[i].clone()).collect()
+}
+
 /// The axis-aligned box a shape paints in once its rotation (degrees, about its centre) is applied.
 fn rotated_bounds(el: &EditableElement) -> (f64, f64, f64, f64) {
     if el.rotation == 0.0 {
@@ -1157,6 +1189,27 @@ mod tests {
 
     fn strings(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn catches_multi_select_z_order_reordering_the_selected_shapes_among_themselves() {
+        // Catches: Bring Forward / Send Backward over several selected shapes moving them one after another (a
+        // selected shape swapping with the selected shape in front of it, or each stepping past the others), so their
+        // order among themselves changes; and Bring to Front / Send to Back not keeping their relative order.
+        let deck: Vec<_> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| shape(id, 0.0, 0.0, 10.0, 10.0, 0.0))
+            .collect();
+        let pick = |s: &[&str]| strings(s);
+        let order = |ids_: &[&str], op| ids(&reorder_many(&deck, &pick(ids_), op)).join("");
+        assert_eq!(order(&["b", "d"], ZOrder::BringToFront), "acebd");
+        assert_eq!(order(&["b", "d"], ZOrder::SendToBack), "bdace");
+        assert_eq!(order(&["b", "c"], ZOrder::BringForward), "adbce");
+        assert_eq!(order(&["b", "d"], ZOrder::BringForward), "acbed");
+        assert_eq!(order(&["b", "c"], ZOrder::SendBackward), "bcade");
+        // Already at the top: the block cannot move and must not swap internally.
+        assert_eq!(order(&["d", "e"], ZOrder::BringForward), "abcde");
+        assert_eq!(order(&["a", "b"], ZOrder::SendBackward), "abcde");
     }
 
     #[test]

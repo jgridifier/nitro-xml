@@ -79,6 +79,7 @@ pub fn workbook_with_names(names: &str) -> Vec<u8> {
 /// The one-sheet workbook with `rows` (`<row>` elements) as its data and `tail` after `sheetData`.
 pub fn workbook_with_rows(rows: &str, tail: &str) -> Vec<u8> {
     package_rows(
+        "",
         rows,
         tail,
         "<sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>",
@@ -94,12 +95,27 @@ fn package(tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
             "<row r=\"{r}\"><c r=\"A{r}\"><v>{r}</v></c><c r=\"B{r}\" t=\"inlineStr\"><is><t>{status}</t></is></c></row>"
         ));
     }
-    package_rows(&rows, tail, sheets_xml, two)
+    package_rows("", &rows, tail, sheets_xml, two)
 }
 
-fn package_rows(rows: &str, tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
+/// Two sheets (`Sheet1`, `My Sheet`) whose first has `head` (`<sheetPr>` and the like) before its `sheetData` and `tail`
+/// after it; `names` are `<definedName>` elements.
+pub fn workbook_with_head(head: &str, tail: &str, names: &str) -> Vec<u8> {
+    let sheets = format!(
+        "<sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"My Sheet\" sheetId=\"2\" r:id=\"rId3\"/></sheets><definedNames>{names}</definedNames>"
+    );
+    package_rows(
+        head,
+        "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>",
+        tail,
+        &sheets,
+        true,
+    )
+}
+
+fn package_rows(head: &str, rows: &str, tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
     let sheet = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"><sheetData>{rows}</sheetData>{tail}</worksheet>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\">{head}<sheetData>{rows}</sheetData>{tail}</worksheet>"
     );
     let second = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>";
     let mut parts = vec![

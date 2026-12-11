@@ -277,6 +277,7 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         tables: Vec::new(),
         dimension: Some(grid_extent(None, 0, 0, false)),
         ignored_errors: Vec::new(),
+        page_layout: Default::default(),
     }
 }
 
@@ -495,6 +496,7 @@ fn worksheet_from_shell(
         ignored_errors: crate::error_check::read_ignored_errors(
             by_name.get("ignoredErrors").copied(),
         ),
+        page_layout: crate::page_layout::PageLayout::read(shell_xml),
     }
 }
 

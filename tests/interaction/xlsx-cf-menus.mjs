@@ -281,7 +281,8 @@ const CHECKS = [
 	{
 		id: 'xlsx.cf-menus.bar-and-scale-tiles-preview-the-colours-they-paint',
 		// Catches: a preview drawn in a colour the rule does not paint (the tile is kept by hand, not read from the engine),
-		// a gallery without its Gradient Fill heading, and a tile that names one preset and previews another.
+		// a gallery without its Gradient Fill heading, a tile that names one preset and previews another, and a scale preview
+// that runs high to low while the rule it applies runs low to high.
 		fn: async (page) => {
 			await openSubByMouse(page, 'cf-databars');
 			const heads = await sub(page, 'cf-databars').locator('.lgm-h').allTextContents();
@@ -295,6 +296,25 @@ const CHECKS = [
 				const bg = await leaf(page, 'cf-colorscales', 'home.cf-scale-gyr').locator('.cfp').evaluate((e) => e.style.background);
 				return /99, 190, 123/.test(bg) && /255, 235, 132/.test(bg) && /248, 105, 107/.test(bg);
 			});
+			// The preview runs in the rule's order (lowest value first): its first and last stops are the rule's first and last colours.
+			const bg = await leaf(page, 'cf-colorscales', 'home.cf-scale-gyr').locator('.cfp').evaluate((e) => e.style.background);
+			const hex = (n) => Number(n).toString(16).toUpperCase().padStart(2, '0');
+			const stops = [...bg.matchAll(/rgb\((\d+), (\d+), (\d+)\)/g)].map((m) => `FF${hex(m[1])}${hex(m[2])}${hex(m[3])}`);
+			await page.keyboard.press('Escape');
+			await page.keyboard.press('Escape');
+			await menuClosed(page);
+			await selectNumbers(page);
+			const before = await rules(page);
+			await openSubByMouse(page, 'cf-colorscales');
+			await leaf(page, 'cf-colorscales', 'home.cf-scale-gyr').click();
+			await menuClosed(page);
+			const rule = await until('the scale tile adds one rule', async () => {
+				const now = await rules(page);
+				return now.length === before.length + 1 ? now.find((r) => !before.includes(r)) : null;
+			});
+			const painted = [...rule.matchAll(/<color rgb="([0-9A-F]{8})"/g)].map((m) => m[1]);
+			if (stops.length < 2 || painted.length < 2) return `scale preview ${JSON.stringify(stops)} or rule ${JSON.stringify(painted)} has fewer than two colours`;
+			if (stops[0] !== painted[0] || stops[stops.length - 1] !== painted[painted.length - 1]) return `the tile previews ${JSON.stringify(stops)} but the rule paints ${JSON.stringify(painted)}`;
 			return null;
 		},
 	},
@@ -473,6 +493,31 @@ const CHECKS = [
 			await page.keyboard.press('Alt+F1');
 			await waitError(page, 'chart_empty_selection');
 			if ((await charts()) !== 0) return 'a chart was inserted over an empty range';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.cf-menus.an-item-follows-its-command-state-in-the-engine-chrome',
+		// Catches: a Conditional Formatting item that stays pressable when the engine's chrome marks its command disabled (the
+		// engine disables none of these today, so the chrome's state strip is edited to say so), and one that disables its neighbours.
+		fn: async (page) => {
+			await selectNumbers(page);
+			const off = await inEl(page, 'xlsx', (el) => {
+				const cs = el._ch.querySelector('.nx-cs');
+				if (!cs) return 'the chrome has no command state strip';
+				const next = cs.dataset.cs.replace(/home\.cf-clear-sheet:(\d+)/, (_, f) => `home.cf-clear-sheet:${Number(f) & ~1}`);
+				if (next === cs.dataset.cs) return 'the strip does not list home.cf-clear-sheet as enabled';
+				cs.dataset.cs = next;
+				return '';
+			});
+			if (off) return off;
+			const before = await rules(page);
+			await openSubByMouse(page, 'cf-clear');
+			if (!(await leaf(page, 'cf-clear', 'home.cf-clear-sheet').isDisabled())) return 'Clear Rules from Entire Sheet is pressable though the engine disabled it';
+			if (await leaf(page, 'cf-clear', 'home.cf-clear-selection').isDisabled()) return 'Clear Rules from Selected Cells is disabled with it';
+			await leaf(page, 'cf-clear', 'home.cf-clear-sheet').click({ force: true });
+			if (!(await sub(page, 'cf-clear').isVisible())) return 'a press on a disabled item closed the menu';
+			if (JSON.stringify(await rules(page)) !== JSON.stringify(before)) return 'a disabled item changed the rules';
 			return null;
 		},
 	},

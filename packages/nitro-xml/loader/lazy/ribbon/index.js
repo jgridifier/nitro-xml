@@ -313,6 +313,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           testId,
           svg,
           run: (id) => act("cmd", id),
+          // An item follows its command's enabled state in the engine's chrome, like the other dropdowns' items.
+          disabled: (id) => cmdReader(o.el._ch)(id).dis,
           // The dialog's OK sends the rule as a command; the engine refusing it reaches the host like any other command's.
           dialog: (start) =>
             openCfDialog(
@@ -840,7 +842,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     };
     dm.innerHTML = it.m
       .map((m) => {
-        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
+        // An item follows its command's enabled state in the engine's chrome (Align, Rotate, Flip need a selected shape).
+        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && rdm(m.c).dis);
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
         return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;

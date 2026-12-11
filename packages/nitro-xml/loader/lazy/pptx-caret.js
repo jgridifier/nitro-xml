@@ -1284,6 +1284,9 @@ export function attach(el) {
   listen(v, "keydown", (e) => {
     if (!editable()) return;
     wrapDoc();
+    // Alt+Left / Alt+Right rotate the selected shape (browser Back otherwise): the default is cancelled here, at once,
+    // because the shortcut lookup that decides what the key does is asynchronous and the page would be gone by then.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) e.preventDefault();
     if (e.key === "Escape" && !held) {
       note.clear();
       if (editing && caret && splitCell(caret.shapeId)) {
@@ -1419,19 +1422,17 @@ export function attach(el) {
     }
 
     // Handle caret navigation within a text box directly (pptx type_key treats
-    // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
-    // caret only while editing text; a single click selects the shape, so plain
-    // arrows fall through to the wasm nudge instead. Shift+Arrow is always a
-    // text-selection gesture, so it moves the caret (and enters text edit) even
-    // from a single-click selection.
+    // Arrow keys as slide navigation and ignores Home/End). Arrows move the caret
+    // (Shift+Arrow extends the text selection) only while editing text; a single
+    // click selects the shape, so there Arrow falls through to the wasm engine:
+    // plain nudges, Shift+Arrow resizes, Alt+Left / Alt+Right rotate the shape.
     const word = wordMod(e) && e.key.startsWith("Arrow");
     if (!caret || e.metaKey || (e.altKey && !word)) return;
     const vert = e.key === "ArrowUp" || e.key === "ArrowDown"; // lines, or paragraphs with Ctrl
     const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight" || vert;
     const isHomeEnd = e.key === "Home" || e.key === "End";
     if (!isArrow && !isHomeEnd) return;
-    if (isArrow && !editing && !e.shiftKey) return;
-    if (isArrow && e.shiftKey) setEditing(true);
+    if (isArrow && !editing) return;
 
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey

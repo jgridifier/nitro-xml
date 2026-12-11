@@ -40,7 +40,7 @@ function inside(p, a, b, c) {
 
 /**
  * @param {{ root: HTMLElement, el: any, testId: (x: any) => string, svg: (name: string) => string,
- *   run: (id: string) => Promise<unknown>, dialog: (start: string) => void, refocus: () => void,
+ *   run: (id: string) => Promise<unknown>, disabled: (id: string) => boolean, dialog: (start: string) => void, refocus: () => void,
  *   fail: (e: unknown) => void, sync: () => void }} o
  */
 export function attachCfMenu(o) {
@@ -108,11 +108,12 @@ export function attachCfMenu(o) {
 
   const rowHtml = (m, i) => {
     const kind = tileKind(m);
+    const off = m.c && o.disabled(m.c) ? " disabled" : "";
     if (kind) {
-      return `<button type="button" role="menuitem" class="cfi" tabindex="-1" data-i="${i}" data-testid="${esc(o.testId(m))}" aria-label="${esc(m.l)}" title="${esc(m.l)}"><span class="cfp" data-kind="${kind}" data-id="${esc(presetId(m))}"></span></button>`;
+      return `<button type="button" role="menuitem" class="cfi" tabindex="-1"${off} data-i="${i}" data-testid="${esc(o.testId(m))}" aria-label="${esc(m.l)}" title="${esc(m.l)}"><span class="cfp" data-kind="${kind}" data-id="${esc(presetId(m))}"></span></button>`;
     }
     const has = m.m ? ' class="hasm" aria-haspopup="menu" aria-expanded="false"' : "";
-    return `<button type="button" role="menuitem" tabindex="-1" data-i="${i}" data-testid="${esc(o.testId(m))}" title="${esc(m.t || m.l)}"${has}>${m.i ? o.svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+    return `<button type="button" role="menuitem" tabindex="-1"${off} data-i="${i}" data-testid="${esc(o.testId(m))}" title="${esc(m.t || m.l)}"${has}>${m.i ? o.svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
   };
   /** The markup of a list of entries: rows, separators, headings, and a grid for each run of tiles. */
   function html(list) {

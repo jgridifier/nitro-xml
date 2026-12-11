@@ -62,7 +62,9 @@ mod tests {
         state.set_text_caret(id, 9);
         for key in ["a", "Enter", "Enter"] {
             assert!(
-                state.type_key(key, false, false, false).expect("type"),
+                state
+                    .type_key(key, false, false, false, false)
+                    .expect("type"),
                 "key {key} handled"
             );
             state.refresh_view(&original).expect("refresh_view");

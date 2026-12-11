@@ -336,7 +336,7 @@ mod tests {
                         }
                         String::new()
                     }
-                    Op::Key(k) => format!("{:?}", state.type_key(k, false, false, false)),
+                    Op::Key(k) => format!("{:?}", state.type_key(k, false, false, false, false)),
                     Op::Chrome(id) => format!("{:?}", state.dispatch_chrome(id).map(|_| ())),
                     Op::Raw(spec) => format!("{:?}", state.apply_raw_edit(spec).map(|_| ())),
                     Op::Slide(i) => format!("{:?}", state.set_active_slide(*i)),

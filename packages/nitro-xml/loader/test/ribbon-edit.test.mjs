@@ -47,6 +47,11 @@ describe("Office ribbon manifests", () => {
       "arrange.align-bottom",
       "arrange.distribute-horizontal",
       "arrange.distribute-vertical",
+      // Rotate and Flip write a:xfrm rot / flipH / flipV on every selected shape.
+      "arrange.rotate-right",
+      "arrange.rotate-left",
+      "arrange.flip-vertical",
+      "arrange.flip-horizontal",
       "arrange.align-to-slide",
       "arrange.align-to-selection",
       "file.save",
@@ -186,7 +191,7 @@ describe("Office ribbon manifests", () => {
     assert.ok(arrange, "Arrange dropdown missing from Drawing");
     assert.deepEqual(
       arrange.m.map((x) => x.c).filter((c) => c.startsWith("arrange.")),
-      ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.align-to-slide", "arrange.align-to-selection"],
+      ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal", "arrange.align-to-slide", "arrange.align-to-selection"],
     );
   });
 

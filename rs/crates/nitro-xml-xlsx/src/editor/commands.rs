@@ -210,12 +210,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "format.cells"
         | "format.cells-font"
         // Home > Cells > Format: the loader asks the question (Row Height, Column Width, Default Width), fits the
-        // selection (AutoFit) or opens the sheet tab bar's own rename box, Move or Copy dialog, colour menu and Unhide
-        // list. The answer arrives as `format.row-height:<points>` and the like (the prefixes above).
+        // columns (AutoFit Column Width) or opens the sheet tab bar's own rename box, Move or Copy dialog, colour menu
+        // and Unhide list. The answer arrives as `format.row-height:<points>` and the like (the prefixes above).
+        // AutoFit Row Height is the engine's own `autoFitRowHeight` (mapped below).
         | "format.row-height"
         | "format.column-width"
         | "format.default-width"
-        | "format.autofit-rows"
         | "format.autofit-columns"
         | "sheet.rename"
         | "sheet.move-copy"

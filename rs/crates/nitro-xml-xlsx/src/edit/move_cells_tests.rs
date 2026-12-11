@@ -549,6 +549,30 @@ fn catches_cross_sheet_move_dropping_the_cf_of_the_cells_or_keeping_the_old_area
 }
 
 #[test]
+fn catches_deleting_the_source_sheet_silently_dropping_the_rules_a_move_carried_off_it() {
+    // Catches: #1257, Delete Sheet on the sheet cells were cut from dropping the record of the move, so the rules that
+    // moved with the cells vanished from the destination on save and nothing said so. The delete is refused with a
+    // code, changes nothing, and works once the file is saved and reopened (the rules then stand on their own).
+    let (bytes, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "B4:B6", "D2").expect("move");
+    let before = s.save(&bytes).expect("save");
+    let err = s
+        .apply_raw("deleteSheet", json!({ "index": 0 }))
+        .expect_err("the source sheet is still needed to save the moved rules");
+    assert!(err.to_string().contains("delete_sheet_cf_moved"), "{err}");
+    assert_eq!(s.save(&bytes).expect("save"), before);
+    assert_eq!(cf_summary(s.host(), 1), ["D2:D4|expr:Sheet1!C4>5@1"]);
+
+    let mut reopened = EditorSession::open(&before).expect("reopen");
+    reopened.host_mut().carried = Some(Default::default());
+    reopened
+        .apply_raw("deleteSheet", json!({ "index": 0 }))
+        .expect("after a save the rules are in the file");
+    let (_, host) = reopen(&reopened, &before);
+    assert_eq!(cf_summary(&host, 0), ["D2:D4|expr:Sheet1!C4>5@1"]);
+}
+
+#[test]
 fn catches_whole_column_rule_lost_or_refused_by_a_cross_sheet_move() {
     // Catches: #1203, a rule over a whole column refusing a cut of a few of its cells, or the source losing the rule
     // over the rest of the column.

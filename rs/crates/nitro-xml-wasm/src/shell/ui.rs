@@ -89,6 +89,9 @@ impl ShellUi {
         obj.insert("tabs".into(), json!(tabs));
         obj.insert("diagnostics".into(), diag);
         obj.insert("selection".into(), json!(state.selection_ref));
+        if let Some(active) = &state.active_cell {
+            obj.insert("active".into(), json!(active));
+        }
         obj.insert(
             "copyAvailable".into(),
             json!(!state.selection_ref.is_empty()),

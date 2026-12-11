@@ -25,6 +25,7 @@ use crate::edit::{
     register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
+use crate::formula_translate::translate_formula;
 use crate::model::{CellAddress, CellRange};
 use crate::validation::{self, Verdict};
 use crate::view::sheets_ref::AllSheetsRef;
@@ -40,6 +41,9 @@ use super::input_text::cell_input_text;
 use super::session_calc::{
     needs_open_calc, needs_open_calc_before_paint, SessionCalculator, StepMode, WarmProgress,
 };
+
+/// Most cells one Ctrl+Enter enters into (`commit_edit_into`).
+pub const ENTER_INTO_CELLS_CAP: u64 = 100_000;
 
 /// Format Painter button: copy the selection's formatting (the painter then arms itself).
 const FORMAT_COPY_ID: &str = "home.format-painter";
@@ -409,11 +413,12 @@ impl EditorSession {
                 false,
             )
         };
+        let active = format_address(&CellAddress {
+            row: target.row,
+            col: target.col,
+        });
         let name = if target.range.is_empty() {
-            format_address(&CellAddress {
-                row: target.row,
-                col: target.col,
-            })
+            active.clone()
         } else {
             target.range.clone()
         };
@@ -421,6 +426,7 @@ impl EditorSession {
             read_only,
             defined_name: self.defined_name_of(target, &name),
             name,
+            active,
             text,
             caret,
             editing,
@@ -798,6 +804,97 @@ impl EditorSession {
         Ok(true)
     }
 
+    /// Ctrl+Enter: the text being edited goes into every cell of `ranges` (the selection), as ONE undo step. A formula
+    /// is entered as typed in the cell being edited and its relative references move with each cell, as when it is
+    /// filled there. Returns the cells written, or `None` when no cell was being edited.
+    ///
+    /// A cell that is part of a merged block but not its top-left corner is left alone. The cell being edited always
+    /// gets the entry. A selection of more than [`ENTER_INTO_CELLS_CAP`] cells is refused and the editor stays open.
+    pub fn commit_edit_into(
+        &mut self,
+        ranges: &[CellRange],
+    ) -> Result<Option<Vec<(u32, u32)>>, EditError> {
+        if !self.cell.is_editing() {
+            return Ok(None);
+        }
+        let (sheet, row, col) = (self.cell.sheet(), self.cell.row(), self.cell.col());
+        let span = |r: &CellRange| {
+            let rows = u64::from(r.start.row.abs_diff(r.end.row)) + 1;
+            let cols = u64::from(r.start.col.abs_diff(r.end.col)) + 1;
+            rows * cols
+        };
+        let area: u64 = ranges.iter().map(span).sum();
+        if area <= 1 {
+            return Ok(self.commit_edit()?.then(|| vec![(row, col)]));
+        }
+        if area > ENTER_INTO_CELLS_CAP {
+            return Err(EditError::refused(
+                "enter_selection_too_large",
+                format!(
+                    "Ctrl+Enter enters into at most {ENTER_INTO_CELLS_CAP} cells at once; the selection has {area}. Select fewer cells."
+                ),
+            ));
+        }
+        let merges = self
+            .session
+            .host
+            .sheet(sheet)
+            .map_err(|message| EditError::Other { message })?
+            .merges
+            .clone();
+        let hidden_by_merge = |r: u32, c: u32| {
+            merges.iter().any(|m| {
+                let (r0, r1) = (m.start.row.min(m.end.row), m.start.row.max(m.end.row));
+                let (c0, c1) = (m.start.col.min(m.end.col), m.start.col.max(m.end.col));
+                (r0..=r1).contains(&r) && (c0..=c1).contains(&c) && (r, c) != (r0, c0)
+            })
+        };
+        let mut targets: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+        for range in ranges {
+            let (r0, r1) = (
+                range.start.row.min(range.end.row),
+                range.start.row.max(range.end.row),
+            );
+            let (c0, c1) = (
+                range.start.col.min(range.end.col),
+                range.start.col.max(range.end.col),
+            );
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    if !hidden_by_merge(r, c) {
+                        targets.insert((r, c));
+                    }
+                }
+            }
+        }
+        targets.insert((row, col));
+        let Some((_, _, _, mut text)) = self.cell.take_commit() else {
+            return Ok(None);
+        };
+        if let Some(closed) = super::formula_refs::complete_parens(&text) {
+            text = closed;
+        }
+        let is_formula = text.starts_with('=');
+        let cells: Vec<Value> = targets
+            .iter()
+            .map(|&(r, c)| {
+                let input = if is_formula {
+                    translate_formula(&text, r as i32 - row as i32, c as i32 - col as i32)
+                } else {
+                    text.clone()
+                };
+                serde_json::json!({ "sheet": sheet, "row": r, "col": c, "text": input })
+            })
+            .collect();
+        self.apply_op(
+            "replaceCells",
+            serde_json::json!({ "cells": cells, "typed": true }),
+            "replaceCells",
+            false,
+        )?;
+        Ok(Some(targets.into_iter().collect()))
+    }
+
     /// Ctrl+; and Ctrl+Shift+: while a cell is edited: `text` goes in at the caret, replacing the selection.
     /// Returns `false` when no cell is being edited (the caller then enters the value into the active cell).
     pub fn insert_at_caret(&mut self, text: &str) -> bool {
@@ -1154,7 +1251,14 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
     // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
-    if matches!(id, "setColumnWidth" | "setRowHeight" | "autoFitRowHeight") {
+    if matches!(
+        id,
+        "setColumnWidth"
+            | "setRowHeight"
+            | "autoFitRowHeight"
+            | "setHidden"
+            | "setDefaultColumnWidth"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.
@@ -2194,5 +2298,68 @@ mod tests {
         assert_eq!(session.input_text(0, 3, 20), "=B3+C3");
         assert_eq!(session.input_text(0, 3, 21), "=$B$2");
         assert_eq!(session.input_text(0, 4, 20), "Item 1");
+    }
+
+    fn block(top_left: (u32, u32), bottom_right: (u32, u32)) -> CellRange {
+        CellRange {
+            start: CellAddress {
+                row: top_left.0,
+                col: top_left.1,
+            },
+            end: CellAddress {
+                row: bottom_right.0,
+                col: bottom_right.1,
+            },
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_rebases_each_cell_skips_merged_cover_and_is_one_undo_step() {
+        // Catches: Ctrl+Enter writing the formula verbatim into every cell (every row reading row 1), writing into the
+        // covered cells of a merged block, or taking one undo step per cell.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        // The block is AO3001:AP3002; AP3002 is covered by the merged AO3002:AP3002.
+        session
+            .apply_raw(
+                "mergeCells",
+                json!({"sheet":0,"range":"AO3002:AP3002","mode":"merge"}),
+            )
+            .expect("merge");
+        let t = SelectionTarget::cell(0, 3000, 40);
+        session.begin_edit(&t, Some("=A1+$B$1".to_owned())).unwrap();
+        let written = session
+            .commit_edit_into(&[block((3000, 40), (3001, 41))])
+            .unwrap()
+            .expect("entered");
+        assert_eq!(written, vec![(3000, 40), (3000, 41), (3001, 40)]);
+        assert_eq!(session.input_text(0, 3000, 40), "=A1+$B$1");
+        assert_eq!(session.input_text(0, 3000, 41), "=B1+$B$1");
+        assert_eq!(session.input_text(0, 3001, 40), "=A2+$B$1");
+        assert_eq!(session.input_text(0, 3001, 41), "", "covered by the merge");
+        session.dispatch_chrome("edit.undo", &t).unwrap();
+        for (row, col) in [(3000, 40), (3000, 41), (3001, 40)] {
+            assert_eq!(session.input_text(0, row, col), "", "R{row}C{col}");
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_over_too_many_cells_is_refused_and_keeps_the_editor_open() {
+        // Catches: a whole-column Ctrl+Enter building a million-cell edit (a hung tab), or one that is refused after the
+        // text was already taken from the editor, losing what was typed.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let t = SelectionTarget::cell(0, 3000, 40);
+        session.begin_edit(&t, Some("7".to_owned())).unwrap();
+        let err = session
+            .commit_edit_into(&[block((0, 40), (1_048_575, 40))])
+            .expect_err("too many cells");
+        assert!(
+            err.to_string().contains("enter_selection_too_large"),
+            "{err}"
+        );
+        assert!(session.cell().is_editing());
+        assert_eq!(session.cell().text(), "7");
+        assert_eq!(session.input_text(0, 3000, 40), "");
     }
 }

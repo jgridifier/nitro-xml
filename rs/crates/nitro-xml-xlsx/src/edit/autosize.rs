@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::cells::{arg_u32, parse_style_args};
 use super::host::XlsxHost;
 use super::structure::edit_columns;
-use crate::model::{ActiveWorksheet, CellRange, RowInfo};
+use crate::model::{ActiveWorksheet, CellAddress, CellRange, RowInfo};
 use crate::sheet_access::CellIndex;
 use crate::styles::style_at;
 use crate::view::cell_paint::css_font;
@@ -113,6 +113,37 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
             Ok(Some(AutoSize {
                 sheet,
                 target: Target::Cell { row, col },
+                widen: true,
+                rows: RowFit::Grow,
+            }))
+        }
+        // Ctrl+Enter: one entry typed into every cell of the selection sizes the block like the same text typed once.
+        "replaceCells" => {
+            if !is_typed(args)? {
+                return Ok(None);
+            }
+            let cells = super::replace::cells_from_args(args)?;
+            let Some(first) = cells.first() else {
+                return Ok(None);
+            };
+            let sheet = first.sheet;
+            let mine = || cells.iter().filter(|c| c.sheet == sheet);
+            let bound = |pick: fn(&super::replace::CellText) -> u32, low: bool| {
+                let values = mine().map(pick);
+                if low { values.min() } else { values.max() }.unwrap_or(0)
+            };
+            Ok(Some(AutoSize {
+                sheet,
+                target: Target::Range(CellRange {
+                    start: CellAddress {
+                        row: bound(|c| c.row, true),
+                        col: bound(|c| c.col, true),
+                    },
+                    end: CellAddress {
+                        row: bound(|c| c.row, false),
+                        col: bound(|c| c.col, false),
+                    },
+                }),
                 widen: true,
                 rows: RowFit::Grow,
             }))

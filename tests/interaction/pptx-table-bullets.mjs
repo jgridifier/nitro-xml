@@ -345,6 +345,38 @@ try {
 	paras = await painted(1, 0);
 	check(paras.every((p) => p.kind === 'numbered' && p.level === '0' && p.markerRight <= p.textLeft + 0.5), `the reopened list is not painted as a numbered list at level 0 with its marker before the text: ${JSON.stringify(paras)}`);
 
+	// ---- a bulleted cell with no text shows its marker while it is edited, and Tab changes its level (#1284) ----
+	// The reopened deck starts with no text edit under way: a click on the empty slide ends the one the loader still holds.
+	const empty = await rect('[aria-roledescription=slide]');
+	await page.mouse.click(empty.x + empty.w - 8, empty.y + empty.h - 8);
+	box = await textBox(0, 1);
+	await page.mouse.click(box.x + box.w + 3, box.y + box.h / 2);
+	check(await until(() => caretIn(0, 1)), 'a click past the end of "Value" did not put the caret in the cell');
+	await page.keyboard.press('Control+a');
+	await page.keyboard.press('Delete');
+	check(await until(async () => (await cellText(0, 1)) === ''), `Delete did not empty the cell: ${await cellText(0, 1)}`);
+	await click('home.bullets');
+	saved = await savedWhere((xml) => listIn(cellParas(xml, 0, 1)[0].ppr) === 'bullet');
+	check(saved.ok, `Bullets in a cell with no text did not bullet it: ${view(saved.xml, 0, 1)}`);
+	// Catches: an empty bulleted paragraph painting no marker while its cell is edited (as PowerPoint does right after Enter in a list).
+	check(
+		await until(async () => (await markers(0, 1))[0] === '•'),
+		`the empty bulleted cell paints no marker while it is edited: ${JSON.stringify(await painted(0, 1))} ${await page.evaluate(async () => {
+			const el = document.querySelector('nitro-pptx');
+			const r = await el.shellAction('pptx-caret', '');
+			return `${el.shadowRoot.querySelector('td[data-row-index="0"][data-cell-index="1"]').innerHTML.slice(0, 300)} caret ${JSON.stringify(r && r.k)} outline ${el.shadowRoot.querySelector('.pptx-sel')?.dataset.mode}`;
+		})}`,
+	);
+	check(await until(() => caretIn(0, 1)), 'the caret left the empty bulleted cell');
+	await page.keyboard.press('Tab');
+	saved = await savedWhere((xml) => attrOf(cellParas(xml, 0, 1)[0].ppr, 'lvl') === '1');
+	// Catches: Tab in a cell with no text but a bullet moving to the next cell, as the caret code found no list on its block.
+	check(saved.ok && (await caretIn(0, 1)), `Tab in the empty bulleted cell did not change its level in place: ${view(saved.xml, 0, 1)}`);
+	// Clicking away ends the edit: the empty paragraph paints no marker at rest.
+	const away = await rect('[aria-roledescription=slide]');
+	await page.mouse.click(away.x + away.w - 8, away.y + away.h - 8);
+	check(await until(async () => (await markers(0, 1)).every((m) => m === null)), `an empty bulleted cell paints a marker at rest: ${JSON.stringify(await painted(0, 1))}`);
+
 	check(errors.length === 0, `error events: ${errors}`);
 	check(pageErrors.length === 0, `uncaught page errors: ${pageErrors}`);
 } finally {

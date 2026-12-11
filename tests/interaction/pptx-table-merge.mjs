@@ -216,8 +216,7 @@ try {
 	check(JSON.stringify(merges(typedXml)) === '[0,0,0,0]', 'the new table starts merged');
 
 	// ---- Merge Cells is for a range of more than one cell ----
-	// The typed table is saved and reopened, so the merge starts from a table read from a file (as most are).
-	await open(await savedBytes(), 'typed.pptx');
+	// Straight from Insert > Table: the new table is selected and the Table Layout tab is there at once (#1287).
 	await clickCell(0, 0);
 	await openTab('Table Layout');
 	// Catches: Merge enabled with the caret in one cell (PowerPoint greys it).

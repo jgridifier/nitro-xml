@@ -184,6 +184,30 @@ pub fn isolate_range(
 
 /// Set the fields `patch` names on one run.
 pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>) {
+    if patch.clear {
+        // Back to the style the run inherits; the writer drops the file's direct formatting of the run (`lang`,
+        // `dirty` and `err` stay).
+        seg.bold = false;
+        seg.italic = false;
+        seg.underline = false;
+        seg.strike = false;
+        seg.double_strike = false;
+        seg.small_caps = false;
+        seg.all_caps = false;
+        seg.font_size = None;
+        seg.color = None;
+        seg.baseline = None;
+        seg.typeface = None;
+        seg.spacing = None;
+        seg.highlight = None;
+        seg.format_cleared = true;
+    }
+    if let Some(v) = patch.spacing {
+        seg.spacing = Some(v);
+    }
+    if let Some(v) = patch.highlight {
+        seg.highlight = (!v.is_empty()).then(|| v.to_owned());
+    }
     if let Some(v) = patch.bold {
         seg.bold = v;
     }
@@ -236,6 +260,12 @@ pub(super) fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
             .and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok()),
         typeface: args.get("typeface").and_then(Value::as_str),
+        spacing: args
+            .get("spacing")
+            .and_then(Value::as_i64)
+            .and_then(|n| i32::try_from(n).ok()),
+        highlight: args.get("highlight").and_then(Value::as_str),
+        clear: arg_bool_opt(args, "clear").unwrap_or(false),
     }
 }
 
@@ -309,10 +339,46 @@ pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
         all_caps: own.and_then(|s| s.all_caps).unwrap_or(false),
         baseline: own.and_then(|s| s.baseline),
         typeface: own.and_then(|s| s.typeface.clone()),
+        spacing: own.and_then(|s| s.spacing),
+        highlight: own.and_then(|s| s.highlight.clone()),
         font_size: own.and_then(|s| s.font_size),
         color: own.and_then(|s| s.color.clone()),
         ..TextSegmentSnap::default()
     }
+}
+
+/// The character spacing, in hundredths of a point, every run in `range` shares (a run with none reads as 0, Normal).
+/// A caret (`from == to`) reads the run it follows; no range reads the whole shape. `None` when the shape has no run
+/// text, the range is not in the text, or the runs differ.
+pub fn shared_spacing(el: &EditableElement, range: Option<(usize, usize)>) -> Option<i32> {
+    let spacing = |seg: &TextSegmentSnap| seg.spacing.unwrap_or(0);
+    let mut seen: Vec<i32> = Vec::new();
+    match range {
+        Some((from, to)) if from == to => {
+            if from > text_len(el) {
+                return None;
+            }
+            seen.push(spacing(&style_at(el, from)));
+        }
+        Some((from, to)) => {
+            let mut pos = 0;
+            for seg in &el.text_segments {
+                let (start, end) = (pos, pos + width(seg));
+                pos = end;
+                if is_styled_text(seg) && start < to && end > from {
+                    seen.push(spacing(seg));
+                }
+            }
+        }
+        None => seen.extend(
+            el.text_segments
+                .iter()
+                .filter(|s| is_styled_text(s))
+                .map(spacing),
+        ),
+    }
+    let first = *seen.first()?;
+    seen.iter().all(|v| *v == first).then_some(first)
 }
 
 /// `seg` as it reads once the pending format is applied to it.
@@ -350,6 +416,148 @@ pub fn style_range(
             ));
         }
     }
+    Ok(())
+}
+
+/// How Change Case rewrites letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaseMode {
+    /// First letter of each sentence in capitals, every other letter in lower case.
+    Sentence,
+    Lower,
+    Upper,
+    /// First letter of each word in capitals; the rest is left as it is.
+    EachWord,
+    /// Upper case becomes lower case and the other way round.
+    Toggle,
+}
+
+impl CaseMode {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "sentence" => Self::Sentence,
+            "lower" => Self::Lower,
+            "upper" => Self::Upper,
+            "each-word" => Self::EachWord,
+            "toggle" => Self::Toggle,
+            _ => return None,
+        })
+    }
+}
+
+/// `c` in the other case when that is one code point, else `c`: the text keeps its length, so no caret offset, run
+/// boundary or format range moves (`ß` stays `ß` in upper case rather than becoming `SS`).
+fn recase_char(c: char, upper: bool) -> char {
+    let mut mapped: Vec<char> = if upper {
+        c.to_uppercase().collect()
+    } else {
+        c.to_lowercase().collect()
+    };
+    if mapped.len() == 1 {
+        mapped.remove(0)
+    } else {
+        c
+    }
+}
+
+/// `chars` with `from..to` recased. Context outside the range counts (whether a letter starts a sentence or a word),
+/// so a word selected in the middle of a sentence is not capitalised by Sentence case.
+pub fn recase(chars: &[char], from: usize, to: usize, mode: CaseMode) -> Vec<char> {
+    let mut out = chars.to_vec();
+    let mut sentence_start = true;
+    let mut after_terminator = false;
+    let mut word_start = true;
+    for (i, &c) in chars.iter().enumerate() {
+        let inside = i >= from && i < to;
+        if c.is_alphabetic() {
+            if inside {
+                out[i] = match mode {
+                    CaseMode::Lower => recase_char(c, false),
+                    CaseMode::Upper => recase_char(c, true),
+                    CaseMode::Sentence => recase_char(c, sentence_start),
+                    CaseMode::EachWord if word_start => recase_char(c, true),
+                    CaseMode::EachWord => c,
+                    CaseMode::Toggle if c.is_uppercase() => recase_char(c, false),
+                    CaseMode::Toggle => recase_char(c, true),
+                };
+            }
+            sentence_start = false;
+            after_terminator = false;
+            word_start = false;
+        } else if c == '\n' || c == '\u{b}' {
+            sentence_start = true;
+            after_terminator = false;
+            word_start = true;
+        } else if c.is_whitespace() {
+            if after_terminator {
+                sentence_start = true;
+            }
+            word_start = true;
+        } else if matches!(c, '.' | '?' | '!') {
+            after_terminator = true;
+            word_start = true;
+        } else if c.is_alphanumeric() {
+            // A digit inside a word keeps it one word.
+            after_terminator = false;
+            word_start = false;
+        } else {
+            after_terminator = false;
+            // An apostrophe joins its word ("don't"); other punctuation starts a new one ("well-known").
+            word_start = !matches!(c, '\'' | '\u{2019}');
+        }
+    }
+    out
+}
+
+/// Change the case of the text in `from..to`, keeping every run boundary and run format.
+pub fn change_case(
+    el: &mut EditableElement,
+    from: usize,
+    to: usize,
+    mode: CaseMode,
+) -> Result<(), String> {
+    if !super::text::has_text_properties(el) {
+        return Err("setShapeRangeCase: element has no text".into());
+    }
+    check_range(el, from, to)?;
+    // The flat text one code point per position, as the offsets count it.
+    let flat: Vec<char> = el
+        .text_segments
+        .iter()
+        .filter(|s| !s.is_list_marker)
+        .flat_map(|s| {
+            if is_separator(s) {
+                vec!['\n']
+            } else if s.is_line_break {
+                vec![super::shapes::LINE_BREAK_CHAR]
+            } else if s.field.is_some() {
+                vec![super::shapes::FIELD_CHAR]
+            } else {
+                s.text.chars().collect()
+            }
+        })
+        .collect();
+    let recased = recase(&flat, from, to, mode);
+    if recased == flat {
+        return Ok(());
+    }
+    let hit = isolate_range(el, from, to)?;
+    let mut pos = 0;
+    let mut starts = Vec::with_capacity(el.text_segments.len());
+    for seg in &el.text_segments {
+        starts.push(pos);
+        pos += width(seg);
+    }
+    for i in hit {
+        let seg = &mut el.text_segments[i];
+        let n = seg.text.chars().count();
+        seg.text = recased[starts[i]..starts[i] + n].iter().collect();
+    }
+    el.text = Some(if el.text_segments.iter().any(|s| s.field.is_some()) {
+        super::shapes::stored_text_of(&el.text_segments)
+    } else {
+        super::shapes::flat_text_of(&el.text_segments)
+    });
     Ok(())
 }
 
@@ -449,6 +657,29 @@ pub fn register_range_commands(registry: &mut CommandRegistry) {
             )
             .map_err(map_err)?;
             Ok(cs("setShapeRangeStyle"))
+        }),
+    );
+    registry.register(
+        Command::stub("setShapeRangeCase", "setShapeRangeCase").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let (from, to) = range_args(args)?;
+            let name = arg_str(args, "mode")?;
+            let mode = CaseMode::parse(name).ok_or_else(|| EditError::Other {
+                message: format!("setShapeRangeCase: mode `{name}` is not a Change Case mode"),
+            })?;
+            {
+                let slide_ref = h.slide_mut(slide).map_err(map_err)?;
+                let idx = PptxHost::resolve_index(
+                    slide_ref,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                )
+                .map_err(map_err)?;
+                change_case(&mut slide_ref.elements[idx], from, to, mode).map_err(map_err)?;
+            }
+            h.touch(slide).map_err(map_err)?;
+            Ok(cs("setShapeRangeCase"))
         }),
     );
     // The paragraph form of `setShapeParagraphAlign`: `fromParagraph` / `toParagraph`, or every paragraph.
@@ -890,6 +1121,269 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some(200_000); 12]
         );
+    }
+
+    fn slide_xml(ed: &mut PptxEditor) -> String {
+        let saved = ed.save().expect("save");
+        let mut pkg = nitro_xml_opc::opc::Package::open(&saved).expect("package");
+        pkg.text("ppt/slides/slide1.xml")
+            .expect("text")
+            .expect("slide part")
+            .to_owned()
+    }
+
+    /// The `a:rPr` of the run whose text is exactly `text`.
+    fn rpr_of<'a>(xml: &'a str, text: &str) -> &'a str {
+        let at = xml
+            .find(&format!("<a:t>{text}</a:t>"))
+            .unwrap_or_else(|| panic!("no run `{text}` in {xml}"));
+        let start = xml[..at].rfind("<a:r>").expect("run start");
+        &xml[start..at]
+    }
+
+    fn runs_of(el: &EditableElement) -> Vec<(String, bool)> {
+        el.text_segments
+            .iter()
+            .filter(|s| is_styled_text(s))
+            .take(2)
+            .map(|s| (s.text.clone(), s.bold))
+            .collect()
+    }
+
+    #[test]
+    fn catches_highlight_and_spacing_lost_between_the_command_and_the_saved_run() {
+        // Catches: Text Highlight Color not writing a:rPr/a:highlight/a:srgbClr (or writing it after a:latin, out of
+        // schema order), No Highlight leaving it behind, Character Spacing writing points instead of hundredths into
+        // a:rPr/@spc, a spacing finer than a hundredth or a theme-colour highlight being accepted, or either format
+        // taking more than one undo step.
+        let (mut ed, id) = open_body(DECK);
+        let done = ed.session.history.done().len();
+        let range = |extra: Value| {
+            let mut args = json!({ "rangeFrom": 0, "rangeTo": 7 });
+            args.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            args
+        };
+        ed.dispatch_command("home.highlight", &range(json!({ "color": "FFFF00" })))
+            .expect("highlight");
+        ed.dispatch_command("home.char-spacing", &range(json!({ "points": -1.5 })))
+            .expect("spacing");
+        assert_eq!(ed.session.history.done().len(), done + 2, "one step each");
+        let xml = slide_xml(&mut ed);
+        let rpr = rpr_of(&xml, "Purpose");
+        assert!(rpr.contains(r#" spc="-150""#), "{rpr}");
+        assert!(
+            rpr.contains(r#"</a:highlight><a:latin"#)
+                && rpr.contains(r#"<a:highlight><a:srgbClr val="FFFF00"/></a:highlight>"#),
+            "{rpr}"
+        );
+        let (again, id2) = reopened(&mut ed);
+        let el = body(&again, &id2);
+        assert_eq!(el.text_segments[0].highlight.as_deref(), Some("FFFF00"));
+        assert_eq!(el.text_segments[0].spacing, Some(-150));
+        assert_eq!(el.text_segments[1].highlight, None, "the rest is untouched");
+        // Normal is written, not dropped: it overrides an inherited spacing.
+        ed.dispatch_command("home.char-spacing", &range(json!({ "points": 0 })))
+            .expect("normal");
+        assert!(rpr_of(&slide_xml(&mut ed), "Purpose").contains(r#" spc="0""#));
+        ed.dispatch_command("home.highlight", &range(json!({ "none": true })))
+            .expect("no highlight");
+        let xml = slide_xml(&mut ed);
+        assert!(!xml.contains("<a:highlight"), "No Highlight left it behind");
+        for bad in [
+            json!({ "points": 1.234 }),
+            json!({ "points": "wide" }),
+            json!({ "points": 5000 }),
+        ] {
+            assert!(
+                ed.dispatch_command("home.char-spacing", &range(bad.clone()))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            json!({ "scheme": "accent1" }),
+            json!({ "color": "FFF" }),
+            json!({ "color": "FFFF00", "none": true }),
+        ] {
+            assert!(
+                ed.dispatch_command("home.highlight", &range(bad.clone()))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+        assert!(body(&ed, &id).text_segments[0].highlight.is_none());
+    }
+
+    #[test]
+    fn catches_change_case_losing_run_boundaries_or_formats() {
+        // Catches: Change Case rewriting the shape text as one run (so a bold word loses its bold and the run
+        // boundary moves), changing the text length (so the saved runs and the caret offsets drift), reading a
+        // selection mid-sentence as a sentence start, or taking more than one undo step.
+        let (mut ed, id) = open_body(DECK);
+        ed.dispatch_command("home.bold", &json!({ "rangeFrom": 0, "rangeTo": 7 }))
+            .expect("bold");
+        let run = |ed: &PptxEditor| runs_of(body(ed, &id));
+        let done = ed.session.history.done().len();
+        // The range straddles the boundary between "Purpose" (bold) and ": " (plain).
+        for (mode, want) in [
+            ("upper", "PURPOSE"),
+            ("lower", "purpose"),
+            ("each-word", "Purpose"),
+            ("toggle", "pURPOSE"),
+            ("sentence", "Purpose"),
+        ] {
+            ed.dispatch_command(
+                "home.change-case",
+                &json!({ "mode": mode, "rangeFrom": 0, "rangeTo": 9 }),
+            )
+            .expect(mode);
+            assert_eq!(
+                run(&ed),
+                vec![(want.to_owned(), true), (": ".to_owned(), false)],
+                "{mode}"
+            );
+        }
+        assert_eq!(ed.session.history.done().len(), done + 5, "one step each");
+        ed.dispatch_command(
+            "home.change-case",
+            &json!({ "mode": "upper", "rangeFrom": 0, "rangeTo": 9 }),
+        )
+        .expect("upper");
+        let saved = ed.save().expect("save");
+        let again = PptxEditor::open(&saved).expect("reopen");
+        assert_eq!(
+            runs_of(body(&again, &id)),
+            vec![("PURPOSE".to_owned(), true), (": ".to_owned(), false)]
+        );
+        ed.session.undo().expect("undo");
+        assert_eq!(run(&ed)[0].0, "Purpose");
+        // A word selected inside a sentence is not a sentence start: Sentence case lowers it.
+        let flat: Vec<char> = "Say HELLO. NOW it works".chars().collect();
+        let out: String = recase(&flat, 4, 9, CaseMode::Sentence)
+            .into_iter()
+            .collect();
+        assert_eq!(out, "Say hello. NOW it works");
+        let out: String = recase(&flat, 0, flat.len(), CaseMode::Sentence)
+            .into_iter()
+            .collect();
+        assert_eq!(out, "Say hello. Now it works");
+        // A letter that grows when recased keeps its length.
+        let flat: Vec<char> = "stra\u{df}e".chars().collect();
+        let out: String = recase(&flat, 0, 6, CaseMode::Upper).into_iter().collect();
+        assert_eq!(out, "STRA\u{df}E");
+    }
+
+    #[test]
+    fn catches_clear_formatting_dropping_lang_or_leaving_direct_formats() {
+        // Catches: Clear All Formatting leaving a direct size, face, bold, colour, spacing or highlight on the run, or
+        // stripping the language and spell-check tags (lang, dirty) with them, or touching the runs outside the range.
+        let (mut ed, _) = open_body(DECK);
+        let range = json!({ "rangeFrom": 0, "rangeTo": 7 });
+        for (cmd, extra) in [
+            ("home.bold", json!({})),
+            ("home.font-color", json!({ "color": "C00000" })),
+            ("home.highlight", json!({ "color": "00FF00" })),
+            ("home.char-spacing", json!({ "points": 3 })),
+        ] {
+            let mut args = range.clone();
+            args.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            ed.dispatch_command(cmd, &args).expect(cmd);
+        }
+        let xml = slide_xml(&mut ed);
+        let before = rpr_of(&xml, "Purpose");
+        assert!(before.contains(r#" b="1""#) && before.contains(r#" spc="300""#));
+        let done = ed.session.history.done().len();
+        ed.dispatch_command("home.clear-format", &range)
+            .expect("clear");
+        assert_eq!(ed.session.history.done().len(), done + 1, "one step");
+        let xml = slide_xml(&mut ed);
+        let after = rpr_of(&xml, "Purpose");
+        assert!(
+            after.contains(r#"lang="en-US""#) && after.contains(r#"dirty="0""#),
+            "lang and dirty are kept: {after}"
+        );
+        for gone in [
+            " sz=",
+            " b=",
+            " spc=",
+            "<a:highlight",
+            "<a:solidFill",
+            "<a:latin",
+        ] {
+            assert!(!after.contains(gone), "{gone} left on the run: {after}");
+        }
+        let rest = rpr_of(&xml, ": ");
+        assert!(
+            rest.contains(r#" sz="1600""#) && rest.contains("<a:latin"),
+            "the text outside the range kept its formats: {rest}"
+        );
+        // The whole shape (no range): every run goes back to what it inherits.
+        ed.dispatch_command("home.clear-format", &Value::Null)
+            .expect("clear all");
+        let xml = slide_xml(&mut ed);
+        let all = rpr_of(
+            &xml,
+            "To provide an overview of the Talent Review process for HRBPs",
+        );
+        assert!(!all.contains(" sz=") && !all.contains("<a:latin"), "{all}");
+        assert!(all.contains(r#"lang="en-US""#), "{all}");
+    }
+
+    #[test]
+    fn catches_text_formats_on_several_shapes_taking_one_undo_step_each() {
+        // Catches: a text format, Change Case or Clear All Formatting on several selected shapes being one undo step
+        // per shape (Undo then reverts only the last shape), or reaching only the first shape, or the shapes' own text
+        // going to the format of the primary shape.
+        let (mut ed, body_id) = open_body(DECK);
+        let title_id = ed.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| {
+                e.text_segments
+                    .first()
+                    .is_some_and(|s| s.text.starts_with("Today"))
+            })
+            .expect("title")
+            .id
+            .clone();
+        ed.select_elements(vec![title_id.clone(), body_id.clone()]);
+        let done = ed.session.history.done().len();
+        ed.dispatch_command("home.highlight", &json!({ "color": "FFFF00" }))
+            .expect("highlight both");
+        ed.dispatch_command("home.change-case", &json!({ "mode": "upper" }))
+            .expect("upper both");
+        assert_eq!(ed.session.history.done().len(), done + 2, "one step each");
+        for id in [&title_id, &body_id] {
+            let el = body(&ed, id);
+            assert!(
+                el.text_segments
+                    .iter()
+                    .filter(|s| is_styled_text(s))
+                    .all(|s| s.highlight.as_deref() == Some("FFFF00")
+                        && s.text == s.text.to_uppercase()),
+                "{id}: every run highlighted and in capitals"
+            );
+        }
+        ed.session.undo().expect("undo case");
+        assert_eq!(
+            body(&ed, &title_id).text_segments[0].text,
+            "Today\u{2019}s session"
+        );
+        assert_eq!(body(&ed, &body_id).text_segments[0].text, "Purpose: ");
+        ed.session.undo().expect("undo highlight");
+        for id in [&title_id, &body_id] {
+            assert!(
+                body(&ed, id)
+                    .text_segments
+                    .iter()
+                    .all(|s| s.highlight.is_none()),
+                "{id}: one undo took the highlight off both shapes"
+            );
+        }
     }
 
     #[test]

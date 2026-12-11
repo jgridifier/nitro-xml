@@ -42,6 +42,9 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.bring-to-front | Bring to Front | — | no |
 | home.bullets | Bullets | — | no |
 | home.caps | All Caps | — | no |
+| home.change-case | Change Case | — | no |
+| home.char-spacing | Character Spacing | — | no |
+| home.clear-format | Clear All Formatting | — | no |
 | home.delete | Delete | — | no |
 | home.delete-slide | Delete Slide | — | no |
 | home.delete-slides | Delete Slides | — | no |
@@ -54,6 +57,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.grow-font | Grow Font | — | no |
 | home.hide-slide | Hide Slide | — | no |
 | home.hide-slides | Hide Slides | — | no |
+| home.highlight | Text Highlight Color | — | no |
 | home.indent | Increase Indent | — | no |
 | home.italic | Italic | — | no |
 | home.layout | Layout | — | no |

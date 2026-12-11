@@ -407,10 +407,13 @@ export function attach(el) {
    * End on a soft-wrapped line puts the caret after the line's last character (its trailing space), which is also the
    * first offset of the next line. Which of the two lines it is drawn on is the caret's affinity: `upAt` names the
    * caret object that sits at the END of the line above its offset. Every other caret move (a click, typing, an arrow)
-   * makes a new caret object, so the affinity ends with it.
+   * makes a new caret object, so the affinity ends with it. A caret with neither mark is taken at the end of the line
+   * above (where the browser draws it); Home and Up/Down mark theirs `downAt`, on the line they put it on.
    */
   let upAt = null;
+  let downAt = null;
   const isUp = () => !!caret && upAt === caret;
+  const isDown = () => !!caret && downAt === caret;
 
   /**
    * The visual lines of a paragraph as painted, in paragraph code points: `a` is the first offset of the line, `end` the
@@ -483,8 +486,10 @@ export function attach(el) {
       const at = offset - base;
       // The first offset of a line is also the end of the one above it when that wraps on: the caret's affinity picks.
       const hits = lines.filter((l) => at >= l.a && at <= l.end);
-      const line = (isUp() ? hits[0] : hits[hits.length - 1]) || lines[lines.length - 1];
-      return toEnd ? { off: base + line.end, up: line.soft } : { off: base + line.a, up: false };
+      const line = (isDown() ? hits[hits.length - 1] : hits[0]) || lines[lines.length - 1];
+      if (toEnd) return { off: base + line.end, up: line.soft };
+      const above = lines[lines.indexOf(line) - 1];
+      return { off: base + line.a, up: false, down: !!above && above.soft };
     }
     // Not painted (another slide, a detached shape): the paragraph bounds.
     let lo = offset;
@@ -492,6 +497,28 @@ export function attach(el) {
     let hi = offset;
     while (hi < cps.length && cps[hi] !== "\n") hi++;
     return { off: toEnd ? hi : lo, up: false };
+  };
+
+  /** Caret rect at the START of the glyph at `offset`: where a caret that begins a wrapped line is drawn. */
+  const downRect = (shapeEl, offset) => {
+    let rem = offset;
+    for (const para of parasOf(shapeEl)) {
+      for (const a of spansOf(para)) {
+        const n = cpLen(a.firstChild.data);
+        if (rem < n) {
+          if (a.br || a.field) return null;
+          const u = cpToUtf16(a.firstChild.data, rem); // the glyph itself, even when it opens a run (a wrapped line often does)
+          const rg = document.createRange();
+          rg.setStart(a.firstChild, u);
+          rg.setEnd(a.firstChild, u + (/[\ud800-\udbff]/.test(a.firstChild.data[u]) ? 2 : 1));
+          const r = [...rg.getClientRects()].find((q) => q.height > 0);
+          return r ? { x: r.left, top: r.top, h: r.height } : null;
+        }
+        rem -= n;
+      }
+      rem -= 1;
+    }
+    return null;
   };
 
   /** Caret rect at the END of the glyph before `offset`: where an End on a wrapped line draws the caret. */
@@ -654,7 +681,7 @@ export function attach(el) {
     const afterMarker = empty && markerCaret(empty);
     if (afterMarker) return afterMarker;
     // End on a wrapped line: drawn at the end of that line, though the offset is also the next line's start.
-    const up = isUp() && upRect(shapeEl, caret.offset);
+    const up = (isUp() && upRect(shapeEl, caret.offset)) || (isDown() && downRect(shapeEl, caret.offset));
     if (up) return up;
     const pos = shapeToDomPos(shapeEl, caret.offset);
     if (!pos) return shapeEl.localName === "td" ? emptyCellCaret(shapeEl) : promptCaretRect(caret.shapeId);
@@ -905,9 +932,11 @@ export function attach(el) {
     if (r && r.k) {
       caretK = r.k;
       const [sid, off] = r.k;
-      const up = isUp() && caret.shapeId === sid && caret.offset === off; // the engine confirms the offset End asked for
+      const same = caret && caret.shapeId === sid && caret.offset === off; // the engine confirms the offset asked for
+      const [up, down] = [same && isUp(), same && isDown()];
       caret = { shapeId: sid, offset: off };
       if (up) upAt = caret;
+      if (down) downAt = caret;
       updateSel();
       drawHighlights();
       place(true);
@@ -1529,6 +1558,7 @@ export function attach(el) {
       const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
       let newOff;
       let newUp = false; // the new caret sits at the end of a wrapped line (see `upAt`)
+      let newDown = false; // ... or at the start of the line below the wrap (`downAt`)
       if (word && isArrow) {
         newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
       } else if (vert) {
@@ -1544,10 +1574,12 @@ export function attach(el) {
           newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
         }
       } else {
-        ({ off: newOff, up: newUp } = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey));
+        ({ off: newOff, up: newUp, down: newDown } = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey));
       }
-      const wasUp = isUp();
-      const sameSpot = newOff === caret.offset && newUp === wasUp; // End twice on a wrapped line is the second press
+      if (vert && !word) newDown = true; // Up/Down put the caret on the line they went to
+      newDown = !!newDown;
+      // End twice on a wrapped line is the second press
+      const sameSpot = newOff === caret.offset && newUp === isUp() && newDown === isDown();
 
       if (e.shiftKey) {
         // Shift+nav: extend selection
@@ -1555,6 +1587,7 @@ export function attach(el) {
         if (!sameSpot) {
           caret = { shapeId: caret.shapeId, offset: newOff };
           upAt = newUp ? caret : null;
+          downAt = newDown ? caret : null;
           void syncModel(caret);
           updateSel(); drawHighlights(); place(true);
         }
@@ -1565,6 +1598,7 @@ export function attach(el) {
         if (!sameSpot || hadSel) {
           caret = { shapeId: caret.shapeId, offset: newOff };
           upAt = newUp ? caret : null;
+          downAt = newDown ? caret : null;
           void syncModel(caret);
           place(true);
         }

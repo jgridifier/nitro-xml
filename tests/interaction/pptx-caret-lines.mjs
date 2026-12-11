@@ -182,6 +182,9 @@ try {
 	}), prefix);
 	/** Load the two-paragraph deck afresh and put the caret at the start of its first paragraph, in text edit. */
 	const fresh = async () => {
+		// Leave text edit (Esc: edit, select, none) so the viewer's edit state is not carried over into the new deck.
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
 		await page.evaluate(async () => {
 			const el = document.querySelector('nitro-pptx');
 			const done = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
@@ -251,6 +254,15 @@ try {
 	check((await at(s1)) === s1, `End, Home on line 2: want caret ${s1}`);
 	await page.keyboard.type('Y');
 	await settled(expect(LONG.slice(0, s1) + 'Y' + LONG.slice(s1)), 'End, Home, Y');
+
+	// Home puts the caret at the start of line 3 and keeps it there (a second Home does not go up to line 2).
+	await fresh();
+	await clickInLine(g, 2);
+	await page.keyboard.press('Home');
+	await page.keyboard.press('Home');
+	check((await at(s2)) === s2, `Home, Home on line 3: want caret ${s2}`);
+	const top3 = await until(barTop, (t) => t !== null && Math.abs(t - g.chars[s2 + 1].t) < 3);
+	check(top3 !== null && Math.abs(top3 - g.chars[s2 + 1].t) < 3, `Home on line 3 draws the caret on line 3: bar ${top3}, line 3 ${g.chars[s2 + 1].t}`);
 
 	// End on the last line goes to the paragraph's end (before the next paragraph), Home on line 1 to its start.
 	await fresh();

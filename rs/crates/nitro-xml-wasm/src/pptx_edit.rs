@@ -1636,7 +1636,13 @@ impl PptxState {
         let id_for_caret = id.clone();
         if is_enter && split_cell_id(&id).is_none() {
             // Shift+Enter is a manual line break (`a:br`) inside the paragraph, not a new paragraph.
+            let editing = self.text_edit;
             self.split_paragraph(slide, &id, caret_cp, if shift { "\u{b}" } else { "\n" })?;
+            if shift {
+                // The break leaves the text in edit (the caret is set below): the empty line after it is painted
+                // only while the text is edited.
+                self.text_edit = editing;
+            }
         } else {
             self.write_text(slide, &id, &next)?;
         }

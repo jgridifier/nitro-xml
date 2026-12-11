@@ -891,7 +891,9 @@ export function attach(el) {
       if (!editable()) return;
       wrapDoc();
       const nav = ["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key);
-      if (!nav || e.shiftKey || e.altKey || !caret) return;
+      if (!nav || e.altKey || !caret) return;
+      // Shift extends the selection to the line / document edge (Shift+Home/End only; Up/Down stay on the model path).
+      if (e.shiftKey && e.key !== "Home" && e.key !== "End") return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
       const lines = linesOf(cmd && (e.key === "Home" || e.key === "End"));
@@ -921,9 +923,17 @@ export function attach(el) {
       e.stopPropagation();
       const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
       reveal = true;
+      const hit = hitLine(target, x);
+      if (e.shiftKey) {
+        // Pin the anchor at the current caret, then move only the focus end (as Shift+click does).
+        if (!anchor) { anchor = { bid: caret.bid, shown: caret.shown }; anchorK = caretK; anchorRuns = caretRuns; }
+        void commit(hit).then(() => { drawHighlights(); updateSel(); });
+        updateSel(); drawHighlights();
+        return;
+      }
       // Clear selection on plain nav keys
       if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
-      void commit(hitLine(target, x)).then(() => {
+      void commit(hit).then(() => {
         goalX = vertical ? x : null;
       });
       if (vertical) goalX = x;

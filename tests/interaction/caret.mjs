@@ -157,6 +157,41 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'docx.nav-keys-in-enter-paragraph',
+		// Catches: Home/End/Shift+Home/Ctrl+Home not moving the caret in a paragraph created with Enter (#725), so typing landed at its end.
+		fn: async (page) => {
+			const texts = await inEl(page, 'docx', (el, sr) => [...sr.querySelectorAll('.dve-print-line')].map((l) => l.textContent));
+			const li = texts.findIndex((t) => t.includes('What we shipped'));
+			if (li < 0) return 'fixture has no "What we shipped" heading';
+			const r = await line(page, li);
+			await page.mouse.click(r.x + 20, midY(r));
+			await press(page, 'End');
+			await press(page, 'Enter');
+			await page.keyboard.type('NewPara', { delay: 20 });
+			await sleep(page, 500);
+			const marker = async (key, ch) => {
+				if (key) await press(page, key);
+				await page.keyboard.type(ch, { delay: 20 });
+				await sleep(page, 500);
+				return docxModelParas(page);
+			};
+			const find = (ps, re) => ps.find((p) => re.test(p));
+			let ps = await marker('Home', 'H');
+			if (!find(ps, /^HNewPara$/)) return `Home then H: want "HNewPara", paragraphs ${JSON.stringify(ps.filter((p) => p.includes('NewPara')))}`;
+			ps = await marker('End', 'E');
+			if (!find(ps, /^HNewParaE$/)) return `End then E: want "HNewParaE", got ${JSON.stringify(ps.filter((p) => p.includes('NewPara')))}`;
+			const before = ps.length;
+			await press(page, 'Shift+Home');
+			ps = await marker(null, 'S');
+			if (!find(ps, /^S$/)) return `Shift+Home then S: want "S", got ${JSON.stringify(ps.filter((p) => p.includes('S')).slice(0, 4))}`;
+			if (ps.length !== before) return `Shift+Home replace changed paragraph count ${before} -> ${ps.length}`;
+			ps = await marker('Control+Home', 'T');
+			if (!ps[0].startsWith('T')) return `Ctrl+Home then T: first paragraph is "${ps[0].slice(0, 30)}"`;
+			if (!find(ps, /^S$/)) return 'Ctrl+Home typed into the new paragraph';
+			return null;
+		},
+	},
+	{
 		id: 'docx.undo-typing-is-one-step',
 		// Catches: Ctrl+Z not undoing typed text, or needing one press per character.
 		fn: async (page) => {

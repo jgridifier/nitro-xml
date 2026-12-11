@@ -54,6 +54,11 @@ describe("Office ribbon manifests", () => {
       "arrange.flip-horizontal",
       "arrange.align-to-slide",
       "arrange.align-to-selection",
+      // Shape Format > Size: Height, Width and Rotation write a:xfrm ext / rot, Lock Aspect Ratio writes noChangeAspect.
+      "format.height",
+      "format.width",
+      "format.rotation",
+      "format.lock-aspect",
       "file.save",
       "edit.undo",
       "edit.redo",

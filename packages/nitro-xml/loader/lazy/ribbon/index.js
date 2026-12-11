@@ -22,6 +22,7 @@ import { attachThumbSelect } from "./thumb-select.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
+import { attachSizeBoxes } from "./size-box.js";
 import { attachColorPickers } from "./color-menu.js";
 import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
@@ -108,10 +109,13 @@ export function mountOffice(o) {
   // PowerPoint's font name / size: a typed value and a list, both bound to one command (font-box.js).
   const boxHtml = (x) =>
     `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
+  // Shape Format's Height, Width and Rotation: a labelled number box with spinner buttons (size-box.js).
+  const sizeBoxHtml = (x) =>
+    `<span class="fb szw ${x.sz}"><span class="szl" aria-hidden="true">${esc(x.l)}:</span><input type="text" class="rb szi" inputmode="decimal" autocomplete="off" spellcheck="false" tabindex="-1" data-sz="${x.sz}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><span class="szs"><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="1" aria-label="Increase ${lbl(x)}" title="Increase ${lbl(x)}" data-testid="${esc(testId(x))}-up">${svg("chevUp")}</button><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="-1" aria-label="Decrease ${lbl(x)}" title="Decrease ${lbl(x)}" data-testid="${esc(testId(x))}-down">${svg("chevDown")}</button></span></span>`;
   // A colour split button is two controls drawn as one (color-menu.js): the face and its arrow.
   const rowHtml = (r) =>
     r
-      .map((x, i) => (x.box ? boxHtml(x) : x.sp === "arrow" ? "" : x.sp === "main" ? `<span class="cps">${btn(x, "sm")}${btn(r[i + 1], "sm")}</span>` : btn(x, "sm")))
+      .map((x, i) => (x.sz ? sizeBoxHtml(x) : x.box ? boxHtml(x) : x.sp === "arrow" ? "" : x.sp === "main" ? `<span class="cps">${btn(x, "sm")}${btn(r[i + 1], "sm")}</span>` : btn(x, "sm")))
       .join("");
   const panel = (name) =>
     tabsSpec[name]
@@ -274,6 +278,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     (o.format === "pptx" || o.format === "xlsx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
+  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys).
+  const sizeBoxes =
+    o.format === "pptx" && edit && full
+      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
   const fontList =
     o.format === "pptx" && edit && full
@@ -432,7 +441,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     skin();
     if (!full) return;
     // PowerPoint offers Table Layout while a table, or a cell of one, is selected (the engine's chrome says so).
-    if (o.format === "pptx" && edit) setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
+    if (o.format === "pptx" && edit) {
+      setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
+      // ... and Shape Format while shapes, pictures, lines or groups are (a table has Table Layout).
+      setContext("shape", ch()?.querySelector("[data-pformat]")?.dataset.pformat === "1");
+    }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
@@ -526,6 +539,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       r.hidden = !r.textContent;
     }
     fontBoxes && fontBoxes.sync();
+    sizeBoxes && sizeBoxes.sync();
     pickers && pickers.sync();
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
     if (notesBtn) {
@@ -1187,7 +1201,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   // A font box's input has to take focus from a press (it is typed into); every other control keeps focus where it was.
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .szb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
   // A control showing or hiding changes the ribbon's width: measure again (a `disabled` flip does not).
   const rv = new MutationObserver((recs) => {
     rove();
@@ -1841,6 +1855,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       delete o.el._nxNotesPane;
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
+      sizeBoxes && sizeBoxes.destroy();
       fontList && fontList.destroy();
       shapes && shapes.destroy();
       tablePick && tablePick.destroy();

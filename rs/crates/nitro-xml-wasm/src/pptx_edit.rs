@@ -210,6 +210,23 @@ fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
     ))
 }
 
+/// `format.height=<text>`, `format.width=<text>`, `format.rotation=<text>`: the Shape Format size boxes carry what was
+/// typed in the id (`2 in`, `5 cm`, `45`), and `format.height-step=<inches>` / `format.width-step=<inches>` a signed step.
+/// The engine reads and refuses the text; nothing is guessed here.
+fn format_args(id: &str) -> Option<(&'static str, Value)> {
+    let (base, value) = id.split_once('=')?;
+    let base = [
+        "format.height",
+        "format.width",
+        "format.height-step",
+        "format.width-step",
+        "format.rotation",
+    ]
+    .into_iter()
+    .find(|b| *b == base)?;
+    Some((base, serde_json::json!({ "value": value })))
+}
+
 impl PptxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -256,6 +273,13 @@ impl PptxState {
     /// insert) gets a session id, while the painted deck re-reads it from the saved XML. Both lists
     /// follow the same z-order, so the position carries a selection across.
     fn id_spaces(&mut self, slide: usize) -> Option<(Vec<String>, Vec<String>)> {
+        // Parse the slide first: the read-only form below only sees slides that are already loaded.
+        self.pres.slide(slide).ok()?;
+        self.id_spaces_loaded(slide)
+    }
+
+    /// `id_spaces` for a slide the painted deck has already parsed (the active slide always is).
+    fn id_spaces_loaded(&self, slide: usize) -> Option<(Vec<String>, Vec<String>)> {
         let host: Vec<String> = self
             .edit
             .as_ref()?
@@ -269,8 +293,7 @@ impl PptxState {
             .collect();
         let painted: Vec<String> = self
             .pres
-            .slide(slide)
-            .ok()?
+            .slide_if_loaded(slide)?
             .elements
             .iter()
             .map(|e| e.id.clone())
@@ -280,7 +303,21 @@ impl PptxState {
 
     /// Translate ids between the painted deck (`to_host == true` maps painted to session ids) and the session.
     fn editor_ids(&mut self, slide: usize, ids: &[String], to_host: bool) -> Vec<String> {
-        let Some((host, painted)) = self.id_spaces(slide) else {
+        let spaces = self.id_spaces(slide);
+        Self::translate_ids(spaces, ids, to_host)
+    }
+
+    /// `editor_ids` for the active slide from `&self` (the ribbon state is read without touching the deck).
+    fn editor_ids_loaded(&self, slide: usize, ids: &[String], to_host: bool) -> Vec<String> {
+        Self::translate_ids(self.id_spaces_loaded(slide), ids, to_host)
+    }
+
+    fn translate_ids(
+        spaces: Option<(Vec<String>, Vec<String>)>,
+        ids: &[String],
+        to_host: bool,
+    ) -> Vec<String> {
+        let Some((host, painted)) = spaces else {
             return ids.to_vec();
         };
         let (from, to) = if to_host {
@@ -400,6 +437,8 @@ impl PptxState {
         let font_args = font_args.or_else(|| layout_args(id));
         // And Line Spacing: `home.line-spacing=1.15`.
         let font_args = font_args.or_else(|| line_spacing_args(id));
+        // The Shape Format size boxes: `format.height=2 in`.
+        let font_args = font_args.or_else(|| format_args(id));
         // And Split Cells: `tablelayout.split=<columns>x<rows>`.
         let font_args = font_args.or_else(|| split_args(id));
         let (id, mut font_args) = match font_args {
@@ -1890,7 +1929,10 @@ impl PptxState {
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
         // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
         let paragraphs = self.touched_paragraphs();
-        let selected: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        // The engine names a shape inserted in this session (a picture) differently from the painted deck: read the
+        // ribbon state from the session's own ids.
+        let host_ids = self.editor_ids_loaded(self.active, &self.selected_ids, true);
+        let selected: Vec<&str> = host_ids.iter().map(String::as_str).collect();
         let mut pressed = nitro_xml_pptx::editor::pressed_commands_many(
             &edit.session,
             self.active as u32,
@@ -1945,6 +1987,13 @@ impl PptxState {
         // Merge Cells needs a range of more than one cell; Split Cells needs the caret in a merged cell.
         let merge_enabled = self.selected_cell_range().is_some_and(|r| r.is_multi());
         let split_span = self.caret_merge_span();
+        // Shape Format > Size: the selected shapes' shared height, width and rotation, and whether all are locked.
+        let size = nitro_xml_pptx::editor::format::size_state(
+            &edit.session,
+            self.active as u32,
+            &selected,
+        );
+        toggles.push(("format.lock-aspect", size.locked));
         let mut items = vec![
             RibbonItem {
                 id: "file.save",
@@ -2232,6 +2281,26 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "format.height",
+                label: "Shape Height",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.width",
+                label: "Shape Width",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.rotation",
+                label: "Shape Rotation",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.lock-aspect",
+                label: "Lock Aspect Ratio",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "arrange.align-to-slide",
                 label: "Align to Slide",
                 enabled: true,
@@ -2364,7 +2433,7 @@ impl PptxState {
         ];
         // A shape command needs a selected shape that can take it: with nothing selected, or only shapes
         // that cannot (a picture has no text), its button is disabled, the same rule the editor refuses by.
-        let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        let ids = selected.clone();
         for item in &mut items {
             if nitro_xml_pptx::editor::SELECTION_COMMANDS.contains(&item.id) {
                 item.enabled = nitro_xml_pptx::editor::command_applies(
@@ -2406,7 +2475,7 @@ impl PptxState {
         let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let current = host.layout_index_of(self.active as u32);
         // A table (or a cell of one) is selected: the ribbon offers its Table Layout tab.
-        let table = if self.selected_ids.first().is_some_and(|id| {
+        let table = if host_ids.first().is_some_and(|id| {
             host.slide(self.active as u32)
                 .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ == "table"))
         }) {
@@ -2414,12 +2483,26 @@ impl PptxState {
         } else {
             ""
         };
+        // Something other than a table is selected: the ribbon offers its Shape Format tab (a table has Table Layout).
+        let shape_format = if host_ids.iter().any(|id| {
+            host.slide(self.active as u32)
+                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ != "table"))
+        }) {
+            "1"
+        } else {
+            ""
+        };
+        let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
+        let fmt_deg = |v: Option<f64>| {
+            v.map(|n| ((n * 100.0).round() / 100.0).to_string())
+                .unwrap_or_default()
+        };
         // The columns and rows of the merged cell the caret is in (`<columns>x<rows>`), where Split Cells starts from.
         let span = split_span
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -2427,7 +2510,10 @@ impl PptxState {
             esc(&theme),
             current.map(|i| i.to_string()).unwrap_or_default(),
             esc(current.map(|i| names[i]).unwrap_or("")),
-            esc(&layouts)
+            esc(&layouts),
+            fmt_in(size.height_in),
+            fmt_in(size.width_in),
+            fmt_deg(size.rotation)
         )
     }
 }

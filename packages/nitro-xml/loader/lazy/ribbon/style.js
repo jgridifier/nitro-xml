@@ -137,6 +137,15 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 input.rb.fbi{all:unset;box-sizing:border-box;flex:1;min-width:0;height:100%;padding:0 calc(var(--sp) * 0.75);font-size:var(--t-sm);color:var(--fg);cursor:text}
 input.rb.fbi:disabled{opacity:.42;cursor:default}
 .fb .rb.fba{height:24px;min-width:16px;width:16px;padding:0;justify-content:center;border-color:transparent}
+.fb.szw{padding-left:calc(var(--sp) * 0.75)}
+.fb .szl{font-size:var(--t-sm);color:var(--fg);white-space:nowrap}
+input.rb.szi{all:unset;box-sizing:border-box;width:54px;height:100%;padding:0 calc(var(--sp) * 0.75);font-size:var(--t-sm);color:var(--fg);cursor:text;text-align:right}
+input.rb.szi:disabled{opacity:.42;cursor:default}
+.fb .szs{display:inline-flex;flex-direction:column;height:24px}
+.fb .szb{all:unset;box-sizing:border-box;width:16px;height:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--fg)}
+.fb .szb svg{width:10px;height:10px}
+.fb .szb:disabled{opacity:.42;cursor:default}
+.fb .szb:hover:not(:disabled){background:var(--hov)}
 .dm button.tx svg{display:none}
 /* Colour split buttons (Font Color, Shape Fill, Shape Outline): the face and its arrow read as one control. */
 .cps{display:inline-flex;align-items:center;min-width:0}

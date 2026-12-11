@@ -399,6 +399,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         retarget_placeholder(shape, ph);
     }
     apply_xfrm(shape, el);
+    apply_aspect_lock(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
     }
@@ -697,6 +698,50 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     set_attr(xfrm, "rot", &rot.to_string());
     set_flip(xfrm, "flipH", el.flip_horizontal);
     set_flip(xfrm, "flipV", el.flip_vertical);
+}
+
+/// `noChangeAspect` on the shape's locks element (`a:spLocks` under `p:cNvSpPr`, `a:picLocks`, `a:cxnSpLocks`,
+/// `a:graphicFrameLocks`), as PowerPoint writes Lock aspect ratio. Only a difference from the node is written, so an
+/// untouched shape keeps its bytes. Locked is `1`. Unlocked removes the attribute, except on a picture, where an absent
+/// attribute reads as locked in the editor, so it is written as `0`.
+fn apply_aspect_lock(shape: &mut Element, el: &EditableElement) {
+    let Some(want) = el.lock_aspect else {
+        return;
+    };
+    let (nv, c_nv, locks) = match shape.local.as_str() {
+        "sp" => ("nvSpPr", "cNvSpPr", "spLocks"),
+        "pic" => ("nvPicPr", "cNvPicPr", "picLocks"),
+        "cxnSp" => ("nvCxnSpPr", "cNvCxnSpPr", "cxnSpLocks"),
+        "graphicFrame" => ("nvGraphicFramePr", "cNvGraphicFramePr", "graphicFrameLocks"),
+        _ => return,
+    };
+    let is_picture = shape.local == "pic";
+    let Some(c_nv_el) = child_mut(shape, nv, ns::P).and_then(|n| child_mut(n, c_nv, ns::P)) else {
+        return;
+    };
+    let have = child_ref(c_nv_el, locks, ns::A)
+        .and_then(|l| attr(l, "noChangeAspect"))
+        .map(str::to_owned);
+    let have_on = matches!(have.as_deref(), Some("1") | Some("true"));
+    let have_off = matches!(have.as_deref(), Some("0") | Some("false"));
+    if want == have_on && (want || have_off || (have.is_none() && !is_picture)) {
+        return;
+    }
+    if child_index(c_nv_el, locks, ns::A).is_none() {
+        c_nv_el
+            .children
+            .insert(0, Node::Element(elem(ns::A, locks)));
+    }
+    let Some(lock_el) = child_mut(c_nv_el, locks, ns::A) else {
+        return;
+    };
+    if want {
+        set_attr(lock_el, "noChangeAspect", "1");
+    } else if is_picture {
+        set_attr(lock_el, "noChangeAspect", "0");
+    } else {
+        remove_attr(lock_el, "noChangeAspect");
+    }
 }
 
 /// Whether `a:xfrm/@flipH` or `@flipV` reads as `want` (`1` and `true` are set; absent or `0` is not).

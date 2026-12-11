@@ -24,10 +24,10 @@ mod session_calc;
 pub mod signature;
 mod stale_mark;
 
-pub use cell_editor::CellEditor;
+pub use cell_editor::{CellEditor, EditorMode};
 pub use commands::{
     pressed_commands, SelectionTarget, FORMAT_APPLY_PREFIX, HOME_CELLS_REFUSAL_CODES,
-    MERGE_CONFIRM_SUFFIX, NUMBER_FORMAT_PREFIX,
+    MERGE_CONFIRM_SUFFIX, NUMBER_FORMAT_PREFIX, PAGE_LAYOUT_COMMANDS,
 };
 pub use formula_bar::{formula_bar_html, FormulaBarView};
 pub use input_text::{cell_input_text, cell_inputs_block};

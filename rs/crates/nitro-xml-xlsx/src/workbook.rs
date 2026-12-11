@@ -201,7 +201,7 @@ pub(crate) fn parse_workbook_part(xml: &str) -> Result<WorkbookPart, String> {
 }
 
 /// Match `/^(?:'(?:[^']|'')+'|[^!,]+)!([$A-Z0-9:]+)$/i` and return the range capture.
-fn match_print_area_formula(formula: &str) -> Option<&str> {
+pub(crate) fn match_print_area_formula(formula: &str) -> Option<&str> {
     let trimmed = formula.trim();
     let bang = trimmed.rfind('!')?;
     let sheet = &trimmed[..bang];
@@ -560,6 +560,7 @@ pub(crate) fn stub_worksheet(stub: &SheetStub) -> crate::model::ActiveWorksheet 
         tables: Vec::new(),
         dimension: None,
         ignored_errors: Vec::new(),
+        page_layout: Default::default(),
     }
 }
 

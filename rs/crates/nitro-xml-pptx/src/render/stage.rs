@@ -10,6 +10,7 @@ use super::placeholder;
 use super::placeholder_prompt;
 use super::selection;
 use crate::presentation::Slide;
+use crate::slide::DumpElement;
 
 const STAGE_ROOT_ID: u32 = 1;
 /// Flex item that gives the scaled slide its real layout size, desk margin and auto-centring.
@@ -21,11 +22,13 @@ const OVERLAY_LAYER_ID: u32 = 0x7fff_ffe0;
 /// ids of every other node the same as in a frame without a drag.
 const LIVE_WRAPPER_BASE: u32 = 0x7fff_f000;
 
+#[allow(clippy::too_many_arguments)]
 pub fn paint_slide_stage<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     slide: &Slide,
     selected: &[String],
     live: &[selection::SelectionBox],
+    copy: bool,
     chrome: selection::Chrome,
     guides: &[selection::Guide],
     marquee: Option<(f64, f64, f64, f64)>,
@@ -56,45 +59,19 @@ pub fn paint_slide_stage<I: StringIntern>(
     for (i, el) in slide.elements.iter().enumerate() {
         // A shape mid-drag is painted as usual inside a zero-size wrapper that carries the preview
         // transform; the commit repaints it at its new geometry without the wrapper in the same frame.
-        let live_box = live.iter().find(|l| l.id == el.id);
-        // A line is repainted at the live geometry: a scale preview cannot turn it onto another corner (flips).
-        if let Some(l) = live_box.filter(|l| l.end_point_handles) {
-            let mut moved = el.clone();
-            moved.x = l.x;
-            moved.y = l.y;
-            moved.width = l.width;
-            moved.height = l.height;
-            moved.rotation = Some(l.rotation);
-            moved.flip_horizontal = l.flip_horizontal;
-            moved.flip_vertical = l.flip_vertical;
-            paint_element(ctx, &moved, STAGE_ROOT_ID);
-            continue;
-        }
-        let preview = live_box
-            .and_then(|l| selection::preview_transform(&selection::SelectionBox::of(el), l));
-        let Some(matrix) = preview else {
-            paint_element(ctx, el, STAGE_ROOT_ID);
-            continue;
-        };
-        let wrapper = LIVE_WRAPPER_BASE + i as u32;
-        let div = ctx.intern.intern("div");
-        ctx.buffer.create_element(wrapper, div, STAGE_ROOT_ID);
-        set_attr(ctx, wrapper, "data-pptx-live", &el.id);
-        for (prop, val) in [
-            ("position", "absolute"),
-            ("left", "0"),
-            ("top", "0"),
-            ("width", "0"),
-            ("height", "0"),
-            ("transform-origin", "0 0"),
-            ("transform", matrix.as_str()),
-        ] {
-            set_style(ctx, wrapper, prop, val);
-        }
-        paint_element(ctx, el, wrapper);
+        // A copy drag leaves the shape alone: its copies are painted after everything else (below).
+        let live_box = live.iter().find(|l| l.id == el.id).filter(|_| !copy);
+        paint_live(ctx, el, i, live_box);
     }
     for (i, kind) in slide.other_kinds.iter().enumerate() {
         placeholder::paint_other_kind(ctx, kind, i, STAGE_ROOT_ID, ctx.canvas_w, ctx.canvas_h);
+    }
+    if copy {
+        for (i, el) in slide.elements.iter().enumerate() {
+            if let Some(l) = live.iter().find(|l| l.id == el.id) {
+                paint_live(ctx, el, i, Some(l));
+            }
+        }
     }
     let prompts = chrome.prompts && placeholder_prompt::any(slide);
     if selected.is_empty() && guides.is_empty() && marquee.is_none() && !prompts {
@@ -124,6 +101,50 @@ pub fn paint_slide_stage<I: StringIntern>(
     if let Some(m) = marquee {
         selection::paint_marquee(ctx, OVERLAY_LAYER_ID, m);
     }
+}
+
+/// Paint top-level element `el` (the `index`th of the slide) at its live drag geometry `live`, or as it is.
+fn paint_live<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    el: &DumpElement,
+    index: usize,
+    live: Option<&selection::SelectionBox>,
+) {
+    // A line is repainted at the live geometry: a scale preview cannot turn it onto another corner (flips).
+    if let Some(l) = live.filter(|l| l.end_point_handles) {
+        let mut moved = el.clone();
+        moved.x = l.x;
+        moved.y = l.y;
+        moved.width = l.width;
+        moved.height = l.height;
+        moved.rotation = Some(l.rotation);
+        moved.flip_horizontal = l.flip_horizontal;
+        moved.flip_vertical = l.flip_vertical;
+        paint_element(ctx, &moved, STAGE_ROOT_ID);
+        return;
+    }
+    let preview =
+        live.and_then(|l| selection::preview_transform(&selection::SelectionBox::of(el), l));
+    let Some(matrix) = preview else {
+        paint_element(ctx, el, STAGE_ROOT_ID);
+        return;
+    };
+    let wrapper = LIVE_WRAPPER_BASE + index as u32;
+    let div = ctx.intern.intern("div");
+    ctx.buffer.create_element(wrapper, div, STAGE_ROOT_ID);
+    set_attr(ctx, wrapper, "data-pptx-live", &el.id);
+    for (prop, val) in [
+        ("position", "absolute"),
+        ("left", "0"),
+        ("top", "0"),
+        ("width", "0"),
+        ("height", "0"),
+        ("transform-origin", "0 0"),
+        ("transform", matrix.as_str()),
+    ] {
+        set_style(ctx, wrapper, prop, val);
+    }
+    paint_element(ctx, el, wrapper);
 }
 
 /// "Slide 3 of 12, Quarterly results": position first, then the title placeholder's text. A deck

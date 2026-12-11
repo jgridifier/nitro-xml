@@ -12,6 +12,8 @@ const SHOWN = {
   height: { read: (d) => d.pfh, show: (v) => `${v}"`, command: "format.height" },
   width: { read: (d) => d.pfw, show: (v) => `${v}"`, command: "format.width" },
   rotation: { read: (d) => d.pfr, show: (v) => `${v}°`, command: "format.rotation" },
+  // Excel's Page Layout > Scale: the active sheet's print scale, from the setup on its tab (`data-pl`); off while Width or Height fit the page.
+  scale: { page: (s) => s.s, show: (v) => `${v}%`, command: "page.scale", sep: ":", min: 10, max: 400, step: 5, off: (s) => s.fw > 0 || s.fh > 0 || s.s == null },
 };
 
 /**
@@ -20,9 +22,19 @@ const SHOWN = {
  */
 export function attachSizeBoxes(o) {
   const inputs = () => [...o.root.querySelectorAll("input.szi")];
+  /** The sheet's print setup (`data-pl` on the active sheet tab); null before the chrome has one. */
+  const pageState = () => {
+    const text = o.ch()?.querySelector('.t button[aria-current="true"]')?.dataset.pl;
+    return text ? JSON.parse(text) : null;
+  };
   const raw = (input) => {
+    const box = SHOWN[input.dataset.sz];
+    if (box.page) {
+      const s = pageState();
+      return s && box.page(s) != null ? String(box.page(s)) : "";
+    }
     const s = o.ch() && o.ch().querySelector("[data-pformat]");
-    return s ? SHOWN[input.dataset.sz].read(s.dataset) || "" : "";
+    return s ? box.read(s.dataset) || "" : "";
   };
   /** What the box shows for the selection now. */
   const shown = (input) => {
@@ -54,10 +66,19 @@ export function attachSizeBoxes(o) {
     const text = input.value.trim();
     // Nothing typed, or the value already shown: nothing to ask of the engine.
     if (!text || text === shown(input)) return revert(input);
-    send(input, `${SHOWN[input.dataset.sz].command}=${text}`);
+    const box = SHOWN[input.dataset.sz];
+    send(input, `${box.command}${box.sep ?? "="}${text}`);
   };
   const step = (input, dir) => {
     if (input.disabled || input.dataset.pending) return;
+    const box = SHOWN[input.dataset.sz];
+    if (box.page) {
+      // A step stops at the ends of the range the engine accepts, rather than asking for a value it would refuse.
+      const now = Number(raw(input));
+      const next = now + dir * box.step;
+      if (!raw(input) || !Number.isFinite(now) || next < box.min || next > box.max) return;
+      return send(input, `${box.command}${box.sep}${next}`);
+    }
     if (input.dataset.sz === "rotation") {
       // A turn needs a starting angle: with the shapes at different angles the box is blank and there is none.
       const now = Number(raw(input));
@@ -98,6 +119,11 @@ export function attachSizeBoxes(o) {
     /** Show the selection's values (not while the user is typing in the box), and follow each box's enabled state. */
     sync() {
       for (const input of inputs()) {
+        const box = SHOWN[input.dataset.sz];
+        if (box.off) {
+          const s = pageState();
+          input.disabled = !s || box.off(s);
+        }
         if (!typing(input)) revert(input);
         for (const b of o.root.querySelectorAll(`button.szb[data-sz="${input.dataset.sz}"]`)) b.disabled = input.disabled;
       }

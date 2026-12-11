@@ -980,6 +980,40 @@ impl Handle {
             }
             return Ok(p.to_string());
         }
+        if op == "host-font-advances" {
+            // The advances (CSS px, U+0020..U+007E, per font size) the browser lays the grid's Calibri text out with,
+            // measured in the page by the host, so AutoFit Row Height counts the lines the browser really wraps to (#1262).
+            let bad = |m: String| JsValue::from(OoxmlError::with_code("bad_argument", m));
+            let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(e.to_string()))?;
+            let list = |e: &serde_json::Value, key: &str| -> Result<Vec<f64>, JsValue> {
+                e.get(key)
+                    .and_then(|t| t.as_array())
+                    .ok_or_else(|| bad(format!("host-font-advances needs a `{key}` array")))?
+                    .iter()
+                    .map(|n| {
+                        n.as_f64()
+                            .ok_or_else(|| bad(format!("`{key}` holds {n}, not an advance")))
+                    })
+                    .collect()
+            };
+            let mut sizes = Vec::new();
+            for e in v
+                .get("sizes")
+                .and_then(|s| s.as_array())
+                .ok_or_else(|| bad("host-font-advances needs a `sizes` array".into()))?
+            {
+                sizes.push(nitro_xml_xlsx::edit::wrap_metrics::MeasuredSize {
+                    px: e
+                        .get("px")
+                        .and_then(|p| p.as_f64())
+                        .ok_or_else(|| bad("a size needs `px`".into()))?,
+                    regular: list(e, "regular")?,
+                    bold: list(e, "bold")?,
+                });
+            }
+            nitro_xml_xlsx::edit::wrap_metrics::set_measured_advances(&sizes).map_err(bad)?;
+            return Ok("{}".into());
+        }
         if op == "host-column-text" {
             // Header AutoFit (#629): `sheet<TAB>col` -> `{"texts":[...]}` of displayed cell text.
             let Some(x) = self.xlsx.as_ref() else {
@@ -2390,6 +2424,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::editor::HOME_CELLS_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::page_layout::PAGE_LAYOUT_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -2515,6 +2550,7 @@ impl Handle {
             self.shell.set_view_hidden((!grid, !heads));
             self.shell.set_view_extra(xlsx.active_view_extra());
             self.shell.set_view_frozen(xlsx.active_view_frozen());
+            self.shell.set_page_layout(xlsx.active_page_layout());
         }
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
@@ -3891,7 +3927,10 @@ impl Handle {
                         )));
                     }
                     // Home > Format's sizes and Hide & Unhide: a refusal is an error the host hears, never dropped.
-                    Err(e) if id.starts_with("format.") => return Err(xlsx_edit_error(e)),
+                    // So is a Page Layout refusal (a scale out of range, print titles that are not whole rows).
+                    Err(e) if id.starts_with("format.") || id.starts_with("page.") => {
+                        return Err(xlsx_edit_error(e))
+                    }
                     // F4 ran a command again and Excel would refuse it here: the loader reports it, never swallows it.
                     Err(e) if id == nitro_xml_xlsx::editor::REPEAT_ID => match pivot_refusal(&e) {
                         Some(r) => refusal = Some(r),

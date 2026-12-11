@@ -159,8 +159,9 @@ impl XlsxHost {
 
     /// Load every worksheet so cell edits can address any sheet index.
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
-        let workbook = load_workbook_meta(bytes)?;
+        let mut workbook = load_workbook_meta(bytes)?;
         let parsed = parse_all_worksheets(bytes, &workbook)?;
+        crate::page_layout::unlift_print_areas(&mut workbook);
         let mut sheets: Vec<ActiveWorksheet> = parsed
             .into_iter()
             .enumerate()
@@ -195,6 +196,7 @@ impl XlsxHost {
                         tables: Vec::new(),
                         dimension: None,
                         ignored_errors: Vec::new(),
+                        page_layout: Default::default(),
                     }
                 })
             })
@@ -243,13 +245,14 @@ impl XlsxHost {
 
     /// Edit host from an already-materialised workbook + worksheets (lazy soft-share path).
     pub fn from_parts(
-        workbook: WorkbookSlice,
+        mut workbook: WorkbookSlice,
         sheets: Vec<ActiveWorksheet>,
     ) -> Result<Self, String> {
         let mut sheets = sheets;
         for sheet in &mut sheets {
             sheet.ensure_cell_pos();
         }
+        crate::page_layout::unlift_print_areas(&mut workbook);
         Ok(Self {
             workbook,
             sheets,
@@ -1307,6 +1310,7 @@ impl XlsxHost {
                     }).collect::<Vec<_>>(),
                     "merges": sh.merges.iter().map(CellRange::to_json).collect::<Vec<_>>(),
                     "view": view_to_snap(&sh.view),
+                    "pageLayout": sh.page_layout.to_snap(),
                     "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
                     "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
@@ -1468,6 +1472,7 @@ impl XlsxHost {
                     tables: Vec::new(),
                     dimension: None,
                     ignored_errors: Vec::new(),
+                    page_layout: Default::default(),
                 }
             };
             // `state_json` writes every key below for every sheet (null where a value is optional).
@@ -1505,6 +1510,8 @@ impl XlsxHost {
                 .map(cell_range_from_json)
                 .collect::<Result<Vec<_>, _>>()?;
             ws.view = view_from_snap(req(sheet_v, "view")?)?;
+            ws.page_layout = crate::page_layout::PageLayout::from_snap(req(sheet_v, "pageLayout")?)
+                .map_err(|e| format!("snapshot sheet {i}: {e}"))?;
             ws.hyperlinks = req_array(sheet_v, "hyperlinks")?
                 .iter()
                 .map(hyperlink_from_snap)

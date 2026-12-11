@@ -8,6 +8,27 @@ use super::formula_refs;
 use crate::address::{format_address, MAX_COL, MAX_ROW};
 use crate::model::{CellAddress, CellRange};
 
+/// Excel's status-bar mode for the cell editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorMode {
+    Ready,
+    Enter,
+    Edit,
+    Point,
+}
+
+impl EditorMode {
+    /// The word the status bar shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::Enter => "Enter",
+            Self::Edit => "Edit",
+            Self::Point => "Point",
+        }
+    }
+}
+
 /// One cell's edit session, shared by the formula bar and the in-cell overlay.
 #[derive(Debug, Clone, Default)]
 pub struct CellEditor {
@@ -129,6 +150,23 @@ impl CellEditor {
 
     pub fn in_edit_mode(&self) -> bool {
         self.edit_mode
+    }
+
+    /// The mode Excel names at the left of its status bar: Ready (no edit), Enter (typing replaced the cell), Edit
+    /// (F2, a double click, the formula bar) and Point (a formula whose caret sits on the reference a click or arrow
+    /// just inserted).
+    pub fn mode(&self) -> EditorMode {
+        if !self.editing {
+            return EditorMode::Ready;
+        }
+        let pointing = self
+            .point
+            .is_some_and(|p| self.focus == p.end && self.anchor == p.end);
+        match (self.edit_mode, pointing) {
+            (true, _) => EditorMode::Edit,
+            (false, true) => EditorMode::Point,
+            (false, false) => EditorMode::Enter,
+        }
     }
 
     /// F2 while editing: switch between Edit mode (arrows move the caret) and Enter / Point mode.
@@ -340,6 +378,24 @@ mod tests {
         let mut c = CellEditor::default();
         c.begin(0, 20, 20, text.to_owned(), false);
         c
+    }
+
+    #[test]
+    fn catches_status_bar_mode_stuck_on_enter_or_edit_while_pointing_or_after_the_edit_ends() {
+        // Catches: the status bar saying Enter while a click or arrow has just inserted a reference (Point), saying Point
+        // once the caret leaves that reference or typing resumes, F2 not switching Enter and Edit, and a finished edit
+        // not going back to Ready.
+        let mut c = editing("=SUM(");
+        assert_eq!(c.mode(), EditorMode::Enter);
+        assert!(c.point_arrow(-1, 0, false));
+        assert_eq!(c.mode(), EditorMode::Point);
+        c.set_buffer("=SUM(U20+".to_owned(), 9, 9);
+        assert_eq!(c.mode(), EditorMode::Enter, "typing an operator ends Point");
+        c.toggle_edit_mode();
+        assert_eq!(c.mode(), EditorMode::Edit);
+        c.cancel();
+        assert_eq!(c.mode(), EditorMode::Ready);
+        assert_eq!(CellEditor::default().mode().label(), "Ready");
     }
 
     #[test]

@@ -24,22 +24,53 @@ export function attach(el) {
   const ac = new AbortController();
   const on = (target, type, fn, capture) => target.addEventListener(type, fn, { capture, signal: ac.signal });
   let pressed = false;
+  let moving = false;
   let last = [0, 0];
   const end = () => {
-    pressed = false;
+    pressed = moving = false;
     v.style.cursor = "";
   };
+  // Ctrl (Option on a Mac) held while a shape is dragged copies it, so the pointer wears the "+" cursor.
+  const copies = (e) => e.ctrlKey || (el._nxMacModifier === 16 && e.altKey);
+  const cursor = (e) => { if (moving) v.style.cursor = copies(e) ? "copy" : "move"; };
   on(v, "pointerdown", (e) => {
     if (e.button !== 0) return;
     pressed = true;
+    moving = false;
     last = [e.clientX, e.clientY];
     // Pointer capture keeps the pointer over `.v`, so the cursor of the thing grabbed is set there.
     const t = e.target.closest && e.target.closest(".pptx-handle, [data-element-id]");
     if (!t) return;
     const handle = t.classList.contains("pptx-handle");
+    moving = !handle;
     v.style.cursor = handle && t.dataset.handle === "rot" ? "grabbing" : handle ? getComputedStyle(t).cursor : "move";
+    cursor(e);
   }, true);
-  on(v, "pointermove", (e) => { last = [e.clientX, e.clientY]; }, true);
+  on(v, "pointermove", (e) => { last = [e.clientX, e.clientY]; cursor(e); }, true);
+  // The engine reads Ctrl, Alt and Shift off pointer events, so a modifier pressed or released with the mouse still is
+  // sent as a move at the last position: the copy preview (or the centre resize) follows at once, not on the next move.
+  const modifier = (e) => {
+    if (!pressed || e.repeat || !el._d || !/^(Control|Alt|Meta|Shift)$/.test(e.key)) return;
+    const r = el._pr();
+    el._d.pushEvent({
+      kind: EventKind.Pointer,
+      time_ms: performance.now(),
+      x: last[0] - r.left,
+      y: last[1] - r.top,
+      type: 1,
+      button: 0,
+      buttons: 1,
+      mods: el._nxMacModifier | 0,
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      metaKey: e.metaKey,
+    });
+    cursor(e);
+    el._tick();
+  };
+  on(sr, "keydown", modifier, true);
+  on(sr, "keyup", modifier, true);
   on(v, "pointerup", end, true);
   on(v, "pointercancel", end, true);
   on(v, "lostpointercapture", end, true);

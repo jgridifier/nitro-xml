@@ -158,6 +158,35 @@ impl PptxEditor {
         Ok(())
     }
 
+    /// One history step: copy each shape of `placements` (id, new left, new top) on the active slide, leaving the
+    /// originals where they are, and select the copies (Ctrl+drag). Returns the copies' ids.
+    pub fn duplicate_shapes_at(
+        &mut self,
+        placements: &[(String, f64, f64)],
+    ) -> Result<Vec<String>, EditError> {
+        if self.read_only || !self.commands.registry.is_enabled("duplicateShape") {
+            return Err(EditError::unsupported("home.duplicate"));
+        }
+        if placements.is_empty() {
+            return Err(EditError::Other {
+                message: "duplicateShapesAt needs at least one shape".into(),
+            });
+        }
+        let slide = self.selection.slide_index;
+        let sources: Vec<(String, Option<(f64, f64)>)> = placements
+            .iter()
+            .map(|(id, x, y)| (id.clone(), Some((*x, *y))))
+            .collect();
+        let (copies, _) = self.session.run(
+            "home.duplicate",
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| commands::duplicate_into(host, slide, &sources),
+        )?;
+        self.selection.select(copies.clone());
+        Ok(copies)
+    }
+
     /// Remove `id` when it is an empty text box (nothing typed into a fresh Insert > Text Box).
     /// A box whose insert is the newest history step is undone and dropped from redo, so the
     /// insert leaves no trace; otherwise the removal is its own undo step. Returns whether it went.

@@ -1316,41 +1316,13 @@ impl PptxCommandSurface {
                 // Every selected shape is copied in one history step; the copies become the selection.
                 let slide = selection.slide_index;
                 let ids = selection.element_ids.clone();
+                let sources: Vec<(String, Option<(f64, f64)>)> =
+                    ids.into_iter().map(|id| (id, None)).collect();
                 let (copies, _) = session.run(
                     "home.duplicate",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
-                    |host| -> Result<Vec<String>, EditError> {
-                        let mut copies = Vec::with_capacity(ids.len());
-                        let group = host
-                            .new_copy_group(slide)
-                            .map_err(|message| EditError::Other { message })?;
-                        for id in &ids {
-                            let new_id = {
-                                let slide_ref = host
-                                    .slide(slide)
-                                    .map_err(|message| EditError::Other { message })?;
-                                crate::edit::host::unused_element_id(
-                                    &slide_ref.elements,
-                                    &format!("dup-{id}"),
-                                )
-                            };
-                            host.duplicate_shape_in(slide, Some(id), None, Some(&new_id), group)
-                                .map_err(|message| EditError::Other { message })?;
-                            // The scripted `duplicateShape` op shares the source node (the upstream
-                            // quirk the differential pins); the editor's copy gets its own XML node,
-                            // or a saved copy would repeat the source's shape id.
-                            if let Some(copy) = host
-                                .slide_mut(slide)
-                                .ok()
-                                .and_then(|s| s.elements.iter_mut().find(|e| e.id == new_id))
-                            {
-                                copy.clone_xml = copy.xml_share_of.is_some();
-                            }
-                            copies.push(new_id);
-                        }
-                        Ok(copies)
-                    },
+                    |host| duplicate_into(host, slide, &sources),
                 )?;
                 selection.select(copies);
                 Ok(())
@@ -3267,6 +3239,50 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "patchShapeGeometry" => ChangeKind::Structure,
         _ => ChangeKind::Other,
     }
+}
+
+/// Copy each of `sources` (shape id, and where the copy's top-left goes: `None` keeps the duplicate nudge) inside
+/// the caller's undo step. Returns the new ids in the order of `sources`.
+pub(crate) fn duplicate_into(
+    host: &mut PptxHost,
+    slide: u32,
+    sources: &[(String, Option<(f64, f64)>)],
+) -> Result<Vec<String>, EditError> {
+    let other = |message: String| EditError::Other { message };
+    let mut copies = Vec::with_capacity(sources.len());
+    let group = host.new_copy_group(slide).map_err(other)?;
+    for (id, at) in sources {
+        let new_id = {
+            let slide_ref = host.slide(slide).map_err(other)?;
+            crate::edit::host::unused_element_id(&slide_ref.elements, &format!("dup-{id}"))
+        };
+        host.duplicate_shape_in(slide, Some(id), None, Some(&new_id), group)
+            .map_err(other)?;
+        // The scripted `duplicateShape` op shares the source node (the upstream quirk the differential pins); the
+        // editor's copy gets its own XML node, or a saved copy would repeat the source's shape id.
+        if let Some(copy) = host
+            .slide_mut(slide)
+            .ok()
+            .and_then(|s| s.elements.iter_mut().find(|e| e.id == new_id))
+        {
+            copy.clone_xml = copy.xml_share_of.is_some();
+        }
+        if let Some((x, y)) = *at {
+            host.patch_geometry(
+                slide,
+                Some(&new_id),
+                None,
+                GeometryPatch {
+                    x: Some(x),
+                    y: Some(y),
+                    ..GeometryPatch::default()
+                },
+            )
+            .map_err(other)?;
+        }
+        copies.push(new_id);
+    }
+    Ok(copies)
 }
 
 /// Fill slideIndex / elementId from selection when the API caller omitted them.

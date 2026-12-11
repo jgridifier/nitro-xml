@@ -91,6 +91,8 @@ pub struct SlidePaintViewport {
     pub selected_ids: Vec<String>,
     /// Geometry overrides for shapes mid-drag; the outline follows, the shape repaints on commit.
     pub live: Vec<SelectionBox>,
+    /// `live` is where copies are going (Ctrl+drag): the shapes stay where they are and a copy follows the pointer.
+    pub copy: bool,
     /// Smart guides for the shape drag in progress.
     pub guides: Vec<Guide>,
     /// Rubber band of a marquee drag: `(x, y, width, height)` in slide pixels.
@@ -116,6 +118,7 @@ impl Default for SlidePaintViewport {
             viewport_h: 600,
             selected_ids: Vec::new(),
             live: Vec::new(),
+            copy: false,
             guides: Vec::new(),
             marquee: None,
             handles: false,
@@ -231,6 +234,7 @@ pub fn paint_slide_frame<I: StringIntern>(
             slide,
             &viewport.selected_ids,
             &viewport.live,
+            viewport.copy,
             selection::Chrome {
                 handles: viewport.handles,
                 text_edit: viewport.text_edit,

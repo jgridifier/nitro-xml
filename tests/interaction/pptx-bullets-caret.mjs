@@ -147,6 +147,22 @@ try {
 		await page.context().close();
 	}
 
+	// ---- Enter at the end of a bulleted line: the new empty paragraph shows its marker while it is edited ----
+	{
+		const page = await open();
+		await bulleted(page);
+		await page.keyboard.press('End');
+		await until(page, () => caret(page), (c) => c === START + LINE.length, 'End before the Enter at the line end');
+		await page.keyboard.press('Enter');
+		// Catches: an empty bulleted paragraph painting no marker while it is edited, so after Enter the new bullet is invisible.
+		const empties = () => page.evaluate(() => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')]
+			.filter((p) => p.querySelector('[data-pptx-bullet-marker]') && p.textContent.replace(p.querySelector('[data-pptx-bullet-marker]').textContent, '').trim() === '').length);
+		const shown = await until(page, empties, (n) => n >= 1, 'the empty bulleted paragraph paints its marker');
+		check('empty-marker-shown', shown >= 1, `no painted marker on the empty paragraph after Enter at the line end (${shown})`);
+		check('empty-marker-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
 	// ---- Enter mid-line in a numbered paragraph: the new paragraph is numbered by its place, nothing is saved as text ----
 	{
 		const page = await open();

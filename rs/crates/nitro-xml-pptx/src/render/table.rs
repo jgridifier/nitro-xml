@@ -26,14 +26,19 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     );
     set_style(ctx, id, "overflow", "hidden");
     if let Some(data) = &el.table_data {
-        paint_grid(ctx, id, data);
+        paint_grid(ctx, id, &el.id, data);
     } else {
         paint_row_count_fallback(ctx, id, el.table_row_count.unwrap_or(1));
     }
     ctx.view_ir.push_painted("table", el, None);
 }
 
-fn paint_grid<I: StringIntern>(ctx: &mut PaintContext<'_, I>, parent: u32, data: &TableData) {
+fn paint_grid<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    parent: u32,
+    table_id: &str,
+    data: &TableData,
+) {
     let table = create_child(ctx, parent, "table");
     set_style(ctx, table, "width", "100%");
     set_style(ctx, table, "height", "100%");
@@ -108,7 +113,10 @@ fn paint_grid<I: StringIntern>(ctx: &mut PaintContext<'_, I>, parent: u32, data:
                 }
             }
             apply_cell_style(ctx, td, &cell.rich.style);
-            append_cell_text(ctx, td, cell);
+            // The cell with the caret shows the marker of an empty bulleted paragraph (a cell id is `<table>#<row>,<col>`).
+            let edited = !cell.rich.edit_markers.is_empty()
+                && ctx.is_text_edited(&format!("{table_id}#{row_index},{cell_index}"));
+            append_cell_text(ctx, td, cell, edited);
         }
     }
 }
@@ -160,8 +168,14 @@ fn append_cell_text<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     td: u32,
     cell: &crate::table::TableCell,
+    edited: bool,
 ) {
-    if let Some(blocks) = crate::table_cell_text::paragraph_blocks(&cell.rich, &cell.text) {
+    let blocks = if edited {
+        crate::table_cell_text::paragraph_blocks_while_edited(&cell.rich, &cell.text)
+    } else {
+        crate::table_cell_text::paragraph_blocks(&cell.rich, &cell.text)
+    };
+    if let Some(blocks) = blocks {
         for block in blocks {
             let div = create_child(ctx, td, "div");
             set_attr(ctx, div, "class", "pptxv-table-para");

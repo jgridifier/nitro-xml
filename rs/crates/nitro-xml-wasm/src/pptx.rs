@@ -431,6 +431,7 @@ impl PptxState {
             marquee: self.marquee_box(),
             handles: self.interactive && !self.presenting,
             text_edit: self.text_edit,
+            text_caret_id: self.text_caret.as_ref().map(|c| c.shape_id.clone()),
             prompts: self.interactive && !self.presenting,
             margin: self.margin(),
         }

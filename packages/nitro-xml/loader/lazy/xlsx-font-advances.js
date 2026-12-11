@@ -46,22 +46,84 @@ function measure(root) {
   }
 }
 
+// The page's font set changes after the table was measured (a web face finishing its load, or the host's own font loading in
+// load-fonts.js), so the table is measured again and sent when it differs from the last one this document was given.
+// `el._nxFontAdvancesPasses` counts finished measure passes, `el._nxFontAdvancesSends` the tables handed to the engine and
+// `el._nxFontAdvancesBusy` says a pass is running: the tests wait on and read them.
 export function attach(el) {
-  if (el._nxFontAdvances) return;
-  el._nxFontAdvances = 1;
-  const send = async () => {
+  if (el._nxFontAdvancesOff) return;
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  let lastSent = null; // { doc, body } of the table the engine holds
+  let frame = 0;
+  let busy = false;
+  let again = false;
+  let wrappedDoc = null;
+  const stop = () => {
+    listeners.abort();
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0;
+    el._nxFontAdvancesOff = null;
+  };
+  const pass = async () => {
     try {
       const d = el.document; // none before a document is open: the load events send it then
       if (!d) return;
       // An element that is not rendered (display:none) has no layout to measure: the next load event tries again.
       const body = JSON.stringify(measure(el.shadowRoot));
+      // A new document may bring a new engine (worker), which has no table yet: the last-sent table is per document.
+      if (lastSent && lastSent.doc === d && lastSent.body === body) return;
       if (!d._worker || typeof d._request !== 'function') await d.shellAction('host-font-advances', body);
       else await d._request('sa', () => d._worker.postMessage({ type: 'sa', op: 'host-font-advances', arg: body }));
+      lastSent = { doc: d, body }; // a refused or failed send is not remembered: the next event tries again
+      el._nxFontAdvancesSends = (el._nxFontAdvancesSends || 0) + 1;
     } catch (err) {
       el._emitError(err);
+    } finally {
+      el._nxFontAdvancesPasses = (el._nxFontAdvancesPasses || 0) + 1;
     }
   };
-  // A new document may bring a new engine (worker), so the table is sent again after every load.
-  for (const ev of ['nitro-load', 'nitro-first-paint']) el.addEventListener(ev, send);
-  send();
+  // One pass at a time; a request that arrives during a pass runs one more after it.
+  const run = async () => {
+    if (busy) {
+      again = true;
+      return;
+    }
+    busy = el._nxFontAdvancesBusy = true;
+    try {
+      do {
+        again = false;
+        await pass();
+      } while (again);
+    } finally {
+      busy = el._nxFontAdvancesBusy = false;
+    }
+  };
+  const onOpen = () => {
+    const d = el.document;
+    // Disconnecting the element disposes its document: that is when the page-level listeners go.
+    if (d && d !== wrappedDoc && typeof d.dispose === 'function') {
+      wrappedDoc = d;
+      const dispose = d.dispose;
+      d.dispose = function (...args) {
+        if (!el.isConnected) stop();
+        return dispose.apply(this, args);
+      };
+    }
+    run();
+  };
+  // Several faces finishing in a burst fire several events; they share the one pass of the next frame.
+  const onFontsChanged = () => {
+    if (!el.isConnected) return stop();
+    if (!frame)
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        run();
+      });
+  };
+  for (const ev of ['nitro-load', 'nitro-first-paint']) el.addEventListener(ev, onOpen, { signal });
+  document.fonts?.addEventListener('loadingdone', onFontsChanged, { signal });
+  document.addEventListener('nitro-host-fonts-loaded', onFontsChanged, { signal });
+  el._nxFontAdvancesOff = stop;
+  onOpen();
 }

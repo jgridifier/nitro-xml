@@ -150,6 +150,12 @@ function rowLabel(px) {
   return `Height: ${pt.toFixed(2)}pt (${Math.round(px)}px)`;
 }
 
+// The grid paints sheet pixels times the zoom; the pointer and the painted header are in screen px, the file in sheet px.
+function zoomFactor(el) {
+  const z = el.document?._position?.zoom;
+  return z > 0 ? z / 100 : 1;
+}
+
 function activeSheet(el) {
   return el.document?._position?.sheet ?? 0;
 }
@@ -205,7 +211,8 @@ export function attach(el) {
         else drag.guide.style.top = e.clientY + 'px';
       }
       if (drag.tip) {
-        const lbl = drag.kind === 'col' ? colLabel(newPx) : rowLabel(newPx);
+        const sheetPx = newPx / drag.zoom;
+        const lbl = drag.kind === 'col' ? colLabel(sheetPx) : rowLabel(sheetPx);
         drag.tip.textContent = lbl;
         if (drag.kind === 'col') drag.tip.style.left = (e.clientX + 8) + 'px';
         else drag.tip.style.top = (e.clientY + 4) + 'px';
@@ -252,7 +259,8 @@ export function attach(el) {
     lastPress = second ? null : { kind: hover.kind, index: hover.index, t: e.timeStamp, x: e.clientX, y: e.clientY, lines };
     const startClient = isCol ? e.clientX : e.clientY;
     const guide = makeGuide(isCol, startClient);
-    const tip = makeTip(isCol, startClient, isCol ? colLabel(startPx) : rowLabel(startPx));
+    const zoom = zoomFactor(el);
+    const tip = makeTip(isCol, startClient, isCol ? colLabel(startPx / zoom) : rowLabel(startPx / zoom));
     drag = {
       kind: hover.kind,
       index: hover.index,
@@ -260,6 +268,7 @@ export function attach(el) {
       second,
       startClient,
       startPx,
+      zoom,
       curPx: startPx,
       guide,
       tip,
@@ -285,8 +294,8 @@ export function attach(el) {
     e.stopPropagation();
     const d = drag;
     endDrag(v);
-    const px = Math.round(d.curPx);
-    if (px === Math.round(d.startPx)) {
+    const px = Math.round(d.curPx / d.zoom); // sheet px: the file does not know the zoom
+    if (px === Math.round(d.startPx / d.zoom)) {
       // A plain press is not an edit; the second press of a double-click is AutoFit. The browser's own dblclick is
       // not relied on: it is not dispatched when the header under the press is re-rendered between press and release.
       if (d.second) {

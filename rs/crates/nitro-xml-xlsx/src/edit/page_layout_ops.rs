@@ -7,7 +7,8 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::Value;
 
 use crate::page_layout::{
-    parse_print_area, parse_title_rows, refused, set_print_area, set_title_rows, LayoutPatch,
+    parse_print_area, parse_title_span, refused, set_print_area, set_titles, Axis, LayoutPatch,
+    TitleEdit,
 };
 
 use super::cells::host_mut;
@@ -88,11 +89,26 @@ pub fn register_page_layout_commands(registry: &mut CommandRegistry) {
             let h = host_mut(host)?;
             let index = sheet_arg(h, args, "setPrintTitles")?;
             let sheets = sheet_names(h);
-            let rows = match text_or_null(args, "rows", "print_titles_invalid")? {
-                Some(text) => Some(parse_title_rows(text, &sheets[index as usize])?),
-                None => None,
+            // A field that is absent stays as the file has it; null clears it; text sets it.
+            let field = |key: &str, want: Axis| -> Result<TitleEdit, EditError> {
+                if args.get(key).is_none() {
+                    return Ok(TitleEdit::Keep);
+                }
+                Ok(match text_or_null(args, key, "print_titles_invalid")? {
+                    Some(text) => {
+                        TitleEdit::Set(parse_title_span(text, &sheets[index as usize], want)?)
+                    }
+                    None => TitleEdit::Clear,
+                })
             };
-            set_title_rows(&mut h.workbook.defined_names, &sheets, index, rows)?;
+            let (rows, cols) = (field("rows", Axis::Rows)?, field("cols", Axis::Cols)?);
+            if rows == TitleEdit::Keep && cols == TitleEdit::Keep {
+                return Err(refused(
+                    "print_titles_invalid",
+                    "setPrintTitles needs `rows`, `cols` or both.",
+                ));
+            }
+            set_titles(&mut h.workbook.defined_names, &sheets, index, rows, cols)?;
             h.workbook_dirty = true;
             Ok(ChangeSet::new(ChangeKind::Meta, "setPrintTitles").with_sheet(index))
         }),

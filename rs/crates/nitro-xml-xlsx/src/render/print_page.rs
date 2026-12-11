@@ -26,7 +26,7 @@ pub fn paint_print_page<I: StringIntern>(
     setup: &PrintSetup,
     page: &PrintPage,
 ) {
-    let metrics = create_grid_metrics(
+    let mut metrics = create_grid_metrics(
         sheet,
         GridMetricsOptions {
             zoom: Some(setup.scale),
@@ -35,9 +35,28 @@ pub fn paint_print_page<I: StringIntern>(
             ..GridMetricsOptions::default()
         },
     );
+    // A page that opens with the repeated titles shows them, then its own rows: the rows before the titles and the ones
+    // between the titles and the page are taken out, so the page starts at the top with nothing in between.
+    let (mut scroll_x, mut scroll_y) = (metrics.col_left(page.col0), metrics.row_top(page.row0));
+    if let Some((first, last)) = page.title_rows {
+        metrics.rows = metrics
+            .rows
+            .clone()
+            .with_hidden_prefix(first)
+            .with_skipped_span(last + 1, page.row0);
+        scroll_y = 0;
+    }
+    if let Some((first, last)) = page.title_cols {
+        metrics.cols = metrics
+            .cols
+            .clone()
+            .with_hidden_prefix(first)
+            .with_skipped_span(last + 1, page.col0);
+        scroll_x = 0;
+    }
     let viewport = GridPaintViewport {
-        scroll_x: metrics.col_left(page.col0),
-        scroll_y: metrics.row_top(page.row0),
+        scroll_x,
+        scroll_y,
         width: page.width,
         height: page.height,
         frozen_rows: 0,

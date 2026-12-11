@@ -109,6 +109,8 @@ pub struct ShellState {
     pub view_frozen: bool,
     /// Selection anchor for copy (xlsx A1-style; empty = A1).
     pub selection_ref: String,
+    /// xlsx: the active cell inside `selection_ref` (a range's active cell is not always its top-left corner).
+    pub active_cell: Option<String>,
     pub pending_hyperlink: Option<PendingHyperlink>,
     /// Last TSV produced by copy (for tests / parity dumps).
     pub last_copy: String,
@@ -139,6 +141,7 @@ impl Default for ShellState {
             view_extra: (false, None),
             view_frozen: false,
             selection_ref: "A1".into(),
+            active_cell: None,
             pending_hyperlink: None,
             last_copy: String::new(),
             dirty_ui: true,

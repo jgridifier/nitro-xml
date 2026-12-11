@@ -226,11 +226,11 @@ const CHECKS = [
 			await page.mouse.up();
 			await step('a drag onto the exact range shows the name', waitBox(page, 'Revenue'));
 			await page.keyboard.press('Shift+ArrowDown');
-			await step('one cell more shows the address', waitBox(page, 'B2:B14'));
+			await step('one cell more shows the active cell, not the range (#1260)', waitBox(page, 'B2'));
 			await page.keyboard.press('Shift+ArrowUp');
 			await step('back to the range by keys shows the name', waitBox(page, 'Revenue'));
 			await typeToGo(page, 'B2:B12');
-			await step('Go To one cell short shows the address', waitBox(page, 'B2:B12'));
+			await step('Go To one cell short shows the active cell (#1260)', waitBox(page, 'B2'));
 			await typeToGo(page, '$B$2:$B$13');
 			await step('Go To the same range by address shows the name', waitBox(page, 'Revenue'));
 			await typeToGo(page, 'A1:B9');

@@ -1360,6 +1360,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         id,
         "insertChart"
             | "setChartBox"
+            | "nudgeChart"
             | "deleteChart"
             | "setChartType"
             | "setChartRange"

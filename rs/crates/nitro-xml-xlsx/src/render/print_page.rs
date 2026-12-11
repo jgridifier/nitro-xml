@@ -73,6 +73,7 @@ pub fn paint_print_page<I: StringIntern>(
         sheet_index,
         all_sheets,
         &metrics,
+        &viewport,
         None,
     );
     headers::paint(buf, intern, &chrome, sheet, &metrics, &viewport);

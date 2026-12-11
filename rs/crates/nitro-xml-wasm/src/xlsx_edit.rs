@@ -469,6 +469,43 @@ impl XlsxState {
         Ok(ChromeEffect::Applied { structure: false })
     }
 
+    /// `chart.nudge-*` (arrow keys on a selected chart): move it one pixel, one undo step per press. A chart at the
+    /// sheet's top-left edge stays put and nothing is recorded, as in Excel.
+    fn nudge_selected_chart(&mut self, way: &str) -> Result<ChromeEffect, String> {
+        let (dx, dy) = match way {
+            "left" => (-1, 0),
+            "right" => (1, 0),
+            "up" => (0, -1),
+            "down" => (0, 1),
+            other => return Err(format!("chart_bad_argument: no chart nudge `{other}`")),
+        };
+        let id = self.selected_chart_id()?;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        match edit.apply_raw(
+            "nudgeChart",
+            serde_json::json!({ "id": id, "dx": dx, "dy": dy }),
+        ) {
+            Ok(_) => {}
+            // At the sheet's edge the arrow moves nothing: that is no edit and no error.
+            Err(
+                nitro_xml::opc::edit::EditError::Refused {
+                    code: "chart_no_change",
+                    ..
+                }
+                | nitro_xml::opc::edit::EditError::Rollback {
+                    code: Some("chart_no_change"),
+                    ..
+                },
+            ) => return Ok(ChromeEffect::Applied { structure: false }),
+            Err(e) => return Err(e.to_string()),
+        }
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
     /// The selected chart, when it still exists.
     fn selected_chart_id(&self) -> Result<u32, String> {
         self.selected_chart
@@ -1003,6 +1040,9 @@ impl XlsxState {
         if let Some(kind) = id.strip_prefix("chart.type-") {
             return self.set_selected_chart_type(kind);
         }
+        if let Some(way) = id.strip_prefix("chart.nudge-") {
+            return self.nudge_selected_chart(way);
+        }
         // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
         if let Some(lines) = match id {
             "edit.select-column" => Some((false, true)),
@@ -1201,6 +1241,7 @@ impl XlsxState {
             command.as_str(),
             "insertChart"
                 | "setChartBox"
+                | "nudgeChart"
                 | "deleteChart"
                 | "setChartType"
                 | "setChartRange"

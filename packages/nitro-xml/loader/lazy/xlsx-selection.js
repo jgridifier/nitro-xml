@@ -1160,6 +1160,15 @@ export function attach(el) {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End")) {
       setTimeout(() => void adoptEngineSelection(true).then(() => { state.awaitFrame = true; origElTick(); }).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error)), 0);
     }
+    // A selected chart (#1262) takes the arrow keys: each press nudges it one pixel (one undo step) and the cell cursor stays.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && el._readonly === false
+      && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")
+      && sr.querySelector(".xg-chart.xg-obj-sel")) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.shellAction("cmd", `chart.nudge-${e.key.slice(5).toLowerCase()}`).catch((error) => el._emitError(error));
+      return;
+    }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown")) {
       e.preventDefault();
       e.stopPropagation();

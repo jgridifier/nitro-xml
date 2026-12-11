@@ -202,6 +202,10 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | cells.insert-rows | Insert Sheet Rows | — | no |
 | cells.insert-split | Insert | — | no |
 | chart.delete | Delete Chart | — | no |
+| chart.nudge-down | Nudge Chart Down | — | no |
+| chart.nudge-left | Nudge Chart Left | — | no |
+| chart.nudge-right | Nudge Chart Right | — | no |
+| chart.nudge-up | Nudge Chart Up | — | no |
 | chart.type-bar | Change to Bar Chart | — | no |
 | chart.type-column | Change to Column Chart | — | no |
 | chart.type-line | Change to Line Chart | — | no |

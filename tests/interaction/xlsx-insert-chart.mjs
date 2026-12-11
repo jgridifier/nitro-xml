@@ -84,6 +84,20 @@ const charts = (page) =>
 const chartCount = (page) => charts(page).then((c) => c.length);
 const waitCharts = (page, n) => step(`waiting for ${n} chart(s)`, waitFor(page, (el, sr, want) => sr.querySelectorAll('.xg-chart').length === want, n));
 
+/**
+ * A new chart lands right of the data of its rows (the demo's rows run to column T), so scroll it into the window
+ * before the pointer is aimed at it; resolves once the whole chart is inside the window.
+ */
+const revealChart = async (page) => {
+	const [c] = await charts(page);
+	const pos = await inEl(page, 'xlsx', (el) => el.getPosition());
+	await inEl(page, 'xlsx', (el, sr, left) => el.setPosition({ scrollLeft: left }), Math.max(0, pos.scrollLeft + c.x - 300));
+	await step('chart scrolled into view', waitFor(page, (el, sr) => {
+		const r = sr.querySelector('.xg-chart')?.getBoundingClientRect();
+		return !!r && r.x >= 0 && r.right <= window.innerWidth;
+	}));
+};
+
 const insertChart = async (page, label) => {
 	await page.getByTestId('ribbon-tab-insert').click();
 	await page.getByTestId('ribbon-command-insert-chart').click();
@@ -148,6 +162,7 @@ const CHECKS = [
 			await selectRange(page, 0, 0, 3, 5, 'A1:D6');
 			await insertChart(page, 'Column');
 			await waitCharts(page, 1);
+			await revealChart(page);
 			const [c0] = await charts(page);
 			// Move by the body.
 			await drag(page, { x: c0.x + c0.w / 2, y: c0.y + c0.h / 3 }, { x: c0.x + c0.w / 2 + 90, y: c0.y + c0.h / 3 + 40 });
@@ -165,7 +180,12 @@ const CHECKS = [
 			await page.keyboard.press('Control+y');
 			await waitChart(page, 'redo move', (r, sel, a) => Math.abs(r.x - a.x) <= 6, { x: m.x });
 			// A cell click deselects; a chart click selects.
-			const cell = await cellCentre(page, 0, 12);
+			// The grid is scrolled to the chart: click the first column still in view.
+			const first = await inEl(page, 'xlsx', (el, sr) => {
+				const edge = sr.querySelector('.xg-hdr-row').getBoundingClientRect().right;
+				return Math.min(...[...sr.querySelectorAll('.xg-hdr-col .xg-hd')].filter((h) => h.getBoundingClientRect().x > edge + 2).map((h) => +h.dataset.index));
+			});
+			const cell = await cellCentre(page, first, 12);
 			await page.mouse.click(cell.x, cell.y);
 			await waitChart(page, 'cell click deselects', (r, sel) => !sel);
 			const [n] = await charts(page);

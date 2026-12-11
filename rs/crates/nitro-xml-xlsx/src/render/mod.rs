@@ -155,6 +155,7 @@ pub fn paint_grid_frame<I: StringIntern>(
         sheet_index,
         AllSheetsRef::Sparse(all_sheets),
         &metrics,
+        viewport,
         hints.selected_chart.as_deref(),
     );
     let overlay = buf.as_slice().len();
@@ -227,6 +228,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         sheet_index,
         AllSheetsRef::Dense(all_sheets),
         &metrics,
+        viewport,
         hints.selected_chart.as_deref(),
     );
     let overlay = buf.as_slice().len();

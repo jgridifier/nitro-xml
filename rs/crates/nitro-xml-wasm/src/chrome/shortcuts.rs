@@ -444,6 +444,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Alt+Shift+F10"],
+        label: "Error Checking Menu",
+        command: Some("formulas.error-menu"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+F3"],
         label: "Name Manager",
         command: Some("formulas.name-manager"),

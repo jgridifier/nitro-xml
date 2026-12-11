@@ -201,6 +201,9 @@ pub fn parse_worksheet(
         pivot_tables,
         tables,
         dimension: None,
+        ignored_errors: crate::error_check::read_ignored_errors(
+            by_name.get("ignoredErrors").copied(),
+        ),
     }
 }
 
@@ -238,6 +241,7 @@ fn empty_worksheet(
         pivot_tables: Vec::new(),
         tables: Vec::new(),
         dimension: None,
+        ignored_errors: Vec::new(),
     }
 }
 

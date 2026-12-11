@@ -271,6 +271,7 @@ pub fn save_xlsx_with_options(
             None
         };
         let dirty = host.dirty_sheets.contains(&(index as u32))
+            || host.ignored_authored.contains(&host.sheets[index].sheet_id)
             || table_parts::changed(&host.sheets[index]);
         plans.push(SheetPlan {
             part,
@@ -397,6 +398,10 @@ pub fn save_xlsx_with_options(
                 renames: &host.sheet_renames,
                 moved_markup: cross.markup.get(&index),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
+                ignored_errors: host
+                    .ignored_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].ignored_errors.as_slice()),
                 tab_color: host
                     .tab_color_edits
                     .get(&host.sheets[index].sheet_id)

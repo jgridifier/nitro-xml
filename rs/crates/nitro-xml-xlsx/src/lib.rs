@@ -17,6 +17,7 @@ pub mod drawing;
 pub mod edit;
 pub mod editor;
 pub mod engine_api;
+pub mod error_check;
 pub mod fast_hash;
 pub mod find;
 pub mod formula;

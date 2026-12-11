@@ -132,6 +132,9 @@ pub struct XlsxHost {
     /// session recorded, so every formula and spill cell is a save candidate. The patch skips the
     /// ones whose part already holds the value, so untouched parts stay byte for byte.
     pub recalc_all: bool,
+    /// Sheet ids whose Ignore Error list changed this session: save regenerates their `<ignoredErrors>` from the model.
+    /// Not an undo step (Excel's is not either), so no snapshot restores or clears it.
+    pub ignored_authored: BTreeSet<u32>,
 }
 
 /// Loaded charts' XML and anchor by part name, read from a snapshot before a restore mutates.
@@ -187,6 +190,7 @@ impl XlsxHost {
                         pivot_tables: Vec::new(),
                         tables: Vec::new(),
                         dimension: None,
+                        ignored_errors: Vec::new(),
                     }
                 })
             })
@@ -228,6 +232,7 @@ impl XlsxHost {
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
             recalc_all: false,
+            ignored_authored: BTreeSet::new(),
         })
     }
 
@@ -273,6 +278,7 @@ impl XlsxHost {
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
             recalc_all: false,
+            ignored_authored: BTreeSet::new(),
         })
     }
 
@@ -328,6 +334,7 @@ impl XlsxHost {
             || self.workbook_dirty
             || self.all_formulas_stale
             || !self.dirty_sheets.is_empty()
+            || !self.ignored_authored.is_empty()
     }
 
     /// Record a value edit and recompute which formula cells read it.
@@ -1454,6 +1461,7 @@ impl XlsxHost {
                     pivot_tables: Vec::new(),
                     tables: Vec::new(),
                     dimension: None,
+                    ignored_errors: Vec::new(),
                 }
             };
             // `state_json` writes every key below for every sheet (null where a value is optional).

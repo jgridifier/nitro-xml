@@ -710,6 +710,13 @@ pub fn paint<I: StringIntern>(
             .and_then(|c| c.formula.as_ref())
             .is_some()
     };
+    // Error checking: a number stored as text, an inconsistent formula and an error value get the green triangle,
+    // less the cells told to be ignored. The visual-parity harness switches this off with the pivots (the oracle
+    // marks an error value in a formula and nothing else).
+    let get_cell = |row: u32, col: u32| index.get(sheet, row, col);
+    let flagged = |row: u32, col: u32| {
+        crate::error_check::check(&sheet.ignored_errors, &get_cell, row, col).is_some()
+    };
     let items = {
         let mut canvas_measure = CanvasTextMeasure::new(intern, measures);
         let input = BuildInput {
@@ -723,6 +730,11 @@ pub fn paint<I: StringIntern>(
             rows: &rows,
             cols: &cols,
             has_formula: &has_formula,
+            error_check: if viewport.hide_pivots {
+                None
+            } else {
+                Some(&flagged)
+            },
             // Match upstream grid-view.ts `fitNumber` injection for live paint only.
             enable_number_fit: true,
             skip_blank_items: true,

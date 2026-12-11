@@ -247,6 +247,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "formulas.insert-function"
         | "formulas.name-manager"
         | "formulas.define-name"
+        | "formulas.error-menu"
         | "formulas.trace-precedents"
         | "formulas.trace-dependents"
         | "formulas.calculate-now"

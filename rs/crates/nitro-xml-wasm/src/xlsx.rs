@@ -1052,6 +1052,44 @@ impl XlsxState {
         }
     }
 
+    /// The visible scrolling area of the active sheet as `(x, y, w, h)` in plane pixels at 100% zoom: right and below
+    /// the frozen panes and the headers, from the scroll offset. `None` before the grid has a size.
+    pub(crate) fn visible_plane_box(&self) -> Option<(i64, i64, i64, i64)> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let frozen_w = if input.frozen_cols > 0 {
+            metrics.col_left(input.frozen_cols)
+        } else {
+            0
+        };
+        let frozen_h = if input.frozen_rows > 0 {
+            metrics.row_top(input.frozen_rows)
+        } else {
+            0
+        };
+        let w = i64::from(input.width - input.header_w - frozen_w);
+        let h = i64::from(input.height - input.header_h - frozen_h);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
+        let at100 = |px: i32| (f64::from(px) * 100.0 / zoom).round() as i64;
+        Some((
+            at100(frozen_w + self.scroll_x.max(0)),
+            at100(frozen_h + self.scroll_y.max(0)),
+            at100(w as i32),
+            at100(h as i32),
+        ))
+    }
+
     /// Inserted chart under `(px, py)` of the active sheet, topmost first; the handles of the selected chart come
     /// first (they reach out past its box). With frozen panes the point is read in the plane of the pane it is in,
     /// the one that paints it, so a chart across the freeze line is hit on both sides of it.

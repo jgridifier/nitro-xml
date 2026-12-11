@@ -136,20 +136,6 @@ const waitSaved = async (page, label, pred) => {
 };
 const refsOf = (xml) => [...xml.matchAll(/<c:f>([^<]*)<\/c:f>/g)].map((m) => m[1]);
 
-/**
- * A new chart lands right of the data of its rows (the demo's rows run to column T): scroll it into the window before
- * the pointer is aimed at it, and wait until the whole chart is inside the window.
- */
-const revealChart = async (page) => {
-	const [c] = await charts(page);
-	const pos = await inEl(page, 'xlsx', (el) => el.getPosition());
-	await inEl(page, 'xlsx', (el, sr, left) => el.setPosition({ scrollLeft: left }), Math.max(0, pos.scrollLeft + c.x - 300));
-	await step('chart scrolled into view', waitFor(page, (el, sr) => {
-		const r = sr.querySelector('.xg-chart')?.getBoundingClientRect();
-		return !!r && r.x >= 0 && r.right <= window.innerWidth;
-	}));
-};
-
 /** Right-click the chart (it selects it first) and wait for its menu. */
 const chartMenu = async (page) => {
 	const [c] = await charts(page);
@@ -181,7 +167,6 @@ const CHECKS = [
 			await selectRange(page, 0, 0, 3, 5, 'A1:D6');
 			await insertChart(page, 'Column');
 			await waitCharts(page, 1);
-			await revealChart(page);
 			const first = await waitSaved(page, 'inserted', (x) => x.includes('<c:barDir val="col"/>') && /\$D\$6/.test(x));
 			const sheet = refsOf(first)[0].split('!')[0];
 

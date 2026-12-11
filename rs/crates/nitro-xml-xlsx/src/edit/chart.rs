@@ -903,30 +903,46 @@ pub fn anchor_for_box(sheet: &ActiveWorksheet, x: i64, y: i64, w: i64, h: i64) -
     }
 }
 
-/// Where a new chart of 5 in by 3 in goes: level with the top of the source range, in the first column right of
-/// everything in use on the rows it covers (one blank column after the source itself), clear of the sheet edge.
-fn default_anchor(sheet: &ActiveWorksheet, range: &CellRange) -> DrawingAnchor {
+/// Where a new chart of 5 in by 3 in goes. Beside its source (one blank column after the source's last column, level
+/// with its top row) when that whole box is inside the visible scrolling area `view` `(x, y, w, h)`; otherwise centred
+/// in the visible area, clamped so it is fully visible and never above row 1 or left of column A. Whether it covers
+/// data does not matter. With no `view` (no window, as in a script) it goes beside its source.
+fn default_anchor(
+    sheet: &ActiveWorksheet,
+    range: &CellRange,
+    view: Option<(i64, i64, i64, i64)>,
+) -> DrawingAnchor {
     let metrics = metrics_100(sheet);
     let top = range.start.row.min(MAX_ROW - DEFAULT_ROWS);
-    let y = i64::from(metrics.row_top(top));
-    let bottom = metrics.row_at((y + DEFAULT_CHART_H_PX) as i32);
-    let last_used = sheet
-        .cells
-        .iter()
-        .filter(|c| c.row >= top && c.row <= bottom && is_filled(sheet, c.row, c.col))
-        .map(|c| c.col)
-        .max();
-    let after_data = last_used.map_or(0, |c| c + 1);
-    let col = (range.end.col + 2)
-        .max(after_data)
-        .min(MAX_COL - DEFAULT_COLS);
-    anchor_for_box(
-        sheet,
+    let col = (range.end.col + 2).min(MAX_COL - DEFAULT_COLS);
+    let beside = (
         i64::from(metrics.col_left(col)),
-        y,
-        DEFAULT_CHART_W_PX,
-        DEFAULT_CHART_H_PX,
-    )
+        i64::from(metrics.row_top(top)),
+    );
+    let (x, y) = match view {
+        None => beside,
+        Some((vx, vy, vw, vh)) => {
+            let fits = beside.0 >= vx
+                && beside.1 >= vy
+                && beside.0 + DEFAULT_CHART_W_PX <= vx + vw
+                && beside.1 + DEFAULT_CHART_H_PX <= vy + vh;
+            if fits {
+                beside
+            } else {
+                let centre = |start: i64, len: i64, size: i64| {
+                    (start + (len - size) / 2)
+                        .min(start + len - size)
+                        .max(start)
+                        .max(0)
+                };
+                (
+                    centre(vx, vw, DEFAULT_CHART_W_PX),
+                    centre(vy, vh, DEFAULT_CHART_H_PX),
+                )
+            }
+        }
+    };
+    anchor_for_box(sheet, x, y, DEFAULT_CHART_W_PX, DEFAULT_CHART_H_PX)
 }
 
 impl XlsxHost {
@@ -1061,7 +1077,7 @@ pub fn insert_chart(
     let (cat, series) = refs_for(&range, &layout);
     let title = auto_title(sheet, &series);
     let id = host.next_chart_id;
-    let anchor = default_anchor(sheet, &range);
+    let anchor = default_anchor(sheet, &range, host.chart_view_px);
     host.next_chart_id += 1;
     host.charts.push(InsertedChart {
         id,
@@ -2101,43 +2117,66 @@ mod tests {
 
     #[test]
     fn catches_new_chart_placed_over_data_or_not_the_size_of_excels_default() {
-        // Catches: a new chart landing on the data to the right of the source (it must start after everything in use
-        // on the rows it covers, level with the source's top), and a default size other than 5 in by 3 in (480 by 288).
+        // Catches: a new chart placed off the visible area (beside its source when that box is not fully in view, or
+        // not centred and clamped to the window), a chart beside its source not one blank column after it and level
+        // with its top, a placement that depends on the data it covers, and a default size other than 480 by 288.
         let (mut s, _) = session_with_table();
+        let source_left = i64::from(metrics_100(&s.host().sheets[0]).col_left(34));
+
+        // No window (a script): beside the source.
         insert(&mut s, "AE51:AG53", "column");
         let chart = &s.host().charts[0];
+        assert_eq!((chart.anchor.from.row, chart.anchor.from.col), (50, 34));
         assert_eq!(
-            (chart.anchor.from.row, chart.anchor.from.col),
-            (50, 34),
-            "empty right side: one blank column after the source"
+            (chart.anchor.from.row_offset, chart.anchor.from.col_offset),
+            (0, 0)
         );
         assert_eq!(chart_box(&s).2, 480);
         assert_eq!(chart_box(&s).3, 288);
         undo(&mut s);
 
-        // Data on the covered rows to the right; data below the chart does not count.
-        for (row, col) in [(51, 35), (60, 37), (200, 60)] {
+        // The beside box is fully in view: beside the source, however much data it covers.
+        for (row, col) in [(51, 35), (60, 37)] {
             s.apply_raw(
                 "setCellInput",
                 json!({ "sheet": 0, "row": row, "col": col, "text": "x" }),
             )
             .expect("data");
         }
+        s.host_mut().chart_view_px = Some((source_left - 100, 900, 1200, 700));
         insert(&mut s, "AE51:AG53", "column");
-        let chart = &s.host().charts[0];
         assert_eq!(
-            (chart.anchor.from.row, chart.anchor.from.col),
-            (50, 38),
-            "starts in the first column after the used range of its rows"
+            (
+                s.host().charts[0].anchor.from.row,
+                s.host().charts[0].anchor.from.col
+            ),
+            (50, 34),
+            "one blank column after the source, over the data"
         );
+        undo(&mut s);
+
+        // Not fully in view (the window ends inside the box): centred in the window.
+        s.host_mut().chart_view_px = Some((source_left - 100, 900, 500, 700));
+        insert(&mut s, "AE51:AG53", "column");
         assert_eq!(
-            (chart.anchor.from.row_offset, chart.anchor.from.col_offset),
-            (0, 0)
+            chart_box(&s),
+            (source_left - 100 + 10, 900 + 206, 480, 288),
+            "centred in the window"
         );
-        let (x, y, w, h) = chart_box(&s);
-        assert_eq!((w, h), (480, 288));
-        assert!(x >= i64::from(metrics_100(&s.host().sheets[0]).col_left(38)));
-        assert!(y >= 0);
+        undo(&mut s);
+
+        // A window smaller than the chart, and one at the sheet's top-left corner: never above row 1 or left of A.
+        s.host_mut().chart_view_px = Some((0, 0, 300, 200));
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(
+            chart_box(&s),
+            (0, 0, 480, 288),
+            "top-left of a small window"
+        );
+        undo(&mut s);
+        s.host_mut().chart_view_px = Some((0, 0, 1000, 600));
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(chart_box(&s), (260, 156, 480, 288));
         undo(&mut s);
         assert!(s.host().charts.is_empty(), "the insert is one undo step");
     }

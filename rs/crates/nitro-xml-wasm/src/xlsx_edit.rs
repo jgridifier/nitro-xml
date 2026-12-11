@@ -1074,11 +1074,20 @@ impl XlsxState {
         if matches!(id, "view.gridlines" | "view.headings") {
             self.adopt_view_overrides(target.sheet);
         }
+        // Insert Chart places the chart in the window the person is looking at.
+        let view = if id.starts_with("insert.chart-") {
+            self.visible_plane_box()
+        } else {
+            None
+        };
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        let effect = edit.dispatch_chrome(id, &target).map_err(|e| {
+        edit.host_mut().chart_view_px = view;
+        let dispatched = edit.dispatch_chrome(id, &target);
+        edit.host_mut().chart_view_px = None;
+        let effect = dispatched.map_err(|e| {
             // Only sort and filter show the bare sentence; every other command's refusal keeps its
             // `code: message` text, which the shell parses (Insert Chart's `chart_*` codes).
             if id.starts_with("data.") {

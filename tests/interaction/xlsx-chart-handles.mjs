@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /**
- * xlsx charts behave like Excel's when inserted, selected, resized and scrolled (#1262, Charts): a new chart lands right of
- * the data of its rows (not over it) at Excel's 5 in by 3 in; a selected chart shows eight handles and each one resizes from
+ * xlsx charts behave like Excel's when inserted, selected, resized and scrolled (#1262, Charts): a new chart is Excel's
+ * 5 in by 3 in, beside its source when that fits in the window and otherwise centred in it, always fully visible; a selected chart shows eight handles and each one resizes from
  * its own side (Shift on a corner keeps the proportions) with the saved anchor following and one Ctrl+Z per drag; the arrow
  * keys nudge it one pixel with one undo step per press; a chart of one series has no legend; and a chart across a freeze line
  * is painted in every pane it reaches, so its frozen part stays put while the rest scrolls. Real mouse, wheel and keyboard
@@ -134,16 +134,17 @@ const insertChart = async (page, label) => {
 	await page.getByRole('menuitem', { name: label, exact: true }).click();
 };
 
-/** Scroll the grid right so the first chart is inside the window (it lands right of the data of its rows). */
-const revealChart = async (page) => {
-	const [c] = await charts(page);
-	const pos = await inEl(page, 'xlsx', (el) => el.getPosition());
-	await inEl(page, 'xlsx', (el, sr, left) => el.setPosition({ scrollLeft: left }), Math.max(0, pos.scrollLeft + c.x - 300));
-	await step('chart scrolled into view', waitFor(page, (el, sr) => {
-		const r = sr.querySelector('.xg-chart')?.getBoundingClientRect();
-		return !!r && r.x >= 0 && r.right <= window.innerWidth;
-	}));
-};
+/** The first chart's rectangle against the visible scrolling area of the grid (right of and below the headers). */
+const againstGrid = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		const c = sr.querySelector('.xg-chart')?.getBoundingClientRect();
+		const g = sr.querySelector('.xg-q-main')?.getBoundingClientRect();
+		if (!c || !g) return null;
+		return {
+			inside: c.left >= g.left - 0.5 && c.top >= g.top - 0.5 && c.right <= g.right + 0.5 && c.bottom <= g.bottom + 0.5,
+			offCentre: [c.left + c.width / 2 - (g.left + g.width / 2), c.top + c.height / 2 - (g.top + g.height / 2)],
+		};
+	});
 
 const saved = async (page) => {
 	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
@@ -197,7 +198,8 @@ const undo = async (page) => {
 const CHECKS = [
 	{
 		id: 'xlsx.chart-handles-resize-from-each-side-and-nudge-with-undo',
-		// Catches: a new chart that lands over the data to its right or is not Excel's 5 in by 3 in, a selected chart with other
+		// Catches: a new chart that is not beside its source (one blank column right, level with its top) when that fits in the
+		// window, is not fully inside the visible grid, or is not Excel's 5 in by 3 in, a selected chart with other
 		// than eight handles, a handle that moves the wrong edge, a Shift+corner drag that changes the proportions, a saved
 		// twoCellAnchor that does not follow the drag, an arrow key that moves the cell cursor instead of the chart or resizes it,
 		// and a drag or a keypress that is not exactly one undo step.
@@ -205,10 +207,11 @@ const CHECKS = [
 			await selectRange(page, 0, 0, 3, 5, 'A1:D6');
 			await insertChart(page, 'Column');
 			await waitCharts(page, 1);
-			// The demo's rows 1 to 6 run to column T: the chart starts in column U, level with row 1, 480 by 288 px.
+			// The box beside the source fits in the window: one blank column right of D (column F), level with row 1, 480 by 288 px.
 			const placed = await savedAnchor(page);
-			if (!placed || placed.from[0] < 20 || placed.from[1] !== 0 || placed.from[2] !== 0) return `new chart anchored at ${JSON.stringify(placed?.from)}, want column U (20) or later at row 1`;
-			await revealChart(page);
+			if (!placed || placed.from[0] !== 5 || placed.from[1] !== 0 || placed.from[2] !== 0) return `new chart anchored at ${JSON.stringify(placed?.from)}, want column F (5) at row 1`;
+			const seen = await againstGrid(page);
+			if (!seen.inside) return 'the new chart is not fully inside the visible grid right after the insert';
 			const first = await waitRect(page, 'chart selected', (r) => r.selected);
 			if (!near(first.w, 480, 2) || !near(first.h, 288, 2)) return `new chart is ${first.w}x${first.h}, want 480x288`;
 			// A chart at the top of the grid has its top handles under the column headers: move it down one pace first.
@@ -282,8 +285,8 @@ const CHECKS = [
 	{
 		id: 'xlsx.chart-new-chart-single-series-defaults-and-placement-beside-the-source',
 		// Catches: a chart of one series carrying a legend (Excel's default has none, and titles the chart with the series name),
-		// a chart of several series losing its legend, and a chart over a source with nothing to its right not starting one blank
-		// column after the source, level with its first row.
+		// a chart of several series losing its legend, and a chart for an off-screen source that is not centred in, and fully
+		// inside, the visible grid.
 		fn: async (page) => {
 			await fill(page, 50, 30, [['Region', 'Q1', 'Q2'], ['North', '5', '7'], ['South', '9', '4']]);
 			await selectRef(page, 'AE51:AF53');
@@ -292,8 +295,12 @@ const CHECKS = [
 			const one = await until(page, 'saved single-series chart', () => savedChartXml(page, 1), (x) => !!x);
 			if (/<c:legend[ >]/.test(one)) return 'a chart of one series was saved with a legend';
 			if (!one.includes('<a:t>Q1</a:t>') || !one.includes('<c:autoTitleDeleted val="0"/>')) return 'a chart of one series is not titled with its series name';
+			// The source is far off screen, so the box beside it is not in view: the chart is centred in the visible grid, over whatever is there.
 			const a = await savedAnchor(page);
-			if (a.from[0] !== 33 || a.from[2] !== 50) return `chart from the source AE51:AF53 anchored at column ${a.from[0]} row ${a.from[2]}, want column 33 (AH) and row 50`;
+			if (a.from[0] === 33) return 'the chart was placed beside an off-screen source instead of in the visible grid';
+			const seen = await againstGrid(page);
+			if (!seen.inside) return 'the new chart is not fully inside the visible grid right after the insert';
+			if (Math.abs(seen.offCentre[0]) > 3 || Math.abs(seen.offCentre[1]) > 3) return `the chart is ${seen.offCentre} px off the centre of the visible grid`;
 			await selectRef(page, 'AE51:AG53');
 			await insertChart(page, 'Line');
 			await waitCharts(page, 2);

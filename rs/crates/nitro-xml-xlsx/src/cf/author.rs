@@ -139,6 +139,55 @@ pub fn preset(id: &str) -> Option<Preset> {
             name: "5Quarters",
             count: 5,
         },
+        // The rest of Excel's twenty icon sets: every one has a drawing in `icon_sets`.
+        "icons-3arrows-gray" => Kind::IconSet {
+            name: "3ArrowsGray",
+            count: 3,
+        },
+        "icons-3triangles" => Kind::IconSet {
+            name: "3Triangles",
+            count: 3,
+        },
+        "icons-4arrows-gray" => Kind::IconSet {
+            name: "4ArrowsGray",
+            count: 4,
+        },
+        "icons-5arrows-gray" => Kind::IconSet {
+            name: "5ArrowsGray",
+            count: 5,
+        },
+        "icons-3lights-rimmed" => Kind::IconSet {
+            name: "3TrafficLights2",
+            count: 3,
+        },
+        "icons-3signs" => Kind::IconSet {
+            name: "3Signs",
+            count: 3,
+        },
+        "icons-4lights" => Kind::IconSet {
+            name: "4TrafficLights",
+            count: 4,
+        },
+        "icons-redtoblack" => Kind::IconSet {
+            name: "4RedToBlack",
+            count: 4,
+        },
+        "icons-3symbols-plain" => Kind::IconSet {
+            name: "3Symbols2",
+            count: 3,
+        },
+        "icons-3stars" => Kind::IconSet {
+            name: "3Stars",
+            count: 3,
+        },
+        "icons-4rating" => Kind::IconSet {
+            name: "4Rating",
+            count: 4,
+        },
+        "icons-5boxes" => Kind::IconSet {
+            name: "5Boxes",
+            count: 5,
+        },
         _ => return None,
     };
     Some(Preset { kind })
@@ -180,6 +229,18 @@ pub const PRESET_IDS: &[&str] = &[
     "icons-5arrows",
     "icons-5rating",
     "icons-5quarters",
+    "icons-3arrows-gray",
+    "icons-3triangles",
+    "icons-4arrows-gray",
+    "icons-5arrows-gray",
+    "icons-3lights-rimmed",
+    "icons-3signs",
+    "icons-4lights",
+    "icons-redtoblack",
+    "icons-3symbols-plain",
+    "icons-3stars",
+    "icons-4rating",
+    "icons-5boxes",
 ];
 
 /// Excel's built-in colour-scale palette: green, yellow, red, white, blue.
@@ -255,6 +316,34 @@ impl Preset {
     pub(super) fn model_rule(&self, priority: i32) -> Result<ConditionalRule, String> {
         parse_generated(&self.rule_xml(priority, 0), self.dxf_xml())
     }
+}
+
+/// What the Conditional Formatting galleries draw their previews from, so a tile shows the colours and icons the rule
+/// paints: `{bars: [{id, color}], scales: [{id, colors}], icons: [{id, set, icons: [svg]}]}`. Ids are the ids after
+/// `home.cf-`; colours are `#RRGGBB`; an icon set lists its icons lowest bucket first.
+pub fn gallery_json() -> Value {
+    let hex = |argb: &str| format!("#{}", &argb[2..]);
+    let (mut bars, mut scales, mut icons) = (Vec::new(), Vec::new(), Vec::new());
+    for id in PRESET_IDS {
+        match preset(id)
+            .expect("PRESET_IDS lists only known presets")
+            .kind
+        {
+            Kind::DataBar(rgb) => bars.push(json!({"id": id, "color": hex(rgb)})),
+            Kind::ColorScale(codes) => {
+                let colors: Vec<String> = codes.chars().map(|c| hex(scale_color(c))).collect();
+                scales.push(json!({"id": id, "colors": colors}));
+            }
+            Kind::IconSet { name, count } => {
+                let svgs: Vec<String> = (0..u32::from(count))
+                    .map(|i| super::icon_sets::icon_svg(name, i, 16))
+                    .collect();
+                icons.push(json!({"id": id, "set": name, "icons": svgs}));
+            }
+            _ => {}
+        }
+    }
+    json!({"bars": bars, "scales": scales, "icons": icons})
 }
 
 /// Parse generated `cfRule` (and optional `dxf`) markup with the reader the file path uses.
@@ -927,6 +1016,68 @@ mod tests {
             let rule = preset(id).expect(id).model_rule(1).expect(id);
             assert!(!matches!(rule, ConditionalRule::Other { .. }), "{id}");
         }
+    }
+
+    #[test]
+    fn every_icon_preset_writes_its_own_set_and_the_painter_can_draw_it() {
+        // Catches: two Icon Sets menu ids writing the same iconSet (Manage Rules then names the wrong preset),
+        // or an iconSet name `icon_sets` has no drawing for (the cells would show the traffic-light fallback).
+        let fallback = super::super::icon_sets::icon_body("no-such-set", 0);
+        let mut seen = std::collections::BTreeSet::new();
+        for id in PRESET_IDS.iter().filter(|id| id.starts_with("icons-")) {
+            let xml = preset(id).expect(id).rule_xml(1, 0);
+            let name = xml
+                .split("iconSet=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .unwrap_or_else(|| panic!("{id}: no iconSet name in {xml}"))
+                .to_owned();
+            assert!(seen.insert(name.clone()), "{id} repeats the set {name}");
+            if name != "3TrafficLights1" {
+                assert_ne!(
+                    super::super::icon_sets::icon_body(&name, 0),
+                    fallback,
+                    "{id}: no drawing for {name}"
+                );
+            }
+        }
+        assert_eq!(seen.len(), 20, "Excel has twenty icon sets");
+    }
+
+    #[test]
+    fn gallery_previews_use_the_colours_the_rule_paints() {
+        // Catches: a gallery tile drawn in a colour other than the rule's own (a preview kept by hand drifts from
+        // the palette the saved cfRule carries), or a colour scale tile with the wrong number of stops.
+        let g = gallery_json();
+        let bar = g["bars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "bar-orange")
+            .unwrap();
+        assert!(preset("bar-orange")
+            .unwrap()
+            .rule_xml(1, 0)
+            .contains(&format!(
+                "rgb=\"FF{}\"",
+                &bar["color"].as_str().unwrap()[1..]
+            )));
+        let gyr = g["scales"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "scale-gyr")
+            .unwrap();
+        assert_eq!(gyr["colors"], json!(["#63BE7B", "#FFEB84", "#F8696B"]));
+        assert_eq!(g["bars"].as_array().unwrap().len(), 6);
+        assert_eq!(g["scales"].as_array().unwrap().len(), 12);
+        let five = g["icons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "icons-5quarters")
+            .unwrap();
+        assert_eq!(five["icons"].as_array().unwrap().len(), 5);
     }
 
     #[test]

@@ -193,7 +193,7 @@ try {
 	check(nudged && nudged[0] === off0[0] && nudged[1] === wantY, `Esc, Down: want y ${wantY}, got ${nudged}`);
 
 	// Empty paragraphs and an empty line after a trailing a:br hold the caret: Down and Up stop on each.
-	// Flat text "Line one\n\nLine three\nFour\v\nFive": starts 0, 9 (empty), 10, 21, 27. The painted DOM has no empty line after a trailing break, so 26 shares the line of 21.
+	// Flat text "Line one\n\nLine three\nFour\v\nFive": starts 0, 9 (empty), 10, 21, 26 (the empty line after the trailing break), 27.
 	await page.evaluate(async () => {
 		const el = document.querySelector('nitro-pptx');
 		const done = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
@@ -216,12 +216,12 @@ try {
 	await page.mouse.dblclick(p1.x, p1.y);
 	await page.keyboard.press('Control+Home');
 	await at(0);
-	for (const want of [9, 10, 21, 27]) {
+	for (const want of [9, 10, 21, 26, 27]) {
 		await page.keyboard.press('ArrowDown');
 		const got = await at(want);
 		check(got === want, `Down: want caret ${want}, got ${got}`);
 	}
-	for (const want of [21, 10, 9, 0]) {
+	for (const want of [26, 21, 10, 9, 0]) {
 		await page.keyboard.press('ArrowUp');
 		const got = await at(want);
 		check(got === want, `Up: want caret ${want}, got ${got}`);

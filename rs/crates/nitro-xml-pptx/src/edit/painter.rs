@@ -322,6 +322,8 @@ fn style_of(run: &RunFormat, auto_fit: Option<(Option<bool>, Option<String>)>) -
         all_caps: Some(run.all_caps),
         baseline: Some(run.baseline),
         typeface: run.typeface.clone(),
+        spacing: None,
+        highlight: None,
         auto_fit,
         auto_fit_mode,
     }

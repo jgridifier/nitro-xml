@@ -308,6 +308,23 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'pptx.keytips.a-control-in-a-folded-group-still-runs',
+		// Catches: a control folded into its group's chip (a window narrower than the Home tab) losing its KeyTip, or its tip
+		// doing nothing because the group's popup never opened.
+		fn: async (page) => {
+			await selectBody(page);
+			if (/\balgn="ctr"/.test(await bodyXml(page))) return 'the card body starts centred';
+			const folded = await page.evaluate(() => document.querySelector('.ox [data-testid="ribbon-command-home.align-center"]').offsetParent === null);
+			if (!folded) return 'the Paragraph group is not folded at this width, so this check proves nothing';
+			await press(page, 'Alt', 'h');
+			await waitTips(page, 'the folded Align Center badge', has('AC'));
+			await press(page, 'a', 'c');
+			await until('the saved shape text is centred', async () => /\balgn="ctr"/.test(await bodyXml(page)));
+			await waitMode(page, '');
+			return null;
+		},
+	},
 ];
 
 export async function runRibbonKeytipsChecks(browserNames) {

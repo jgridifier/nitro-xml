@@ -1374,6 +1374,9 @@ pub struct ActiveWorksheet {
     pub dimension: Option<CellRange>,
     /// `<ignoredErrors>`: the error checks left off for cells (Ignore Error). Omitted from [`Self::to_json`].
     pub ignored_errors: Vec<crate::error_check::IgnoredError>,
+    /// The print setup elements (orientation, paper, margins, scale, fit to page, gridlines and headings printed).
+    /// Omitted from [`Self::to_json`] so dump parity stays on the full path.
+    pub page_layout: crate::page_layout::PageLayout,
 }
 
 impl ActiveWorksheet {

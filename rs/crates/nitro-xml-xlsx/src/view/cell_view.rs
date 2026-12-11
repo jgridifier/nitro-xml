@@ -635,6 +635,7 @@ mod tests {
             tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         };
         let index = CellIndex::build(&sheet);
         let view = cell_view(&workbook, &sheet, &index, 8, 2, CellViewOptions::default());

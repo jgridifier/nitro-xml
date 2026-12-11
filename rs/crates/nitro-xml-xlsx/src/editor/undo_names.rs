@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: MIT
+//! The names the Undo and Redo lists show for spreadsheet steps (Excel's wording): "Typing 'abc' in B2", "Bold",
+//! "Insert Rows". One table, [`OP_NAMES`], names every op that can push a step; a step carries the name it was
+//! given when it was made, or (for steps made by a bare op id) the table gives it one when the list is read.
+
+use serde_json::Value;
+
+use crate::address::format_address;
+use crate::model::CellAddress;
+
+/// Longest typed text a "Typing '...' in B2" name quotes before it is cut with an ellipsis.
+const TYPING_QUOTE_MAX: usize = 30;
+
+/// Every op that can push an undo step, with the name its step shows. Chrome commands that carry a name of their
+/// own ("Fill Color", "Insert Rows") pass it straight through; this table is for the ops that arrive by id.
+pub const OP_NAMES: &[(&str, &str)] = &[
+    ("addConditionalFormat", "Conditional Formatting"),
+    ("addSheet", "Insert Sheet"),
+    ("applyBorders", "Borders"),
+    ("applyCfChanges", "Conditional Formatting"),
+    ("applyColumnFilter", "Filter"),
+    ("applyStyle", "Format"),
+    ("applyTableFilter", "Filter"),
+    ("autoFitRowHeight", "AutoFit Row Height"),
+    ("clearAutoFilter", "Clear Filter"),
+    ("clearConditionalFormats", "Clear Rules"),
+    ("clearDataValidation", "Data Validation"),
+    ("convertTableToRange", "Convert to Range"),
+    ("convertToNumber", "Convert to Number"),
+    ("createTable", "Create Table"),
+    ("defineName", "Define Name"),
+    ("deleteCells", "Delete Cells"),
+    ("deleteCfRule", "Conditional Formatting"),
+    ("deleteChart", "Delete Chart"),
+    ("deleteColumns", "Delete Columns"),
+    ("deleteNote", "Delete Note"),
+    ("deleteRows", "Delete Rows"),
+    ("deleteSheet", "Delete Sheet"),
+    ("duplicateSheet", "Duplicate Sheet"),
+    ("fillRange", "Fill"),
+    ("fillSeries", "Fill Series"),
+    ("filterByCellValue", "Filter"),
+    ("formatCells", "Format Cells"),
+    ("insertCells", "Insert Cells"),
+    ("insertChart", "Insert Chart"),
+    ("insertColumns", "Insert Columns"),
+    ("insertRows", "Insert Rows"),
+    ("mergeCells", "Merge Cells"),
+    ("moveCells", "Move Cells"),
+    ("moveCfRule", "Conditional Formatting"),
+    ("moveSheet", "Move Sheet"),
+    ("paintFormat", "Format Painter"),
+    ("pasteCells", "Paste"),
+    ("reapplyAutoFilter", "Reapply Filter"),
+    ("removeHyperlink", "Remove Hyperlink"),
+    ("renameSheet", "Rename Sheet"),
+    ("replaceCells", "Replace"),
+    ("setCellBlock", "Paste"),
+    ("setCellInput", "Typing"),
+    ("setCellValue", "Typing"),
+    ("setCfRuleRange", "Conditional Formatting"),
+    ("setChartBox", "Move Chart"),
+    ("setChartRange", "Chart Data"),
+    ("setChartTitle", "Chart Title"),
+    ("setChartType", "Chart Type"),
+    ("setColumnWidth", "Column Width"),
+    ("setDataValidation", "Data Validation"),
+    ("setDefaultColumnWidth", "Default Width"),
+    ("setHidden", "Hide or Unhide"),
+    ("setHyperlink", "Hyperlink"),
+    ("setNote", "Edit Note"),
+    ("setPageLayout", "Page Setup"),
+    ("setPrintArea", "Set Print Area"),
+    ("setPrintTitles", "Print Titles"),
+    ("setRowHeight", "Row Height"),
+    ("setSheetState", "Hide or Unhide Sheet"),
+    ("setSheetView", "View"),
+    ("setTableStyle", "Table Style"),
+    ("setTabColor", "Tab Color"),
+    ("showAllNotes", "Show All Notes"),
+    ("showNote", "Show/Hide Note"),
+    ("sortRange", "Sort"),
+    ("sortTable", "Sort"),
+    ("toggleAutoFilter", "Filter"),
+    ("unmerge", "Unmerge Cells"),
+    ("updateCfRule", "Conditional Formatting"),
+];
+
+/// The name Home's style buttons give their step (they all run the one `applyStyle` op, so the op id cannot tell
+/// Bold from Italic). A style command not listed is just "Format".
+const STYLE_NAMES: &[(&str, &str)] = &[
+    ("home.accounting", "Accounting Number Format"),
+    ("home.align-bottom", "Bottom Align"),
+    ("home.align-center", "Center"),
+    ("home.align-left", "Align Left"),
+    ("home.align-middle", "Middle Align"),
+    ("home.align-right", "Align Right"),
+    ("home.align-top", "Top Align"),
+    ("home.bold", "Bold"),
+    ("home.comma", "Comma Style"),
+    ("home.decimal-decrease", "Decrease Decimal"),
+    ("home.decimal-increase", "Increase Decimal"),
+    ("home.grow-font", "Increase Font Size"),
+    ("home.italic", "Italic"),
+    ("home.percent", "Percent Style"),
+    ("home.shrink-font", "Decrease Font Size"),
+    ("home.strikethrough", "Strikethrough"),
+    ("home.underline", "Underline"),
+    ("home.underline-double", "Double Underline"),
+    ("home.wrap-text", "Wrap Text"),
+];
+
+/// The name for a Home style command: Bold for `home.bold`, a number-format name for every `home.format-*`.
+pub fn style_command_label(id: &str) -> &'static str {
+    if let Some((_, name)) = STYLE_NAMES.iter().find(|(c, _)| *c == id) {
+        return name;
+    }
+    if id.starts_with("home.format-") || id.starts_with(super::commands::NUMBER_FORMAT_PREFIX) {
+        return "Number Format";
+    }
+    "Format"
+}
+
+/// A label already in the app's words: it starts with a capital and is not a dotted command id. Op ids
+/// (`setCellInput`) and command ids (`home.bold`) start in lower case.
+pub fn is_display_ready(label: &str) -> bool {
+    label.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !label.contains('.')
+}
+
+/// What a list shows for a step stored under `stored`: the label itself when it is already display-ready, else the
+/// table's name for that op id. `None` for a label that is neither (the caller reports it; nothing shows an id).
+pub fn display_label(stored: &str) -> Option<String> {
+    if is_display_ready(stored) {
+        return Some(stored.to_owned());
+    }
+    OP_NAMES
+        .iter()
+        .find(|(op, _)| *op == stored)
+        .map(|(_, name)| (*name).to_owned())
+}
+
+/// The name a step gets when it is made: `label` (what the caller passed) when it is display-ready, "Typing 'abc' in
+/// B2" for an entered value, else the table's name for the op `id`. The raw `label` stays as the fallback so a step
+/// is never made without one.
+pub fn step_label(id: &str, args: &Value, label: &str) -> String {
+    if matches!(id, "setCellInput" | "setCellValue") {
+        if let Some(typed) = typing_label(args) {
+            return typed;
+        }
+    }
+    display_label(label)
+        .or_else(|| display_label(id))
+        .unwrap_or_else(|| label.to_owned())
+}
+
+/// "Typing 'abc' in B2" for a value entered into one cell; clearing a cell is "Clear Contents".
+fn typing_label(args: &Value) -> Option<String> {
+    let num = |key: &str| args.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok());
+    let at = CellAddress {
+        row: num("row")?,
+        col: num("col")?,
+    };
+    let text = match args.get("text").or_else(|| args.get("value"))? {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if text.is_empty() {
+        return Some("Clear Contents".to_owned());
+    }
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let quoted = if flat.chars().count() > TYPING_QUOTE_MAX {
+        let head: String = flat.chars().take(TYPING_QUOTE_MAX).collect();
+        format!("{head}\u{2026}")
+    } else {
+        flat
+    };
+    Some(format!("Typing '{quoted}' in {}", format_address(&at)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nitro_xml_opc::edit::EditError;
+
+    #[test]
+    fn catches_an_op_that_pushes_an_undo_step_with_no_name_in_the_list() {
+        // Catches: an op added to the registry with no entry in OP_NAMES, so its Undo list entry shows an internal
+        // id ("setChartBox") or nothing. Every op with a runner needs a name, and no name may be empty.
+        let registry = crate::editor::session::editor_registry();
+        let mut missing = Vec::new();
+        for id in registry.ids() {
+            let command = registry.get(id).expect("listed id");
+            // A schema stub (an op of another format) has no runner and never pushes a step.
+            let stub = matches!(
+                command.run(&mut (), &Value::Null),
+                Err(EditError::Unsupported { .. })
+            );
+            if stub {
+                continue;
+            }
+            match display_label(id) {
+                Some(name) if !name.trim().is_empty() && is_display_ready(&name) => {}
+                other => missing.push(format!("{id} -> {other:?}")),
+            }
+        }
+        assert!(missing.is_empty(), "ops with no list name: {missing:?}");
+        for (op, name) in OP_NAMES {
+            assert!(
+                registry.get(op).is_some(),
+                "OP_NAMES names `{op}`, which is not an op"
+            );
+            assert!(is_display_ready(name), "`{name}` is not display-ready");
+        }
+    }
+
+    #[test]
+    fn catches_a_style_button_step_named_format_or_an_id() {
+        // Catches: Bold and Italic both reading "Format" in the list (the op id is the same applyStyle), and a
+        // typed value reading "setCellInput" instead of what was typed and where.
+        assert_eq!(style_command_label("home.bold"), "Bold");
+        assert_eq!(style_command_label("home.format-date"), "Number Format");
+        let args = serde_json::json!({ "sheet": 0, "row": 1, "col": 1, "text": "abc" });
+        assert_eq!(
+            step_label("setCellInput", &args, "setCellInput"),
+            "Typing 'abc' in B2"
+        );
+        assert_eq!(
+            step_label("applyStyle", &Value::Null, "Fill Color"),
+            "Fill Color"
+        );
+        assert_eq!(step_label("sortRange", &Value::Null, "sortRange"), "Sort");
+    }
+}

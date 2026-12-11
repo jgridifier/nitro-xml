@@ -23,6 +23,7 @@ mod session;
 mod session_calc;
 pub mod signature;
 mod stale_mark;
+pub mod undo_names;
 
 pub use cell_editor::{CellEditor, EditorMode};
 pub use commands::{

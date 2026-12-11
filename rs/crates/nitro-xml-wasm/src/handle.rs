@@ -981,29 +981,37 @@ impl Handle {
             return Ok(p.to_string());
         }
         if op == "host-font-advances" {
-            // The advances (1/2048 em, U+0020..U+007E) of the font the grid paints Calibri text in, measured by the
-            // host, so AutoFit Row Height counts the lines the browser really wraps to (#1262).
+            // The advances (CSS px, U+0020..U+007E, per font size) the browser lays the grid's Calibri text out with,
+            // measured in the page by the host, so AutoFit Row Height counts the lines the browser really wraps to (#1262).
             let bad = |m: String| JsValue::from(OoxmlError::with_code("bad_argument", m));
             let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(e.to_string()))?;
-            let table = |key: &str| -> Result<Vec<u16>, JsValue> {
-                let items = v
-                    .get(key)
+            let list = |e: &serde_json::Value, key: &str| -> Result<Vec<f64>, JsValue> {
+                e.get(key)
                     .and_then(|t| t.as_array())
-                    .ok_or_else(|| bad(format!("host-font-advances needs a `{key}` array")))?;
-                items
+                    .ok_or_else(|| bad(format!("host-font-advances needs a `{key}` array")))?
                     .iter()
                     .map(|n| {
-                        n.as_u64()
-                            .and_then(|n| u16::try_from(n).ok())
+                        n.as_f64()
                             .ok_or_else(|| bad(format!("`{key}` holds {n}, not an advance")))
                     })
                     .collect()
             };
-            nitro_xml_xlsx::edit::wrap_metrics::set_measured_advances(
-                &table("regular")?,
-                &table("bold")?,
-            )
-            .map_err(bad)?;
+            let mut sizes = Vec::new();
+            for e in v
+                .get("sizes")
+                .and_then(|s| s.as_array())
+                .ok_or_else(|| bad("host-font-advances needs a `sizes` array".into()))?
+            {
+                sizes.push(nitro_xml_xlsx::edit::wrap_metrics::MeasuredSize {
+                    px: e
+                        .get("px")
+                        .and_then(|p| p.as_f64())
+                        .ok_or_else(|| bad("a size needs `px`".into()))?,
+                    regular: list(e, "regular")?,
+                    bold: list(e, "bold")?,
+                });
+            }
+            nitro_xml_xlsx::edit::wrap_metrics::set_measured_advances(&sizes).map_err(bad)?;
             return Ok("{}".into());
         }
         if op == "host-column-text" {

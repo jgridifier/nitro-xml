@@ -75,6 +75,11 @@ const ready = (page) =>
 
 /** The demo with this test's workbook loaded as an editor. */
 const open = async (page, base, bytes, firstCell) => {
+	await page.addInitScript(() => {
+		// Errors the page reports, quoted when a fit fails: an engine that refused the measured font table says so here.
+		window.__nitroErrors = [];
+		document.addEventListener('nitro-error', (e) => window.__nitroErrors.push(String(e.detail?.message ?? e.detail?.code ?? e.detail)), true);
+	});
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 	await ready(page);
 	await step('editor chrome is up', page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name'), null, { timeout: 60_000, polling: 'raf' }));
@@ -141,7 +146,26 @@ const fitProblem = async (page, row, ref, label) => {
 	const lines = await paintedLines(page, ref);
 	const h = (await rowHeights(page))[String(row)];
 	if (lines < 5 || lines > 8) return `${label}: ${ref} paints ${lines} lines, the fixture wants 5 to 8`;
-	if (Math.abs(h - lines * LINE_PX) > 1) return `${label}: row ${row} is ${h}px for ${lines} painted lines, want ${lines * LINE_PX}px`;
+	if (Math.abs(h - lines * LINE_PX) > 1) {
+		// What the engine had to go on, so a failure on a browser that is not at hand says why (font, wrap width, the text laid out in one line).
+		const diag = await inEl(
+			page,
+			'xlsx',
+			(el, sr, r) => {
+				const t = sr.querySelector(`[data-testid="cell-${r}"] .xg-t`);
+				const cs = getComputedStyle(t);
+				const probe = document.createElement('span');
+				probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+				probe.textContent = t.textContent;
+				t.append(probe);
+				const oneLine = probe.getBoundingClientRect().width;
+				probe.remove();
+				return { clientWidth: t.clientWidth, fontSize: cs.fontSize, fontFamily: cs.fontFamily, padding: cs.paddingLeft + '/' + cs.paddingRight, oneLine, errors: window.__nitroErrors };
+			},
+			ref,
+		);
+		return `${label}: row ${row} is ${h}px for ${lines} painted lines, want ${lines * LINE_PX}px (${JSON.stringify(diag)})`;
+	}
 	return null;
 };
 

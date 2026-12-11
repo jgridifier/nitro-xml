@@ -32,54 +32,93 @@ pub fn is_calibri_family(family: &str) -> bool {
     f.contains("calibri") || f.contains("carlito")
 }
 
-thread_local! {
-    /// Advances the host measured from the font the grid really paints "Calibri" in (regular, bold), when that font
-    /// is not Carlito: a machine without Calibri or Carlito falls back to a wider face, and a cell then wraps onto
-    /// more lines than the table above predicts.
-    static MEASURED: std::cell::RefCell<Option<([u16; 95], [u16; 95])>> = const { std::cell::RefCell::new(None) };
+/// The advances (CSS pixels, U+0020 to U+007E) the host measured in the page for one font size.
+pub struct MeasuredSize {
+    pub px: f64,
+    pub regular: Vec<f64>,
+    pub bold: Vec<f64>,
 }
 
-/// Install the advances of the font the host paints Calibri text in, 1/2048 em for U+0020 to U+007E, regular then
-/// bold. Refuses a table of the wrong length or with a zero or absurd advance rather than fitting rows to it.
-pub fn set_measured_advances(regular: &[u16], bold: &[u16]) -> Result<(), String> {
-    let table = |name: &str, v: &[u16]| -> Result<[u16; 95], String> {
-        let t: [u16; 95] = v
-            .try_into()
-            .map_err(|_| format!("{name} advances need 95 entries, got {}", v.len()))?;
-        match t.iter().position(|&a| a == 0 || a > 4096) {
-            Some(i) => Err(format!(
-                "{name} advance {} for U+{:04X} is out of range",
-                t[i],
-                0x20 + i
-            )),
-            None => Ok(t),
+/// Regular advances, bold advances and the font size they were measured at.
+type MeasuredTable = ([f64; 95], [f64; 95], f64);
+
+thread_local! {
+    /// What the browser lays glyphs out at, per font size, as the host measured it in the page. The browser need not
+    /// paint Carlito (a machine without Calibri or Carlito falls back to a wider face) and may round each glyph's
+    /// advance to whole pixels at small sizes (Firefox on Linux), neither of which the table above can predict: a cell
+    /// then wraps onto more lines than it says.
+    static MEASURED: std::cell::RefCell<Vec<MeasuredTable>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Install the advances measured in the page, one entry per font size. Refuses an empty list, a table of the wrong
+/// length or an advance that is not a plausible width, rather than fitting rows to it.
+pub fn set_measured_advances(sizes: &[MeasuredSize]) -> Result<(), String> {
+    if sizes.is_empty() {
+        return Err("no measured sizes".into());
+    }
+    let mut out = Vec::with_capacity(sizes.len());
+    for s in sizes {
+        if !(s.px.is_finite() && s.px > 0.0) {
+            return Err(format!("font size {} is not a size", s.px));
         }
-    };
-    let pair = (table("regular", regular)?, table("bold", bold)?);
-    MEASURED.with(|m| *m.borrow_mut() = Some(pair));
+        let table = |name: &str, v: &[f64]| -> Result<[f64; 95], String> {
+            let t: [f64; 95] = v.try_into().map_err(|_| {
+                format!(
+                    "{name} advances need 95 entries, got {} at {}px",
+                    v.len(),
+                    s.px
+                )
+            })?;
+            match t
+                .iter()
+                .position(|&a| !(a.is_finite() && a > 0.0 && a <= s.px * 3.0))
+            {
+                Some(i) => Err(format!(
+                    "{name} advance {} for U+{:04X} at {}px is out of range",
+                    t[i],
+                    0x20 + i,
+                    s.px
+                )),
+                None => Ok(t),
+            }
+        };
+        out.push((table("regular", &s.regular)?, table("bold", &s.bold)?, s.px));
+    }
+    MEASURED.with(|m| *m.borrow_mut() = out);
     Ok(())
 }
 
 /// Width in pixels of `text` set in Calibri at `size_px`. Text outside ASCII is a half em a character, a full em for
 /// CJK, which the grid also treats as double width.
 pub fn calibri_width(text: &str, size_px: f64, bold: bool) -> f64 {
+    let other = |c: char| match c as u32 {
+        0x3000..=0x9fff | 0xac00..=0xd7af | 0xff00..=0xffef => size_px,
+        _ => size_px / 2.0,
+    };
     MEASURED.with(|m| {
         let m = m.borrow();
-        let table = match (&*m, bold) {
-            (Some((_, b)), true) => b,
-            (Some((r, _)), false) => r,
-            (None, true) => &BOLD,
-            (None, false) => &REGULAR,
-        };
-        let units: f64 = text
-            .chars()
+        // The measured size nearest to this one, scaled by the ratio of the sizes.
+        let nearest = m
+            .iter()
+            .min_by(|a, b| (a.2 - size_px).abs().total_cmp(&(b.2 - size_px).abs()));
+        if let Some((reg, bld, px)) = nearest {
+            let table = if bold { bld } else { reg };
+            let scale = size_px / px;
+            return text
+                .chars()
+                .map(|c| match c as u32 {
+                    cp @ 0x20..=0x7e => table[(cp - 0x20) as usize] * scale,
+                    _ => other(c),
+                })
+                .sum();
+        }
+        let table = if bold { &BOLD } else { &REGULAR };
+        text.chars()
             .map(|c| match c as u32 {
-                cp @ 0x20..=0x7e => f64::from(table[(cp - 0x20) as usize]),
-                0x3000..=0x9fff | 0xac00..=0xd7af | 0xff00..=0xffef => 2048.0,
-                _ => 1024.0,
+                cp @ 0x20..=0x7e => f64::from(table[(cp - 0x20) as usize]) / 2048.0 * size_px,
+                _ => other(c),
             })
-            .sum();
-        units / 2048.0 * size_px
+            .sum()
     })
 }
 
@@ -106,12 +145,24 @@ mod tests {
     fn catches_measured_advances_of_the_painted_font_being_ignored_or_accepted_malformed() {
         // Catches: autofit sizing a wrapped row by Carlito's table when the browser paints a wider fallback face (the
         // row came out a line short on a machine without Carlito), and a short or zero table being installed silently.
-        let wide: Vec<u16> = vec![1200; 95];
-        assert!(set_measured_advances(&wide[..94], &wide).is_err());
-        assert!(set_measured_advances(&wide, &[0; 95]).is_err());
+        // Also catches the measured size nearest the cell's being ignored: a 10px table holds whole-pixel advances.
+        let size = |px: f64, adv: f64| MeasuredSize {
+            px,
+            regular: vec![adv; 95],
+            bold: vec![adv; 95],
+        };
+        assert!(set_measured_advances(&[]).is_err());
+        assert!(set_measured_advances(&[MeasuredSize {
+            px: 10.0,
+            regular: vec![5.0; 94],
+            bold: vec![5.0; 95]
+        }])
+        .is_err());
+        assert!(set_measured_advances(&[size(10.0, 0.0)]).is_err());
         assert_eq!(calibri_width("i", 2048.0, false), 470.0);
-        set_measured_advances(&wide, &wide).unwrap();
-        assert_eq!(calibri_width("iii", 2048.0, false), 3600.0);
-        assert_eq!(calibri_width("iii", 2048.0, true), 3600.0);
+        set_measured_advances(&[size(10.0, 6.0), size(20.0, 13.0)]).unwrap();
+        assert_eq!(calibri_width("iii", 10.0, false), 18.0);
+        assert_eq!(calibri_width("iii", 20.0, true), 39.0);
+        assert_eq!(calibri_width("iii", 40.0, true), 78.0);
     }
 }

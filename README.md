@@ -165,6 +165,8 @@ PyPI setup: [docs/RELEASING.md](docs/RELEASING.md).
 4. **Accessible and international:** real selectable text, screen-reader and keyboard access, IME/OS text input, bidirectional text and spellcheck.
 5. **Honest public scoreboard:** every commit publishes WASM vs TS, plus races against the best existing alternatives on the same corpus. Losses are published as prominently as wins.
 
+See [docs/compatibility.md](docs/compatibility.md) for how closely Nitro's recalculation matches the values Excel saved in real files, and the limits of that check.
+
 ## Non-goals
 
 - Any format other than **.docx, .xlsx and .pptx plus their macro-enabled and template variants** (.docm/.xlsm/.pptm, .dotx/.xltx/.potx, .dotm/.xltm/.potm; macros never execute, `vbaProject.bin` round-trips byte for byte): legacy .doc/.xls/.ppt, password-protected or encrypted files, CSV, Visio and every other upstream format show an "unsupported format" message.

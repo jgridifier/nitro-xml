@@ -340,7 +340,7 @@ pub struct Chrome {
 /// carries eight resize handles and a rotate handle (`data-handle`), sized in screen pixels.
 /// `text_edit` (one shape selected, its text being edited) draws the outline dashed with
 /// `data-mode=edit`, PowerPoint's text-edit border; otherwise it is solid with `data-mode=select`.
-/// A multi-selection shows handles on every shape (the press-through ones do not take the pointer).
+/// A multi-selection shows handles on every shape; dragging any of them resizes or rotates all the selected shapes.
 /// `live` overrides a shape's geometry while it is being dragged. Everything is a child of the
 /// overlay `layer`, a sibling of the slide, so the slide's `overflow: hidden` never clips it.
 pub fn paint<I: StringIntern>(
@@ -403,8 +403,6 @@ pub fn paint<I: StringIntern>(
         if !handles {
             continue;
         }
-        // Only a lone selection resizes and rotates from its handles; with several, they just mark each shape.
-        let live_handles = selected.len() == 1;
         // Children are placed from the padding box, which sits one border inside the outline.
         let inset = 1.0 / scale;
         let dot = move |ctx: &mut PaintContext<'_, I>,
@@ -438,12 +436,7 @@ pub fn paint<I: StringIntern>(
                 &format!("0 {} {} rgba(0,0,0,.28)", px(0.5), px(1.5)),
             );
             set_style(ctx, h, "cursor", cursor);
-            set_style(
-                ctx,
-                h,
-                "pointer-events",
-                if live_handles { "auto" } else { "none" },
-            );
+            set_style(ctx, h, "pointer-events", "auto");
         };
         if b.end_point_handles {
             // The ends sit on the frame's corners before it turns: the head end on the top-left, or the

@@ -870,6 +870,64 @@ const PPTX_TABLE_LAYOUT = [
   },
 ];
 
+/** An entry of the Arrange menu, for another menu to list too (a copy: each menu numbers its own entries). */
+const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
+/**
+ * A number box of the Size group: a typed value with spinner buttons (ribbon/size-box.js). `sz` names the box:
+ * `height`, `width` (inches by default; "5 cm", "72 pt" and the like are read by the engine) or `rotation` (degrees).
+ * The box shows the value the engine reports for the selected shapes and is blank when they differ.
+ */
+const sizeBox = (c, i, l, t, sz) => it(c, i, l, t, { sz });
+/**
+ * PowerPoint's Shape Format tab, for what the engine does: Arrange (z-order, Group, Align, Rotate) and Size (Height,
+ * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
+ * Table Layout). Typed sizes act on every selected shape as one undo step.
+ */
+const PPTX_SHAPE_FORMAT = [
+  {
+    g: "Arrange",
+    big: [
+      it("home.bring-forward", "forward", "Bring Forward"),
+      it("home.send-backward", "back", "Send Backward"),
+      it("home.group", "group", "Group", "Group the selected shapes"),
+      it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
+      {
+        ...menu(
+          "alignLeft",
+          "Align",
+          [
+            "arrange.align-left",
+            "arrange.align-center",
+            "arrange.align-right",
+            "arrange.align-top",
+            "arrange.align-middle",
+            "arrange.align-bottom",
+            "arrange.distribute-horizontal",
+            "arrange.distribute-vertical",
+            "arrange.align-to-slide",
+            "arrange.align-to-selection",
+          ].map(arrangeEntry),
+          "Align the selected shapes",
+        ),
+        tid: "format-align",
+      },
+      {
+        ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map(arrangeEntry), "Rotate or flip the selected shapes"),
+        tid: "format-rotate",
+      },
+    ],
+    rows: [[sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")]],
+  },
+  {
+    g: "Size",
+    rows: [
+      [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height")],
+      [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width")],
+      [it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
+    ],
+  },
+];
+
 /** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
 const COMMENT_NAV = [
   { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
@@ -878,7 +936,7 @@ const COMMENT_NAV = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Layout": "table" };
+export const CONTEXT_TABS = { "Table Layout": "table", "Shape Format": "shape" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -1033,7 +1091,10 @@ export function tabsFor(format, unit, edit) {
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
-  if (format === "pptx" && edit) tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
+  if (format === "pptx" && edit) {
+    tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
+    tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
+  }
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;
   for (const [tab, groups] of Object.entries(tabs)) {

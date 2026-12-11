@@ -2521,4 +2521,26 @@ mod tests {
         x.lazy = None;
         assert!(x.set_host_scroll(None, Some(80.0)).is_err());
     }
+
+    #[test]
+    fn visible_plane_box_is_in_sheet_pixels_at_any_zoom() {
+        // Catches: the visible area for a new chart's placement left in screen pixels at a zoom other than 100%, so a chart
+        // inserted at 150% or 50% lands partly or wholly off screen.
+        let bytes: Arc<[u8]> =
+            Arc::from(&include_bytes!("../../../../demo/samples/sample.xlsx")[..]);
+        let (mut x, _) = XlsxState::open(bytes).unwrap();
+        x.viewport_w = 1200;
+        x.viewport_h = 800;
+        let (_, _, w100, h100) = x.visible_plane_box().unwrap();
+        x.set_zoom_pct(200.0);
+        let (left0, top0, w200, h200) = x.visible_plane_box().unwrap();
+        assert!(
+            w200 * 10 < w100 * 6 && h200 * 10 < h100 * 6,
+            "{w100}x{h100} at 100%, {w200}x{h200} at 200%"
+        );
+        x.scroll_x = 400;
+        x.scroll_y = 300;
+        let (left1, top1, _, _) = x.visible_plane_box().unwrap();
+        assert_eq!((left1 - left0, top1 - top0), (200, 150));
+    }
 }

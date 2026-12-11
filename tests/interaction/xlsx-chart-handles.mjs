@@ -135,16 +135,16 @@ const insertChart = async (page, label) => {
 };
 
 /** The first chart's rectangle against the visible scrolling area of the grid (right of and below the headers). */
-const againstGrid = (page) =>
-	inEl(page, 'xlsx', (el, sr) => {
-		const c = sr.querySelector('.xg-chart')?.getBoundingClientRect();
+const againstGrid = (page, nth = 0) =>
+	inEl(page, 'xlsx', (el, sr, n) => {
+		const c = sr.querySelectorAll('.xg-chart')[n]?.getBoundingClientRect();
 		const g = sr.querySelector('.xg-q-main')?.getBoundingClientRect();
 		if (!c || !g) return null;
 		return {
 			inside: c.left >= g.left - 0.5 && c.top >= g.top - 0.5 && c.right <= g.right + 0.5 && c.bottom <= g.bottom + 0.5,
 			offCentre: [c.left + c.width / 2 - (g.left + g.width / 2), c.top + c.height / 2 - (g.top + g.height / 2)],
 		};
-	});
+	}, nth);
 
 const saved = async (page) => {
 	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
@@ -363,6 +363,30 @@ const CHECKS = [
 			const [x, y] = inside(after.corner, -10, -10);
 			await page.mouse.click(x, y);
 			await step('chart selected in every pane', waitFor(page, (el, sr) => sr.querySelector('.xg-q-corner .xg-chart.xg-obj-sel') && sr.querySelector('.xg-q-main .xg-chart.xg-obj-sel')));
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.chart-new-chart-is-inside-the-visible-grid-at-a-zoom-other-than-100',
+		// Catches: the visible area handed to the placement being read in screen pixels at a zoom other than 100%, so a chart
+		// inserted at 150% lands partly or wholly outside the visible grid (the box is 480 by 288 sheet px, 720 by 432 on screen).
+		fn: async (page) => {
+			await inEl(page, 'xlsx', (el) => el.shellAction('zoom-set', '150'));
+			await until(page, 'zoom 150', () => inEl(page, 'xlsx', (el) => el.document._position.zoom), (z) => z === 150);
+			await selectRef(page, 'A1:D6');
+			await insertChart(page, 'Column');
+			await waitCharts(page, 1);
+			const first = await againstGrid(page, 0);
+			if (!first.inside) return 'at 150% the chart inserted beside A1:D6 is not fully inside the visible grid';
+			const sizeNow = (await charts(page))[0];
+			if (!near(sizeNow.w, 720, 2) || !near(sizeNow.h, 432, 2)) return `at 150% the chart is ${sizeNow.w} x ${sizeNow.h} px on screen, want 720 x 432 (480 x 288 sheet px)`;
+			await fill(page, 50, 30, [['Region', 'Q1', 'Q2'], ['North', '5', '7'], ['South', '9', '4']]);
+			await selectRef(page, 'AE51:AF53');
+			await insertChart(page, 'Column');
+			await waitCharts(page, 2);
+			const second = await againstGrid(page, 1);
+			if (!second.inside) return 'at 150% the chart inserted for an off-screen source is not fully inside the visible grid';
+			if (Math.abs(second.offCentre[0]) > 3 || Math.abs(second.offCentre[1]) > 3) return `at 150% the chart is ${second.offCentre} px off the centre of the visible grid`;
 			return null;
 		},
 	},

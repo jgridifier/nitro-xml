@@ -18,7 +18,8 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     await act("cmd", "sheet.do:" + JSON.stringify(spec));
     onChange();
   };
-  const fail = (e) => (note(e && e.message ? e.message : String(e)), false);
+  // A refused or failed sheet command is told to the person (live note) and to the host (nitro-error).
+  const fail = (e) => (note(e && e.message ? e.message : String(e)), o.el._emitError && o.el._emitError(e), false);
   const live = root.querySelector("[data-sheet-live]");
   const note = (m) => live && (live.textContent = m);
 
@@ -37,9 +38,11 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     (e) => {
       if (!root.isConnected || !writable() || !e.shiftKey || e.key !== "F11" || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.composedPath()[0];
-      if (t && t.matches && t.matches("input, textarea, select, [contenteditable]") && !root.contains(t)) return;
+      // Another page field keeps its own keys, and so does a cell being edited; the grid's own input proxy does not.
+      if (t && t.matches && t.matches("input, textarea, select, [contenteditable]") && !root.contains(t) && t !== o.el._nxpTa) return;
+      if (o.el.shadowRoot?.querySelector(".xg-edit, .xfb-editing")) return;
       e.preventDefault();
-      run({ op: "addSheet", at: active() }).catch(fail);
+      run({ op: "addSheet", at: active() }).catch((err) => (fail(err), o.el._emitError(err)));
     },
     true,
   );
@@ -369,4 +372,24 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu.addEventListener("keydown", (e) => e.key === "Escape" && (e.preventDefault(), closeMenu()));
   }
   document.addEventListener("pointerdown", (e) => menu && !e.composedPath().includes(menu) && closeMenu(), true);
+
+  // Home > Cells > Format > Organize Sheets: the same rename box, Move or Copy dialog, colour menu and Unhide list as the tab
+  // bar's right-click menu, opened on the active sheet.
+  const onActive = async (open) => {
+    if (!writable()) throw new Error("This document is open read-only.");
+    await settled();
+    const tab = strip.querySelector("[aria-current=true]");
+    if (!tab) throw new Error("There is no active sheet.");
+    open(tab, Number(tab.dataset.g));
+  };
+  return {
+    rename: () => onActive((tab) => rename(tab)),
+    moveCopy: () => onActive(moveCopy),
+    tabColor: () => onActive(colors),
+    unhide: async () => {
+      if (!writable()) throw new Error("This document is open read-only.");
+      if (!hiddenSheets().length) throw new Error("There are no hidden sheets to unhide.");
+      unhide();
+    },
+  };
 }

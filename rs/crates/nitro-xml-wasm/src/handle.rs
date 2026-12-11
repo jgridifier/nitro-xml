@@ -1409,6 +1409,9 @@ impl Handle {
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.formulas_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
@@ -1505,6 +1508,11 @@ impl Handle {
             if frame == Some(self.shell.frame_chrome) {
                 // Already in that mode: nothing to rebuild or resend.
                 return Ok("{}".into());
+            }
+            if arg == "full" {
+                // A caller that is about to read the chrome (a context menu's rows) needs this answer to carry it:
+                // the delta against what was last handed out is empty when a frame still being painted holds it.
+                self.invalidate_chrome_delta();
             }
             if let Some(on) = frame {
                 self.shell.frame_chrome = on;
@@ -2124,7 +2132,18 @@ impl Handle {
                 "layout_read_len_mismatch",
                 e.to_string(),
             ))
-        })
+        })?;
+        // Where each text shape's text is painted decides what a click lands on, so it is kept as the reply comes
+        // in rather than at the next paint (which also takes the reply for the refits).
+        if let Some(p) = self.pptx.as_mut() {
+            if self.layout_reads.awaiting() == 0 {
+                let active = p.active;
+                p.sp_autofit
+                    .slide_mut(active)
+                    .absorb_text_extents(&self.layout_reads.values);
+            }
+        }
+        Ok(())
     }
 
     /// Decode and enqueue a compact event batch from the loader (≤1 batch/frame).
@@ -2332,6 +2351,10 @@ impl Handle {
         if let Some(pending) = self.xlsx.as_ref().and_then(|x| x.pending_validation_json()) {
             payload["validation"] = pending;
         }
+        // The selection text alone cannot say where the cursor is inside a range (Enter and Tab walk it).
+        if let Some(active) = self.xlsx.as_ref().map(|x| x.active_cell_ref()) {
+            payload["active"] = serde_json::json!(active);
+        }
         if payload.get("handled").and_then(|v| v.as_bool()) == Some(true) {
             if let Some(obj) = payload.as_object_mut() {
                 Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
@@ -2353,6 +2376,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::editor::HOME_CELLS_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -2531,6 +2555,9 @@ impl Handle {
     }
 
     pub(crate) fn refresh_formula_bar(&mut self) {
+        // The one place every move of the active cell is read back: the bar below and the `active` the loader is told
+        // both come from the same selection, so neither can lag the other.
+        self.shell.active_cell = self.xlsx.as_ref().map(|xlsx| xlsx.active_cell_ref());
         if self.editor.read_only() || !self.editor.loaded() {
             self.editor.set_formula_html(String::new());
             self.editor.set_office_ribbon(String::new());
@@ -3843,6 +3870,20 @@ impl Handle {
                             },
                         }
                     }
+                    // Hiding the last visible sheet: the tab bar's `sheet_failed`, as for the sheet bar's own Hide.
+                    Err(e) if id == "sheet.hide" => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "sheet_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // Home > Format's sizes and Hide & Unhide: a refusal is an error the host hears, never dropped.
+                    Err(e) if id.starts_with("format.") => return Err(xlsx_edit_error(e)),
+                    // F4 ran a command again and Excel would refuse it here: the loader reports it, never swallows it.
+                    Err(e) if id == nitro_xml_xlsx::editor::REPEAT_ID => match pivot_refusal(&e) {
+                        Some(r) => refusal = Some(r),
+                        None => return Err(xlsx_edit_error(e)),
+                    },
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }
@@ -4414,6 +4455,24 @@ mod tests {
         Handle::insert_chrome_delta(&mut out, d);
         assert!(out.get("h").is_none());
         assert_eq!(out.get("hf").and_then(|v| v.as_str()), Some(f2));
+    }
+
+    #[test]
+    fn ui_full_resends_a_chrome_already_handed_out() {
+        // Catches: a context menu reading chrome that a frame still being painted holds, because the `ui` read answered
+        // with an empty delta (nothing changed since the last one handed out).
+        let mut h = Handle::new(Vec::new());
+        h.editor.load();
+        h.editor.set_read_only(false);
+        let first: serde_json::Value =
+            serde_json::from_str(&h.shell_action("ui", "").unwrap()).unwrap();
+        assert!(first.get("h").is_some());
+        let again: serde_json::Value =
+            serde_json::from_str(&h.shell_action("ui", "").unwrap()).unwrap();
+        assert!(again.get("h").is_none());
+        let full: serde_json::Value =
+            serde_json::from_str(&h.shell_action("ui", "full").unwrap()).unwrap();
+        assert!(full.get("h").is_some());
     }
 
     #[test]

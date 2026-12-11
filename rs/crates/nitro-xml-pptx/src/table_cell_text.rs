@@ -114,6 +114,16 @@ pub(crate) struct CellRich {
     pub style: CellTextStyle,
     /// The list each paragraph of the cell shows, one per `a:p`; empty when none shows a list or a level.
     pub lists: Vec<ParaList>,
+    /// The marker each empty bulleted paragraph shows while the cell is edited, one per `a:p`; empty when there is none.
+    pub edit_markers: Vec<Option<CellEditMarker>>,
+}
+
+/// The marker of an empty bulleted paragraph of a cell, and the hanging indent it brings, painted while the cell is edited.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CellEditMarker {
+    pub marker: CellMarker,
+    pub margin_left: Option<f64>,
+    pub indent: Option<f64>,
 }
 
 fn int_attr(el: &Element, name: &str) -> Option<i64> {
@@ -382,15 +392,28 @@ pub(crate) fn parse_cell_rich(
     let mut numbering = crate::auto_number::AutoNumberSequence::default();
     let mut read: Vec<CellParagraph> = Vec::new();
     let mut lists: Vec<ParaList> = Vec::new();
+    let mut edit_markers: Vec<Option<CellEditMarker>> = Vec::new();
     if let Some(body) = body {
         for p in children_local(body, "p", ns::A) {
             let mut para = read_paragraph(p, default_pt);
-            lists.push(read_list(&mut para, p, body, color, &mut numbering));
+            let mut edit_marker = None;
+            lists.push(read_list(
+                &mut para,
+                &mut edit_marker,
+                p,
+                body,
+                color,
+                &mut numbering,
+            ));
+            edit_markers.push(edit_marker);
             read.push(para);
         }
     }
     if lists.iter().all(ParaList::is_plain) {
         lists.clear();
+    }
+    if edit_markers.iter().all(Option::is_none) {
+        edit_markers.clear();
     }
     let paragraphs = runs
         .as_ref()
@@ -400,6 +423,7 @@ pub(crate) fn parse_cell_rich(
         paragraphs,
         style: text_style(cell, body, color),
         lists,
+        edit_markers,
     }
 }
 
@@ -420,20 +444,12 @@ pub(crate) fn paragraph_list_kind(p: &Element, body: &Element) -> ListKind {
     )
 }
 
-/// The first of `sources` (a paragraph's own `a:pPr`, then the cell's list style for its level and its default) that
-/// has a child `name`.
-fn list_child<'a>(sources: &[Option<&'a Element>], name: &str) -> Option<&'a Element> {
-    sources
-        .iter()
-        .flatten()
-        .find_map(|s| child_local(s, name, ns::A))
-}
-
 /// The list paragraph `p` of the cell body `body` shows. A paragraph in a list gets the marker it paints, drawn from
 /// the same bullet and indent rules as shape text (`resolve_paragraph_bullet_info`, `paragraph_list_marker`,
 /// `resolve_paragraph_indent_layout`) over the cell's own list style: a table has no placeholder to inherit from.
 fn read_list(
     out: &mut CellParagraph,
+    edit_marker: &mut Option<CellEditMarker>,
     p: &Element,
     body: &Element,
     color: &dyn Fn(&Element) -> Option<String>,
@@ -455,35 +471,80 @@ fn read_list(
         return list;
     }
     out.list = Some(list);
-    let Some(text) = marker else {
-        return list;
+    // A paragraph with no text paints no marker, but a bulleted one shows it while the cell is edited.
+    let text = match (marker, bullet.as_ref().and_then(|b| b.char.as_ref())) {
+        (Some(text), _) => text,
+        (None, Some(ch)) if kind == ListKind::Bullet => {
+            let layout = crate::text::resolve_paragraph_indent_layout(
+                p,
+                Some(body),
+                None,
+                false,
+                None,
+                None,
+                true,
+            );
+            *edit_marker = Some(CellEditMarker {
+                marker: marker_of(ch.clone(), p, body, level, layout.text_indent_px, color),
+                margin_left: layout.margin_left_px,
+                indent: layout.text_indent_px,
+            });
+            return list;
+        }
+        (None, _) => return list,
     };
-    let list_style = child_local(body, "lstStyle", ns::A);
-    let sources = [
-        child_local(p, "pPr", ns::A),
-        list_style.and_then(|l| child_local(l, &format!("lvl{}pPr", level.clamp(0, 8) + 1), ns::A)),
-        list_style.and_then(|l| child_local(l, "defPPr", ns::A)),
-    ];
     let layout =
         crate::text::resolve_paragraph_indent_layout(p, Some(body), None, false, None, None, true);
     out.margin_left = layout.margin_left_px;
     out.indent = layout.text_indent_px;
-    out.marker = Some(CellMarker {
+    out.marker = Some(marker_of(
         text,
-        indent_px: layout.text_indent_px,
-        // A theme font token (`+mj-lt`) is the text's own font.
-        font_family: list_child(&sources, "buFont")
-            .and_then(|f| attr(f, "typeface"))
-            .map(str::trim)
-            .filter(|f| !f.is_empty() && !f.starts_with('+'))
-            .map(str::to_owned),
-        color: list_child(&sources, "buClr").and_then(color),
-        size_pct: list_child(&sources, "buSzPct")
-            .and_then(|s| int_attr(s, "val"))
-            .map(|v| v as f64 / 1000.0)
-            .filter(|v| (25.0..=400.0).contains(v)),
-    });
+        p,
+        body,
+        level,
+        layout.text_indent_px,
+        color,
+    ));
     list
+}
+
+/// The marker `text` of paragraph `p` of the cell body `body`, with the look the paragraph's own `a:pPr` and then the
+/// cell's list style (the level's, then its default) give it: a table has no placeholder to inherit from.
+fn marker_of(
+    text: String,
+    p: &Element,
+    body: &Element,
+    level: i32,
+    indent_px: Option<f64>,
+    color: &dyn Fn(&Element) -> Option<String>,
+) -> CellMarker {
+    use crate::marker_style::{resolve_marker_style, MarkerColor, MarkerStyle};
+    let list_style = child_local(body, "lstStyle", ns::A);
+    let look = resolve_marker_style(
+        [
+            child_local(p, "pPr", ns::A),
+            list_style
+                .and_then(|l| child_local(l, &format!("lvl{}pPr", level.clamp(0, 8) + 1), ns::A)),
+            list_style.and_then(|l| child_local(l, "defPPr", ns::A)),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|p_pr| MarkerStyle::from_ppr(p_pr, Some(color))),
+    );
+    CellMarker {
+        text,
+        indent_px,
+        // A theme font token (`+mj-lt`) is the text's own font.
+        font_family: look
+            .typeface
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty() && !f.starts_with('+')),
+        color: match look.color {
+            Some(MarkerColor::Css(css)) => Some(css),
+            Some(MarkerColor::Drawing(_)) | None => None,
+        },
+        size_pct: look.size_pct,
+    }
 }
 
 /// One paragraph `<div>` of a cell (`CellParagraphBlock`).
@@ -586,20 +647,62 @@ fn strut_font_size(runs: &[CellRun]) -> Option<f64> {
 /// `cellParagraphBlocks`: `None` when the cell renders as plain runs.
 pub(crate) fn paragraph_blocks(rich: &CellRich, cell_text: &str) -> Option<Vec<CellBlock>> {
     let paragraphs = rich.paragraphs.as_ref().filter(|p| !p.is_empty())?;
-    let runs: Vec<CellRun> = match rich.runs.as_ref().filter(|r| !r.is_empty()) {
-        Some(r) => r.clone(),
-        None => vec![CellRun {
+    blocks_of(rich, cell_text, paragraphs, false)
+}
+
+/// [`paragraph_blocks`] for the cell whose text is being edited: its empty bulleted paragraphs show their marker (and
+/// carry their list kind and level, so Tab changes the level of one in a cell with no text at all).
+pub(crate) fn paragraph_blocks_while_edited(
+    rich: &CellRich,
+    cell_text: &str,
+) -> Option<Vec<CellBlock>> {
+    if rich.edit_markers.is_empty() {
+        return paragraph_blocks(rich, cell_text);
+    }
+    let mut paragraphs = rich.paragraphs.clone().unwrap_or_default();
+    if paragraphs.len() < rich.edit_markers.len() {
+        paragraphs.resize_with(rich.edit_markers.len(), CellParagraph::default);
+    }
+    for (index, edit) in rich.edit_markers.iter().enumerate() {
+        let Some(edit) = edit else {
+            continue;
+        };
+        let paragraph = &mut paragraphs[index];
+        paragraph.marker = Some(edit.marker.clone());
+        paragraph.margin_left = edit.margin_left;
+        paragraph.indent = edit.indent;
+        paragraph.list = rich
+            .lists
+            .get(index)
+            .copied()
+            .filter(|l| l.kind != ListKind::None);
+    }
+    blocks_of(rich, cell_text, &paragraphs, true)
+}
+
+fn blocks_of(
+    rich: &CellRich,
+    cell_text: &str,
+    paragraphs: &[CellParagraph],
+    edited: bool,
+) -> Option<Vec<CellBlock>> {
+    let mut groups: Vec<Vec<CellRun>> = vec![Vec::new()];
+    match rich.runs.as_ref().filter(|r| !r.is_empty()) {
+        Some(runs) => {
+            for run in runs.iter().cloned() {
+                if run.is_paragraph_break {
+                    groups.push(Vec::new());
+                } else if let Some(last) = groups.last_mut() {
+                    last.push(run);
+                }
+            }
+        }
+        // A cell with no text at all: one empty paragraph block for each of its paragraphs.
+        None if edited => groups = vec![Vec::new(); paragraphs.len()],
+        None => groups[0].push(CellRun {
             text: cell_text.to_string(),
             ..Default::default()
-        }],
-    };
-    let mut groups: Vec<Vec<CellRun>> = vec![Vec::new()];
-    for run in runs {
-        if run.is_paragraph_break {
-            groups.push(Vec::new());
-        } else if let Some(last) = groups.last_mut() {
-            last.push(run);
-        }
+        }),
     }
     let first = paragraphs.first();
     let follows: Vec<bool> = (0..groups.len())
@@ -832,5 +935,32 @@ mod tests {
         assert!(css
             .iter()
             .any(|(k, v)| *k == "text-decoration-style" && v == "double"));
+    }
+
+    // Catches: a cell whose only paragraph is empty and bulleted painting no marker and no list kind while it is edited
+    // (so Tab moved to the next cell instead of changing the level), or painting a marker at rest.
+    #[test]
+    fn an_empty_bulleted_cell_shows_its_marker_and_list_only_while_edited() {
+        let rich = cell(
+            r#"<a:tc xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:txBody><a:bodyPr/>
+<a:p><a:pPr marL="342900" indent="-342900"><a:buClr><a:srgbClr val="00FF00"/></a:buClr><a:buSzPct val="80000"/><a:buChar char="&#8226;"/></a:pPr></a:p></a:txBody></a:tc>"#,
+        );
+        assert!(
+            paragraph_blocks(&rich, "").is_none(),
+            "at rest the empty cell is painted as before"
+        );
+        let blocks = paragraph_blocks_while_edited(&rich, "")
+            .expect("edited, the empty bulleted paragraph is a block");
+        assert_eq!(blocks.len(), 1);
+        let marker = blocks[0].marker.as_ref().expect("marker");
+        assert_eq!(marker.text, "\u{2022}");
+        assert_eq!(marker.size_pct, Some(80.0));
+        assert_eq!(
+            blocks[0].list,
+            Some(ParaList {
+                kind: ListKind::Bullet,
+                level: 0
+            })
+        );
     }
 }

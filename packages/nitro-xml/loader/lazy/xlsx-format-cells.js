@@ -29,12 +29,14 @@ const el = (tag, props = {}, ...kids) => {
 };
 
 /** `inner(op, arg)` is the viewer's shellAction; `modal` is the shared dialog shell of xlsx-cell-shift.js. */
-export async function formatCells({ inner, modal, refocus, confirmMerge }) {
+export async function formatCells({ inner, modal, refocus, confirmMerge, tab = 0 }) {
   const ask = (choice) => inner("format-cells", choice ? JSON.stringify({ choice }) : "");
   const first = await ask(null);
   // `num` is the Number tab (the engine's last answer, and whether it was used); `model` is every other field.
   const num = { info: first, touched: false };
   const model = makeModel(first.state, first.theme);
+  // Ctrl+Shift+F / Ctrl+Shift+P open the dialog on the Font tab (index 2) instead of Number.
+  model.tab = tab;
   let error = null;
   for (;;) {
     const answer = await dialog(modal, ask, num, model, error);
@@ -79,7 +81,8 @@ function dialog(modal, ask, num, model, firstError) {
   let seq = 0;
   const category = el("select", { size: 12, testid: "fmt-category" });
   category.setAttribute("aria-label", "Category");
-  category.dataset.autofocus = "";
+  // The dialog's first focus goes to the Category list, or to the selected tab when it opens on another one.
+  if (model.tab === 0) category.dataset.autofocus = "";
   const sample = el("div", { className: "nx-fc-sample", testid: "fmt-sample" });
   sample.setAttribute("aria-live", "polite");
   const decimals = el("input", { type: "number", min: 0, step: 1, testid: "fmt-decimals" });
@@ -154,6 +157,7 @@ function dialog(modal, ask, num, model, firstError) {
       const numberPanel = el("div", { className: "nx-fc", role: "tabpanel", testid: "fmt-panel-number" }, category, side);
       const body = el("div", { className: "nx-cs-body" }, el("style", { textContent: STYLE }), buildTabs(model, numberPanel), err);
       render(first, firstError);
+      if (model.tab !== 0) body.querySelector('[role="tab"][aria-selected="true"]').dataset.autofocus = "";
       return body;
     },
     [["OK", () => ({ ok: true }), true], ["Cancel", null]],

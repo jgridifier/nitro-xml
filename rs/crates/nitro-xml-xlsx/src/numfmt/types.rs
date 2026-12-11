@@ -56,6 +56,10 @@ impl fmt::Debug for FormatOptions<'_> {
     }
 }
 
+/// Written before the repeat character of a `*x` fill inside a literal token. The formatter keeps it in the
+/// text of a section until `format_value` knows the cell's width (then it repeats `x`) or drops it (no width).
+pub(crate) const FILL_MARK: char = '\u{1F}';
+
 pub(crate) type DigitChar = char;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

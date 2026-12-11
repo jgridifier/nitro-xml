@@ -261,6 +261,15 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("home.format-date", "Date format", None, true),
     chrome_cmd!("home.format-time", "Time format", None, true),
     chrome_cmd!("home.format-number", "Number format", None, true),
+    chrome_cmd!("home.format-long-date", "Long Date format", None, true),
+    chrome_cmd!("home.format-fraction", "Fraction format", None, true),
+    chrome_cmd!("home.format-text", "Text format", None, true),
+    chrome_cmd!(
+        "format.cells-font",
+        "Format Cells, Font tab",
+        Some("Ctrl+Shift+F"),
+        true
+    ),
     chrome_cmd!("edit.insert-date", "Insert the current date", None, true),
     chrome_cmd!("edit.insert-time", "Insert the current time", None, true),
     chrome_cmd!("formulas.show-formulas", "Show Formulas", None, true),
@@ -292,6 +301,32 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("review.toggle-note", "Show/Hide Note", None, true),
     chrome_cmd!("review.show-all-notes", "Show All Notes", None, true),
     chrome_cmd!("formulas.calculate-now", "Calculate Now", None, true),
+    chrome_cmd!("edit.repeat", "Repeat", Some("F4"), true),
+    chrome_cmd!(
+        "formulas.insert-function",
+        "Insert Function...",
+        Some("Shift+F3"),
+        true
+    ),
+    chrome_cmd!(
+        "formulas.name-manager",
+        "Name Manager...",
+        Some("Ctrl+F3"),
+        true
+    ),
+    chrome_cmd!("formulas.define-name", "Define Name...", None, true),
+    chrome_cmd!(
+        "formulas.trace-precedents",
+        "Trace Precedents",
+        Some("Ctrl+["),
+        false
+    ),
+    chrome_cmd!(
+        "formulas.trace-dependents",
+        "Trace Dependents",
+        Some("Ctrl+]"),
+        false
+    ),
 ];
 
 /// Chrome command facade: opc registry + ribbon-action tracking + metadata map.
@@ -558,6 +593,10 @@ mod tests {
             "home.format-date",
             "home.format-time",
             "home.format-number",
+            "home.format-long-date",
+            "home.format-fraction",
+            "home.format-text",
+            "format.cells-font",
             "edit.insert-date",
             "edit.insert-time",
             "formulas.show-formulas",
@@ -584,6 +623,12 @@ mod tests {
             "review.toggle-note",
             "review.show-all-notes",
             "formulas.calculate-now",
+            "edit.repeat",
+            "formulas.insert-function",
+            "formulas.name-manager",
+            "formulas.define-name",
+            "formulas.trace-precedents",
+            "formulas.trace-dependents",
         ];
         for id in js_ids {
             assert!(

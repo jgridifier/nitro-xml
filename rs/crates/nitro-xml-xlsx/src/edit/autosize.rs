@@ -13,7 +13,7 @@
 //! The widths come out in the same units, with the same padding, as the loader's header double-click AutoFit
 //! (`xlsx-header-resize.js`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml_opc::edit::EditError;
 use serde_json::Value;
@@ -21,13 +21,14 @@ use serde_json::Value;
 use super::cells::{arg_u32, parse_style_args};
 use super::host::XlsxHost;
 use super::structure::edit_columns;
-use crate::model::{ActiveWorksheet, CellRange, RowInfo};
+use crate::model::{ActiveWorksheet, CellAddress, CellRange, RowInfo};
 use crate::sheet_access::CellIndex;
 use crate::styles::style_at;
 use crate::view::cell_paint::css_font;
 use crate::view::cell_view::{cell_view, effective_style_id, CellViewOptions};
 use crate::view::fake_measure::estimate_width;
 use crate::view::sheets_ref::AllSheetsRef;
+use crate::view::types::CellView;
 use crate::view::units::{column_width_to_pixels, default_column_pixels, DEFAULT_MAX_DIGIT_WIDTH};
 
 /// `EditScope::Parts` tag for an edit that may resize columns and rows: the snapshot then carries the
@@ -48,6 +49,8 @@ const HEIGHT_STEP_PT: f64 = 0.75;
 /// itself is not nudged by the estimate's rounding.
 const HEIGHT_TOLERANCE_PT: f64 = 1.0;
 const MAX_ROW_SPAN: u32 = 4_096;
+/// The tallest row Excel stores, in points (`setRowHeight` clamps to the same).
+const MAX_ROW_HEIGHT_PT: f64 = 409.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowFit {
@@ -110,6 +113,37 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
             Ok(Some(AutoSize {
                 sheet,
                 target: Target::Cell { row, col },
+                widen: true,
+                rows: RowFit::Grow,
+            }))
+        }
+        // Ctrl+Enter: one entry typed into every cell of the selection sizes the block like the same text typed once.
+        "replaceCells" => {
+            if !is_typed(args)? {
+                return Ok(None);
+            }
+            let cells = super::replace::cells_from_args(args)?;
+            let Some(first) = cells.first() else {
+                return Ok(None);
+            };
+            let sheet = first.sheet;
+            let mine = || cells.iter().filter(|c| c.sheet == sheet);
+            let bound = |pick: fn(&super::replace::CellText) -> u32, low: bool| {
+                let values = mine().map(pick);
+                if low { values.min() } else { values.max() }.unwrap_or(0)
+            };
+            Ok(Some(AutoSize {
+                sheet,
+                target: Target::Range(CellRange {
+                    start: CellAddress {
+                        row: bound(|c| c.row, true),
+                        col: bound(|c| c.col, true),
+                    },
+                    end: CellAddress {
+                        row: bound(|c| c.row, false),
+                        col: bound(|c| c.col, false),
+                    },
+                }),
                 widen: true,
                 rows: RowFit::Grow,
             }))
@@ -301,35 +335,176 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
         rows.sort_unstable();
         rows.dedup();
         for row in rows {
-            let mut need = sheet.default_row_height;
-            if let Some(cols) = index.row_cols(row) {
-                for col in cols.collect::<Vec<_>>() {
-                    if merged(sheet, row, col) {
-                        continue;
-                    }
-                    let view = view_of(row, col);
-                    if view.text.is_empty() || view.rotation != 0.0 || view.vertical_text {
-                        continue;
-                    }
-                    let line = line_height_pt(view.font.size_px);
-                    let lines = if view.wrap && !view.is_number {
-                        let inner =
-                            f64::from(column_px(sheet, col)) - 2.0 * PADDING_PX - view.indent_px;
-                        if inner <= 0.0 {
-                            1
-                        } else {
-                            wrapped_lines(&view.text, inner, &css_font(&view.font, 100.0))
-                        }
-                    } else {
-                        1
-                    };
-                    need = need.max(f64::from(lines) * line);
-                }
-            }
-            heights.insert(row, need);
+            heights.insert(row, row_need(sheet, index, row, &view_of));
         }
     }
     Ok(Computed { widths, heights })
+}
+
+/// Points row `row` needs: the sheet's default height at least, the tallest font among its cells (a formatted empty
+/// cell counts, as in Excel), and wrapped text on as many lines as its column's width gives it. Merged cells, rotated
+/// and vertical text are left out, as Excel leaves them out of AutoFit.
+fn row_need(
+    sheet: &ActiveWorksheet,
+    index: &CellIndex,
+    row: u32,
+    view_of: &dyn Fn(u32, u32) -> CellView,
+) -> f64 {
+    let mut need = sheet.default_row_height;
+    let Some(cols) = index.row_cols(row) else {
+        return need;
+    };
+    for col in cols.collect::<Vec<_>>() {
+        if merged(sheet, row, col) {
+            continue;
+        }
+        let view = view_of(row, col);
+        if view.rotation != 0.0 || view.vertical_text {
+            continue;
+        }
+        let line = line_height_pt(view.font.size_px);
+        let lines = if view.text.is_empty() {
+            1
+        } else if view.wrap && !view.is_number {
+            let inner = f64::from(column_px(sheet, col)) - 2.0 * PADDING_PX - view.indent_px;
+            if inner <= 0.0 {
+                1
+            } else {
+                wrapped_lines(&view.text, inner, &css_font(&view.font, 100.0))
+            }
+        } else {
+            1
+        };
+        need = need.max(f64::from(lines) * line);
+    }
+    need.min(MAX_ROW_HEIGHT_PT)
+}
+
+/// The `autoFitRowHeight` command: `{"sheet": n, "rows": [row, ...], "spans": [[first, last], ...]}` with 0-based
+/// rows; at least one row or span. A malformed list is refused and nothing changes.
+pub fn autofit_command(host: &mut XlsxHost, args: &Value) -> Result<(), EditError> {
+    let bad = |what: &str| EditError::Other {
+        message: format!("autoFitRowHeight: {what}"),
+    };
+    let row_of = |v: &Value| -> Result<u32, EditError> {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| bad("rows must be non-negative integers"))
+    };
+    let list = |key: &str| -> Result<&[Value], EditError> {
+        match args.get(key) {
+            None => Ok(&[]),
+            Some(v) => v
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or_else(|| bad(&format!("{key} must be an array"))),
+        }
+    };
+    let sheet = arg_u32(args, "sheet")?;
+    let rows = list("rows")?
+        .iter()
+        .map(row_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let spans = list("spans")?
+        .iter()
+        .map(|s| match s.as_array().map(Vec::as_slice) {
+            Some([a, b]) => {
+                let (a, b) = (row_of(a)?, row_of(b)?);
+                Ok((a.min(b), a.max(b)))
+            }
+            _ => Err(bad("each span must be [first, last]")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.is_empty() && spans.is_empty() {
+        return Err(bad("name at least one row or span"));
+    }
+    autofit_rows(host, sheet, &rows, &spans)?;
+    Ok(())
+}
+
+/// AutoFit Row Height: each named row (`rows`, plus every row holding a cell or a row record inside `spans`, so a
+/// whole-sheet selection costs what the data costs) is fitted to its content and made automatic again: `customHeight`
+/// is cleared, and `ht` is written only when the fit differs from the sheet's default height, as Excel writes it.
+/// Hidden rows stay as they are. Returns whether any row changed.
+pub fn autofit_rows(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    rows: &[u32],
+    spans: &[(u32, u32)],
+) -> Result<bool, EditError> {
+    let fits: BTreeMap<u32, f64> = {
+        let sheet = host
+            .sheet(sheet_index)
+            .map_err(|message| EditError::Other { message })?;
+        let built;
+        let index: &CellIndex = if sheet.cell_pos.synced_len() == sheet.cells.len() {
+            &sheet.cell_pos
+        } else {
+            built = CellIndex::build(sheet);
+            &built
+        };
+        let mut wanted: BTreeSet<u32> = rows.iter().copied().collect();
+        let in_spans = |row: u32| {
+            spans
+                .iter()
+                .any(|&(first, last)| first <= row && row <= last)
+        };
+        if !spans.is_empty() {
+            wanted.extend(sheet.cells.iter().map(|c| c.row).filter(|&r| in_spans(r)));
+            wanted.extend(sheet.row_info.keys().copied().filter(|&r| in_spans(r)));
+        }
+        let all = AllSheetsRef::Dense(&host.sheets);
+        let view_of = |row: u32, col: u32| {
+            cell_view(
+                &host.workbook,
+                sheet,
+                index,
+                row,
+                col,
+                CellViewOptions {
+                    sheet_index: Some(sheet_index as usize),
+                    all_sheets: Some(all),
+                    not_in_merge: true,
+                    ..CellViewOptions::default()
+                },
+            )
+        };
+        wanted
+            .into_iter()
+            .map(|row| (row, row_need(sheet, index, row, &view_of)))
+            .collect()
+    };
+    let sheet = host
+        .sheet_mut(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    let default = sheet.default_row_height;
+    let mut changed = false;
+    for (row, need) in fits {
+        let existing = sheet.row_info.get(&row).cloned().unwrap_or_default();
+        if existing.hidden == Some(true) {
+            continue;
+        }
+        let mut info = existing.clone();
+        info.custom_height = None;
+        info.height = if (need - default).abs() <= HEIGHT_TOLERANCE_PT {
+            None
+        } else {
+            Some(need)
+        };
+        if info == existing {
+            continue;
+        }
+        if info == RowInfo::default() {
+            sheet.row_info.remove(&row);
+        } else {
+            sheet.row_info.insert(row, info);
+        }
+        changed = true;
+    }
+    if changed {
+        host.dirty_sheets.insert(sheet_index);
+    }
+    Ok(changed)
 }
 
 /// Sizes columns and rows for an edit that has just been applied. Returns whether any size changed.
@@ -588,6 +763,200 @@ mod tests {
         let r = sheet(&reopened).row_info.get(&ROW).expect("row saved");
         assert_eq!(r.height, Some(30.0));
         assert_ne!(r.custom_height, Some(true));
+    }
+
+    fn style_cell(s: &mut EditorSession, range: &str, patch: serde_json::Value) {
+        s.apply_raw(
+            "applyStyle",
+            json!({"sheet": 0, "range": range, "patch": patch}),
+        )
+        .expect("style");
+    }
+
+    fn hand_set(s: &mut EditorSession, rows: &[u32], height: f64) {
+        s.apply_raw(
+            "setRowHeight",
+            json!({"sheet": 0, "rows": rows, "height": height}),
+        )
+        .expect("hand-set height");
+    }
+
+    fn autofit(s: &mut EditorSession, rows: &[u32]) {
+        s.apply_raw("autoFitRowHeight", json!({"sheet": 0, "rows": rows}))
+            .expect("autofit");
+    }
+
+    fn row_height(s: &EditorSession, row: u32) -> (Option<f64>, Option<bool>) {
+        sheet(s)
+            .row_info
+            .get(&row)
+            .map_or((None, None), |r| (r.height, r.custom_height))
+    }
+
+    #[test]
+    fn catches_autofit_ignoring_the_font_or_leaving_the_row_hand_set() {
+        // Catches: AutoFit Row Height sizing a 20 pt row to the 15 pt default (it fits one line of the default font),
+        // and keeping `customHeight` so Excel would never re-fit the row after the next edit.
+        let mut s = open();
+        type_into(&mut s, "big");
+        style(&mut s, json!({"font": {"size": 20}}));
+        hand_set(&mut s, &[ROW], 15.0);
+        assert_eq!(row_height(&s, ROW), (Some(15.0), Some(true)));
+        autofit(&mut s, &[ROW]);
+        assert_eq!(row_height(&s, ROW), (Some(26.25), None));
+    }
+
+    #[test]
+    fn catches_autofit_wrapping_to_the_default_column_instead_of_the_cells_own() {
+        // Catches: wrapped text fitted at a fixed width (rows that never change with the column), and a row that has
+        // become one line again keeping a stale `ht`.
+        let mut s = open();
+        type_into(&mut s, "alpha beta gamma delta epsilon zeta eta theta");
+        style(&mut s, json!({"alignment": {"wrapText": true}}));
+        s.apply_raw(
+            "setColumnWidth",
+            json!({"sheet": 0, "cols": [COL], "width": 10.0}),
+        )
+        .expect("narrow");
+        hand_set(&mut s, &[ROW], 15.0);
+        autofit(&mut s, &[ROW]);
+        let (height, custom) = row_height(&s, ROW);
+        assert!(height.expect("grown") >= 45.0, "{height:?}");
+        assert_eq!(custom, None);
+
+        s.apply_raw(
+            "setColumnWidth",
+            json!({"sheet": 0, "cols": [COL], "width": 255.0}),
+        )
+        .expect("wide");
+        hand_set(&mut s, &[ROW], 60.0);
+        autofit(&mut s, &[ROW]);
+        assert_eq!(row_height(&s, ROW), (None, None));
+    }
+
+    #[test]
+    fn catches_autofit_taking_the_first_cell_instead_of_the_tallest() {
+        // Catches: a row fitted to one of its cells: a 36 pt cell next to a three-line wrapped one is 47.25 pt, and
+        // a 28 pt cell next to the same three lines is 45 pt (the wrapped cell wins). Merged cells are left out.
+        let mut s = open();
+        type_into(&mut s, "one\ntwo\nthree");
+        style(&mut s, json!({"alignment": {"wrapText": true}}));
+        s.apply_raw(
+            "setCellInput",
+            json!({"sheet": 0, "row": ROW, "col": COL + 1, "text": "tall"}),
+        )
+        .expect("neighbour");
+        style_cell(&mut s, "AP3001", json!({"font": {"size": 36}}));
+        hand_set(&mut s, &[ROW], 15.0);
+        autofit(&mut s, &[ROW]);
+        assert_eq!(row_height(&s, ROW), (Some(47.25), None));
+
+        style_cell(&mut s, "AP3001", json!({"font": {"size": 28}}));
+        hand_set(&mut s, &[ROW], 15.0);
+        autofit(&mut s, &[ROW]);
+        assert_eq!(row_height(&s, ROW), (Some(45.0), None));
+
+        s.apply_raw("mergeCells", json!({"sheet": 0, "range": "AO3001:AO3002"}))
+            .expect("merge");
+        hand_set(&mut s, &[ROW], 15.0);
+        autofit(&mut s, &[ROW]);
+        assert_eq!(row_height(&s, ROW), (Some(36.75), None));
+    }
+
+    #[test]
+    fn catches_a_font_change_not_growing_an_automatic_row_or_growing_a_hand_set_one() {
+        // Catches: a font size increase leaving the row too short for the text, and the same increase overriding a
+        // row the user sized by hand.
+        let mut s = open();
+        type_into(&mut s, "x");
+        style(&mut s, json!({"font": {"size": 20}}));
+        assert_eq!(row_height(&s, ROW), (Some(26.25), None));
+
+        let mut s = open();
+        type_into(&mut s, "x");
+        hand_set(&mut s, &[ROW], 15.0);
+        style(&mut s, json!({"font": {"size": 20}}));
+        assert_eq!(row_height(&s, ROW), (Some(15.0), Some(true)));
+    }
+
+    #[test]
+    fn catches_autofit_of_several_rows_taking_more_than_one_undo_step() {
+        // Catches: a multi-row AutoFit run row by row (one Ctrl+Z per row), and Ctrl+Z not putting the hand-set heights back.
+        let mut s = open();
+        hand_set(&mut s, &[ROW, ROW + 1, ROW + 2], 40.0);
+        // The Format menu's command with three whole rows selected.
+        let target = SelectionTarget {
+            range: format!("{}:{}", ROW + 1, ROW + 3),
+            ..SelectionTarget::cell(0, ROW, COL)
+        };
+        s.dispatch_chrome("format.autofit-rows", &target)
+            .expect("autofit");
+        for r in ROW..ROW + 3 {
+            assert_eq!(row_height(&s, r), (None, None), "row {r}");
+        }
+        undo(&mut s);
+        for r in ROW..ROW + 3 {
+            assert_eq!(row_height(&s, r), (Some(40.0), Some(true)), "row {r}");
+        }
+    }
+
+    #[test]
+    fn catches_autofit_writing_heights_for_rows_it_did_not_change() {
+        // Catches: `ht` written for untouched rows on save, `customHeight` kept on an auto-fitted row (Excel writes an
+        // auto row's `ht` alone), and a row fitted back to the default keeping its `ht`.
+        let original = bytes();
+        let ht = |saved: &[u8]| {
+            let mut package = nitro_xml_opc::opc::Package::open(saved).expect("package");
+            package
+                .text("xl/worksheets/sheet1.xml")
+                .expect("text")
+                .expect("sheet part")
+                .to_owned()
+        };
+        let before = ht(&original).matches(" ht=\"").count();
+        let mut s = EditorSession::open(&original).expect("open");
+        type_into(&mut s, "x\ny");
+        style(&mut s, json!({"alignment": {"wrapText": true}}));
+        hand_set(&mut s, &[ROW + 1], 40.0);
+        autofit(&mut s, &[ROW + 1]);
+        let saved = s.save(&original).expect("save");
+        let xml = ht(&saved);
+        assert_eq!(
+            xml.matches(" ht=\"").count(),
+            before + 1,
+            "only the typed row gains an ht"
+        );
+        let at = xml.find("<row r=\"3001\"").expect("typed row written");
+        let tag = &xml[at..at + xml[at..].find('>').expect("tag end")];
+        assert!(tag.contains(" ht=\"30\""), "{tag}");
+        assert!(!tag.contains("customHeight"), "{tag}");
+        if let Some(at) = xml.find("<row r=\"3002\"") {
+            let tag = &xml[at..at + xml[at..].find('>').expect("tag end")];
+            assert!(
+                !tag.contains(" ht=") && !tag.contains("customHeight"),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn catches_a_malformed_autofit_being_accepted_silently() {
+        // Catches: AutoFit with no rows, a negative or non-integer row, or a malformed span being read as "nothing to
+        // do" and leaving the user with no message.
+        let mut s = open();
+        for args in [
+            json!({"sheet": 0}),
+            json!({"sheet": 0, "rows": []}),
+            json!({"sheet": 0, "rows": [-1]}),
+            json!({"sheet": 0, "rows": ["a"]}),
+            json!({"sheet": 0, "spans": [[1]]}),
+            json!({"rows": [1]}),
+        ] {
+            assert!(
+                s.apply_raw("autoFitRowHeight", args.clone()).is_err(),
+                "{args}"
+            );
+        }
     }
 
     #[test]

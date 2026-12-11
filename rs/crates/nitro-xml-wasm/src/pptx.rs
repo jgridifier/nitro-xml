@@ -8,7 +8,7 @@ use crate::shell::{push_text_hits, FindMatch};
 use crate::transport::StringTable;
 use nitro_xml_pptx::render::{
     contains_id, copy_text, fit_slide_scale_in, fit_slide_scale_up_in, hit_top_level,
-    shape_paragraph_run_lens, top_level_ids, SpAutofitPaintState, StringIntern,
+    shape_paragraph_run_lens, top_level_ids, SpAutofitPaintState, StringIntern, TextExtents,
 };
 use nitro_xml_pptx::{paint_slide_frame, Presentation, SlidePaintViewport};
 use serde_json::{json, Value};
@@ -409,7 +409,9 @@ impl PptxState {
         let sy = f64::from(y) / scale;
         let active = self.active;
         let slide = self.pres.slide(active).ok()?;
-        hit_top_level(slide, sx, sy, LINE_HIT_PX / scale)
+        let no_overflow = TextExtents::new();
+        let extents = self.sp_autofit.text_extents(active).unwrap_or(&no_overflow);
+        hit_top_level(slide, sx, sy, LINE_HIT_PX / scale, extents)
     }
 
     pub fn viewport(&self) -> SlidePaintViewport {
@@ -429,6 +431,7 @@ impl PptxState {
             marquee: self.marquee_box(),
             handles: self.interactive && !self.presenting,
             text_edit: self.text_edit,
+            text_caret_id: self.text_caret.as_ref().map(|c| c.shape_id.clone()),
             prompts: self.interactive && !self.presenting,
             margin: self.margin(),
         }

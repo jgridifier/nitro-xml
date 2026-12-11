@@ -25,6 +25,7 @@ use crate::edit::{
     register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
+use crate::formula_translate::translate_formula;
 use crate::model::{CellAddress, CellRange};
 use crate::validation::{self, Verdict};
 use crate::view::sheets_ref::AllSheetsRef;
@@ -40,6 +41,9 @@ use super::input_text::cell_input_text;
 use super::session_calc::{
     needs_open_calc, needs_open_calc_before_paint, SessionCalculator, StepMode, WarmProgress,
 };
+
+/// Most cells one Ctrl+Enter enters into (`commit_edit_into`).
+pub const ENTER_INTO_CELLS_CAP: u64 = 100_000;
 
 /// Format Painter button: copy the selection's formatting (the painter then arms itself).
 const FORMAT_COPY_ID: &str = "home.format-painter";
@@ -91,6 +95,57 @@ pub struct EditorSession {
     format_clip: Option<FormatClip>,
     /// Cells the last Format Painter paint wrote (the viewer re-reads them).
     last_paint: Option<CellRange>,
+    /// The last command F4 (Repeat) can run again on a new selection: a format, an insert or delete of
+    /// rows or columns, or a Format Painter paste.
+    last_repeat: Option<String>,
+}
+
+/// Command id of Excel's Repeat (F4 outside editing; inside a formula F4 cycles a reference instead).
+pub const REPEAT_ID: &str = "edit.repeat";
+
+/// Whether F4 can run `id` again: the format commands (font, fill and font colour, borders, alignment, number
+/// format, Format Cells), insert and delete of rows or columns, and a Format Painter paste. Everything else
+/// (a dialog's OK, sort, fill, undo, selection) is not repeatable, and F4 then does nothing.
+fn is_repeatable(id: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "home.bold",
+        "home.italic",
+        "home.underline",
+        "home.underline-double",
+        "home.strikethrough",
+        "home.grow-font",
+        "home.shrink-font",
+        "home.wrap-text",
+        "home.align-top",
+        "home.align-middle",
+        "home.align-bottom",
+        "home.align-left",
+        "home.align-center",
+        "home.align-right",
+        "home.accounting",
+        "home.percent",
+        "home.comma",
+        "home.decimal-increase",
+        "home.decimal-decrease",
+        "home.format-general",
+        "home.format-currency",
+        "home.format-percent",
+        "home.format-scientific",
+        "home.format-date",
+        "home.format-time",
+        "home.format-number",
+        "cells.insert-rows",
+        "cells.delete-rows",
+        "cells.insert-columns",
+        "cells.delete-columns",
+        FORMAT_PASTE_ID,
+    ];
+    EXACT.contains(&id)
+        || BORDER_COMMANDS.contains(&id)
+        || id.starts_with(super::commands::NUMBER_FORMAT_PREFIX)
+        || id.starts_with(super::commands::FORMAT_APPLY_PREFIX)
+        || color_pick::split_color_id(id).is_some()
+        || super::font_pick::split_font_id(id).is_some()
 }
 
 impl EditorSession {
@@ -156,6 +211,7 @@ impl EditorSession {
             last_border: None,
             format_clip: None,
             last_paint: None,
+            last_repeat: None,
         }
     }
 
@@ -357,11 +413,12 @@ impl EditorSession {
                 false,
             )
         };
+        let active = format_address(&CellAddress {
+            row: target.row,
+            col: target.col,
+        });
         let name = if target.range.is_empty() {
-            format_address(&CellAddress {
-                row: target.row,
-                col: target.col,
-            })
+            active.clone()
         } else {
             target.range.clone()
         };
@@ -369,6 +426,7 @@ impl EditorSession {
             read_only,
             defined_name: self.defined_name_of(target, &name),
             name,
+            active,
             text,
             caret,
             editing,
@@ -389,8 +447,32 @@ impl EditorSession {
         self.save(original)
     }
 
-    /// Ribbon, shortcut, and headless chrome ids.
+    /// Ribbon, shortcut, and headless chrome ids. A repeatable command that was applied becomes what F4 repeats.
     pub fn dispatch_chrome(
+        &mut self,
+        id: &str,
+        target: &SelectionTarget,
+    ) -> Result<ChromeEffect, EditError> {
+        let effect = self.dispatch_chrome_now(id, target)?;
+        if matches!(effect, ChromeEffect::Applied { .. }) {
+            // The Borders button repeats as the preset it drew.
+            let ran = if id == BORDERS_BUTTON {
+                self.last_border
+            } else {
+                Some(id)
+            };
+            // Excel repeats the last action: one that cannot be repeated (undo, a sort, a fill) leaves F4 with nothing.
+            self.last_repeat = ran.filter(|ran| is_repeatable(ran)).map(str::to_owned);
+        }
+        Ok(effect)
+    }
+
+    /// The command F4 runs again, when there is one.
+    pub fn repeat_command(&self) -> Option<&str> {
+        self.last_repeat.as_deref()
+    }
+
+    fn dispatch_chrome_now(
         &mut self,
         id: &str,
         target: &SelectionTarget,
@@ -722,6 +804,97 @@ impl EditorSession {
         Ok(true)
     }
 
+    /// Ctrl+Enter: the text being edited goes into every cell of `ranges` (the selection), as ONE undo step. A formula
+    /// is entered as typed in the cell being edited and its relative references move with each cell, as when it is
+    /// filled there. Returns the cells written, or `None` when no cell was being edited.
+    ///
+    /// A cell that is part of a merged block but not its top-left corner is left alone. The cell being edited always
+    /// gets the entry. A selection of more than [`ENTER_INTO_CELLS_CAP`] cells is refused and the editor stays open.
+    pub fn commit_edit_into(
+        &mut self,
+        ranges: &[CellRange],
+    ) -> Result<Option<Vec<(u32, u32)>>, EditError> {
+        if !self.cell.is_editing() {
+            return Ok(None);
+        }
+        let (sheet, row, col) = (self.cell.sheet(), self.cell.row(), self.cell.col());
+        let span = |r: &CellRange| {
+            let rows = u64::from(r.start.row.abs_diff(r.end.row)) + 1;
+            let cols = u64::from(r.start.col.abs_diff(r.end.col)) + 1;
+            rows * cols
+        };
+        let area: u64 = ranges.iter().map(span).sum();
+        if area <= 1 {
+            return Ok(self.commit_edit()?.then(|| vec![(row, col)]));
+        }
+        if area > ENTER_INTO_CELLS_CAP {
+            return Err(EditError::refused(
+                "enter_selection_too_large",
+                format!(
+                    "Ctrl+Enter enters into at most {ENTER_INTO_CELLS_CAP} cells at once; the selection has {area}. Select fewer cells."
+                ),
+            ));
+        }
+        let merges = self
+            .session
+            .host
+            .sheet(sheet)
+            .map_err(|message| EditError::Other { message })?
+            .merges
+            .clone();
+        let hidden_by_merge = |r: u32, c: u32| {
+            merges.iter().any(|m| {
+                let (r0, r1) = (m.start.row.min(m.end.row), m.start.row.max(m.end.row));
+                let (c0, c1) = (m.start.col.min(m.end.col), m.start.col.max(m.end.col));
+                (r0..=r1).contains(&r) && (c0..=c1).contains(&c) && (r, c) != (r0, c0)
+            })
+        };
+        let mut targets: std::collections::BTreeSet<(u32, u32)> = std::collections::BTreeSet::new();
+        for range in ranges {
+            let (r0, r1) = (
+                range.start.row.min(range.end.row),
+                range.start.row.max(range.end.row),
+            );
+            let (c0, c1) = (
+                range.start.col.min(range.end.col),
+                range.start.col.max(range.end.col),
+            );
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    if !hidden_by_merge(r, c) {
+                        targets.insert((r, c));
+                    }
+                }
+            }
+        }
+        targets.insert((row, col));
+        let Some((_, _, _, mut text)) = self.cell.take_commit() else {
+            return Ok(None);
+        };
+        if let Some(closed) = super::formula_refs::complete_parens(&text) {
+            text = closed;
+        }
+        let is_formula = text.starts_with('=');
+        let cells: Vec<Value> = targets
+            .iter()
+            .map(|&(r, c)| {
+                let input = if is_formula {
+                    translate_formula(&text, r as i32 - row as i32, c as i32 - col as i32)
+                } else {
+                    text.clone()
+                };
+                serde_json::json!({ "sheet": sheet, "row": r, "col": c, "text": input })
+            })
+            .collect();
+        self.apply_op(
+            "replaceCells",
+            serde_json::json!({ "cells": cells, "typed": true }),
+            "replaceCells",
+            false,
+        )?;
+        Ok(Some(targets.into_iter().collect()))
+    }
+
     /// Ctrl+; and Ctrl+Shift+: while a cell is edited: `text` goes in at the caret, replacing the selection.
     /// Returns `false` when no cell is being edited (the caller then enters the value into the active cell).
     pub fn insert_at_caret(&mut self, text: &str) -> bool {
@@ -747,6 +920,58 @@ impl EditorSession {
             let end = text.len();
             self.cell.set_buffer(text, end, end);
         }
+        Ok(())
+    }
+
+    /// F4 while a cell is edited: cycle the reference at the caret (or every one in the selection) through
+    /// `A1`, `$A$1`, `A$1`, `$A1`. False when no cell is edited or no reference is there; nothing changes then.
+    pub fn cycle_reference(&mut self) -> bool {
+        if !self.cell.is_editing() {
+            return false;
+        }
+        let Some(cycled) = super::ref_cycle::cycle_references(
+            self.cell.text(),
+            self.cell.anchor(),
+            self.cell.focus(),
+        ) else {
+            return false;
+        };
+        self.cell
+            .set_buffer(cycled.text, cycled.anchor, cycled.focus);
+        true
+    }
+
+    /// Insert Function's OK: `NAME(` goes in at the caret of the formula being edited (replacing its selection),
+    /// or starts a formula in the active cell, and the caret sits after the parenthesis. A cell holding plain
+    /// text is replaced by the formula, as Excel does. `name` must be a function the engine implements.
+    pub fn insert_function_call(
+        &mut self,
+        target: &SelectionTarget,
+        name: &str,
+    ) -> Result<(), EditError> {
+        let name = name.to_ascii_uppercase();
+        if !crate::formula::function_names().any(|known| known == name) {
+            return Err(EditError::refused(
+                "unknown_function",
+                format!("{name} is not a function this workbook can calculate."),
+            ));
+        }
+        let call = format!("{name}(");
+        if !self.cell.is_editing() {
+            return self.begin_edit(target, Some(format!("={call}")));
+        }
+        if !self.cell.text().starts_with('=') {
+            let text = format!("={call}");
+            let end = text.len();
+            self.cell.set_buffer(text, end, end);
+            return Ok(());
+        }
+        let (anchor, focus) = (self.cell.anchor(), self.cell.focus());
+        let (start, end) = (anchor.min(focus), anchor.max(focus));
+        let mut buffer = self.cell.text().to_owned();
+        buffer.replace_range(start..end, &call);
+        let caret = start + call.len();
+        self.cell.set_buffer(buffer, caret, caret);
         Ok(())
     }
 
@@ -788,6 +1013,8 @@ impl EditorSession {
         if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
             self.refuse_chart_sheet(sheet as u32)?;
         }
+        // Typing, pasting and every other edit is now the last action: F4 no longer repeats an older one.
+        self.last_repeat = None;
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
         let (kind, mut scopes) = if id == "replaceCells" {
             (
@@ -1024,7 +1251,14 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
     // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
-    if matches!(id, "setColumnWidth" | "setRowHeight") {
+    if matches!(
+        id,
+        "setColumnWidth"
+            | "setRowHeight"
+            | "autoFitRowHeight"
+            | "setHidden"
+            | "setDefaultColumnWidth"
+    ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.
@@ -1540,6 +1774,122 @@ mod tests {
     }
 
     #[test]
+    fn catches_f4_repeating_the_wrong_action_or_as_more_than_one_undo_step() {
+        // Catches: Repeat replaying an older action after a newer one that cannot repeat (undo, clear), acting on the
+        // old selection instead of the new one, or taking more than one undo step per repeat.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let bold_at = |s: &EditorSession, row: u32, col: u32| {
+            let host = s.host();
+            let id = host.sheet(0).ok().and_then(|sh| {
+                sh.cells
+                    .iter()
+                    .find(|c| c.row == row && c.col == col)
+                    .and_then(|c| c.style_id)
+            });
+            style_at(&host.workbook.styles, id).font.bold == Some(true)
+        };
+        let (a1, b2) = (
+            SelectionTarget::cell(0, 0, 0),
+            SelectionTarget::cell(0, 1, 1),
+        );
+        assert_eq!(session.repeat_command(), None, "nothing to repeat yet");
+        session.dispatch_chrome("home.bold", &a1).expect("bold A1");
+        assert_eq!(session.repeat_command(), Some("home.bold"));
+        let steps = session.history_shape().0;
+        let again = session.repeat_command().map(str::to_owned).expect("repeat");
+        session.dispatch_chrome(&again, &b2).expect("repeat on B2");
+        assert!(
+            bold_at(&session, 0, 0) && bold_at(&session, 1, 1),
+            "the new selection took it"
+        );
+        assert_eq!(session.history_shape().0, steps + 1, "one undo step");
+        session.dispatch_chrome("edit.undo", &b2).expect("undo");
+        assert!(
+            bold_at(&session, 0, 0) && !bold_at(&session, 1, 1),
+            "the undo took only the repeat"
+        );
+        assert_eq!(session.repeat_command(), None, "an undo is not repeatable");
+        // A fill colour repeats with its colour, a clear is the last action and cannot repeat.
+        session
+            .dispatch_chrome("home.fill-color=FFFF00", &a1)
+            .expect("fill");
+        assert_eq!(session.repeat_command(), Some("home.fill-color=FFFF00"));
+        session
+            .dispatch_chrome("home.clear-contents", &a1)
+            .expect("clear");
+        assert_eq!(session.repeat_command(), None, "a clear forgets the fill");
+        // Typing is an edit too.
+        session.dispatch_chrome("home.italic", &a1).expect("italic");
+        session
+            .apply_raw(
+                "setCellInput",
+                json!({ "sheet": 0, "row": 0, "col": 0, "text": "x" }),
+            )
+            .expect("type");
+        assert_eq!(session.repeat_command(), None, "typing forgets the italic");
+        // Insert rows repeats on the new selection, once.
+        let rows = |row: u32| SelectionTarget {
+            range: format!("A{0}:B{0}", row + 1),
+            ..SelectionTarget::cell(0, row, 0)
+        };
+        session
+            .dispatch_chrome("cells.insert-rows", &rows(4))
+            .expect("insert");
+        assert_eq!(session.repeat_command(), Some("cells.insert-rows"));
+        let steps = session.history_shape().0;
+        let before = session.input_text(0, 11, 0);
+        session
+            .dispatch_chrome("cells.insert-rows", &rows(9))
+            .expect("repeat insert");
+        assert_eq!(session.history_shape().0, steps + 1, "one undo step");
+        assert_eq!(
+            session.input_text(0, 12, 0),
+            before,
+            "rows moved down by one"
+        );
+    }
+
+    #[test]
+    fn catches_insert_function_replacing_text_it_should_keep_or_leaving_the_caret_outside() {
+        // Catches: Insert Function appending a call after the typed text instead of at the caret, losing the "=",
+        // accepting a name the engine cannot calculate, or leaving the caret before the open parenthesis.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let cell = SelectionTarget::cell(0, 2, 2);
+        session.insert_function_call(&cell, "sum").expect("start");
+        assert_eq!(session.cell().text(), "=SUM(");
+        assert_eq!((session.cell().anchor(), session.cell().focus()), (5, 5));
+        session.cell_mut().set_buffer("=1+()".into(), 4, 4);
+        session
+            .insert_function_call(&cell, "AVERAGE")
+            .expect("insert");
+        assert_eq!(session.cell().text(), "=1+(AVERAGE()");
+        assert_eq!(
+            session.cell().focus(),
+            12,
+            "inside the new call, after its ("
+        );
+        session.cell_mut().set_buffer("=1+2".into(), 1, 4);
+        session
+            .insert_function_call(&cell, "ABS")
+            .expect("replace selection");
+        assert_eq!(session.cell().text(), "=ABS(");
+        session.cell_mut().set_buffer("text".into(), 4, 4);
+        session
+            .insert_function_call(&cell, "ABS")
+            .expect("over text");
+        assert_eq!(
+            session.cell().text(),
+            "=ABS(",
+            "plain text is replaced by the formula"
+        );
+        let refused = session.insert_function_call(&cell, "NOSUCHFN");
+        assert!(refused.is_err());
+        assert_eq!(session.cell().text(), "=ABS(", "a refusal changes nothing");
+    }
+
+    #[test]
     fn ribbon_insert_delete_rows_and_columns_span_the_selection_and_undo() {
         // Catches: ribbon Insert/Delete Sheet Rows/Columns left unmapped (dead button) or acting on one line when several are selected.
         let bytes = cells_1k();
@@ -1948,5 +2298,68 @@ mod tests {
         assert_eq!(session.input_text(0, 3, 20), "=B3+C3");
         assert_eq!(session.input_text(0, 3, 21), "=$B$2");
         assert_eq!(session.input_text(0, 4, 20), "Item 1");
+    }
+
+    fn block(top_left: (u32, u32), bottom_right: (u32, u32)) -> CellRange {
+        CellRange {
+            start: CellAddress {
+                row: top_left.0,
+                col: top_left.1,
+            },
+            end: CellAddress {
+                row: bottom_right.0,
+                col: bottom_right.1,
+            },
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_rebases_each_cell_skips_merged_cover_and_is_one_undo_step() {
+        // Catches: Ctrl+Enter writing the formula verbatim into every cell (every row reading row 1), writing into the
+        // covered cells of a merged block, or taking one undo step per cell.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        // The block is AO3001:AP3002; AP3002 is covered by the merged AO3002:AP3002.
+        session
+            .apply_raw(
+                "mergeCells",
+                json!({"sheet":0,"range":"AO3002:AP3002","mode":"merge"}),
+            )
+            .expect("merge");
+        let t = SelectionTarget::cell(0, 3000, 40);
+        session.begin_edit(&t, Some("=A1+$B$1".to_owned())).unwrap();
+        let written = session
+            .commit_edit_into(&[block((3000, 40), (3001, 41))])
+            .unwrap()
+            .expect("entered");
+        assert_eq!(written, vec![(3000, 40), (3000, 41), (3001, 40)]);
+        assert_eq!(session.input_text(0, 3000, 40), "=A1+$B$1");
+        assert_eq!(session.input_text(0, 3000, 41), "=B1+$B$1");
+        assert_eq!(session.input_text(0, 3001, 40), "=A2+$B$1");
+        assert_eq!(session.input_text(0, 3001, 41), "", "covered by the merge");
+        session.dispatch_chrome("edit.undo", &t).unwrap();
+        for (row, col) in [(3000, 40), (3000, 41), (3001, 40)] {
+            assert_eq!(session.input_text(0, row, col), "", "R{row}C{col}");
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_over_too_many_cells_is_refused_and_keeps_the_editor_open() {
+        // Catches: a whole-column Ctrl+Enter building a million-cell edit (a hung tab), or one that is refused after the
+        // text was already taken from the editor, losing what was typed.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let t = SelectionTarget::cell(0, 3000, 40);
+        session.begin_edit(&t, Some("7".to_owned())).unwrap();
+        let err = session
+            .commit_edit_into(&[block((0, 40), (1_048_575, 40))])
+            .expect_err("too many cells");
+        assert!(
+            err.to_string().contains("enter_selection_too_large"),
+            "{err}"
+        );
+        assert!(session.cell().is_editing());
+        assert_eq!(session.cell().text(), "7");
+        assert_eq!(session.input_text(0, 3000, 40), "");
     }
 }

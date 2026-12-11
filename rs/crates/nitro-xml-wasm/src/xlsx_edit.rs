@@ -750,6 +750,15 @@ impl XlsxState {
         }
     }
 
+    /// The active cell's address (`B3` for the range `A1:C5` with the cursor on B3).
+    pub fn active_cell_ref(&self) -> String {
+        let target = self.selection_target();
+        format_address(&CellAddress {
+            row: target.row,
+            col: target.col,
+        })
+    }
+
     /// Home toggles on for the active cell's style (empty before the edit session opens).
     pub fn pressed_commands(&self) -> Vec<&'static str> {
         self.edit.as_ref().map_or_else(Vec::new, |edit| {
@@ -794,7 +803,42 @@ impl XlsxState {
         }
     }
 
+    /// F4: inside a formula it cycles the reference at the caret; otherwise it runs the last repeatable command
+    /// again on the current selection (one undo step, like the original). With nothing to cycle or repeat it does
+    /// nothing, as in Excel.
+    fn repeat_or_cycle(&mut self) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        if edit.cell().is_editing() {
+            return Ok(if edit.cycle_reference() {
+                ChromeEffect::Applied { structure: false }
+            } else {
+                ChromeEffect::Unmapped
+            });
+        }
+        let Some(last) = edit.repeat_command().map(str::to_owned) else {
+            return Ok(ChromeEffect::Unmapped);
+        };
+        self.dispatch_chrome(&last)
+    }
+
+    /// Insert Function's OK: `NAME(` at the caret of the cell being edited, or a new formula in the active cell.
+    pub fn insert_function_call(&mut self, name: &str) -> Result<(), String> {
+        let target = self.selection_target();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.insert_function_call(&target, name)
+            .map_err(|e| refusal_message(&e))
+    }
+
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        if id == nitro_xml_xlsx::editor::REPEAT_ID {
+            return self.repeat_or_cycle();
+        }
         self.last_fill = None;
         let frozen = self.frozen_state();
         // The bare Fill / Font Color command applies the last-used colour; a pick carries its colour in the id.
@@ -836,6 +880,12 @@ impl XlsxState {
     }
 
     fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        // Formulas > Show Formulas (Ctrl+`) is View > Show > Formulas: one switch, one view-flag sync below.
+        let id = if id == "formulas.show-formulas" {
+            "view.formulas"
+        } else {
+            id
+        };
         let mut target = self.selection_target();
         if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
             // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
@@ -974,8 +1024,13 @@ impl XlsxState {
                     | "home.autosum-count"
                     | "home.autosum-max"
                     | "home.autosum-min"
+                    | "format.autofit-rows"
             ) {
-                // Fill writes every selected cell (and, for a one-line selection, the line it copies).
+                // Fill writes every selected cell (and, for a one-line selection, the line it copies);
+                // AutoFit Row Height sets the height of every row of the selection that holds a cell.
+                self.sync_model_from_edit();
+            } else if is_sheet_layout_command(id) {
+                // Row heights, column widths and hidden lines are the sheet's layout, not cells: re-read it whole.
                 self.sync_model_from_edit();
             } else if id == nitro_xml_xlsx::editor::FORMAT_PASTE_ID {
                 // Format Painter paints the copied block's extent, which a single-cell click grows past
@@ -1225,6 +1280,12 @@ impl XlsxState {
                 }
             }
         }
+        // Ctrl+Enter enters into every selected cell and leaves the selection and the active cell where they are.
+        if key == "Enter" && (ctrl || meta) && !alt && !shift {
+            let ranges = self.selected_ranges();
+            self.commit_into(Some(&ranges))?;
+            return Ok(EditorKeyEffect::Handled);
+        }
         let effect = {
             let edit = self
                 .edit
@@ -1238,10 +1299,7 @@ impl XlsxState {
                 if self.pending_validation.is_some() {
                     return Ok(EditorKeyEffect::Handled);
                 }
-                let (row, col) = self.nav_for(key, shift, &target);
-                if row != 0 || col != 0 {
-                    let _ = self.nudge_active(row, col);
-                }
+                let (row, col) = self.advance_after(key, shift, &target);
                 Ok(EditorKeyEffect::Move { row, col })
             }
             Surface::Cancel => {
@@ -1304,6 +1362,31 @@ impl XlsxState {
     }
 
     pub fn formula_commit(&mut self) -> Result<bool, String> {
+        self.commit_into(None)
+    }
+
+    /// The selection's ranges (the active cell alone when nothing is selected).
+    fn selected_ranges(&self) -> Vec<CellRange> {
+        let target = self.selection_target();
+        let ranges = self
+            .sheet_ref(self.active)
+            .and_then(|s| s.view.selection.as_ref())
+            .map(|sel| sel.ranges.clone())
+            .unwrap_or_default();
+        if ranges.is_empty() {
+            let at = CellAddress {
+                row: target.row,
+                col: target.col,
+            };
+            vec![CellRange { start: at, end: at }]
+        } else {
+            ranges
+        }
+    }
+
+    /// Commit the cell editor: into the cell being edited, or (`ranges`) into every cell of them as one undo step.
+    /// The data-validation rules are asked about the cell being edited either way; a refusal keeps the editor open.
+    fn commit_into(&mut self, ranges: Option<&[CellRange]>) -> Result<bool, String> {
         let target = self.selection_target();
         let allowed = std::mem::take(&mut self.validation_allow);
         let Some(edit) = self.edit.as_mut() else {
@@ -1327,11 +1410,17 @@ impl XlsxState {
             }
         }
         self.pending_validation = None;
-        let committed = edit.commit_edit().map_err(|e| e.to_string())?;
-        if committed {
-            self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+        let written = match ranges {
+            None => edit
+                .commit_edit()
+                .map_err(|e| e.to_string())?
+                .then(|| vec![(target.row, target.col)]),
+            Some(ranges) => edit.commit_edit_into(ranges).map_err(|e| e.to_string())?,
+        };
+        if let Some(cells) = &written {
+            self.sync_cells_from_edit(target.sheet, cells);
         }
-        Ok(committed)
+        Ok(written.is_some())
     }
 
     pub fn formula_fx(&mut self) -> Result<(), String> {
@@ -1404,8 +1493,7 @@ impl XlsxState {
             return Ok(EditorKeyEffect::Ignored);
         }
         if key == "Tab" || key == "Enter" {
-            let (row, col) = self.nav_for(key, shift, target);
-            let _ = self.nudge_active(row, col);
+            let (row, col) = self.advance_after(key, shift, target);
             return Ok(EditorKeyEffect::Move { row, col });
         }
         if key == "F2" {
@@ -1435,6 +1523,47 @@ impl XlsxState {
             return Ok(EditorKeyEffect::Handled);
         }
         Ok(EditorKeyEffect::Ignored)
+    }
+
+    /// After Enter or Tab commits (or is pressed with no cell edited) the active cell takes one step. Inside a
+    /// selection of several cells it walks the selection and the selection stays; with one cell selected it moves
+    /// off that cell as it always has. Returns the step taken.
+    fn advance_after(&mut self, key: &str, shift: bool, target: &SelectionTarget) -> (i32, i32) {
+        if let Some(step) = self.step_in_selection(key, shift) {
+            self.tab_trail = None;
+            return step;
+        }
+        let (row, col) = self.nav_for(key, shift, target);
+        let _ = self.nudge_active(row, col);
+        (row, col)
+    }
+
+    /// Move the active cell to the next cell of a multi-cell selection (see [`next_in_ranges`]), keeping the ranges
+    /// and the anchor. `None` when the selection is one cell (or one merged block): there is nothing to walk.
+    fn step_in_selection(&mut self, key: &str, shift: bool) -> Option<(i32, i32)> {
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let current = sheet.view.selection.clone()?;
+        let ranges: Vec<CellRange> = current.ranges.iter().map(ordered_range).collect();
+        let alone = select_cell(sheet, current.active);
+        let one_cell = ranges.len() == 1
+            && alone.ranges.len() == 1
+            && ordered_range(&alone.ranges[0]) == ranges[0];
+        if ranges.is_empty() || one_cell {
+            return None;
+        }
+        let next = next_in_ranges(&ranges, current.active, key == "Enter", shift)?;
+        let step = (
+            next.row as i32 - current.active.row as i32,
+            next.col as i32 - current.active.col as i32,
+        );
+        sheet.view.selection = Some(SheetSelection {
+            active: next,
+            anchor: current.anchor,
+            ranges: current.ranges,
+        });
+        self.scroll_to_cell(next.row, next.col);
+        Some(step)
     }
 
     /// Row/col step for Enter / Tab, tracking the Tab trail so Enter returns to the column the
@@ -1688,6 +1817,69 @@ pub(crate) fn arrow_delta(key: &str) -> Option<(i32, i32)> {
     })
 }
 
+/// `range` with its start at the top-left and its end at the bottom-right.
+fn ordered_range(range: &CellRange) -> CellRange {
+    CellRange {
+        start: CellAddress {
+            row: range.start.row.min(range.end.row),
+            col: range.start.col.min(range.end.col),
+        },
+        end: CellAddress {
+            row: range.start.row.max(range.end.row),
+            col: range.start.col.max(range.end.col),
+        },
+    }
+}
+
+/// The cell after `from` (before it with `back`) when Enter (`by_column`: down each column in turn) or Tab (along
+/// each row in turn) walks `ranges` in the order they were selected, wrapping from the last cell to the first. `from`
+/// belongs to the first range that holds it; the ranges must be ordered ([`ordered_range`]). `None` when none does.
+pub(crate) fn next_in_ranges(
+    ranges: &[CellRange],
+    from: CellAddress,
+    by_column: bool,
+    back: bool,
+) -> Option<CellAddress> {
+    let (index, range) = ranges.iter().enumerate().find(|(_, r)| {
+        (r.start.row..=r.end.row).contains(&from.row)
+            && (r.start.col..=r.end.col).contains(&from.col)
+    })?;
+    let height = |r: &CellRange| u64::from(r.end.row - r.start.row) + 1;
+    let width = |r: &CellRange| u64::from(r.end.col - r.start.col) + 1;
+    let size = |r: &CellRange| height(r) * width(r);
+    let (dr, dc) = (
+        u64::from(from.row - range.start.row),
+        u64::from(from.col - range.start.col),
+    );
+    let at = if by_column {
+        dc * height(range) + dr
+    } else {
+        dr * width(range) + dc
+    };
+    let (to, position) = if back {
+        if at > 0 {
+            (index, at - 1)
+        } else {
+            let prev = (index + ranges.len() - 1) % ranges.len();
+            (prev, size(&ranges[prev]) - 1)
+        }
+    } else if at + 1 < size(range) {
+        (index, at + 1)
+    } else {
+        ((index + 1) % ranges.len(), 0)
+    };
+    let r = &ranges[to];
+    let (row, col) = if by_column {
+        (position % height(r), position / height(r))
+    } else {
+        (position / width(r), position % width(r))
+    };
+    Some(CellAddress {
+        row: r.start.row + row as u32,
+        col: r.start.col + col as u32,
+    })
+}
+
 fn nudge_for(key: &str, shift: bool) -> (i32, i32) {
     match key {
         "Enter" if shift => (-1, 0),
@@ -1722,6 +1914,20 @@ fn refusal_message(e: &nitro_xml::opc::edit::EditError) -> String {
         EditError::Refused { message, .. } => message.clone(),
         other => other.to_string(),
     }
+}
+
+/// Home > Format's Hide & Unhide and its Row Height, Column Width and Default Width answers.
+fn is_sheet_layout_command(id: &str) -> bool {
+    matches!(
+        id,
+        "format.hide-rows" | "format.hide-columns" | "format.unhide-rows" | "format.unhide-columns"
+    ) || [
+        "format.row-height:",
+        "format.column-width:",
+        "format.default-width:",
+    ]
+    .iter()
+    .any(|prefix| id.starts_with(prefix))
 }
 
 fn is_chrome_id(id: &str) -> bool {
@@ -2192,6 +2398,133 @@ mod tests {
             EditorKeyEffect::Move { row: 1, col: 0 }
         ));
         assert_eq!(xlsx.selection_ref_now().as_deref(), Some("G22"));
+    }
+
+    #[test]
+    fn catches_enter_and_tab_leaving_a_multi_cell_selection_and_ctrl_enter_entering_into_one_cell()
+    {
+        // Catches: Enter/Tab collapsing a selected block to one cell (or walking it in the wrong order or not wrapping),
+        // and Ctrl+Enter entering into the active cell only, moving the cursor, or taking more than one undo step.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        let key = |x: &mut crate::xlsx::XlsxState, k: &str, shift: bool, ctrl: bool| {
+            x.editor_key(k, shift, ctrl, false, false, false).expect(k)
+        };
+        // AO3001:AP3002, far from the fixture's data.
+        xlsx.apply_selection_ref("AO3001:AP3002").expect("select");
+        let walk = |x: &mut crate::xlsx::XlsxState, k: &str, shift: bool| -> Vec<String> {
+            (0..4)
+                .map(|_| {
+                    key(x, k, shift, false);
+                    assert_eq!(
+                        x.selection_ref_now().as_deref(),
+                        Some("AO3001:AP3002"),
+                        "{k} must keep the selection"
+                    );
+                    x.active_cell_ref()
+                })
+                .collect()
+        };
+        assert_eq!(
+            walk(xlsx, "Enter", false),
+            ["AO3002", "AP3001", "AP3002", "AO3001"],
+            "Enter goes down, then to the top of the next column, then wraps"
+        );
+        assert_eq!(
+            walk(xlsx, "Tab", false),
+            ["AP3001", "AO3002", "AP3002", "AO3001"],
+            "Tab goes across, then to the next row, then wraps"
+        );
+        assert_eq!(
+            walk(xlsx, "Enter", true),
+            ["AP3002", "AP3001", "AO3002", "AO3001"],
+            "Shift+Enter reverses, wrapping from the first cell to the last"
+        );
+        assert_eq!(
+            walk(xlsx, "Tab", true),
+            ["AP3002", "AO3002", "AP3001", "AO3001"],
+            "Shift+Tab reverses"
+        );
+        // Typing then Enter commits and moves inside the selection.
+        key(xlsx, "x", false, false);
+        key(xlsx, "Enter", false, false);
+        assert_eq!(xlsx.active_cell_ref(), "AO3002");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("AO3001:AP3002"));
+        // Ctrl+Enter: the entry goes into all four cells, the cursor and the selection stay, one Undo reverts all.
+        let input = |x: &crate::xlsx::XlsxState, r: u32, c: u32| {
+            x.edit.as_ref().expect("edit").input_text(0, r, c)
+        };
+        key(xlsx, "7", false, false);
+        let effect = key(xlsx, "Enter", false, true);
+        assert!(matches!(effect, EditorKeyEffect::Handled));
+        assert_eq!(xlsx.active_cell_ref(), "AO3002");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("AO3001:AP3002"));
+        for (r, c) in [(3000, 40), (3000, 41), (3001, 40), (3001, 41)] {
+            assert_eq!(input(xlsx, r, c), "7", "R{r}C{c}");
+        }
+        xlsx.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            input(xlsx, 3000, 40),
+            "x",
+            "one Undo reverts all four, back to the Enter-committed x"
+        );
+        for (r, c) in [(3000, 41), (3001, 40), (3001, 41)] {
+            assert_eq!(input(xlsx, r, c), "", "R{r}C{c}");
+        }
+        // One cell selected: Ctrl+Enter enters and stays.
+        xlsx.apply_selection_ref("AO3005").expect("select one");
+        key(xlsx, "9", false, false);
+        key(xlsx, "Enter", false, true);
+        assert_eq!(xlsx.active_cell_ref(), "AO3005");
+        assert_eq!(input(xlsx, 3004, 40), "9");
+    }
+
+    #[test]
+    fn catches_an_active_cell_outside_the_selected_range_or_lost_by_a_select() {
+        // Catches: a `range|active` select dropping the active cell to the range's corner (typing then goes into the
+        // wrong cell), or accepting an active cell outside the range.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        xlsx.apply_selection_ref("B2:D5|C4").expect("select");
+        assert_eq!(xlsx.active_cell_ref(), "C4");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("B2:D5"));
+        assert!(xlsx.apply_selection_ref("B2:D5|E9").is_err());
+        assert_eq!(
+            xlsx.active_cell_ref(),
+            "C4",
+            "a refused select changes nothing"
+        );
+    }
+
+    #[test]
+    fn walking_several_ranges_goes_through_each_in_the_order_selected() {
+        // Catches: Enter in a multi-range selection stopping at the end of the range it started in.
+        use super::next_in_ranges;
+        use nitro_xml_xlsx::address::parse_range;
+        let ranges = [
+            parse_range("A1:A2").expect("a"),
+            parse_range("C1:D1").expect("c"),
+        ];
+        let at = |text: &str| nitro_xml_xlsx::address::parse_address(text).expect(text);
+        let name = |a: Option<nitro_xml_xlsx::model::CellAddress>| {
+            nitro_xml_xlsx::address::format_address(&a.expect("next"))
+        };
+        assert_eq!(name(next_in_ranges(&ranges, at("A2"), true, false)), "C1");
+        assert_eq!(name(next_in_ranges(&ranges, at("D1"), true, false)), "A1");
+        assert_eq!(name(next_in_ranges(&ranges, at("A1"), true, true)), "D1");
+        assert!(next_in_ranges(&ranges, at("B1"), true, false).is_none());
     }
 
     #[test]

@@ -219,4 +219,11 @@ export const ICONS = {
   noteShowAll: '<path d="M3 3h13v9H9l-3 2.5V12H3z"/><path class="a" d="M8 8h13v9h-3v2.5L14.5 17H8z"/>',
   filterReapply: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15 15a3.5 3.5 0 1 1 1 2.5M15 12v3h3"/>',
   navPane: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 9h8v11H3z" fill="none"/><path d="M14 12h4M14 15.5h4M14 8.5h4"/>',
+  insertFunction: '<path d="M15 4c-3 0-3.5 2-3.5 4V19M8 10h7"/><path class="a" d="M14 15l5 5M19 15l-5 5"/>',
+  nameManager: '<path d="M4 6h12l4 6-4 6H4z"/><path class="a" d="M8 10.5v3M11.5 10.5v3"/>',
+  defineName: '<path d="M4 6h12l4 6-4 6H4z"/><path class="a" d="M9 9.5v5M6.5 12h5"/>',
+  tracePrecedents: '<rect x="3" y="4" width="6" height="5"/><rect x="15" y="14" width="6" height="5"/><path class="a" d="M9 6.5h3.5V16.5H15M13 14.5l2 2-2 2"/>',
+  traceDependents: '<rect x="3" y="14" width="6" height="5"/><rect x="15" y="4" width="6" height="5"/><path class="a" d="M9 16.5h3.5V6.5H15M13 4.5l2 2-2 2"/>',
+  showFormulas: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 4v16"/><path class="a" d="M12 13h6M12 16.5h4"/>',
+  calcNow: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path class="a" d="M8.5 12h2M13.5 12h2M8.5 16h2M13.5 16h2"/>',
 };

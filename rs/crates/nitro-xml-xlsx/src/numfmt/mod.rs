@@ -23,7 +23,7 @@ pub use builtins::{builtin_format_id, FormatPreset, BUILTIN_NUMBER_FORMATS, FORM
 pub use date::{date_to_serial, serial_to_date, UtcDateTime, MAX_DATE_SERIAL};
 pub use decimal::js_int_string;
 pub use decimals::step_decimals;
-pub use format::{format_value, is_date_format, OVERFLOW_TEXT};
+pub use format::{format_value, has_fill, is_date_format, OVERFLOW_TEXT};
 pub use general::format_general;
 pub use input::{parse_cell_input, ParsedInput};
 pub use input_date::{parse_date_time_input, serial_of, DateInput};

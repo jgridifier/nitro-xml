@@ -21,6 +21,7 @@ use serde_json::Value;
 use super::cells::{arg_u32, parse_style_args};
 use super::host::XlsxHost;
 use super::structure::edit_columns;
+use super::wrap_metrics;
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, RowInfo};
 use crate::sheet_access::CellIndex;
 use crate::styles::style_at;
@@ -28,7 +29,7 @@ use crate::view::cell_paint::css_font;
 use crate::view::cell_view::{cell_view, effective_style_id, CellViewOptions};
 use crate::view::fake_measure::estimate_width;
 use crate::view::sheets_ref::AllSheetsRef;
-use crate::view::types::CellView;
+use crate::view::types::{CellView, FontView};
 use crate::view::units::{column_width_to_pixels, default_column_pixels, DEFAULT_MAX_DIGIT_WIDTH};
 
 /// `EditScope::Parts` tag for an edit that may resize columns and rows: the snapshot then carries the
@@ -214,17 +215,27 @@ fn line_height_pt(font_px: f64) -> f64 {
     ((pt * LINE_PER_FONT_PT) / HEIGHT_STEP_PT).ceil() * HEIGHT_STEP_PT
 }
 
+/// Width of `text` in the font the cell is painted in: Calibri's own advances for Calibri (and Carlito, which paints in
+/// its place), the grid's coarse estimate for any other family.
+fn text_width(text: &str, font: &FontView) -> f64 {
+    if wrap_metrics::is_calibri_family(&font.family) {
+        wrap_metrics::calibri_width(text, font.size_px, font.bold)
+    } else {
+        estimate_width(text, &css_font(font, 100.0))
+    }
+}
+
 /// Lines `text` takes when wrapped to `inner` pixels: each explicit line break starts a line, and words move
 /// to the next line when they no longer fit; a word wider than a line is cut.
-fn wrapped_lines(text: &str, inner: f64, font: &str) -> u32 {
-    let space = estimate_width(" ", font);
+fn wrapped_lines(text: &str, inner: f64, font: &FontView) -> u32 {
+    let space = text_width(" ", font);
     let mut lines = 0u32;
     for segment in text.split('\n') {
         lines += 1;
         let mut used = 0.0f64;
         let mut first = true;
         for word in segment.split(' ') {
-            let w = estimate_width(word, font);
+            let w = text_width(word, font);
             let add = if first { w } else { space + w };
             if first || used + add <= inner {
                 used += add;
@@ -370,7 +381,7 @@ fn row_need(
             if inner <= 0.0 {
                 1
             } else {
-                wrapped_lines(&view.text, inner, &css_font(&view.font, 100.0))
+                wrapped_lines(&view.text, inner, &view.font)
             }
         } else {
             1
@@ -696,6 +707,54 @@ mod tests {
         style(&mut s, json!({"alignment": {"wrapText": true}}));
         let r = sheet(&s).row_info.get(&ROW).cloned().expect("row");
         assert_eq!((r.height, r.custom_height), (Some(15.0), Some(true)));
+    }
+
+    fn calibri(size_px: f64) -> crate::view::types::FontView {
+        crate::view::types::FontView {
+            family: "Calibri".into(),
+            size_px,
+            bold: false,
+            italic: false,
+            underline: None,
+            strike: false,
+            color: String::new(),
+            vert_align: None,
+        }
+    }
+
+    #[test]
+    fn catches_a_six_line_wrapped_cell_fitted_for_nine_or_ten_lines() {
+        // Catches: Wrap Text / AutoFit sizing a cell that paints on 6 lines as if it needed 9 or 10, because line breaks were
+        // counted with a flat 0.52 em per character (spaces included) instead of Calibri's advances; checked at two sizes.
+        for px in [14.667, 26.667] {
+            let font = calibri(px);
+            let word = "wordwordword";
+            let one = super::text_width(word, &font);
+            let text = [word; 6].join(" ");
+            // Room for one word and its space but not for a second word: six words, six lines.
+            let inner = one * 1.5;
+            assert_eq!(super::wrapped_lines(&text, inner, &font), 6, "{px}px");
+            // Room for two words a line: three lines. The flat estimate (spaces at 0.52 em) saw too little room here.
+            let two = one * 2.0 + super::text_width(" ", &font) + 1.0;
+            assert_eq!(super::wrapped_lines(&text, two, &font), 3, "{px}px");
+        }
+    }
+
+    #[test]
+    fn catches_six_wrapped_lines_not_getting_six_lines_of_height_at_two_font_sizes() {
+        // Catches: a 6-line wrapped cell getting a row of 9 or 10 lines (or padding added once per line on top of the line
+        // height): 6 lines of 11 pt Calibri are 6 x 15 pt = 90 pt, and of 20 pt 6 x 26.25 pt = 157.5 pt.
+        for (size, want) in [(11.0, 90.0), (20.0, 157.5)] {
+            let mut s = open();
+            type_into(&mut s, "one\ntwo\nthree\nfour\nfive\nsix");
+            style(&mut s, json!({"font": {"size": size}}));
+            style(&mut s, json!({"alignment": {"wrapText": true}}));
+            assert_eq!(row_height(&s, ROW), (Some(want), None), "{size} pt");
+            // AutoFit (header double-click, Home > Format) agrees with Wrap Text's own fit.
+            hand_set(&mut s, &[ROW], 15.0);
+            autofit(&mut s, &[ROW]);
+            assert_eq!(row_height(&s, ROW), (Some(want), None), "{size} pt autofit");
+        }
     }
 
     #[test]

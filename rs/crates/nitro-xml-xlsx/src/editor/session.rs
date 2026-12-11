@@ -431,6 +431,7 @@ impl EditorSession {
             text,
             caret,
             editing,
+            mode: self.cell.mode(),
             expanded: self.cell.expanded(),
         }
     }

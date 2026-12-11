@@ -22,4 +22,4 @@ pub use recover::{
     damage, damage_of, recover_prefix, rewrite, scan, Damage, EnumRule, Recovered, Rewrite, Scan,
     REL_NS,
 };
-pub use tree::{Attr, Document, Element, Node};
+pub use tree::{Attr, Document, Element, Name, Node};

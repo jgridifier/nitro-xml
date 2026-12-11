@@ -106,7 +106,7 @@ pub fn parse_fill_element(fill: &Element) -> Option<DrawingFill> {
             Some(DrawingFill::Picture { rel_id, opacity })
         }
         _ => Some(DrawingFill::Unsupported {
-            element: fill.local.clone(),
+            element: fill.local.to_string(),
         }),
     }
 }

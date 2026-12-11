@@ -178,7 +178,7 @@ fn drawing_tree(token: &str, doc_id: i64, cx: i64, cy: i64) -> Element {
     let mut blip = el(ns::A, "blip");
     blip.attrs.push(Attr {
         ns: Some(ns::R.into()),
-        local: "embed".to_owned(),
+        local: "embed".into(),
         value: token.to_owned(),
     });
     let mut stretch = el(ns::A, "stretch");
@@ -240,7 +240,7 @@ fn drawing_tree(token: &str, doc_id: i64, cx: i64, cy: i64) -> Element {
 fn el(uri: &str, local: &str) -> Element {
     Element {
         ns: Some(uri.into()),
-        local: local.to_owned(),
+        local: local.into(),
         attrs: Vec::new(),
         children: Vec::new(),
     }
@@ -249,7 +249,7 @@ fn el(uri: &str, local: &str) -> Element {
 fn set_bare(element: &mut Element, local: &str, value: &str) {
     element.attrs.push(Attr {
         ns: None,
-        local: local.to_owned(),
+        local: local.into(),
         value: value.to_owned(),
     });
 }

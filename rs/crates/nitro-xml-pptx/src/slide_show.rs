@@ -242,7 +242,7 @@ fn parse_transition(t: &Element, notes: &mut Vec<String>) -> Option<Transition> 
                 None => "fallOver".to_owned(),
             }
         } else {
-            fx.local.clone()
+            fx.local.to_string()
         };
         tr.dir = attr(fx, "dir").map(str::to_owned);
         tr.orient = attr(fx, "orient").map(str::to_owned);

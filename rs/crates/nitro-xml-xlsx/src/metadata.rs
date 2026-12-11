@@ -31,7 +31,7 @@ pub fn parse_dynamic_array_metadata(xml: Option<&str>) -> HashSet<u32> {
     let mut top: std::collections::HashMap<String, Vec<&nitro_xml_opc::xml::Element>> =
         std::collections::HashMap::new();
     for child in elements(root) {
-        top.entry(child.local.clone()).or_default().push(child);
+        top.entry(child.local.to_string()).or_default().push(child);
     }
     let types = top
         .get("metadataTypes")

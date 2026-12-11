@@ -27,7 +27,7 @@ pub fn set_w_attr(el: &mut Element, local: &str, value: &str) {
     }
     el.attrs.push(Attr {
         ns: Some(ns::W.into()),
-        local: local.to_owned(),
+        local: local.into(),
         value: value.to_owned(),
     });
 }

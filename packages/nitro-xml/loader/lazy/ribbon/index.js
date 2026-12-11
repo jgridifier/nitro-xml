@@ -31,6 +31,7 @@ import { attachShapeGallery } from "./shape-gallery.js";
 import { attachTablePicker } from "./table-picker.js";
 import { attachFontList } from "./font-list.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
+import { attachKeyTips } from "./keytips.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
@@ -1876,5 +1877,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     },
   };
   if (full) selectTab("Home");
+  // Alt KeyTips (keytips.js): Alt or F10 badges the tabs, letters pick a tab and run a control.
+  const keyTips = full ? attachKeyTips({ root }) : null;
+  const destroyFrame = ui.destroy;
+  ui.destroy = () => (keyTips && keyTips.destroy(), destroyFrame.call(ui));
   return ui;
 }

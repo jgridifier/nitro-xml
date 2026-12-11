@@ -477,6 +477,7 @@ export type NitroCommandId =
   | "home.scale-up" | "home.scale-down"
   | "home.bullets" | "home.numbering" | "home.outdent" | "home.indent" | "home.align-justify"
   | "home.line-spacing" | "home.space-before" | "home.space-after"
+  | "home.highlight" | "home.char-spacing" | "home.change-case" | "home.clear-format"
   | "home.hanging-indent" | "home.first-line" | "home.indent-right" | "home.outdent-right"
   | "home.shading" | "home.border-bottom" | "home.border-top" | "home.border-left"
   | "home.border-right" | "home.border-double" | "home.border-dash" | "home.border-dot"

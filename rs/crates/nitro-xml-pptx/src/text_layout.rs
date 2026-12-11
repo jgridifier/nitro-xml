@@ -405,6 +405,10 @@ pub struct TextPaintRun {
     pub line_break: bool,
     /// `a:rPr/@baseline` super/subscript shift ('super' or 'sub', or None).
     pub baseline_shift: Option<&'static str>,
+    /// `a:rPr/@spc` in hundredths of a point (the run's own, not inherited): letter spacing.
+    pub run_spacing_hundredths: Option<i32>,
+    /// `a:rPr/a:highlight/a:srgbClr` as `#RRGGBB` (the run's own): painted as the background behind the run.
+    pub run_highlight: Option<String>,
 }
 
 /// Paragraph-level BiDi + alignment for painters (upstream `RenderParagraph` subset).
@@ -1039,6 +1043,8 @@ fn collect_paint_runs(
                         hyperlink_target: None,
                         line_break: false,
                         baseline_shift: None,
+                        run_spacing_hundredths: None,
+                        run_highlight: None,
                     });
                 }
                 continue;
@@ -1084,6 +1090,8 @@ fn collect_paint_runs(
                     hyperlink_target: None,
                     line_break: true,
                     baseline_shift: resolve_baseline_shift(resolved.baseline_hundredths),
+                    run_spacing_hundredths: None,
+                    run_highlight: None,
                 });
                 continue;
             }
@@ -1164,6 +1172,11 @@ fn collect_paint_runs(
                         .map(|a| a.value.clone()),
                     line_break: false,
                     baseline_shift: resolve_baseline_shift(resolved.baseline_hundredths),
+                    run_spacing_hundredths: r_pr
+                        .and_then(|rp| attr(rp, "spc"))
+                        .and_then(|s| s.trim().parse::<i32>().ok())
+                        .filter(|n| *n != 0),
+                    run_highlight: r_pr.and_then(parse_run_highlight_hex),
                 });
             }
         }
@@ -1199,6 +1212,16 @@ fn parse_run_solid_fill_hex(rpr: &Element) -> Option<String> {
         "#{}",
         val.trim_start_matches('#').to_ascii_uppercase()
     ))
+}
+
+/// `a:rPr/a:highlight/a:srgbClr` as `#RRGGBB`. A highlight in another colour kind paints nothing: the editor writes
+/// only sRGB, and a theme colour is not resolved for text backgrounds.
+fn parse_run_highlight_hex(rpr: &Element) -> Option<String> {
+    let highlight = child_local(rpr, "highlight", ns::A)?;
+    let srgb = child_local(highlight, "srgbClr", ns::A)?;
+    let val = attr(srgb, "val")?.trim().trim_start_matches('#');
+    (val.len() == 6 && val.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("#{}", val.to_ascii_uppercase()))
 }
 
 /// Ported from upstream `segmentStyleToCss` (text-run-style.ts).
@@ -1957,6 +1980,27 @@ mod tests {
         let paras = parse_text_paint_paragraphs(&doc.root);
         assert_eq!(paras[0].runs[0].baseline_shift, Some("super"));
         assert_eq!(paras[0].runs[1].baseline_shift, Some("sub"));
+    }
+
+    // Catches: a run's a:highlight and a:rPr/@spc never reaching the paint run, so a highlighted or spaced word paints
+    // like plain text (the editor writes both, and the viewer must show them).
+    #[test]
+    fn highlight_and_spacing_parsed_onto_paint_run() {
+        let doc = parse_xml_str(
+            r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <a:bodyPr/>
+              <a:p>
+                <a:r><a:rPr lang="en-US" spc="300"><a:highlight><a:srgbClr val="ffff00"/></a:highlight></a:rPr><a:t>loose</a:t></a:r>
+                <a:r><a:rPr lang="en-US" spc="0"><a:highlight><a:schemeClr val="accent1"/></a:highlight></a:rPr><a:t>plain</a:t></a:r>
+              </a:p>
+            </p:txBody>"#,
+        )
+        .unwrap();
+        let paras = parse_text_paint_paragraphs(&doc.root);
+        assert_eq!(paras[0].runs[0].run_spacing_hundredths, Some(300));
+        assert_eq!(paras[0].runs[0].run_highlight.as_deref(), Some("#FFFF00"));
+        assert_eq!(paras[0].runs[1].run_spacing_hundredths, None);
+        assert_eq!(paras[0].runs[1].run_highlight, None);
     }
 
     fn bullet_ctx<'a>(

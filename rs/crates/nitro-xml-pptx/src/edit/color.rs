@@ -83,6 +83,14 @@ pub const FONT_COLOR: Accepts = Accepts {
     paint: true,
     arrows: false,
 };
+/// Text Highlight Color: a colour or "No Highlight" (the editor refuses a theme colour itself).
+pub const HIGHLIGHT: Accepts = Accepts {
+    none: true,
+    weight: false,
+    dash: false,
+    paint: true,
+    arrows: false,
+};
 pub const SHAPE_FILL: Accepts = Accepts {
     none: true,
     weight: false,

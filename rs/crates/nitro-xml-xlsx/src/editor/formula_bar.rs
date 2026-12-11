@@ -21,6 +21,8 @@ pub struct FormulaBarView {
     pub text: String,
     pub caret: usize,
     pub editing: bool,
+    /// Ready, Enter, Edit or Point: what the status bar says (`data-mode`).
+    pub mode: super::cell_editor::EditorMode,
     pub expanded: bool,
 }
 
@@ -39,7 +41,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
         .collect();
     let caret_hidden = if view.editing { "" } else { " hidden" };
     format!(
-        r##"<div class="xfb{editing}{expanded}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
+        r##"<div class="xfb{editing}{expanded}" data-mode="{mode}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
 .xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:calc(var(--nx-space,8px)*0.375) calc(var(--nx-space,8px)*0.75);box-sizing:border-box;background:var(--nx-bg,#fff);border-bottom:1px solid var(--nx-border,#e1dfdd);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);color:var(--nx-ink,#242424)}}
 .xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#c8c6c4);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap;margin:0;font:inherit;color:inherit;background:var(--nx-bg,#fff)}}
 .xfb-name:focus{{outline:none;border-color:var(--nx-accent,#107c41)}}
@@ -69,6 +71,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 <button type="button" class="xfb-save" data-a="save" aria-label="Save">Save</button>
 </div>"##,
         editing = editing,
+        mode = view.mode.label(),
         expanded = expanded,
         name = esc(&view.name),
         shown = esc(view.defined_name.as_deref().unwrap_or(&view.active)),
@@ -158,6 +161,7 @@ mod tests {
             caret: 3,
             editing: true,
             expanded: false,
+            mode: crate::editor::EditorMode::Ready,
         };
         let html = formula_bar_html(&view);
         assert!(html.is_empty(), "readonly formula bar must be empty");
@@ -177,6 +181,7 @@ mod tests {
             caret: 4,
             editing: true,
             expanded: false,
+            mode: crate::editor::EditorMode::Ready,
         };
         let html = formula_bar_html(&view);
         assert!(html.contains("part=\"formula-bar\""));
@@ -201,6 +206,7 @@ mod tests {
             caret: 1,
             editing: false,
             expanded: false,
+            mode: crate::editor::EditorMode::Ready,
         };
         let html = formula_bar_html(&view);
         assert!(html.contains("aria-label=\"Name Box\" value=\"B2\" data-addr=\"B2\">"));
@@ -227,6 +233,7 @@ mod tests {
             caret: 0,
             editing: false,
             expanded: false,
+            mode: crate::editor::EditorMode::Ready,
         };
         let html = formula_bar_html(&view);
         assert!(html.contains("value=\"I3\" data-addr=\"H2:I4\">"), "{html}");

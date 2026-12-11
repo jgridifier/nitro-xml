@@ -101,7 +101,8 @@ const CHECKS = [
 			const before = await counts(page);
 			await step('the web face loads', page.evaluate(async () => {
 				// Registered as the grid's "Calibri", loaded after the document is open. Monospace: its advances are plainly wider.
-				const faces = [['400', 'Liberation Mono'], ['700', 'Liberation Mono Bold']].map(([weight, name]) => new FontFace('Calibri', `local("${name}")`, { weight }));
+				// local() matches a face by full name in Chromium and Firefox and by PostScript name in WebKit on Linux: list both.
+				const faces = [['400', 'Liberation Mono', 'LiberationMono'], ['700', 'Liberation Mono Bold', 'LiberationMono-Bold']].map(([weight, full, postscript]) => new FontFace('Calibri', `local("${full}"), local("${postscript}")`, { weight }));
 				for (const f of faces) document.fonts.add(f);
 				const names = ['Liberation Mono', 'Liberation Mono Bold'];
 				const results = await Promise.allSettled(faces.map((f) => f.load()));

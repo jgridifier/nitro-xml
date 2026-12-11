@@ -84,6 +84,8 @@ fn sheet_view_ir(
         rows: &rows,
         cols: &cols,
         has_formula: &has_formula,
+        // The TS oracle marks an error value in a formula and nothing else.
+        error_check: None,
         enable_number_fit: false,
         skip_blank_items: false,
         include_item_keys: true,

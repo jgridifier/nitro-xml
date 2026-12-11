@@ -47,6 +47,10 @@ pub struct BuildInput<'a> {
     pub rows: &'a [u32],
     pub cols: &'a [u32],
     pub has_formula: &'a dyn Fn(u32, u32) -> bool,
+    /// Live painter only: whether error checking flags the cell (a number stored as text, an inconsistent formula, an
+    /// error value, minus the cells told to be ignored). `None` keeps upstream's mark, a formula showing an error
+    /// value, which is what the view-IR dumps and the visual-parity harness compare.
+    pub error_check: Option<&'a dyn Fn(u32, u32) -> bool>,
     /// Live grid only (upstream `grid-view.ts`); view-IR dumps omit this so FakeTextMeasure
     /// stays differential-clean against the TS oracle dump path.
     pub enable_number_fit: bool,
@@ -132,7 +136,10 @@ fn make_item(
         overflowing: false,
         font_scale: 1.0,
         merged: merge.is_some(),
-        error_mark: is_error && (input.has_formula)(row, col),
+        error_mark: match input.error_check {
+            Some(flagged) => flagged(row, col),
+            None => is_error && (input.has_formula)(row, col),
+        },
     };
     if item.text.is_empty()
         || item.view.wrap
@@ -423,6 +430,7 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
         };
         let index = CellIndex::build(&sheet);
         let metrics = create_grid_metrics(&sheet, GridMetricsOptions::default());
@@ -438,6 +446,7 @@ mod tests {
             rows: &[0],
             cols: &[0],
             has_formula: &no_formula,
+            error_check: None,
             enable_number_fit: live_fit,
             skip_blank_items: false,
             include_item_keys: false,

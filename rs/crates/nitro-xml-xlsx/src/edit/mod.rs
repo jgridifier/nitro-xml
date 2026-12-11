@@ -13,6 +13,7 @@ pub mod chart;
 pub mod chart_refs;
 pub mod defined_names;
 pub mod dv;
+pub mod error_fix;
 pub mod fill;
 mod fill_pattern;
 mod fill_series;
@@ -46,6 +47,7 @@ pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
 pub use defined_names::register_name_commands;
 pub use dv::register_dv_commands;
+pub use error_fix::register_error_fix_commands;
 pub use fill::{
     double_click_extent, fill_area, register_fill_commands, series_area, FillExtent, FillMode,
 };
@@ -188,6 +190,7 @@ fn open_xlsx_edit(
     register_paste_cells_commands(&mut registry);
     register_name_commands(&mut registry);
     register_table_commands(&mut registry);
+    register_error_fix_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 

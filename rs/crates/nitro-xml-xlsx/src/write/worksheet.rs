@@ -106,6 +106,9 @@ pub struct SheetWriteExtra<'a> {
     /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
     /// relationship ids. `None` keeps the carried element.
     pub table_parts: Option<&'a [String]>,
+    /// Ignore Error edited this sheet's list this session: `<ignoredErrors>` is regenerated from it (and left out when
+    /// it is empty). `None` keeps the carried element, which follows row and column shifts.
+    pub ignored_errors: Option<&'a [crate::error_check::IgnoredError]>,
 }
 
 pub fn worksheet_xml(
@@ -213,6 +216,8 @@ pub fn worksheet_xml(
             body.push_str(&super::table_parts::table_parts_xml(rids));
         } else if let (true, Some(rules)) = (*name == "dataValidations", extra.validations) {
             body.push_str(&crate::edit::dv::validations_xml(rules));
+        } else if let (true, Some(list)) = (*name == "ignoredErrors", extra.ignored_errors) {
+            body.push_str(&crate::error_check::ignored_errors_xml(list));
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
                 if final_names.contains(name) {

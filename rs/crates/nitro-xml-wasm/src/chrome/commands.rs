@@ -307,6 +307,12 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     ),
     chrome_cmd!("formulas.define-name", "Define Name...", None, true),
     chrome_cmd!(
+        "formulas.error-menu",
+        "Error Checking Menu",
+        Some("Alt+Shift+F10"),
+        true
+    ),
+    chrome_cmd!(
         "formulas.trace-precedents",
         "Trace Precedents",
         Some("Ctrl+["),
@@ -614,6 +620,7 @@ mod tests {
             "formulas.insert-function",
             "formulas.name-manager",
             "formulas.define-name",
+            "formulas.error-menu",
             "formulas.trace-precedents",
             "formulas.trace-dependents",
         ];

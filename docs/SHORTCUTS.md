@@ -38,6 +38,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+S | file.save | Save |
 | xlsx | Mod+1 | format.cells | Format Cells |
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
+| xlsx | Alt+Shift+F10 | formulas.error-menu | Error Checking Menu |
 | xlsx | Shift+F3 | formulas.insert-function | Insert Function |
 | xlsx | Mod+F3 | formulas.name-manager | Name Manager |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |

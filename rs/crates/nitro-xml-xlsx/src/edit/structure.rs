@@ -129,6 +129,7 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         pivot_tables: Vec::new(),
         tables: Vec::new(),
         dimension: None,
+        ignored_errors: Vec::new(),
     }
 }
 

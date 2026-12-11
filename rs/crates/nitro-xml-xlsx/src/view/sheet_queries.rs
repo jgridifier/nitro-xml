@@ -132,6 +132,7 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
         };
         let index = CellIndex::build(&sheet);
         // cols: 0=26, 1=103, 2=47, 3=0 (hidden), 4+=default

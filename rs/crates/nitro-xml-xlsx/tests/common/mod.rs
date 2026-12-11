@@ -76,6 +76,16 @@ pub fn workbook_with_names(names: &str) -> Vec<u8> {
     package("", &sheets, true)
 }
 
+/// The one-sheet workbook with `rows` (`<row>` elements) as its data and `tail` after `sheetData`.
+pub fn workbook_with_rows(rows: &str, tail: &str) -> Vec<u8> {
+    package_rows(
+        rows,
+        tail,
+        "<sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>",
+        false,
+    )
+}
+
 fn package(tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
     let mut rows = String::new();
     for r in 1..=20 {
@@ -84,6 +94,10 @@ fn package(tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
             "<row r=\"{r}\"><c r=\"A{r}\"><v>{r}</v></c><c r=\"B{r}\" t=\"inlineStr\"><is><t>{status}</t></is></c></row>"
         ));
     }
+    package_rows(&rows, tail, sheets_xml, two)
+}
+
+fn package_rows(rows: &str, tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
     let sheet = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"><sheetData>{rows}</sheetData>{tail}</worksheet>"
     );

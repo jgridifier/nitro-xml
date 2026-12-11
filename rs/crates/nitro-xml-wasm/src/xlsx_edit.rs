@@ -826,6 +826,73 @@ impl XlsxState {
             .map_err(|e| refusal_message(&e))
     }
 
+    /// The cells of the selection that error checking flags (see `EditorSession::error_findings`).
+    pub fn error_findings(
+        &self,
+    ) -> Result<Vec<(u32, u32, nitro_xml_xlsx::error_check::Finding)>, String> {
+        let target = self.selection_target();
+        let edit = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.error_findings(&target)
+            .map_err(|e| refusal_message(&e))
+    }
+
+    /// Convert to Number on `cells` of the active sheet, one undo step.
+    pub fn error_convert_to_number(&mut self, cells: &[(u32, u32)]) -> Result<(), String> {
+        let sheet = self.active as u32;
+        let at: Vec<(u32, u32, u32)> = cells.iter().map(|&(r, c)| (sheet, r, c)).collect();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.convert_to_number(&at)
+            .map_err(|e| refusal_message(&e))?;
+        self.sync_cells_from_edit(sheet, cells);
+        Ok(())
+    }
+
+    /// Copy Formula from Above / Left into one cell of the active sheet, one undo step.
+    pub fn error_copy_formula(&mut self, row: u32, col: u32, above: bool) -> Result<(), String> {
+        let sheet = self.active as u32;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.copy_neighbour_formula(sheet, row, col, above)
+            .map_err(|e| refusal_message(&e))?;
+        self.sync_cells_from_edit(sheet, &[(row, col)]);
+        Ok(())
+    }
+
+    /// Ignore Error for `cells` of the active sheet; the viewer's copy of the list follows.
+    pub fn error_ignore(
+        &mut self,
+        rule: nitro_xml_xlsx::error_check::Rule,
+        cells: &[(u32, u32)],
+    ) -> Result<(), String> {
+        let sheet = self.active as u32;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.ignore_errors(sheet, rule, cells)
+            .map_err(|e| refusal_message(&e))?;
+        if !self.grid_in_host {
+            let list = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.host().sheets.get(sheet as usize))
+                .map(|s| s.ignored_errors.clone())
+                .ok_or_else(|| "no active sheet".to_string())?;
+            if let Some(Some(view)) = self.sheets.get_mut(sheet as usize) {
+                view.ignored_errors = list;
+            }
+        }
+        Ok(())
+    }
+
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
         if id == nitro_xml_xlsx::editor::REPEAT_ID {
             return self.repeat_or_cycle();

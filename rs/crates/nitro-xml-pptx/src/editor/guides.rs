@@ -165,6 +165,7 @@ fn line(horizontal: bool, along: f64, c1: f64, c2: f64, gap: bool) -> Guide {
 /// one line per axis, as PowerPoint's smart guides do.
 fn align_line(
     m: &Span,
+    parts: &[f64],
     others: &[Span],
     centre: f64,
     extent: f64,
@@ -190,13 +191,12 @@ fn align_line(
             None => cands.push((t, r, c1, c2)),
         }
     };
-    let parts = [m.lo, m.mid(), m.hi];
     for o in others {
         for t in [o.lo, o.mid(), o.hi] {
-            add_from(t, m.clo.min(o.clo), m.chi.max(o.chi), &parts);
+            add_from(t, m.clo.min(o.clo), m.chi.max(o.chi), parts);
         }
     }
-    add_from(centre, m.clo, m.chi, &parts);
+    add_from(centre, m.clo, m.chi, parts);
     // The slide's edges: only the box's own matching edge lines up with them.
     add_from(0.0, m.clo, m.chi, &[m.lo]);
     add_from(extent, m.clo, m.chi, &[m.hi]);
@@ -216,7 +216,14 @@ fn guides_axis(
     horizontal: bool,
     out: &mut Vec<Guide>,
 ) {
-    out.extend(align_line(m, others, centre, extent, horizontal));
+    out.extend(align_line(
+        m,
+        &[m.lo, m.mid(), m.hi],
+        others,
+        centre,
+        extent,
+        horizontal,
+    ));
     let gap_marker = |a: &Span, b: &Span| {
         // `a` ends where `b` begins; the marker runs through the middle of their shared rows.
         let c = (a.clo.max(b.clo) + a.chi.min(b.chi)) / 2.0;
@@ -295,6 +302,89 @@ pub fn snap_move(moving: Rect, others: &[Rect], slide: (f64, f64), threshold: f6
         &mut guides,
     );
     Snap { dx, dy, guides }
+}
+
+/// The edge of a box a resize drags on one axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Low,
+    High,
+}
+
+impl Edge {
+    fn of(self, s: &Span) -> f64 {
+        match self {
+            Self::Low => s.lo,
+            Self::High => s.hi,
+        }
+    }
+}
+
+/// Offset that puts a dragged edge at `at` on a sibling's edge or centre, or the slide's edges or centre, if any is
+/// within `threshold`. A resize moves one edge, so every target applies to it (a move only lines up like with like).
+fn snap_edge(at: f64, others: &[Span], centre: f64, extent: f64, threshold: f64) -> f64 {
+    let mut best: Option<f64> = None;
+    let targets = others
+        .iter()
+        .flat_map(|o| [o.lo, o.mid(), o.hi])
+        .chain([0.0, centre, extent]);
+    for t in targets {
+        let d = t - at;
+        if d.abs() <= threshold && best.is_none_or(|b| d.abs() < b.abs()) {
+            best = Some(d);
+        }
+    }
+    best.unwrap_or(0.0)
+}
+
+/// How far the dragged edges of `sized` (the box the pointer asks for) move to land on a target within
+/// `threshold`: `(dx, dy)`, each 0 where the axis has no dragged edge or nothing is near. `slide` is the slide size.
+pub fn snap_resize(
+    sized: Rect,
+    x: Option<Edge>,
+    y: Option<Edge>,
+    others: &[Rect],
+    slide: (f64, f64),
+    threshold: f64,
+) -> (f64, f64) {
+    let axis = |edge: Option<Edge>, horizontal: bool, centre: f64, extent: f64| {
+        edge.map_or(0.0, |e| {
+            let o: Vec<Span> = others.iter().map(|r| spans(*r, horizontal)).collect();
+            snap_edge(
+                e.of(&spans(sized, horizontal)),
+                &o,
+                centre,
+                extent,
+                threshold,
+            )
+        })
+    };
+    (
+        axis(x, true, slide.0 / 2.0, slide.0),
+        axis(y, false, slide.1 / 2.0, slide.1),
+    )
+}
+
+/// The alignment lines to draw for a resize that has snapped: one per dragged edge that sits on a target. `sized` is
+/// the box as it now is.
+pub fn resize_guides(
+    sized: Rect,
+    x: Option<Edge>,
+    y: Option<Edge>,
+    others: &[Rect],
+    slide: (f64, f64),
+) -> Vec<Guide> {
+    let mut out = Vec::new();
+    for (edge, horizontal, centre, extent) in [
+        (x, true, slide.0 / 2.0, slide.0),
+        (y, false, slide.1 / 2.0, slide.1),
+    ] {
+        let Some(e) = edge else { continue };
+        let m = spans(sized, horizontal);
+        let o: Vec<Span> = others.iter().map(|r| spans(*r, horizontal)).collect();
+        out.extend(align_line(&m, &[e.of(&m)], &o, centre, extent, horizontal));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -383,5 +473,37 @@ mod tests {
         assert_eq!(g.len(), 1, "{g:?}");
         assert_eq!((g[0].y1, g[0].y2), (100.0, 100.0));
         assert_eq!((g[0].x1, g[0].x2), (100.0, 540.0));
+    }
+
+    #[test]
+    fn catches_resize_edge_snapping_like_with_like_or_to_the_wrong_side() {
+        // Catches: a dragged edge only lining up with the same kind of edge (a right edge ignoring a sibling's left edge
+        // or centre, the way a move matches like with like), the slide's edges and centre not being targets, an edge
+        // the handle does not drag snapping, and a guide drawn for the box's other, undragged edge.
+        let others = [(300.0, 100.0, 380.0, 160.0)];
+        let snap = |sized: Rect, x, y| snap_resize(sized, x, y, &others, SLIDE, 5.0);
+        let right = Some(Edge::High);
+        let left = Some(Edge::Low);
+        // A right edge 3 short of a sibling's left edge, 2 short of its centre, 3 past its right edge.
+        assert_eq!(snap((100.0, 200.0, 297.0, 260.0), right, None).0, 3.0);
+        assert_eq!(snap((100.0, 200.0, 338.0, 260.0), right, None).0, 2.0);
+        assert_eq!(snap((100.0, 200.0, 383.0, 260.0), right, None).0, -3.0);
+        // The slide's right edge and centre, and the bottom edge.
+        assert_eq!(snap((100.0, 200.0, 957.0, 260.0), right, None).0, 3.0);
+        assert_eq!(snap((100.0, 200.0, 478.0, 260.0), right, None).0, 2.0);
+        assert_eq!(snap((100.0, 200.0, 180.0, 538.0), None, right).1, 2.0);
+        // The undragged edge and the axis without a dragged edge stay put, whatever they line up with.
+        assert_eq!(snap((298.0, 200.0, 600.0, 260.0), right, None).0, 0.0);
+        assert_eq!(snap((100.0, 200.0, 297.0, 260.0), None, None), (0.0, 0.0));
+        assert_eq!(snap((298.0, 200.0, 600.0, 260.0), left, None).0, 2.0);
+        // Out of reach.
+        assert_eq!(snap((100.0, 200.0, 250.0, 260.0), right, None), (0.0, 0.0));
+        // Only the dragged edge gets a guide: the left edge also sits on the sibling's left edge.
+        let g = resize_guides((300.0, 200.0, 380.0, 260.0), right, None, &others, SLIDE);
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!((g[0].x1, g[0].x2), (380.0, 380.0));
+        assert!(
+            resize_guides((100.0, 200.0, 250.0, 260.0), right, None, &others, SLIDE).is_empty()
+        );
     }
 }

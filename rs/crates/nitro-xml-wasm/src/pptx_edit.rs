@@ -1119,6 +1119,12 @@ impl PptxState {
     /// The `patchShapeGeometry` specs of one gesture (a drag or an arrow press over several selected
     /// shapes) as ONE undo step. A single spec is just [`Self::apply_raw_edit`].
     pub fn apply_geometry_batch(&mut self, specs: &[String]) -> Result<OfficeEffect, String> {
+        // A Ctrl+drag is one `duplicateShapesAt` spec, which names its shapes itself.
+        if let [only] = specs {
+            if crate::pptx_drag::is_duplicate_spec(only) {
+                return self.apply_raw_edit(only);
+            }
+        }
         // A drag or nudge names shapes as the painted deck does; the session names one added this session otherwise.
         let specs = specs
             .iter()
@@ -1154,6 +1160,53 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
+    /// `duplicateShapesAt` `{slideIndex, shapes: [{elementId, x, y}]}`: a Ctrl+drag's copies, each placed with its
+    /// top-left at `(x, y)`, as one undo step; the copies become the selection. The ids are the painted deck's.
+    fn duplicate_shapes_at(&mut self, args: &serde_json::Value) -> Result<OfficeEffect, String> {
+        let slide = args
+            .get("slideIndex")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("duplicateShapesAt: slideIndex must be a number")?;
+        if slide as usize != self.active {
+            return Err(format!(
+                "duplicateShapesAt: slide {slide} is not the shown slide {}",
+                self.active
+            ));
+        }
+        let shapes = args
+            .get("shapes")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("duplicateShapesAt: shapes must be a list")?;
+        let mut placements = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            let id = shape
+                .get("elementId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("duplicateShapesAt: a shape needs an elementId")?;
+            let coord = |key: &str| {
+                shape
+                    .get(key)
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| format!("duplicateShapesAt: a shape needs a numeric {key}"))
+            };
+            placements.push((
+                self.host_shape_id(slide as usize, id),
+                coord("x")?,
+                coord("y")?,
+            ));
+        }
+        self.sync_editor_selection();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.duplicate_shapes_at(&placements)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(OfficeEffect::Applied)
+    }
+
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         // A new edit ends the redo list: the cells' carets that went with it go too.
@@ -1161,6 +1214,9 @@ impl PptxState {
         let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
+        }
+        if command == "duplicateShapesAt" {
+            return self.duplicate_shapes_at(&args);
         }
         // `merge: true` on `setNotesText` (notes-pane typing burst) folds the edit into the
         // previous notes edit on the same slide. It is a host hint, not a command argument.

@@ -1674,7 +1674,14 @@ impl PptxState {
         });
         let id_for_caret = id.clone();
         if is_enter && split_cell_id(&id).is_none() {
-            self.split_paragraph(slide, &id, caret_cp)?;
+            // Shift+Enter is a manual line break (`a:br`) inside the paragraph, not a new paragraph.
+            let editing = self.text_edit;
+            self.split_paragraph(slide, &id, caret_cp, if shift { "\u{b}" } else { "\n" })?;
+            if shift {
+                // The break leaves the text in edit (the caret is set below): the empty line after it is painted
+                // only while the text is edited.
+                self.text_edit = editing;
+            }
         } else {
             self.write_text(slide, &id, &next)?;
         }
@@ -1759,13 +1766,20 @@ impl PptxState {
         Ok(())
     }
 
-    /// Enter at code point `at` of a shape's text: a paragraph break. The paste command does the splitting, so both
-    /// halves keep the `a:pPr` (list level, bullet, alignment) of the paragraph that was split.
-    fn split_paragraph(&mut self, slide: u32, id: &str, at: usize) -> Result<(), String> {
+    /// Enter at code point `at` of a shape's text: a paragraph break (`brk` is `\n`), or with Shift a manual line
+    /// break (`\u{b}`, an `a:br`). The paste command does the splitting, so both halves keep the `a:pPr` (list level,
+    /// bullet, alignment) of the paragraph that was split.
+    fn split_paragraph(
+        &mut self,
+        slide: u32,
+        id: &str,
+        at: usize,
+        brk: &str,
+    ) -> Result<(), String> {
         self.typing = None;
         self.text_edited = true;
         let args = serde_json::json!({
-            "slideIndex": slide, "elementId": id, "offset": at, "text": "\n",
+            "slideIndex": slide, "elementId": id, "offset": at, "text": brk,
         });
         self.edit
             .as_mut()
@@ -4190,6 +4204,45 @@ mod tests {
             "{body}"
         );
         assert_eq!(body.matches("lvl=\"1\"").count(), 5, "{body}");
+    }
+
+    #[test]
+    fn catches_shift_enter_splitting_the_paragraph_instead_of_inserting_a_line_break() {
+        // Catches: Shift+Enter (#1113) acting as Enter: a new paragraph (new bullet, spacing) instead of an `a:br`
+        // in the same paragraph, with the caret after the break so typing lands on the line it opens.
+        let (mut state, original, shape_id) = bullets_state();
+        let before = saved_body(&state, &original);
+        let at = end_of(&state, shape_id, "What we do and why we do it");
+        let flat_before = state.shape_text_on_slide(0, shape_id).expect("text");
+        state.set_text_caret(shape_id, at);
+        assert!(state
+            .type_key("Enter", false, false, false, true)
+            .expect("shift+enter"));
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(at + 1));
+        type_str(&mut state, &["Z"]);
+        let flat = state.shape_text_on_slide(0, shape_id).expect("text");
+        assert_eq!(
+            flat.chars().count(),
+            flat_before.chars().count() + 2,
+            "one break and one letter were added: {flat:?}"
+        );
+        assert_eq!(
+            flat.matches('\n').count(),
+            flat_before.matches('\n').count()
+        );
+        assert!(
+            flat.contains("What we do and why we do it\u{b}Z"),
+            "{flat:?}"
+        );
+        let body = saved_body(&state, &original);
+        assert_eq!(
+            body.matches("<a:br").count(),
+            before.matches("<a:br").count() + 1
+        );
+        assert_eq!(
+            body.matches("<a:p>").count() + body.matches("<a:p ").count(),
+            before.matches("<a:p>").count() + before.matches("<a:p ").count()
+        );
     }
 
     #[test]

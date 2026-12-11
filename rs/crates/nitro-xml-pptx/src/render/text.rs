@@ -155,7 +155,9 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     if let Some(paragraphs) = editing.as_deref() {
         body_paint.paragraphs = Some(paragraphs);
     }
+    ctx.paint_edit_eol = ctx.is_text_edited(&el.id);
     let block = paint_text_body(ctx, id, text, body_paint);
+    ctx.paint_edit_eol = false;
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
     queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
@@ -1026,6 +1028,13 @@ fn paint_rich_paragraphs<I: StringIntern>(
                     east_asian,
                     following,
                 );
+            }
+            // A paragraph that ends in a line break has an empty line after it, as PowerPoint draws; HTML draws none
+            // after a trailing `<br>`, so a second one is the empty line. It is no text: the caret layer skips it.
+            // Only while the text is edited: the view at rest paints exactly what upstream paints.
+            if ctx.paint_edit_eol && trimmed_runs.last().is_some_and(|r| r.line_break) {
+                let eol = create_child(ctx, para, "br");
+                set_attr(ctx, eol, "data-pptx-eol", "");
             }
         }
     }
@@ -2217,9 +2226,19 @@ mod tests {
 
     fn paint_with_measure(
         paint: TextBodyPaint<'_>,
+        measure: MeasureBatch,
+        intern_seed: Option<Intern>,
+        text: &str,
+    ) -> Intern {
+        paint_full(paint, measure, intern_seed, text, false)
+    }
+
+    fn paint_full(
+        paint: TextBodyPaint<'_>,
         mut measure: MeasureBatch,
         intern_seed: Option<Intern>,
         text: &str,
+        edited: bool,
     ) -> Intern {
         // Keep the caller's MeasureBatch (tests seed GDI tracking cache entries).
         let mut buffer = CommandBuffer::new();
@@ -2245,6 +2264,7 @@ mod tests {
             FieldSubstitutionContext::default(),
             slide_autofit,
         );
+        ctx.paint_edit_eol = edited;
         paint_text_body(&mut ctx, 1, text, paint);
         intern
     }
@@ -2831,5 +2851,61 @@ mod tests {
             Some("rotate(30deg) scaleX(-1) scaleY(-1)")
         );
         assert_eq!(super::container_transform(Some(0.0), false, false), None);
+    }
+
+    #[test]
+    fn catches_a_trailing_line_break_painting_no_empty_line_after_it() {
+        // Catches: a paragraph ending in `a:br` (#1113) painting `Four<br>` only, which HTML draws as one line, so the
+        // next paragraph moves up and the empty line PowerPoint shows (and the caret sits on) is missing; and the
+        // empty-line marker being added to a paragraph whose break is mid-text.
+        let paint = |body: &str, edited: bool| {
+            let xml = format!(
+                r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr/>{body}</p:txBody>"#
+            );
+            let doc = nitro_xml_opc::xml::parse_xml_str(&xml).expect("xml");
+            let paras = crate::text_layout::parse_text_paint_paragraphs(&doc.root);
+            paint_full(
+                TextBodyPaint {
+                    text_color: None,
+                    font_size_px: Some(16.0),
+                    font_family: None,
+                    font_bold: false,
+                    font_italic: false,
+                    font_kern_hundredths: None,
+                    text_caps: None,
+                    text_stroke_width_px: None,
+                    text_stroke_color: None,
+                    layout: None,
+                    paragraphs: Some(&paras),
+                    text_shadow: None,
+                    geom_rect_padding: TextBodyRectPadding::default(),
+                    presentation_kinsoku: false,
+                    body_box_height_px: None,
+                    text_warp_preset: None,
+                    text_warp_adj: None,
+                    text_warp_adj2: None,
+                    compat_line_spacing: false,
+                },
+                MeasureBatch::default(),
+                None,
+                "Hi",
+                edited,
+            )
+        };
+        let marked = |i: &Intern| i.0.iter().any(|s| s == "data-pptx-eol");
+        let four = "<a:p><a:r><a:t>Four</a:t></a:r><a:br/></a:p>";
+        assert!(
+            marked(&paint(four, true)),
+            "no empty line after a trailing break while edited"
+        );
+        assert!(
+            !marked(&paint(four, false)),
+            "the view at rest must paint what upstream paints"
+        );
+        let inner = paint(
+            "<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>",
+            true,
+        );
+        assert!(!marked(&inner), "a break between runs is no trailing one");
     }
 }

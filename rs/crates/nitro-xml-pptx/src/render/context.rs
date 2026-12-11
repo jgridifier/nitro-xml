@@ -37,6 +37,9 @@ pub struct PaintContext<'a, I> {
     pub slide_count: usize,
     /// The id the text caret is in while text is edited: a shape's id, or `<table id>#<row>,<col>` for a table cell.
     pub text_caret_id: Option<String>,
+    /// Set while the text body whose caret is in it is painted: a paragraph ending in a line break then shows the
+    /// empty line after it (the caret can sit there). At rest the view paints none, as upstream does.
+    pub paint_edit_eol: bool,
     next_id: u32,
 }
 
@@ -75,6 +78,7 @@ impl<'a, I> PaintContext<'a, I> {
             view_margin: 0.0,
             slide_count: 0,
             text_caret_id: None,
+            paint_edit_eol: false,
             next_id: 2,
         }
     }

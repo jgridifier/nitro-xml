@@ -110,7 +110,9 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         if let Some(paragraphs) = editing.as_deref() {
             body_paint.paragraphs = Some(paragraphs);
         }
+        ctx.paint_edit_eol = ctx.is_text_edited(&el.id);
         let block = paint_text_body(ctx, id, text, body_paint);
+        ctx.paint_edit_eol = false;
         queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
         queue_text_extent_read(ctx, el, id);
     }

@@ -344,10 +344,6 @@ pub struct EditableElement {
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_group: Option<u64>,
-    /// Format Painter wrote this shape's whole text formatting: save writes `text_style` onto
-    /// every run, not just the first, and drops the run properties it replaces (#589).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub text_painted: bool,
     /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
     /// group or connector.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -444,7 +440,6 @@ impl EditableElement {
             clone_xml: false,
             clone_origin: None,
             copy_group: None,
-            text_painted: false,
             text_body,
             orig_text: None,
             orig_text_style: None,
@@ -773,7 +768,6 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         clone_xml: false,
         clone_origin: None,
         copy_group: None,
-        text_painted: false,
         text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
         orig_text_style: text_style_orig,

@@ -22,12 +22,12 @@ pub enum FontStep {
     Shrink,
 }
 
-fn is_separator(seg: &TextSegmentSnap) -> bool {
+pub(super) fn is_separator(seg: &TextSegmentSnap) -> bool {
     seg.is_paragraph_break || (seg.text == "\n" && !seg.is_line_break)
 }
 
 /// Whether the segment is run text a character format applies to (not a break, a separator or a field).
-fn is_styled_text(seg: &TextSegmentSnap) -> bool {
+pub(super) fn is_styled_text(seg: &TextSegmentSnap) -> bool {
     !is_separator(seg)
         && !seg.is_list_marker
         && !seg.is_line_break
@@ -37,7 +37,7 @@ fn is_styled_text(seg: &TextSegmentSnap) -> bool {
 
 /// Code points the segment takes in the flat text. A list marker takes none: the caret never counts it (it is drawn,
 /// not typed), so the offsets a selection carries skip it.
-fn width(seg: &TextSegmentSnap) -> usize {
+pub(super) fn width(seg: &TextSegmentSnap) -> usize {
     if seg.is_list_marker {
         0
     } else if is_separator(seg) || seg.is_line_break || seg.field.is_some() {

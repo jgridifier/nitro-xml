@@ -1,24 +1,39 @@
 // SPDX-License-Identifier: MIT
-//! Format Painter for shapes and text (#589).
+//! Format Painter for shapes and text (#589, #1285).
 //!
-//! [`capture`] snapshots what a shape looks like (fill, outline and the formatting of its first
-//! run); `paintShapeFormat` writes the snapshot onto the target shapes in one undo step. A
-//! shape paints its fill, outline and text; a text selection paints the run formatting only.
-//! The text model has one style per shape, so the first run's formatting lands on the target's
-//! whole text.
+//! [`capture`] snapshots what a shape or a stretch of text looks like; `paintShapeFormat` writes the snapshot onto
+//! the targets in one undo step.
 //!
-//! Fill and outline kinds the editor cannot write (gradient, picture, translucent colours, no
-//! outline) are [`FillFormat::Keep`] / [`LineFormat::Keep`]: the target keeps its own, by design,
-//! not by omission. Malformed input is refused with a stable `painter_*` code and changes nothing.
+//! * A **shape** copies its fill, outline (colour, width, dash, arrowheads) and, when it has text, the first run's
+//!   character format and the first paragraph's paragraph format.
+//! * **Text** copies the character format of the run at the caret or the start of the selection (font, size, bold,
+//!   italic, underline, strike, baseline, caps, colour, highlight, character spacing). When the selection covers a
+//!   whole paragraph it also copies that paragraph's alignment, indent, line spacing, list and level.
+//! * **Painting** onto a shape, a whole paragraph or a table cell's whole text replaces the character format of every
+//!   run in it, and the paragraph format of every paragraph it covers. Painting onto part of a paragraph (a word, a
+//!   selection) replaces the character format of those characters only. `lang`, spelling flags and hyperlinks stay
+//!   on the target: they are the text's, not its look.
+//!
+//! Fill and outline kinds the editor cannot write (gradient, picture, translucent colours) are
+//! [`FillFormat::Keep`] and an absent outline colour: the target keeps its own, by design, not by omission.
+//! Malformed input is refused with a stable `painter_*` code and changes nothing.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::slide::DumpElement;
 
+use super::cell_format::{
+    cell_of, default_font_px, style_range, text_len as cell_text_len, ListKind, ParaChange,
+};
 use super::host::{EditableElement, PptxHost};
-use super::shapes::{host_mut, TextStyleSnap};
-use super::text::{has_text_properties, is_content_segment};
+use super::line_end::{LineEnd, END_TYPES};
+use super::range::{isolate_range, text_len, width};
+use super::shapes::{host_mut, BulletInfoSnap, TextSegmentSnap};
+use super::text::{
+    has_text_properties, is_content_segment, paragraph_ranges, set_element_bullets,
+    set_paragraph_level, MAX_LEVEL,
+};
 
 /// Stable codes a refused copy or paint carries (`code: message`).
 pub const PAINTER_REFUSAL_CODES: &[&str] = &[
@@ -28,6 +43,13 @@ pub const PAINTER_REFUSAL_CODES: &[&str] = &[
     "painter_no_text",
     "painter_unsupported_target",
 ];
+
+/// Paragraph alignments `a:pPr/@algn` takes, as the model names them.
+const ALIGNS: &[&str] = &[
+    "left", "center", "right", "justify", "justLow", "dist", "thaiDist",
+];
+/// The ones a table cell's paragraph takes.
+const CELL_ALIGNS: &[&str] = &["left", "center", "right", "justify"];
 
 fn refuse(code: &'static str, message: impl Into<String>) -> EditError {
     EditError::refused(code, message)
@@ -46,19 +68,24 @@ pub enum FillFormat {
     Solid(String),
 }
 
+// One clip is held per viewer, so the size of a variant costs nothing worth an indirection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum LineFormat {
-    /// The source has no outline colour the editor can write: the target keeps its outline.
+    /// The source has no outline of its own (it takes the theme's): the target keeps its outline.
     Keep,
     Set {
-        /// `#RRGGBB`.
-        color: String,
+        /// `#RRGGBB`; `None` when the source's colour is not one the editor can write: the target keeps its colour.
+        color: Option<String>,
         width: Option<f64>,
         dash: Option<String>,
+        /// Arrowhead at the line's start and end. A source without one paints `none`.
+        head: LineEnd,
+        tail: LineEnd,
     },
 }
 
-/// Formatting of a shape's first text run.
+/// Character format of one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunFormat {
     pub bold: bool,
@@ -74,18 +101,69 @@ pub struct RunFormat {
     /// `#RRGGBB`.
     pub color: Option<String>,
     pub typeface: Option<String>,
+    /// `a:rPr/@spc`, hundredths of a point.
+    pub spacing: Option<i32>,
+    /// `a:rPr/a:highlight`, `#RRGGBB`.
+    pub highlight: Option<String>,
 }
 
+/// Paragraph format of one paragraph. A field the source does not author is `None`: it is the list style's, which the
+/// target's own style already supplies.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ParaFormat {
+    /// `left`, `center`, `right`, `justify`, ...
+    pub align: Option<String>,
+    /// `a:pPr/@marL` in EMUs.
+    pub indent_left_emu: Option<i64>,
+    /// `a:lnSpc/a:spcPct`, 100000 is single.
+    pub line_spacing_pct: Option<i32>,
+    /// List level 0..=8.
+    pub level: Option<u8>,
+    /// `none`, `bullet` or `numbered`.
+    pub bullet: Option<String>,
+}
+
+impl ParaFormat {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+// One clip is held per viewer, so the size of a variant costs nothing worth an indirection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum FormatClip {
-    /// A shape: fill and outline, plus its text when it has some.
+    /// A shape: fill and outline, plus its text format when it has some.
     Shape {
         fill: FillFormat,
         line: LineFormat,
         run: Option<RunFormat>,
+        para: Option<ParaFormat>,
     },
-    /// Selected text: run formatting only.
-    Text(RunFormat),
+    /// Text: the character format at the caret or selection, and the paragraph format when a whole paragraph was copied.
+    Text {
+        run: RunFormat,
+        para: Option<ParaFormat>,
+    },
+}
+
+/// What a copy reads: the shape, or the text at the caret or selection (code points of the shape's flat text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureScope {
+    Shape,
+    /// `None`: the first run (no caret known).
+    Text(Option<(usize, usize)>),
+}
+
+/// Where a paint goes inside its one target shape: a stretch of its text, and for a table the cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PaintTarget {
+    /// `(from, to)` code points of the shape's (or cell's) flat text.
+    pub range: Option<(usize, usize)>,
+    /// The range is the word under a collapsed caret: it is never a whole paragraph.
+    pub word: bool,
+    /// `(row, column)` of the table cell the text range is in.
+    pub cell: Option<(u32, u32)>,
 }
 
 /// `#RRGGBB` from `#rrggbb` / `rrggbb`; anything else (`rgba(...)`, names) is `None`.
@@ -95,65 +173,272 @@ fn hex6(color: &str) -> Option<String> {
         .then(|| format!("#{}", c.to_ascii_uppercase()))
 }
 
-fn run_format(el: &DumpElement) -> Option<RunFormat> {
-    let first = el
-        .editor_text
-        .as_ref()
-        .and_then(|t| t.segments.iter().find(|s| is_content_segment(s)));
-    // A shape with no text (an empty paragraph) has no run to copy.
-    if first.is_none() && el.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
+fn run_of_segment(s: &TextSegmentSnap) -> RunFormat {
+    RunFormat {
+        bold: s.bold,
+        italic: s.italic,
+        underline: s.underline,
+        strike: s.strike,
+        double_strike: s.double_strike,
+        small_caps: s.small_caps,
+        all_caps: s.all_caps,
+        baseline: s.baseline.unwrap_or(0),
+        font_size: s.font_size,
+        color: s.color.as_deref().and_then(hex6),
+        typeface: s.typeface.clone(),
+        spacing: s.spacing,
+        highlight: s.highlight.as_deref().and_then(hex6),
+    }
+}
+
+/// The shape's own text style fills in what the run does not state, for the shape's first run only (the style the
+/// viewer resolved is that run's).
+fn run_format_with_shape_style(el: &DumpElement, seg: &TextSegmentSnap, first: bool) -> RunFormat {
+    let mut run = run_of_segment(seg);
+    if first {
+        run.bold |= el.font_bold;
+        run.italic |= el.font_italic;
+        run.font_size = run.font_size.or(el.font_size_px);
+        run.color = run
+            .color
+            .or_else(|| el.text_color.as_deref().and_then(hex6));
+        run.typeface = run.typeface.or_else(|| el.font_family.clone());
+    }
+    run
+}
+
+/// Where each paragraph's text sits in the flat text: `[start, end)` code points, the separator excluded.
+fn paragraph_spans(segments: &[TextSegmentSnap]) -> Vec<(usize, usize)> {
+    let mut pos = 0;
+    paragraph_ranges(segments)
+        .into_iter()
+        .map(|r| {
+            let len: usize = segments[r].iter().map(width).sum();
+            let span = (pos, pos + len);
+            pos += len + 1;
+            span
+        })
+        .collect()
+}
+
+fn bullet_kind(info: &BulletInfoSnap) -> Option<&'static str> {
+    if info.none {
+        Some("none")
+    } else if info.auto_num_type.is_some() {
+        Some("numbered")
+    } else if info.char.is_some() {
+        Some("bullet")
+    } else {
+        None
+    }
+}
+
+fn para_of_segments(segments: &[TextSegmentSnap], paragraph: usize) -> Option<ParaFormat> {
+    let range = paragraph_ranges(segments).get(paragraph)?.clone();
+    let own = &segments[range];
+    let carrier = own.iter().find(|s| !s.is_line_break)?;
+    let para = ParaFormat {
+        align: carrier.align.clone(),
+        indent_left_emu: carrier.indent_left_emu,
+        line_spacing_pct: carrier.line_spacing_pct,
+        level: own.first().and_then(|s| s.level),
+        bullet: carrier
+            .bullet_info
+            .as_ref()
+            .and_then(bullet_kind)
+            .map(str::to_owned),
+    };
+    (!para.is_empty()).then_some(para)
+}
+
+/// The paragraph a copied range covers entirely, if any: the paragraph format is copied with it.
+fn whole_paragraph_at(segments: &[TextSegmentSnap], (from, to): (usize, usize)) -> Option<usize> {
+    if from >= to {
         return None;
     }
-    Some(RunFormat {
-        bold: first.is_some_and(|s| s.bold) || el.font_bold,
-        italic: first.is_some_and(|s| s.italic) || el.font_italic,
-        underline: first.is_some_and(|s| s.underline),
-        strike: first.is_some_and(|s| s.strike),
-        double_strike: first.is_some_and(|s| s.double_strike),
-        small_caps: first.is_some_and(|s| s.small_caps),
-        all_caps: first.is_some_and(|s| s.all_caps),
-        baseline: first.and_then(|s| s.baseline).unwrap_or(0),
-        font_size: first.and_then(|s| s.font_size).or(el.font_size_px),
-        color: first
-            .and_then(|s| s.color.as_deref())
-            .or(el.text_color.as_deref())
-            .and_then(hex6),
-        typeface: first
-            .and_then(|s| s.typeface.clone())
-            .or_else(|| el.font_family.clone()),
+    paragraph_spans(segments)
+        .into_iter()
+        .position(|(start, end)| from <= start && end <= to && start < end)
+}
+
+/// The run a caret follows (else the one starting at it); for a selection the run its first character is in.
+fn run_at(
+    segments: &[TextSegmentSnap],
+    (from, to): (usize, usize),
+) -> Option<(usize, &TextSegmentSnap)> {
+    let mut pos = 0;
+    let mut following = None;
+    for (i, seg) in segments.iter().enumerate() {
+        let (start, end) = (pos, pos + width(seg));
+        pos = end;
+        if !is_content_segment(seg) || seg.field.is_some() || seg.is_line_break {
+            continue;
+        }
+        if from == to {
+            if start < from && from <= end {
+                return Some((i, seg));
+            }
+            if start == from && following.is_none() {
+                following = Some((i, seg));
+            }
+        } else if start <= from && from < end {
+            return Some((i, seg));
+        }
+    }
+    following
+}
+
+fn no_text() -> EditError {
+    refuse(
+        "painter_no_text",
+        "There is no text here to copy formatting from.",
+    )
+}
+
+/// Snapshot the formatting of a shape on the slide (what the viewer drew), or of the text at `scope`.
+pub fn capture(el: &DumpElement, scope: CaptureScope) -> Result<FormatClip, EditError> {
+    let segments: &[TextSegmentSnap] = el
+        .editor_text
+        .as_ref()
+        .map_or(&[], |t| t.segments.as_slice());
+    let first_content = segments.iter().position(is_content_segment);
+    let has_text =
+        first_content.is_some() || el.text.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let shape_run = || {
+        first_content
+            .map(|i| run_format_with_shape_style(el, &segments[i], true))
+            .or_else(|| {
+                has_text.then(|| run_format_with_shape_style(el, &TextSegmentSnap::default(), true))
+            })
+    };
+    match scope {
+        CaptureScope::Text(range) => {
+            let (run, para) = match range {
+                None => (shape_run(), None),
+                Some(range) => match run_at(segments, range) {
+                    Some((i, seg)) => (
+                        Some(run_format_with_shape_style(
+                            el,
+                            seg,
+                            Some(i) == first_content,
+                        )),
+                        whole_paragraph_at(segments, range)
+                            .and_then(|p| para_of_segments(segments, p)),
+                    ),
+                    None => (None, None),
+                },
+            };
+            run.map(|run| FormatClip::Text { run, para })
+                .ok_or_else(no_text)
+        }
+        CaptureScope::Shape => {
+            let fill = match el.fill_mode.as_deref() {
+                Some("none") => FillFormat::None,
+                Some("solid") => el
+                    .fill_color
+                    .as_deref()
+                    .and_then(hex6)
+                    .map_or(FillFormat::Keep, FillFormat::Solid),
+                _ => FillFormat::Keep,
+            };
+            let has_line = el.stroke_color.is_some()
+                || el.stroke_width_px.is_some()
+                || el.stroke_dash.is_some()
+                || el.connector_start_arrow.is_some()
+                || el.connector_end_arrow.is_some();
+            let end = |ty: &Option<String>| LineEnd {
+                type_: Some(ty.clone().unwrap_or_else(|| "none".to_owned())),
+                w: None,
+                len: None,
+            };
+            let line = if has_line {
+                LineFormat::Set {
+                    color: el.stroke_color.as_deref().and_then(hex6),
+                    width: el.stroke_width_px,
+                    dash: el.stroke_dash.clone(),
+                    head: end(&el.connector_start_arrow),
+                    tail: end(&el.connector_end_arrow),
+                }
+            } else {
+                LineFormat::Keep
+            };
+            let para = if segments.is_empty() {
+                None
+            } else {
+                para_of_segments(segments, 0)
+            };
+            Ok(FormatClip::Shape {
+                fill,
+                line,
+                run: shape_run(),
+                para,
+            })
+        }
+    }
+}
+
+/// Snapshot the text at `range` of one table cell (code points of the cell's own text).
+pub fn capture_cell(
+    table: &EditableElement,
+    (row, col): (u32, u32),
+    range: Option<(usize, usize)>,
+) -> Result<FormatClip, EditError> {
+    let cell = super::cell_format::cell_ref(table, row, col).ok_or_else(|| {
+        refuse(
+            "painter_no_selection",
+            format!("The table has no cell at row {row}, column {col}."),
+        )
+    })?;
+    let total = cell_text_len(cell);
+    let (from, to) = range.unwrap_or((0, total));
+    if from > to || to > total {
+        return Err(bad(format!(
+            "text range {from}..{to} is outside the cell's {total} code points"
+        )));
+    }
+    if cell.text.chars().all(|c| c == '\n') {
+        return Err(no_text());
+    }
+    let seg = super::cell_format::style_at(cell, from);
+    let spans = cell_spans(&cell.text);
+    let para = if from < to {
+        spans
+            .iter()
+            .position(|(s, e)| from <= *s && *e <= to && s < e)
+    } else {
+        None
+    }
+    .and_then(|p| {
+        let f = cell.paragraph_formats.get(p)?;
+        let bullet = match f.kind() {
+            ListKind::None => None,
+            ListKind::Bullet => Some("bullet".to_owned()),
+            ListKind::Numbered => Some("numbered".to_owned()),
+        };
+        let para = ParaFormat {
+            align: f.align.clone(),
+            line_spacing_pct: f.line_spacing_pct,
+            bullet,
+            ..ParaFormat::default()
+        };
+        (!para.is_empty()).then_some(para)
+    });
+    Ok(FormatClip::Text {
+        run: run_of_segment(&seg),
+        para,
     })
 }
 
-/// Snapshot the formatting of a painted shape. `text_only` copies the first run's formatting
-/// (a text selection); otherwise the shape's fill, outline and run.
-pub fn capture(el: &DumpElement, text_only: bool) -> Result<FormatClip, EditError> {
-    let run = run_format(el);
-    if text_only {
-        return run.map(FormatClip::Text).ok_or_else(|| {
-            refuse(
-                "painter_no_text",
-                "There is no text in this shape to copy formatting from.",
-            )
-        });
-    }
-    let fill = match el.fill_mode.as_deref() {
-        Some("none") => FillFormat::None,
-        Some("solid") => el
-            .fill_color
-            .as_deref()
-            .and_then(hex6)
-            .map_or(FillFormat::Keep, FillFormat::Solid),
-        _ => FillFormat::Keep,
-    };
-    let line = match el.stroke_color.as_deref().and_then(hex6) {
-        Some(color) => LineFormat::Set {
-            color,
-            width: el.stroke_width_px,
-            dash: el.stroke_dash.clone(),
-        },
-        None => LineFormat::Keep,
-    };
-    Ok(FormatClip::Shape { fill, line, run })
+fn cell_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut pos = 0;
+    text.split('\n')
+        .map(|p| {
+            let len = p.chars().count();
+            let span = (pos, pos + len);
+            pos += len + 1;
+            span
+        })
+        .collect()
 }
 
 fn run_json(run: &RunFormat) -> Value {
@@ -162,14 +447,42 @@ fn run_json(run: &RunFormat) -> Value {
         "strike": run.strike, "doubleStrike": run.double_strike,
         "smallCaps": run.small_caps, "allCaps": run.all_caps, "baseline": run.baseline,
         "fontSize": run.font_size, "color": run.color, "typeface": run.typeface,
+        "spacing": run.spacing, "highlight": run.highlight,
     })
+}
+
+fn para_json(para: &Option<ParaFormat>) -> Value {
+    match para {
+        None => Value::Null,
+        Some(p) => json!({
+            "align": p.align, "indentLeftEmu": p.indent_left_emu,
+            "lineSpacingPct": p.line_spacing_pct, "level": p.level, "bullet": p.bullet,
+        }),
+    }
+}
+
+fn end_json(end: &LineEnd) -> Value {
+    let mut out = Map::new();
+    for (key, value) in [("type", &end.type_), ("w", &end.w), ("len", &end.len)] {
+        if let Some(value) = value {
+            out.insert(key.to_owned(), Value::String(value.clone()));
+        }
+    }
+    Value::Object(out)
 }
 
 impl FormatClip {
     pub fn to_json(&self) -> Value {
         match self {
-            Self::Text(run) => json!({ "kind": "text", "run": run_json(run) }),
-            Self::Shape { fill, line, run } => json!({
+            Self::Text { run, para } => {
+                json!({ "kind": "text", "run": run_json(run), "para": para_json(para) })
+            }
+            Self::Shape {
+                fill,
+                line,
+                run,
+                para,
+            } => json!({
                 "kind": "shape",
                 "fill": match fill {
                     FillFormat::Keep => json!({ "mode": "keep" }),
@@ -178,18 +491,23 @@ impl FormatClip {
                 },
                 "line": match line {
                     LineFormat::Keep => json!({ "mode": "keep" }),
-                    LineFormat::Set { color, width, dash } => {
-                        json!({ "mode": "set", "color": color, "width": width, "dash": dash })
-                    }
+                    LineFormat::Set { color, width, dash, head, tail } => json!({
+                        "mode": "set", "color": color, "width": width, "dash": dash,
+                        "head": end_json(head), "tail": end_json(tail),
+                    }),
                 },
                 "run": run.as_ref().map(run_json),
+                "para": para_json(para),
             }),
         }
     }
 
     pub fn from_json(v: &Value) -> Result<Self, EditError> {
         match str_field(v, "kind")? {
-            "text" => Ok(Self::Text(run_from(field(v, "run")?)?)),
+            "text" => Ok(Self::Text {
+                run: run_from(field(v, "run")?)?,
+                para: para_from(field(v, "para")?)?,
+            }),
             "shape" => {
                 let fill = field(v, "fill")?;
                 let fill = match str_field(fill, "mode")? {
@@ -202,9 +520,14 @@ impl FormatClip {
                 let line = match str_field(line, "mode")? {
                     "keep" => LineFormat::Keep,
                     "set" => LineFormat::Set {
-                        color: color_field(line, "color")?,
+                        color: match field(line, "color")? {
+                            Value::Null => None,
+                            _ => Some(color_field(line, "color")?),
+                        },
                         width: opt_f64(line, "width")?,
                         dash: opt_str(line, "dash")?,
+                        head: end_from(field(line, "head")?, "head")?,
+                        tail: end_from(field(line, "tail")?, "tail")?,
                     },
                     other => return Err(bad(format!("clip.line.mode `{other}` is unknown"))),
                 };
@@ -212,7 +535,12 @@ impl FormatClip {
                     Value::Null => None,
                     r => Some(run_from(r)?),
                 };
-                Ok(Self::Shape { fill, line, run })
+                Ok(Self::Shape {
+                    fill,
+                    line,
+                    run,
+                    para: para_from(field(v, "para")?)?,
+                })
             }
             other => Err(bad(format!("clip.kind `{other}` is not shape or text"))),
         }
@@ -245,6 +573,17 @@ fn opt_f64(v: &Value, key: &str) -> Result<Option<f64>, EditError> {
     }
 }
 
+fn opt_i32(v: &Value, key: &str) -> Result<Option<i32>, EditError> {
+    match field(v, key)? {
+        Value::Null => Ok(None),
+        n => n
+            .as_i64()
+            .and_then(|x| i32::try_from(x).ok())
+            .map(Some)
+            .ok_or_else(|| bad(format!("`{key}` must be a whole number or null"))),
+    }
+}
+
 fn opt_str(v: &Value, key: &str) -> Result<Option<String>, EditError> {
     match field(v, key)? {
         Value::Null => Ok(None),
@@ -258,15 +597,18 @@ fn color_field(v: &Value, key: &str) -> Result<String, EditError> {
     hex6(c).ok_or_else(|| bad(format!("`{key}` must be #RRGGBB, got `{c}`")))
 }
 
+fn opt_color(v: &Value, key: &str) -> Result<Option<String>, EditError> {
+    match field(v, key)? {
+        Value::Null => Ok(None),
+        _ => Ok(Some(color_field(v, key)?)),
+    }
+}
+
 fn run_from(v: &Value) -> Result<RunFormat, EditError> {
     let baseline = field(v, "baseline")?
         .as_i64()
         .and_then(|n| i32::try_from(n).ok())
         .ok_or_else(|| bad("`baseline` must be an integer"))?;
-    let color = match field(v, "color")? {
-        Value::Null => None,
-        _ => Some(color_field(v, "color")?),
-    };
     Ok(RunFormat {
         bold: bool_field(v, "bold")?,
         italic: bool_field(v, "italic")?,
@@ -277,9 +619,71 @@ fn run_from(v: &Value) -> Result<RunFormat, EditError> {
         all_caps: bool_field(v, "allCaps")?,
         baseline,
         font_size: opt_f64(v, "fontSize")?,
-        color,
+        color: opt_color(v, "color")?,
         typeface: opt_str(v, "typeface")?,
+        spacing: opt_i32(v, "spacing")?,
+        highlight: opt_color(v, "highlight")?,
     })
+}
+
+fn para_from(v: &Value) -> Result<Option<ParaFormat>, EditError> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let align = opt_str(v, "align")?;
+    if let Some(a) = &align {
+        if ALIGNS.iter().all(|k| k != a) {
+            return Err(bad(format!("`align` `{a}` is not a paragraph alignment")));
+        }
+    }
+    let bullet = opt_str(v, "bullet")?;
+    if let Some(b) = &bullet {
+        if !matches!(b.as_str(), "none" | "bullet" | "numbered") {
+            return Err(bad(format!(
+                "`bullet` `{b}` is not none, bullet or numbered"
+            )));
+        }
+    }
+    let level = match field(v, "level")? {
+        Value::Null => None,
+        n => Some(
+            n.as_u64()
+                .and_then(|x| u8::try_from(x).ok())
+                .filter(|x| *x <= MAX_LEVEL)
+                .ok_or_else(|| bad("`level` must be 0 to 8 or null"))?,
+        ),
+    };
+    let indent_left_emu = match field(v, "indentLeftEmu")? {
+        Value::Null => None,
+        n => Some(
+            n.as_i64()
+                .filter(|x| (0..=i64::from(i32::MAX)).contains(x))
+                .ok_or_else(|| bad("`indentLeftEmu` must be a whole number of EMUs or null"))?,
+        ),
+    };
+    let line_spacing_pct = opt_i32(v, "lineSpacingPct")?;
+    if line_spacing_pct.is_some_and(|p| p <= 0) {
+        return Err(bad("`lineSpacingPct` must be positive or null"));
+    }
+    Ok(Some(ParaFormat {
+        align,
+        indent_left_emu,
+        line_spacing_pct,
+        level,
+        bullet,
+    }))
+}
+
+fn end_from(v: &Value, what: &str) -> Result<LineEnd, EditError> {
+    let end = LineEnd::parse(&format!("clip.line.{what}"), v).map_err(|e| bad(e.to_string()))?;
+    if end
+        .type_
+        .as_deref()
+        .is_some_and(|t| !END_TYPES.contains(&t))
+    {
+        return Err(bad(format!("clip.line.{what}.type is not an arrowhead")));
+    }
+    Ok(end)
 }
 
 /// A shape (or text box) takes fill and outline; a connector takes its outline.
@@ -291,75 +695,281 @@ fn takes_line(el: &EditableElement) -> bool {
     matches!(el.type_.as_str(), "shape" | "text" | "connector")
 }
 
-fn check_target(el: &EditableElement, clip: &FormatClip) -> Result<(), EditError> {
-    let ok = match clip {
-        FormatClip::Text(_) => has_text_properties(el),
-        FormatClip::Shape { .. } => takes_line(el),
+fn check_target(
+    el: &EditableElement,
+    clip: &FormatClip,
+    target: &PaintTarget,
+) -> Result<(), EditError> {
+    let in_text = target.range.is_some() || target.cell.is_some();
+    let unsupported = |what: &str| {
+        refuse(
+            "painter_unsupported_target",
+            format!(
+                "Format Painter paints shapes, text boxes and table cells; `{}` is {what}.",
+                el.id
+            ),
+        )
     };
-    if ok {
+    if target.cell.is_some() {
+        if el.type_ != "table" {
+            return Err(unsupported(&format!("a {}", el.type_)));
+        }
+    } else if in_text || matches!(clip, FormatClip::Text { .. }) {
+        if !has_text_properties(el) {
+            return Err(unsupported(&format!("a {}", el.type_)));
+        }
+    } else if !takes_line(el) {
+        return Err(unsupported(&format!("a {}", el.type_)));
+    }
+    let has_run = match clip {
+        FormatClip::Text { .. } => true,
+        FormatClip::Shape { run, .. } => run.is_some(),
+    };
+    if in_text && !has_run {
+        return Err(refuse(
+            "painter_no_text",
+            "The copied shape has no text formatting to paint onto text.",
+        ));
+    }
+    // Text copied from a text range paints text: a shape with none is no target.
+    if matches!(clip, FormatClip::Text { .. }) && target.cell.is_none() && text_len(el) == 0 {
+        return Err(refuse(
+            "painter_no_text",
+            format!("`{}` has no text to paint the formatting onto.", el.id),
+        ));
+    }
+    Ok(())
+}
+
+/// Replace a run's whole character format with `run`. The run keeps its `lang`, spelling flags and hyperlink.
+fn apply_run(seg: &mut TextSegmentSnap, run: &RunFormat) {
+    seg.bold = run.bold;
+    seg.italic = run.italic;
+    seg.underline = run.underline;
+    seg.strike = run.strike;
+    seg.double_strike = run.double_strike;
+    seg.small_caps = run.small_caps;
+    seg.all_caps = run.all_caps;
+    seg.baseline = (run.baseline != 0).then_some(run.baseline);
+    seg.font_size = run.font_size;
+    seg.color = run.color.clone();
+    seg.typeface = run.typeface.clone();
+    seg.spacing = run.spacing;
+    seg.highlight = run
+        .highlight
+        .as_deref()
+        .map(|h| h.trim_start_matches('#').to_owned());
+    // The writer drops the run's other direct formatting (`kern`, effects, ...) and writes the format above in its
+    // place, as painting over a run does.
+    seg.format_cleared = true;
+}
+
+/// Which paragraphs of the text a paint covers: all of them for the shape, else those whose text lies inside the
+/// range (never any for a word under a caret).
+fn covered_paragraphs(
+    spans: &[(usize, usize)],
+    range: Option<(usize, usize)>,
+    word: bool,
+) -> Vec<usize> {
+    spans
+        .iter()
+        .enumerate()
+        .filter(|(_, (start, end))| match range {
+            None => true,
+            Some((from, to)) => !word && from < to && from <= *start && *end <= to,
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn paint_paragraphs(
+    el: &mut EditableElement,
+    para: &ParaFormat,
+    target: &PaintTarget,
+) -> Result<(), EditError> {
+    // A shape with no text at all (no run, no empty paragraph) has no paragraph to format.
+    if el.text_segments.is_empty() {
         return Ok(());
     }
-    Err(refuse(
-        "painter_unsupported_target",
-        format!(
-            "Format Painter paints shapes and text boxes; `{}` is a {}.",
-            el.id, el.type_
-        ),
-    ))
-}
-
-fn style_of(run: &RunFormat, auto_fit: Option<(Option<bool>, Option<String>)>) -> TextStyleSnap {
-    let (auto_fit, auto_fit_mode) = auto_fit.unwrap_or((None, None));
-    TextStyleSnap {
-        bold: run.bold,
-        italic: run.italic,
-        font_size: run.font_size,
-        color: run.color.clone(),
-        underline: Some(run.underline),
-        strike: Some(run.strike),
-        double_strike: Some(run.double_strike),
-        small_caps: Some(run.small_caps),
-        all_caps: Some(run.all_caps),
-        baseline: Some(run.baseline),
-        typeface: run.typeface.clone(),
-        spacing: None,
-        highlight: None,
-        auto_fit,
-        auto_fit_mode,
+    let spans = paragraph_spans(&el.text_segments);
+    let covered = covered_paragraphs(&spans, target.range, target.word);
+    let (Some(&first), Some(&last)) = (covered.first(), covered.last()) else {
+        return Ok(());
+    };
+    // The list first: it rebuilds the paragraphs' segments, and the rest is written on their first segment.
+    if let Some(kind) = &para.bullet {
+        let (from, to) = (
+            u32::try_from(first).map_err(|e| bad(e.to_string()))?,
+            u32::try_from(last).map_err(|e| bad(e.to_string()))?,
+        );
+        set_element_bullets(el, kind, Some(from), Some(to)).map_err(bad)?;
     }
-}
-
-fn paint_run(el: &mut EditableElement, run: &RunFormat) {
-    let auto_fit = el
-        .text_style
-        .as_ref()
-        .map(|s| (s.auto_fit, s.auto_fit_mode.clone()));
-    let style = style_of(run, auto_fit);
-    for seg in &mut el.text_segments {
-        if seg.is_paragraph_break || seg.is_line_break {
-            continue;
+    for p in covered {
+        let range = paragraph_ranges(&el.text_segments)
+            .get(p)
+            .ok_or_else(|| bad(format!("paragraph {p} is gone")))?
+            .clone();
+        if range.is_empty() {
+            el.text_segments
+                .insert(range.start, TextSegmentSnap::default());
         }
-        seg.bold = run.bold;
-        seg.italic = run.italic;
-        seg.underline = run.underline;
-        seg.strike = run.strike;
-        seg.double_strike = run.double_strike;
-        seg.small_caps = run.small_caps;
-        seg.all_caps = run.all_caps;
-        seg.baseline = (run.baseline != 0).then_some(run.baseline);
-        seg.font_size = run.font_size;
-        seg.color = run.color.clone();
-        seg.typeface = run.typeface.clone();
+        let at = range.start;
+        // The level sets the indent (from the list style), so it goes before an indent of its own.
+        let level_now = el.text_segments[at].level.unwrap_or(0);
+        match para.level {
+            Some(level) => set_paragraph_level(el, p, level).map_err(bad)?,
+            None if level_now != 0 => set_paragraph_level(el, p, 0).map_err(bad)?,
+            None => {}
+        }
+        let seg = &mut el.text_segments[at];
+        if let Some(align) = &para.align {
+            seg.align = Some(align.clone());
+        }
+        if let Some(pct) = para.line_spacing_pct {
+            seg.line_spacing_pct = Some(pct);
+        }
+        if para.level.is_none() {
+            // No indent in the source: the target loses its own.
+            seg.indent_left_emu = Some(para.indent_left_emu.unwrap_or(0));
+        }
     }
-    el.text_style = Some(style);
-    el.text_painted = true;
+    Ok(())
+}
+
+/// Paint text formatting onto one shape. Returns whether any character took the character format.
+fn paint_text(
+    el: &mut EditableElement,
+    run: Option<&RunFormat>,
+    para: Option<&ParaFormat>,
+    target: &PaintTarget,
+) -> Result<bool, EditError> {
+    let total = text_len(el);
+    let (from, to) = target.range.unwrap_or((0, total));
+    if from > to || to > total {
+        return Err(bad(format!(
+            "text range {from}..{to} is outside the shape's {total} code points"
+        )));
+    }
+    let mut painted = false;
+    if let Some(run) = run {
+        let hit = isolate_range(el, from, to).map_err(bad)?;
+        painted = !hit.is_empty();
+        if target.range.is_some() && !painted {
+            return Err(refuse(
+                "painter_no_text",
+                format!("The selection {from}..{to} covers no text to paint."),
+            ));
+        }
+        for i in hit {
+            apply_run(&mut el.text_segments[i], run);
+        }
+    }
+    if let Some(para) = para {
+        paint_paragraphs(el, para, target)?;
+    }
+    Ok(painted)
+}
+
+/// The character format of a clip as the arguments the table cell commands take.
+fn cell_style(run: &RunFormat) -> Map<String, Value> {
+    let mut style = Map::new();
+    // Everything the cell's run says now goes: the clip's format replaces it.
+    style.insert("clear".into(), Value::Bool(true));
+    style.insert("bold".into(), Value::Bool(run.bold));
+    style.insert("italic".into(), Value::Bool(run.italic));
+    style.insert("underline".into(), Value::Bool(run.underline));
+    style.insert("strike".into(), Value::Bool(run.strike));
+    style.insert("doubleStrike".into(), Value::Bool(run.double_strike));
+    style.insert("smallCaps".into(), Value::Bool(run.small_caps));
+    style.insert("allCaps".into(), Value::Bool(run.all_caps));
+    if run.baseline != 0 {
+        style.insert("baseline".into(), Value::from(run.baseline));
+    }
+    if let Some(px) = run.font_size.filter(|p| *p > 0.0) {
+        style.insert("fontSize".into(), Value::from(px));
+    }
+    if let Some(c) = &run.color {
+        style.insert("color".into(), Value::String(c.clone()));
+    }
+    if let Some(face) = run.typeface.as_deref().filter(|f| !f.is_empty()) {
+        style.insert("typeface".into(), Value::String(face.to_owned()));
+    }
+    if let Some(spc) = run.spacing {
+        style.insert("spacing".into(), Value::from(spc));
+    }
+    if let Some(h) = &run.highlight {
+        style.insert(
+            "highlight".into(),
+            Value::String(h.trim_start_matches('#').to_owned()),
+        );
+    }
+    style
+}
+
+fn paint_cell(
+    el: &mut EditableElement,
+    (row, col): (u32, u32),
+    run: Option<&RunFormat>,
+    para: Option<&ParaFormat>,
+    target: &PaintTarget,
+) -> Result<(), EditError> {
+    let default_px = default_font_px(el);
+    let cell = cell_of(el, row, col)?;
+    let total = cell_text_len(cell);
+    let (from, to) = target.range.unwrap_or((0, total));
+    if from > to || to > total {
+        return Err(bad(format!(
+            "text range {from}..{to} is outside the cell's {total} code points"
+        )));
+    }
+    if let Some(run) = run {
+        style_range(cell, from, to, &cell_style(run), None, default_px)
+            .map_err(|m| refuse("painter_no_text", m))?;
+    }
+    if let Some(para) = para {
+        let spans = cell_spans(&cell.text);
+        for p in covered_paragraphs(&spans, target.range, target.word) {
+            let p = u32::try_from(p).map_err(|e| bad(e.to_string()))?;
+            let mut changes = Vec::new();
+            if let Some(a) = para.align.as_deref().filter(|a| CELL_ALIGNS.contains(a)) {
+                changes.push(ParaChange::Align(a.to_owned()));
+            }
+            if let Some(pct) = para
+                .line_spacing_pct
+                .filter(|p| (10_000..=999_000).contains(p))
+            {
+                changes.push(ParaChange::LineSpacingPct(pct));
+            }
+            match para.bullet.as_deref() {
+                Some("bullet") => changes.push(ParaChange::List(ListKind::Bullet)),
+                Some("numbered") => changes.push(ParaChange::List(ListKind::Numbered)),
+                Some("none") => changes.push(ParaChange::List(ListKind::None)),
+                _ => {}
+            }
+            for change in changes {
+                super::cell_format::format_paragraphs(cell, p, p, &change).map_err(bad)?;
+            }
+        }
+    }
+    el.table_authored = true;
+    Ok(())
 }
 
 /// Write `clip` onto one element. Checked by [`check_target`] first.
-fn paint_element(el: &mut EditableElement, clip: &FormatClip) {
-    match clip {
-        FormatClip::Text(run) => paint_run(el, run),
-        FormatClip::Shape { fill, line, run } => {
+fn paint_element(
+    el: &mut EditableElement,
+    clip: &FormatClip,
+    target: &PaintTarget,
+) -> Result<(), EditError> {
+    let (run, para) = match clip {
+        FormatClip::Text { run, para } => (Some(run), para.as_ref()),
+        FormatClip::Shape { run, para, .. } => (run.as_ref(), para.as_ref()),
+    };
+    if let Some(cell) = target.cell {
+        return paint_cell(el, cell, run, para, target);
+    }
+    if let FormatClip::Shape { fill, line, .. } = clip {
+        if target.range.is_none() {
             if takes_fill(el) {
                 match fill {
                     FillFormat::Keep => {}
@@ -367,28 +977,42 @@ fn paint_element(el: &mut EditableElement, clip: &FormatClip) {
                     FillFormat::Solid(c) => el.patch_fill(Some(Some(c.clone())), Some("solid")),
                 }
             }
-            if let LineFormat::Set { color, width, dash } = line {
+            if let LineFormat::Set {
+                color,
+                width,
+                dash,
+                head,
+                tail,
+            } = line
+            {
                 // A source without a dash paints a solid outline.
-                el.patch_line(Some(Some(color.clone())), *width, Some(dash.clone()));
-            }
-            if let Some(run) = run {
-                if has_text_properties(el) {
-                    paint_run(el, run);
-                }
+                el.patch_line(color.clone().map(Some), *width, Some(dash.clone()));
+                el.head_end = Some(head.clone());
+                el.tail_end = Some(tail.clone());
             }
         }
     }
+    if has_text_properties(el) && (run.is_some() || para.is_some()) {
+        paint_text(el, run, para, target)?;
+    }
+    Ok(())
 }
 
 impl PptxHost {
-    /// Paint `clip` onto each of `element_ids` on one slide. Nothing changes unless every
-    /// target can take it.
+    /// Paint `clip` onto each of `element_ids` on one slide. Nothing changes unless every target can take it.
+    /// A `target` with a text range or a cell paints into that one shape's text.
     pub fn paint_format(
         &mut self,
         slide_index: u32,
         element_ids: &[String],
         clip: &FormatClip,
+        target: &PaintTarget,
     ) -> Result<(), EditError> {
+        if (target.range.is_some() || target.cell.is_some()) && element_ids.len() != 1 {
+            return Err(bad(
+                "formatting is painted onto a stretch of text in one shape at a time",
+            ));
+        }
         let slide = self
             .slide_mut(slide_index)
             .map_err(|e| bad(format!("paint formatting: {e}")))?;
@@ -399,15 +1023,45 @@ impl PptxHost {
                 .iter()
                 .position(|e| &e.id == id)
                 .ok_or_else(|| bad(format!("shape `{id}` is not on slide {slide_index}")))?;
-            check_target(&slide.elements[at], clip)?;
+            check_target(&slide.elements[at], clip, target)?;
             targets.push(at);
         }
         for at in targets {
-            paint_element(&mut slide.elements[at], clip);
+            paint_element(&mut slide.elements[at], clip, target)?;
         }
         self.touch(slide_index)
             .map_err(|e| bad(format!("paint formatting: {e}")))
     }
+}
+
+fn target_from_args(args: &Value) -> Result<PaintTarget, EditError> {
+    let mut target = PaintTarget::default();
+    match args.get("range") {
+        None | Some(Value::Null) => {}
+        Some(r) => {
+            let at = |key: &str| {
+                field(r, key)?
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| bad(format!("`range.{key}` must be a code point offset")))
+            };
+            target.range = Some((at("from")?, at("to")?));
+            target.word = bool_field(r, "word")?;
+        }
+    }
+    match args.get("cell") {
+        None | Some(Value::Null) => {}
+        Some(c) => {
+            let at = |key: &str| {
+                field(c, key)?
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| bad(format!("`cell.{key}` must be a row or column number")))
+            };
+            target.cell = Some((at("row")?, at("col")?));
+        }
+    }
+    Ok(target)
 }
 
 pub fn register_painter_commands(registry: &mut CommandRegistry) {
@@ -435,7 +1089,8 @@ pub fn register_painter_commands(registry: &mut CommandRegistry) {
                 ));
             }
             let clip = FormatClip::from_json(field(args, "clip")?)?;
-            h.paint_format(slide, &ids, &clip)?;
+            let target = target_from_args(args)?;
+            h.paint_format(slide, &ids, &clip, &target)?;
             let mut change = ChangeSet::new(ChangeKind::Format, "paintShapeFormat");
             if let Ok(s) = h.slide(slide) {
                 change.dirty_parts.push(s.path.clone());
@@ -449,7 +1104,11 @@ pub fn register_painter_commands(registry: &mut CommandRegistry) {
 mod tests {
     use super::*;
     use crate::edit::host::EditableSlide;
+    use crate::edit::text::{parse_editor_text, EditorText};
+    use crate::editor::PptxEditor;
     use crate::presentation::Presentation;
+    use nitro_xml_opc::opc::Package;
+    use nitro_xml_opc::xml::Node;
     use std::path::Path;
 
     fn deck() -> Vec<u8> {
@@ -457,100 +1116,440 @@ mod tests {
         std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
     }
 
-    #[test]
-    fn a_shape_paints_its_first_runs_formatting_onto_every_run_of_the_target_and_survives_save() {
-        // Catches: the first run's size, bold and colour reaching only the target's first run on
-        // save (the rest keep their old look), a hyperlink lost under a painted run, and the
-        // old run properties (italic, typeface) surviving under the painted ones.
-        let bytes = deck();
-        let mut pres = Presentation::open(&bytes).expect("open");
-        let title = pres.slide(0).expect("slide").elements[0].clone();
-        let clip = capture(&title, false).expect("capture");
-        let FormatClip::Shape { fill, run, .. } = &clip else {
-            panic!("a shape copies as a shape");
-        };
-        assert_eq!(*fill, FillFormat::None, "the title text box has no fill");
-        let run = run.as_ref().expect("the title has text");
-        assert!(run.bold);
-        assert_eq!(run.color.as_deref(), Some("#FFFFFF"));
-        assert_eq!(run.font_size, Some(88.0), "66pt in CSS px");
+    const TABLE_DECK: &[u8] =
+        include_bytes!("../../../../../fixtures/agent-generated/pptxgenjs.pptx");
 
-        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    fn slide_of(paragraphs: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree>
-<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" i="1" sz="1000"><a:latin typeface="Courier New"/></a:rPr><a:t>One </a:t></a:r><a:r><a:rPr sz="3000"><a:hlinkClick r:id="rId9"/></a:rPr><a:t>two</a:t></a:r></a:p></p:txBody></p:sp>
-</p:spTree></p:cSld></p:sld>"#;
-        let mut target = EditableElement::blank("t", "shape");
-        target.source_sp_index = Some(0);
-        paint_element(&mut target, &clip);
-        assert!(target.text_painted);
+<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>{paragraphs}</p:txBody></p:sp>
+</p:spTree></p:cSld></p:sld>"#
+        )
+    }
+
+    /// The editor model of the one shape of `slide_of(..)`.
+    fn model(xml: &str) -> EditableElement {
+        let nodes = crate::write::slide_xml::source_nodes(xml).expect("parse");
+        let tx = nodes[0]
+            .children
+            .iter()
+            .find_map(|n| match n {
+                Node::Element(e) if e.local == "txBody" => Some(e),
+                _ => None,
+            })
+            .expect("txBody");
+        let mut el = EditableElement::blank("t", "shape");
+        el.source_sp_index = Some(0);
+        el.text_segments = parse_editor_text(tx).segments;
+        el
+    }
+
+    /// The viewer's element for the same shape, as a copy reads it (no inherited look mixed in).
+    fn dump(xml: &str) -> DumpElement {
+        let pres_bytes = deck();
+        let mut pres = Presentation::open(&pres_bytes).expect("open");
+        let mut d = pres.slide(0).expect("slide").elements[0].clone();
+        d.editor_text = Some(EditorText {
+            segments: model(xml).text_segments,
+            ..EditorText::default()
+        });
+        d.font_bold = false;
+        d.font_italic = false;
+        d.font_size_px = None;
+        d.text_color = None;
+        d.font_family = None;
+        d
+    }
+
+    fn written(xml: &str, el: EditableElement) -> String {
         let slide = EditableSlide {
             id: "ppt/slides/slide1.xml".into(),
             path: "ppt/slides/slide1.xml".into(),
             notes: None,
-            elements: vec![target],
+            elements: vec![el],
             source_slide_id: None,
             layout_target: None,
             hidden: false,
         };
         let mut next_id = 100i64;
-        let out = crate::write::slide_xml::rewrite_slide_with_pics(
+        crate::write::slide_xml::rewrite_slide_with_pics(
             xml,
             &slide,
             &mut next_id,
             &Default::default(),
         )
-        .expect("rewrite");
-        assert_eq!(out.matches("sz=\"6600\"").count(), 2, "both runs: {out}");
-        assert_eq!(out.matches("b=\"1\"").count(), 2, "{out}");
-        assert_eq!(out.matches("FFFFFF").count(), 2, "{out}");
-        assert!(
-            !out.contains("i=\"1\"") && !out.contains("Courier"),
-            "old run properties gone: {out}"
+        .expect("rewrite")
+    }
+
+    fn paragraphs_of(xml: &str) -> Vec<&str> {
+        xml.split("<a:p>").skip(1).collect()
+    }
+
+    fn whole() -> PaintTarget {
+        PaintTarget::default()
+    }
+
+    fn selection(from: usize, to: usize) -> PaintTarget {
+        PaintTarget {
+            range: Some((from, to)),
+            ..PaintTarget::default()
+        }
+    }
+
+    #[test]
+    fn a_paint_carries_highlight_and_spacing_and_leaves_the_targets_language_and_hyperlink() {
+        // Catches: Format Painter dropping the Text Highlight Color and Character Spacing it was documented not to
+        // copy (#1294), copying the source's `lang` over the target's, or losing the target's hyperlink under the
+        // painted run (and the target's own italic and face surviving under the painted ones).
+        let source = slide_of(
+            r#"<a:p><a:r><a:rPr lang="de-DE" sz="2000" b="1" spc="-150"><a:highlight><a:srgbClr val="FFFF00"/></a:highlight><a:latin typeface="Georgia"/></a:rPr><a:t>Alpha</a:t></a:r></a:p>"#,
         );
-        assert!(out.contains("hlinkClick"), "the hyperlink stays: {out}");
+        let clip = capture(&dump(&source), CaptureScope::Text(Some((1, 3)))).expect("capture");
+        let FormatClip::Text { run, para } = &clip else {
+            panic!("text copies as text");
+        };
+        assert_eq!(run.spacing, Some(-150));
+        assert_eq!(run.highlight.as_deref(), Some("#FFFF00"));
         assert!(
-            out.contains("lang=\"en-US\""),
-            "the language tag stays: {out}"
+            para.is_none(),
+            "part of a paragraph copies no paragraph format"
+        );
+
+        let target = slide_of(
+            r#"<a:p><a:r><a:rPr lang="en-US" i="1"><a:latin typeface="Courier New"/><a:hlinkClick r:id="rId9"/></a:rPr><a:t>One </a:t></a:r><a:r><a:rPr lang="fr-FR" sz="3000"/><a:t>two</a:t></a:r></a:p>"#,
+        );
+        let mut el = model(&target);
+        paint_element(&mut el, &clip, &whole()).expect("paint");
+        let out = written(&target, el);
+        assert_eq!(out.matches(r#"spc="-150""#).count(), 2, "{out}");
+        assert_eq!(
+            out.matches(r#"<a:highlight><a:srgbClr val="FFFF00"/></a:highlight>"#)
+                .count(),
+            2,
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"lang="en-US""#) && out.contains(r#"lang="fr-FR""#),
+            "the targets keep their languages: {out}"
+        );
+        assert!(
+            !out.contains("de-DE"),
+            "the source's language is not copied: {out}"
+        );
+        assert!(
+            out.contains("hlinkClick"),
+            "the target's hyperlink stays: {out}"
+        );
+        assert!(
+            !out.contains(r#"i="1""#) && !out.contains("Courier") && !out.contains("sz=\"3000\""),
+            "the target's old run properties are replaced: {out}"
+        );
+    }
+
+    #[test]
+    fn paragraph_format_paints_onto_a_whole_paragraph_but_never_onto_part_of_one() {
+        // Catches: alignment, indent and line spacing painted onto a word or a partial selection (PowerPoint paints
+        // only characters there), the same properties lost when the whole paragraph is painted, a copy of part of a
+        // paragraph carrying the paragraph format, and the next paragraph being restyled too.
+        let source = slide_of(
+            r#"<a:p><a:pPr marL="457200" algn="ctr"><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="2000"/><a:t>Source line</a:t></a:r></a:p>"#,
+        );
+        let d = dump(&source);
+        let FormatClip::Text { para, .. } =
+            capture(&d, CaptureScope::Text(Some((0, 6)))).expect("part")
+        else {
+            panic!("text");
+        };
+        assert!(
+            para.is_none(),
+            "six of eleven characters is not a paragraph"
+        );
+        let clip = capture(&d, CaptureScope::Text(Some((0, 11)))).expect("whole paragraph");
+        let FormatClip::Text {
+            para: Some(para), ..
+        } = &clip
+        else {
+            panic!("a whole paragraph copies its paragraph format: {clip:?}");
+        };
+        assert_eq!(para.align.as_deref(), Some("center"));
+        assert_eq!(para.indent_left_emu, Some(457_200));
+        assert_eq!(para.line_spacing_pct, Some(150_000));
+
+        let target = slide_of(
+            r#"<a:p><a:r><a:rPr lang="en-US"/><a:t>Hello world</a:t></a:r></a:p><a:p><a:r><a:rPr/><a:t>Second</a:t></a:r></a:p>"#,
+        );
+        let mut word = model(&target);
+        paint_element(&mut word, &clip, &selection(0, 5)).expect("paint a word");
+        let out = written(&target, word);
+        let paras = paragraphs_of(&out);
+        assert!(
+            paras[0].contains(r#"sz="2000""#),
+            "the word took the character format: {out}"
+        );
+        assert!(
+            !out.contains("algn=") && !out.contains("marL=") && !out.contains("lnSpc"),
+            "a partial selection took paragraph format: {out}"
+        );
+
+        let mut all = model(&target);
+        paint_element(&mut all, &clip, &selection(0, 11)).expect("paint the paragraph");
+        let out = written(&target, all);
+        let paras = paragraphs_of(&out);
+        assert!(
+            paras[0].contains(r#"algn="ctr""#)
+                && paras[0].contains(r#"marL="457200""#)
+                && paras[0].contains(r#"<a:lnSpc><a:spcPct val="150000"/></a:lnSpc>"#),
+            "the whole paragraph took the paragraph format: {out}"
+        );
+        assert!(
+            !paras[1].contains("algn=") && !paras[1].contains("marL="),
+            "the next paragraph is not painted: {out}"
+        );
+    }
+
+    fn open_deck() -> (PptxEditor, Vec<u8>) {
+        let bytes = deck();
+        let ed = PptxEditor::open(&bytes).expect("open");
+        (ed, bytes)
+    }
+
+    fn slide_part(saved: &[u8]) -> String {
+        Package::open(saved)
+            .expect("package")
+            .text("ppt/slides/slide1.xml")
+            .expect("text")
+            .expect("slide part")
+            .to_owned()
+    }
+
+    #[test]
+    fn a_shape_to_shape_paint_carries_dash_and_arrowheads_and_each_paint_is_one_undo_step() {
+        // Catches: the source's dash and arrowheads (#1249) not reaching the target outline, a source with no arrow
+        // leaving the target's arrow on, and a paint that needs more than one Undo (or leaves the shape half painted).
+        let (mut ed, _) = open_deck();
+        let target = ed.session.host.slides[0].elements[2].id.clone();
+        assert_eq!(ed.session.host.slides[0].elements[2].type_, "shape");
+        let before = ed.save().expect("save");
+        let clip = FormatClip::Shape {
+            fill: FillFormat::Keep,
+            line: LineFormat::Set {
+                color: Some("#FF0000".into()),
+                width: Some(3.0),
+                dash: Some("dash".into()),
+                head: LineEnd {
+                    type_: Some("none".into()),
+                    w: None,
+                    len: None,
+                },
+                tail: LineEnd {
+                    type_: Some("triangle".into()),
+                    w: None,
+                    len: None,
+                },
+            },
+            run: None,
+            para: None,
+        };
+        ed.select_elements(vec![target.clone()]);
+        ed.dispatch_command(
+            "paintShapeFormat",
+            &json!({ "slideIndex": 0, "elementIds": [target], "clip": clip.to_json() }),
+        )
+        .expect("paint");
+        let xml = slide_part(&ed.save().expect("save"));
+        let sp = xml
+            .split("<p:sp>")
+            .find(|s| s.contains(r#"name="Rectangle 3""#))
+            .expect("the rectangle");
+        assert!(
+            sp.contains(r#"<a:prstDash val="dash"/>"#)
+                && sp.contains(r#"<a:tailEnd type="triangle""#)
+                && sp.contains(r#"<a:headEnd type="none""#)
+                && sp.contains(r#"val="FF0000""#),
+            "{sp}"
+        );
+        ed.session.undo().expect("undo");
+        assert_eq!(
+            ed.save().expect("save"),
+            before,
+            "one Undo takes it all back"
+        );
+
+        // A word paint splits the run it is in: that is still one step.
+        let subtitle = ed.session.host.slides[0].elements[1].id.clone();
+        let word = FormatClip::Text {
+            run: RunFormat {
+                bold: true,
+                italic: false,
+                underline: false,
+                strike: false,
+                double_strike: false,
+                small_caps: false,
+                all_caps: false,
+                baseline: 0,
+                font_size: Some(40.0),
+                color: None,
+                typeface: None,
+                spacing: None,
+                highlight: None,
+            },
+            para: None,
+        };
+        ed.select_elements(vec![subtitle.clone()]);
+        ed.dispatch_command(
+            "paintShapeFormat",
+            &json!({
+                "slideIndex": 0, "elementIds": [subtitle], "clip": word.to_json(),
+                "range": { "from": 0, "to": 4, "word": true },
+            }),
+        )
+        .expect("paint a word");
+        assert_ne!(ed.save().expect("save"), before, "the word was painted");
+        ed.session.undo().expect("undo");
+        assert_eq!(
+            ed.save().expect("save"),
+            before,
+            "one Undo takes the word back"
+        );
+    }
+
+    #[test]
+    fn a_table_cell_takes_a_paint_through_the_cell_format_path_in_one_undo_step() {
+        // Catches: a text-range paint on a table silently writing nowhere (the cell's text is not the table's own),
+        // a character format painted onto the cell's neighbours, and the paint needing more than one Undo.
+        let mut ed = PptxEditor::open(TABLE_DECK).expect("open");
+        let table = ed.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("table")
+            .id
+            .clone();
+        ed.select_elements(vec![table.clone()]);
+        let before = ed.save().expect("save");
+        let clip = FormatClip::Text {
+            run: RunFormat {
+                bold: true,
+                italic: false,
+                underline: false,
+                strike: false,
+                double_strike: false,
+                small_caps: false,
+                all_caps: false,
+                baseline: 0,
+                font_size: None,
+                color: None,
+                typeface: None,
+                spacing: Some(200),
+                highlight: Some("#00FF00".into()),
+            },
+            para: None,
+        };
+        ed.dispatch_command(
+            "paintShapeFormat",
+            &json!({
+                "slideIndex": 0, "elementIds": [table], "clip": clip.to_json(),
+                "cell": { "row": 1, "col": 0 },
+            }),
+        )
+        .expect("paint the cell");
+        let xml = slide_part(&ed.save().expect("save"));
+        assert!(
+            xml.contains(r#"spc="200""#)
+                && xml.contains(r#"<a:highlight><a:srgbClr val="00FF00"/>"#),
+            "the cell took spacing and highlight: {xml}"
+        );
+        assert_eq!(
+            xml.matches(r#"spc="200""#).count(),
+            ed.session.host.slides[0]
+                .elements
+                .iter()
+                .find(|e| e.type_ == "table")
+                .and_then(|t| super::super::cell_format::cell_ref(t, 1, 0))
+                .map_or(0, |c| c.text.split('\n').count()),
+            "only the painted cell's runs: {xml}"
+        );
+        ed.session.undo().expect("undo");
+        assert_eq!(
+            ed.save().expect("save"),
+            before,
+            "one Undo takes it all back"
         );
     }
 
     #[test]
     fn malformed_input_and_unpaintable_targets_are_refused_with_a_code() {
-        // Catches: a malformed clip or a picture/table target painted anyway (silently dropped
-        // fields, a fill written over a picture's blip).
-        let good = FormatClip::Text(
-            run_from(&json!({
+        // Catches: a malformed clip, a range outside the text, a text range over several shapes or a picture target
+        // painted anyway (silently dropped fields, a fill written over a picture's blip).
+        let good = FormatClip::Text {
+            run: run_from(&json!({
                 "bold": true, "italic": false, "underline": false, "strike": false,
                 "doubleStrike": false, "smallCaps": false, "allCaps": false, "baseline": 0,
                 "fontSize": 20.0, "color": "#112233", "typeface": null,
+                "spacing": -50, "highlight": "#FFFF00",
             }))
             .expect("run"),
-        );
+            para: para_from(&json!({
+                "align": "center", "indentLeftEmu": 457200, "lineSpacingPct": 150000,
+                "level": 1, "bullet": "bullet",
+            }))
+            .expect("para"),
+        };
         assert_eq!(
             FormatClip::from_json(&good.to_json()).expect("round trip"),
             good
         );
         for broken in [
             json!({ "kind": "text" }),
-            json!({ "kind": "text", "run": { "bold": "yes" } }),
-            json!({ "kind": "shape", "fill": { "mode": "solid", "color": "blue" }, "line": { "mode": "keep" }, "run": null }),
+            json!({ "kind": "text", "run": { "bold": "yes" }, "para": null }),
+            json!({ "kind": "shape", "fill": { "mode": "solid", "color": "blue" }, "line": { "mode": "keep" }, "run": null, "para": null }),
             json!({ "kind": "marker" }),
         ] {
             let err = FormatClip::from_json(&broken).expect_err("malformed clip");
             assert_eq!(err.kind(), "painter_bad_argument", "{broken}");
         }
+        let mut with = good.to_json();
+        with["para"]["align"] = json!("sideways");
+        assert_eq!(
+            FormatClip::from_json(&with).expect_err("bad align").kind(),
+            "painter_bad_argument"
+        );
+        with["para"]["align"] = json!("left");
+        with["para"]["level"] = json!(9);
+        assert_eq!(
+            FormatClip::from_json(&with).expect_err("bad level").kind(),
+            "painter_bad_argument"
+        );
+
         let mut host = PptxHost::open(&deck()).expect("open");
         let mut pic = EditableElement::blank("pic", "picture");
         pic.set_box(0.0, 0.0, 10.0, 10.0, 0.0);
         host.slide_mut(0).expect("slide").elements.push(pic);
         let before = host.dirty_parts.len();
+        let none = PaintTarget::default();
         let err = host
-            .paint_format(0, &["pic".to_owned()], &good)
+            .paint_format(0, &["pic".to_owned()], &good, &none)
             .expect_err("a picture has no text to paint");
         assert_eq!(err.kind(), "painter_unsupported_target");
         let err = host
-            .paint_format(0, &["gone".to_owned()], &good)
+            .paint_format(0, &["gone".to_owned()], &good, &none)
             .expect_err("no such shape");
+        assert_eq!(err.kind(), "painter_bad_argument");
+        let two: Vec<String> = host.slides[0]
+            .elements
+            .iter()
+            .take(2)
+            .map(|e| e.id.clone())
+            .collect();
+        let err = host
+            .paint_format(0, &two, &good, &selection(0, 1))
+            .expect_err("a text range is in one shape");
+        assert_eq!(err.kind(), "painter_bad_argument");
+        let one = host.slides[0].elements[0].id.clone();
+        let err = host
+            .paint_format(0, &[one], &good, &selection(0, 9999))
+            .expect_err("a range past the text");
         assert_eq!(err.kind(), "painter_bad_argument");
         assert_eq!(host.dirty_parts.len(), before, "a refusal dirties nothing");
     }

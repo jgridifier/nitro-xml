@@ -162,6 +162,26 @@ pub(crate) fn word_around_caret(text: &str, at: usize) -> Option<(usize, usize)>
         .map(|(s, e, _)| (text[..s].chars().count(), text[..e].chars().count()))
 }
 
+/// The word a Format Painter click lands on: the word the caret is strictly inside, else the word that starts at the
+/// caret, else the one that ends there (a click on a word's edge still means that word). `None` between spaces or
+/// punctuation, or in an empty paragraph.
+pub(crate) fn word_under_click(text: &str, at: usize) -> Option<(usize, usize)> {
+    if let Some(w) = word_around_caret(text, at) {
+        return Some(w);
+    }
+    let byte = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+    let words = runs(text);
+    let hit = words
+        .iter()
+        .find(|&&(s, _, class)| class == Class::Word && s == byte)
+        .or_else(|| {
+            words
+                .iter()
+                .find(|&&(_, e, class)| class == Class::Word && e == byte)
+        })?;
+    Some((text[..hit.0].chars().count(), text[..hit.1].chars().count()))
+}
+
 /// The `docx-word-at` shell op: `{"text": "...", "at": <code points>}` in, `{"w": [start, end]}` out.
 pub(crate) fn word_at_json(arg: &str) -> Result<String, String> {
     let v: serde_json::Value =
@@ -233,6 +253,18 @@ mod tests {
 
     fn visible(text: &str) -> VisibleText {
         VisibleText::new([(text, false)])
+    }
+
+    #[test]
+    fn a_brush_click_on_a_words_edge_still_means_that_word() {
+        // Catches: a Format Painter click that lands on a word's edge (the caret maps to the nearest boundary) painting
+        // nothing, or a click between two spaces painting a neighbouring word.
+        let t = "Open Office  files";
+        assert_eq!(word_under_click(t, 0), Some((0, 4)));
+        assert_eq!(word_under_click(t, 2), Some((0, 4)));
+        assert_eq!(word_under_click(t, 4), Some((0, 4)));
+        assert_eq!(word_under_click(t, 5), Some((5, 11)));
+        assert_eq!(word_under_click(t, 12), None);
     }
 
     /// Every stop Ctrl+Right makes, from the start to the end of the paragraph.

@@ -140,6 +140,28 @@ impl EditHistory {
         self.undone.last().map(|s| s.label.as_str())
     }
 
+    /// Labels of the steps an Undo would take, newest first: the order of an Undo list.
+    pub fn done_labels(&self) -> impl Iterator<Item = &str> {
+        self.done.iter().rev().map(|s| s.label.as_str())
+    }
+
+    /// Labels of the steps a Redo would take, newest first (the next Redo is the first).
+    pub fn undone_labels(&self) -> impl Iterator<Item = &str> {
+        self.undone.iter().rev().map(|s| s.label.as_str())
+    }
+
+    /// Rename the newest done step, so a list of the history reads in the app's words. `false` when there is
+    /// no step (the command changed nothing). The label is what Undo and Redo lists show; no host reads it.
+    pub fn relabel_last(&mut self, label: impl Into<String>) -> bool {
+        match self.done.last_mut() {
+            Some(step) => {
+                step.label = label.into();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Push a step; empty entries are ignored (upstream `finish`).
     pub fn push(&mut self, step: HistoryStep) {
         if step.entries.is_empty() {

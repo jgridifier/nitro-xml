@@ -23,6 +23,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tb .qat{display:flex;gap:1px}
 .tb .qat .ib{width:28px;height:28px;position:relative}
 .tb .qat .ib svg{width:16px;height:16px}
+.tb .qat .ib.uha{width:14px;margin-left:-3px}
+.tb .qat .ib.uha svg{width:10px;height:10px}
+.dm.uhm{min-width:200px}
+.dm.uhm button[data-on]{background:var(--sel)}
+.dm.uhm .uhf{padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);border-top:1px solid var(--bd);font-size:var(--t-sm);color:var(--mut,inherit)}
 .ox[data-dirty] .qat .ib:first-child::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--tb)}
 .tb .sep{width:1px;height:18px;background:color-mix(in srgb,var(--tbf) 35%,transparent);margin:0 calc(var(--sp) * 0.5)}
 .tb .doc{display:flex;align-items:baseline;gap:var(--sp);min-width:0;font-size:var(--t-md)}
@@ -524,6 +529,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 @media(pointer:coarse){
 .tb{height:52px}
 .tb .ib,.tb .qat .ib{width:44px;height:44px}
+.tb .qat .ib.uha{width:28px;margin-left:0}
 .tb .seg button{min-height:34px;display:grid;align-items:center;padding:0 calc(var(--sp) * 1.5)}
 .demo a{min-height:44px;display:inline-flex;align-items:center}
 .tabs{height:44px}

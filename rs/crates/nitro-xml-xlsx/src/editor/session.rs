@@ -148,6 +148,33 @@ fn is_repeatable(id: &str) -> bool {
         || super::font_pick::split_font_id(id).is_some()
 }
 
+/// Every op the live session can run.
+pub(crate) fn editor_registry() -> CommandRegistry {
+    let mut registry = CommandRegistry::new();
+    register_cell_commands(&mut registry);
+    register_border_commands(&mut registry);
+    register_fill_commands(&mut registry);
+    register_filter_commands(&mut registry);
+    register_cf_commands(&mut registry);
+    register_dv_commands(&mut registry);
+    register_sort_commands(&mut registry);
+    register_structure_commands(&mut registry);
+    register_shift_commands(&mut registry);
+    register_shift_cells_commands(&mut registry);
+    register_move_cells_commands(&mut registry);
+    register_note_commands(&mut registry);
+    register_merge_commands(&mut registry);
+    register_replace_commands(&mut registry);
+    register_chart_commands(&mut registry);
+    register_painter_commands(&mut registry);
+    register_paste_cells_commands(&mut registry);
+    register_name_commands(&mut registry);
+    register_link_commands(&mut registry);
+    register_table_commands(&mut registry);
+    register_error_fix_commands(&mut registry);
+    registry
+}
+
 impl EditorSession {
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
         let host = XlsxHost::open(bytes)?;
@@ -179,31 +206,9 @@ impl EditorSession {
             let mut calc = SessionCalculator::from_host(&host);
             calc.calculate_on_open(&mut host);
         }
-        let mut registry = CommandRegistry::new();
-        register_cell_commands(&mut registry);
-        register_border_commands(&mut registry);
-        register_fill_commands(&mut registry);
-        register_filter_commands(&mut registry);
-        register_cf_commands(&mut registry);
-        register_dv_commands(&mut registry);
-        register_sort_commands(&mut registry);
-        register_structure_commands(&mut registry);
-        register_shift_commands(&mut registry);
-        register_shift_cells_commands(&mut registry);
-        register_move_cells_commands(&mut registry);
-        register_note_commands(&mut registry);
-        register_merge_commands(&mut registry);
-        register_replace_commands(&mut registry);
-        register_chart_commands(&mut registry);
-        register_painter_commands(&mut registry);
-        register_paste_cells_commands(&mut registry);
-        register_name_commands(&mut registry);
-        register_link_commands(&mut registry);
-        register_table_commands(&mut registry);
-        register_error_fix_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
-            registry,
+            registry: editor_registry(),
             cell: CellEditor::default(),
             calculator: None,
             driven: false,
@@ -340,6 +345,24 @@ impl EditorSession {
             self.session.history.done().len(),
             self.session.history.undone().len(),
         )
+    }
+
+    /// The Undo and Redo lists in Excel's words, each newest first (the next Undo or Redo is the first entry).
+    /// A step whose label has no name is an error, never an id on screen.
+    pub fn history_labels(&self) -> Result<(Vec<String>, Vec<String>), EditError> {
+        let history = &self.session.history;
+        let name = |stored: &str| {
+            super::undo_names::display_label(stored).ok_or_else(|| EditError::Other {
+                message: format!("the undo step `{stored}` has no name for the history list"),
+            })
+        };
+        Ok((
+            history.done_labels().map(name).collect::<Result<_, _>>()?,
+            history
+                .undone_labels()
+                .map(name)
+                .collect::<Result<_, _>>()?,
+        ))
     }
 
     /// A change a save writes that is not an undo step (see `EditHistory::note_persisted_change`).
@@ -1141,6 +1164,8 @@ impl EditorSession {
         }
         // Typing, pasting and every other edit is now the last action: F4 no longer repeats an older one.
         self.last_repeat = None;
+        // The step reads in Excel's words in the Undo list ("Typing 'abc' in B2", "Bold"), never as an op id.
+        let label = super::undo_names::step_label(id, &args, label);
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
         let (kind, mut scopes) = if id == "replaceCells" {
             (

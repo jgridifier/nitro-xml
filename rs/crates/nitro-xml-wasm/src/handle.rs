@@ -952,6 +952,10 @@ impl Handle {
             )
             .to_string());
         }
+        // The Undo and Redo lists (a read: no edit, no dirty state).
+        if op == "host-undo-history" {
+            return self.undo_history_op();
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -2847,7 +2851,7 @@ impl Handle {
         Ok(self.chrome_payload(save))
     }
 
-    fn refresh_xlsx_tabs(&mut self) {
+    pub(crate) fn refresh_xlsx_tabs(&mut self) {
         let Some(xlsx) = self.xlsx.as_ref() else {
             return;
         };
@@ -3767,6 +3771,10 @@ impl Handle {
     }
 
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {
+        // `edit.undo-n:3` / `edit.redo-n:2`: several history steps as one operation (see `undo_history.rs`).
+        if let Some((redo, steps)) = crate::undo_history::history_run(id)? {
+            return self.run_history_steps(redo, steps).map_err(JsValue::from);
+        }
         let mut save = false;
         let mut structure = false;
         let mut office_applied = false;

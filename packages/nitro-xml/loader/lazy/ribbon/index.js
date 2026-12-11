@@ -81,7 +81,12 @@ export function mountOffice(o) {
   let reviewCount = 0;
   let reviewDoc = null;
   const tabsSpec = tabsFor(o.format, app.unit, edit);
-  const qat = edit && full ? QAT.map((x, i) => ({ ...x, k: "q:" + i })) : [];
+  // Undo and Redo are split buttons in a spreadsheet and a deck: the arrow lists the steps (undo-list.js). PowerPoint's Redo
+  // has no list on Windows, so only Excel gets one for Redo. The arrow follows its button's enabled state (`c`).
+  const stepLists = edit && full && (o.format === "xlsx" || o.format === "pptx");
+  const qat = (edit && full ? QAT : [])
+    .flatMap((x) => (stepLists && (x.c === "edit.undo" || (x.c === "edit.redo" && o.format === "xlsx")) ? [x, { c: x.c, i: "chevDown", l: x.l + " options", t: `${x.l} list: pick how many steps`, tid: x.c + "-options", uh: x.c === "edit.undo" ? "undo" : "redo" }] : [x]))
+    .map((x, i) => ({ ...x, k: "q:" + i }));
   /** @type {Map<string, any>} control by key */
   const byKey = new Map();
   for (const x of qat) byKey.set(x.k, x);
@@ -136,7 +141,7 @@ export function mountOffice(o) {
   <span class="tile" aria-hidden="true">${app.tile}</span>
   <button type="button" class="ib" data-q="open" aria-label="Open file" title="Open file">${svg("open")}</button>
   <span class="sep" aria-hidden="true"></span>
-  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
+  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib${x.uh ? " uha" : ""}" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}"${x.uh ? ` data-uh="${x.uh}" aria-haspopup="menu" aria-expanded="false"` : ""}>${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
   <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}${seg("view", "View")}</div>
@@ -224,7 +229,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     // Rail with several slides selected: Delete, Duplicate and Hide Slide act on the whole set, as one undo step.
     if (op === "cmd" && rail) {
-      if (arg === "edit.undo" || arg === "edit.redo") rail.clear();
+      if (/^edit\.(undo|redo)(-n:\d+)?$/.test(arg)) rail.clear();
       else {
         const multi = rail.command(arg);
         if (multi) return multi;
@@ -342,6 +347,35 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     );
     return cfLoad.then((c) => c.press(btn, it)).catch(fail);
   };
+  // Undo / Redo lists: a menu of the engine's steps under the arrow, a chunk fetched on the first press.
+  let uhList = null;
+  let uhLoad = null;
+  const uhPress = (btn, it) => {
+    uhLoad ||= import("./undo-list.js").then(
+      (m) =>
+        (uhList = m.attachUndoList({
+          root,
+          el: o.el,
+          run: (id) => act("cmd", id),
+          refocus: () => (o.el._v || o.el).focus({ preventScroll: true }),
+          fail: (e) => o.el._emitError && o.el._emitError(e),
+          sync: () => sync(),
+        })),
+      (e) => ((uhLoad = null), Promise.reject(e)),
+    );
+    return uhLoad.then((l) => l.press(btn, it)).catch(fail);
+  };
+  // Alt+Down on Undo or Redo (the button or its arrow) opens that list, like Excel's split buttons.
+  root.addEventListener("keydown", (e) => {
+    if (!stepLists || !e.altKey || e.key !== "ArrowDown") return;
+    const t = e.target.closest?.(".qat button[data-k]");
+    const it = t && byKey.get(t.dataset.k);
+    const kind = it && (it.uh || (it.c === "edit.undo" ? "undo" : it.c === "edit.redo" ? "redo" : ""));
+    const arrow = kind && root.querySelector(`.qat [data-uh="${kind}"]`);
+    if (!arrow || arrow.disabled) return;
+    e.preventDefault();
+    void uhPress(arrow, byKey.get(arrow.dataset.k));
+  });
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
   let pzLoad = null;
@@ -752,6 +786,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
+      if (it.uh) return void (group(null), uhPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t));
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
@@ -1720,7 +1755,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       // New, delete, duplicate, move, undo and redo change the slide list the thumbnails were rendered from;
       // in Normal view only a changed slide order (which includes the count) matters, whatever command did it
       // (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || order() !== was)) await refreshThumbs();
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || /^edit\.(undo|redo)(-n:\d+)?$/.test(arg) || order() !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

@@ -144,6 +144,8 @@ export function attach(el) {
     const out = [];
     let text = false;
     for (const n of paraEl.atomNodes || paraEl.querySelectorAll("span, br")) {
+      // The empty line the painter draws after a trailing line break is no text, but it proves the paragraph has a break.
+      if (n.hasAttribute("data-pptx-eol")) { text = true; continue; }
       const fld = n.getAttribute("data-pptx-field");
       if (fld !== null && n.firstChild && n.firstChild.nodeType === 3) {
         // A field: one code point (its first span; a continuation span is none), the painted text is only what is shown.
@@ -165,6 +167,9 @@ export function attach(el) {
     }
     return text ? out : [];
   };
+
+  /** The empty line after a paragraph's trailing line break (the painter's `<br data-pptx-eol>`), or null. */
+  const eolOf = (paraEl) => (paraEl.querySelector ? paraEl.querySelector("br[data-pptx-eol]") : null);
 
   /** Count code points in UTF-16 string s up to utf16Off. */
   const cpCount = (s, utf16Off) => {
@@ -239,6 +244,9 @@ export function attach(el) {
       }
       // past newline
       if (rem === 0) {
+        // After a trailing line break the caret is on the empty line the painter draws there.
+        const eol = eolOf(para);
+        if (eol) return { eol };
         // position at end of last span of this para
         const spans = spansOf(para).filter((s) => !s.br);
         if (spans.length) {
@@ -395,44 +403,107 @@ export function attach(el) {
   const shapeElOf = (shapeId) =>
     splitCell(shapeId) ? cellEl(dom, shapeId) : dom.querySelector(`[data-element-id="${CSS.escape(shapeId)}"]`);
 
-  /** Client-rect top of the caret at `offset` in a shape, or null when it cannot be measured. */
-  const topAt = (shapeEl, offset) => {
-    const pos = shapeToDomPos(shapeEl, offset);
-    if (!pos) return null;
-    const r = document.createRange();
-    r.setStart(pos.node, pos.utf16Off);
-    r.setEnd(pos.node, pos.utf16Off);
-    const b = r.getBoundingClientRect();
-    return b.height > 0 ? b.top : null;
+  /**
+   * End on a soft-wrapped line puts the caret after the line's last character (its trailing space), which is also the
+   * first offset of the next line. Which of the two lines it is drawn on is the caret's affinity: `upAt` names the
+   * caret object that sits at the END of the line above its offset. Every other caret move (a click, typing, an arrow)
+   * makes a new caret object, so the affinity ends with it.
+   */
+  let upAt = null;
+  const isUp = () => !!caret && upAt === caret;
+
+  /**
+   * The visual lines of a paragraph as painted, in paragraph code points: `a` is the first offset of the line, `end` the
+   * offset End goes to (before the line break that ends it, else after its last character), `soft` that the line wraps
+   * on into the next, whose `a` equals this `end`. A paragraph ending in a line break has the empty line after it as
+   * its last line. Rows are told apart by where each glyph's box sits, not by text, so mixed sizes stay on one line.
+   */
+  const linesOf = (atoms, eol) => {
+    const ext = []; // per code point { t, b }: the glyph box's top and bottom
+    let prev = null;
+    const push = (r) => {
+      if (r && r.height > 0) prev = { t: r.top, b: r.bottom };
+      ext.push(prev);
+    };
+    for (const a of atoms) {
+      if (a.br || a.field) {
+        if (a.firstChild.data) push(a.getBoundingClientRect()); // a field's continuation span holds no code point
+        continue;
+      }
+      const tn = a.firstChild;
+      let u = 0;
+      for (const c of tn.data) {
+        const rg = document.createRange();
+        rg.setStart(tn, u);
+        rg.setEnd(tn, u + c.length);
+        push([...rg.getClientRects()].find((q) => q.height > 0));
+        u += c.length;
+      }
+    }
+    const first = ext.find((e) => e); // leading glyphs with no box (collapsed space) share the first measured line
+    if (!first) return null; // nothing is laid out (hidden, detached): no lines to speak of
+    const chars = [...atoms.map((a) => a.firstChild.data).join("")];
+    const lines = [];
+    ext.forEach((e0, i) => {
+      const e = e0 || first;
+      const cur = lines[lines.length - 1];
+      if (cur && (e.t + e.b) / 2 <= cur.b) {
+        cur.t = Math.min(cur.t, e.t);
+        cur.b = Math.max(cur.b, e.b);
+      } else {
+        if (cur) cur.next = i;
+        lines.push({ a: i, t: e.t, b: e.b, next: ext.length });
+      }
+    });
+    for (const l of lines) {
+      const brEnd = chars[l.next - 1] === "\u000b";
+      l.end = brEnd ? l.next - 1 : l.next;
+      l.soft = !brEnd && l.next < ext.length;
+    }
+    if (eol) lines.push({ a: ext.length, next: ext.length, end: ext.length, soft: false });
+    return lines;
   };
 
   /**
-   * Target offset for Home/End: start/end of the visual line (paragraph boundaries
-   * bound it), or of the whole text with Ctrl.
+   * Target for Home/End: the start / end of the visual line holding the caret (a paragraph bounds it), or of the whole
+   * text with Ctrl. `up` says the new caret sits at the end of a line that wraps on (see `upAt`).
    */
   const homeEndOffset = (shapeId, offset, toEnd, wholeText) => {
     const cps = [...shapeTextOf(shapeId)];
-    if (wholeText) return toEnd ? cps.length : 0;
+    if (wholeText) return { off: toEnd ? cps.length : 0, up: false };
+    const shapeEl = shapeElOf(shapeId);
+    let base = 0;
+    for (const para of shapeEl ? parasOf(shapeEl) : []) {
+      const atoms = spansOf(para);
+      const len = atoms.reduce((n, s) => n + cpLen(s.firstChild.data), 0);
+      if (offset > base + len) { base += len + 1; continue; }
+      if (!len) return { off: base, up: false }; // an empty paragraph
+      const lines = linesOf(atoms, eolOf(para));
+      if (!lines) break;
+      const at = offset - base;
+      // The first offset of a line is also the end of the one above it when that wraps on: the caret's affinity picks.
+      const hits = lines.filter((l) => at >= l.a && at <= l.end);
+      const line = (isUp() ? hits[0] : hits[hits.length - 1]) || lines[lines.length - 1];
+      return toEnd ? { off: base + line.end, up: line.soft } : { off: base + line.a, up: false };
+    }
+    // Not painted (another slide, a detached shape): the paragraph bounds.
     let lo = offset;
     while (lo > 0 && cps[lo - 1] !== "\n") lo--;
     let hi = offset;
     while (hi < cps.length && cps[hi] !== "\n") hi++;
-    const shapeEl = shapeElOf(shapeId);
-    const here = shapeEl && topAt(shapeEl, offset);
-    if (here == null) return toEnd ? hi : lo;
-    // Narrow the paragraph to the wrapped line holding the caret.
-    const sameLine = (k) => {
-      const t = topAt(shapeEl, k);
-      return t != null && Math.abs(t - here) < 2;
-    };
-    if (toEnd) {
-      let k = offset;
-      while (k < hi && sameLine(k + 1)) k++;
-      return k;
-    }
-    let k = offset;
-    while (k > lo && sameLine(k - 1)) k--;
-    return k;
+    return { off: toEnd ? hi : lo, up: false };
+  };
+
+  /** Caret rect at the END of the glyph before `offset`: where an End on a wrapped line draws the caret. */
+  const upRect = (shapeEl, offset) => {
+    const pos = offset > 0 && shapeToDomPos(shapeEl, offset);
+    if (!pos || !pos.node || pos.node.nodeType !== 3 || !pos.utf16Off) return null;
+    const lead = pos.utf16Off > 1 && /[\udc00-\udfff]/.test(pos.node.data[pos.utf16Off - 1]) ? 2 : 1;
+    const rg = document.createRange();
+    rg.setStart(pos.node, pos.utf16Off - lead);
+    rg.setEnd(pos.node, pos.utf16Off);
+    const r = [...rg.getClientRects()].filter((q) => q.height > 0).pop();
+    return r ? { x: r.right, top: r.top, h: r.height } : null;
   };
 
   /** Sticky x of repeated Up/Down presses: valid while the caret still sits where the last line move put it. */
@@ -464,12 +535,16 @@ export function attach(el) {
         // An empty paragraph holds the caret on its own line: its placeholder line box.
         const b = p.para.getBoundingClientRect();
         if (b.height > 0) r = { x: b.left, top: b.top };
+      } else if (p && k === p.base + p.len && p.atoms[p.atoms.length - 1].br && eolOf(p.para)) {
+        // After a trailing line break: the empty line the painter draws there.
+        const b = eolOf(p.para).getBoundingClientRect();
+        if (b.height > 0) r = { x: b.left, top: b.top };
       } else if (p) {
         let o = p.base;
         const br = p.atoms.find((a) => { const hit = a.br && o === k; o += cpLen(a.firstChild.data); return hit; });
         const b = br && br.el.getBoundingClientRect();
         if (b && b.height > 0) {
-          // The caret before a line break ends its line (the painted DOM has no empty line after a trailing break).
+          // The caret before a line break ends its line.
           r = { x: b.left, top: b.top };
         } else {
           // The DOM position of k within this paragraph's atoms (as shapeToDomPos, without rescanning the whole body).
@@ -500,7 +575,8 @@ export function attach(el) {
       cache.set(k, r);
       return r;
     };
-    const here = pt(offset);
+    const atLineEnd = isUp() && caret.offset === offset ? upRect(shapeEl, offset) : null; // End on a wrapped line
+    const here = atLineEnd ? { x: atLineEnd.x, top: atLineEnd.top } : pt(offset);
     if (!here) return down ? n : 0;
     // Only the lines next to the caret are measured: walk to the first offset on another line, then across that line.
     const step = down ? 1 : -1;
@@ -577,8 +653,16 @@ export function attach(el) {
     const empty = emptyParaAt(shapeEl, caret.offset);
     const afterMarker = empty && markerCaret(empty);
     if (afterMarker) return afterMarker;
+    // End on a wrapped line: drawn at the end of that line, though the offset is also the next line's start.
+    const up = isUp() && upRect(shapeEl, caret.offset);
+    if (up) return up;
     const pos = shapeToDomPos(shapeEl, caret.offset);
     if (!pos) return shapeEl.localName === "td" ? emptyCellCaret(shapeEl) : promptCaretRect(caret.shapeId);
+    if (pos.eol) {
+      // After a trailing line break: the empty line the painter draws there.
+      const b = pos.eol.getBoundingClientRect();
+      return b.height > 0 ? { x: b.left, top: b.top, h: b.height } : null;
+    }
     try {
       const r = document.createRange();
       r.setStart(pos.node, pos.utf16Off);
@@ -821,7 +905,9 @@ export function attach(el) {
     if (r && r.k) {
       caretK = r.k;
       const [sid, off] = r.k;
+      const up = isUp() && caret.shapeId === sid && caret.offset === off; // the engine confirms the offset End asked for
       caret = { shapeId: sid, offset: off };
+      if (up) upAt = caret;
       updateSel();
       drawHighlights();
       place(true);
@@ -1442,6 +1528,7 @@ export function attach(el) {
       if (!caret) return;
       const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
       let newOff;
+      let newUp = false; // the new caret sits at the end of a wrapped line (see `upAt`)
       if (word && isArrow) {
         newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
       } else if (vert) {
@@ -1457,14 +1544,17 @@ export function attach(el) {
           newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
         }
       } else {
-        newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
+        ({ off: newOff, up: newUp } = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey));
       }
+      const wasUp = isUp();
+      const sameSpot = newOff === caret.offset && newUp === wasUp; // End twice on a wrapped line is the second press
 
       if (e.shiftKey) {
         // Shift+nav: extend selection
         if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
-        if (newOff !== caret.offset) {
+        if (!sameSpot) {
           caret = { shapeId: caret.shapeId, offset: newOff };
+          upAt = newUp ? caret : null;
           void syncModel(caret);
           updateSel(); drawHighlights(); place(true);
         }
@@ -1472,8 +1562,9 @@ export function attach(el) {
         // Plain nav: move caret, clear selection
         const hadSel = !!anchor;
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-        if (newOff !== caret.offset || hadSel) {
+        if (!sameSpot || hadSel) {
           caret = { shapeId: caret.shapeId, offset: newOff };
+          upAt = newUp ? caret : null;
           void syncModel(caret);
           place(true);
         }

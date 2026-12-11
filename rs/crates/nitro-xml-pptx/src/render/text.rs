@@ -1027,6 +1027,12 @@ fn paint_rich_paragraphs<I: StringIntern>(
                     following,
                 );
             }
+            // A paragraph that ends in a line break has an empty line after it, as PowerPoint draws; HTML draws none
+            // after a trailing `<br>`, so a second one is the empty line. It is no text: the caret layer skips it.
+            if trimmed_runs.last().is_some_and(|r| r.line_break) {
+                let eol = create_child(ctx, para, "br");
+                set_attr(ctx, eol, "data-pptx-eol", "");
+            }
         }
     }
 }
@@ -2831,5 +2837,45 @@ mod tests {
             Some("rotate(30deg) scaleX(-1) scaleY(-1)")
         );
         assert_eq!(super::container_transform(Some(0.0), false, false), None);
+    }
+
+    #[test]
+    fn catches_a_trailing_line_break_painting_no_empty_line_after_it() {
+        // Catches: a paragraph ending in `a:br` (#1113) painting `Four<br>` only, which HTML draws as one line, so the
+        // next paragraph moves up and the empty line PowerPoint shows (and the caret sits on) is missing; and the
+        // empty-line marker being added to a paragraph whose break is mid-text.
+        let paint = |body: &str| {
+            let xml = format!(
+                r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr/>{body}</p:txBody>"#
+            );
+            let doc = nitro_xml_opc::xml::parse_xml_str(&xml).expect("xml");
+            let paras = crate::text_layout::parse_text_paint_paragraphs(&doc.root);
+            paint_with(TextBodyPaint {
+                text_color: None,
+                font_size_px: Some(16.0),
+                font_family: None,
+                font_bold: false,
+                font_italic: false,
+                font_kern_hundredths: None,
+                text_caps: None,
+                text_stroke_width_px: None,
+                text_stroke_color: None,
+                layout: None,
+                paragraphs: Some(&paras),
+                text_shadow: None,
+                geom_rect_padding: TextBodyRectPadding::default(),
+                presentation_kinsoku: false,
+                body_box_height_px: None,
+                text_warp_preset: None,
+                text_warp_adj: None,
+                text_warp_adj2: None,
+                compat_line_spacing: false,
+            })
+        };
+        let marked = |i: &Intern| i.0.iter().any(|s| s == "data-pptx-eol");
+        let trailing = paint("<a:p><a:r><a:t>Four</a:t></a:r><a:br/></a:p>");
+        assert!(marked(&trailing), "no empty line after a trailing break");
+        let inner = paint("<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>");
+        assert!(!marked(&inner), "a break between runs is no trailing one");
     }
 }

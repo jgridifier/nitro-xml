@@ -496,6 +496,7 @@ mod tests {
             fill_image_rot_with_shape: None,
             empty_placeholder: false,
             custom_prompt: None,
+            lock_aspect: None,
         }
     }
 

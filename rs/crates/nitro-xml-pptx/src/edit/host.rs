@@ -130,6 +130,8 @@ pub struct GeometryPatch {
     /// `a:xfrm/@flipH` / `@flipV`. A line's end-point drag sets both with its frame.
     pub flip_horizontal: Option<bool>,
     pub flip_vertical: Option<bool>,
+    /// `noChangeAspect` on the shape's locks (Format > Size > Lock aspect ratio).
+    pub lock_aspect: Option<bool>,
 }
 
 /// Fields merged into `textStyle`. `None` means leave the current value.
@@ -256,6 +258,10 @@ pub struct EditableElement {
     pub flip_horizontal: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flip_vertical: bool,
+    /// `noChangeAspect` of the shape's locks: `Some` once the file or an edit states it, `None` when it never was
+    /// (a picture then counts as locked, anything else as free: see [`EditableElement::aspect_locked`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect: Option<bool>,
     /// An explicit geometry edit must materialize an inherited transform on save.
     #[serde(default)]
     pub geometry_dirty: bool,
@@ -410,6 +416,7 @@ impl EditableElement {
             rotation: 0.0,
             flip_horizontal: false,
             flip_vertical: false,
+            lock_aspect: None,
             geometry_dirty: false,
             inherit_geometry: false,
             x_emu: None,
@@ -446,6 +453,12 @@ impl EditableElement {
             image: None,
             para_src: Vec::new(),
         }
+    }
+
+    /// Whether resizing keeps this shape's proportions: what its locks say, and a picture with no statement is locked
+    /// (PowerPoint inserts pictures with the lock on).
+    pub fn aspect_locked(&self) -> bool {
+        self.lock_aspect.unwrap_or(self.type_ == "picture")
     }
 
     /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`).
@@ -711,6 +724,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         rotation: el.rotation.unwrap_or(0.0),
         flip_horizontal: el.flip_horizontal,
         flip_vertical: el.flip_vertical,
+        lock_aspect: el.lock_aspect,
         geometry_dirty: false,
         inherit_geometry: false,
         x_emu: el.x_emu,
@@ -979,6 +993,9 @@ impl PptxHost {
         );
         el.flip_horizontal = patch.flip_horizontal.unwrap_or(el.flip_horizontal);
         el.flip_vertical = patch.flip_vertical.unwrap_or(el.flip_vertical);
+        if patch.lock_aspect.is_some() {
+            el.lock_aspect = patch.lock_aspect;
+        }
         self.touch(slide_index)
     }
 
@@ -1198,6 +1215,8 @@ impl PptxHost {
             }
             let mut el = EditableElement::blank(id, "picture");
             el.set_box(x, y, width, height, 0.0);
+            // PowerPoint inserts a picture with its aspect ratio locked.
+            el.lock_aspect = Some(true);
             el.image = Some(super::picture::PictureData {
                 format: info.format,
                 bytes: bytes.to_vec(),

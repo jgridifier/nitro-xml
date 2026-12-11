@@ -992,6 +992,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     rotation: arg_f64_opt(args, "rotation"),
                     flip_horizontal,
                     flip_vertical,
+                    lock_aspect: None,
                 },
             )
             .map_err(map_err)?;

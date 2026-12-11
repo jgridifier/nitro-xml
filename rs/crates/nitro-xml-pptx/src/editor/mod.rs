@@ -3,6 +3,7 @@
 
 pub mod align;
 mod commands;
+pub mod format;
 pub mod guides;
 mod ribbon;
 mod selection;

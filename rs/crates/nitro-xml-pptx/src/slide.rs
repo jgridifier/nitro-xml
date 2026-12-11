@@ -318,6 +318,10 @@ pub struct DumpElement {
     /// The layout placeholder's own prompt text (`p:ph/@hasCustomPrompt`), when it defines one.
     #[serde(skip)]
     pub custom_prompt: Option<String>,
+    /// `noChangeAspect` of the shape's locks (`a:spLocks`, `a:picLocks`, `a:cxnSpLocks`, `a:graphicFrameLocks`): `Some`
+    /// when the file states it, `None` when it does not (editor model only, never part of a dump).
+    #[serde(skip)]
+    pub lock_aspect: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -626,7 +630,7 @@ fn parse_sp_tree_child<'a>(
         .entry(local.to_owned())
         .or_insert_with(|| children_local(sp_tree, local, ns::P));
     let node = nodes.get(entry.index_in_type)?;
-    match local {
+    let outcome = match local {
         "sp" => {
             if options.skip_placeholders {
                 let ph = child_path(node, &[("nvSpPr", ns::P), ("nvPr", ns::P), ("ph", ns::P)]);
@@ -694,7 +698,15 @@ fn parse_sp_tree_child<'a>(
         )
         .map(SpTreeParseOutcome::Element),
         _ => None,
-    }
+    };
+    // The aspect lock is read off the node whatever kind of shape it is.
+    Some(match outcome? {
+        SpTreeParseOutcome::Element(mut el) => {
+            el.lock_aspect = aspect_lock_of(node);
+            SpTreeParseOutcome::Element(el)
+        }
+        other => other,
+    })
 }
 
 fn picture_is_media(pic: &Element) -> bool {
@@ -2168,7 +2180,26 @@ fn build_dump(
         fill_image_rot_with_shape: extras.fill_image_rot_with_shape,
         empty_placeholder: false,
         custom_prompt: None,
+        lock_aspect: None,
     })
+}
+
+/// The `noChangeAspect` a top-level shape node states on its locks element (`p:nvSpPr/p:cNvSpPr/a:spLocks` and the
+/// picture, connector and graphic frame equivalents). `None` when the file does not say.
+pub(crate) fn aspect_lock_of(node: &Element) -> Option<bool> {
+    let (nv, c_nv, locks) = match node.local.as_str() {
+        "sp" => ("nvSpPr", "cNvSpPr", "spLocks"),
+        "pic" => ("nvPicPr", "cNvPicPr", "picLocks"),
+        "cxnSp" => ("nvCxnSpPr", "cNvCxnSpPr", "cxnSpLocks"),
+        "graphicFrame" => ("nvGraphicFramePr", "cNvGraphicFramePr", "graphicFrameLocks"),
+        _ => return None,
+    };
+    let locks = child_path(node, &[(nv, ns::P), (c_nv, ns::P), (locks, ns::A)])?;
+    match attr(locks, "noChangeAspect")? {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
 }
 
 type XfrmBox = (

@@ -11563,7 +11563,35 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 23,
+      "comparable": 23,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 2.7549999952316284,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 1507328,
+      "geomeanRatioVsReference": 0.24545857294934018,
+      "sharedWithReference": 23,
+      "winsVsReference": 23,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 7,
+      "comparable": 7,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 33.55000001192093,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 13041664,
+      "geomeanRatioVsReference": 0.275197517635619,
+      "sharedWithReference": 7,
+      "winsVsReference": 7,
+      "lossesVsReference": 0
+     }
+    }
    },
    "upstream-ts": {
     "status": "entered",
@@ -11580,7 +11608,35 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 23,
+      "comparable": 23,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 12.950000017881393,
+      "medianHeapGrowthBytes": 3017374,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 7,
+      "comparable": 7,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 101.2800000011921,
+      "medianHeapGrowthBytes": 18928684,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     }
+    }
    },
    "sheetjs": {
     "status": "entered",
@@ -11597,7 +11653,35 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 23,
+      "comparable": 23,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 3.185000002384186,
+      "medianHeapGrowthBytes": 818598,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.30229900254488773,
+      "sharedWithReference": 23,
+      "winsVsReference": 23,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 7,
+      "comparable": 7,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 71.12999999523163,
+      "medianHeapGrowthBytes": 15122018,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.5302025663103306,
+      "sharedWithReference": 7,
+      "winsVsReference": 7,
+      "lossesVsReference": 0
+     }
+    }
    },
    "exceljs": {
     "status": "entered",
@@ -11640,7 +11724,35 @@
       "file": "poi-dataValidationTableRange.xlsx",
       "error": "TypeError: Cannot set properties of undefined (setting 'filterButton')"
      }
-    ]
+    ],
+    "byTier": {
+     "S": {
+      "files": 23,
+      "comparable": 23,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 96.50999999046326,
+      "medianHeapGrowthBytes": 1937166,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 7.331502886489973,
+      "sharedWithReference": 23,
+      "winsVsReference": 0,
+      "lossesVsReference": 23
+     },
+     "M": {
+      "files": 7,
+      "comparable": 3,
+      "notComparable": 1,
+      "errors": 3,
+      "medianOfMediansMs": 248.37999999523163,
+      "medianHeapGrowthBytes": 25565418,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1.5956013157728286,
+      "sharedWithReference": 3,
+      "winsVsReference": 1,
+      "lossesVsReference": 2
+     }
+    }
    },
    "calamine": {
     "status": "entered",
@@ -11670,7 +11782,35 @@
       }
      }
     ],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 23,
+      "comparable": 23,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 0.699999988079071,
+      "medianHeapGrowthBytes": 784,
+      "medianWasmMemoryBytes": 1572864,
+      "geomeanRatioVsReference": 0.061547949221337904,
+      "sharedWithReference": 23,
+      "winsVsReference": 23,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 7,
+      "comparable": 6,
+      "notComparable": 1,
+      "errors": 0,
+      "medianOfMediansMs": 11.740000009536743,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 3375104,
+      "geomeanRatioVsReference": 0.10117001350431648,
+      "sharedWithReference": 6,
+      "winsVsReference": 6,
+      "lossesVsReference": 0
+     }
+    }
    },
    "umya-spreadsheet": {
     "status": "entered",
@@ -11692,7 +11832,35 @@
       "file": "poi-57181.xlsm",
       "error": "RuntimeError: unreachable"
      }
-    ]
+    ],
+    "byTier": {
+     "S": {
+      "files": 23,
+      "comparable": 23,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 3.395000010728836,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 3276800,
+      "geomeanRatioVsReference": 0.29010475749325315,
+      "sharedWithReference": 23,
+      "winsVsReference": 23,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 7,
+      "comparable": 6,
+      "notComparable": 0,
+      "errors": 1,
+      "medianOfMediansMs": 51.39000000059605,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 39452672,
+      "geomeanRatioVsReference": 0.41670810650967854,
+      "sharedWithReference": 6,
+      "winsVsReference": 6,
+      "lossesVsReference": 0
+     }
+    }
    },
    "libreoffice-wasm": {
     "status": "not entered",
@@ -11715,7 +11883,35 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 25,
+      "comparable": 25,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 2.9850000143051147,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 1507328,
+      "geomeanRatioVsReference": 0.20438688273078645,
+      "sharedWithReference": 25,
+      "winsVsReference": 25,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 5,
+      "comparable": 5,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 3.800000011920929,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 1769472,
+      "geomeanRatioVsReference": 0.15866110176079182,
+      "sharedWithReference": 5,
+      "winsVsReference": 5,
+      "lossesVsReference": 0
+     }
+    }
    },
    "upstream-ts": {
     "status": "entered",
@@ -11732,7 +11928,35 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 25,
+      "comparable": 25,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 15.465000003576279,
+      "medianHeapGrowthBytes": 4425675,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 5,
+      "comparable": 5,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 26.009999990463257,
+      "medianHeapGrowthBytes": 2580814,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     }
+    }
    },
    "docx-preview": {
     "status": "entered",
@@ -11835,7 +12059,35 @@
       }
      }
     ],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 25,
+      "comparable": 20,
+      "notComparable": 5,
+      "errors": 0,
+      "medianOfMediansMs": 5.41499999165535,
+      "medianHeapGrowthBytes": 804291.5,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.4247692162138948,
+      "sharedWithReference": 20,
+      "winsVsReference": 20,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 5,
+      "comparable": 5,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 7.484999984502792,
+      "medianHeapGrowthBytes": 1091648,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.3145549759298637,
+      "sharedWithReference": 5,
+      "winsVsReference": 5,
+      "lossesVsReference": 0
+     }
+    }
    },
    "mammoth": {
     "status": "entered",
@@ -12001,7 +12253,35 @@
       }
      }
     ],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 25,
+      "comparable": 18,
+      "notComparable": 7,
+      "errors": 0,
+      "medianOfMediansMs": 88.91249997913837,
+      "medianHeapGrowthBytes": 1352780.5,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 6.91012496749756,
+      "sharedWithReference": 18,
+      "winsVsReference": 0,
+      "lossesVsReference": 18
+     },
+     "M": {
+      "files": 5,
+      "comparable": 3,
+      "notComparable": 2,
+      "errors": 0,
+      "medianOfMediansMs": 106.26000002026558,
+      "medianHeapGrowthBytes": 1691860,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 4.626651742033415,
+      "sharedWithReference": 3,
+      "winsVsReference": 0,
+      "lossesVsReference": 3
+     }
+    }
    },
    "docx-rs": {
     "status": "entered",
@@ -12116,7 +12396,35 @@
       }
      }
     ],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 25,
+      "comparable": 19,
+      "notComparable": 6,
+      "errors": 0,
+      "medianOfMediansMs": 0.9350000023841858,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 1572864,
+      "geomeanRatioVsReference": 0.08368855821451554,
+      "sharedWithReference": 19,
+      "winsVsReference": 19,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 5,
+      "comparable": 5,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 2.070000022649765,
+      "medianHeapGrowthBytes": 784,
+      "medianWasmMemoryBytes": 1835008,
+      "geomeanRatioVsReference": 0.0727822897911274,
+      "sharedWithReference": 5,
+      "winsVsReference": 5,
+      "lossesVsReference": 0
+     }
+    }
    },
    "betteroffice-docx": {
     "status": "entered",
@@ -12282,7 +12590,35 @@
       }
      }
     ],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 25,
+      "comparable": 16,
+      "notComparable": 9,
+      "errors": 0,
+      "medianOfMediansMs": 1.969999998807907,
+      "medianHeapGrowthBytes": 85609,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.17111830083671092,
+      "sharedWithReference": 16,
+      "winsVsReference": 16,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 5,
+      "comparable": 5,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 7.144999980926514,
+      "medianHeapGrowthBytes": 774348,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.25518807394282117,
+      "sharedWithReference": 5,
+      "winsVsReference": 5,
+      "lossesVsReference": 0
+     }
+    }
    },
    "libreoffice-wasm": {
     "status": "not entered",
@@ -12305,7 +12641,48 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 10,
+      "comparable": 10,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 3.372500002384186,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 1966080,
+      "geomeanRatioVsReference": 0.07528369358097489,
+      "sharedWithReference": 10,
+      "winsVsReference": 10,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 19,
+      "comparable": 19,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 6.840000003576279,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 2883584,
+      "geomeanRatioVsReference": 0.09628346304355585,
+      "sharedWithReference": 19,
+      "winsVsReference": 19,
+      "lossesVsReference": 0
+     },
+     "L": {
+      "files": 1,
+      "comparable": 1,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 12.844999998807907,
+      "medianHeapGrowthBytes": 6068,
+      "medianWasmMemoryBytes": 4521984,
+      "geomeanRatioVsReference": 0.05552553655237887,
+      "sharedWithReference": 1,
+      "winsVsReference": 1,
+      "lossesVsReference": 0
+     }
+    }
    },
    "upstream-ts": {
     "status": "entered",
@@ -12322,7 +12699,48 @@
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": []
+    "errorFiles": [],
+    "byTier": {
+     "S": {
+      "files": 10,
+      "comparable": 10,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 44.037499994039536,
+      "medianHeapGrowthBytes": 5126721.5,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 19,
+      "comparable": 19,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 81.64499998092651,
+      "medianHeapGrowthBytes": 13081313,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     },
+     "L": {
+      "files": 1,
+      "comparable": 1,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 231.33500000834465,
+      "medianHeapGrowthBytes": 50146844,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 1,
+      "sharedWithReference": 0,
+      "winsVsReference": 0,
+      "lossesVsReference": 0
+     }
+    }
    },
    "pptxjs": {
     "status": "entered",
@@ -12424,7 +12842,48 @@
       "file": "poi-customGeo.pptx",
       "error": "TypeError: Cannot read properties of undefined (reading 'order') (page error: Cannot read properties of undefined (reading 'order'))"
      }
-    ]
+    ],
+    "byTier": {
+     "S": {
+      "files": 10,
+      "comparable": 8,
+      "notComparable": 2,
+      "errors": 0,
+      "medianOfMediansMs": 8.004999995231628,
+      "medianHeapGrowthBytes": 2048361.5,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.22267389306678026,
+      "sharedWithReference": 8,
+      "winsVsReference": 8,
+      "lossesVsReference": 0
+     },
+     "M": {
+      "files": 19,
+      "comparable": 14,
+      "notComparable": 4,
+      "errors": 1,
+      "medianOfMediansMs": 24.657499998807907,
+      "medianHeapGrowthBytes": 5668224,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.390431812362817,
+      "sharedWithReference": 14,
+      "winsVsReference": 14,
+      "lossesVsReference": 0
+     },
+     "L": {
+      "files": 1,
+      "comparable": 1,
+      "notComparable": 0,
+      "errors": 0,
+      "medianOfMediansMs": 86.81999999284744,
+      "medianHeapGrowthBytes": 21760144,
+      "medianWasmMemoryBytes": null,
+      "geomeanRatioVsReference": 0.3752998897257903,
+      "sharedWithReference": 1,
+      "winsVsReference": 1,
+      "lossesVsReference": 0
+     }
+    }
    },
    "libreoffice-wasm": {
     "status": "not entered",

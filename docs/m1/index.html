@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M1 report · Nitro XML</title>
+<meta name="description" content="Milestone 1 (viewer) report for Nitro XML: what M1 set out to do, what shipped, formats and features coverage, quality gates, WASM vs TS performance, known limits and what's next.">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
+</head>
+<body class="site">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-hd"><div class="wrap">
+  <a class="brand" href="../"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" style="fill:var(--accent)"/><path d="M9 20V8l10 12V8" fill="none" style="stroke:var(--accent-ink)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Nitro XML</a>
+  <nav aria-label="Site">
+    <a href="../demo/">Demos</a>
+    <a href="https://github.com/jgridifier/nitro-xml/tree/main/docs">Docs</a>
+    <a href="../benchmarks/">Benchmarks</a>
+    <a href="../plan/">Plan</a>
+    <a href="https://github.com/jgridifier/nitro-xml">GitHub</a>
+  </nav>
+    <button class="theme-btn" type="button" aria-label="Toggle dark theme" title="Toggle light / dark theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+</div></header>
+<main id="main" class="page">
+<p class="eyebrow">Milestone report · draft</p>
+<h1 id="m1-report">Nitro XML M1 report: the viewer milestone</h1>
+<p class="page-meta">Draft skeleton for <a href="https://github.com/jgridifier/nitro-xml/issues/1143">#1143</a> · <a href="https://github.com/jgridifier/nitro-xml">Repo</a> · <a href="https://github.com/users/jgridifier/projects/2">Board</a> · <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/PRODUCT_SPEC.md">Product spec (gates)</a> · <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">M1 gate record (docs/M1-REPORT.md)</a> · <a href="../benchmarks/">Benchmarks</a> · <a href="../perf/">Perf dashboard</a></p>
+<div class="plan-layout">
+<nav class="toc" aria-label="Contents"><strong>Contents</strong><ol>
+<li><a href="#summary">Summary</a></li>
+<li><a href="#what-shipped">What shipped</a></li>
+<li><a href="#coverage">Formats and features coverage</a></li>
+<li><a href="#quality-gates">Quality gates</a></li>
+<li><a href="#wasm-vs-ts">WASM vs TS performance</a></li>
+<li><a href="#known-limits">Known limits / open issues</a></li>
+<li><a href="#whats-next">What's next</a></li>
+</ol></nav>
+<div class="plan-body">
+
+<blockquote><p><strong>Draft.</strong> This is the skeleton of the public M1 report. Cells marked <strong>TBD</strong> have not been verified for this page yet. The WASM vs TS section is a placeholder until <a href="https://github.com/jgridifier/nitro-xml/issues/1057">#1057</a> has real same-host pairs.</p></blockquote>
+
+<h2 id="summary">1. Summary</h2>
+<p><strong>What M1 set out to do.</strong> M1 is the viewer milestone (<a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/PRODUCT_SPEC.md">PRODUCT_SPEC.md</a> §2): Stages 0–2 (scaffolding, perf baseline, shared OPC), R0 (the renderer port record, <a href="https://github.com/jgridifier/nitro-xml/issues/33">#33</a>), then the Excel (3), Word (4) and PowerPoint (5) viewers, the Rust viewer shell (6) and hardening (7). Stage 7, <a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a>, is the M1 gate. Its definition of done is: fuzzing clean (1 CPU-hour per target), crash recovery tested, memory ceiling enforced, and the M1 report published.</p>
+<p>Everything that ships is Rust/WASM. The upstream TypeScript engine is used only in tests and benchmarks, as the correctness oracle, pixel reference and perf baseline. It is never shipped, and there is no runtime fallback (<a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/PRODUCT_SPEC.md">PRODUCT_SPEC.md</a> §1, decision D3 in the <a href="https://github.com/jgridifier/nitro-xml/blob/main/README.md">README</a>).</p>
+<p>The engineering gate record is <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">docs/M1-REPORT.md</a> (last status table dated 2026-11-10). This page links to it instead of repeating its numbers.</p>
+
+<div class="tw"><table>
+<thead><tr><th>M1 criterion</th><th>Source</th><th>Status</th><th>Evidence</th></tr></thead>
+<tbody>
+<tr><td>Fuzzing clean: 1 CPU-hour per target</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a></td><td><strong>Open finding</strong></td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/fuzz-report-2026-11.md">Fuzz report, Nov 2026</a>: 9 of 10 targets reached 1 CPU-hour with no open crashes. <code>docx_load</code> has an open memory finding at the 1 GiB limit, tracked in <a href="https://github.com/jgridifier/nitro-xml/issues/1148">#1148</a>.</td></tr>
+<tr><td>Crash recovery tested (viewer and editor)</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a></td><td>Recorded as done (2026-11-10)</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">M1 gate record</a> §2 and §10; the CI <code>crash-recovery</code> job passed on main <code>ae2fe97</code> (<a href="https://github.com/jgridifier/nitro-xml/actions/runs/48027907585">run</a>).</td></tr>
+<tr><td>Memory / package ceiling enforced, with a graceful error</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/268">#268</a></td><td>Recorded as done (2026-11-10)</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">M1 gate record</a> §3 and §10.</td></tr>
+<tr><td>Visual parity against the TS reference on the hard corpus; unsupported-content rate 0</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/PRODUCT_SPEC.md">PRODUCT_SPEC.md</a> §5</td><td>Recorded as PASS (2026-11-10)</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">M1 gate record</a> §1; the CI <code>parity</code> job passed on main <code>ae2fe97</code> (<a href="https://github.com/jgridifier/nitro-xml/actions/runs/48027907585">run</a>).</td></tr>
+<tr><td>WASM beats TS at every tier (S, M, L, XL), every format, at 1× and 4× CPU</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/PRODUCT_SPEC.md">PRODUCT_SPEC.md</a> §5</td><td><strong>Not yet measured</strong> on the public benchmarks page</td><td><a href="../benchmarks/">/benchmarks/</a> (data as of 2026-11-06); <a href="https://github.com/jgridifier/nitro-xml/issues/1057">#1057</a>. The <code>perf-beats-ts</code> gate runs in report mode, so a green job does not mean every cell passed.</td></tr>
+<tr><td>M1 report published</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a></td><td>Gate record in the repo; this public page is a draft</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">docs/M1-REPORT.md</a>; <a href="https://github.com/jgridifier/nitro-xml/issues/1143">#1143</a>.</td></tr>
+<tr><td>Public scoreboard dashboard and benchmark report</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/9">#9</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/495">#495</a></td><td>Pages are live; both issues are open</td><td><a href="../perf/">/perf/</a> (<a href="https://github.com/jgridifier/nitro-xml/issues/9">#9</a>), <a href="../benchmarks/">/benchmarks/</a> (<a href="https://github.com/jgridifier/nitro-xml/issues/495">#495</a>, <a href="https://github.com/jgridifier/nitro-xml/pull/719">#719</a>).</td></tr>
+<tr><td><code>perf-beats-ts</code> switched to enforce; <code>crash-recovery</code> and <code>perf-beats-ts</code> added to required checks</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a></td><td>Open (Jared / Chief of Staff only)</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/M1-REPORT.md">M1 gate record</a> §9 and §10.</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="what-shipped">2. What shipped</h2>
+<p>From <a href="https://github.com/jgridifier/nitro-xml/blob/main/CHANGELOG.md">CHANGELOG.md</a> and the <a href="https://github.com/jgridifier/nitro-xml/releases">GitHub Releases</a>.</p>
+<ul>
+<li><strong><a href="https://github.com/jgridifier/nitro-xml/releases/tag/v0.1.0">0.1.0</a> (2026-11-16), E1 editing release.</strong> Browser viewing and editing of DOCX, XLSX and PPTX through Rust/WASM and the React <code>NitroViewer</code>, with host-owned persistence through <code>save()</code>; cell, format and sheet edits, paragraph, run and table edits, shape and slide edits; undo/redo; package size errors; macro parts kept opaque; worker crash recovery (<a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/releases/0.1.0.md">release notes</a>, <a href="https://github.com/jgridifier/nitro-xml/pull/507">#507</a>).</li>
+<li><strong><a href="https://github.com/jgridifier/nitro-xml/releases/tag/v0.2.0">0.2.0</a> (2026-11-22), host-API release.</strong> The seven host-embedding blockers <a href="https://github.com/jgridifier/nitro-xml/issues/561">#561</a>–<a href="https://github.com/jgridifier/nitro-xml/issues/567">#567</a>, tracked in <a href="https://github.com/jgridifier/nitro-xml/issues/575">#575</a>: <code>getSelection()</code>, the <code>nitro-change</code> dirty event, position capture and open-at-position, in-place <code>reload()</code>, live read-only toggling, fonts without Google, and no focus steal on open. The docx repaint-after-edit fix (<a href="https://github.com/jgridifier/nitro-xml/issues/593">#593</a>).</li>
+<li><strong><a href="https://github.com/jgridifier/nitro-xml/releases/tag/v0.4.0">0.4.0</a> (2026-12-07).</strong> It includes the 0.3.0 changes; 0.3.0 was tagged on Dec 3 but never published. View mode for embedding (<a href="https://github.com/jgridifier/nitro-xml/issues/935">#935</a>); Extension API v1 (<a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/extension-api.md">docs/extension-api.md</a>); new wrappers <code>@nitro-xml/vue</code>, <code>@nitro-xml/angular</code> and <code>@nitro-xml/svelte</code>, the <code>@nitro-xml/node</code> save receiver and the Python wheel; Excel, Word and PowerPoint editing features; real text-range selection in Word and PowerPoint text boxes (<a href="https://github.com/jgridifier/nitro-xml/issues/561">#561</a>). Breaking: the <code>nitro-hyperlink</code> event detail changed (<a href="https://github.com/jgridifier/nitro-xml/issues/573">#573</a>).</li>
+</ul>
+<h3 id="nine-495">What <a href="https://github.com/jgridifier/nitro-xml/issues/9">#9</a> and <a href="https://github.com/jgridifier/nitro-xml/issues/495">#495</a> cover</h3>
+<ul>
+<li><strong><a href="https://github.com/jgridifier/nitro-xml/issues/9">#9</a>, public scoreboard dashboard on Pages.</strong> The <a href="../perf/">/perf/</a> dashboard reads <code>history.jsonl</code> and draws per-fixture median lines with a median-to-p95 band, with TS and WASM side by side. It has filters for format, tier, mode and CPU throttle, a bundle and binary size section, and links to the competitor races. <a href="https://github.com/jgridifier/nitro-xml/issues/9">#9</a> is still open.</li>
+<li><strong><a href="https://github.com/jgridifier/nitro-xml/issues/495">#495</a>, public benchmark report on Pages.</strong> The <a href="../benchmarks/">/benchmarks/</a> report (<a href="https://github.com/jgridifier/nitro-xml/pull/719">#719</a>) compares WASM with the TS baseline by format and tier, lists losses first, and labels unmeasured cells "not yet measured". It shows data as of 2026-11-06 and has no WASM run recorded yet. <a href="https://github.com/jgridifier/nitro-xml/issues/495">#495</a> is still open.</li>
+<li>Both are folded into this report by <a href="https://github.com/jgridifier/nitro-xml/issues/1143">#1143</a>. This page links to them rather than duplicating them.</li>
+</ul>
+
+<h2 id="coverage">3. Formats and features coverage</h2>
+<div class="tw"><table>
+<thead><tr><th>Area</th><th>Coverage</th><th>Source</th></tr></thead>
+<tbody>
+<tr><td>File formats</td><td>.docx, .xlsx and .pptx, plus their macro-enabled and template variants (.docm/.xlsm/.pptm, .dotx/.xltx/.potx, .dotm/.xltm/.potm). Macros never run; <code>vbaProject.bin</code> round-trips byte for byte. Legacy .doc/.xls/.ppt, encrypted files and other formats show an "unsupported format" message.</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/README.md">README</a>, decision D8 and non-goals</td></tr>
+<tr><td>Viewer modes</td><td><code>full</code> (Office-style ribbon and status bar), <code>embedded</code> (one compact toolbar), <code>view</code> (read-first viewer).</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/README.md">README</a>, <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/embedded-mode.md">embedded mode</a>, <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/view-mode.md">view mode</a></td></tr>
+<tr><td>Framework wrappers</td><td>Web component, React, Vue, Angular, Svelte; Node save receiver; Python bindings.</td><td><a href="https://github.com/jgridifier/nitro-xml/blob/main/CHANGELOG.md">CHANGELOG.md</a> 0.4.0</td></tr>
+<tr><td>Host API</td><td>Tier 1 blockers <a href="https://github.com/jgridifier/nitro-xml/issues/561">#561</a>–<a href="https://github.com/jgridifier/nitro-xml/issues/567">#567</a> are all ticked. Open nice-to-haves are listed in section 6.</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/575">#575</a></td></tr>
+<tr><td>Per-feature coverage</td><td>TBD. A per-format feature matrix will be added from the parity records.</td><td>TBD</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="quality-gates">4. Quality gates</h2>
+<p>CI jobs defined in <a href="https://github.com/jgridifier/nitro-xml/blob/main/.github/workflows/ci.yml">.github/workflows/ci.yml</a> and <a href="https://github.com/jgridifier/nitro-xml/blob/main/.github/workflows/perf.yml">.github/workflows/perf.yml</a>. Result column: the latest completed <code>ci</code> and <code>perf</code> runs on main <code>ae2fe97</code> (<a href="https://github.com/jgridifier/nitro-xml/actions/runs/48027907585">ci run</a>, <a href="https://github.com/jgridifier/nitro-xml/actions/runs/48027907452">perf run</a>).</p>
+<div class="tw"><table>
+<thead><tr><th>Job</th><th>What it checks</th><th>Result on main <code>ae2fe97</code></th></tr></thead>
+<tbody>
+<tr><td><code>rust</code>, <code>wasm</code></td><td>Rust workspace build and tests; WebAssembly build (<a href="https://github.com/jgridifier/nitro-xml/blob/main/scripts/ci/rust.sh">rust.sh</a>, <a href="https://github.com/jgridifier/nitro-xml/blob/main/scripts/ci/wasm.sh">wasm.sh</a>)</td><td>Passed</td></tr>
+<tr><td><code>parity</code></td><td>View-IR and visual parity against the TS reference</td><td>Passed</td></tr>
+<tr><td><code>roundtrip</code></td><td>Lossless open → save, with the Open XML SDK validator and LibreOffice</td><td>Passed</td></tr>
+<tr><td><code>edit-parity</code>, <code>undo-parity</code></td><td>Edit scripts and undo/redo against the TS editor</td><td>Passed</td></tr>
+<tr><td><code>selection-parity</code></td><td>Selection behaviour against the reference</td><td>Passed</td></tr>
+<tr><td><code>a11y</code>, <code>ime</code>, <code>bidi</code>, <code>spellcheck</code></td><td>Accessibility, input-method, bidirectional text and spellcheck gates</td><td>Passed</td></tr>
+<tr><td><code>crash-recovery</code></td><td>Crash injection and recovery (<a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a>)</td><td>Passed</td></tr>
+<tr><td><code>ship-check</code></td><td>No shipped package references the upstream TS engine</td><td>Passed</td></tr>
+<tr><td><code>licenses</code></td><td>Licence checks</td><td>Passed</td></tr>
+<tr><td><code>bundle-budget</code></td><td>Eager loader size budget (brotli)</td><td>Passed</td></tr>
+<tr><td><code>perf-gate</code></td><td>Perf regression against main</td><td>Passed</td></tr>
+<tr><td><code>perf-beats-ts</code> (xlsx, docx, pptx)</td><td>WASM vs TS gate, <strong>report mode</strong>: it measures and posts losses and exits 0</td><td>Passed (report mode)</td></tr>
+<tr><td><code>perf-record</code></td><td>Records perf history for the benchmarks page (main only)</td><td>Failed (<a href="https://github.com/jgridifier/nitro-xml/issues/1057">#1057</a>)</td></tr>
+<tr><td><code>scoreboard</code></td><td>Competitor scoreboard races (main only)</td><td>Failed (<a href="https://github.com/jgridifier/nitro-xml/issues/1062">#1062</a>)</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="wasm-vs-ts">5. WASM vs TS performance</h2>
+<p class="note">Not yet measured. Same-host WASM and TS pairs are pending <a href="https://github.com/jgridifier/nitro-xml/issues/1057">#1057</a>; this section will show losses first and is held for Head of Product sign-off.</p>
+<p class="muted">Rules for this section once pairs exist: only pairs where WASM and TS ran on the same host, on the same fixture bytes, both cold, with at least 10 runs each and a 95% CI on every row. If there are fewer runs, the row shows the real count and no CI. Losses are listed first. Sizes without a qualifying pair read "not yet measured". Rows taken at different CPU throttle levels are never compared. See <a href="../benchmarks/">/benchmarks/</a> and <a href="../perf/">/perf/</a>.</p>
+
+<h2 id="known-limits">6. Known limits / open issues</h2>
+<div class="tw"><table>
+<thead><tr><th>Item</th><th>Status</th><th>Issue</th></tr></thead>
+<tbody>
+<tr><td>No same-host WASM and TS pairs reach the benchmarks page: <code>perf-record</code> is cancelled or fails on main</td><td>Open</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/1057">#1057</a>, <a href="https://github.com/jgridifier/nitro-xml/pull/1058">#1058</a></td></tr>
+<tr><td><code>scoreboard</code> job red on main: the nitro-xlsx wasm32 shim</td><td>Open</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/1062">#1062</a></td></tr>
+<tr><td>Batch-review regression fixes: documented DOCX style test IDs (T2), stray e2e output PNGs and react dist drift (T5), public perf wording on the site and proposals page (T6)</td><td>Open</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/1063">#1063</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1066">#1066</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1067">#1067</a> (PRs <a href="https://github.com/jgridifier/nitro-xml/pull/1068">#1068</a>, <a href="https://github.com/jgridifier/nitro-xml/pull/1069">#1069</a>)</td></tr>
+<tr><td>Loader swallowed errors (T3, T4)</td><td>Open (see <a href="https://github.com/jgridifier/nitro-xml/issues/1093">week plan #1093</a> for the merged fixes in <a href="https://github.com/jgridifier/nitro-xml/pull/1128">#1128</a> and <a href="https://github.com/jgridifier/nitro-xml/pull/1130">#1130</a>)</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/1064">#1064</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1065">#1065</a></td></tr>
+<tr><td>Host-API browser checks red on main</td><td>Open</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/959">#959</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1132">#1132</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1133">#1133</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1134">#1134</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/1135">#1135</a></td></tr>
+<tr><td>docx editor caret paints on load before the editor has focus</td><td>Open</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/1071">#1071</a></td></tr>
+<tr><td>Host-API nice-to-haves: docx <code>scrollToText</code>, pptx inherited placeholder style, <code>save()</code> commits in-progress edits</td><td>Open</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/575">#575</a>: <a href="https://github.com/jgridifier/nitro-xml/issues/568">#568</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/569">#569</a>, <a href="https://github.com/jgridifier/nitro-xml/issues/572">#572</a></td></tr>
+<tr><td><code>docx_load</code> fuzz memory finding at the 1 GiB limit</td><td>Open finding</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/1148">#1148</a> (fix in progress in <a href="https://github.com/jgridifier/nitro-xml/pull/1149">#1149</a>); <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/fuzz-report-2026-11.md">Fuzz report, Nov 2026</a></td></tr>
+<tr><td>First-open peak-memory losses on xlsx S and docx S/M, accepted for M1 as a known compile floor and still published as losses</td><td>Accepted for M1</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/30#issuecomment-6341154384">Jared's decision on <a href="https://github.com/jgridifier/nitro-xml/issues/30">#30</a></a></td></tr>
+<tr><td>Word repaint after edit in multi-page documents</td><td>Fixed, closed 2026-11-30</td><td><a href="https://github.com/jgridifier/nitro-xml/issues/593">#593</a></td></tr>
+</tbody>
+</table></div>
+
+<h2 id="whats-next">7. What's next</h2>
+<ol>
+<li>Top of the queue: the batch-review regression fixes <a href="https://github.com/jgridifier/nitro-xml/issues/1062">#1062</a>–<a href="https://github.com/jgridifier/nitro-xml/issues/1067">#1067</a>.</li>
+<li><a href="https://github.com/jgridifier/nitro-xml/issues/1057">#1057</a>: one green <code>perf-record</code> run on main that writes same-host WASM and TS rows. The perf section of this page is filled from those pairs and held for Head of Product sign-off.</li>
+<li>Link this page from the site nav or the <a href="../plan/">plan page</a> (<a href="https://github.com/jgridifier/nitro-xml/issues/1143">#1143</a>).</li>
+<li>Fill the TBD cells in sections 1 and 3 from current evidence.</li>
+</ol>
+
+</div>
+</div>
+</main>
+<footer class="site-ft"><div class="wrap">
+  <span>Nitro XML</span>
+  <span data-stamp>Live build</span>
+  <span class="grow"></span>
+  <a href="https://github.com/jgridifier/nitro-xml/blob/main/LICENSE">MIT licence</a>
+  <a href="https://github.com/jgridifier/nitro-xml">Source on GitHub</a>
+</div></footer>
+</body>
+</html>

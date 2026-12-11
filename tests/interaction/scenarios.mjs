@@ -165,9 +165,9 @@ S('docx.list-buttons-toggle-and-convert', ['docx'], 'S2', 'Numbered list toggles
 	await click('Numbered list');
 	await click('Bulleted list');
 	const converted = await numPr('This sample document');
-	await docxLineAt(ctx, 'A faster first paint');
+	await docxLineAt(ctx, 'First paint for large workbooks');
 	await click('Bulleted list');
-	const bullet = await numPr('A faster first paint');
+	const bullet = await numPr('First paint for large workbooks');
 	const detail = `numbered=${JSON.stringify(on)}, again=${JSON.stringify(off)}, converted=${JSON.stringify(converted)}, bullet item after Bulleted=${JSON.stringify(bullet)}`;
 	return on?.num && !off?.num && converted?.num && bullet && !bullet.num && !bullet.style ? pass(detail) : fail(detail);
 });

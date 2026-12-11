@@ -224,7 +224,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-xlsx/src/drawing.rs` | `src/core/xlsx/read/drawing.ts` @ e66aaec | Spreadsheet drawing part (`xdr:wsDr`) → `DrawingObject` list (image/chart/unsupported); SmartArt deferred. |
 | `rs/crates/nitro-xml-xlsx/src/view/anchors.rs` | `src/core/xlsx/layout/anchors.ts` @ e66aaec | Two-cell / one-cell / absolute anchors → plane pixel boxes at metrics zoom. |
 | `rs/crates/nitro-xml-xlsx/src/view/units.rs` | `src/core/xlsx/layout/units.ts` @ e66aaec | Column/row pixel conversions; Rust `f64`/`i32` types. |
-| `rs/crates/nitro-xml-xlsx/src/view/axis_metrics.rs` | `src/core/xlsx/layout/axis-metrics.ts` @ e66aaec | Sparse axis metrics; same prefix-sum algorithm. |
+| `rs/crates/nitro-xml-xlsx/src/view/axis_metrics.rs` | `src/core/xlsx/layout/axis-metrics.ts` @ e66aaec | Sparse axis metrics; same prefix-sum algorithm. Rust additions: a hidden prefix (frozen panes) and one skipped span (print titles). |
 | `rs/crates/nitro-xml-xlsx/src/view/metrics.rs` | `src/core/xlsx/layout/metrics.ts` @ e66aaec | `createGridMetrics` over `ActiveWorksheet`. `dimension`, when set, extends `last_row` / `last_col` so a viewport-sized cell list does not shrink the grid. Changed 2026-12-07: `GridMetricsOptions.ignore_freeze` lets the print path lay out frozen-pane sheets as one unfrozen grid. |
 | `rs/crates/nitro-xml-xlsx/src/view/tint.rs` | `src/core/xlsx/layout/tint.ts` @ e66aaec | Excel HLS tint; local `parse_hex` instead of shared color crate. |
 | `rs/crates/nitro-xml-xlsx/src/view/colors.rs` | `src/core/xlsx/layout/colors.ts`, `src/core/chart/render/theme-palette.ts` @ e66aaec | `resolveColor` / `themeColor` / indexed palette. |

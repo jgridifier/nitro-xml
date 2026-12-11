@@ -11,7 +11,7 @@
 use serde_json::{json, Value};
 
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, WorkbookSlice};
-use crate::page_layout::{PageLayout, PRINT_AREA, PRINT_TITLES};
+use crate::page_layout::{read_title_spans, PageLayout, TitleSpans, PRINT_AREA, PRINT_TITLES};
 use crate::sheet_access::used_range;
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
@@ -59,6 +59,8 @@ pub struct PrintSetup {
     pub h_centered: bool,
     pub v_centered: bool,
     pub over_then_down: bool,
+    /// Rows and columns repeated on every page that starts beyond them (`_xlnm.Print_Titles`).
+    pub titles: TitleSpans,
     /// Things the file asks for that this print does not do, said out loud.
     pub notes: Vec<String>,
 }
@@ -238,6 +240,7 @@ pub fn print_setup(layout: &PageLayout) -> Result<PrintSetup, PrintError> {
         h_centered,
         v_centered,
         over_then_down,
+        titles: TitleSpans::default(),
         notes,
     })
 }
@@ -255,6 +258,10 @@ pub struct PrintPage {
     /// Offset of the grid from the paper's top-left corner.
     pub x: f64,
     pub y: f64,
+    /// The repeated title rows / columns this page starts with (before its own `row0` / `col0`); `None` when the page
+    /// starts at or inside them, or the sheet has none.
+    pub title_rows: Option<(u32, u32)>,
+    pub title_cols: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -268,11 +275,19 @@ pub struct PrintPlan {
 }
 
 /// Split `start..=end` into runs whose summed `size` fits `avail`; zero-size (hidden) indexes never
-/// open a run. A single index larger than `avail` gets a run of its own.
-fn split_axis(start: u32, end: u32, avail: i32, size: impl Fn(u32) -> i32) -> Vec<(u32, u32)> {
+/// open a run. A single index larger than `avail` gets a run of its own. A run that opens at index `i` leaves `reserve(i)`
+/// of the room to the repeated titles it will start with.
+fn split_axis(
+    start: u32,
+    end: u32,
+    avail: i32,
+    size: impl Fn(u32) -> i32,
+    reserve: impl Fn(u32) -> i32,
+) -> Vec<(u32, u32)> {
     let mut runs = Vec::new();
     let mut open: Option<(u32, u32)> = None;
     let mut used = 0;
+    let mut room = avail;
     for i in start..=end {
         let s = size(i);
         if s == 0 {
@@ -281,9 +296,12 @@ fn split_axis(start: u32, end: u32, avail: i32, size: impl Fn(u32) -> i32) -> Ve
             }
             continue;
         }
-        if open.is_some() && used + s > avail {
+        if open.is_some() && used + s > room {
             runs.extend(open.take());
             used = 0;
+        }
+        if open.is_none() {
+            room = avail - reserve(i);
         }
         let run = open.get_or_insert((i, i));
         run.1 = i;
@@ -390,12 +408,49 @@ pub fn plan(
                 "the headings leave no room on the paper",
             ));
         }
-        let col_runs = split_axis(range.start.col, range.end.col, cells_w, |c| {
-            metrics.col_width(c)
-        });
-        let row_runs = split_axis(range.start.row, range.end.row, cells_h, |r| {
-            metrics.row_height(r)
-        });
+        // A page that starts beyond the title rows (columns) opens with them, so they take their room off the page.
+        let title_h = setup
+            .titles
+            .rows
+            .map_or(0, |(a, b)| metrics.row_top(b + 1) - metrics.row_top(a));
+        let title_w = setup
+            .titles
+            .cols
+            .map_or(0, |(a, b)| metrics.col_left(b + 1) - metrics.col_left(a));
+        let repeats =
+            |titles: Option<(u32, u32)>, end: u32| titles.is_some_and(|(_, last)| end > last);
+        if repeats(setup.titles.rows, range.end.row) && title_h >= cells_h {
+            return Err(PrintError::new(
+                "print_titles_invalid",
+                "the rows to repeat at the top leave no room for any other row on the page",
+            ));
+        }
+        if repeats(setup.titles.cols, range.end.col) && title_w >= cells_w {
+            return Err(PrintError::new(
+                "print_titles_invalid",
+                "the columns to repeat at the left leave no room for any other column on the page",
+            ));
+        }
+        let col_runs = split_axis(
+            range.start.col,
+            range.end.col,
+            cells_w,
+            |c| metrics.col_width(c),
+            |c| match setup.titles.cols {
+                Some((_, last)) if c > last => title_w,
+                _ => 0,
+            },
+        );
+        let row_runs = split_axis(
+            range.start.row,
+            range.end.row,
+            cells_h,
+            |r| metrics.row_height(r),
+            |r| match setup.titles.rows {
+                Some((_, last)) if r > last => title_h,
+                _ => 0,
+            },
+        );
         Ok((metrics, head, col_runs, row_runs))
     };
     // Fit to page: Excel only shrinks, and stops at 10 %. The page count falls as the scale does, so search for the
@@ -442,8 +497,12 @@ pub fn plan(
     }
     let mut pages = Vec::with_capacity(total);
     let mut push = |&(col0, col1): &(u32, u32), &(row0, row1): &(u32, u32)| {
-        let width = head.w + metrics.col_left(col1 + 1) - metrics.col_left(col0);
-        let height = head.h + metrics.row_top(row1 + 1) - metrics.row_top(row0);
+        let title_rows = setup.titles.rows.filter(|(_, last)| row0 > *last);
+        let title_cols = setup.titles.cols.filter(|(_, last)| col0 > *last);
+        let title_w = title_cols.map_or(0, |(a, b)| metrics.col_left(b + 1) - metrics.col_left(a));
+        let title_h = title_rows.map_or(0, |(a, b)| metrics.row_top(b + 1) - metrics.row_top(a));
+        let width = head.w + title_w + metrics.col_left(col1 + 1) - metrics.col_left(col0);
+        let height = head.h + title_h + metrics.row_top(row1 + 1) - metrics.row_top(row0);
         let x = m.left * PX_PER_IN
             + if setup.h_centered {
                 (avail_w - f64::from(width)).max(0.0) / 2.0
@@ -465,6 +524,8 @@ pub fn plan(
             height,
             x,
             y,
+            title_rows,
+            title_cols,
         });
     };
     if setup.over_then_down {
@@ -525,10 +586,16 @@ pub fn plan_sheet(
         None => stub.page_setup.as_ref().and_then(|p| p.print_area.clone()),
     };
     let mut setup = print_setup(&sheet.page_layout)?;
-    if scoped(PRINT_TITLES).is_some() {
-        setup
-            .notes
-            .push("print titles are not repeated on each printed page yet".to_owned());
+    if let Some(name) = scoped(PRINT_TITLES) {
+        setup.titles = read_title_spans(&name.formula, &stub.name).map_err(|why| {
+            PrintError::new(
+                "print_titles_invalid",
+                format!(
+                    "the print titles of \"{}\" cannot be read ({why}); fix or clear them in the Page Layout tab",
+                    stub.name
+                ),
+            )
+        })?;
     }
     let range = print_range(sheet, area.as_ref())?;
     plan(sheet, range, setup)
@@ -544,6 +611,7 @@ impl PrintPlan {
             "pages": self.pages.iter().map(|p| json!({
                 "x": p.x, "y": p.y, "width": p.width, "height": p.height,
                 "rows": [p.row0, p.row1], "cols": [p.col0, p.col1],
+                "titleRows": p.title_rows, "titleCols": p.title_cols,
             })).collect::<Vec<_>>(),
             "notes": self.setup.notes,
         })
@@ -559,13 +627,12 @@ mod tests {
         // Catches: a hidden row at a page boundary printing an empty page, and a row taller than the
         // page being dropped instead of printed alone.
         let sizes = [0, 20, 20, 0, 0, 20, 500, 20];
-        let runs = split_axis(0, 7, 45, |i| sizes[i as usize]);
+        let runs = split_axis(0, 7, 45, |i| sizes[i as usize], |_| 0);
         assert_eq!(runs, vec![(1, 4), (5, 5), (6, 6), (7, 7)]);
     }
 
-    fn sheet_with_drawing(to: crate::model::DrawingMarker) -> ActiveWorksheet {
-        use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
-        let mut sheet = ActiveWorksheet {
+    fn blank_sheet() -> ActiveWorksheet {
+        ActiveWorksheet {
             name: "S".into(),
             sheet_id: 1,
             state: crate::model::SheetState::Visible,
@@ -593,7 +660,12 @@ mod tests {
             dimension: None,
             ignored_errors: Vec::new(),
             page_layout: Default::default(),
-        };
+        }
+    }
+
+    fn sheet_with_drawing(to: crate::model::DrawingMarker) -> ActiveWorksheet {
+        use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
+        let mut sheet = blank_sheet();
         sheet.push_cell(crate::model::DumpCell {
             row: 0,
             col: 0,
@@ -647,6 +719,140 @@ mod tests {
             "ends on the cell edge"
         );
         assert_eq!(range.start, CellAddress { row: 0, col: 0 });
+    }
+
+    /// The plan of a sheet whose used range is A1 to (`rows`, `cols`), on Letter portrait at 100 %, with `titles`.
+    fn plan_with_titles(
+        rows: u32,
+        cols: u32,
+        area: Option<CellRange>,
+        titles: TitleSpans,
+    ) -> PrintPlan {
+        let mut sheet = blank_sheet();
+        for (row, col) in [(0, 0), (rows - 1, cols - 1)] {
+            sheet.push_cell(crate::model::DumpCell {
+                row,
+                col,
+                value: crate::model::DumpCellValue::Number(1.0),
+                type_tag: None,
+                formula: None,
+                style_id: None,
+                ext: None,
+            });
+        }
+        let mut setup = print_setup(&PageLayout::default()).unwrap();
+        setup.titles = titles;
+        let range = print_range(&sheet, area.as_ref()).unwrap();
+        plan(&sheet, range, setup).unwrap()
+    }
+
+    const TWO_ROWS: Option<(u32, u32)> = Some((0, 1));
+    const FIRST_COL: Option<(u32, u32)> = Some((0, 0));
+
+    #[test]
+    fn title_rows_open_every_later_page_without_doubling_the_first() {
+        // Catches: print titles that never repeat (pages 2 and 3 starting at their own first row), page 1 printing them
+        // twice, and a page that does not leave room for them (its rows pushed past the paper's bottom margin).
+        let plain = plan_with_titles(120, 1, None, TitleSpans::default());
+        let titled = plan_with_titles(
+            120,
+            1,
+            None,
+            TitleSpans {
+                rows: TWO_ROWS,
+                cols: None,
+            },
+        );
+        assert_eq!(plain.pages.len(), 3);
+        assert_eq!(titled.pages.len(), 3);
+        assert_eq!(
+            titled.pages[0].title_rows, None,
+            "page 1 already starts with them"
+        );
+        assert_eq!(titled.pages[0].height, plain.pages[0].height);
+        for page in &titled.pages[1..] {
+            assert_eq!(page.title_rows, TWO_ROWS, "{page:?}");
+            assert!(page.row0 > 1);
+        }
+        assert!(
+            titled.pages[1].row0 < plain.pages[1].row1 + 1,
+            "the repeated rows take room: a page holds fewer rows of its own"
+        );
+        let paper = titled.page_height - 2.0 * 0.75 * 96.0;
+        for page in &titled.pages {
+            assert!(
+                f64::from(page.height) <= paper,
+                "{page:?} overflows {paper}"
+            );
+        }
+    }
+
+    #[test]
+    fn title_columns_open_every_page_across() {
+        // Catches: columns to repeat at left ignored, repeated on the pages down the first column band (where they are
+        // already), or not counted in the page width.
+        let titled = plan_with_titles(
+            3,
+            25,
+            None,
+            TitleSpans {
+                rows: None,
+                cols: FIRST_COL,
+            },
+        );
+        let plain = plan_with_titles(3, 25, None, TitleSpans::default());
+        assert_eq!(plain.pages.len(), 3);
+        assert_eq!(titled.pages[0].title_cols, None);
+        assert!(titled.pages[1..].iter().all(|p| p.title_cols == FIRST_COL));
+        assert!(titled.pages.len() >= plain.pages.len());
+        let paper = titled.page_width - 2.0 * 0.7 * 96.0;
+        assert!(titled.pages.iter().all(|p| f64::from(p.width) <= paper));
+    }
+
+    #[test]
+    fn rows_and_columns_together_repeat_independently() {
+        // Catches: titles of one kind switching the other off, or the corner page (right of the columns and below the
+        // rows) missing either.
+        let titled = plan_with_titles(
+            120,
+            25,
+            None,
+            TitleSpans {
+                rows: TWO_ROWS,
+                cols: FIRST_COL,
+            },
+        );
+        assert!(titled.pages.len() >= 9);
+        for p in &titled.pages {
+            assert_eq!(p.title_rows.is_some(), p.row0 > 1, "{p:?}");
+            assert_eq!(p.title_cols.is_some(), p.col0 > 0, "{p:?}");
+        }
+        assert!(titled
+            .pages
+            .iter()
+            .any(|p| p.title_rows.is_some() && p.title_cols.is_some()));
+    }
+
+    #[test]
+    fn titles_repeat_though_the_print_area_excludes_them() {
+        // Catches: titles dropped because they lie outside the print area (the usual header row above a data area), or the
+        // first page of such an area printing without them.
+        let area = CellRange {
+            start: CellAddress { row: 50, col: 0 },
+            end: CellAddress { row: 99, col: 0 },
+        };
+        let titled = plan_with_titles(
+            120,
+            1,
+            Some(area),
+            TitleSpans {
+                rows: TWO_ROWS,
+                cols: None,
+            },
+        );
+        assert_eq!(titled.pages[0].row0, 50);
+        assert!(titled.pages.iter().all(|p| p.title_rows == TWO_ROWS));
+        assert_eq!(titled.pages.last().map(|p| p.row1), Some(99));
     }
 
     #[test]

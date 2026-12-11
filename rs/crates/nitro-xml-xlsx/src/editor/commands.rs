@@ -1225,6 +1225,33 @@ fn page_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand
                 "Print Titles",
             )
         }
+        // The dialog's one command for both fields: `{"rows": "$1:$2", "cols": "$A:$A"}`, an empty text clearing that field.
+        ("page.print-titles-set", Some(json_text)) => {
+            let usage = |why: String| {
+                MappedCommand::Refused(refused(
+                    "print_titles_invalid",
+                    format!("page.print-titles-set takes {{\"rows\": text, \"cols\": text}}: {why}"),
+                ))
+            };
+            let fields = match serde_json::from_str::<Value>(json_text) {
+                Ok(fields) => fields,
+                Err(e) => return usage(e.to_string()),
+            };
+            let mut out = serde_json::Map::new();
+            out.insert("sheet".into(), json!(sheet));
+            for key in ["rows", "cols"] {
+                match fields.get(key) {
+                    Some(Value::String(s)) if s.trim().is_empty() => {
+                        out.insert(key.into(), Value::Null);
+                    }
+                    Some(Value::String(s)) => {
+                        out.insert(key.into(), json!(s));
+                    }
+                    _ => return usage(format!("`{key}` is missing or not text")),
+                }
+            }
+            op("setPrintTitles", Value::Object(out), false, "Print Titles")
+        }
         ("page.print-titles-dialog", None) => MappedCommand::Refused(refused(
             "page_layout_invalid",
             "Print Titles needs its dialog, which this page did not load; use page.print-titles:<rows>.",

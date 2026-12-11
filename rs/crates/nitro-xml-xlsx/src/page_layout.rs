@@ -13,7 +13,7 @@
 use nitro_xml_opc::edit::EditError;
 use serde_json::{json, Value};
 
-use crate::address::{column_label, parse_range, MAX_COL, MAX_ROW};
+use crate::address::{column_index, column_label, parse_range, MAX_COL, MAX_ROW};
 use crate::edit::sheet_refs::quote_sheet;
 use crate::model::{ActiveWorksheet, CellRange, DefinedName, WorkbookSlice};
 use crate::print::attr;
@@ -734,13 +734,69 @@ pub fn parse_print_area(text: &str) -> Result<CellRange, EditError> {
         })
 }
 
-fn is_rows_ref(range_text: &str) -> bool {
-    let bare = range_text.replace('$', "");
+/// First and last index (0-based, inclusive) of whole rows or whole columns.
+pub type Span = (u32, u32);
+
+/// What a sheet repeats on every printed page: whole rows at the top, whole columns at the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TitleSpans {
+    pub rows: Option<Span>,
+    pub cols: Option<Span>,
+}
+
+/// One field of a Print Titles edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleEdit {
+    Keep,
+    Clear,
+    Set(Span),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Rows,
+    Cols,
+}
+
+enum SpanError {
+    NotWhole,
+    OutOfRange,
+}
+
+/// `$1:$2` or `$A:$C` (the dollars are optional; one row or column alone when `single_ok`) as the axis and 0-based span.
+fn span_of(text: &str, single_ok: bool) -> Result<(Axis, Span), SpanError> {
+    let bare = text.replace('$', "");
     let parts: Vec<&str> = bare.split(':').collect();
-    matches!(parts.len(), 1 | 2)
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    if !(parts.len() == 2 || (single_ok && parts.len() == 1)) || parts.iter().any(|p| p.is_empty())
+    {
+        return Err(SpanError::NotWhole);
+    }
+    let all = |f: fn(&u8) -> bool| parts.iter().all(|p| p.bytes().all(|b| f(&b)));
+    let (axis, a, b) = if all(u8::is_ascii_digit) {
+        let n = |p: &str| p.parse::<u32>().map_err(|_| SpanError::OutOfRange);
+        let (a, b) = (n(parts[0])?, n(parts[parts.len() - 1])?);
+        if a.min(b) == 0 || a.max(b) > MAX_ROW + 1 {
+            return Err(SpanError::OutOfRange);
+        }
+        (Axis::Rows, a - 1, b - 1)
+    } else if all(u8::is_ascii_alphabetic) {
+        let n = |p: &str| {
+            column_index(p)
+                .filter(|c| *c <= MAX_COL)
+                .ok_or(SpanError::OutOfRange)
+        };
+        (Axis::Cols, n(parts[0])?, n(parts[parts.len() - 1])?)
+    } else {
+        return Err(SpanError::NotWhole);
+    };
+    Ok((axis, (a.min(b), a.max(b))))
+}
+
+fn span_text(axis: Axis, (first, last): Span) -> String {
+    match axis {
+        Axis::Rows => format!("${}:${}", first + 1, last + 1),
+        Axis::Cols => format!("${}:${}", column_label(first), column_label(last)),
+    }
 }
 
 /// The parts of a `Print_Titles` formula (`'S'!$A:$A,'S'!$1:$2`), split at the commas outside quotes.
@@ -761,27 +817,69 @@ fn formula_parts(formula: &str) -> Vec<&str> {
     parts
 }
 
-fn part_range(part: &str) -> &str {
-    part.rfind('!').map_or(part, |at| &part[at + 1..])
+/// What a `_xlnm.Print_Titles` formula repeats, read the way Excel writes it: `Sheet1!$1:$2`, `Sheet1!$A:$A`, or both
+/// joined by a comma in either order, the sheet quoted when its name needs it. Anything else is an `Err` that says what is
+/// wrong; nothing is guessed.
+pub fn read_title_spans(formula: &str, sheet_name: &str) -> Result<TitleSpans, String> {
+    let mut spans = TitleSpans::default();
+    for part in formula_parts(formula) {
+        let part = part.trim();
+        let (qualifier, rest) = match crate::names::split_qualifier(part) {
+            Ok(Some(split)) => split,
+            _ => {
+                return Err(format!(
+                    "`{part}` is not a reference to rows or columns of a sheet"
+                ))
+            }
+        };
+        if qualifier.to_lowercase() != sheet_name.to_lowercase() {
+            return Err(format!("`{part}` is not on this sheet, \"{sheet_name}\""));
+        }
+        let (axis, span) = span_of(rest, false).map_err(|e| match e {
+            SpanError::NotWhole => format!("`{part}` is not whole rows or whole columns"),
+            SpanError::OutOfRange => format!("`{part}` is outside the sheet"),
+        })?;
+        let slot = match axis {
+            Axis::Rows => &mut spans.rows,
+            Axis::Cols => &mut spans.cols,
+        };
+        if slot.replace(span).is_some() {
+            return Err(format!("it names {axis:?} twice").to_lowercase());
+        }
+    }
+    Ok(spans)
 }
 
-/// The rows the sheet repeats at the top (`$1:$2`), when it has print titles with a rows part.
-pub fn title_rows(names: &[DefinedName], sheet: u32) -> Option<String> {
-    let at = find_name(names, PRINT_TITLES, sheet)?;
-    formula_parts(&names[at].formula)
-        .into_iter()
-        .map(part_range)
-        .find(|r| is_rows_ref(r))
-        .map(str::to_owned)
+/// The print titles of sheet `sheet` as the Page Layout tab shows them: `(rows, columns, why unreadable)`.
+pub fn title_fields(
+    names: &[DefinedName],
+    sheet_name: &str,
+    sheet: u32,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(at) = find_name(names, PRINT_TITLES, sheet) else {
+        return (None, None, None);
+    };
+    match read_title_spans(&names[at].formula, sheet_name) {
+        Ok(s) => (
+            s.rows.map(|r| span_text(Axis::Rows, r)),
+            s.cols.map(|c| span_text(Axis::Cols, c)),
+            None,
+        ),
+        Err(why) => (None, None, Some(why)),
+    }
 }
 
-/// Rows `text` names (`1:2`, `$1:$2`, `3`, or qualified with this sheet), as 1-based first and last. Anything that is not
-/// whole rows of this sheet is refused.
-pub fn parse_title_rows(text: &str, sheet_name: &str) -> Result<(u32, u32), EditError> {
+/// The rows or columns `text` names (`1:2`, `$1:$2`, `3`, `$A:$B`, or qualified with this sheet) as a 0-based span. Anything
+/// that is not whole rows (or columns, per `want`) of this sheet is refused.
+pub fn parse_title_span(text: &str, sheet_name: &str, want: Axis) -> Result<Span, EditError> {
+    let (what, example) = match want {
+        Axis::Rows => ("rows", "1:2 or $1:$2"),
+        Axis::Cols => ("columns", "A:B or $A:$B"),
+    };
     let bad = || {
         refused(
             "print_titles_invalid",
-            format!("`{text}` is not whole rows; print titles are rows such as 1:2 or $1:$2."),
+            format!("`{text}` is not whole {what}; print titles are {what} such as {example}."),
         )
     };
     let trimmed = text.trim();
@@ -790,7 +888,7 @@ pub fn parse_title_rows(text: &str, sheet_name: &str) -> Result<(u32, u32), Edit
             if qualifier.to_lowercase() != sheet_name.to_lowercase() {
                 return Err(refused(
                     "print_titles_invalid",
-                    format!("Print titles must be rows of this sheet, not of {qualifier}."),
+                    format!("Print titles must be {what} of this sheet, not of {qualifier}."),
                 ));
             }
             rest
@@ -798,49 +896,62 @@ pub fn parse_title_rows(text: &str, sheet_name: &str) -> Result<(u32, u32), Edit
         Ok(None) => trimmed,
         Err(_) => return Err(bad()),
     };
-    if !is_rows_ref(body) {
-        return Err(bad());
-    }
-    let bare = body.replace('$', "");
-    let mut rows = bare.split(':').map(|p| p.parse::<u32>());
-    let first = rows.next().and_then(Result::ok).ok_or_else(bad)?;
-    let last = match rows.next() {
-        Some(r) => r.map_err(|_| bad())?,
-        None => first,
-    };
-    let (first, last) = (first.min(last), first.max(last));
-    if first == 0 || last > MAX_ROW + 1 {
-        return Err(refused(
+    match span_of(body, true) {
+        Ok((axis, span)) if axis == want => Ok(span),
+        Ok(_) | Err(SpanError::NotWhole) => Err(bad()),
+        Err(SpanError::OutOfRange) => Err(refused(
             "print_titles_invalid",
-            format!(
-                "`{text}` is outside the sheet's rows (1 to {}).",
-                MAX_ROW + 1
-            ),
-        ));
+            match want {
+                Axis::Rows => format!(
+                    "`{text}` is outside the sheet's rows (1 to {}).",
+                    MAX_ROW + 1
+                ),
+                Axis::Cols => format!(
+                    "`{text}` is outside the sheet's columns (A to {}).",
+                    column_label(MAX_COL)
+                ),
+            },
+        )),
     }
-    Ok((first, last))
 }
 
-/// Repeat rows `rows` (1-based first and last) at the top of every page of `sheet`, or stop repeating rows for `None`.
-/// Columns the sheet already repeats at the left stay.
-pub fn set_title_rows(
+/// Change the rows and columns `sheet` repeats on every printed page, leaving a field alone for `Keep`. The name is written
+/// as Excel writes it: columns first, then rows, the sheet quoted when its name needs it. A name that cannot be read is
+/// replaced only when both fields are given.
+pub fn set_titles(
     names: &mut Vec<DefinedName>,
     sheets: &[String],
     sheet: u32,
-    rows: Option<(u32, u32)>,
+    rows: TitleEdit,
+    cols: TitleEdit,
 ) -> Result<(), EditError> {
-    let qualifier = quote_sheet(sheet_name(sheets, sheet)?);
-    let mut parts: Vec<String> = match find_name(names, PRINT_TITLES, sheet) {
-        Some(at) => formula_parts(&names[at].formula)
-            .into_iter()
-            .filter(|p| !is_rows_ref(part_range(p)))
-            .map(str::to_owned)
-            .collect(),
-        None => Vec::new(),
-    };
-    if let Some((first, last)) = rows {
-        parts.push(format!("{qualifier}!${first}:${last}"));
+    let name = sheet_name(sheets, sheet)?;
+    let qualifier = quote_sheet(name);
+    let mut now = TitleSpans::default();
+    if let Some(at) = find_name(names, PRINT_TITLES, sheet) {
+        match read_title_spans(&names[at].formula, name) {
+            Ok(spans) => now = spans,
+            Err(why) if rows == TitleEdit::Keep || cols == TitleEdit::Keep => {
+                return Err(refused(
+                    "print_titles_invalid",
+                    format!("The print titles already in the file cannot be read ({why}); set or clear both fields to replace them."),
+                ))
+            }
+            Err(_) => {}
+        }
     }
+    let pick = |edit: TitleEdit, was: Option<Span>| match edit {
+        TitleEdit::Keep => was,
+        TitleEdit::Clear => None,
+        TitleEdit::Set(span) => Some(span),
+    };
+    let parts: Vec<String> = [
+        (Axis::Cols, pick(cols, now.cols)),
+        (Axis::Rows, pick(rows, now.rows)),
+    ]
+    .into_iter()
+    .filter_map(|(axis, span)| span.map(|s| format!("{qualifier}!{}", span_text(axis, s))))
+    .collect();
     put_name(
         names,
         PRINT_TITLES,
@@ -877,7 +988,10 @@ pub fn chrome_state(sheet: &ActiveWorksheet, names: &[DefinedName], index: u32) 
             "pa".into(),
             json!(find_name(names, PRINT_AREA, index).is_some()),
         );
-        map.insert("pt".into(), json!(title_rows(names, index)));
+        let (rows, cols, unreadable) = title_fields(names, &sheet.name, index);
+        map.insert("pt".into(), json!(rows));
+        map.insert("pc".into(), json!(cols));
+        map.insert("pe".into(), json!(unreadable));
     }
     state.to_string()
 }
@@ -949,10 +1063,104 @@ mod tests {
             hidden: None,
             comment: None,
         }];
-        set_title_rows(&mut names, &sheets, 0, Some((2, 3))).unwrap();
+        set_titles(
+            &mut names,
+            &sheets,
+            0,
+            TitleEdit::Set((1, 2)),
+            TitleEdit::Keep,
+        )
+        .unwrap();
         assert_eq!(names[0].formula, "'Sheet 1'!$A:$A,'Sheet 1'!$2:$3");
-        set_title_rows(&mut names, &sheets, 0, None).unwrap();
+        set_titles(&mut names, &sheets, 0, TitleEdit::Clear, TitleEdit::Keep).unwrap();
         assert_eq!(names[0].formula, "'Sheet 1'!$A:$A");
-        assert_eq!(title_rows(&names, 0), None);
+        assert_eq!(title_fields(&names, "Sheet 1", 0).0, None);
+    }
+
+    #[test]
+    fn print_titles_read_in_every_form_excel_writes_and_refuse_the_rest() {
+        // Catches: a rows-only, columns-only or both-in-either-order name read as nothing (the printout loses its
+        // titles), a quoted sheet name with a space, comma or apostrophe split at the wrong place, and a malformed name
+        // read as if it were empty instead of refused.
+        let rows = Some((0, 1));
+        let cols = Some((0, 0));
+        for (formula, sheet, want) in [
+            ("Sheet1!$1:$2", "Sheet1", TitleSpans { rows, cols: None }),
+            ("Sheet1!$A:$A", "Sheet1", TitleSpans { rows: None, cols }),
+            (
+                "Sheet1!$A:$A,Sheet1!$1:$2",
+                "Sheet1",
+                TitleSpans { rows, cols },
+            ),
+            (
+                "Sheet1!$1:$2,Sheet1!$A:$A",
+                "Sheet1",
+                TitleSpans { rows, cols },
+            ),
+            (
+                "'My Sheet'!$A:$A,'My Sheet'!$1:$2",
+                "My Sheet",
+                TitleSpans { rows, cols },
+            ),
+            ("'A,B''s'!$1:$2", "A,B's", TitleSpans { rows, cols: None }),
+            (
+                "Sheet1!$XFD:$XFD",
+                "Sheet1",
+                TitleSpans {
+                    rows: None,
+                    cols: Some((16_383, 16_383)),
+                },
+            ),
+        ] {
+            assert_eq!(read_title_spans(formula, sheet), Ok(want), "{formula}");
+        }
+        for bad in [
+            "",
+            "$1:$2",
+            "Sheet1!$1",
+            "Sheet1!$A$1:$B$2",
+            "Sheet1!$1:$2,Sheet1!$3:$4",
+            "Sheet1!$1:$2,Other!$A:$A",
+            "Sheet1!$ZZZ:$ZZZ",
+            "Sheet1!$1:$2000000",
+            "#REF!",
+            "Sheet1!$1:$2,",
+        ] {
+            assert!(
+                read_title_spans(bad, "Sheet1").is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_read_is_not_half_rewritten() {
+        // Catches: setting only the rows of a malformed name keeping or dropping its other part by guess.
+        let sheets = vec!["S".to_owned()];
+        let mut names = vec![DefinedName {
+            name: PRINT_TITLES.into(),
+            formula: "S!$A$1:$B$2".into(),
+            local_sheet: Some(0),
+            hidden: None,
+            comment: None,
+        }];
+        let err = set_titles(
+            &mut names,
+            &sheets,
+            0,
+            TitleEdit::Set((0, 0)),
+            TitleEdit::Keep,
+        );
+        assert!(err.is_err());
+        assert_eq!(names[0].formula, "S!$A$1:$B$2");
+        set_titles(
+            &mut names,
+            &sheets,
+            0,
+            TitleEdit::Set((0, 0)),
+            TitleEdit::Clear,
+        )
+        .unwrap();
+        assert_eq!(names[0].formula, "S!$1:$1");
     }
 }

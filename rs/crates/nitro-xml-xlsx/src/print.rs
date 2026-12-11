@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! Print setup and pagination of one worksheet.
 //!
-//! `parse_print_setup` reads `pageSetup`, `pageMargins`, `printOptions` and `sheetPr/pageSetUpPr`
-//! from a worksheet part. `plan` splits the print range into pages in Excel's default order (down,
-//! then over). The pages are painted by `render::print_page` with the ordinary cell painter, so the
-//! printout shows what the grid shows. Nothing here defaults a value the file got wrong: a malformed
-//! attribute or a setup that cannot print is a typed [`PrintError`].
+//! `print_setup` reads `pageSetup`, `pageMargins`, `printOptions` and `sheetPr/pageSetUpPr` from the
+//! sheet's [`PageLayout`] (what the Page Layout tab edits). `plan` splits the print range into pages in
+//! Excel's default order (down, then over); fit to page picks the largest scale at which the range
+//! fits the pages asked for. The pages are painted by `render::print_page` with the ordinary cell
+//! painter, so the printout shows what the grid shows. Nothing here defaults a value the file got
+//! wrong: a malformed attribute or a setup that cannot print is a typed [`PrintError`].
 
-use nitro_xml_opc::opc::Package;
 use serde_json::{json, Value};
 
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, WorkbookSlice};
+use crate::page_layout::{PageLayout, PRINT_AREA, PRINT_TITLES};
 use crate::sheet_access::used_range;
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
@@ -51,6 +52,8 @@ pub struct PrintSetup {
     pub landscape: bool,
     pub margins: Margins,
     pub scale: f64,
+    /// Fit to page: `(pages wide, pages tall)`, 0 for automatic. `scale` then holds the scale the fit chose.
+    pub fit: Option<(u32, u32)>,
     pub grid_lines: bool,
     pub headings: bool,
     pub h_centered: bool,
@@ -60,28 +63,11 @@ pub struct PrintSetup {
     pub notes: Vec<String>,
 }
 
-fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let needle = format!(" {name}=\"");
     let start = tag.find(&needle)? + needle.len();
     let len = tag[start..].find('"')?;
     Some(&tag[start..start + len])
-}
-
-/// The opening tag `<name .../>` (attributes only), or `None` when the element is absent.
-fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
-    let open = format!("<{name}");
-    let mut from = 0;
-    while let Some(at) = xml[from..].find(&open) {
-        let at = from + at;
-        let rest = &xml[at + open.len()..];
-        // `<pageSetup` must not match `<pageSetupFoo`.
-        if rest.starts_with([' ', '/', '>', '\t', '\n', '\r']) {
-            let end = rest.find('>')?;
-            return Some(&rest[..end]);
-        }
-        from = at + open.len();
-    }
-    None
 }
 
 fn flag(tag: &str, name: &str) -> Result<bool, PrintError> {
@@ -114,11 +100,13 @@ fn number(tag: &str, name: &str) -> Result<Option<f64>, PrintError> {
     }
 }
 
-/// Paper size by the `paperSize` code of ECMA-376 18.18.? (portrait inches). Letter, Legal and A4 only.
+/// Paper size by the `paperSize` code of ECMA-376 18.18.? (portrait inches): Letter, Tabloid, Legal, A3 and A4.
 fn paper_inches(code: u32) -> Option<(f64, f64)> {
     match code {
         1 => Some((8.5, 11.0)),
+        3 => Some((11.0, 17.0)),
         5 => Some((8.5, 14.0)),
+        8 => Some((297.0 / 25.4, 420.0 / 25.4)),
         9 => Some((210.0 / 25.4, 297.0 / 25.4)),
         _ => None,
     }
@@ -127,23 +115,24 @@ fn paper_inches(code: u32) -> Option<(f64, f64)> {
 /// Read the print setup out of a worksheet part's XML. Missing elements take Excel's own defaults
 /// (Letter, portrait, 100 %, "Normal" margins, no gridlines or headings); present ones must be valid.
 pub fn parse_print_setup(xml: &str) -> Result<PrintSetup, PrintError> {
-    let data_at = xml
-        .find("<sheetData")
-        .ok_or_else(|| PrintError::new("print_setup_invalid", "worksheet part has no sheetData"))?;
-    let head = &xml[..data_at];
-    let tail_at = xml[data_at..]
-        .find("</sheetData>")
-        .map(|i| data_at + i)
-        .or_else(|| xml[data_at..].find("/>").map(|i| data_at + i))
-        .ok_or_else(|| PrintError::new("print_setup_invalid", "unterminated sheetData"))?;
-    let tail = &xml[tail_at..];
+    if !xml.contains("<sheetData") {
+        return Err(PrintError::new(
+            "print_setup_invalid",
+            "worksheet part has no sheetData",
+        ));
+    }
+    print_setup(&PageLayout::read(xml))
+}
 
+/// The print setup a sheet's [`PageLayout`] holds. Missing elements take Excel's own defaults (Letter, portrait,
+/// 100 %, "Normal" margins, no gridlines or headings); present ones must be valid.
+pub fn print_setup(layout: &PageLayout) -> Result<PrintSetup, PrintError> {
     let mut notes = Vec::new();
     let mut paper = (8.5, 11.0);
     let mut landscape = false;
     let mut scale = 100.0;
     let mut over_then_down = false;
-    if let Some(t) = tag(tail, "pageSetup") {
+    if let Some(t) = layout.page_setup.as_deref() {
         if let Some(code) = attr(t, "paperSize") {
             let n: u32 = code.parse().map_err(|_| {
                 PrintError::new(
@@ -154,7 +143,7 @@ pub fn parse_print_setup(xml: &str) -> Result<PrintSetup, PrintError> {
             match paper_inches(n) {
                 Some(p) => paper = p,
                 None => notes.push(format!(
-                    "paperSize {n} is not supported (Letter, Legal and A4 are); printing on Letter"
+                    "paperSize {n} is not supported (Letter, Legal, A4, A3 and Tabloid are); printing on Letter"
                 )),
             }
         }
@@ -188,11 +177,25 @@ pub fn parse_print_setup(xml: &str) -> Result<PrintSetup, PrintError> {
             }
         }
     }
-    if let Some(t) = tag(head, "pageSetUpPr") {
+    let mut fit = None;
+    if let Some(t) = layout.page_set_up_pr.as_deref() {
         if flag(t, "fitToPage")? {
-            notes.push(format!(
-                "fit to page is not supported; printing at {scale}%"
-            ));
+            let pages = |name: &str| -> Result<u32, PrintError> {
+                match number(layout.page_setup.as_deref().unwrap_or(""), name)? {
+                    None => Ok(1),
+                    Some(n)
+                        if n.fract() == 0.0
+                            && n <= f64::from(crate::page_layout::MAX_FIT_PAGES) =>
+                    {
+                        Ok(n as u32)
+                    }
+                    Some(n) => Err(PrintError::new(
+                        "print_setup_invalid",
+                        format!("{name}=\"{n}\" is not a whole number of pages"),
+                    )),
+                }
+            };
+            fit = Some((pages("fitToWidth")?, pages("fitToHeight")?));
         }
     }
     let mut margins = Margins {
@@ -201,7 +204,7 @@ pub fn parse_print_setup(xml: &str) -> Result<PrintSetup, PrintError> {
         top: 0.75,
         bottom: 0.75,
     };
-    if let Some(t) = tag(tail, "pageMargins") {
+    if let Some(t) = layout.page_margins.as_deref() {
         for (name, slot) in [
             ("left", &mut margins.left),
             ("right", &mut margins.right),
@@ -218,7 +221,7 @@ pub fn parse_print_setup(xml: &str) -> Result<PrintSetup, PrintError> {
     }
     let (mut grid_lines, mut headings, mut h_centered, mut v_centered) =
         (false, false, false, false);
-    if let Some(t) = tag(tail, "printOptions") {
+    if let Some(t) = layout.print_options.as_deref() {
         grid_lines = flag(t, "gridLines")?;
         headings = flag(t, "headings")?;
         h_centered = flag(t, "horizontalCentered")?;
@@ -229,6 +232,7 @@ pub fn parse_print_setup(xml: &str) -> Result<PrintSetup, PrintError> {
         landscape,
         margins,
         scale,
+        fit,
         grid_lines,
         headings,
         h_centered,
@@ -349,7 +353,7 @@ pub fn print_range(
 pub fn plan(
     sheet: &ActiveWorksheet,
     range: CellRange,
-    setup: PrintSetup,
+    mut setup: PrintSetup,
 ) -> Result<PrintPlan, PrintError> {
     let (pw, ph) = if setup.landscape {
         (setup.paper.1, setup.paper.0)
@@ -366,31 +370,63 @@ pub fn plan(
             "the page margins leave no room on the paper",
         ));
     }
-    // Frozen panes hide scrolled-off rows and columns on screen; paper has no panes.
-    let metrics = create_grid_metrics(
-        sheet,
-        GridMetricsOptions {
-            zoom: Some(setup.scale),
-            headers: Some(setup.headings),
-            ignore_freeze: true,
-            ..GridMetricsOptions::default()
-        },
-    );
-    let head = crate::render::header_sizes(sheet, &metrics, range.end.row);
-    let cells_w = avail_w as i32 - head.w;
-    let cells_h = avail_h as i32 - head.h;
-    if cells_w < 1 || cells_h < 1 {
-        return Err(PrintError::new(
-            "print_setup_invalid",
-            "the headings leave no room on the paper",
-        ));
+    // The pages at one scale. Frozen panes hide scrolled-off rows and columns on screen; paper has no panes.
+    let at_scale = |scale: f64| {
+        let metrics = create_grid_metrics(
+            sheet,
+            GridMetricsOptions {
+                zoom: Some(scale),
+                headers: Some(setup.headings),
+                ignore_freeze: true,
+                ..GridMetricsOptions::default()
+            },
+        );
+        let head = crate::render::header_sizes(sheet, &metrics, range.end.row);
+        let cells_w = avail_w as i32 - head.w;
+        let cells_h = avail_h as i32 - head.h;
+        if cells_w < 1 || cells_h < 1 {
+            return Err(PrintError::new(
+                "print_setup_invalid",
+                "the headings leave no room on the paper",
+            ));
+        }
+        let col_runs = split_axis(range.start.col, range.end.col, cells_w, |c| {
+            metrics.col_width(c)
+        });
+        let row_runs = split_axis(range.start.row, range.end.row, cells_h, |r| {
+            metrics.row_height(r)
+        });
+        Ok((metrics, head, col_runs, row_runs))
+    };
+    // Fit to page: Excel only shrinks, and stops at 10 %. The page count falls as the scale does, so search for the
+    // largest whole percent that fits.
+    let mut scale = setup.scale;
+    if let Some((wide, tall)) = setup.fit {
+        let fits = |s: u32| {
+            at_scale(f64::from(s)).is_ok_and(|(_, _, cols, rows)| {
+                (wide == 0 || cols.len() <= wide as usize)
+                    && (tall == 0 || rows.len() <= tall as usize)
+            })
+        };
+        let (mut low, mut high) = (10, 100);
+        scale = f64::from(if fits(high) {
+            high
+        } else if !fits(low) {
+            low
+        } else {
+            while high - low > 1 {
+                let mid = (low + high) / 2;
+                if fits(mid) {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            low
+        });
     }
-    let col_runs = split_axis(range.start.col, range.end.col, cells_w, |c| {
-        metrics.col_width(c)
-    });
-    let row_runs = split_axis(range.start.row, range.end.row, cells_h, |r| {
-        metrics.row_height(r)
-    });
+    let (metrics, head, col_runs, row_runs) = at_scale(scale)?;
+    setup.scale = scale;
     let total = col_runs.len().saturating_mul(row_runs.len());
     if total == 0 {
         return Err(PrintError::new(
@@ -453,10 +489,9 @@ pub fn plan(
     })
 }
 
-/// Plan the printout of worksheet `index`: its part's print setup, its print area (or used range), and
+/// Plan the printout of worksheet `index`: its print setup (as edited, when it was), its print area (or used range), and
 /// the pages. `sheet` must be fully parsed, not the viewer's windowed first view.
 pub fn plan_sheet(
-    bytes: &[u8],
     workbook: &WorkbookSlice,
     index: usize,
     sheet: &ActiveWorksheet,
@@ -465,35 +500,37 @@ pub fn plan_sheet(
         .sheets
         .get(index)
         .ok_or_else(|| PrintError::new("print_empty", "no such sheet"))?;
-    // `lift_print_areas` keeps what it cannot read as a defined name: several ranges, or a formula.
-    if workbook
-        .defined_names
-        .iter()
-        .any(|n| n.name == "_xlnm.Print_Area" && n.local_sheet == Some(index as u32))
-    {
-        return Err(PrintError::new(
-            "print_area_unsupported",
-            format!(
-                "the print area of \"{}\" is not a single range; it cannot be printed yet",
-                stub.name
-            ),
-        ));
+    let scoped = |name: &str| {
+        workbook
+            .defined_names
+            .iter()
+            .find(|n| n.name == name && n.local_sheet == Some(index as u32))
+    };
+    // The loader lifts a print area it can read into the page setup; the editor keeps it among the names. What neither
+    // can read (several ranges, a formula) stays a name that cannot be printed yet.
+    let area = match scoped(PRINT_AREA) {
+        Some(name) => Some(
+            crate::workbook::match_print_area_formula(&name.formula)
+                .and_then(crate::address::parse_range)
+                .ok_or_else(|| {
+                    PrintError::new(
+                        "print_area_unsupported",
+                        format!(
+                            "the print area of \"{}\" is not a single range; it cannot be printed yet",
+                            stub.name
+                        ),
+                    )
+                })?,
+        ),
+        None => stub.page_setup.as_ref().and_then(|p| p.print_area.clone()),
+    };
+    let mut setup = print_setup(&sheet.page_layout)?;
+    if scoped(PRINT_TITLES).is_some() {
+        setup
+            .notes
+            .push("print titles are not repeated on each printed page yet".to_owned());
     }
-    let part = stub
-        .part_name
-        .as_deref()
-        .ok_or_else(|| PrintError::new("print_setup_invalid", "the sheet has no part"))?;
-    let mut pkg =
-        Package::open(bytes).map_err(|e| PrintError::new("print_setup_invalid", e.to_string()))?;
-    let xml = pkg
-        .take_text(part)
-        .map_err(|e| PrintError::new("print_setup_invalid", e.to_string()))?
-        .ok_or_else(|| PrintError::new("print_setup_invalid", format!("missing part {part}")))?;
-    let setup = parse_print_setup(&xml)?;
-    let range = print_range(
-        sheet,
-        stub.page_setup.as_ref().and_then(|p| p.print_area.as_ref()),
-    )?;
+    let range = print_range(sheet, area.as_ref())?;
     plan(sheet, range, setup)
 }
 
@@ -555,6 +592,7 @@ mod tests {
             tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         };
         sheet.push_cell(crate::model::DumpCell {
             row: 0,
@@ -620,10 +658,10 @@ mod tests {
         assert!(s.landscape && s.grid_lines && !s.headings);
         assert_eq!(s.margins.top, 1.0);
         assert!((s.paper.0 - 8.2677).abs() < 1e-3);
-        let odd = xml.replace("paperSize=\"9\"", "paperSize=\"8\"");
+        let odd = xml.replace("paperSize=\"9\"", "paperSize=\"2\"");
         let s = parse_print_setup(&odd).unwrap();
         assert_eq!(s.paper, (8.5, 11.0));
-        assert!(s.notes[0].contains("paperSize 8"));
+        assert!(s.notes[0].contains("paperSize 2"));
         let bad = xml.replace("orientation=\"landscape\"", "orientation=\"sideways\"");
         assert_eq!(
             parse_print_setup(&bad).unwrap_err().code,

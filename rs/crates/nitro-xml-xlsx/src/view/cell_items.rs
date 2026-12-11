@@ -437,6 +437,7 @@ mod tests {
             tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         };
         let index = CellIndex::build(&sheet);
         let metrics = create_grid_metrics(&sheet, GridMetricsOptions::default());

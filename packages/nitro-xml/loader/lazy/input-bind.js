@@ -9,6 +9,8 @@ ctrlKey: !!e.ctrlKey,
 altKey: !!e.altKey,
 metaKey: !!e.metaKey,
 });
+// Bit 4 of a pointer event's modifiers tells the engine the page runs on macOS (Option copies there, Command stops snapping).
+el._nxMacModifier = /mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "") ? 16 : 0;
 const p = (t) => (e) => {
 if (!el._d) return;
 const r = el._pr();
@@ -20,6 +22,7 @@ y: e.clientY - r.top,
 type: t,
 button: e.button,
 buttons: e.buttons,
+mods: el._nxMacModifier,
 ...keys(e),
 });
 if (t === 0 && el._v && el._v !== el) {

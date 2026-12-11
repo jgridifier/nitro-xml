@@ -1068,6 +1068,8 @@ impl XlsxState {
                 self.sync_notes_from_edit(target.sheet);
             } else if id.starts_with("view.") {
                 self.sync_view_flags_from_edit(target.sheet);
+            } else if id.starts_with("page.") {
+                // Print setup and names only: nothing the grid paints, no cell copied.
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
             } else if id == nitro_xml_xlsx::editor::CALCULATE_NOW_ID {
@@ -1195,6 +1197,13 @@ impl XlsxState {
         if command == "defineName" {
             // Only the workbook part changed: the viewer's names follow, and no cell is copied.
             self.workbook.defined_names = edit.host().workbook.defined_names.clone();
+            return Ok(ChromeEffect::Applied { structure: false });
+        }
+        if matches!(
+            command.as_str(),
+            "setPageLayout" | "setPrintArea" | "setPrintTitles"
+        ) {
+            // Only the sheet's print setup and the workbook's names changed: nothing the grid paints, no cell copied.
             return Ok(ChromeEffect::Applied { structure: false });
         }
         if matches!(

@@ -272,6 +272,7 @@ pub fn save_xlsx_with_options(
         };
         let dirty = host.dirty_sheets.contains(&(index as u32))
             || host.ignored_authored.contains(&host.sheets[index].sheet_id)
+            || host.sheets[index].page_layout.authored
             || table_parts::changed(&host.sheets[index]);
         plans.push(SheetPlan {
             part,
@@ -402,6 +403,10 @@ pub fn save_xlsx_with_options(
                     .ignored_authored
                     .contains(&host.sheets[index].sheet_id)
                     .then_some(host.sheets[index].ignored_errors.as_slice()),
+                page_layout: host.sheets[index]
+                    .page_layout
+                    .authored
+                    .then_some(&host.sheets[index].page_layout),
                 tab_color: host
                     .tab_color_edits
                     .get(&host.sheets[index].sheet_id)

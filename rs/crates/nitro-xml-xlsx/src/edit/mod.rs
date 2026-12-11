@@ -40,6 +40,7 @@ pub mod style_check;
 pub mod style_patch;
 pub mod table_filter;
 pub mod tables;
+pub mod wrap_metrics;
 
 pub use borders::register_border_commands;
 pub use cells::register_cell_commands;

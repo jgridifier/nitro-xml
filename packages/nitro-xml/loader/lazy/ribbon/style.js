@@ -441,6 +441,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 /* status bar */
 .sb{display:flex;align-items:center;gap:calc(var(--sp) * 1.5);height:26px;padding:0 calc(var(--sp) * 1.25);background:var(--st);border-top:1px solid var(--bd);color:var(--mut);font-size:var(--t-sm)}
 .sb .grow{flex:1}
+.sb [data-status-mode]{min-width:44px;font-weight:600;color:var(--fg)}
 .sb .ib{all:unset;display:grid;place-items:center;width:22px;height:22px;border-radius:var(--r);cursor:pointer}
 .sb .ib:hover{background:var(--hov)}
 .sb svg{width:16px;height:16px}

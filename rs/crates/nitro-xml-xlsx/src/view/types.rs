@@ -169,6 +169,8 @@ pub struct CellView {
     pub rotation: f64,
     pub vertical_text: bool,
     pub is_number: bool,
+    /// The number's format has a `*x` fill (Accounting): painting repeats it over the cell's spare width.
+    pub num_fill: bool,
     pub overflow: bool,
     pub data_bar: Option<DataBarView>,
     pub icon: Option<IconView>,
@@ -344,6 +346,7 @@ mod tests {
             rotation: 0.0,
             vertical_text: false,
             is_number: true,
+            num_fill: false,
             overflow: false,
             data_bar: None,
             icon: None,

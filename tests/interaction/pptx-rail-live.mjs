@@ -181,7 +181,8 @@ try {
 	}, id);
 	const at0 = await thumbShape(sel.id);
 	await page.evaluate(() => window.__r.watch(0));
-	for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowRight');
+	// Plain arrows nudge the selected shape; Shift+Arrow now resizes it (left/top stay put), so it is not a move.
+	for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight');
 	await step('the thumbnail follows the move', page.waitForFunction(([i, b]) => {
 		const root = window.__r.th(0).shadowRoot;
 		const n = root && [...root.querySelectorAll('[data-element-id]')].find((e) => e.getAttribute('data-element-id') === i);

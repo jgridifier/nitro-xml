@@ -470,7 +470,10 @@ export const NUMBER_FORMATS = [
   it("home.comma", "comma", "Comma", "Comma style"),
   it("home.format-scientific", "numFmtSci", "Scientific", "Scientific (0.00E+00)"),
   it("home.format-date", "numFmtDate", "Date", "Short date"),
+  it("home.format-long-date", "numFmtDate", "Long Date", "Long Date (Thursday, March 12, 2026)"),
   it("home.format-time", "numFmtTime", "Time"),
+  it("home.format-fraction", "numFmtNumber", "Fraction", "Fraction (# ?/?)"),
+  it("home.format-text", "text", "Text", "Text (@): shown as typed"),
   it("format.cells", "numFmtNumber", "More Number Formats...", "Format Cells (Ctrl+1)"),
 ];
 
@@ -611,6 +614,53 @@ const FILL_MENU = [
   it("home.fill-series", "fillDown", "Series...", "Fill Series: linear, growth or date"),
 ];
 
+/** Merge & Center's menu: the face is the first entry; the other three are the ones the engine runs. */
+const MERGE_MENU = [
+  it("home.merge-center", "mergeCenter", "Merge & Center", "Merge & Center: join the selected cells and center their value"),
+  it("home.merge-across", "mergeCenter", "Merge Across", "Merge Across: join the cells of each row"),
+  it("home.merge-cells", "mergeCenter", "Merge Cells", "Merge Cells: join the selected cells"),
+  it("home.unmerge", "mergeCenter", "Unmerge Cells", "Unmerge Cells: split the merged cells"),
+];
+const MERGE = [it("home.merge-center", "mergeCenter", "Merge & Center", "Merge & Center"), { i: "chevDown", l: "", o: "merge-menu", t: "Merge options: Merge & Center, Merge Across, Merge Cells, Unmerge Cells", m: MERGE_MENU }];
+/** Insert and Delete: the face acts on the selection (whole rows or columns directly, any other cells ask which way to shift). */
+const INSERT_MENU = [
+  it("cells.insert", "rowAdd", "Insert Cells...", "Insert cells and shift the others, or the selected rows or columns"),
+  it("cells.insert-rows", "rowAdd", "Insert Sheet Rows", "Insert sheet rows above the selection"),
+  it("cells.insert-columns", "colAdd", "Insert Sheet Columns", "Insert sheet columns left of the selection"),
+  it("sheet.insert", "sheetAdd", "Insert Sheet", "Insert Sheet (Shift+F11): a new sheet before the active one"),
+];
+const DELETE_MENU = [
+  it("cells.delete", "rowDel", "Delete Cells...", "Delete cells and shift the others, or the selected rows or columns"),
+  it("cells.delete-rows", "rowDel", "Delete Sheet Rows", "Delete the selected sheet rows"),
+  it("cells.delete-columns", "colDel", "Delete Sheet Columns", "Delete the selected sheet columns"),
+  it("sheet.delete", "sheetDel", "Delete Sheet", "Delete the active sheet"),
+];
+/** Format > Hide & Unhide: a submenu of the Format menu. */
+const HIDE_MENU = [
+  it("format.hide-rows", "hidden", "Hide Rows", "Hide Rows (Ctrl+9)"),
+  it("format.hide-columns", "hidden", "Hide Columns", "Hide Columns (Ctrl+0)"),
+  it("sheet.hide", "hidden", "Hide Sheet", "Hide the active sheet"),
+  it("format.unhide-rows", "hidden", "Unhide Rows", "Unhide Rows (Ctrl+Shift+9)"),
+  it("format.unhide-columns", "hidden", "Unhide Columns", "Unhide Columns (Ctrl+Shift+0)"),
+  it("sheet.unhide", "hidden", "Unhide Sheet...", "Unhide a hidden sheet"),
+];
+/**
+ * Home > Cells > Format. Protect Sheet and Lock Cell are not here: the engine has no sheet protection (the Protection tab of
+ * Format Cells only records the cell flags), so a button would do nothing.
+ */
+const FORMAT_MENU = [
+  it("format.row-height", "spacing", "Row Height...", "Row Height: set the height of the selected rows"),
+  it("format.autofit-rows", "fitPage", "AutoFit Row Height", "AutoFit Row Height: fit the selected rows to their content"),
+  it("format.column-width", "expandSpacing", "Column Width...", "Column Width: set the width of the selected columns"),
+  it("format.autofit-columns", "fitWidth", "AutoFit Column Width", "AutoFit Column Width: fit the widest text of the selected columns"),
+  it("format.default-width", "scaleUp", "Default Width...", "Default Width: the standard column width of this sheet"),
+  { i: "hidden", l: "Hide & Unhide", t: "Hide & Unhide: rows, columns and sheets", tid: "format.hide-unhide", m: HIDE_MENU },
+  it("sheet.rename", "text", "Rename Sheet", "Rename the active sheet"),
+  it("sheet.move-copy", "duplicate", "Move or Copy Sheet...", "Move or copy the active sheet"),
+  it("sheet.tab-color", "color", "Tab Color", "Tab Color: colour the active sheet's tab"),
+  it("format.cells", "numFmtNumber", "Format Cells...", "Format Cells (Ctrl+1)"),
+];
+
 const XLSX_HOME = [
   XLSX_CLIP,
   {
@@ -637,7 +687,7 @@ const XLSX_HOME = [
     g: "Alignment",
     rows: [
       [it("home.align-top", "top", "Top align"), it("home.align-middle", "middle", "Middle align"), it("home.align-bottom", "bottom", "Bottom align"), it("home.wrap-text", "wrap", "Wrap text")],
-      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), it("home.merge-center", "mergeCenter", "Merge & Center", "Merge & Center")],
+      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), ...MERGE],
     ],
   },
   {
@@ -657,13 +707,13 @@ const XLSX_HOME = [
   {
     g: "Cells",
     big: [
-      it("cells.insert-rows", "rowAdd", "Insert rows", "Insert sheet rows above the selection"),
-      it("cells.delete-rows", "rowDel", "Delete rows", "Delete the selected sheet rows"),
-      it("cells.insert-columns", "colAdd", "Insert columns", "Insert sheet columns left of the selection"),
-      it("cells.delete-columns", "colDel", "Delete columns", "Delete the selected sheet columns"),
+      it("cells.insert", "rowAdd", "Insert", "Insert cells, or the selected rows or columns"),
+      splitBig("insert", "Insert", INSERT_MENU),
+      it("cells.delete", "rowDel", "Delete", "Delete cells, or the selected rows or columns"),
+      splitBig("delete", "Delete", DELETE_MENU),
+      { ...menu("cellText", "Format", FORMAT_MENU, "Format: row height, column width, hide and unhide, sheet tabs and Format Cells"), tid: "cells.format" },
     ],
   },
-  { g: "Sheets", big: [it("sheet.insert", "sheetAdd", "Insert sheet"), it("sheet.delete", "sheetDel", "Delete sheet")] },
   {
     g: "Editing",
     big: [
@@ -686,6 +736,48 @@ const XLSX_HOME = [
       ], "Sort & Filter"),
       find.big[0],
     ],
+  },
+];
+
+/** AutoSum's menu, as Home lists it; a fresh object each time because every control carries its own key. */
+const autosumMenu = () =>
+  menu("sum", "AutoSum", [
+    it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),
+    it("home.autosum-average", "sum", "Average"),
+    it("home.autosum-count", "sum", "Count Numbers"),
+    it("home.autosum-max", "sum", "Max"),
+    it("home.autosum-min", "sum", "Min"),
+  ], "AutoSum (Alt+=)");
+
+/**
+ * Excel's Formulas tab, with the controls that work. Insert Function, Name Manager and Define Name open dialogs
+ * (`xlsx-formulas.js`); the traces select the cells a formula reads or that read it (Ctrl+[ and Ctrl+]; no arrows are
+ * drawn); Show Formulas is View's switch; Calculate Now is F9. Calculation Options, Calculate Sheet, Recently Used,
+ * Error Checking and Remove Arrows have no engine behind them yet, so they are not listed.
+ */
+const XLSX_FORMULAS = [
+  {
+    g: "Function Library",
+    big: [it("formulas.insert-function", "insertFunction", "Insert Function", "Insert Function (Shift+F3): pick a function from the list"), autosumMenu()],
+  },
+  {
+    g: "Defined Names",
+    big: [
+      it("formulas.name-manager", "nameManager", "Name Manager", "Name Manager (Ctrl+F3): the names defined in this workbook"),
+      it("formulas.define-name", "defineName", "Define Name", "Define Name: give the selected cells a name"),
+    ],
+  },
+  {
+    g: "Formula Auditing",
+    big: [
+      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents (Ctrl+[): select the cells the active cell's formula reads"),
+      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents (Ctrl+]): select the cells whose formulas read the active cell"),
+      it("formulas.show-formulas", "showFormulas", "Show Formulas", "Show Formulas (Ctrl+`): show the formulas in the cells instead of their values", { p: 1, vw: "vf" }),
+    ],
+  },
+  {
+    g: "Calculation",
+    big: [it("formulas.calculate-now", "calcNow", "Calculate Now", "Calculate Now (F9): recalculate volatile formulas such as NOW and TODAY")],
   },
 ];
 
@@ -855,8 +947,9 @@ export function tabsFor(format, unit, edit) {
   const tabs =
     format === "xlsx" && edit
       ? {
-          Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]],
+          Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]],
           Insert: XLSX_INSERT,
+          Formulas: XLSX_FORMULAS,
           Data: XLSX_DATA,
           Review: XLSX_REVIEW,
         }
@@ -987,8 +1080,12 @@ export function tabsFor(format, unit, edit) {
       g.rows = g.rows || [];
       for (const x of [...g.big, ...g.rows.flat()]) {
         if (x.r) continue;
-        x.k = `${tab}:${n++}`;
-        for (const m of x.m || []) m.k = `${tab}:${n++}`;
+        // A menu entry can hold a submenu of its own (Format > Hide & Unhide); every level gets a key.
+        const key = (c) => {
+          c.k = `${tab}:${n++}`;
+          (c.m || []).forEach(key);
+        };
+        key(x);
       }
     }
   }

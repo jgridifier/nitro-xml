@@ -25,6 +25,20 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Changed
 
+- **Excel Home > Cells** (#1262). Format is a dropdown (Row Height, AutoFit Row Height, Column Width, AutoFit Column Width,
+  Default Width, Hide & Unhide, Rename Sheet, Move or Copy Sheet, Tab Color, Format Cells); Insert and Delete are split
+  buttons (the face acts on the selection, the menu lists Insert/Delete Cells, Sheet Rows, Sheet Columns and Sheet); Merge &
+  Center is a split button (Merge Across, Merge Cells, Unmerge Cells). The Sheets group is gone: Insert Sheet and Delete Sheet
+  live in those menus, so the ribbon test ids `ribbon-command-cells.insert-rows`, `cells.delete-rows`, `cells.insert-columns`,
+  `cells.delete-columns`, `sheet.insert` and `sheet.delete` now exist only while their menu is open (the buttons are
+  `ribbon-command-cells.insert`, `cells.delete`, `insert-options`, `delete-options`, `cells.format` and `merge-menu`). New chrome
+  ids `home.format-long-date`, `home.format-fraction`, `home.format-text`, `format.cells-font`; `format.hide-rows`,
+  `format.hide-columns`, `format.unhide-rows`, `format.unhide-columns` and `sheet.hide` now act, and the `format.row-height:<pt>`,
+  `format.column-width:<chars>`, `format.default-width:<chars>` answers size the selection. `applyEdit` gains `setHidden` and
+  `setDefaultColumnWidth`. Number formats with `*x` (Accounting) fill the cell, so the currency symbol sits at the left edge.
+  Shortcuts: Ctrl+9, Ctrl+Shift+9, Ctrl+0, Ctrl+Shift+0, Ctrl+Shift+&, Ctrl+Shift+_, Ctrl+Shift+F, Ctrl+Shift+P, Ctrl+Shift+U.
+  Firefox keeps Ctrl+Shift+P for a private window, which a page cannot cancel.
+
 - **Format Cells Border and Protection tabs** (#1059). `format.apply:` and `applyEdit` `formatCells` accept
   `border` (edges `top`, `bottom`, `left`, `right`, `insideHorizontal`, `insideVertical`, `diagonalUp`,
   `diagonalDown`, each `null` to clear or `{ style, color? }` with one of thin, medium, thick, dashed, dotted,

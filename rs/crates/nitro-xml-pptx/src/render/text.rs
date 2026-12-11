@@ -10,7 +10,7 @@ use super::dom::{
 };
 use super::field_substitution;
 use super::font_substitution::substitute_font_family_stack;
-use super::shape_autofit_resize::queue_sp_autofit_scroll_height;
+use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
 use crate::east_asian_breaks::{split_east_asian_breaks, EastAsianBreakOptions};
 use crate::slide::DumpElement;
 use crate::text_body_rect::{resolve_text_body_rect_padding, TextBodyRectPadding};
@@ -147,12 +147,41 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         }
     }
 
-    let block = paint_text_body(ctx, id, text, TextBodyPaint::from_element(el));
+    let editing = ctx
+        .is_text_edited(&el.id)
+        .then(|| paragraphs_while_edited(el))
+        .flatten();
+    let mut body_paint = TextBodyPaint::from_element(el);
+    if let Some(paragraphs) = editing.as_deref() {
+        body_paint.paragraphs = Some(paragraphs);
+    }
+    let block = paint_text_body(ctx, id, text, body_paint);
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+    queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
     let font_size_prop = ctx.intern.intern("font-size");
     ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);
     ctx.view_ir.push_painted("text", el, None);
+}
+
+/// The paragraphs `el` paints while its text is edited, when that differs from what it paints at rest: an empty bulleted
+/// paragraph (and the ones after the last content, which are not painted at rest) shows its marker, as in PowerPoint.
+/// `None` when nothing changes.
+pub(super) fn paragraphs_while_edited(el: &DumpElement) -> Option<Vec<TextPaintParagraph>> {
+    let at_rest = el.text_paint_paragraphs.as_deref()?;
+    let tail = el.text_paint_edit_tail.as_deref().unwrap_or_default();
+    if tail.is_empty() && at_rest.iter().all(|p| p.edit_marker.is_none()) {
+        return None;
+    }
+    let mut paragraphs: Vec<TextPaintParagraph> = at_rest.iter().chain(tail).cloned().collect();
+    for paragraph in &mut paragraphs {
+        if let Some(marker) = paragraph.edit_marker.take() {
+            paragraph.bullet_marker = Some(marker.text);
+            paragraph.margin_left_px = marker.margin_left_px;
+            paragraph.text_indent_px = marker.text_indent_px;
+        }
+    }
+    Some(paragraphs)
 }
 
 fn paragraphs_have_paintable_runs(paragraphs: &[TextPaintParagraph]) -> bool {
@@ -928,10 +957,18 @@ fn paint_rich_paragraphs<I: StringIntern>(
                 .runs
                 .first()
                 .map(|r| merge_run_level_paint(&para_paint, r, para_size));
-            let (bullet_paint, bullet_size) = match &bullet_typo {
+            // An empty paragraph's marker takes its size from `a:endParaRPr`, as the line does.
+            let (bullet_paint, text_size) = match &bullet_typo {
                 Some((p, s)) => (p, *s),
-                None => (&para_paint, para_size),
+                None => (
+                    &para_paint,
+                    para_model.empty_line_font_size_px.unwrap_or(para_size),
+                ),
             };
+            // `a:buSzPct`: the marker's size as a percentage of the text's.
+            let bullet_size = para_model
+                .bullet_size_pct
+                .map_or(text_size, |pct| text_size * pct / 100.0);
             let bullet_stack = if let Some(face) = para_model.bullet_font_family.as_deref() {
                 substitute_font_family_stack(Some(face))
             } else {

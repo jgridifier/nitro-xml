@@ -463,6 +463,7 @@ export type NitroCommandId =
   | "file.save" | "file.open" | "file.new" | "file.print" | "file.export-pdf" | "edit.undo" | "edit.redo"
   | "home.format-general" | "home.format-currency" | "home.format-percent"
   | "home.format-scientific" | "home.format-date" | "home.format-time" | "home.format-number"
+  | "home.format-long-date" | "home.format-fraction" | "home.format-text" | "format.cells-font"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"

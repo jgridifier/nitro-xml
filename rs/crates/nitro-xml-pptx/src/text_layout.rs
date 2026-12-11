@@ -444,8 +444,30 @@ pub struct TextPaintParagraph {
     pub east_asian_breaks: Option<crate::east_asian_breaks::EastAsianBreakOptions>,
     /// `a:buFont` from the paragraph's list level (marker typeface).
     pub bullet_font_family: Option<String>,
-    /// `a:buClr` from the paragraph's list level (marker colour).
+    /// `a:buClr` from the paragraph or its list level (marker colour).
     pub bullet_text_color: Option<String>,
+    /// The same colour while it still needs the slide's theme: [`TextPaintParagraph::bullet_text_color`] once resolved.
+    pub bullet_drawing_color: Option<nitro_xml_opc::drawingml::DrawingColor>,
+    /// `a:buSzPct` from the paragraph or its list level: the marker's size as a percentage of the text's.
+    pub bullet_size_pct: Option<f64>,
+    /// The marker an empty bulleted paragraph shows while its text is edited (it paints none otherwise).
+    pub edit_marker: Option<EditMarker>,
+}
+
+/// The marker of an empty bulleted paragraph, and the indent the marker brings (hanging), painted while the text is edited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditMarker {
+    pub text: String,
+    pub margin_left_px: Option<f64>,
+    pub text_indent_px: Option<f64>,
+}
+
+/// The paragraphs a text body paints, and the empty bulleted ones after its last content that it paints only while its
+/// text is edited (right after Enter in a list the new paragraph is empty, and has its marker, as in PowerPoint).
+#[derive(Debug, Clone, Default)]
+pub struct TextPaintBody {
+    pub paragraphs: Vec<TextPaintParagraph>,
+    pub edit_tail: Vec<TextPaintParagraph>,
 }
 
 /// Master/layout `txStyles` + `lstStyle` cascade for list paint (#27).
@@ -510,6 +532,15 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
     tx_body: &Element,
     list_styles: Option<&TextPaintListStyleCtx<'_>>,
 ) -> Vec<TextPaintParagraph> {
+    parse_text_paint_body(tx_body, list_styles).paragraphs
+}
+
+/// [`parse_text_paint_paragraphs_with_list_styles`], and the empty bulleted paragraphs after the last content that
+/// are painted only while the text is edited.
+pub fn parse_text_paint_body(
+    tx_body: &Element,
+    list_styles: Option<&TextPaintListStyleCtx<'_>>,
+) -> TextPaintBody {
     use crate::auto_number::AutoNumberSequence;
     use crate::text::{
         paragraph_has_renderable_content, resolve_paragraph_bullet_info,
@@ -581,57 +612,93 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
                 })
                 .unwrap_or_default();
 
-            let bullet_font_family = list_styles.and_then(|ctx| {
-                ctx.effective_level_styles
+            // The marker's typeface, colour and size: the paragraph's own `a:pPr`, then the list style's level.
+            let marker_style = crate::marker_style::resolve_marker_style([
+                p_pr.map(|pp| crate::marker_style::MarkerStyle::from_ppr(pp, None))
+                    .unwrap_or_default(),
+                list_styles
+                    .and_then(|ctx| ctx.effective_level_styles)
                     .and_then(|map| crate::level_style::level_style_for(map, para_level))
-                    .and_then(|s| s.bullet_font_family.as_deref())
-                    .and_then(|face| {
-                        crate::theme::resolve_theme_typeface(
-                            face,
-                            list_styles.and_then(|c| c.font_scheme),
-                            crate::theme::ThemeTypefaceScript::Latin,
-                        )
-                    })
+                    .map(crate::marker_style::MarkerStyle::from_level)
+                    .unwrap_or_default(),
+            ]);
+            let bullet_font_family = marker_style.typeface.as_deref().and_then(|face| {
+                crate::theme::resolve_theme_typeface(
+                    face,
+                    list_styles.and_then(|c| c.font_scheme),
+                    crate::theme::ThemeTypefaceScript::Latin,
+                )
             });
-
-            let (bullet_marker, margin_left_px, text_indent_px) = if let Some(ctx) = list_styles {
-                // Upstream `buildParagraphs`: "Suppress bullets for paragraphs with no visible text
-                // content". An authored empty run (`<a:t/>`, what New Slide writes), a bare line break
-                // or whitespace alone paints no marker; a field or an equation counts as content.
-                let has_renderable = paragraph_has_renderable_content(p)
-                    && runs.iter().any(|r| {
-                        r.field_type.is_some()
-                            || r.equation_mathml.is_some()
-                            || (!r.line_break && !r.text.trim().is_empty())
-                    });
-                let bullet = resolve_paragraph_bullet_info(
-                    p,
-                    ctx.own_tx_body,
-                    ctx.inherited_tx_body,
-                    ctx.is_body_placeholder,
-                    ctx.effective_level_styles,
-                    ctx.presentation_level_styles,
-                );
-                let marker = paragraph_list_marker(
-                    bullet.as_ref(),
-                    has_renderable,
-                    paragraph_level(p),
-                    &mut auto_seq,
-                );
-                let has_bullet = marker.is_some();
-                let indent = resolve_paragraph_indent_layout(
-                    p,
-                    ctx.own_tx_body,
-                    ctx.inherited_tx_body,
-                    ctx.is_body_placeholder,
-                    ctx.effective_level_styles,
-                    ctx.presentation_level_styles,
-                    has_bullet,
-                );
-                (marker, indent.margin_left_px, indent.text_indent_px)
-            } else {
-                (None, None, None)
+            let (bullet_text_color, bullet_drawing_color) = match marker_style.color {
+                Some(crate::marker_style::MarkerColor::Css(css)) => (Some(css), None),
+                Some(crate::marker_style::MarkerColor::Drawing(color)) => (None, Some(color)),
+                None => (None, None),
             };
+
+            let (bullet_marker, margin_left_px, text_indent_px, edit_marker) =
+                if let Some(ctx) = list_styles {
+                    // Upstream `buildParagraphs`: "Suppress bullets for paragraphs with no visible text
+                    // content". An authored empty run (`<a:t/>`, what New Slide writes), a bare line break
+                    // or whitespace alone paints no marker; a field or an equation counts as content.
+                    let has_renderable = paragraph_has_renderable_content(p)
+                        && runs.iter().any(|r| {
+                            r.field_type.is_some()
+                                || r.equation_mathml.is_some()
+                                || (!r.line_break && !r.text.trim().is_empty())
+                        });
+                    let bullet = resolve_paragraph_bullet_info(
+                        p,
+                        ctx.own_tx_body,
+                        ctx.inherited_tx_body,
+                        ctx.is_body_placeholder,
+                        ctx.effective_level_styles,
+                        ctx.presentation_level_styles,
+                    );
+                    let marker = paragraph_list_marker(
+                        bullet.as_ref(),
+                        has_renderable,
+                        paragraph_level(p),
+                        &mut auto_seq,
+                    );
+                    let has_bullet = marker.is_some();
+                    let indent = resolve_paragraph_indent_layout(
+                        p,
+                        ctx.own_tx_body,
+                        ctx.inherited_tx_body,
+                        ctx.is_body_placeholder,
+                        ctx.effective_level_styles,
+                        ctx.presentation_level_styles,
+                        has_bullet,
+                    );
+                    // An empty bulleted paragraph paints no marker (above), but shows it while its text is edited.
+                    let edit_marker = match bullet.as_ref() {
+                        Some(info) if !has_bullet && !info.none => info.char.as_ref().map(|ch| {
+                            let hanging = resolve_paragraph_indent_layout(
+                                p,
+                                ctx.own_tx_body,
+                                ctx.inherited_tx_body,
+                                ctx.is_body_placeholder,
+                                ctx.effective_level_styles,
+                                ctx.presentation_level_styles,
+                                true,
+                            );
+                            EditMarker {
+                                text: ch.clone(),
+                                margin_left_px: hanging.margin_left_px,
+                                text_indent_px: hanging.text_indent_px,
+                            }
+                        }),
+                        _ => None,
+                    };
+                    (
+                        marker,
+                        indent.margin_left_px,
+                        indent.text_indent_px,
+                        edit_marker,
+                    )
+                } else {
+                    (None, None, None, None)
+                };
 
             let spacing = resolve_paint_paragraph_spacing(
                 p_pr,
@@ -670,7 +737,10 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
                 empty_line_font_size_px,
                 east_asian_breaks,
                 bullet_font_family,
-                bullet_text_color: None,
+                bullet_text_color,
+                bullet_drawing_color,
+                bullet_size_pct: marker_style.size_pct,
+                edit_marker,
             }
         })
         .collect::<Vec<_>>();
@@ -694,16 +764,26 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
         }
     }
 
+    // What the trim drops after the last content, up to the last paragraph that has an edit-time marker: the
+    // empty bulleted paragraph after Enter at the end of a list, painted only while the text is edited.
+    let mut edit_tail = Vec::new();
     if let Some(idx) = last_content_idx {
-        paras_result.truncate(idx + 1);
+        edit_tail = paras_result.split_off(idx + 1);
     } else if paras_result.len() != 1 {
         // Upstream `buildParagraphs`: `result.length === 1 ? result : []`. The lone empty paragraph stays, so
         // the painter sees authored paragraphs with nothing to draw and paints nothing, rather than falling
         // back to the flat text (which carries the inherited bullet glyph).
-        paras_result.clear();
+        edit_tail = std::mem::take(&mut paras_result);
+    }
+    match edit_tail.iter().rposition(|p| p.edit_marker.is_some()) {
+        Some(last) => edit_tail.truncate(last + 1),
+        None => edit_tail.clear(),
     }
 
-    paras_result
+    TextPaintBody {
+        paragraphs: paras_result,
+        edit_tail,
+    }
 }
 
 struct ParagraphPaintSpacing {
@@ -1921,5 +2001,116 @@ mod tests {
         assert_eq!(paras[0].runs[0].run_highlight.as_deref(), Some("#FFFF00"));
         assert_eq!(paras[0].runs[1].run_spacing_hundredths, None);
         assert_eq!(paras[0].runs[1].run_highlight, None);
+    }
+
+    fn bullet_ctx<'a>(
+        doc: &'a nitro_xml_opc::xml::Document,
+        levels: Option<&'a crate::level_style::LevelStylesMap>,
+    ) -> TextPaintListStyleCtx<'a> {
+        TextPaintListStyleCtx {
+            own_tx_body: Some(&doc.root),
+            inherited_tx_body: None,
+            is_body_placeholder: false,
+            effective_level_styles: levels,
+            presentation_level_styles: None,
+            font_scheme: None,
+            space_first_last: false,
+            compat_line_spacing: false,
+            line_spacing_reduction: None,
+            inherited_field_type: None,
+            placeholder_type: None,
+        }
+    }
+
+    // Catches: shape text painting every bullet at the text's size, in the list style's font and colour, whatever the
+    // paragraph's own a:buSzPct, a:buFont and a:buClr say (only table cells honoured them), or a paragraph that sets
+    // one of the three losing the other two the list style gives it.
+    #[test]
+    fn shape_bullet_takes_size_font_and_colour_from_the_paragraph_over_the_list_style() {
+        use crate::level_style::{LevelStylesMap, PlaceholderTextLevelStyle};
+        let mut levels = LevelStylesMap::new();
+        levels.insert(
+            0,
+            PlaceholderTextLevelStyle {
+                bullet_font_family: Some("Wingdings".to_owned()),
+                bullet_color_hex: Some("#112233".to_owned()),
+                bullet_size_pct: Some(80.0),
+                ..PlaceholderTextLevelStyle::default()
+            },
+        );
+        let doc = parse_xml_str(
+            r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <a:bodyPr/>
+              <a:p><a:pPr><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Arial"/><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>own</a:t></a:r></a:p>
+              <a:p><a:pPr><a:buSzPct val="120000"/><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>size only</a:t></a:r></a:p>
+              <a:p><a:pPr><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>list style</a:t></a:r></a:p>
+            </p:txBody>"#,
+        )
+        .unwrap();
+        let ctx = bullet_ctx(&doc, Some(&levels));
+        let paras = parse_text_paint_paragraphs_with_list_styles(&doc.root, Some(&ctx));
+        let look = |p: &TextPaintParagraph| {
+            (
+                p.bullet_size_pct,
+                p.bullet_font_family.clone(),
+                p.bullet_text_color.clone(),
+            )
+        };
+        assert_eq!(
+            look(&paras[0]),
+            (
+                Some(150.0),
+                Some("Arial".to_owned()),
+                Some("#FF0000".to_owned())
+            )
+        );
+        assert_eq!(
+            look(&paras[1]),
+            (
+                Some(120.0),
+                Some("Wingdings".to_owned()),
+                Some("#112233".to_owned())
+            )
+        );
+        assert_eq!(
+            look(&paras[2]),
+            (
+                Some(80.0),
+                Some("Wingdings".to_owned()),
+                Some("#112233".to_owned())
+            )
+        );
+    }
+
+    // Catches: an empty bulleted paragraph (the new line right after Enter in a list) having no marker to show while the text
+    // is edited, or one that paints at rest (which would grow every text body by a blank line).
+    #[test]
+    fn empty_bulleted_paragraphs_keep_their_marker_for_editing_only() {
+        let doc = parse_xml_str(
+            r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <a:bodyPr/>
+              <a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>first</a:t></a:r></a:p>
+              <a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="&#8226;"/></a:pPr></a:p>
+              <a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>third</a:t></a:r></a:p>
+              <a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="&#8226;"/></a:pPr></a:p>
+            </p:txBody>"#,
+        )
+        .unwrap();
+        let ctx = bullet_ctx(&doc, None);
+        let body = parse_text_paint_body(&doc.root, Some(&ctx));
+        assert_eq!(
+            body.paragraphs.len(),
+            3,
+            "the trailing empty paragraph is not painted at rest"
+        );
+        assert!(body.paragraphs[1].bullet_marker.is_none());
+        let middle = body.paragraphs[1]
+            .edit_marker
+            .as_ref()
+            .expect("the empty middle paragraph has an edit marker");
+        assert_eq!(middle.text, "\u{2022}");
+        assert_eq!(middle.text_indent_px, Some(-36.0));
+        assert_eq!(body.edit_tail.len(), 1);
+        assert!(body.edit_tail[0].edit_marker.is_some());
     }
 }

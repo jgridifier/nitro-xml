@@ -8,6 +8,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | --- | --- | --- | --- |
 | docx, pptx | Shift+F10, ContextMenu | (shell) context-menu | Open the context menu |
 | xlsx | Shift+F10, ContextMenu | (shell) context-menu | Open the context menu |
+| xlsx | Mod+Shift+U | (shell) formula-expand | Expand or collapse the formula bar |
 | docx, pptx | Mod+/, F1 | (shell) help | Keyboard shortcuts |
 | xlsx | Mod+/, F1 | (shell) help | Keyboard shortcuts |
 | docx, pptx | F10, Alt | (shell) keytips | Show KeyTips |
@@ -23,6 +24,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+:, Mod+Shift+; | edit.insert-time | Insert the current time |
 | docx, pptx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
 | xlsx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
+| xlsx | F4 | edit.repeat | Repeat the last action, or cycle a reference in a formula |
 | xlsx | Mod+  | edit.select-column | Select the entire column |
 | xlsx | Shift+  | edit.select-row | Select the entire row |
 | docx, pptx | Mod+Z | edit.undo | Undo |
@@ -36,8 +38,17 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx, pptx | Mod+S | file.save | Save |
 | xlsx | Mod+S | file.save | Save |
 | xlsx | Mod+1 | format.cells | Format Cells |
+| xlsx | Mod+Shift+F, Mod+Shift+P | format.cells-font | Format Cells, Font tab |
+| xlsx | Mod+0 | format.hide-columns | Hide the selected columns |
+| xlsx | Mod+9 | format.hide-rows | Hide the selected rows |
+| xlsx | Mod+Shift+), Mod+Shift+code:Digit0 | format.unhide-columns | Unhide the hidden columns in the selection |
+| xlsx | Mod+Shift+(, Mod+Shift+code:Digit9 | format.unhide-rows | Unhide the hidden rows in the selection |
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
+| xlsx | Shift+F3 | formulas.insert-function | Insert Function |
+| xlsx | Mod+F3 | formulas.name-manager | Name Manager |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |
+| xlsx | Mod+] | formulas.trace-dependents | Trace Dependents |
+| xlsx | Mod+[ | formulas.trace-precedents | Trace Precedents |
 | docx | Mod+E | home.align-center | Center |
 | pptx | Mod+E | home.align-center | Center |
 | docx | Mod+J | home.align-justify | Justify |
@@ -49,6 +60,8 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Alt+= | home.autosum | AutoSum |
 | docx, pptx | Mod+B | home.bold | Bold |
 | xlsx | Mod+B, Mod+2 | home.bold | Bold |
+| xlsx | Mod+Shift+_, Mod+Shift+code:Minus | home.border-none | Remove borders |
+| xlsx | Mod+Shift+&, Mod+Shift+code:Digit7 | home.border-outside | Outline border |
 | docx | Mod+Shift+L | home.bullets | Bullets |
 | pptx | Mod+D | home.duplicate | Duplicate |
 | xlsx | Mod+D | home.fill-down | Fill Down |

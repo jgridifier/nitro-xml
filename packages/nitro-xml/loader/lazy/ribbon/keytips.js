@@ -19,7 +19,14 @@ const plain = (t) => t.replace(/ \(.*/, "");
 const PREFIX = "ribbon-command-";
 /** The arrow half of a split button, or a chevron with no label: it only gets a tip when one is fixed. */
 const companion = (b) => b.matches(".split-arrow, [data-sp=arrow]") || (b.classList.contains("dd") && !b.querySelector(":scope > span"));
-const shown = (b) => !b.hidden && b.offsetParent !== null && !b.closest("[hidden]");
+/** The chip a control is folded into when its group is narrowed to one (fit.js level 3, or the narrow-frame query) and closed. */
+const foldChip = (b) => {
+  const g = b.closest(".rg");
+  const c = g && !g.dataset.open ? g.querySelector(":scope > .rgc") : null;
+  return c && getComputedStyle(c).display !== "none" ? c : null;
+};
+/** On screen, or folded into a chip that is: a narrow window must not take a control's tip away. */
+const shown = (b) => !b.hidden && !b.closest("[hidden]") && (b.offsetParent !== null || !!foldChip(b));
 
 /**
  * @param {{ root: HTMLElement }} o the ribbon frame (`.ox`); its `data-app` names the format.
@@ -78,8 +85,13 @@ export function attachKeyTips({ root }) {
     layer.replaceChildren();
     const rr = root.getBoundingClientRect();
     items = (mode === "tabs" ? tabTips() : controlTips(tabName)).filter((x) => x.tip && shown(x.node));
+    const stacked = new Map(); // chip -> badges already put under it
     for (const { node, tip } of items) {
-      const r = node.getBoundingClientRect();
+      const chip = foldChip(node);
+      // A folded control has no box: its badge hangs under the group's chip, one row per control.
+      const r = (chip || node).getBoundingClientRect();
+      const row = chip ? stacked.get(chip) || 0 : 0;
+      chip && stacked.set(chip, row + 1);
       const b = document.createElement("span");
       b.className = "kt-b";
       b.dataset.testid = "keytip-badge";
@@ -88,7 +100,7 @@ export function attachKeyTips({ root }) {
       b.hidden = !tip.startsWith(typed);
       if (node.disabled) b.dataset.off = "1";
       b.style.left = `${r.left + r.width / 2 - rr.left}px`;
-      b.style.top = `${r.bottom - rr.top - 9}px`;
+      b.style.top = `${r.bottom - rr.top - 9 + row * 18}px`;
       layer.append(b);
     }
     layer.hidden = false;
@@ -136,6 +148,7 @@ export function attachKeyTips({ root }) {
       return render();
     }
     off();
+    foldChip(node)?.click(); // open the group's popup so the control has a box (a menu anchors to it)
     // A typed box takes the caret (Office's FF and FS); every other control is a click, so a refused command reaches the
     // host through the ribbon's own error path exactly as a mouse click does.
     if (node.localName === "input") {

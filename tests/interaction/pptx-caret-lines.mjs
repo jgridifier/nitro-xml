@@ -192,10 +192,19 @@ try {
 			await done;
 		});
 		// The drop-zone veil sits over the slide until the load has finished, and takes the presses meanwhile.
-		await page.waitForFunction(() => {
-			const veil = document.querySelector('.over');
-			return !!veil && veil.hidden;
-		}, null, { timeout: 60_000 });
+		try {
+			await page.waitForFunction(() => {
+				const veil = document.querySelector('.over');
+				return !!veil && veil.hidden;
+			}, null, { timeout: 60_000 });
+		} catch (e) {
+			// Say what the veil was showing (an error text here names the failed open); the bare timeout hides it.
+			const shown = await page.evaluate(() => {
+				const veil = document.querySelector('.over');
+				return veil ? { hidden: veil.hidden, text: veil.textContent.trim().slice(0, 300) } : null;
+			});
+			throw new Error(`the demo veil stayed up after the reload: ${JSON.stringify(shown)} (${String(e.message).split('\n')[0]})`);
+		}
 		const p = await wordPoint('alpha');
 		if (!p) throw new Error('the first paragraph was not painted');
 		await page.mouse.dblclick(p.x, p.y);

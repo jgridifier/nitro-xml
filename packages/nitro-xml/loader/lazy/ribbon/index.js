@@ -284,9 +284,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     (o.format === "pptx" || o.format === "xlsx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
-  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys).
+  // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
   const sizeBoxes =
-    o.format === "pptx" && edit && full
+    (o.format === "pptx" || o.format === "xlsx") && edit && full
       ? attachSizeBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
@@ -415,6 +415,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // Command state comes from the engine's chrome through `cmdReader`: a state map the engine sends while this frame
   // owns the ribbon, so nothing here queries a hidden ribbon.
   const ch = () => o.el._ch;
+  /** The active sheet's print setup, as the engine's chrome carries it on the active sheet tab (`data-pl`); empty before there is one. */
+  const pageLayoutState = () => {
+    const raw = ch()?.querySelector('.t button[aria-current="true"]')?.dataset.pl;
+    return raw ? JSON.parse(raw) : {};
+  };
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
   // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
@@ -565,7 +570,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         if (face && face.textContent !== shown) face.textContent = shown;
       }
       if (it.p) b.setAttribute("aria-pressed", String(on));
-      if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
+      if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
+      else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
     // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.
     if (full && o.format === "docx") markCurrentStyle(root, byKey, q("[data-pstyle]")?.dataset.pstyle ?? null);
@@ -882,7 +888,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const afFiltered = xg?.dataset.afFiltered === "1";
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
     const rdm = cmdReader(ch());
+    // Page Layout menus: an entry (`pg: [key, value]`) is checked when the active sheet's setup holds that value.
+    const pl = it.m.some((m) => m.pg || m.pgNeed) ? pageLayoutState() : {};
     const mode = (m) => {
+      if (m.pg) return String(String(pl[m.pg[0]]) === String(m.pg[1]));
       // A value item (`chk`, Line Spacing) is checked when it is the value the engine reports for the selection (`data-p…` on the chrome).
       if (m.chk) {
         const s = ch() && ch().querySelector(`[data-${m.chk}]`);
@@ -893,12 +902,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       return c && c.pr ? String(c.on) : null;
     };
     dm.innerHTML = it.m
+      .filter((m) => !m.pgOnly || pl[m.pg[0]] === m.pgOnly)
       .map((m) => {
         // An item follows its command's enabled state in the engine's chrome (Align, Rotate, Flip need a selected shape).
-        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && rdm(m.c).dis);
+        // A Page Layout entry is also off when its state key is unset (Clear Print Area without one) or it only reports (Custom margins).
+        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && rdm(m.c).dis) || !!m.pgOnly || !!(m.pgNeed && !pl[m.pgNeed]);
+        const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.l;
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);

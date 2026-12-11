@@ -115,7 +115,7 @@ const CHECKS = [
 		fn: async (page) => {
 			await openFormulasTab(page);
 			const tabs = (await page.locator('button[role=tab][data-t]').evaluateAll((l) => l.map((t) => t.dataset.t)));
-			if (tabs.indexOf('Formulas') !== tabs.indexOf('Insert') + 1 || tabs.indexOf('Data') !== tabs.indexOf('Formulas') + 1) return `tab order ${tabs.join()}`;
+			if (tabs.indexOf('Page Layout') !== tabs.indexOf('Insert') + 1 || tabs.indexOf('Formulas') !== tabs.indexOf('Page Layout') + 1 || tabs.indexOf('Data') !== tabs.indexOf('Formulas') + 1) return `tab order ${tabs.join()}`;
 			const groups = await page.locator('.rbn .gl').evaluateAll((l) => l.filter((g) => g.offsetParent).map((g) => g.textContent.trim()));
 			const want = 'Function Library,Defined Names,Formula Auditing,Calculation';
 			if (groups.join() !== want) return `groups ${groups.join()}, want ${want}`;

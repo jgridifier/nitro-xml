@@ -678,7 +678,7 @@ impl XlsxState {
             code: "print_empty",
             message: "the active sheet is not loaded".into(),
         })?;
-        let plan = nitro_xml_xlsx::print::plan_sheet(bytes, workbook, active, sheet)?;
+        let plan = nitro_xml_xlsx::print::plan_sheet(workbook, active, sheet)?;
         let json = plan.to_json(&sheet.name);
         self.print = Some((plan, None));
         Ok(json)
@@ -1696,6 +1696,23 @@ impl XlsxState {
             metrics.col_at(self.scroll_x.max(0))
         };
         (row, col)
+    }
+
+    /// The active sheet's print setup for the Page Layout tab (JSON); empty while no edit session holds the workbook.
+    pub fn active_page_layout(&self) -> String {
+        let Some(edit) = self.edit.as_ref() else {
+            return String::new();
+        };
+        let host = edit.host();
+        host.sheets
+            .get(self.active)
+            .map_or_else(String::new, |sheet| {
+                nitro_xml_xlsx::page_layout::chrome_state(
+                    sheet,
+                    &host.workbook.defined_names,
+                    self.active as u32,
+                )
+            })
     }
 
     /// The active sheet has frozen rows or columns.

@@ -518,6 +518,7 @@ mod tests {
             tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         }
     }
 
@@ -559,6 +560,7 @@ mod tests {
             tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         };
         let index = CellIndex::build(&sheet);
         assert_eq!(eval_cf_formula_number(&sheet, &index, "$T$5"), Some(20.0));

@@ -109,6 +109,8 @@ pub struct SheetWriteExtra<'a> {
     /// Ignore Error edited this sheet's list this session: `<ignoredErrors>` is regenerated from it (and left out when
     /// it is empty). `None` keeps the carried element, which follows row and column shifts.
     pub ignored_errors: Option<&'a [crate::error_check::IgnoredError]>,
+    /// The Page Layout tab edited this sheet's print setup: its elements replace the carried ones. `None` keeps them.
+    pub page_layout: Option<&'a crate::page_layout::PageLayout>,
 }
 
 pub fn worksheet_xml(
@@ -160,6 +162,9 @@ pub fn worksheet_xml(
         if let Some(xml) = rewrite_sheet_pr(carried.first().map(String::as_str), color) {
             grouped.insert("sheetPr".to_owned(), vec![xml]);
         }
+    }
+    if let Some(layout) = extra.page_layout {
+        layout.rewrite(&mut grouped);
     }
     if !extra.renames.is_empty() {
         if let Some(chunks) = grouped.get_mut("hyperlinks") {

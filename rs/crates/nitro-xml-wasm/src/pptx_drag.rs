@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Pointer-driven move, resize and rotate of the selected pptx shapes, plus arrow-key nudge.
+//! Pointer-driven move, resize and rotate of the selected pptx shapes, plus arrow-key nudge,
+//! Shift+Arrow resize and Alt+Left/Right rotate.
 //!
 //! The drag lives in the engine so it stays ordered with the pointer events that start and end
 //! it. While it runs, the painter draws the dragged shapes and the selection chrome at
@@ -27,7 +28,10 @@ const MIN_SIZE: f64 = 8.0;
 /// Screen pixels within which a dragged shape snaps to a smart guide.
 const SNAP_PX: f64 = 5.0;
 /// Arrow nudge in slide pixels; Ctrl nudges by one.
+/// Shift+Arrow resizes by the same step.
 const NUDGE: f64 = 8.0;
+/// Alt+Left / Alt+Right turn a shape by this many degrees per press.
+const ROTATE_STEP: f64 = 15.0;
 const SNAP_DEG: f64 = 15.0;
 
 #[derive(Clone, Copy)]
@@ -397,6 +401,78 @@ impl PptxState {
             .collect();
         (!specs.is_empty()).then_some(specs)
     }
+
+    /// Shift+Arrow resizes the selected shapes: Right / Down grow, Left / Up shrink, by the nudge step per press
+    /// (Ctrl: one pixel). The top-left corner stays where it is on the slide, also for a rotated shape. A shape
+    /// never shrinks below `MIN_SIZE` (one already smaller keeps its size). `None` when nothing changes.
+    pub(crate) fn resize_by(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        presses: usize,
+    ) -> Option<Vec<String>> {
+        let step = if ctrl { 1.0 } else { NUDGE } * presses as f64;
+        let (dw, dh) = match key {
+            "ArrowLeft" => (-step, 0.0),
+            "ArrowRight" => (step, 0.0),
+            "ArrowUp" => (0.0, -step),
+            "ArrowDown" => (0.0, step),
+            _ => return None,
+        };
+        let ids = self.selected_ids.clone();
+        let slide = self.active;
+        let grown = |old: f64, delta: f64| {
+            if delta == 0.0 {
+                old
+            } else {
+                (old + delta).max(MIN_SIZE.min(old))
+            }
+        };
+        let specs: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.box_of(id))
+            .filter_map(|o| {
+                let (w, h) = (grown(o.width, dw), grown(o.height, dh));
+                let l = if o.rotation == 0.0 {
+                    SelectionBox {
+                        width: w,
+                        height: h,
+                        ..o.clone()
+                    }
+                } else {
+                    let (cx, cy) = (o.x + o.width / 2.0, o.y + o.height / 2.0);
+                    let (ax, ay) = rotate_about(o.x, o.y, cx, cy, o.rotation);
+                    let (px, py) = rotate_about(ax + w, ay + h, ax, ay, o.rotation);
+                    resized(&o, "se", px, py, false)
+                };
+                geometry_spec(slide, &o, &l, Kind::Resize("se"))
+            })
+            .collect();
+        (!specs.is_empty()).then_some(specs)
+    }
+
+    /// Alt+Left / Alt+Right turn the selected shapes 15 degrees counter-clockwise / clockwise per press.
+    pub(crate) fn rotate_by(&mut self, key: &str, presses: usize) -> Option<Vec<String>> {
+        let turn = match key {
+            "ArrowLeft" => -ROTATE_STEP,
+            "ArrowRight" => ROTATE_STEP,
+            _ => return None,
+        } * presses as f64;
+        let ids = self.selected_ids.clone();
+        let slide = self.active;
+        let specs: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.box_of(id))
+            .filter_map(|o| {
+                let l = SelectionBox {
+                    rotation: (o.rotation + turn).rem_euclid(360.0),
+                    ..o.clone()
+                };
+                geometry_spec(slide, &o, &l, Kind::Rotate)
+            })
+            .collect();
+        (!specs.is_empty()).then_some(specs)
+    }
 }
 
 /// The line `o` with its `start` or `end` dragged to slide point `to`; the other end stays put. With
@@ -749,7 +825,7 @@ mod tests {
             .pptx
             .as_mut()
             .unwrap()
-            .type_key("ArrowRight", false, false, false)
+            .type_key("ArrowRight", false, false, false, false)
             .expect("nudge"));
         assert_eq!(undo_depth(&h), depth + 1, "nudge: not one history step");
         let after = h.save_document().expect("save after nudge");

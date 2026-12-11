@@ -285,6 +285,198 @@ pub fn step_shape_font_px(current_px: Option<f64>, grow: bool) -> f64 {
 /// Authored outline for `home.shape-outline`.
 const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
+
+/// The commands that act on the selected shapes. With nothing selected they are refused (never aimed at the slide's
+/// first shape), and the ribbon disables them.
+pub const SELECTION_COMMANDS: &[&str] = &[
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+    "home.double-strike",
+    "home.small-caps",
+    "home.caps",
+    "home.align-left",
+    "home.align-center",
+    "home.align-right",
+    "home.align-justify",
+    "home.bullets",
+    "home.numbering",
+    "home.font-size",
+    "home.grow-font",
+    "home.shrink-font",
+    "home.font-color",
+    "home.indent",
+    "home.outdent",
+    "home.line-spacing",
+    "home.subscript",
+    "home.superscript",
+    "home.font-name",
+    "home.shape-fill",
+    "home.shape-outline",
+    "home.shape-dash",
+    "home.duplicate",
+    "home.delete",
+    "home.bring-forward",
+    "home.send-backward",
+    "home.bring-to-front",
+    "home.send-to-back",
+    "home.group",
+    "home.ungroup",
+    "arrange.align-left",
+    "arrange.align-center",
+    "arrange.align-right",
+    "arrange.align-top",
+    "arrange.align-middle",
+    "arrange.align-bottom",
+    "arrange.distribute-horizontal",
+    "arrange.distribute-vertical",
+    "arrange.rotate-right",
+    "arrange.rotate-left",
+    "arrange.flip-vertical",
+    "arrange.flip-horizontal",
+];
+
+/// What a command asks of each shape it is applied to. A shape that cannot take it is skipped when several are
+/// selected, and the command is refused when none of them can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    /// Text: character formats and paragraph alignment.
+    Text,
+    Fill,
+    Outline,
+    /// Arrowheads: only a line or connector has ends.
+    Arrows,
+    /// A frame that can turn and flip.
+    Frame,
+    Anything,
+}
+
+impl Needs {
+    /// Why command `id` was refused when no selected shape meets this need.
+    fn refusal(self, id: &str) -> String {
+        match self {
+            Self::Text => format!("{id}: none of the selected shapes can hold text."),
+            Self::Fill => format!("{id}: none of the selected shapes can take a fill."),
+            Self::Outline => format!("{id}: none of the selected shapes can take an outline."),
+            Self::Arrows => format!(
+                "{id}: arrowheads apply to lines and connectors, and what is selected is not one."
+            ),
+            Self::Frame => format!("{id}: none of the selected shapes can be rotated or flipped."),
+            Self::Anything => format!("{id}: none of the selected shapes can take it."),
+        }
+    }
+}
+
+/// The need of command `id` with `args`, `None` for a command that is not aimed shape by shape.
+fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
+    Ok(Some(match id {
+        _ if RANGE_STYLE_COMMANDS.contains(&id) => Needs::Text,
+        "home.align-left" | "home.align-center" | "home.align-right" | "home.align-justify" => {
+            Needs::Text
+        }
+        "home.shape-fill" => Needs::Fill,
+        "home.shape-outline" | "home.shape-dash" => {
+            let accepts = if id == "home.shape-dash" {
+                color::SHAPE_DASH
+            } else {
+                color::SHAPE_OUTLINE
+            };
+            let ends = color::parse(id, args, accepts)?
+                .is_some_and(|c| c.head_end.is_some() || c.tail_end.is_some());
+            if ends {
+                Needs::Arrows
+            } else {
+                Needs::Outline
+            }
+        }
+        "arrange.rotate-right"
+        | "arrange.rotate-left"
+        | "arrange.flip-vertical"
+        | "arrange.flip-horizontal" => Needs::Frame,
+        "home.bring-forward"
+        | "home.send-backward"
+        | "home.bring-to-front"
+        | "home.send-to-back" => Needs::Anything,
+        _ => return Ok(None),
+    }))
+}
+
+/// Whether `el` can take what `needs` asks.
+fn supports(el: &EditableElement, needs: Needs) -> bool {
+    let line = crate::render::is_open_line_preset(el.shape_type.as_deref());
+    match needs {
+        // A line carries no text and no fill; a picture, table, chart or group has neither a text body nor a fill of
+        // its own to set here.
+        Needs::Text | Needs::Fill => matches!(el.type_.as_str(), "text" | "shape") && !line,
+        Needs::Outline => matches!(el.type_.as_str(), "text" | "shape" | "connector"),
+        Needs::Arrows => el.type_ == "connector" || line,
+        Needs::Frame => !matches!(
+            el.type_.as_str(),
+            "table" | "chart" | "smartArt" | "ole" | "contentPart"
+        ),
+        Needs::Anything => true,
+    }
+}
+
+/// The selected shapes (selection order) that can take `needs`; refused when there are none.
+fn command_targets(
+    session: &EditSession<PptxHost, EditHistory>,
+    selection: &SelectionState,
+    id: &str,
+    needs: Needs,
+) -> Result<Vec<String>, EditError> {
+    let slide = session
+        .host
+        .slide(selection.slide_index)
+        .map_err(|message| EditError::Other { message })?;
+    let targets: Vec<String> = selection
+        .element_ids
+        .iter()
+        .filter(|sid| {
+            slide
+                .elements
+                .iter()
+                .find(|e| e.id == **sid)
+                .is_some_and(|el| supports(el, needs))
+        })
+        .cloned()
+        .collect();
+    if targets.is_empty() {
+        return Err(EditError::refused("no_applicable_shape", needs.refusal(id)));
+    }
+    Ok(targets)
+}
+
+/// Whether command `id` has something to act on among the selected shapes `ids` of `slide`: what the ribbon enables it
+/// by. A selected table counts for text formats (they go to the cell the caret is in). `true` for a command that is
+/// not aimed shape by shape, once anything is selected.
+pub fn command_applies(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    id: &str,
+) -> bool {
+    if ids.is_empty() {
+        return false;
+    }
+    // A malformed argument cannot reach here (the ribbon sends none): treat it as "no need" and let the command refuse.
+    let Ok(Some(needs)) = needs_of(id, &Value::Null) else {
+        return true;
+    };
+    let Ok(s) = session.host.slide(slide) else {
+        return false;
+    };
+    // A selected id the slide does not list (the painted deck names a shape added this session differently) cannot be
+    // judged: leave the command enabled, the command itself refuses if there is really nothing to act on.
+    ids.iter().any(|sid| {
+        s.elements
+            .iter()
+            .find(|e| e.id == *sid)
+            .is_none_or(|el| supports(el, needs) || (needs == Needs::Text && el.type_ == "table"))
+    })
+}
+use crate::edit::host::EditableElement;
 use crate::edit::shapes::register_shape_commands;
 use crate::edit::table::{register_table_commands, CellAnchor};
 use crate::edit::text::register_text_commands;
@@ -373,6 +565,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
         None,
         true
     ),
+    pptx_cmd!("arrange.rotate-right", "Rotate Right 90°", None, true),
+    pptx_cmd!("arrange.rotate-left", "Rotate Left 90°", None, true),
+    pptx_cmd!("arrange.flip-vertical", "Flip Vertical", None, true),
+    pptx_cmd!("arrange.flip-horizontal", "Flip Horizontal", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
     pptx_cmd!(
         "arrange.align-to-selection",
@@ -526,6 +722,14 @@ impl PptxCommandSurface {
         }
         self.last_command = Some(id.to_string());
 
+        // A shape command with nothing selected is refused: it never falls back to some other shape.
+        if SELECTION_COMMANDS.contains(&id) && selection.element_ids.is_empty() {
+            return Err(EditError::refused(
+                "no_selection",
+                format!("{id} needs a selected shape"),
+            ));
+        }
+
         // A format held for the next typed text goes with any command that is neither a character nor a paragraph
         // format (undo, paste, delete, ...). Typing itself comes in as `setShapeText`, which is not a ribbon command.
         if (id.starts_with("home.") || id.starts_with("edit."))
@@ -539,6 +743,21 @@ impl PptxCommandSurface {
         if RANGE_STYLE_COMMANDS.contains(&id) || PARAGRAPH_COMMANDS.contains(&id) {
             if let Some(cell) = cell_arg(id, args)? {
                 return self.dispatch_cell_format(id, args, cell, selection, session);
+            }
+        }
+
+        // With shapes selected (not a text range in one of them) a style, alignment, z-order or turn command goes to
+        // every selected shape that can take it, as one undo step; the others are skipped. Refused when none can.
+        let in_text = RANGE_STYLE_COMMANDS.contains(&id)
+            && ["caretAt", "rangeFrom", "rangeTo"]
+                .iter()
+                .any(|k| args.get(k).is_some());
+        if !in_text {
+            if let Some(needs) = needs_of(id, args)? {
+                let targets = command_targets(session, selection, id, needs)?;
+                if selection.element_ids.len() > 1 {
+                    return self.dispatch_each(id, args, needs, &targets, selection, session);
+                }
             }
         }
 
@@ -1145,6 +1364,13 @@ impl PptxCommandSurface {
                 self.align_to_slide = id == "arrange.align-to-slide";
                 Ok(())
             }
+            "arrange.rotate-right"
+            | "arrange.rotate-left"
+            | "arrange.flip-vertical"
+            | "arrange.flip-horizontal" => {
+                let targets = command_targets(session, selection, id, Needs::Frame)?;
+                Self::rotate_flip(id, &targets, selection.slide_index, session)
+            }
             _ if AlignOp::from_command(id).is_some() => {
                 let op = AlignOp::from_command(id).expect("checked");
                 self.align(op, id, selection, session)
@@ -1634,6 +1860,352 @@ impl PptxCommandSurface {
                 }
                 Ok(())
             })
+            .map(|_| ())
+    }
+
+    /// A style, alignment, z-order or turn command over several selected shapes: it goes to each of `targets` (the
+    /// ones that can take it) as ONE undo step.
+    fn dispatch_each(
+        &self,
+        id: &str,
+        args: &Value,
+        needs: Needs,
+        targets: &[String],
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        let slide = selection.slide_index;
+        match needs {
+            Needs::Frame => Self::rotate_flip(id, targets, slide, session),
+            Needs::Anything => Self::reorder_many(id, targets, slide, session),
+            _ => {
+                let ops = Self::plan_each(id, args, targets, slide, session)?;
+                self.run_ops(id, &ops, session)
+            }
+        }
+    }
+
+    /// The registry ops (`setShapeRangeStyle`, `setShapeFill`, ...) that put `id` on every shape of `targets`. The
+    /// decision a toggle makes (Bold on or off) is taken once over all of them, so a mixed selection turns on for
+    /// all, and off only when every shape already has it.
+    fn plan_each(
+        id: &str,
+        args: &Value,
+        targets: &[String],
+        slide: u32,
+        session: &EditSession<PptxHost, EditHistory>,
+    ) -> Result<Vec<(&'static str, Value)>, EditError> {
+        let on_slide = session
+            .host
+            .slide(slide)
+            .map_err(|message| EditError::Other { message })?;
+        let els: Vec<&EditableElement> = targets
+            .iter()
+            .filter_map(|t| on_slide.elements.iter().find(|e| e.id == *t))
+            .collect();
+        let at = |el: &EditableElement| json!({ "slideIndex": slide, "elementId": el.id });
+        let mut ops: Vec<(&'static str, Value)> = Vec::new();
+        if RANGE_STYLE_COMMANDS.contains(&id) {
+            // A shape with run text formats the whole text; one without (an empty box) holds the format in its style.
+            let has_text = |el: &EditableElement| {
+                crate::edit::range::range_all(el, 0, crate::edit::range::text_len(el), |_| true)
+                    .map_err(|message| EditError::Other { message })
+            };
+            let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| -> Result<bool, EditError> {
+                for el in &els {
+                    let on = if has_text(el)? {
+                        let total = crate::edit::range::text_len(el);
+                        crate::edit::range::range_all(el, 0, total, has)
+                            .map_err(|message| EditError::Other { message })?
+                    } else {
+                        has(&crate::edit::range::style_at(el, 0))
+                    };
+                    if !on {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            };
+            let mut base = json!({});
+            character_format_patch(id, args, &all, &mut base)?;
+            for el in &els {
+                let mut patch = base.clone();
+                patch["slideIndex"] = json!(slide);
+                patch["elementId"] = json!(el.id);
+                if has_text(el)? {
+                    patch["from"] = json!(0);
+                    patch["to"] = json!(crate::edit::range::text_len(el));
+                    ops.push(("setShapeRangeStyle", patch));
+                } else {
+                    if let Some(step) = patch.as_object_mut().and_then(|o| o.remove("fontStep")) {
+                        let current = el.text_style.as_ref().and_then(|s| s.font_size);
+                        patch["fontSize"] = json!(step_shape_font_px(current, step == "grow"));
+                    }
+                    ops.push(("setShapeTextStyle", patch));
+                }
+            }
+            return Ok(ops);
+        }
+        match id {
+            "home.align-left" | "home.align-center" | "home.align-right" | "home.align-justify" => {
+                let (from, to) = paragraph_range_args(id, args)?;
+                if from.is_some() || to.is_some() {
+                    return Err(EditError::refused(
+                        "paragraph_range_multi",
+                        format!("{id}: paragraphs can only be named with one shape selected"),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["align"] = json!(id.trim_start_matches("home.align-"));
+                    ops.push(("setShapeParagraphsAlign", patch));
+                }
+            }
+            "home.shape-fill" => {
+                let fill = match color::parse(id, args, color::SHAPE_FILL)? {
+                    Some(chosen) => Some(match chosen.paint {
+                        Some(color::Paint::None) => ("none", "transparent".to_owned()),
+                        Some(color::Paint::Color(c)) => ("solid", c),
+                        None => return Err(no_color(id)),
+                    }),
+                    None => None,
+                };
+                for el in &els {
+                    let mut patch = at(el);
+                    match &fill {
+                        Some((mode, color)) => {
+                            patch["fillMode"] = json!(mode);
+                            patch["fillColor"] = json!(color);
+                        }
+                        None => {
+                            // The embedded toolbar's argument-less button: the fixed colour, nothing to do where set.
+                            let already = el.fill_mode.as_deref() == Some("solid")
+                                && same_hex(el.fill_color.as_deref(), SHAPE_FILL);
+                            if already {
+                                continue;
+                            }
+                            patch["fillMode"] = json!("solid");
+                            patch["fillColor"] = json!(SHAPE_FILL);
+                        }
+                    }
+                    ops.push(("setShapeFill", patch));
+                }
+            }
+            "home.shape-outline" | "home.shape-dash" => {
+                let accepts = if id == "home.shape-dash" {
+                    color::SHAPE_DASH
+                } else {
+                    color::SHAPE_OUTLINE
+                };
+                let chosen = color::parse(id, args, accepts)?;
+                // The fields every shape takes: what was picked, or (argument-less button) the fixed outline.
+                let mut fields = serde_json::Map::new();
+                match &chosen {
+                    Some(chosen) if id == "home.shape-dash" => {
+                        let dash = chosen.dash.clone().ok_or_else(|| EditError::Other {
+                            message: format!("{id}: dash is required"),
+                        })?;
+                        fields.insert("strokeDash".into(), json!(dash));
+                    }
+                    Some(chosen) => {
+                        match &chosen.paint {
+                            Some(color::Paint::None) => {
+                                fields.insert("strokeColor".into(), json!(color::NO_LINE));
+                            }
+                            Some(color::Paint::Color(c)) => {
+                                fields.insert("strokeColor".into(), json!(c));
+                            }
+                            None => {}
+                        }
+                        if let Some(px) = chosen.weight_px {
+                            fields.insert("strokeWidth".into(), json!(px));
+                        }
+                        if let Some(dash) = &chosen.dash {
+                            fields.insert("strokeDash".into(), json!(dash));
+                        }
+                        for (key, end) in
+                            [("headEnd", &chosen.head_end), ("tailEnd", &chosen.tail_end)]
+                        {
+                            if let Some(end) = end {
+                                let value =
+                                    serde_json::to_value(end).map_err(|e| EditError::Other {
+                                        message: format!("{id}: {key}: {e}"),
+                                    })?;
+                                fields.insert(key.into(), value);
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    if chosen.is_some() {
+                        patch
+                            .as_object_mut()
+                            .map(|m| m.extend(fields.clone()))
+                            .ok_or_else(|| EditError::Other {
+                                message: format!("{id}: patch is not an object"),
+                            })?;
+                    } else if id == "home.shape-dash" {
+                        // Argument-less Dashed Outline toggles the fixed dashed outline on and off.
+                        let already = el.stroke_dash.as_deref() == Some("dash")
+                            && same_hex(el.stroke_color.as_deref(), SHAPE_OUTLINE)
+                            && el.stroke_width == Some(SHAPE_OUTLINE_PX);
+                        patch["strokeColor"] = json!(SHAPE_OUTLINE);
+                        patch["strokeWidth"] = json!(SHAPE_OUTLINE_PX);
+                        patch["strokeDash"] = json!(if already { "solid" } else { "dash" });
+                    } else {
+                        let already = same_hex(el.stroke_color.as_deref(), SHAPE_OUTLINE)
+                            && el.stroke_width == Some(SHAPE_OUTLINE_PX)
+                            && el.stroke_dash.as_deref().is_none_or(|d| d == "solid");
+                        if already {
+                            continue;
+                        }
+                        patch["strokeColor"] = json!(SHAPE_OUTLINE);
+                        patch["strokeWidth"] = json!(SHAPE_OUTLINE_PX);
+                        patch["strokeDash"] = json!("solid");
+                    }
+                    ops.push(("setShapeLine", patch));
+                }
+            }
+            other => {
+                return Err(EditError::Other {
+                    message: format!("{other} does not apply to several shapes at once"),
+                })
+            }
+        }
+        Ok(ops)
+    }
+
+    /// `ops` as ONE undo step labelled `label`; none means nothing to do and no step.
+    fn run_ops(
+        &self,
+        label: &str,
+        ops: &[(&'static str, Value)],
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        if let Some((op, _)) = ops.iter().find(|(op, _)| !self.registry.is_enabled(op)) {
+            return Err(self.registry.unsupported_error(op));
+        }
+        let registry = &self.registry;
+        session
+            .run(
+                label,
+                ChangeKind::Format,
+                vec![EditScope::Workbook],
+                |host| {
+                    for (op, args) in ops {
+                        registry.run(op, host.as_any(), args)?;
+                    }
+                    Ok(())
+                },
+            )
+            .map(|_| ())
+    }
+
+    /// Z-order of several selected shapes: they keep their order among themselves (see `shapes::reorder_many`).
+    fn reorder_many(
+        id: &str,
+        targets: &[String],
+        slide: u32,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        use crate::edit::shapes::ZOrder;
+        let op = match id {
+            "home.bring-forward" => ZOrder::BringForward,
+            "home.send-backward" => ZOrder::SendBackward,
+            "home.bring-to-front" => ZOrder::BringToFront,
+            "home.send-to-back" => ZOrder::SendToBack,
+            other => {
+                return Err(EditError::Other {
+                    message: format!("{other} is not a z-order command"),
+                })
+            }
+        };
+        session
+            .run(
+                id,
+                ChangeKind::Structure,
+                vec![EditScope::Workbook],
+                |host| {
+                    let on_slide = host
+                        .slide_mut(slide)
+                        .map_err(|message| EditError::Other { message })?;
+                    let next = crate::edit::shapes::reorder_many(&on_slide.elements, targets, op);
+                    let unchanged = next
+                        .iter()
+                        .map(|el| el.id.as_str())
+                        .eq(on_slide.elements.iter().map(|el| el.id.as_str()));
+                    if unchanged {
+                        return Ok(());
+                    }
+                    on_slide.elements = next;
+                    host.touch(slide)
+                        .map_err(|message| EditError::Other { message })
+                },
+            )
+            .map(|_| ())
+    }
+
+    /// Rotate Right / Left 90 degrees, Flip Vertical / Horizontal on every shape of `targets` (each about its own
+    /// centre, in place), as ONE undo step. A flip also turns the rotation round (`360 - rot`), so the shape looks
+    /// mirrored on screen whatever its angle.
+    fn rotate_flip(
+        id: &str,
+        targets: &[String],
+        slide: u32,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        session
+            .run(
+                id,
+                ChangeKind::Structure,
+                vec![EditScope::Workbook],
+                |host| {
+                    for target in targets {
+                        let (rotation, flip_h, flip_v) = {
+                            let el = host
+                                .slide(slide)
+                                .map_err(|message| EditError::Other { message })?
+                                .elements
+                                .iter()
+                                .find(|e| &e.id == target)
+                                .ok_or_else(|| EditError::Other {
+                                    message: format!("{id}: shape {target} is not on the slide"),
+                                })?;
+                            (el.rotation, el.flip_horizontal, el.flip_vertical)
+                        };
+                        let mut patch = GeometryPatch::default();
+                        match id {
+                            "arrange.rotate-right" => {
+                                patch.rotation = Some((rotation + 90.0).rem_euclid(360.0));
+                            }
+                            "arrange.rotate-left" => {
+                                patch.rotation = Some((rotation + 270.0).rem_euclid(360.0));
+                            }
+                            "arrange.flip-horizontal" => {
+                                patch.rotation = Some((360.0 - rotation).rem_euclid(360.0));
+                                patch.flip_horizontal = Some(!flip_h);
+                            }
+                            "arrange.flip-vertical" => {
+                                patch.rotation = Some((360.0 - rotation).rem_euclid(360.0));
+                                patch.flip_vertical = Some(!flip_v);
+                            }
+                            other => {
+                                return Err(EditError::Other {
+                                    message: format!("{other} is not a turn or flip command"),
+                                })
+                            }
+                        }
+                        host.patch_geometry(slide, Some(target), None, patch)
+                            .map_err(|message| EditError::Other { message })?;
+                    }
+                    Ok(())
+                },
+            )
             .map(|_| ())
     }
 
@@ -2805,6 +3377,42 @@ pub fn pressed_commands_for(
     on
 }
 
+/// [`pressed_commands_for`] over every selected shape that holds text: a button reads pressed only when it is pressed
+/// for each of them, so a mixed selection shows it released (what the next press turns on for all). One selected
+/// shape reads exactly as [`pressed_commands_for`] does.
+pub fn pressed_commands_many(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    paragraphs: Option<(u32, u32)>,
+) -> Vec<&'static str> {
+    if let [only] = ids {
+        return pressed_commands_for(session, slide, Some(only), paragraphs);
+    }
+    let Ok(on_slide) = session.host.slide(slide) else {
+        return Vec::new();
+    };
+    let per_shape: Vec<Vec<&'static str>> = ids
+        .iter()
+        .filter(|id| {
+            on_slide
+                .elements
+                .iter()
+                .find(|e| e.id == **id)
+                .is_some_and(|el| supports(el, Needs::Text))
+        })
+        .map(|id| pressed_commands_for(session, slide, Some(id), paragraphs))
+        .collect();
+    let Some((first, rest)) = per_shape.split_first() else {
+        return Vec::new();
+    };
+    first
+        .iter()
+        .copied()
+        .filter(|cmd| rest.iter().all(|p| p.contains(cmd)))
+        .collect()
+}
+
 /// `(single strikethrough on, double strikethrough on)` for the selected shape.
 fn shape_strike_flags(
     session: &EditSession<PptxHost, EditHistory>,
@@ -2960,6 +3568,290 @@ mod tests {
             .map(|e| e.x + e.width)
             .collect();
         assert_eq!(right, vec![400.0, 400.0]);
+    }
+
+    /// `el-a`, `el-b` and `el-c` are rectangles holding "hi"; `pic` is a picture and `line` a line.
+    fn styled_session() -> EditSession<PptxHost, EditHistory> {
+        let mut session = stub_session();
+        let slide = &mut session.host.slides[0];
+        let mut c = EditableElement::blank("el-c", "shape");
+        c.shape_type = Some("rect".into());
+        c.set_box(200.0, 20.0, 60.0, 30.0, 0.0);
+        let pic = EditableElement::blank("pic", "picture");
+        let mut line = EditableElement::blank("line", "shape");
+        line.shape_type = Some("line".into());
+        line.set_box(0.0, 300.0, 100.0, 0.0, 0.0);
+        slide.elements.extend([c, pic, line]);
+        for el in &mut slide.elements {
+            if el.text_body && el.id.starts_with("el-") {
+                el.text_segments = vec![crate::edit::shapes::TextSegmentSnap {
+                    text: "hi".into(),
+                    ..Default::default()
+                }];
+            }
+        }
+        session
+    }
+
+    fn select(ids: &[&str]) -> SelectionState {
+        let mut selection = SelectionState::new(0);
+        selection.select(ids.iter().map(|s| s.to_string()));
+        selection
+    }
+
+    fn el<'a>(session: &'a EditSession<PptxHost, EditHistory>, id: &str) -> &'a EditableElement {
+        session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.id == id)
+            .expect("shape")
+    }
+
+    #[test]
+    fn catches_multi_selection_styling_only_the_first_shape_or_one_undo_per_shape() {
+        // Catches: fill, outline, font colour, size and Bold patching only `primary_id()` of a multi-selection
+        // (#1285), or taking one undo step per shape so a single Ctrl+Z only half-reverts the styling.
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = styled_session();
+        let mut selection = select(&["el-a", "el-b", "el-c"]);
+        let every = |session: &EditSession<PptxHost, EditHistory>,
+                     f: &dyn Fn(&EditableElement) -> bool| {
+            ["el-a", "el-b", "el-c"].iter().all(|id| f(el(session, id)))
+        };
+        let run = |surface: &mut PptxCommandSurface,
+                   session: &mut EditSession<PptxHost, EditHistory>,
+                   selection: &mut SelectionState,
+                   id: &str,
+                   args: Value| {
+            surface.dispatch(id, &args, selection, session).expect(id);
+        };
+        run(
+            &mut surface,
+            &mut session,
+            &mut selection,
+            "home.shape-fill",
+            json!({"color": "FF0000"}),
+        );
+        assert!(every(&session, &|e| e.fill_color.as_deref() == Some("FF0000")));
+        run(
+            &mut surface,
+            &mut session,
+            &mut selection,
+            "home.shape-outline",
+            json!({"color": "0000FF", "weight": 3.0, "dash": "dash"}),
+        );
+        assert!(every(&session, &|e| e.stroke_color.as_deref()
+            == Some("0000FF")
+            && e.stroke_dash.as_deref() == Some("dash")));
+        run(
+            &mut surface,
+            &mut session,
+            &mut selection,
+            "home.font-color",
+            json!({"color": "00AA00"}),
+        );
+        assert!(every(&session, &|e| e.text_segments[0].color.as_deref()
+            == Some("00AA00")));
+        run(
+            &mut surface,
+            &mut session,
+            &mut selection,
+            "home.font-size",
+            json!({"size": 20.0}),
+        );
+        assert!(every(&session, &|e| e.text_segments[0].font_size
+            == Some(20.0 * (96.0 / 72.0))));
+        run(
+            &mut surface,
+            &mut session,
+            &mut selection,
+            "home.bold",
+            Value::Null,
+        );
+        assert!(every(&session, &|e| e.text_segments[0].bold));
+        // One Ctrl+Z takes Bold off every shape, the next one the size, and so on: one step per command.
+        session.undo().expect("undo bold");
+        assert!(every(&session, &|e| !e.text_segments[0].bold));
+        assert!(every(&session, &|e| e.text_segments[0].font_size.is_some()));
+        session.undo().expect("undo size");
+        assert!(every(&session, &|e| e.text_segments[0].font_size.is_none()));
+        session.undo().expect("undo colour");
+        session.undo().expect("undo outline");
+        assert!(every(&session, &|e| e.stroke_color.is_none()));
+        session.undo().expect("undo fill");
+        assert!(every(&session, &|e| e.fill_color.is_none()));
+        assert!(!session.can_undo(), "more than one undo step per command");
+    }
+
+    #[test]
+    fn catches_mixed_selection_toggle_turning_each_shape_the_other_way() {
+        // Catches: Bold over a selection where only one shape is bold flipping each shape on its own (the bold one
+        // off, the others on) instead of turning it on for all, as PowerPoint's button reads (pressed only when all are).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = styled_session();
+        session.host.slides[0].elements[0].text_segments[0].bold = true;
+        let mut selection = select(&["el-a", "el-b"]);
+        surface
+            .dispatch("home.bold", &Value::Null, &mut selection, &mut session)
+            .expect("bold");
+        assert!(el(&session, "el-a").text_segments[0].bold);
+        assert!(el(&session, "el-b").text_segments[0].bold);
+        surface
+            .dispatch("home.bold", &Value::Null, &mut selection, &mut session)
+            .expect("bold off");
+        assert!(!el(&session, "el-a").text_segments[0].bold);
+        assert!(!el(&session, "el-b").text_segments[0].bold);
+    }
+
+    #[test]
+    fn catches_command_hitting_shapes_that_cannot_take_it_or_passing_a_selection_none_can() {
+        // Catches: Fill reaching a line, Font reaching a picture (skipped when others in the selection can take it),
+        // and a command that no selected shape can take succeeding silently instead of being refused (#1285).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = styled_session();
+        let mut selection = select(&["pic", "el-a", "line"]);
+        surface
+            .dispatch(
+                "home.shape-fill",
+                &json!({"color": "FF0000"}),
+                &mut selection,
+                &mut session,
+            )
+            .expect("fill");
+        assert_eq!(el(&session, "el-a").fill_color.as_deref(), Some("FF0000"));
+        assert!(el(&session, "line").fill_color.is_none());
+        assert!(el(&session, "pic").fill_color.is_none());
+        surface
+            .dispatch("home.bold", &Value::Null, &mut selection, &mut session)
+            .expect("bold");
+        assert!(el(&session, "el-a").text_segments[0].bold);
+        assert!(el(&session, "pic").text_segments.is_empty());
+        // Nothing selected can take a fill, a font, or an arrowhead on a rectangle: each is refused, no step recorded.
+        let mut session = styled_session();
+        for (ids, command, args) in [
+            (
+                vec!["pic", "line"],
+                "home.shape-fill",
+                json!({"color": "FF0000"}),
+            ),
+            (vec!["pic", "line"], "home.bold", Value::Null),
+            (vec!["pic"], "home.font-size", json!({"size": 20.0})),
+            (
+                vec!["el-a", "el-b"],
+                "home.shape-outline",
+                json!({"arrows": {"tail": {"type": "triangle"}}}),
+            ),
+        ] {
+            let mut selection = select(&ids);
+            let err = surface
+                .dispatch(command, &args, &mut selection, &mut session)
+                .expect_err(command);
+            assert!(
+                err.to_string().starts_with("no_applicable_shape"),
+                "{command}: {err}"
+            );
+        }
+        assert!(
+            !session.can_undo(),
+            "a refused command recorded an undo step"
+        );
+    }
+
+    #[test]
+    fn catches_shape_commands_with_nothing_selected_acting_on_some_shape() {
+        // Catches: a shape command with an empty selection being aimed at the slide's first shape, or passing without
+        // an error the host can show (#1285).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = styled_session();
+        let before = session.host.clone();
+        for command in [
+            "home.bold",
+            "home.font-size",
+            "home.shape-fill",
+            "home.shape-outline",
+            "home.align-center",
+            "home.bring-to-front",
+            "arrange.rotate-right",
+            "arrange.flip-horizontal",
+        ] {
+            let mut selection = SelectionState::new(0);
+            let err = surface
+                .dispatch(command, &Value::Null, &mut selection, &mut session)
+                .expect_err(command);
+            assert!(
+                err.to_string().starts_with("no_selection"),
+                "{command}: {err}"
+            );
+        }
+        assert_eq!(session.host.slides[0].elements, before.slides[0].elements);
+        assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn catches_rotate_and_flip_missing_a_shape_or_costing_several_undo_steps() {
+        // Catches: Rotate Right 90 / Flip turning only the first selected shape, a flip leaving a rotated shape's angle
+        // alone (so it no longer looks mirrored), or one undo step per shape (#1285).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = styled_session();
+        let mut selection = select(&["el-a", "el-b"]);
+        let mut run = |id: &str, session: &mut EditSession<PptxHost, EditHistory>| {
+            surface
+                .dispatch(id, &Value::Null, &mut selection, session)
+                .expect(id);
+        };
+        run("arrange.rotate-right", &mut session);
+        assert_eq!(
+            (el(&session, "el-a").rotation, el(&session, "el-b").rotation),
+            (90.0, 90.0)
+        );
+        run("arrange.rotate-left", &mut session);
+        run("arrange.rotate-left", &mut session);
+        assert_eq!(
+            (el(&session, "el-a").rotation, el(&session, "el-b").rotation),
+            (270.0, 270.0)
+        );
+        run("arrange.flip-horizontal", &mut session);
+        for id in ["el-a", "el-b"] {
+            let e = el(&session, id);
+            assert!(e.flip_horizontal && !e.flip_vertical, "{id}");
+            assert_eq!(e.rotation, 90.0, "{id}: a flip mirrors the angle too");
+        }
+        run("arrange.flip-vertical", &mut session);
+        assert!(el(&session, "el-a").flip_vertical && el(&session, "el-b").flip_vertical);
+        session.undo().expect("undo flip vertical");
+        assert!(!el(&session, "el-a").flip_vertical && !el(&session, "el-b").flip_vertical);
+        assert!(el(&session, "el-a").flip_horizontal && el(&session, "el-b").flip_horizontal);
+    }
+
+    #[test]
+    fn catches_multi_selection_z_order_losing_the_relative_order_or_taking_several_steps() {
+        // Catches: Bring to Front over two selected shapes moving only the first, reversing them, or recording one
+        // undo step per shape (#1285).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = styled_session();
+        let mut selection = select(&["el-b", "el-a"]);
+        surface
+            .dispatch(
+                "home.bring-to-front",
+                &Value::Null,
+                &mut selection,
+                &mut session,
+            )
+            .expect("front");
+        let order: Vec<&str> = session.host.slides[0]
+            .elements
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(order, ["el-c", "pic", "line", "el-a", "el-b"]);
+        session.undo().expect("undo");
+        let order: Vec<&str> = session.host.slides[0]
+            .elements
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(order, ["el-a", "el-b", "el-c", "pic", "line"]);
+        assert!(!session.can_undo());
     }
 
     #[test]

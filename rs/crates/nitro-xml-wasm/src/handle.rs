@@ -1512,6 +1512,11 @@ impl Handle {
                 // Already in that mode: nothing to rebuild or resend.
                 return Ok("{}".into());
             }
+            if arg == "full" {
+                // A caller that is about to read the chrome (a context menu's rows) needs this answer to carry it:
+                // the delta against what was last handed out is empty when a frame still being painted holds it.
+                self.invalidate_chrome_delta();
+            }
             if let Some(on) = frame {
                 self.shell.frame_chrome = on;
                 // Only an xlsx editor's chrome differs between the two (see `chrome_rest_html`).
@@ -2680,7 +2685,7 @@ impl Handle {
         let handled = if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            match pptx.type_key(key, ctrl, meta, alt) {
+            match pptx.type_key(key, ctrl, meta, alt, shift) {
                 Ok(handled) => handled,
                 // Typing into a merged table cell: nothing changed; say why in the result, not as a failure.
                 Err(e) => return self.cell_refusal_reply(e),
@@ -4453,6 +4458,24 @@ mod tests {
         Handle::insert_chrome_delta(&mut out, d);
         assert!(out.get("h").is_none());
         assert_eq!(out.get("hf").and_then(|v| v.as_str()), Some(f2));
+    }
+
+    #[test]
+    fn ui_full_resends_a_chrome_already_handed_out() {
+        // Catches: a context menu reading chrome that a frame still being painted holds, because the `ui` read answered
+        // with an empty delta (nothing changed since the last one handed out).
+        let mut h = Handle::new(Vec::new());
+        h.editor.load();
+        h.editor.set_read_only(false);
+        let first: serde_json::Value =
+            serde_json::from_str(&h.shell_action("ui", "").unwrap()).unwrap();
+        assert!(first.get("h").is_some());
+        let again: serde_json::Value =
+            serde_json::from_str(&h.shell_action("ui", "").unwrap()).unwrap();
+        assert!(again.get("h").is_none());
+        let full: serde_json::Value =
+            serde_json::from_str(&h.shell_action("ui", "full").unwrap()).unwrap();
+        assert!(full.get("h").is_some());
     }
 
     #[test]

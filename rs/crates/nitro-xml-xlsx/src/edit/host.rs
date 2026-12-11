@@ -121,6 +121,10 @@ pub struct XlsxHost {
     pub charts: Vec<super::chart::InsertedChart>,
     /// Next id for [`Self::charts`]; ids are never reused within a session.
     pub next_chart_id: u32,
+    /// The visible scrolling area `(x, y, w, h)` in plane pixels at 100% zoom, set by the shell just before Insert
+    /// Chart so a new chart is placed where it can be seen; `None` (no window, as in a script) places it beside its
+    /// source. Not part of the document and never saved.
+    pub chart_view_px: Option<(i64, i64, i64, i64)>,
     /// Worksheets that left the workbook (Delete Sheet, or an undo of an Insert), whole and by sheet id.
     /// The undo snapshot lists only what the editor models, so a sheet coming back is taken from here:
     /// that keeps its drawing (charts, pictures), sparklines, extensions and every other field.
@@ -231,6 +235,7 @@ impl XlsxHost {
             stale_table: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
+            chart_view_px: None,
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
             recalc_all: false,
@@ -278,6 +283,7 @@ impl XlsxHost {
             stale_table: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
+            chart_view_px: None,
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
             recalc_all: false,

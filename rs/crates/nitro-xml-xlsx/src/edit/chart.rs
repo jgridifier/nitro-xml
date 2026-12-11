@@ -54,9 +54,145 @@ pub const CHART_REFUSAL_CODES: &[&str] = &[
 /// Excel's own limits: 255 series, 32 000 points per series.
 const MAX_SERIES: usize = 255;
 const MAX_POINTS: u32 = 32_000;
-const DEFAULT_COLS: u32 = 8;
+/// Rows and columns kept free below / right of a new chart's top-left when the sheet edge is near.
+const DEFAULT_COLS: u32 = 16;
 const DEFAULT_ROWS: u32 = 15;
+/// A new chart is 5 in by 3 in (480 by 288 px at 96 dpi), as in Excel.
+const DEFAULT_CHART_W_PX: i64 = 480;
+const DEFAULT_CHART_H_PX: i64 = 288;
 const MIN_PX: i64 = 40;
+
+/// The eight resize handles of a selected chart: corners and edge midpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartHandle {
+    NorthWest,
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+}
+
+impl ChartHandle {
+    pub const ALL: [ChartHandle; 8] = [
+        Self::NorthWest,
+        Self::North,
+        Self::NorthEast,
+        Self::East,
+        Self::SouthEast,
+        Self::South,
+        Self::SouthWest,
+        Self::West,
+    ];
+
+    /// Compass name used as the `data-handle` attribute and in the CSS cursor.
+    pub fn compass(self) -> &'static str {
+        match self {
+            Self::NorthWest => "nw",
+            Self::North => "n",
+            Self::NorthEast => "ne",
+            Self::East => "e",
+            Self::SouthEast => "se",
+            Self::South => "s",
+            Self::SouthWest => "sw",
+            Self::West => "w",
+        }
+    }
+
+    fn west(self) -> bool {
+        matches!(self, Self::NorthWest | Self::West | Self::SouthWest)
+    }
+
+    fn east(self) -> bool {
+        matches!(self, Self::NorthEast | Self::East | Self::SouthEast)
+    }
+
+    fn north(self) -> bool {
+        matches!(self, Self::NorthWest | Self::North | Self::NorthEast)
+    }
+
+    fn south(self) -> bool {
+        matches!(self, Self::SouthWest | Self::South | Self::SouthEast)
+    }
+
+    pub fn is_corner(self) -> bool {
+        (self.west() || self.east()) && (self.north() || self.south())
+    }
+
+    /// Where the handle sits on a box `(x, y, w, h)`.
+    pub fn center(self, (x, y, w, h): (i64, i64, i64, i64)) -> (i64, i64) {
+        let cx = if self.west() {
+            x
+        } else if self.east() {
+            x + w
+        } else {
+            x + w / 2
+        };
+        let cy = if self.north() {
+            y
+        } else if self.south() {
+            y + h
+        } else {
+            y + h / 2
+        };
+        (cx, cy)
+    }
+}
+
+/// The box `(x, y, w, h)` after dragging `handle` by `(dx, dy)`: the edges of the handle move, the opposite ones stay.
+/// A box never gets smaller than the minimum or crosses the sheet's top-left edge. On a corner, `keep_aspect` keeps
+/// the starting width : height ratio, anchored at the opposite corner.
+pub fn resized_box(
+    orig: (i64, i64, i64, i64),
+    handle: ChartHandle,
+    (dx, dy): (i64, i64),
+    keep_aspect: bool,
+) -> (i64, i64, i64, i64) {
+    let (x, y, w, h) = orig;
+    let (w, h) = (w.max(1), h.max(1));
+    let (mut l, mut t, mut r, mut b) = (x, y, x + w, y + h);
+    if handle.west() {
+        l = (l + dx).max(0).min(r - MIN_PX);
+    }
+    if handle.east() {
+        r = (r + dx).max(l + MIN_PX);
+    }
+    if handle.north() {
+        t = (t + dy).max(0).min(b - MIN_PX);
+    }
+    if handle.south() {
+        b = (b + dy).max(t + MIN_PX);
+    }
+    if keep_aspect && handle.is_corner() {
+        let wanted = ((r - l) as f64 / w as f64).max((b - t) as f64 / h as f64);
+        let mut room = f64::INFINITY;
+        if handle.west() {
+            room = room.min(r as f64 / w as f64);
+        }
+        if handle.north() {
+            room = room.min(b as f64 / h as f64);
+        }
+        let least = MIN_PX as f64 / w.min(h) as f64;
+        let scale = wanted.min(room).max(least);
+        let (nw, nh) = (
+            (w as f64 * scale).round() as i64,
+            (h as f64 * scale).round() as i64,
+        );
+        if handle.west() {
+            l = r - nw;
+        } else {
+            r = l + nw;
+        }
+        if handle.north() {
+            t = b - nh;
+        } else {
+            b = t + nh;
+        }
+    }
+    (l, t, r - l, b - t)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartKind {
@@ -718,8 +854,15 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
             "<c:catAx><c:axId val=\"{AX_CAT}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{cat_pos}\"/><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{AX_VAL}\"/><c:crosses val=\"autoZero\"/><c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx><c:valAx><c:axId val=\"{AX_VAL}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{val_pos}\"/><c:majorGridlines/><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{AX_CAT}\"/><c:crosses val=\"autoZero\"/><c:crossBetween val=\"between\"/></c:valAx>"
         )
     };
+    // Excel's default: a chart of one series has no legend (the title names the series); a pie, whose legend lists its
+    // slices, and a chart of several series keep one on the right.
+    let legend_xml = if chart.kind == ChartKind::Pie || shown.len() > 1 {
+        "<c:legend><c:legendPos val=\"r\"/><c:overlay val=\"0\"/></c:legend>"
+    } else {
+        ""
+    };
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace {NS}><c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart>{title_xml}<c:autoTitleDeleted val=\"{title_deleted}\"/><c:plotArea><c:layout/>{plot}{axis_xml}</c:plotArea><c:legend><c:legendPos val=\"r\"/><c:overlay val=\"0\"/></c:legend><c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace {NS}><c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart>{title_xml}<c:autoTitleDeleted val=\"{title_deleted}\"/><c:plotArea><c:layout/>{plot}{axis_xml}</c:plotArea>{legend_xml}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
     )
 }
 
@@ -760,22 +903,46 @@ pub fn anchor_for_box(sheet: &ActiveWorksheet, x: i64, y: i64, w: i64, h: i64) -
     }
 }
 
-/// Right of the data, level with its first row, clear of the sheet edge.
-fn default_anchor(range: &CellRange) -> DrawingAnchor {
+/// Where a new chart of 5 in by 3 in goes. Beside its source (one blank column after the source's last column, level
+/// with its top row) when that whole box is inside the visible scrolling area `view` `(x, y, w, h)`; otherwise centred
+/// in the visible area, clamped so it is fully visible and never above row 1 or left of column A. Whether it covers
+/// data does not matter. With no `view` (no window, as in a script) it goes beside its source.
+fn default_anchor(
+    sheet: &ActiveWorksheet,
+    range: &CellRange,
+    view: Option<(i64, i64, i64, i64)>,
+) -> DrawingAnchor {
+    let metrics = metrics_100(sheet);
+    let top = range.start.row.min(MAX_ROW - DEFAULT_ROWS);
     let col = (range.end.col + 2).min(MAX_COL - DEFAULT_COLS);
-    let row = range.start.row.min(MAX_ROW - DEFAULT_ROWS);
-    let mk = |row, col| DrawingMarker {
-        row,
-        col,
-        row_offset: 0,
-        col_offset: 0,
+    let beside = (
+        i64::from(metrics.col_left(col)),
+        i64::from(metrics.row_top(top)),
+    );
+    let (x, y) = match view {
+        None => beside,
+        Some((vx, vy, vw, vh)) => {
+            let fits = beside.0 >= vx
+                && beside.1 >= vy
+                && beside.0 + DEFAULT_CHART_W_PX <= vx + vw
+                && beside.1 + DEFAULT_CHART_H_PX <= vy + vh;
+            if fits {
+                beside
+            } else {
+                let centre = |start: i64, len: i64, size: i64| {
+                    (start + (len - size) / 2)
+                        .min(start + len - size)
+                        .max(start)
+                        .max(0)
+                };
+                (
+                    centre(vx, vw, DEFAULT_CHART_W_PX),
+                    centre(vy, vh, DEFAULT_CHART_H_PX),
+                )
+            }
+        }
     };
-    DrawingAnchor {
-        from: mk(row, col),
-        to: Some(mk(row + DEFAULT_ROWS, col + DEFAULT_COLS)),
-        ext: None,
-        edit_as: EditAs::TwoCell,
-    }
+    anchor_for_box(sheet, x, y, DEFAULT_CHART_W_PX, DEFAULT_CHART_H_PX)
 }
 
 impl XlsxHost {
@@ -910,7 +1077,7 @@ pub fn insert_chart(
     let (cat, series) = refs_for(&range, &layout);
     let title = auto_title(sheet, &series);
     let id = host.next_chart_id;
-    let anchor = default_anchor(&range);
+    let anchor = default_anchor(sheet, &range, host.chart_view_px);
     host.next_chart_id += 1;
     host.charts.push(InsertedChart {
         id,
@@ -947,6 +1114,23 @@ pub fn set_chart_box(
     host.dirty_sheets.insert(index as u32);
     host.refresh_charts();
     Ok(index as u32)
+}
+
+/// Move chart `id` by `(dx, dy)` pixels at 100% zoom (the arrow keys), keeping its size. A chart cannot cross the
+/// sheet's top-left edge; a nudge that would not move it is refused as `chart_no_change`.
+pub fn nudge_chart(host: &mut XlsxHost, id: u32, (dx, dy): (i64, i64)) -> Result<u32, EditError> {
+    let (pos, _) = chart_pos(host, id)?;
+    let (x, y, w, h) = host
+        .chart_box_px(&host.charts[pos])
+        .ok_or_else(|| not_found(id))?;
+    let next = ((x + dx).max(0), (y + dy).max(0), w, h);
+    if next == (x, y, w, h) {
+        return Err(EditError::refused(
+            "chart_no_change",
+            format!("Chart {id} cannot move that way."),
+        ));
+    }
+    set_chart_box(host, id, next)
 }
 
 /// The chart `id` and the index of the sheet it sits on.
@@ -1081,6 +1265,18 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
             );
             let sheet = set_chart_box(h, id, b)?;
             Ok(ChangeSet::new(ChangeKind::Other, "setChartBox").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("nudgeChart", "nudgeChart").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let id = arg_u32("nudgeChart", args, "id")?;
+            let by = (
+                arg_px("nudgeChart", args, "dx")?,
+                arg_px("nudgeChart", args, "dy")?,
+            );
+            let sheet = nudge_chart(h, id, by)?;
+            Ok(ChangeSet::new(ChangeKind::Other, "nudgeChart").with_sheet(sheet))
         }),
     );
     registry.register(
@@ -1781,5 +1977,236 @@ mod tests {
             .expect("reopen")
             .part_names()
             .any(|n| n.starts_with("xl/charts/chart")));
+    }
+
+    fn chart_box(s: &EditorSession) -> (i64, i64, i64, i64) {
+        s.host().chart_box_px(&s.host().charts[0]).expect("box")
+    }
+
+    /// The first chart's box (px at 100%) read back from the saved file's own anchor and sizes.
+    fn saved_box(s: &mut EditorSession, original: &[u8]) -> (i64, i64, i64, i64) {
+        let bytes = s.save(original).expect("save");
+        let host = crate::edit::XlsxHost::open(&bytes).expect("reopen");
+        let sheet = &host.sheets[0];
+        let anchor = sheet
+            .drawings
+            .iter()
+            .find_map(|d| match d {
+                DrawingObject::Chart { anchor, .. } => Some(anchor.clone()),
+                _ => None,
+            })
+            .expect("saved chart");
+        let b = anchor_to_pixel_box(&anchor, &metrics_100(sheet));
+        (b.x.into(), b.y.into(), b.w.into(), b.h.into())
+    }
+
+    #[test]
+    fn catches_a_resize_handle_that_moves_the_wrong_edge_or_a_saved_anchor_off_the_box() {
+        // Catches: a handle that moves the wrong edge (or the opposite one), a resize that is not one undo step, and a
+        // saved twoCellAnchor whose cells and offsets, across rows and columns of custom size, do not read back as the
+        // box that was dragged to.
+        let (mut s, original) = session_with_table();
+        s.apply_raw(
+            "setColumnWidth",
+            json!({ "sheet": 0, "cols": [31, 33], "width": 30.0 }),
+        )
+        .expect("wide columns");
+        s.apply_raw(
+            "setRowHeight",
+            json!({ "sheet": 0, "rows": [52, 54], "height": 45.0 }),
+        )
+        .expect("tall rows");
+        insert(&mut s, "AE51:AG53", "column");
+        let base = (300, 200, 240, 160);
+        s.apply_raw(
+            "setChartBox",
+            json!({ "id": 1, "x": base.0, "y": base.1, "w": base.2, "h": base.3 }),
+        )
+        .expect("place");
+        let by = (30, 20);
+        let cases = [
+            (ChartHandle::NorthWest, (330, 220, 210, 140)),
+            (ChartHandle::North, (300, 220, 240, 140)),
+            (ChartHandle::NorthEast, (300, 220, 270, 140)),
+            (ChartHandle::East, (300, 200, 270, 160)),
+            (ChartHandle::SouthEast, (300, 200, 270, 180)),
+            (ChartHandle::South, (300, 200, 240, 180)),
+            (ChartHandle::SouthWest, (330, 200, 210, 180)),
+            (ChartHandle::West, (330, 200, 210, 160)),
+        ];
+        for (handle, want) in cases {
+            let (x, y, w, h) = resized_box(base, handle, by, false);
+            assert_eq!((x, y, w, h), want, "{handle:?}");
+            s.apply_raw(
+                "setChartBox",
+                json!({ "id": 1, "x": x, "y": y, "w": w, "h": h }),
+            )
+            .expect("resize");
+            assert_eq!(chart_box(&s), want, "{handle:?} in the model");
+            assert_eq!(saved_box(&mut s, &original), want, "{handle:?} saved");
+            undo(&mut s);
+            assert_eq!(chart_box(&s), base, "{handle:?}: one undo restores it");
+        }
+    }
+
+    #[test]
+    fn catches_shift_resize_that_drifts_off_the_aspect_or_is_pushed_past_the_sheet_edge() {
+        // Catches: Shift+corner changing the width : height ratio, resizing from the dragged corner instead of the
+        // opposite one, and a box that grows past the sheet's top-left edge or shrinks below the minimum.
+        let base = (300, 200, 240, 160);
+        assert_eq!(
+            resized_box(base, ChartHandle::SouthEast, (60, 0), true),
+            (300, 200, 300, 200)
+        );
+        assert_eq!(
+            resized_box(base, ChartHandle::NorthWest, (-60, 0), true),
+            (240, 160, 300, 200)
+        );
+        assert_eq!(
+            resized_box(base, ChartHandle::NorthEast, (0, -40), true),
+            (300, 160, 300, 200)
+        );
+        assert_eq!(
+            resized_box((50, 50, 200, 100), ChartHandle::NorthWest, (-500, 0), true),
+            (0, 25, 250, 125)
+        );
+        assert_eq!(
+            resized_box(base, ChartHandle::West, (1000, 0), false),
+            (500, 200, MIN_PX, 160)
+        );
+        // An edge handle ignores Shift.
+        assert_eq!(
+            resized_box(base, ChartHandle::East, (30, 0), true),
+            (300, 200, 270, 160)
+        );
+    }
+
+    #[test]
+    fn catches_nudge_that_resizes_is_not_one_undo_step_or_leaves_the_edge() {
+        // Catches: an arrow-key nudge that changes the chart's size (a rounding drift in the anchor), spends more than
+        // one undo step, moves a chart off the sheet's top-left edge, or records a step when nothing moved.
+        let (mut s, _) = session_with_table();
+        insert(&mut s, "AE51:AG53", "column");
+        let start = chart_box(&s);
+        for (dx, dy) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+            s.apply_raw("nudgeChart", json!({ "id": 1, "dx": dx, "dy": dy }))
+                .expect("nudge");
+            let (_, _, w, h) = chart_box(&s);
+            assert_eq!((w, h), (start.2, start.3), "size after ({dx}, {dy})");
+            undo(&mut s);
+            assert_eq!(chart_box(&s), start, "one undo reverts ({dx}, {dy})");
+        }
+        s.apply_raw(
+            "setChartBox",
+            json!({ "id": 1, "x": 0, "y": 0, "w": 240, "h": 160 }),
+        )
+        .expect("to the corner");
+        for (dx, dy) in [(-1, 0), (0, -1)] {
+            let err = s
+                .apply_raw("nudgeChart", json!({ "id": 1, "dx": dx, "dy": dy }))
+                .expect_err("cannot leave the sheet");
+            assert!(err.to_string().contains("chart_no_change"), "{err}");
+        }
+        undo(&mut s);
+        assert_eq!(chart_box(&s), start, "the refused nudges recorded nothing");
+        let err = s
+            .apply_raw("nudgeChart", json!({ "id": 1, "dx": 1 }))
+            .expect_err("dy is required");
+        assert!(err.to_string().contains("chart_bad_argument"), "{err}");
+    }
+
+    #[test]
+    fn catches_new_chart_placed_over_data_or_not_the_size_of_excels_default() {
+        // Catches: a new chart placed off the visible area (beside its source when that box is not fully in view, or
+        // not centred and clamped to the window), a chart beside its source not one blank column after it and level
+        // with its top, a placement that depends on the data it covers, and a default size other than 480 by 288.
+        let (mut s, _) = session_with_table();
+        let source_left = i64::from(metrics_100(&s.host().sheets[0]).col_left(34));
+
+        // No window (a script): beside the source.
+        insert(&mut s, "AE51:AG53", "column");
+        let chart = &s.host().charts[0];
+        assert_eq!((chart.anchor.from.row, chart.anchor.from.col), (50, 34));
+        assert_eq!(
+            (chart.anchor.from.row_offset, chart.anchor.from.col_offset),
+            (0, 0)
+        );
+        assert_eq!(chart_box(&s).2, 480);
+        assert_eq!(chart_box(&s).3, 288);
+        undo(&mut s);
+
+        // The beside box is fully in view: beside the source, however much data it covers.
+        for (row, col) in [(51, 35), (60, 37)] {
+            s.apply_raw(
+                "setCellInput",
+                json!({ "sheet": 0, "row": row, "col": col, "text": "x" }),
+            )
+            .expect("data");
+        }
+        s.host_mut().chart_view_px = Some((source_left - 100, 900, 1200, 700));
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(
+            (
+                s.host().charts[0].anchor.from.row,
+                s.host().charts[0].anchor.from.col
+            ),
+            (50, 34),
+            "one blank column after the source, over the data"
+        );
+        undo(&mut s);
+
+        // Not fully in view (the window ends inside the box): centred in the window.
+        s.host_mut().chart_view_px = Some((source_left - 100, 900, 500, 700));
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(
+            chart_box(&s),
+            (source_left - 100 + 10, 900 + 206, 480, 288),
+            "centred in the window"
+        );
+        undo(&mut s);
+
+        // A window smaller than the chart, and one at the sheet's top-left corner: never above row 1 or left of A.
+        s.host_mut().chart_view_px = Some((0, 0, 300, 200));
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(
+            chart_box(&s),
+            (0, 0, 480, 288),
+            "top-left of a small window"
+        );
+        undo(&mut s);
+        s.host_mut().chart_view_px = Some((0, 0, 1000, 600));
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(chart_box(&s), (260, 156, 480, 288));
+        undo(&mut s);
+        assert!(s.host().charts.is_empty(), "the insert is one undo step");
+    }
+
+    #[test]
+    fn catches_single_series_chart_with_a_legend_or_a_title_other_than_the_series_name() {
+        // Catches: a newly inserted chart of one series carrying a legend (Excel's default has none and titles the
+        // chart with the series name), and losing the legend of several series or of a pie, whose legend lists slices.
+        let (mut s, _) = session_with_table();
+        let xml = |s: &EditorSession| {
+            s.host().sheets[0]
+                .drawings
+                .iter()
+                .find_map(|d| match d {
+                    DrawingObject::Chart { chart_xml, .. } => Some(chart_xml.clone()),
+                    _ => None,
+                })
+                .expect("chart")
+        };
+        insert(&mut s, "AE51:AF53", "column");
+        let one = xml(&s);
+        assert!(!one.contains("<c:legend"), "{one}");
+        assert!(one.contains("<c:autoTitleDeleted val=\"0\"/>"));
+        assert!(one.contains("<a:t>Q1</a:t>"));
+        assert_well_formed(&one);
+        undo(&mut s);
+        insert(&mut s, "AE51:AG53", "line");
+        assert!(xml(&s).contains("<c:legend>"), "several series");
+        undo(&mut s);
+        insert(&mut s, "AE51:AF53", "pie");
+        assert!(xml(&s).contains("<c:legend>"), "a pie lists its slices");
     }
 }

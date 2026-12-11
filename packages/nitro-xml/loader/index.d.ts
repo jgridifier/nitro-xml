@@ -92,12 +92,14 @@ export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; r
 /** Set the title text; empty text removes the title (at most 255 characters, no control characters). */
 export interface XlsxSetChartTitleEdit { command: "setChartTitle"; id: number; title: string }
 export interface XlsxSetChartBoxEdit { command: "setChartBox"; id: number; x: number; y: number; w: number; h: number }
+/** Move a chart by `dx`, `dy` pixels (at 100% zoom); a nudge that would move nothing is refused as `chart_no_change`. */
+export interface XlsxNudgeChartEdit { command: "nudgeChart"; id: number; dx: number; dy: number }
 export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
-  | XlsxSetChartBoxEdit | XlsxDeleteChartEdit;
+  | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
 
 export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
 export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }

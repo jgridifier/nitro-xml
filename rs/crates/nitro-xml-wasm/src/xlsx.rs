@@ -31,10 +31,11 @@ use serde_json::Value;
 const DEFAULT_W: i32 = 800;
 const DEFAULT_H: i32 = 600;
 
-/// Pointer drag of an inserted chart (#606): move from the body, resize from the bottom-right grip.
+/// Pointer drag of an inserted chart (#606): move from the body, resize from one of the eight handles.
 struct ChartDrag {
     id: u32,
-    resize: bool,
+    /// The handle grabbed, or `None` when the body moves the chart.
+    handle: Option<nitro_xml_xlsx::edit::chart::ChartHandle>,
     start: (i32, i32),
     /// Plane box `(x, y, w, h)` at 100% zoom when the drag began.
     orig: (i64, i64, i64, i64),
@@ -42,8 +43,8 @@ struct ChartDrag {
     now: Option<(i64, i64, i64, i64)>,
 }
 
-/// Square (px) at the chart's bottom-right corner that resizes instead of moves.
-const CHART_GRIP_PX: i32 = 12;
+/// Reach (px, each way from its centre) of a selected chart's resize handle.
+const CHART_HANDLE_HIT_PX: i64 = 6;
 
 /// Fill-handle drag: `src` is the selection being extended, `to` the pending extension.
 struct FillDrag {
@@ -1002,7 +1003,7 @@ impl XlsxState {
                 self.drag = Some((at.row, at.col));
                 self.commit_selection(at, mods & MOD_SHIFT != 0)
             }
-            1 if self.chart_drag.is_some() => self.chart_move(px, py),
+            1 if self.chart_drag.is_some() => self.chart_move(px, py, mods),
             2 if self.chart_drag.is_some() => self.chart_finish(),
             3 if self.chart_drag.is_some() => self.chart_cancel(),
             1 if self.point_drag => {
@@ -1051,8 +1052,47 @@ impl XlsxState {
         }
     }
 
-    /// Inserted chart under `(px, py)` of the active sheet, topmost first. Sheets with frozen panes
-    /// are not hit-tested: their drawings sit on a scrolled plane this does not model.
+    /// The visible scrolling area of the active sheet as `(x, y, w, h)` in plane pixels at 100% zoom: right and below
+    /// the frozen panes and the headers, from the scroll offset. `None` before the grid has a size.
+    pub(crate) fn visible_plane_box(&self) -> Option<(i64, i64, i64, i64)> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let frozen_w = if input.frozen_cols > 0 {
+            metrics.col_left(input.frozen_cols)
+        } else {
+            0
+        };
+        let frozen_h = if input.frozen_rows > 0 {
+            metrics.row_top(input.frozen_rows)
+        } else {
+            0
+        };
+        let w = i64::from(input.width - input.header_w - frozen_w);
+        let h = i64::from(input.height - input.header_h - frozen_h);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
+        let at100 = |px: i32| (f64::from(px) * 100.0 / zoom).round() as i64;
+        Some((
+            at100(frozen_w + self.scroll_x.max(0)),
+            at100(frozen_h + self.scroll_y.max(0)),
+            at100(w as i32),
+            at100(h as i32),
+        ))
+    }
+
+    /// Inserted chart under `(px, py)` of the active sheet, topmost first; the handles of the selected chart come
+    /// first (they reach out past its box). With frozen panes the point is read in the plane of the pane it is in,
+    /// the one that paints it, so a chart across the freeze line is hit on both sides of it.
     fn chart_hit(&self, px: i32, py: i32) -> Option<ChartDrag> {
         let host = self.edit.as_ref()?.host();
         if host.charts.is_empty() {
@@ -1068,46 +1108,89 @@ impl XlsxState {
             self.viewport_w,
             self.viewport_h,
         );
-        if input.frozen_rows > 0 || input.frozen_cols > 0 {
-            return None;
-        }
         if px < input.header_w || py < input.header_h {
             return None;
         }
+        // The point in sheet-plane pixels: the frozen panes sit unscrolled, the scrolling pane at its scroll.
+        let frozen_w = if input.frozen_cols > 0 {
+            metrics.col_left(input.frozen_cols)
+        } else {
+            0
+        };
+        let frozen_h = if input.frozen_rows > 0 {
+            metrics.row_top(input.frozen_rows)
+        } else {
+            0
+        };
+        let (vx, vy) = (px - input.header_w, py - input.header_h);
+        let qx = i64::from(if vx < frozen_w {
+            vx
+        } else {
+            vx + self.scroll_x.max(0)
+        });
+        let qy = i64::from(if vy < frozen_h {
+            vy
+        } else {
+            vy + self.scroll_y.max(0)
+        });
         let sheet_id = sheet.sheet_id;
-        for chart in host.charts.iter().rev().filter(|c| c.sheet_id == sheet_id) {
+        let drag = |id: u32, handle, orig| ChartDrag {
+            id,
+            handle,
+            start: (px, py),
+            orig,
+            now: None,
+        };
+        let boxed = |chart: &nitro_xml_xlsx::edit::chart::InsertedChart| {
             let b = nitro_xml_xlsx::view::anchors::anchor_to_pixel_box(&chart.anchor, &metrics);
-            let vx = input.header_w + b.x - self.scroll_x.max(0);
-            let vy = input.header_h + b.y - self.scroll_y.max(0);
-            if px >= vx && px < vx + b.w && py >= vy && py < vy + b.h {
-                return Some(ChartDrag {
-                    id: chart.id,
-                    resize: px >= vx + b.w - CHART_GRIP_PX && py >= vy + b.h - CHART_GRIP_PX,
-                    start: (px, py),
-                    orig: host.chart_box_px(chart)?,
-                    now: None,
-                });
+            (b.x.into(), b.y.into(), b.w.into(), b.h.into())
+        };
+        let selected = self.selected_chart.and_then(|id| {
+            host.charts
+                .iter()
+                .find(|c| c.id == id && c.sheet_id == sheet_id)
+        });
+        if let Some(chart) = selected {
+            let b: (i64, i64, i64, i64) = boxed(chart);
+            for handle in nitro_xml_xlsx::edit::chart::ChartHandle::ALL {
+                let (cx, cy) = handle.center(b);
+                if (qx - cx).abs() <= CHART_HANDLE_HIT_PX && (qy - cy).abs() <= CHART_HANDLE_HIT_PX
+                {
+                    return Some(drag(chart.id, Some(handle), host.chart_box_px(chart)?));
+                }
+            }
+        }
+        for chart in host.charts.iter().rev().filter(|c| c.sheet_id == sheet_id) {
+            let (x, y, w, h): (i64, i64, i64, i64) = boxed(chart);
+            if qx >= x && qx < x + w && qy >= y && qy < y + h {
+                return Some(drag(chart.id, None, host.chart_box_px(chart)?));
             }
         }
         None
     }
 
-    /// Live preview: the drawing follows the pointer; the model changes only on release.
-    fn chart_move(&mut self, px: i32, py: i32) -> Option<String> {
+    /// Live preview: the drawing follows the pointer; the model changes only on release. Shift on a corner handle
+    /// keeps the chart's proportions.
+    fn chart_move(&mut self, px: i32, py: i32, mods: u8) -> Option<String> {
         let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
-        let (id, resize, start, (x, y, w, h)) = {
+        let (id, handle, start, orig) = {
             let d = self.chart_drag.as_ref()?;
-            (d.id, d.resize, d.start, d.orig)
+            (d.id, d.handle, d.start, d.orig)
         };
+        let (x, y, w, h) = orig;
         let dx = (f64::from(px - start.0) * 100.0 / zoom).round() as i64;
         let dy = (f64::from(py - start.1) * 100.0 / zoom).round() as i64;
         if dx == 0 && dy == 0 && self.chart_drag.as_ref()?.now.is_none() {
             return None;
         }
-        let next = if resize {
-            (x, y, w + dx, h + dy)
-        } else {
-            ((x + dx).max(0), (y + dy).max(0), w, h)
+        let next = match handle {
+            Some(handle) => nitro_xml_xlsx::edit::chart::resized_box(
+                orig,
+                handle,
+                (dx, dy),
+                mods & MOD_SHIFT != 0,
+            ),
+            None => ((x + dx).max(0), (y + dy).max(0), w, h),
         };
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
@@ -2454,5 +2537,27 @@ mod tests {
         x.sheets[active] = None;
         x.lazy = None;
         assert!(x.set_host_scroll(None, Some(80.0)).is_err());
+    }
+
+    #[test]
+    fn visible_plane_box_is_in_sheet_pixels_at_any_zoom() {
+        // Catches: the visible area for a new chart's placement left in screen pixels at a zoom other than 100%, so a chart
+        // inserted at 150% or 50% lands partly or wholly off screen.
+        let bytes: Arc<[u8]> =
+            Arc::from(&include_bytes!("../../../../demo/samples/sample.xlsx")[..]);
+        let (mut x, _) = XlsxState::open(bytes).unwrap();
+        x.viewport_w = 1200;
+        x.viewport_h = 800;
+        let (_, _, w100, h100) = x.visible_plane_box().unwrap();
+        x.set_zoom_pct(200.0);
+        let (left0, top0, w200, h200) = x.visible_plane_box().unwrap();
+        assert!(
+            w200 * 10 < w100 * 6 && h200 * 10 < h100 * 6,
+            "{w100}x{h100} at 100%, {w200}x{h200} at 200%"
+        );
+        x.scroll_x = 400;
+        x.scroll_y = 300;
+        let (left1, top1, _, _) = x.visible_plane_box().unwrap();
+        assert_eq!((left1 - left0, top1 - top0), (200, 150));
     }
 }

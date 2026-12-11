@@ -316,6 +316,7 @@ const CHECKS = [
 			await selectBody(page);
 			if (/\balgn="ctr"/.test(await bodyXml(page))) return 'the card body starts centred';
 			// The Home tab fits at 1280 with Paragraph open (#1313), so narrow the window until Paragraph is folded into its chip.
+			// `until` throws after TIMEOUT if it never folds, so this check cannot pass without a folded group.
 			await page.setViewportSize({ width: 1100, height: 800 });
 			await until('the Paragraph group folds into its chip at 1100 wide', () => page.evaluate(() => document.querySelector('.ox [data-testid="ribbon-command-home.align-center"]').offsetParent === null));
 			await press(page, 'Alt', 'h');

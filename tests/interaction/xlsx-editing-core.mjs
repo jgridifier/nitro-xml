@@ -153,8 +153,9 @@ const CHECKS = [
 			await page.keyboard.press('Control+Enter');
 			await step('every cell holds its own result', pollUntil(page, async () => (await document.querySelector('nitro-xlsx').getRange('Data!A1:B3')).values.map((r) => r.join(',')).join(';'), null, (v) => v === '11,12;21,22;31,32', { timeout: TIMEOUT, label: 'A1:B3 values' }));
 			await waitBar(page, { bar: '=ROW()*10+COLUMN()', name: 'A1' }, 'active cell stays A1');
-			const sel = await page.evaluate(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').dataset.sel);
-			if (sel !== 'A1:B3') return `selection after Ctrl+Enter is ${sel}`;
+			// The selection's address rides in data-sel (the loader's write) or data-addr (Rust's render); a re-render of the bar
+			// carries only data-addr until the loader's next sync, so read both and wait on state, as the status bar does.
+			await step('selection stays A1:B3 after Ctrl+Enter', pollUntil(page, () => { const d = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').dataset; return d.sel || d.addr; }, null, (s) => s === 'A1:B3', { timeout: TIMEOUT, label: 'selection A1:B3' }));
 			await page.keyboard.press('Control+z');
 			await step('one undo restores every cell', pollUntil(page, async () => (await document.querySelector('nitro-xlsx').getRange('Data!A1:B3')).values.map((r) => r.join(',')).join(';'), null, (v) => v === 'Region,;North,;South,', { timeout: TIMEOUT, label: 'undone values' }));
 			// One selected cell: enter and stay (Enter alone would move down).
@@ -204,8 +205,8 @@ const CHECKS = [
 			await waitBar(page, { bar: 'Region', name: '3R x 2C' }, 'drag shows the size');
 			await page.mouse.up();
 			await waitBar(page, { bar: 'Region', name: 'A1' }, 'Name Box shows the active cell after the drag');
-			const sel = await page.evaluate(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').dataset.sel);
-			return sel === 'A1:B3' ? null : `data-sel is ${sel}`;
+			await step('selection stays A1:B3 after the drag', pollUntil(page, () => { const d = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').dataset; return d.sel || d.addr; }, null, (s) => s === 'A1:B3', { timeout: TIMEOUT, label: 'selection A1:B3' }));
+			return null;
 		},
 	},
 ];

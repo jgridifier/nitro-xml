@@ -309,6 +309,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
         action: None,
         global: false,
     },
+    // Excel's Alt+F1: the default (clustered column) chart of the current region, embedded on this sheet. F11 (a chart on its
+    // own chart sheet) is not bound: the editor cannot add a chart sheet, and an embedded chart would not be what F11 does.
+    Shortcut {
+        keys: &["Alt+F1"],
+        label: "Insert an embedded chart",
+        command: Some("insert.chart-column"),
+        arg: None,
+        action: None,
+        global: false,
+    },
     Shortcut {
         keys: &["Mod+K"],
         label: "Insert link",
@@ -911,6 +921,30 @@ mod tests {
             command_for("xlsx", "-", "Minus", false),
             Some("cells.delete")
         );
+    }
+
+    #[test]
+    fn alt_f1_inserts_the_chart_and_does_not_swallow_help_or_f11() {
+        // Catches: Alt+F1 opening the shortcut help (F1 matched without its modifiers), Alt+F1 answered in Word or
+        // PowerPoint, and F11 bound to an embedded chart (Excel's F11 makes a chart sheet, which the editor cannot).
+        let f = |key: &'static str, alt: bool| KeyEventLike {
+            key,
+            code: Some(key),
+            ctrl_key: false,
+            meta_key: false,
+            alt_key: alt,
+            shift_key: false,
+        };
+        let cmd = |format: &str, ev: &KeyEventLike<'static>| {
+            find_shortcut(ev, false, format).and_then(|s| s.command)
+        };
+        assert_eq!(cmd("xlsx", &f("F1", true)), Some("insert.chart-column"));
+        let plain = find_shortcut(&f("F1", false), false, "xlsx").expect("F1");
+        assert_eq!(plain.action, Some("help"));
+        assert!(find_shortcut(&f("F11", false), false, "xlsx").is_none());
+        for format in ["docx", "pptx"] {
+            assert_ne!(cmd(format, &f("F1", true)), Some("insert.chart-column"));
+        }
     }
 
     #[test]

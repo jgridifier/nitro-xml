@@ -245,6 +245,26 @@ const wordParagraph = {
     ],
   ],
 };
+/**
+ * Character Spacing's list, in points (`a:rPr/@spc` is hundredths): a pick is `home.char-spacing=<points>`. The check shows
+ * the caret's or selection's own spacing (`data-pcharspacing` on the chrome; none for a mix). More Spacing opens a dialog
+ * for a typed value (spacing-dialog.js).
+ */
+const CHAR_SPACINGS = [
+  ["-3", "Very Tight"],
+  ["-1.5", "Tight"],
+  ["0", "Normal"],
+  ["3", "Loose"],
+  ["6", "Very Loose"],
+];
+/** Change Case's list: a pick is `home.change-case=<mode>`; the engine rewrites the characters and keeps the runs. */
+const CASE_MODES = [
+  ["sentence", "Sentence case."],
+  ["lower", "lowercase"],
+  ["upper", "UPPERCASE"],
+  ["each-word", "Capitalize Each Word"],
+  ["toggle", "tOGGLE cASE"],
+];
 // PowerPoint Font. The font name and size boxes send `home.font-name=<face>` / `home.font-size=<pt>` and show the
 // selection's own value (blank for no text or a mixed selection).
 const pptxFont = {
@@ -255,6 +275,11 @@ const pptxFont = {
       fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
       it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size (Ctrl+Shift+>)"),
       it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size (Ctrl+Shift+<)"),
+      {
+        ...menu("caps", "Change Case", CASE_MODES.map(([v, l]) => it(`home.change-case=${v}`, "caps", l, `Change case: ${l}`)), "Change Case"),
+        tid: "change-case",
+      },
+      it("home.clear-format", "clear", "Clear All Formatting", "Clear All Formatting"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
@@ -263,6 +288,19 @@ const pptxFont = {
       it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
       it("home.subscript", "subscript", "Subscript"),
       it("home.superscript", "superscript", "Superscript"),
+      {
+        ...menu(
+          "expandSpacing",
+          "Character Spacing",
+          [
+            ...CHAR_SPACINGS.map(([v, l]) => it(`home.char-spacing=${v}`, "expandSpacing", l, `Character spacing: ${l}`, { chk: "pcharspacing", v })),
+            { ...it("home.char-spacing", "expandSpacing", "More Spacing…", "Character spacing: a value in points"), dlg: "spacing" },
+          ],
+          "Character Spacing",
+        ),
+        tid: "char-spacing",
+      },
+      ...colorSplit("home.highlight", "highlight", "Text Highlight Color", "highlight"),
       ...colorSplit("home.font-color", "color", "Font Color", "font"),
       // PowerPoint keeps these in the Font dialog; there is no "Effects" menu, so this one is named for what it holds.
       {
@@ -486,7 +524,7 @@ export const CF_PRESETS = [
   { i: "condFormat", l: "Less Than…", t: "Less Than…", o: "cf-lt", cf: "lessThan" },
   { i: "condFormat", l: "Between…", t: "Between…", o: "cf-between", cf: "between" },
   { i: "condFormat", l: "Equal To…", t: "Equal To…", o: "cf-eq", cf: "equal" },
-  { i: "condFormat", l: "Text That Contains…", t: "Text That Contains…", o: "cf-text", cf: "containsText" },
+  { i: "condFormat", l: "Text that Contains…", t: "Text that Contains…", o: "cf-text", cf: "containsText" },
   it("home.cf-top10-items", "condFormat", "Top 10 Items"),
   it("home.cf-top10-percent", "condFormat", "Top 10 %"),
   it("home.cf-bottom10-items", "condFormat", "Bottom 10 Items"),
@@ -521,10 +559,69 @@ export const CF_PRESETS = [
   it("home.cf-icons-5arrows", "condFormatIcons", "Icon Set: 5 Arrows"),
   it("home.cf-icons-5rating", "condFormatIcons", "Icon Set: 5 Ratings"),
   it("home.cf-icons-5quarters", "condFormatIcons", "Icon Set: 5 Quarters"),
+  it("home.cf-icons-3arrows-gray", "condFormatIcons", "Icon Set: 3 Arrows (Gray)"),
+  it("home.cf-icons-3triangles", "condFormatIcons", "Icon Set: 3 Triangles"),
+  it("home.cf-icons-4arrows-gray", "condFormatIcons", "Icon Set: 4 Arrows (Gray)"),
+  it("home.cf-icons-5arrows-gray", "condFormatIcons", "Icon Set: 5 Arrows (Gray)"),
+  it("home.cf-icons-3lights-rimmed", "condFormatIcons", "Icon Set: 3 Traffic Lights (Rimmed)"),
+  it("home.cf-icons-3signs", "condFormatIcons", "Icon Set: 3 Signs"),
+  it("home.cf-icons-4lights", "condFormatIcons", "Icon Set: 4 Traffic Lights"),
+  it("home.cf-icons-redtoblack", "condFormatIcons", "Icon Set: Red to Black"),
+  it("home.cf-icons-3symbols-plain", "condFormatIcons", "Icon Set: 3 Symbols (Uncircled)"),
+  it("home.cf-icons-3stars", "condFormatIcons", "Icon Set: 3 Stars"),
+  it("home.cf-icons-4rating", "condFormatIcons", "Icon Set: 4 Ratings"),
+  it("home.cf-icons-5boxes", "condFormatIcons", "Icon Set: 5 Boxes"),
   { i: "condFormat", l: "New Rule…", t: "New Rule…", o: "cf-new-rule", cf: "new" },
   it("home.cf-clear-selection", "condFormatClear", "Clear Rules from Selected Cells"),
   it("home.cf-clear-sheet", "condFormatClear", "Clear Rules from Entire Sheet"),
   it("home.cf-manage", "condFormat", "Manage Rules…"),
+];
+
+/**
+ * Home > Conditional Formatting, laid out as Excel does (cf-menu.js draws it): a row with `m` opens a submenu, and one
+ * whose entries are `bar-`, `scale-` or `icons-` presets is a gallery of preview tiles (`h` is a section heading, `sepBefore` a
+ * rule above the entry). Every leaf is an entry of CF_PRESETS, so ids, labels and the engine commands are the ones the flat list had.
+ * Left out because the engine cannot do them: A Date Occurring (no `timePeriod` rule), Solid Fill data bars (no x14
+ * `gradient="0"`), and Clear Rules from this Table / PivotTable (no table or pivot scoped rules).
+ */
+const cfLeaf = (key) => {
+  const x = CF_PRESETS.find((p) => p.c === key || p.o === key);
+  if (!x) throw new Error(`Conditional Formatting menu: no preset ${key}`);
+  return x;
+};
+const cfMore = (kind) => ({ i: "condFormat", l: "More Rules…", t: "More Rules…: build a rule in the New Formatting Rule dialog", o: "cf-new-rule", cf: "new", tid: `cf-more-${kind}`, sepBefore: 1 });
+const cfTiles = (...ids) => ids.map((id) => cfLeaf(`home.cf-${id}`));
+const cfGroups = (groups) => groups.flatMap(([h, ...ids]) => [{ h }, ...cfTiles(...ids)]);
+export const CF_MENU = [
+  { i: "condFormat", l: "Highlight Cells Rules", t: "Highlight Cells Rules: greater than, less than, between, equal to, text, duplicates", tid: "cf-highlight", m: [
+    ...["cf-gt", "cf-lt", "cf-between", "cf-eq", "cf-text"].map(cfLeaf),
+    ...cfTiles("duplicate", "unique"),
+    cfMore("highlight"),
+  ] },
+  { i: "condFormat", l: "Top/Bottom Rules", t: "Top/Bottom Rules: top and bottom items and percent, above and below average", tid: "cf-topbottom", m: [
+    ...cfTiles("top10-items", "top10-percent", "bottom10-items", "bottom10-percent", "above-average", "below-average"),
+    cfMore("topbottom"),
+  ] },
+  { i: "condFormatBar", l: "Data Bars", t: "Data Bars: a bar in each cell, as long as its value", tid: "cf-databars", m: [
+    ...cfGroups([["Gradient Fill", "bar-blue", "bar-green", "bar-red", "bar-orange", "bar-lightblue", "bar-purple"]]),
+    cfMore("databars"),
+  ] },
+  { i: "condFormatScale", l: "Color Scales", t: "Color Scales: a colour in each cell, by its value", tid: "cf-colorscales", m: [
+    ...cfTiles("scale-gyr", "scale-ryg", "scale-gwr", "scale-rwg", "scale-bwr", "scale-rwb", "scale-wr", "scale-rw", "scale-wg", "scale-gw", "scale-gy", "scale-yg"),
+    cfMore("colorscales"),
+  ] },
+  { i: "condFormatIcons", l: "Icon Sets", t: "Icon Sets: an icon in each cell, by its value", tid: "cf-iconsets", m: [
+    ...cfGroups([
+      ["Directional", "icons-3arrows", "icons-3arrows-gray", "icons-3triangles", "icons-4arrows-gray", "icons-4arrows", "icons-5arrows-gray", "icons-5arrows"],
+      ["Shapes", "icons-3lights", "icons-3lights-rimmed", "icons-3signs", "icons-4lights", "icons-redtoblack"],
+      ["Indicators", "icons-3symbols", "icons-3symbols-plain", "icons-3flags"],
+      ["Ratings", "icons-3stars", "icons-4rating", "icons-5quarters", "icons-5rating", "icons-5boxes"],
+    ]),
+    cfMore("iconsets"),
+  ] },
+  { ...cfLeaf("cf-new-rule"), sepBefore: 1 },
+  { i: "condFormatClear", l: "Clear Rules", t: "Clear Rules: from the selected cells or from the entire sheet", tid: "cf-clear", m: cfTiles("clear-selection", "clear-sheet") },
+  cfLeaf("home.cf-manage"),
 ];
 
 /** Home > Borders: the face button repeats the last preset (Excel starts at Bottom Border); the caret lists the presets and the pen colour. */
@@ -662,7 +759,7 @@ const XLSX_HOME = [
   {
     g: "Styles",
     big: [
-      { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS },
+      { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_MENU, cfm: 1 },
       { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: TABLE_STYLES },
     ],
   },
@@ -976,14 +1073,13 @@ const PPTX_SHAPE_FORMAT = [
         tid: "format-rotate",
       },
     ],
-    rows: [[sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")]],
   },
   {
+    // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
     g: "Size",
     rows: [
-      [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height")],
-      [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width")],
-      [it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
+      [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
+      [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
     ],
   },
 ];

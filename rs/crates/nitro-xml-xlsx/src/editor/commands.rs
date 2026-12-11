@@ -140,6 +140,18 @@ const CF_PRESET_COMMANDS: &[&str] = &[
     "home.cf-icons-5arrows",
     "home.cf-icons-5rating",
     "home.cf-icons-5quarters",
+    "home.cf-icons-3arrows-gray",
+    "home.cf-icons-3triangles",
+    "home.cf-icons-4arrows-gray",
+    "home.cf-icons-5arrows-gray",
+    "home.cf-icons-3lights-rimmed",
+    "home.cf-icons-3signs",
+    "home.cf-icons-4lights",
+    "home.cf-icons-redtoblack",
+    "home.cf-icons-3symbols-plain",
+    "home.cf-icons-3stars",
+    "home.cf-icons-4rating",
+    "home.cf-icons-5boxes",
 ];
 
 /// Gridline colours the View ribbon offers: `view.gridcolor:<indexed colorId>` or `:auto`.

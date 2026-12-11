@@ -45,8 +45,26 @@ export const STANDARD = [
   ["002060", "Dark Blue"],
   ["7030A0", "Purple"],
 ];
-/** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1. */
-const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1" };
+/** Text Highlight Color's fixed palette: the colours a highlighter comes in (no theme colours, no More Colors). */
+export const HIGHLIGHTS = [
+  ["FFFF00", "Yellow"],
+  ["00FF00", "Bright Green"],
+  ["00FFFF", "Turquoise"],
+  ["FF00FF", "Pink"],
+  ["0000FF", "Blue"],
+  ["FF0000", "Red"],
+  ["000080", "Dark Blue"],
+  ["008080", "Teal"],
+  ["008000", "Green"],
+  ["800080", "Violet"],
+  ["800000", "Dark Red"],
+  ["808000", "Dark Yellow"],
+  ["808080", "Gray-50%"],
+  ["C0C0C0", "Gray-25%"],
+  ["000000", "Black"],
+];
+/** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1, the highlighter is yellow. */
+const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00" };
 
 const NAMES = [
   ["Black", "000000"], ["Dark Gray", "404040"], ["Gray", "808080"], ["Light Gray", "BFBFBF"], ["White", "FFFFFF"],
@@ -123,6 +141,7 @@ const KIND = {
   font: { cmd: "home.font-color", label: "Font Color" },
   fill: { cmd: "home.shape-fill", label: "Shape Fill", none: ["No Fill", "color-no-fill"] },
   outline: { cmd: "home.shape-outline", label: "Shape Outline", none: ["No Outline", "color-no-outline"] },
+  highlight: { cmd: "home.highlight", label: "Text Highlight Color", none: ["No Highlight", "color-no-highlight"], palette: HIGHLIGHTS },
 };
 
 /**
@@ -195,6 +214,17 @@ export function attachColorPickers(o) {
           return `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="line-style-${esc(v)}" data-c="${esc(KIND[k].cmd)}=${esc(v)}"><svg class="cpm-ln" viewBox="0 0 40 8" aria-hidden="true">${path}</svg><span>${esc(label)}</span></button>`;
         })
         .join("");
+      pop.setAttribute("aria-label", KIND[k].label);
+      return;
+    }
+    // A fixed palette (Text Highlight Color): rows of five swatches, then the entry that clears it. No theme, no More Colors.
+    if (KIND[k].palette) {
+      const chips = KIND[k].palette.map(([hex, name]) => ({ value: hex, hex, name }));
+      let h = `<div class="cpm-h">${esc(KIND[k].label)}</div><div class="cpm-g" role="group" aria-label="${esc(KIND[k].label)}">`;
+      for (let at = 0; at < chips.length; at += 5) h += `<div class="cpm-r" data-row="h${at / 5}">${chips.slice(at, at + 5).map((c) => sw(c)).join("")}</div>`;
+      h += "</div>";
+      h += item(KIND[k].none[0], KIND[k].none[1], 'data-v="none"');
+      pop.innerHTML = h;
       pop.setAttribute("aria-label", KIND[k].label);
       return;
     }

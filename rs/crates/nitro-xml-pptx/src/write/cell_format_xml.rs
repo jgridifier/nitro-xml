@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use super::slide_xml::{
     attr, child_mut, child_ref, elem, is_a, remove_attr, remove_children, run_text, set_attr,
-    set_rpr_child, set_text, solid_fill_of,
+    set_rpr_child, set_text, solid_fill_of, strip_rpr,
 };
 use crate::edit::table::TableCellModel;
 use crate::table_cell_text::ListKind;
@@ -334,6 +334,10 @@ fn apply_style(run: &mut Element, style: &Map<String, Value>) -> Result<(), Stri
     if child_ref(run, "rPr", ns::A).is_none() {
         run.children.insert(0, Node::Element(elem(ns::A, "rPr")));
     }
+    // Clear All Formatting first: what else the format names is then set on the bare run.
+    if flag(style, "clear") == Some(true) {
+        strip_rpr(run);
+    }
     let rpr = child_mut(run, "rPr", ns::A).ok_or("the run has no a:rPr")?;
     for (key, name) in [("bold", "b"), ("italic", "i")] {
         if let Some(on) = flag(style, key) {
@@ -371,6 +375,20 @@ fn apply_style(run: &mut Element, style: &Map<String, Value>) -> Result<(), Stri
             remove_attr(rpr, "baseline");
         } else {
             set_attr(rpr, "baseline", &n.to_string());
+        }
+    }
+    if let Some(n) = style.get("spacing").and_then(Value::as_i64) {
+        set_attr(rpr, "spc", &n.to_string());
+    }
+    if let Some(hex) = style.get("highlight").and_then(Value::as_str) {
+        if hex.is_empty() {
+            remove_children(rpr, ns::A, &["highlight"]);
+        } else {
+            let mut clr = elem(ns::A, "srgbClr");
+            set_attr(&mut clr, "val", hex);
+            let mut hl = elem(ns::A, "highlight");
+            hl.children.push(Node::Element(clr));
+            set_rpr_child(rpr, &["highlight"], hl);
         }
     }
     if let Some(px) = style.get("fontSize").and_then(Value::as_f64) {

@@ -397,8 +397,11 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const count = (sel) => inEl(page, 'xlsx', (el, sr, s) => sr.querySelectorAll(s).length, sel);
+			// The menu is Excel's: each preset sits under its submenu (Data Bars, Icon Sets, Clear Rules).
+			const sub = { 'Data Bar: Blue': 'Data Bars', 'Icon Set: 3 Arrows': 'Icon Sets', 'Clear Rules from Entire Sheet': 'Clear Rules' };
 			const pick = async (name) => {
 				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				if (sub[name]) await page.getByRole('menuitem', { name: sub[name], exact: true }).click();
 				await page.getByRole('menuitem', { name, exact: true }).click();
 			};
 			// Select a block of numbers (columns B..C, rows 3..9).
@@ -433,8 +436,10 @@ const CHECKS = [
 			// Light Red Fill (FFC7CE) painted on grid cells.
 			const hot = () =>
 				inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-c')].filter((c) => getComputedStyle(c).backgroundColor === 'rgb(255, 199, 206)').length);
+			const sub = { 'Greater Than…': 'Highlight Cells Rules', 'Between…': 'Highlight Cells Rules', 'Clear Rules from Entire Sheet': 'Clear Rules' };
 			const pick = async (name) => {
 				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				if (sub[name]) await page.getByRole('menuitem', { name: sub[name], exact: true }).click();
 				await page.getByRole('menuitem', { name, exact: true }).click();
 			};
 			const dialog = page.getByTestId('cf-dialog');

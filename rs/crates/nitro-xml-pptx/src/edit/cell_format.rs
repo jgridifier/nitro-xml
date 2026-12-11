@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::host::{EditableElement, PptxHost};
-use super::range::{apply_patch, patch_from_args, FontStep};
+use super::range::{apply_patch, patch_from_args, recase, CaseMode, FontStep};
 use super::shapes::{arg_id, arg_u32, arg_u32_opt, host_mut, map_err, TextSegmentSnap};
 use super::table::TableCellModel;
 use crate::editor::step_shape_font_px;
@@ -309,6 +309,23 @@ pub fn style_range(
     Ok(())
 }
 
+/// Change the case of the text in `from..to` of a cell. The text keeps its length, so every format range stays where it
+/// is and nothing is rebased (a rebase would read the change as typing and move the formats).
+pub fn change_case(
+    cell: &mut TableCellModel,
+    from: usize,
+    to: usize,
+    mode: CaseMode,
+) -> Result<(), String> {
+    check_range(cell, from, to)?;
+    let chars: Vec<char> = cell.text.chars().collect();
+    if !chars[from..to].iter().copied().any(is_text) {
+        return Err(format!("the range {from}..{to} covers no text"));
+    }
+    cell.text = recase(&chars, from, to, mode).into_iter().collect();
+    Ok(())
+}
+
 /// How many paragraphs a cell's text has.
 pub fn paragraph_count(cell: &TableCellModel) -> usize {
     1 + cell.text.chars().filter(|c| *c == '\n').count()
@@ -503,6 +520,7 @@ fn style_from_args(args: &Value) -> Result<Map<String, Value>, EditError> {
         "doubleStrike",
         "smallCaps",
         "allCaps",
+        "clear",
     ] {
         if let Some(v) = args.get(key) {
             if !v.is_boolean() {
@@ -510,6 +528,19 @@ fn style_from_args(args: &Value) -> Result<Map<String, Value>, EditError> {
             }
             style.insert(key.into(), v.clone());
         }
+    }
+    if let Some(v) = args.get("spacing") {
+        if v.as_i64().and_then(|n| i32::try_from(n).ok()).is_none() {
+            return Err(bad("spacing", "a whole number of hundredths of a point"));
+        }
+        style.insert("spacing".into(), v.clone());
+    }
+    // `""` is No Highlight.
+    if let Some(v) = args.get("highlight") {
+        if v.as_str().is_none() {
+            return Err(bad("highlight", "an RRGGBB colour, or empty for none"));
+        }
+        style.insert("highlight".into(), v.clone());
     }
     if let Some(v) = args.get("baseline") {
         if v.as_i64().and_then(|n| i32::try_from(n).ok()).is_none() {
@@ -623,6 +654,29 @@ pub fn register_cell_format_commands(registry: &mut CommandRegistry) {
         }),
     );
     registry.register(
+        Command::stub("setCellRangeCase", "setCellRangeCase").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let name =
+                args.get("mode")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| EditError::Other {
+                        message: "setCellRangeCase: `mode` must name a case".into(),
+                    })?;
+            let mode = CaseMode::parse(name).ok_or_else(|| EditError::Other {
+                message: format!("setCellRangeCase: mode `{name}` is not a Change Case mode"),
+            })?;
+            h.change_cell_case(
+                arg_u32(args, "slideIndex")?,
+                arg_id(args),
+                arg_u32_opt(args, "elementIndex"),
+                (arg_u32(args, "row")?, arg_u32(args, "col")?),
+                (offset_arg(args, "from")?, offset_arg(args, "to")?),
+                mode,
+            )?;
+            Ok(ChangeSet::new(ChangeKind::Format, "setCellRangeCase"))
+        }),
+    );
+    registry.register(
         Command::stub("setCellParagraphsStyle", "setCellParagraphsStyle").with_runner(
             |host, args| {
                 let h = host_mut(host)?;
@@ -705,6 +759,27 @@ impl PptxHost {
             let default_px = default_font_px(el);
             let cell = cell_of(el, row, col)?;
             style_range(cell, from, to, style, step, default_px).map_err(map_err)?;
+            el.table_authored = true;
+        }
+        self.touch(slide_index).map_err(map_err)
+    }
+
+    /// `setCellRangeCase`: Change Case on `from..to` of one cell's text.
+    pub fn change_cell_case(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        (row, col): (u32, u32),
+        (from, to): (usize, usize),
+        mode: CaseMode,
+    ) -> Result<(), EditError> {
+        {
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, element_index).map_err(map_err)?;
+            let el = &mut slide.elements[idx];
+            let cell = cell_of(el, row, col)?;
+            change_case(cell, from, to, mode).map_err(map_err)?;
             el.table_authored = true;
         }
         self.touch(slide_index).map_err(map_err)
@@ -828,6 +903,59 @@ mod tests {
             rpr_of(&xml, "beta").contains(r#" b="1""#),
             "one Undo did not bring the bold back"
         );
+    }
+
+    #[test]
+    fn catches_cell_highlight_spacing_case_and_clear_reaching_only_the_model() {
+        // Catches: Text Highlight Color, Character Spacing, Change Case or Clear All Formatting in a table cell
+        // changing the model but not the saved runs, Change Case merging the cell's runs into the first one (the
+        // highlighted word losing its run), or Clear All Formatting leaving the highlight on the word.
+        let (mut ed, table) = open();
+        set_text(&mut ed, &table, "Alpha beta");
+        let cell = |extra: serde_json::Value| {
+            let mut args = json!({ "cellRow": 1, "cellCol": 0, "rangeFrom": 6, "rangeTo": 10 });
+            args.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            args
+        };
+        ed.dispatch_command("home.highlight", &cell(json!({ "color": "FFFF00" })))
+            .expect("highlight");
+        ed.dispatch_command("home.char-spacing", &cell(json!({ "points": 3 })))
+            .expect("spacing");
+        let xml = slide_xml(&mut ed);
+        let rpr = rpr_of(&xml, "beta");
+        assert!(
+            rpr.contains(r#"<a:highlight><a:srgbClr val="FFFF00"/></a:highlight>"#)
+                && rpr.contains(r#" spc="300""#),
+            "{rpr}"
+        );
+        // Capitals over the whole cell: the highlighted word is still its own run, still highlighted.
+        let whole =
+            json!({ "cellRow": 1, "cellCol": 0, "rangeFrom": 0, "rangeTo": 10, "mode": "upper" });
+        let done = ed.session.history.done().len();
+        ed.dispatch_command("home.change-case", &whole)
+            .expect("upper");
+        assert_eq!(ed.session.history.done().len(), done + 1, "one undo step");
+        let xml = slide_xml(&mut ed);
+        assert!(
+            rpr_of(&xml, "BETA").contains("<a:highlight>"),
+            "the highlight left the word: {}",
+            rpr_of(&xml, "BETA")
+        );
+        assert!(
+            !rpr_of(&xml, "ALPHA ").contains("<a:highlight>"),
+            "the highlight spread to the first word"
+        );
+        ed.dispatch_command("home.clear-format", &cell(json!({})))
+            .expect("clear");
+        let xml = slide_xml(&mut ed);
+        let rpr = rpr_of(&xml, "BETA");
+        assert!(
+            !rpr.contains("<a:highlight") && !rpr.contains(" spc="),
+            "Clear All Formatting left a format: {rpr}"
+        );
+        assert!(rpr.contains(r#"lang="en-US""#), "{rpr}");
     }
 
     #[test]

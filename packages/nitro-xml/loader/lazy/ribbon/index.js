@@ -310,6 +310,37 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     o.format === "xlsx" && edit && full
       ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
+  // xlsx Home > Conditional Formatting: a menu of submenus and preview galleries (cf-menu.js), a chunk fetched on the first press.
+  let cfMenu = null;
+  let cfLoad = null;
+  const cfPress = (btn, it) => {
+    cfLoad ||= import("./cf-menu.js").then(
+      (m) =>
+        (cfMenu = m.attachCfMenu({
+          root,
+          el: o.el,
+          testId,
+          svg,
+          run: (id) => act("cmd", id),
+          // An item follows its command's enabled state in the engine's chrome, like the other dropdowns' items.
+          disabled: (id) => cmdReader(o.el._ch)(id).dis,
+          // The dialog's OK sends the rule as a command; the engine refusing it reaches the host like any other command's.
+          dialog: (start) =>
+            openCfDialog(
+              root,
+              start,
+              CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]),
+              (id) => act("cmd", id).catch(fail),
+              { focus: () => (o.el._v || o.el).focus({ preventScroll: true }) },
+            ),
+          refocus: () => (o.el._v || o.el).focus({ preventScroll: true }),
+          fail: (e) => o.el._emitError && o.el._emitError(e),
+          sync: () => sync(),
+        })),
+      (e) => ((cfLoad = null), Promise.reject(e)),
+    );
+    return cfLoad.then((c) => c.press(btn, it)).catch(fail);
+  };
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
   let pzLoad = null;
@@ -717,16 +748,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false, true);
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
-      if (m && m.cf) {
-        const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]);
-        return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
-      }
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener), fail);
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
+      if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t));
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
@@ -816,6 +845,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     shapes && shapes.close();
     tablePick && tablePick.close();
     fontList && fontList.close();
+    cfMenu && cfMenu.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
@@ -1019,6 +1049,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     shapes && shapes.close();
     tablePick && tablePick.close();
     fontList && fontList.close();
+    cfMenu && cfMenu.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
       t.setAttribute("aria-selected", String(on));
@@ -1795,6 +1826,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       notes && notes.refresh();
       // The style drawings follow the workbook's theme: a new document draws them again.
       tables && tables.reset();
+      cfMenu && cfMenu.close();
     },
     /** Hand the opened file to the thumbnail renderer (pptx pane). */
     opened(bytes, name) {

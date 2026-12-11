@@ -148,6 +148,12 @@ pub struct TextStylePatch<'a> {
     pub all_caps: Option<bool>,
     pub baseline: Option<i32>,
     pub typeface: Option<&'a str>,
+    /// `a:rPr/@spc` in hundredths of a point; `Some(0)` is an explicit normal spacing.
+    pub spacing: Option<i32>,
+    /// `RRGGBB` for `a:highlight`; `Some("")` removes it.
+    pub highlight: Option<&'a str>,
+    /// Clear All Formatting: drop the run's direct formatting before the other fields apply.
+    pub clear: bool,
 }
 
 /// A new shape appended at the front of the slide (z-order end).
@@ -688,6 +694,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             all_caps: None,
             baseline: None,
             typeface: None,
+            spacing: None,
+            highlight: None,
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
         })
@@ -1035,6 +1043,28 @@ impl PptxHost {
             }
             if let Some(typeface) = patch.typeface {
                 style.typeface = Some(typeface.to_owned());
+            }
+            if let Some(spacing) = patch.spacing {
+                style.spacing = Some(spacing);
+            }
+            if let Some(highlight) = patch.highlight {
+                style.highlight = Some(highlight.to_owned());
+            }
+        }
+        if let Some(spacing) = patch.spacing {
+            for seg in &mut el.text_segments {
+                if seg.is_paragraph_break || seg.is_line_break {
+                    continue;
+                }
+                seg.spacing = Some(spacing);
+            }
+        }
+        if let Some(highlight) = patch.highlight {
+            for seg in &mut el.text_segments {
+                if seg.is_paragraph_break || seg.is_line_break {
+                    continue;
+                }
+                seg.highlight = (!highlight.is_empty()).then(|| highlight.to_owned());
             }
         }
         if let Some(underline) = patch.underline {

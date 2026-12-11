@@ -756,6 +756,18 @@ mod tests {
     }
 
     #[test]
+    fn catches_inserted_table_not_selected_for_the_table_layout_tab() {
+        // Catches: Insert > Table leaving the new table unselected as far as the ribbon knows (its session id is not
+        // the painted deck's), so the Table Layout tab only appeared after save and reopen (#1287).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        let strip = |p: &Handle| p.pptx.as_ref().unwrap().ribbon_html();
+        assert!(strip(&pptx).contains("data-ptable=\"\""));
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let now = strip(&pptx);
+        assert!(now.contains("data-ptable=\"1\""), "{now}");
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");

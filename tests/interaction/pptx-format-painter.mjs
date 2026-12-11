@@ -60,6 +60,33 @@ const shapePoint = (page, index, fx = 0.5, fy = 0.5) =>
 		return { x: r.x + r.width * x, y: r.y + r.height * y };
 	}, [index, fx, fy]);
 
+/** The centre of a word (its first occurrence) in a shape's drawn text, on the page. */
+const wordPoint = (page, index, word) =>
+	page.evaluate(([i, w]) => {
+		const sr = document.querySelector('nitro-pptx').shadowRoot;
+		const n = sr.querySelector(`[data-element-id$="shape-${i}"]`) || [...sr.querySelectorAll('[data-pptx-element]')][i];
+		const walk = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+		for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+			const at = t.data.indexOf(w);
+			if (at < 0) continue;
+			const range = document.createRange();
+			range.setStart(t, at);
+			range.setEnd(t, at + w.length);
+			const r = range.getBoundingClientRect();
+			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+		}
+		throw new Error(`no "${w}" in shape ${i}`);
+	}, [index, word]);
+
+/** A point on a shape's left border (inside the loader's border band), where an armed brush paints the whole shape. */
+const borderPoint = (page, index) =>
+	page.evaluate((i) => {
+		const sr = document.querySelector('nitro-pptx').shadowRoot;
+		const n = sr.querySelector(`[data-element-id$="shape-${i}"]`) || [...sr.querySelectorAll('[data-pptx-element]')][i];
+		const r = n.getBoundingClientRect();
+		return { x: r.x + 2, y: r.y + r.height / 2 };
+	}, index);
+
 const TITLE = 0;
 const SUBTITLE = 1;
 const RECT = 2;
@@ -102,7 +129,7 @@ const waitSaved = async (page, label, pred) => {
 	for (;;) {
 		xml = await slideXml(page);
 		if (pred(xml)) return xml;
-		if (Date.now() > end) throw new Error(`${label}: the saved slide never matched`);
+		if (Date.now() > end) throw new Error(`${label}: the saved slide never matched ${JSON.stringify(await page.evaluate(() => ({ errs: window.__errors, done: window.__done, sel: document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel').length })))}`);
 		await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 	}
 };
@@ -161,7 +188,7 @@ const CHECKS = [
 			const armed = await brushMode(page);
 			if (armed.mode !== 'once') return `armed mode is ${armed.mode}, want once`;
 			if (!armed.cursor.includes('url(')) return `armed cursor is ${armed.cursor}, want the brush image`;
-			const p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			const p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await brushOn(page, false);
 			const xml = await waitSaved(page, 'subtitle takes the title text format', (x) => isTitleStyle(spOf(x, SUB)));
@@ -183,7 +210,7 @@ const CHECKS = [
 			await select(page, RECT, 0.5, 0.5);
 			await button(page).click();
 			await brushOn(page, true);
-			const p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			const p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await brushOn(page, false);
 			const xml = await waitSaved(page, 'subtitle gets the rectangle fill', (x) => /<a:solidFill><a:srgbClr val="FFFFFF"\/><\/a:solidFill>/.test(spOf(x, SUB).split('<p:txBody>')[0]));
@@ -201,7 +228,7 @@ const CHECKS = [
 			await select(page, TITLE, 0.5, 0.5);
 			await button(page).dblclick();
 			await step('sticky', page.waitForFunction(() => document.querySelector('nitro-pptx').getAttribute('data-painter') === 'sticky', null, { timeout: TIMEOUT, polling: 'raf' }));
-			let p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			let p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await waitSaved(page, 'first sticky paint', (x) => isTitleStyle(spOf(x, SUB)));
 			// The second paint of the sticky brush: back to the rectangle's neighbour is not needed, repaint the subtitle
@@ -209,7 +236,7 @@ const CHECKS = [
 			await page.keyboard.press('Control+z');
 			await waitSaved(page, 'undo of the first sticky paint', (x) => isSubtitleStyle(spOf(x, SUB)));
 			if ((await brushMode(page)).mode !== 'sticky') return 'the sticky brush turned off after Undo';
-			p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await waitSaved(page, 'second sticky paint', (x) => isTitleStyle(spOf(x, SUB)));
 			if ((await brushMode(page)).mode !== 'sticky') return 'the sticky brush turned off after two paints';
@@ -257,7 +284,7 @@ const CHECKS = [
 			await step('text caret in the title', page.waitForFunction(() => !!document.querySelector('nitro-pptx')._nxPptxEditing && document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: TIMEOUT, polling: 'raf' }));
 			await button(page).click();
 			await brushOn(page, true);
-			p = await shapePoint(page, SUBTITLE, 0.1, 0.5);
+			p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await brushOn(page, false);
 			const xml = await waitSaved(page, 'subtitle takes the title run format', (x) => isTitleStyle(spOf(x, SUB)));
@@ -291,6 +318,83 @@ const CHECKS = [
 			await page.keyboard.press('Shift+End');
 			await page.keyboard.press('Control+Shift+V');
 			await waitSaved(page, 'a whole-text selection is painted', (x) => isTitleStyle(spOf(x, SUB)));
+			return null;
+		},
+	},
+	{
+		id: 'pptx.brush-click-on-a-word-paints-that-word-only-and-undoes-in-one-step',
+		// Catches: an armed brush click inside text painting the whole shape (the pre-#1285 routing) instead of the word
+		// under the pointer, the word's neighbours or the target's shape properties changing, the brush staying armed
+		// after a single paint, and the paint needing more than one Undo.
+		fn: async (page) => {
+			await select(page, TITLE, 0.5, 0.5);
+			await button(page).click();
+			await brushOn(page, true);
+			const before = spOf(await slideXml(page), SUB).split('<p:txBody>')[0];
+			const p = await wordPoint(page, SUBTITLE, 'Office');
+			await page.mouse.click(p.x, p.y);
+			await brushOn(page, false);
+			const xml = await waitSaved(page, 'the clicked word is painted', (x) => runsOf(spOf(x, SUB)).some((r) => isTitleRun(r) && runText(r) !== texts(spOf(x, SUB))));
+			const sp = spOf(xml, SUB);
+			if (texts(sp) !== 'Open Office files in the browser') return `the paint changed the text: ${texts(sp)}`;
+			const painted = runsOf(sp).filter(isTitleRun);
+			if (painted.length !== 1 || runText(painted[0]).trim() !== 'Office') return `${painted.length} runs took the format, want the one word (${painted.map(runText).join('|')})`;
+			if (runsOf(sp).filter((r) => !isTitleRun(r)).some((r) => !/sz="2800"/.test(r))) return 'a run outside the word changed';
+			if (sp.split('<p:txBody>')[0] !== before) return 'a word paint changed the shape properties';
+			await page.keyboard.press('Control+z');
+			await waitSaved(page, 'one Undo takes the word back', (x) => isSubtitleStyle(spOf(x, SUB)));
+			return null;
+		},
+	},
+	{
+		id: 'pptx.brush-drag-over-part-of-a-paragraph-paints-exactly-the-dragged-text',
+		// Catches: a drag with the armed brush painting the whole shape or only the word where it ended, painting
+		// characters outside the dragged range, and the text changing.
+		fn: async (page) => {
+			await select(page, TITLE, 0.5, 0.5);
+			await button(page).click();
+			await brushOn(page, true);
+			const a = await wordPoint(page, SUBTITLE, 'Open');
+			const b = await wordPoint(page, SUBTITLE, 'files');
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move((a.x + b.x) / 2, b.y, { steps: 4 });
+			await page.mouse.move(b.x, b.y, { steps: 4 });
+			await page.mouse.up();
+			await brushOn(page, false);
+			const xml = await waitSaved(page, 'the dragged text is painted', (x) => runsOf(spOf(x, SUB)).some(isTitleRun));
+			const sp = spOf(xml, SUB);
+			if (texts(sp) !== 'Open Office files in the browser') return `the paint changed the text: ${texts(sp)}`;
+			const painted = runsOf(sp).filter(isTitleRun).map(runText).join('');
+			const full = texts(sp);
+			if (!painted || painted.length >= full.length) return `painted "${painted}" of "${full}", want part of it`;
+			if (!/\s/.test(painted.trim())) return `painted "${painted}": a drag across several words paints only one`;
+			if (runsOf(sp).filter((r) => !isTitleRun(r)).some((r) => !/sz="2800"/.test(r))) return 'a run outside the dragged range changed';
+			await page.keyboard.press('Control+z');
+			await waitSaved(page, 'one Undo takes the range back', (x) => isSubtitleStyle(spOf(x, SUB)));
+			return null;
+		},
+	},
+	{
+		id: 'pptx.locked-brush-paints-a-word-then-another-word-until-escape',
+		// Catches: the locked brush stopping after a word paint (it ends only on Esc), a second word paint going to the
+		// first word, and Esc leaving the brush armed.
+		fn: async (page) => {
+			await select(page, TITLE, 0.5, 0.5);
+			await button(page).dblclick();
+			await step('sticky', page.waitForFunction(() => document.querySelector('nitro-pptx').getAttribute('data-painter') === 'sticky', null, { timeout: TIMEOUT, polling: 'raf' }));
+			let p = await wordPoint(page, SUBTITLE, 'Open');
+			await page.mouse.click(p.x, p.y);
+			await waitSaved(page, 'the first word is painted', (x) => runsOf(spOf(x, SUB)).filter(isTitleRun).length === 1);
+			await waitCommand(page, 'home.format-paste', 1);
+			p = await wordPoint(page, SUBTITLE, 'files');
+			await page.mouse.click(p.x, p.y);
+			const xml = await waitSaved(page, 'the second word is painted', (x) => runsOf(spOf(x, SUB)).filter(isTitleRun).length === 2);
+			if (!runsOf(spOf(xml, SUB)).some((r) => isTitleRun(r) && runText(r) === 'files')) return 'the second paint did not reach the clicked word';
+			if (texts(spOf(xml, SUB)) !== 'Open Office files in the browser') return 'the paints changed the text';
+			if ((await brushMode(page)).mode !== 'sticky') return 'the locked brush turned off after two word paints';
+			await page.keyboard.press('Escape');
+			await brushOn(page, false);
 			return null;
 		},
 	},
@@ -338,7 +442,7 @@ const CHECKS = [
 			await select(page, TITLE, 0.5, 0.5);
 			await button(page).dblclick();
 			await step('sticky', page.waitForFunction(() => document.querySelector('nitro-pptx').getAttribute('data-painter') === 'sticky', null, { timeout: TIMEOUT, polling: 'raf' }));
-			let p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			let p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await waitSaved(page, 'first target painted', (x) => isTitleStyle(spOf(x, SUB)));
 			p = await shapePoint(page, RECT, 0.5, 0.5);
@@ -363,7 +467,7 @@ const CHECKS = [
 			await select(page, TITLE, 0.5, 0.5);
 			await button(page).dblclick();
 			await step('sticky', page.waitForFunction(() => document.querySelector('nitro-pptx').getAttribute('data-painter') === 'sticky', null, { timeout: TIMEOUT, polling: 'raf' }));
-			const p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			const p = await borderPoint(page, SUBTITLE);
 			await page.mouse.click(p.x, p.y);
 			await page.mouse.click(p.x, p.y);
 			await waitSaved(page, 'the subtitle takes the title text format', (x) => isTitleStyle(spOf(x, SUB)));

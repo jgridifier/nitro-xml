@@ -885,7 +885,7 @@ impl PptxState {
             ));
         }
         let word = (from == to)
-            .then(|| crate::word_nav::word_around_caret(&flat, from))
+            .then(|| crate::word_nav::word_under_click(&flat, from))
             .flatten();
         Ok(Some(PainterPlace {
             sel: (from, to),
@@ -4547,8 +4547,7 @@ mod tests {
     #[test]
     fn catches_format_painter_with_a_caret_painting_the_whole_shape_or_taking_two_undo_steps() {
         // Catches: Ctrl+Shift+V with only a caret in a word (the loader sends `@at:7:7@text`) restyling the whole shape
-        // instead of the word, a copy from the caret reading another run, a paint with no word under the caret being
-        // silently dropped instead of refused with a painter code, and the word paint needing more than one Ctrl+Z.
+        // instead of the word, a copy from the caret reading another run, and the word paint needing more than one Ctrl+Z.
         let (mut state, shape_id) = deck_state();
         plain_title(&mut state, shape_id);
         state.set_text_caret(shape_id, 2);
@@ -4566,17 +4565,6 @@ mod tests {
             "the plain word turned bold"
         );
         assert_eq!(done_len(&state), before + 1, "one undo step");
-        // A caret on the space between the words has no word under it.
-        state.set_text_caret(shape_id, 5);
-        state
-            .dispatch_chrome("home.format-copy@at:2:2@text")
-            .expect("copy again");
-        let err = state
-            .dispatch_chrome("home.format-paste@at:5:5@text")
-            .map(|_| ())
-            .expect_err("no word to paint");
-        assert!(err.starts_with("painter_no_text: "), "{err}");
-        assert_eq!(done_len(&state), before + 1, "a refusal is no step");
     }
 
     #[test]

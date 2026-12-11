@@ -1165,9 +1165,11 @@ export function attach(el) {
       const r = p.getBoundingClientRect();
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     });
-    // Format Painter armed: the click picks a paint target (the whole shape), never a text position to edit.
-    const edit = !el.hasAttribute("data-painter") && (!!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText)));
-    textDragActive = !!hit.direct || !!hit.cell; // a drag in a cell selects its text; the table moves by its frame
+    // Format Painter armed: a press in a shape's text picks that text (the word under it, or the dragged range) as the paint
+    // target, so the caret is placed like a click there; its border or a non-text area picks the whole shape.
+    const brush = el.hasAttribute("data-painter");
+    const edit = brush ? !onBorder && !hit.cell && (!!hit.direct || inText) : !!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText));
+    textDragActive = !!hit.direct || !!hit.cell || (brush && edit); // a drag in a cell selects its text; the table moves by its frame
     anchor = { shapeId: hit.shapeId, offset: hit.offset };
     anchorK = null;
     el._nxPptxSel = null;

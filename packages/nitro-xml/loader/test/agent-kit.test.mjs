@@ -220,6 +220,12 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     assert.equal(r.failedAt, 1);
     const read = JSON.parse(h.shellAction("host-range", JSON.stringify({ address: `${content(h).sheets[0].name}!Z40` })));
     assert.ok(!read.values || read.values[0][0] === null, JSON.stringify(read));
+    // Catches: a successful apply that cannot say what it changed, so the agent reports from memory instead.
+    const ok = await kit.apply([{ name: "set_cell_input", arguments: { cell: "Z40", text: "7" } }]);
+    assert.equal(ok.ok, true, JSON.stringify(ok.error));
+    const sheet = content(h).sheets[0].name;
+    assert.ok(ok.changes.some((c) => c.summary === `${cellAddress(sheet, 39, 25)} added: 7`), JSON.stringify(ok.changes));
+    assert.ok(ok.changes.some((c) => /^sheet .*: used range \S+ → \S*Z40$/.test(c.summary)), JSON.stringify(ok.changes));
     h.free();
   });
 

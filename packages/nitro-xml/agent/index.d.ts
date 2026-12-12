@@ -53,7 +53,8 @@ export type NitroPreview =
   | { ok: false; error: NitroKitError; failedAt?: number; applied?: NitroAppliedSpec[]; changes?: NitroChange[] };
 
 export type NitroApplyResult =
-  | { ok: true; applied: NitroAppliedSpec[] }
+  /** `changes`: what the calls did, from the dry run (absent with `{ validate: false }`). */
+  | { ok: true; applied: NitroAppliedSpec[]; changes?: NitroChange[] }
   | { ok: false; error: NitroKitError; failedAt?: number; applied: NitroAppliedSpec[] };
 
 export interface NitroAgentKit {

@@ -262,9 +262,11 @@ function makeKit(a) {
      * copy; if any fails, nothing touches the live document.
      */
     async apply(calls, { validate = true } = {}) {
+      let changes;
       if (validate) {
         const p = await previewCalls(a, calls);
         if (!p.ok) return { ok: false, error: p.error, failedAt: p.failedAt, applied: [] };
+        changes = p.changes;
       }
       const applied = [];
       for (let i = 0; i < calls.length; i++) {
@@ -274,7 +276,8 @@ function makeKit(a) {
           return { ok: false, error: errInfo(e), failedAt: i, applied };
         }
       }
-      return { ok: true, applied };
+      // The dry run's diff is what the live document just went through, so the caller can report it.
+      return changes ? { ok: true, applied, changes } : { ok: true, applied };
     },
   };
 }
@@ -446,7 +449,8 @@ export function describeChange(c) {
   const look = k.filter((x) => ["style", "runs", "paragraphs", "align", "fill", "line"].includes(x));
   if (look.some((x) => !["runs", "paragraphs"].includes(x) || noText(c.before[x]) !== noText(c.after[x]))) parts.push("formatting");
   if (k.includes("frame")) parts.push("moved or resized");
-  const rest = k.filter((x) => !["value", "formula", "text", "numberFormat", "style", "runs", "paragraphs", "align", "fill", "line", "frame"].includes(x));
+  if (k.includes("usedRange")) parts.push(`used range ${c.before.usedRange || "empty"} → ${c.after.usedRange || "empty"}`);
+  const rest = k.filter((x) => !["value", "formula", "text", "numberFormat", "style", "runs", "paragraphs", "align", "fill", "line", "frame", "usedRange"].includes(x));
   if (rest.length) parts.push(rest.join(", "));
   return `${place}: ${[...new Set(parts)].join("; ")}`;
 }

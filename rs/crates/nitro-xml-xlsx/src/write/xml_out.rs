@@ -45,7 +45,7 @@ pub fn encode_escapes(text: &str) -> String {
     while i < chars.len() {
         let ch = chars[i];
         if is_control_or_cr(ch) {
-            out.push_str(&format!("_x{ch:04X}", ch = ch as u32));
+            out.push_str(&format!("_x{ch:04X}_", ch = ch as u32));
             i += 1;
             continue;
         }
@@ -175,4 +175,21 @@ pub fn relative_target(from_part: &str, to_part: &str) -> String {
     let mut parts = vec![".."; from.len() - common];
     parts.extend(to[common..].iter().copied());
     parts.join("/")
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::encode_escapes;
+    use crate::xml_util::decode_escapes;
+
+    #[test]
+    fn a_carriage_return_survives_encode_then_decode() {
+        // Catches: `_x000D` written without its closing underscore, so a cell's "\r\n" reads
+        // back (here and in Excel) as the literal text "_x000D" followed by a line feed.
+        let text = "line one\r\nline two";
+        assert_eq!(encode_escapes(text), "line one_x000D_\nline two");
+        assert_eq!(decode_escapes(&encode_escapes(text)), text);
+        // Negative control: plain text passes through untouched.
+        assert_eq!(encode_escapes("plain_text"), "plain_text");
+    }
 }

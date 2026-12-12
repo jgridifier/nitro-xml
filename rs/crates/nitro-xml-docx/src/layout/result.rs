@@ -348,12 +348,20 @@ pub fn block_box_to_value(block: &LayoutBlockBox) -> serde_json::Value {
     value
 }
 
-/// Remove print-only chart package part names before layout IR parity dumps.
+/// Remove print-only fields (chart package part names, picture a11y metadata, the caret-only
+/// `trailingHidden`) before layout IR parity dumps.
 pub fn strip_layout_ir_chart_part_names(result: &mut LayoutResult) {
     for page in &mut result.pages {
         for column in &mut page.columns {
             for block in &mut column.blocks {
                 strip_chart_part_names_value(block);
+            }
+        }
+        for note in page.footnotes.iter_mut().flatten() {
+            for para in &mut note.paragraphs {
+                for line in &mut para.lines {
+                    line.trailing_hidden = None;
+                }
             }
         }
     }
@@ -365,6 +373,8 @@ fn strip_chart_part_names_value(value: &mut serde_json::Value) {
             // Print-only a11y metadata on picture objects; the upstream layout IR has none.
             map.remove("altText");
             map.remove("decorative");
+            // Caret-only count of the space a wrapped line breaks at (#1044); the upstream layout IR has none.
+            map.remove("trailingHidden");
             if let Some(chart) = map.get_mut("chart") {
                 if let Some(chart_map) = chart.as_object_mut() {
                     chart_map.remove("partName");

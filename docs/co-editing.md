@@ -95,6 +95,39 @@ copy you opened, your edited copy and the newer copy in storage:
 Only Excel workbooks merge so far. Word and PowerPoint reject with `merge_unsupported`; for those,
 reload the newer copy with `loadBuffer` and tell the person.
 
+## Word paragraph ids that survive a save
+
+A position like "paragraph 12" stops meaning the same paragraph as soon as someone inserts one above
+it. So every Word paragraph, table cells included, carries a stable `paraId` (8 hex digits, Word's
+own `w14:paraId`):
+
+- `getContent()` lists it on each paragraph block.
+- `applyEdit` takes `paraId` in place of `blockIndex` for paragraph edits
+  (`{ command: "setParagraphText", paraId: "1A2B3C4D", text: "…" }`). An id no paragraph has is
+  refused as `unknown_para_id`, never guessed.
+- It is kept through typing, formatting, undo and redo. Splitting a paragraph leaves the id on the
+  half with the text before the split (on the right half when the split is at the very start);
+  joining keeps the first paragraph's id. New paragraphs get a fresh id.
+- Every save writes it, and Word, OneDrive and SharePoint keep it, so the id still points at the
+  same paragraph after the file comes back from a colleague's copy.
+- A file with no ids gets them when it is opened. They are derived from the document, so two
+  sessions that open the same file agree on them without talking to each other.
+
+`el.getEditList()` lists what changed since the document was opened or reloaded, by those ids:
+
+```js
+const { edits } = await el.getEditList();
+// [{ op: "insert", paraId: "3F1A0C22", after: "1A2B3C4D", text: "New point", inTable: false },
+//  { op: "setText", paraId: "1A2B3C4D", text: "Revised", was: "Draft", formatChanged: false },
+//  { op: "format", paraId: "0E5D7B10" },
+//  { op: "move", paraId: "2C9E4411", after: null },
+//  { op: "delete", paraId: "5B00A1F3", text: "Old line", after: "1A2B3C4D" }]
+```
+
+Use it to show a person what they (or an agent) changed before saving, to tell an agent what the
+person did, or to send a compact change record to your server. It is also the input a Word merge
+will replay onto a colleague's newer copy.
+
 ## Events
 
 | Event | When | Detail |
@@ -109,5 +142,7 @@ reload the newer copy with `loadBuffer` and tell the person.
 ## Agents
 
 An agent edits through `applyEdit` on the same element, so its edits are unsaved edits like a
-person's, and the same loop saves and merges them. A server-side agent that never opens a viewer can
+person's, and the same loop saves and merges them. In Word, have it address paragraphs by `paraId`
+from `getContent()`, so an edit planned before a reload or a merge still lands on the right
+paragraph. A server-side agent that never opens a viewer can
 use `mergeXlsx` (JavaScript) or `nitro_xml.merge_xlsx` (Python) with the same three copies.

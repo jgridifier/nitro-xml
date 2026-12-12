@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::edit::register_docx_command_registry;
+use nitro_xml_docx::para_ids::W14;
 use nitro_xml_docx::save_docx;
 use nitro_xml_opc::edit::CommandRegistry;
 use nitro_xml_opc::opc::Package;
@@ -18,11 +19,15 @@ fn ns_counts(root: &Element) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(el) = stack.pop() {
-        let uris = el
-            .ns
-            .as_deref()
-            .into_iter()
-            .chain(el.attrs.iter().filter_map(|a| a.ns.as_deref()));
+        let uris = el.ns.as_deref().into_iter().chain(
+            el.attrs
+                .iter()
+                // Every saved paragraph carries `w14:paraId` on purpose (#698), and the root lists
+                // `w14` in `mc:Ignorable` when the file had no Word 2010 markup.
+                .filter(|a| !(a.local == "paraId" && a.ns.as_deref() == Some(W14)))
+                .filter(|a| !(a.local == "Ignorable" && a.ns.as_deref() == Some(ns::MC)))
+                .filter_map(|a| a.ns.as_deref()),
+        );
         for uri in uris.filter(|u| *u != ns::W && *u != ns::XML) {
             *out.entry(uri.to_owned()).or_default() += 1;
         }

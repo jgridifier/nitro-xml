@@ -161,14 +161,20 @@ export type XlsxEditCommand =
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
 
-export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
-export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
-export interface DocxParagraphAlignEdit { command: "setParagraphAlign"; blockIndex: number; align: "left" | "center" | "right" | "justify" | (string & {}) }
+/**
+ * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
+ * moment) or `paraId` (the paragraph's stable id from `getContent()`, which survives saves,
+ * reloads and edits before it; #698). A `paraId` no paragraph has is refused as `unknown_para_id`.
+ */
+export type DocxParagraphTarget = { blockIndex: number; paraId?: never } | { paraId: string; blockIndex?: never };
+export type DocxParagraphTextEdit = { command: "setParagraphText"; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string } & DocxParagraphTarget;
+export type DocxRunFormattingEdit = { command: "setRunFormatting"; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string } & DocxParagraphTarget;
+export type DocxParagraphAlignEdit = { command: "setParagraphAlign"; align: "left" | "center" | "right" | "justify" | (string & {}) } & DocxParagraphTarget;
 export interface DocxTableCellTextEdit { command: "setTableCellText"; blockIndex: number; row: number; col: number; text: string }
 export interface DocxTableStructureEdit { command: "insertTableRow" | "deleteTableRow" | "insertTableColumn" | "deleteTableColumn"; blockIndex: number; at: number }
 export interface DocxRevisionEdit { command: "acceptRevision" | "rejectRevision"; id: string }
 export interface DocxAllRevisionsEdit { command: "acceptAllRevisions" | "rejectAllRevisions" }
-export interface DocxAddCommentEdit { command: "addComment"; blockIndex: number; runIndex?: number; author: string; text: string; id?: string }
+export type DocxAddCommentEdit = { command: "addComment"; runIndex?: number; author: string; text: string; id?: string } & DocxParagraphTarget;
 export interface DocxReplyCommentEdit { command: "replyToComment"; parentId: string; author: string; text: string; id?: string }
 export interface DocxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
 export interface DocxDeleteCommentEdit { command: "deleteComment"; id: string }
@@ -392,7 +398,11 @@ export class WorkerDocument {
 export type NitroContentOptions = { offset?: number; limit?: number };
 /** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
 export type NitroDocxBlock =
-  | { type: "paragraph"; id: string; text: string; style?: string; listLevel?: number }
+  | {
+      type: "paragraph"; id: string; text: string; style?: string; listLevel?: number;
+      /** Stable id (Word's `w14:paraId`, 8 hex digits): the same paragraph keeps it across saves, reloads and other people's edits, and `applyEdit` takes it in place of `blockIndex` (#698). */
+      paraId?: string;
+    }
   | { type: "table"; id: string; rows: string[][] }
   | { type: "image"; id: string; paragraphId: string; alt: string };
 export type NitroDocxContent = {
@@ -406,6 +416,17 @@ export type NitroDocxContent = {
   truncated: boolean;
   nextOffset?: number;
 };
+/**
+ * One Word edit since the document was opened (#698), naming its paragraph by stable `paraId`
+ * (never by position). `after` is the paraId of the paragraph before it (`null` at the start).
+ */
+export type NitroDocxEdit =
+  | { op: "insert"; paraId: string; after: string | null; text: string; inTable: boolean }
+  | { op: "setText"; paraId: string; text: string; was: string; formatChanged: boolean }
+  | { op: "format"; paraId: string }
+  | { op: "move"; paraId: string; after: string | null }
+  | { op: "delete"; paraId: string; text: string; after: string | null };
+export type NitroDocxEditList = { schema: 1; format: "docx"; edits: NitroDocxEdit[] };
 /** One tracked change, as `getRevisions()` lists it. */
 export type NitroRevisionKind = "insert" | "delete" | "moveFrom" | "moveTo" | "formatChange" | "paragraphChange";
 export type NitroRevision = {
@@ -1180,6 +1201,12 @@ export type NitroCommentChangeEvent = CustomEvent<NitroCommentChangeDetail>;
 export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
   getContent(opts?: NitroContentOptions): Promise<NitroDocxContent>;
+  /**
+   * What changed since the document was opened or reloaded, by stable paragraph id (#698): inserts,
+   * text and formatting changes, moves and deletes, in document order (deletes last). Includes
+   * unsaved edits; read-only. Rejects with a `NitroError` (`no_document`).
+   */
+  getEditList(): Promise<NitroDocxEditList>;
   /**
    * Comment threads (with replies) in document order, from the open document including unsaved edits.
    * Read-only; works in `readonly` mode. Rejects with a `NitroError` (`no_document`).

@@ -1081,6 +1081,23 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
         }
+        if op == "host-edits" {
+            // getEditList() (#698): Word edits since open, by stable paragraph id. Read-only.
+            let Some(d) = self.docx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "getEditList() is only available on <nitro-docx>",
+                )));
+            };
+            let edits = d
+                .edit
+                .as_ref()
+                .map(|e| e.session.host.edit_list())
+                .unwrap_or_default();
+            return Ok(
+                serde_json::json!({ "schema": 1, "format": "docx", "edits": edits }).to_string(),
+            );
+        }
         if op == "host-content" {
             // getContent() (#630): the parsed model as `schema: 1` JSON. `arg` is
             // `{ offset, limit }`. Read-only: never edits, repaints or marks dirty.
@@ -4969,6 +4986,53 @@ mod tests {
             "{}",
             v["blocks"][0]
         );
+    }
+
+    #[test]
+    fn catches_docx_para_ids_missing_from_content_edits_or_edit_list() {
+        // Catches: getContent() without stable paraIds, applyEdit ignoring `paraId`, or
+        // getEditList() naming paragraphs by position instead of id (#698).
+        let mut d = Handle::new(
+            include_bytes!("../../../../fixtures/generated/docx/pages_10.docx").to_vec(),
+        );
+        d.open_document("pages.docx").expect("open");
+        d.load_editor_chrome();
+        d.set_read_only(false);
+        let none = host_json(&mut d, "host-edits", "");
+        assert_eq!(none["edits"].as_array().map(Vec::len), Some(0), "{none}");
+        let v = host_json(&mut d, "host-content", "");
+        let paras: Vec<&serde_json::Value> = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .filter(|b| b["type"] == "paragraph")
+            .collect();
+        let target = paras
+            .iter()
+            .find(|b| b["text"].as_str().is_some_and(|t| t.starts_with("Page 3")))
+            .expect("page 3 paragraph");
+        let pid = target["paraId"].as_str().expect("paraId").to_owned();
+        d.apply_edit(&format!(
+            r#"{{"command":"insertText","paraId":"{pid}","offset":0,"text":"BY-ID "}}"#
+        ))
+        .expect("edit by paraId");
+        let v = host_json(&mut d, "host-content", "");
+        let hit = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["paraId"] == pid.as_str())
+            .expect("same id after the edit");
+        assert!(
+            hit["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("BY-ID Page 3")),
+            "{hit}"
+        );
+        let list = host_json(&mut d, "host-edits", "");
+        assert_eq!(list["edits"][0]["op"], "setText", "{list}");
+        assert_eq!(list["edits"][0]["paraId"], pid.as_str(), "{list}");
+        assert_eq!(list["edits"].as_array().map(Vec::len), Some(1), "{list}");
     }
 
     /// Open one format's state without the Handle. The Handle openers surface errors as

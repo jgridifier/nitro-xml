@@ -316,7 +316,9 @@ For a file in OneDrive, SharePoint or any store with version tags. Open with
 A refused save fires `nitro-conflict` and rejects with `save_conflict`; fetch the newer copy and call
 `el.mergeRemote(theirs, { versionTag })` (Excel only), then save again. The copy in storage wins a
 cell both sides changed unless `el.conflictPrefer = "mine"`. Sign-in, retries and locks stay in your
-app. The full loop is in
+app. Word paragraphs carry a stable `paraId` in `getContent()` that survives saves and other
+people's edits; `applyEdit` takes it in place of `blockIndex`, and `el.getEditList()` lists what
+changed since open (inserts, text, formatting, moves, deletes) by those ids. The full loop is in
 [`docs/co-editing.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/co-editing.md).
 
 ### Position, reload, and live readonly

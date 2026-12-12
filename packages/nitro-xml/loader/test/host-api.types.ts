@@ -16,6 +16,9 @@ import {
   type NitroXlsxElement,
   type NitroPptxElement,
   type NitroXmlElement,
+  type DocxParagraphTextEdit,
+  type DocumentSession,
+  type DocxParagraphAlignEdit,
   type NitroHyperlinkDetail,
   type NitroChangeDetail,
   type NitroModeDetail,
@@ -239,3 +242,22 @@ async function coEditing(x: NitroXlsxElement): Promise<void> {
   void [tag, next, kept];
 }
 void coEditing;
+
+// Stable paragraph ids (#698): read from getContent, edit by paraId instead of position.
+async function paragraphIds(d: NitroDocxElement, s: DocumentSession): Promise<void> {
+  const doc = await d.getContent();
+  const first = doc.blocks.find((b) => b.type === "paragraph");
+  const id: string | undefined = first && first.type === "paragraph" ? first.paraId : undefined;
+  const byId: DocxParagraphTextEdit = { command: "setParagraphText", paraId: id ?? "1A2B3C4D", text: "x" };
+  const byIndex: DocxParagraphAlignEdit = { command: "setParagraphAlign", blockIndex: 0, align: "center" };
+  // @ts-expect-error give blockIndex or paraId, not both
+  const both: DocxParagraphTextEdit = { command: "setParagraphText", paraId: "1A2B3C4D", blockIndex: 0, text: "x" };
+  await s.applyEdit(byId);
+  const list = await d.getEditList();
+  for (const e of list.edits) {
+    if (e.op === "setText") void [e.was, e.formatChanged];
+    if (e.op === "insert") void e.after;
+  }
+  void [byIndex, both];
+}
+void paragraphIds;

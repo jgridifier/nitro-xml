@@ -207,6 +207,34 @@ export function createTheme(o = {}) {
 }
 
 /**
+ * A chrome theme that matches the open file's own Office theme: pass what `el.getDocumentTheme()`
+ * returned. The accent is the first of accent1..accent6 that stays readable on the background
+ * (3:1), the font is the theme's body font, and in light mode the background and text are the
+ * theme's lt1/dk1 when they contrast well (7:1). Any `createTheme` option you pass wins. A file
+ * with no theme (`null`) gives the plain `createTheme` result.
+ *
+ * @param {{ colors?: Record<string,string>, fonts?: { heading?: string|null, body?: string|null } } | null} doc
+ * @param {Parameters<typeof createTheme>[0] | {}} [o]
+ */
+export function themeFromDocument(doc, o = {}) {
+  const c = (doc && doc.colors) || {};
+  const ok = (h) => typeof h === "string" && /^#[0-9a-f]{6}$/i.test(h);
+  const dark = o.mode === "dark";
+  const pick = {};
+  if (!dark && ok(c.lt1) && ok(c.dk1) && contrastRatio(c.lt1, c.dk1) >= 7) Object.assign(pick, { bg: c.lt1, ink: c.dk1 });
+  const bg = o.bg || pick.bg || (dark ? "#161618" : "#ffffff");
+  const accents = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"].map((k) => c[k]).filter(ok);
+  if (accents.length) {
+    pick.accent = accents.find((a) => contrastRatio(a, bg) >= 3) || accents.reduce((a, b) => (contrastRatio(b, bg) > contrastRatio(a, bg) ? b : a));
+  }
+  const body = doc && doc.fonts && typeof doc.fonts.body === "string" ? doc.fonts.body.replace(/["';{}\\<>]/g, "").trim() : "";
+  if (body) pick.font = `"${body}", system-ui, sans-serif`;
+  const out = {};
+  for (const [k, v] of Object.entries(o)) if (v !== undefined) out[k] = v;
+  return createTheme({ ...pick, ...out });
+}
+
+/**
  * Apply a theme to a host element (or the Office frame root): sets `data-theme` and the `--nx-*`
  * variables inline. An object theme sets only the tokens it names, on top of whatever the page's
  * CSS provides. Pass a falsy theme to clear. Returns the applied token map.

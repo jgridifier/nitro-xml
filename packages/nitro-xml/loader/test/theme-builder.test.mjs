@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createTheme, contrastRatio, resolveTheme, THEMES } from "../../theme/index.js";
+import { createTheme, contrastRatio, resolveTheme, themeFromDocument, THEMES } from "../../theme/index.js";
 import { applyTheme } from "../lazy/theme.js";
 
 const hexes = (t) => Object.entries(t).filter(([, v]) => /^#[0-9a-f]{6}$/i.test(v));
@@ -74,5 +74,31 @@ describe("theme values", () => {
     } finally {
       delete globalThis.matchMedia;
     }
+  });
+});
+
+describe("themeFromDocument", () => {
+  const office2007 = {
+    name: "Office Theme",
+    colors: { dk1: "#000000", lt1: "#FFFFFF", dk2: "#1F497D", lt2: "#EEECE1", accent1: "#4F81BD", accent2: "#C0504D" },
+    fonts: { heading: "Cambria", body: "Calibri" },
+  };
+  it("takes the accent, body font and background from the file, skipping a pale accent", () => {
+    // Catches: a pale accent1 (mint on white) chosen as the chrome accent, the body font dropped, or a font name breaking out of the CSS value.
+    const t = themeFromDocument(office2007);
+    assert.equal(t.accent, "#4f81bd");
+    assert.equal(t["font-sans"], '"Calibri", system-ui, sans-serif');
+    const pale = themeFromDocument({ colors: { lt1: "#FFFFFF", dk1: "#000000", accent1: "#BBE0E3", accent2: "#333399" }, fonts: { body: 'Ver"dana;}' } });
+    assert.equal(pale.accent, "#333399");
+    assert.equal(pale["font-sans"], '"Verdana", system-ui, sans-serif');
+    assert.equal(resolveTheme(pale).vars["font-sans"], '"Verdana", system-ui, sans-serif');
+  });
+  it("lets the host's options win and falls back cleanly with no theme", () => {
+    // Catches: themeFromDocument ignoring an explicit accent or dark mode, or throwing on a theme-less file (null).
+    assert.equal(themeFromDocument(office2007, { accent: "#0b6e4f" }).accent, "#0b6e4f");
+    const dark = themeFromDocument(office2007, { mode: "dark" });
+    assert.equal(dark.extends, "dark");
+    assert.ok(contrastRatio(dark.ink, dark.bg) >= 7);
+    assert.deepEqual(themeFromDocument(null), createTheme({}));
   });
 });

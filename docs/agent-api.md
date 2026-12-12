@@ -34,13 +34,14 @@ To register tools before a file is open, use `toolsFor("xlsx" | "docx" | "pptx")
 
 ## Tools
 
-Every format has three reads, then one tool per edit command:
+Every format has these reads, then one tool per edit command:
 
 | Tool | What it returns |
 | --- | --- |
 | `get_content` | The document as data ([getContent](../packages/nitro-xml/README.md#host-api)): docx blocks with ids, style and text (tables as rows); pptx slides with shape ids, text and notes; xlsx sheets with used ranges. |
 | `get_range` | xlsx only: values, and optionally formulas, number formats and styles, of `Sheet1!A1:F20`. Styles come in the shape `apply_style` takes, so an agent can read a header's look and copy it. |
 | `find_text` | Case-insensitive search that returns addresses: xlsx cells (`Data!B3`), docx block ids (and table row and column), pptx slide index and shape id. |
+| `get_document_theme` | The file's own Office theme: colour slots (`accent1` to `accent6`, `dk1`, `lt1` and the rest) as `#RRGGBB` and the heading and body fonts, so new content stays on brand. In xlsx, `{ theme: 4 }` is `accent1`. `null` when the file has no theme. |
 
 Edit tools are the `applyEdit` commands in snake case: `set_cell_input`, `apply_style`, `insert_rows`, `set_paragraph_text`, `set_table_cell_text`, `add_comment`, `set_shape_text`, `add_slide`, and so on. Each one's `inputSchema` lists its arguments; indexes are 0-based.
 

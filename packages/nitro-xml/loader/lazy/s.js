@@ -271,11 +271,18 @@ async function getEditList(el) {
   return hostRead(el, "host-edits", "");
 }
 
+/** The file's Office theme (colours and fonts), or null when it has none. */
+async function getDocumentTheme(el) {
+  if (!el.document) throw nitroError("no_document", "getDocumentTheme() needs a loaded document");
+  return hostRead(el, "host-doc-theme", "");
+}
+
 export async function attach(el) {
   el.getSelection = () => getSel(el);
   el.getContent = (opts) => getContent(el, opts);
   el.getEditList = () => getEditList(el);
   el.getRange = (address, opts) => getRange(el, address, opts);
+  el.getDocumentTheme = () => getDocumentTheme(el);
   // Tracked changes (#628): docx only; the logic is the lazy docx-review chunk. Other formats reject.
   const docx = el.localName === "nitro-docx";
   const rv = () => import("./docx-review.js");

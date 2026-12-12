@@ -73,6 +73,7 @@ function adapt(target, opts) {
       apply: (spec) => doc().applyEdit(spec),
       read: async (op, arg) => {
         if (op === "host-content" && el.getContent) return el.getContent(JSON.parse(arg || "{}"));
+        if (op === "host-doc-theme" && el.getDocumentTheme) return el.getDocumentTheme();
         if (op === "host-range" && el.getRange) {
           const a = JSON.parse(arg);
           return el.getRange(a.address, a);
@@ -193,6 +194,10 @@ function makeKit(a) {
     if (name === "get_range") {
       if (format !== "xlsx") throw kitError("unsupported", "get_range is xlsx only");
       return a.read("host-range", JSON.stringify({ address: args.range, formulas: !!args.formulas, formats: !!args.formats, styles: !!args.styles }));
+    }
+    if (name === "get_document_theme") {
+      const t = await a.read("host-doc-theme", "");
+      return t && t.colors ? t : null;
     }
     if (name === "find_text") return find(args.text, args.limit);
     return undefined;

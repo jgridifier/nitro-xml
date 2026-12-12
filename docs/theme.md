@@ -67,6 +67,20 @@ el.theme = { extends: "dark", accent: "#0b6e4f" }; // the whole dark theme, with
 
 Without `extends`, an object sets only the tokens it names, as before.
 
+### Match the file
+
+`el.getDocumentTheme()` returns the open file's own Office theme: the twelve colour slots (`dk1`, `lt1`, `dk2`, `lt2`, `accent1` to `accent6`, `hlink`, `folHlink`) as `#RRGGBB`, and the heading and body fonts. It is `null` for a file with no theme, which is common for Word files made by other tools. `themeFromDocument` turns that into chrome that matches the deck or workbook:
+
+```js
+import { themeFromDocument } from "nitro-xml/theme";
+
+el.addEventListener("nitro-load", async () => {
+  el.theme = themeFromDocument(await el.getDocumentTheme(), { mode: "light", radius: 6 });
+});
+```
+
+The accent is the first of `accent1` to `accent6` that is readable on the background (3:1), so a pale accent1 is skipped. The chrome font is the theme's body font. In light mode the background and text are the theme's `lt1` and `dk1` when they contrast at 7:1 or better. Any `createTheme` option you pass wins over what the file says, and a `null` theme gives the plain `createTheme` result. Only the chrome changes; the document is always painted with its own theme.
+
 Try it live in the [theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html): pick a colour, see Word, Excel or PowerPoint restyle, and copy the code.
 
 ## Demo strip

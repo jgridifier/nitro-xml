@@ -1124,6 +1124,13 @@ impl Handle {
                 serde_json::json!({ "schema": 1, "format": "docx", "edits": edits }).to_string(),
             );
         }
+        if op == "host-doc-theme" {
+            // getDocumentTheme(): the file's Office theme colours and fonts, for chrome that
+            // matches the document. Read-only; `null` when the package has no theme.
+            return crate::doc_theme::document_theme(&self.bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+        }
         if op == "host-content" {
             // getContent() (#630): the parsed model as `schema: 1` JSON. `arg` is
             // `{ offset, limit }`. Read-only: never edits, repaints or marks dirty.

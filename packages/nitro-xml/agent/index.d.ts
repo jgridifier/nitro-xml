@@ -60,7 +60,7 @@ export type NitroApplyResult =
 export interface NitroAgentKit {
   readonly format: NitroFormat;
   readonly version: 1;
-  /** Tools for this document's format: the reads (`get_content`, `get_range`, `find_text`) and every edit command. */
+  /** Tools for this document's format: the reads (`get_content`, `get_range`, `find_text`, `get_document_theme`) and every edit command. */
   readonly tools: NitroAgentTool[];
   /** Run one tool call on the live document. Edits are undoable and mark the document dirty, like a user's. Never rejects. */
   call(name: string, args?: Record<string, unknown>): Promise<NitroToolResult>;

@@ -70,7 +70,7 @@
   <main id="stage"></main>
   <script type="module">
     import { initCore, defineNitroDocx, defineNitroXlsx, defineNitroPptx } from "./nitro-xml/loader/index.js";
-    import { createTheme, contrastRatio } from "./nitro-xml/loader/lazy/theme.js";
+    import { createTheme, contrastRatio, themeFromDocument } from "./nitro-xml/loader/lazy/theme.js";
 
     const FORMATS = { docx: ["Word", "./samples/sample.docx"], xlsx: ["Excel", "./samples/sample.xlsx"], pptx: ["PowerPoint", "./samples/sample.pptx"] };
     // Brand starting points. Each is only createTheme options, so the code panel shows exactly what to ship.
@@ -87,7 +87,9 @@
     let format = FORMATS[q.get("format")] ? q.get("format") : "docx";
     let opts = { ...BRANDS.Forest };
     let preset = null; // a preset string wins over opts while chosen
-    let el;
+    let matchFile = false; // build from the open file's own Office theme (themeFromDocument)
+    let docTheme; // what getDocumentTheme() returned for the open file: object, null, or undefined while loading
+    let el, loaded;
 
     const stage = document.getElementById("stage");
     const code = document.getElementById("code");
@@ -111,8 +113,19 @@
       el.setAttribute("mode", "full");
       el.setAttribute("src", FORMATS[format][1]);
       el.setAttribute("aria-label", FORMATS[format][0] + " editor preview");
+      loaded = new Promise((r) => el.addEventListener("nitro-load", r, { once: true }));
+      docTheme = undefined;
       stage.append(el);
       press(formats, format);
+      paint();
+      if (matchFile) readFileTheme();
+    }
+    async function readFileTheme() {
+      const mine = el;
+      await loaded;
+      const t = await mine.getDocumentTheme().catch(() => null);
+      if (mine !== el) return;
+      docTheme = t;
       paint();
     }
 
@@ -129,7 +142,9 @@
       input.addEventListener("input", () => {
         opts[key] = input.type === "range" ? +input.value : input.value;
         preset = null;
-        press(presets, null);
+        // Mode, radius, density and title bar sit on top of the file's theme; a colour or font of your own leaves it.
+        if (key === "accent" || key === "font") matchFile = false;
+        press(presets, matchFile ? "f:file" : null);
         paint();
       });
     }
@@ -141,10 +156,16 @@
     row("Corner radius", "radius", Object.assign(document.createElement("input"), { type: "range", min: 0, max: 12, step: 1 }));
     row("Density", "density", select([["comfortable", "Comfortable"], ["compact", "Compact"]]));
 
+    const SHAPE = ["mode", "radius", "density", "titlebar"];
+    const shapeOnly = () => Object.fromEntries(Object.entries(clean()).filter(([k]) => SHAPE.includes(k)));
     const clean = () => Object.fromEntries(Object.entries(opts).filter(([k, v]) => v !== "" && !(k === "density" && v === "comfortable") && !(k === "titlebar" && v === "neutral")));
     function snippet() {
       const tag = "nitro-" + format;
       if (preset) return `<${tag} src="file.${format}" theme="${preset}"></${tag}>`;
+      if (matchFile) {
+        const o = JSON.stringify(shapeOnly(), null, 2).replace(/"([a-z]+)":/g, "$1:").replace(/\n/g, "\n  ");
+        return `import { themeFromDocument } from "nitro-xml/theme";\n\nconst el = document.querySelector("${tag}");\nel.addEventListener("nitro-load", async () => {\n  el.theme = themeFromDocument(await el.getDocumentTheme(), ${o});\n});`;
+      }
       const o = JSON.stringify(clean(), null, 2).replace(/"([a-z]+)":/g, "$1:");
       return `import { createTheme } from "nitro-xml/theme";\n\ndocument.querySelector("${tag}").theme = createTheme(${o});`;
     }
@@ -154,8 +175,16 @@
       checks.replaceChildren();
       if (!el) return;
       if (preset) { el.theme = preset; checks.textContent = "Built-in presets meet WCAG AA."; return; }
-      const t = createTheme(clean());
+      if (matchFile && docTheme === undefined) { checks.textContent = "Reading the file's theme…"; return; }
+      const t = matchFile ? themeFromDocument(docTheme, shapeOnly()) : createTheme(clean());
       el.theme = t;
+      if (matchFile) {
+        const d = document.createElement("div");
+        d.textContent = docTheme
+          ? `From the file: accent ${t.accent}${docTheme.fonts?.body ? ", font " + docTheme.fonts.body : ""}.`
+          : "This file has no Office theme, so the defaults are used.";
+        checks.append(d);
+      }
       const line = (label, a, b, need) => {
         const r = contrastRatio(a, b);
         const d = document.createElement("div");
@@ -171,8 +200,10 @@
     const formats = document.getElementById("formats");
     chips(formats, Object.entries(FORMATS).map(([id, [n]]) => [id, n]), (id) => { format = id; mount(); });
     const presets = document.getElementById("presets");
-    chips(presets, [...Object.entries(BRANDS).map(([n, o]) => ["b:" + n, n, o.accent]), ...PRESETS.map((p) => ["p:" + p, p[0].toUpperCase() + p.slice(1)])], (id) => {
-      if (id.startsWith("b:")) { opts = { ...BRANDS[id.slice(2)] }; preset = null; } else preset = id.slice(2);
+    chips(presets, [["f:file", "Match the file"], ...Object.entries(BRANDS).map(([n, o]) => ["b:" + n, n, o.accent]), ...PRESETS.map((p) => ["p:" + p, p[0].toUpperCase() + p.slice(1)])], (id) => {
+      matchFile = id === "f:file";
+      if (matchFile) { preset = null; readFileTheme(); }
+      else if (id.startsWith("b:")) { opts = { ...BRANDS[id.slice(2)] }; preset = null; } else preset = id.slice(2);
       press(presets, id);
       paint();
     });

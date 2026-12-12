@@ -394,6 +394,12 @@ export class WorkerDocument {
   whenEditReady(): Promise<void>;
 }
 
+/** `getDocumentTheme()`: the file's Office theme colours (`#RRGGBB`) and Latin fonts. */
+export interface NitroDocumentTheme {
+  name: string | null;
+  colors: Partial<Record<"dk1" | "lt1" | "dk2" | "lt2" | "accent1" | "accent2" | "accent3" | "accent4" | "accent5" | "accent6" | "hlink" | "folHlink", string>>;
+  fonts: { heading: string | null; body: string | null };
+}
 /** `getContent()` options: page the docx blocks / pptx slides; `formatting` adds runs with their formatting (docx, pptx). */
 export type NitroContentOptions = { offset?: number; limit?: number; formatting?: boolean };
 /** A text run as `getContent({ formatting: true })` reports it. docx gives the run's own (direct) formatting;
@@ -1013,6 +1019,12 @@ export class ShellViewerElement extends ViewerElement {
    * `offset` / `limit`, `open_failed` when the document cannot be read.
    */
   getContent(opts?: NitroContentOptions): Promise<NitroContent>;
+  /**
+   * The file's own Office theme: `#RRGGBB` colour slots (dk1, lt1, dk2, lt2, accent1..6, hlink,
+   * folHlink) and the heading/body fonts, or `null` when the file has no theme. Pass it to
+   * `themeFromDocument()` from `nitro-xml/theme` for chrome that matches the document. Read-only.
+   */
+  getDocumentTheme(): Promise<NitroDocumentTheme | null>;
   /** Last painted position, synchronously. Before open: zero scroll offsets. */
   getPosition(): NitroPosition;
   /** Navigate without focus/change events. Bounds clamp; unknown sheet names reject. */

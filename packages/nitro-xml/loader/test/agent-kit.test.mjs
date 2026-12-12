@@ -247,6 +247,23 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     h.free();
   });
 
+  it("get_document_theme reads the file's brand colours, and null for a file without a theme", async () => {
+    // Catches: the theme read missing from the kit, an empty {} for a theme-less file (so an agent invents colours), or system colours (dk1 as windowText) dropped.
+    const h = open(readFileSync(new URL("demo/samples/deck.pptx", root)), "deck.pptx");
+    const kit = createAgentKit(h, { format: "pptx" });
+    assert.ok(kit.tools.some((t) => t.name === "get_document_theme"));
+    const r = await kit.call("get_document_theme");
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    assert.equal(r.data.colors.accent1, "#4F81BD");
+    assert.equal(r.data.colors.dk1, "#000000");
+    assert.equal(r.data.fonts.body, "Calibri");
+    h.free();
+    const bare = open(readFileSync(new URL("demo/samples/sample.docx", root)), "s.docx");
+    const none = await createAgentKit(bare, { format: "docx" }).call("get_document_theme");
+    assert.deepEqual(none, { ok: true, data: null });
+    bare.free();
+  });
+
   it("pptx: shape text edit by elementId shows in the preview diff", async () => {
     // Catches: a pptx dry run that cannot see a shape's new text, so a host shows an empty review.
     const h = open(fixture("agent-generated/python-pptx.pptx"), "deck.pptx");

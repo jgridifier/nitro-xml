@@ -19,10 +19,10 @@ pub fn parse_run(node: &Element, revision: Option<Value>, ctx: Option<&DrawingCo
     let content = run_content(node);
     let drawing = find_drawing(&content);
     if let (Some(drawing_el), Some(context)) = (drawing, ctx) {
-        let mut run = json!({
-            "text": "",
-            "image": parse_drawing(drawing_el, context),
-        });
+        let mut run = crate::json_util::object([
+            ("text", Value::from("")),
+            ("image", parse_drawing(drawing_el, context)),
+        ]);
         merge_run_props(&mut run, props);
         apply_revision(&mut run, revision, props);
         return run;

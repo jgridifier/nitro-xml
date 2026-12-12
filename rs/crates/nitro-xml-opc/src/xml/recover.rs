@@ -139,6 +139,170 @@ pub fn scan(xml: &str) -> Scan {
     out
 }
 
+/// A one-pass byte check for the common, boring part: elements, attributes without `&`, text with
+/// the five named or numeric entity references, an optional leading `<?xml ...?>`. `true` only when
+/// the part is well formed by the same rules [`reads_cleanly`] applies; anything unusual (comments,
+/// CDATA, processing instructions after the start, `&` inside a tag, `<` inside an attribute, a
+/// name that does not start like an XML name) answers `false`, and the full quick-xml pass decides.
+/// Every part of every open went through that full pass, about a third of a worksheet's parse time.
+fn plainly_clean(xml: &str) -> bool {
+    let b = xml.as_bytes();
+    let n = b.len();
+    let mut i = 0usize;
+    if b.starts_with(b"<?xml") {
+        let Some(end) = memchr::memmem::find(&b[5..], b"?>") else {
+            return false;
+        };
+        i = 5 + end + 2;
+    }
+    // Names of the open elements, as byte ranges into `b`.
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(32);
+    let mut saw_root = false;
+    let mut root_closed = false;
+    // Names made of plain name characters only: a quote or `/` inside one reads differently in quick-xml.
+    let name_byte =
+        |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'-') || c >= 0x80;
+    let name_start = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80;
+    // quick-xml's name runs to whitespace or `>`; a `/` inside it is a different name than ours.
+    let name_end = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'>');
+    while i < n {
+        // Text up to the next markup.
+        let lt = memchr::memchr(b'<', &b[i..]).map_or(n, |o| i + o);
+        let text = &b[i..lt];
+        if stack.is_empty() {
+            if !text
+                .iter()
+                .all(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
+            {
+                return false;
+            }
+        } else if !text_refs_ok(text) {
+            return false;
+        }
+        if lt == n {
+            break;
+        }
+        i = lt + 1;
+        let Some(&first) = b.get(i) else {
+            return false;
+        };
+        if first == b'/' {
+            let start = i + 1;
+            let mut j = start;
+            while j < n && !name_end(b[j]) {
+                j += 1;
+            }
+            let name = &b[start..j];
+            if name.is_empty() || !name.iter().all(|&c| name_byte(c)) {
+                return false;
+            }
+            while j < n && matches!(b[j], b' ' | b'\t' | b'\n' | b'\r') {
+                j += 1;
+            }
+            if j >= n || b[j] != b'>' {
+                return false;
+            }
+            match stack.pop() {
+                Some((s, e)) if &b[s..e] == name => {}
+                _ => return false,
+            }
+            if stack.is_empty() {
+                root_closed = true;
+            }
+            i = j + 1;
+            continue;
+        }
+        if !name_start(first) {
+            return false;
+        }
+        let start = i;
+        let mut j = i;
+        while j < n && !name_end(b[j]) {
+            j += 1;
+        }
+        let mut name_to = j;
+        if b.get(j) == Some(&b'>') && b[name_to - 1] == b'/' {
+            name_to -= 1;
+        }
+        if !b[start..name_to].iter().all(|&c| name_byte(c)) {
+            return false;
+        }
+        // Attributes up to the closing `>`, honouring quotes the way quick-xml does.
+        loop {
+            let Some(&c) = b.get(j) else {
+                return false;
+            };
+            match c {
+                b'>' => break,
+                b'<' | b'&' => return false,
+                b'"' | b'\'' => {
+                    let Some(close) = memchr::memchr(c, &b[j + 1..]) else {
+                        return false;
+                    };
+                    let value = &b[j + 1..j + 1 + close];
+                    if memchr::memchr2(b'<', b'&', value).is_some() {
+                        return false;
+                    }
+                    j += close + 2;
+                }
+                _ => j += 1,
+            }
+        }
+        let empty = b[j - 1] == b'/' && j > name_to;
+        if root_closed && stack.is_empty() {
+            return false;
+        }
+        saw_root = true;
+        if empty {
+            if stack.is_empty() {
+                root_closed = true;
+            }
+        } else {
+            if stack.len() + 1 >= MAX_XML_DEPTH {
+                return false;
+            }
+            stack.push((start, name_to));
+        }
+        i = j + 1;
+    }
+    saw_root && stack.is_empty()
+}
+
+/// Every `&` in element text starts a reference the tree parser decodes.
+fn text_refs_ok(text: &[u8]) -> bool {
+    let mut rest = text;
+    while let Some(at) = memchr::memchr(b'&', rest) {
+        let after = &rest[at + 1..];
+        let Some(semi) = after.iter().take(12).position(|&c| c == b';') else {
+            return false;
+        };
+        let body = &after[..semi];
+        let ok = match body {
+            b"amp" | b"lt" | b"gt" | b"quot" | b"apos" => true,
+            [b'#', b'x' | b'X', hex @ ..]
+                if !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit) =>
+            {
+                std::str::from_utf8(hex)
+                    .ok()
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .is_some_and(|c| c != 0 && char::from_u32(c).is_some())
+            }
+            [b'#', dec @ ..] if !dec.is_empty() && dec.iter().all(u8::is_ascii_digit) => {
+                std::str::from_utf8(dec)
+                    .ok()
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .is_some_and(|c| c != 0 && char::from_u32(c).is_some())
+            }
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        rest = &after[semi + 1..];
+    }
+    true
+}
+
 /// The same verdict as `scan(xml).error.is_none()`, without recording the open elements (so no
 /// allocation per element). The healthy path of every open runs this once per part.
 fn reads_cleanly(xml: &str) -> bool {
@@ -246,7 +410,7 @@ pub fn damage_of(xml: &str) -> Option<Damage> {
             hostile: true,
         });
     }
-    if reads_cleanly(xml) {
+    if plainly_clean(xml) || reads_cleanly(xml) {
         return None;
     }
     scan(xml).error.map(|reason| Damage {
@@ -465,6 +629,123 @@ pub fn rewrite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Differential check of the fast path: on every XML part of the fixture corpus, and on cut,
+    /// spliced and byte-flipped copies of each, `plainly_clean` may say "clean" only where the full
+    /// quick-xml pass agrees.
+    #[test]
+    fn plainly_clean_never_passes_a_part_the_full_scan_refuses() {
+        // Catches: the byte-level fast path calling a damaged part clean, so repair-on-open never
+        // runs and the parser gets broken XML (mismatched names, `a/b` names, bad entities, cuts).
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+        let mut stack = vec![root];
+        let mut parts = 0usize;
+        let mut fast = 0usize;
+        let check = |xml: &str| {
+            let quick = plainly_clean(xml);
+            if quick {
+                assert!(
+                    reads_cleanly(xml),
+                    "fast path passed damaged XML: {:?}",
+                    &xml[..xml.len().min(300)]
+                );
+            }
+            quick
+        };
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if !path.ends_with("fuzz") {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !matches!(
+                    ext.as_str(),
+                    "xlsx" | "xlsm" | "docx" | "docm" | "pptx" | "pptm"
+                ) {
+                    continue;
+                }
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                if bytes.len() > 4_000_000 {
+                    continue;
+                }
+                let Ok(mut zip) = crate::zip::ZipPackage::open(&bytes) else {
+                    continue;
+                };
+                let names: Vec<String> = zip.part_names().map(str::to_owned).collect();
+                for name in names {
+                    if !(name.ends_with(".xml") || name.ends_with(".rels")) {
+                        continue;
+                    }
+                    let Ok(Some(raw)) = zip.read(&name) else {
+                        continue;
+                    };
+                    let Ok(text) = std::str::from_utf8(&raw) else {
+                        continue;
+                    };
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                    parts += 1;
+                    if check(text) {
+                        fast += 1;
+                    }
+                    // Mutations: cuts, a swapped close tag, a stray `<`, a bad entity, a flipped byte.
+                    let len = text.len();
+                    for k in 1..8 {
+                        let mut at = len * k / 8;
+                        while !text.is_char_boundary(at) {
+                            at -= 1;
+                        }
+                        check(&text[..at]);
+                        let mut spliced = String::with_capacity(len + 8);
+                        spliced.push_str(&text[..at]);
+                        spliced.push_str(
+                            ["<", "</x>", "&bogus;", "&#0;", ">", "\"", "<a/b>", "</"][k],
+                        );
+                        spliced.push_str(&text[at..]);
+                        check(&spliced);
+                    }
+                    // Seeded single-byte flips to markup characters at spread-out positions.
+                    let mut seed = (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                    for _ in 0..24 {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        let at = (seed % len.max(1) as u64) as usize;
+                        if !text.is_ascii() || len == 0 {
+                            break;
+                        }
+                        let mut flipped = text.as_bytes().to_vec();
+                        flipped[at] = b"<>/\"'&;= ?!x"[(seed >> 32) as usize % 12];
+                        check(std::str::from_utf8(&flipped).unwrap());
+                    }
+                    if let Some(p) = text.rfind("</") {
+                        let mut swapped = text.to_owned();
+                        swapped.insert(p + 2, 'z');
+                        check(&swapped);
+                    }
+                }
+            }
+        }
+        assert!(parts > 500, "corpus not found ({parts} parts)");
+        // The point of the fast path: nearly every real part takes it.
+        eprintln!("fast path on {fast} of {parts} parts");
+        assert!(
+            fast * 10 >= parts * 9,
+            "fast path taken on only {fast} of {parts} parts"
+        );
+    }
 
     #[test]
     fn prefix_cut_inside_a_tag_keeps_the_complete_elements_before_it() {

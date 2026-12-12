@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import catalog from "../../agent/tools.js";
 import { toolsFor, createAgentKit, parseCell, splitSheet, cellAddress } from "../../agent/index.js";
 
 const root = new URL("../../../../", import.meta.url);
@@ -22,7 +23,9 @@ describe("agent kit catalog", () => {
     const typed = new Set();
     for (const m of dts.matchAll(/command: ((?:"[A-Za-z]+"(?: \| )?)+);/g)) for (const c of m[1].matchAll(/"([A-Za-z]+)"/g)) typed.add(c[1]);
     const tools = new Set(["xlsx", "docx", "pptx"].flatMap((f) => toolsFor(f).map((t) => t.name.replace(/_([a-z])/g, (_, c) => c.toUpperCase()))));
-    const missing = [...typed].filter((c) => !tools.has(c));
+    // Typed but not handled by the live engine yet, so not offered to agents (the engine-acceptance test below guards the rest).
+    const engineGaps = new Set(["applyCellStyle"]);
+    const missing = [...typed].filter((c) => !tools.has(c) && !engineGaps.has(c));
     assert.deepEqual(missing, []);
   });
 
@@ -83,6 +86,24 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     return h;
   };
   const content = (h) => JSON.parse(h.shellAction("host-content", JSON.stringify({ limit: 1e9 })));
+
+  it("the engine accepts every tool in the catalog", () => {
+    // Catches: a catalog tool whose command an open document rejects as "unsupported edit op" (pptx addSlide, xlsx applyCellStyle did).
+    const files = { xlsx: "agent-generated/openpyxl.xlsx", docx: "agent-generated/python-docx.docx", pptx: "agent-generated/python-pptx.pptx" };
+    for (const [f, file] of Object.entries(files)) {
+      const h = open(fixture(file), "doc." + f);
+      let valid = "";
+      try {
+        h.applyEdit(JSON.stringify({ command: "notARealEditOp" }));
+      } catch (e) {
+        valid = String(e?.message ?? e);
+      }
+      h.free();
+      const ops = new Set(valid.split("document: ")[1].split(" (see")[0].split(", "));
+      const rejected = catalog.tools.filter((t) => t.format === f && t.command && !ops.has(t.command)).map((t) => t.name);
+      assert.deepEqual(rejected, [], f);
+    }
+  });
 
   it("xlsx: preview reports the cell change and leaves the live workbook alone", async () => {
     // Catches: a dry run that edits the live document, or reports no change for a formula it would write.

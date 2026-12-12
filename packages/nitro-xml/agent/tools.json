@@ -194,35 +194,6 @@
       }
     },
     {
-      "name": "apply_cell_style",
-      "format": "xlsx",
-      "command": "applyCellStyle",
-      "description": "Apply a named cell style (e.g. 'Good', 'Heading 1', 'Currency') to a range.",
-      "inputSchema": {
-        "type": "object",
-        "required": [
-          "range",
-          "name"
-        ],
-        "properties": {
-          "sheet": {
-            "type": [
-              "integer",
-              "string"
-            ],
-            "description": "Sheet index (0-based) or sheet name."
-          },
-          "range": {
-            "type": "string",
-            "description": "A1 range, optionally with the sheet: 'A1:C3' or 'Sheet1!A1:C3'."
-          },
-          "name": {
-            "type": "string"
-          }
-        }
-      }
-    },
-    {
       "name": "add_sheet",
       "format": "xlsx",
       "command": "addSheet",

@@ -111,29 +111,91 @@ impl DocxEditor {
         });
     }
 
-    /// Home toggles on for the run the caret sits in (the run the toggles flip).
+    /// Home toggles on for the caret: the character toggles read the run the caret sits in (the
+    /// run they flip); Subscript / Superscript read that run's `verticalAlign`; the alignment
+    /// buttons read the caret paragraph's resolved alignment (direct, else its style, else Word's
+    /// left, or right in a right-to-left paragraph); Bullets / Numbering read the list the
+    /// paragraph is in, direct or from its style (#610).
     pub fn pressed_commands(&self) -> Vec<&'static str> {
-        let run = self
-            .session
-            .host
-            .blocks
-            .get(self.print.caret.block_index)
-            .and_then(|b| b.get("runs"))
-            .and_then(|r| r.as_array())
-            .and_then(|r| r.get(self.caret_run));
-        let Some(run) = run else {
+        let block_index = self.print.caret.block_index;
+        let Some(block) = self.session.host.blocks.get(block_index) else {
             return Vec::new();
         };
-        [
-            ("bold", "home.bold"),
-            ("italic", "home.italic"),
-            ("underline", "home.underline"),
-            ("strike", "home.strikethrough"),
-        ]
-        .into_iter()
-        .filter(|(key, _)| run.get(*key).and_then(|v| v.as_bool()) == Some(true))
-        .map(|(_, id)| id)
-        .collect()
+        let mut on = Vec::new();
+        let run = block
+            .get("runs")
+            .and_then(|r| r.as_array())
+            .and_then(|r| r.get(self.caret_run));
+        if let Some(run) = run {
+            on.extend(
+                [
+                    ("bold", "home.bold"),
+                    ("italic", "home.italic"),
+                    ("underline", "home.underline"),
+                    ("strike", "home.strikethrough"),
+                ]
+                .into_iter()
+                .filter(|(key, _)| run.get(*key).and_then(|v| v.as_bool()) == Some(true))
+                .map(|(_, id)| id),
+            );
+            match run.get("verticalAlign").and_then(|v| v.as_str()) {
+                Some("subscript") => on.push("home.subscript"),
+                Some("superscript") => on.push("home.superscript"),
+                _ => {}
+            }
+        }
+        if block.get("runs").is_some() {
+            on.push(match self.caret_paragraph_align() {
+                "center" => "home.align-center",
+                "right" => "home.align-right",
+                "justify" => "home.align-justify",
+                _ => "home.align-left",
+            });
+            match crate::edit::numbering::paragraph_list_kind(&self.session.host, block_index) {
+                Some(true) => on.push("home.bullets"),
+                Some(false) => on.push("home.numbering"),
+                None => {}
+            }
+        }
+        on
+    }
+
+    /// The caret paragraph's alignment as Word's buttons show it: `left`, `center`, `right` or
+    /// `justify`, resolved through its paragraph style when it has no direct `w:jc`.
+    fn caret_paragraph_align(&self) -> &'static str {
+        let host = &self.session.host;
+        let Some(block) = host.blocks.get(self.print.caret.block_index) else {
+            return "left";
+        };
+        let resolved = host.paragraph_styles.as_ref().map(|catalog| {
+            crate::styles::resolve_paragraph_formatting(
+                &crate::styles::ParagraphProps {
+                    id: String::new(),
+                    style: block
+                        .get("style")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    numbering: None,
+                    direct: block.clone(),
+                },
+                catalog,
+            )
+        });
+        let read = |v: &Value| v.get("align").and_then(Value::as_str).map(str::to_owned);
+        let rtl = block.get("direction").and_then(Value::as_str) == Some("rtl");
+        match resolved
+            .as_ref()
+            .and_then(read)
+            .or_else(|| read(block))
+            .as_deref()
+        {
+            Some("center") => "center",
+            Some("right") => "right",
+            Some("justify") => "justify",
+            Some("left") => "left",
+            _ if rtl => "right",
+            _ => "left",
+        }
     }
 
     /// `styleId` of the caret's paragraph; `Normal` when it has no explicit `w:pStyle` (Styles

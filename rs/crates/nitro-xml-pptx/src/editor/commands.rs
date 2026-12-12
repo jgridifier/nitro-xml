@@ -3569,6 +3569,20 @@ pub fn pressed_commands_for(
     if shape_strike_flags(session, slide, id).0 {
         on.push("home.strikethrough");
     }
+    // Subscript / Superscript read as Bold does: every run at that baseline, else the shape's style (#610).
+    for (cmd, want) in [
+        ("home.superscript", crate::edit::text::BASELINE_SUPERSCRIPT),
+        ("home.subscript", crate::edit::text::BASELINE_SUBSCRIPT),
+    ] {
+        if crate::edit::range::every_run(&el, |s| s.baseline == Some(want))
+            .unwrap_or_else(|| ts.and_then(|t| t.baseline) == Some(want))
+        {
+            on.push(cmd);
+        }
+    }
+    if let Some(cmd) = paragraph_align_command(&el, paragraphs) {
+        on.push(cmd);
+    }
     // The paragraphs are counted by the caller from this shape's own text, so they exist; the commands validate a
     // range a host sends.
     let kinds = match paragraphs {
@@ -3582,6 +3596,45 @@ pub fn pressed_commands_for(
         on.push("home.numbering");
     }
     on
+}
+
+/// The alignment button pressed for the paragraphs `from..=to` (all when none is named): the one they all share.
+/// A paragraph with no `algn` of its own takes DrawingML's left in an ordinary shape; in a placeholder it inherits from
+/// the layout and master, which the edit model does not carry, so no button reads as pressed rather than a guess (#610).
+fn paragraph_align_command(
+    el: &crate::edit::host::EditableElement,
+    paragraphs: Option<(u32, u32)>,
+) -> Option<&'static str> {
+    if el.text_segments.is_empty() {
+        return None;
+    }
+    let ranges = crate::edit::text::paragraph_ranges(&el.text_segments);
+    let (lo, hi) = paragraphs.map_or((0, ranges.len().checked_sub(1)?), |(f, t)| {
+        (f as usize, t as usize)
+    });
+    let inherits = el.loaded_ph.is_some() || el.placeholder.is_some();
+    let mut shared: Option<&'static str> = None;
+    for range in ranges.get(lo..=hi)? {
+        let align = el
+            .text_segments
+            .get(range.start)
+            .and_then(|seg| seg.align.as_deref());
+        let cmd = match align {
+            Some("left") | Some("l") => "home.align-left",
+            Some("center") | Some("ctr") => "home.align-center",
+            Some("right") | Some("r") => "home.align-right",
+            Some("justify") | Some("just") | Some("justLow") | Some("dist") | Some("thaiDist") => {
+                "home.align-justify"
+            }
+            None if !inherits => "home.align-left",
+            _ => return None,
+        };
+        match shared {
+            Some(prev) if prev != cmd => return None,
+            _ => shared = Some(cmd),
+        }
+    }
+    shared
 }
 
 /// [`pressed_commands_for`] over every selected shape that holds text: a button reads pressed only when it is pressed

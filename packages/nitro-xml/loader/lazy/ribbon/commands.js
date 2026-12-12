@@ -191,8 +191,8 @@ const wordFont = {
       it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
       it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
       it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
-      it("home.subscript", "subscript", "Subscript"),
-      it("home.superscript", "superscript", "Superscript"),
+      it("home.subscript", "subscript", "Subscript", "Subscript", { p: 1 }),
+      it("home.superscript", "superscript", "Superscript", "Superscript", { p: 1 }),
       it("home.font-color", "color", "Font color", "Set the font color"),
       it("home.highlight", "highlight", "Highlight", "Text highlight"),
       menu("smallCaps", "Effects", [
@@ -213,16 +213,16 @@ const wordParagraph = {
   g: "Paragraph",
   rows: [
     [
-      it("home.bullets", "bullet", "Bullets", "Bulleted list"),
-      it("home.numbering", "numbering", "Numbering", "Numbered list"),
+      it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
+      it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
       it("home.outdent", "outdent", "Decrease indent"),
       it("home.indent", "indent", "Increase indent"),
     ],
     [
-      it("home.align-left", "left", "Align left"),
-      it("home.align-center", "center", "Center"),
-      it("home.align-right", "right", "Align right"),
-      it("home.align-justify", "justify", "Justify"),
+      it("home.align-left", "left", "Align left", "Align left", { p: 1 }),
+      it("home.align-center", "center", "Center", "Center", { p: 1 }),
+      it("home.align-right", "right", "Align right", "Align right", { p: 1 }),
+      it("home.align-justify", "justify", "Justify", "Justify", { p: 1 }),
       menu("spacing", "Spacing", [
         it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing"),
         it("home.space-before", "spaceBefore", "Space before", "Add 12 pt space before the paragraph"),
@@ -284,8 +284,8 @@ const pptxFont = {
       it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
       it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
       it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
-      it("home.subscript", "subscript", "Subscript"),
-      it("home.superscript", "superscript", "Superscript"),
+      it("home.subscript", "subscript", "Subscript", "Subscript", { p: 1 }),
+      it("home.superscript", "superscript", "Superscript", "Superscript", { p: 1 }),
       {
         ...menu(
           "expandSpacing",
@@ -337,10 +337,10 @@ const pptxParagraph = {
       },
     ],
     [
-      it("home.align-left", "left", "Align left", "Align left (Ctrl+L)"),
-      it("home.align-center", "center", "Center", "Center (Ctrl+E)"),
-      it("home.align-right", "right", "Align right", "Align right (Ctrl+R)"),
-      it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)"),
+      it("home.align-left", "left", "Align left", "Align left (Ctrl+L)", { p: 1 }),
+      it("home.align-center", "center", "Center", "Center (Ctrl+E)", { p: 1 }),
+      it("home.align-right", "right", "Align right", "Align right (Ctrl+R)", { p: 1 }),
+      it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)", { p: 1 }),
     ],
   ],
 };

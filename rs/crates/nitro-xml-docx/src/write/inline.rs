@@ -9,6 +9,9 @@ pub struct InlineSlot {
     pub element: Option<Element>,
     /// The `w:hyperlink` the run sat in (children removed), so a rewrite can put it back.
     pub link_wrapper: Option<Element>,
+    /// A run the writer cannot rebuild from the model (a field character, a footnote
+    /// reference, a picture): it is written back unchanged, or the paragraph is refused.
+    pub opaque: bool,
 }
 
 fn run_is_safe(run: &Element) -> bool {
@@ -40,6 +43,34 @@ fn plain_line_break(br: &Element) -> bool {
         a.ns.as_deref() == Some("http://www.w3.org/2000/xmlns/")
             || (a.local == "type" && a.value == "textWrapping")
     })
+}
+
+/// Run content the model keeps as a marker and the writer copies back as it was.
+fn run_is_opaque(run: &Element) -> bool {
+    let content: Vec<&Element> = run
+        .element_children()
+        .into_iter()
+        .filter(|e| e.local != "rPr" && !crate::breaks::is_cached_page_break(e))
+        .collect();
+    if !content.is_empty() && content.iter().all(|e| e.local == "instrText") {
+        return true;
+    }
+    match content.as_slice() {
+        [only] => matches!(
+            only.local.as_str(),
+            "fldChar"
+                | "footnoteReference"
+                | "endnoteReference"
+                | "footnoteRef"
+                | "endnoteRef"
+                | "sym"
+                | "drawing"
+                | "pict"
+                | "object"
+                | "AlternateContent"
+        ),
+        _ => false,
+    }
 }
 
 /// Revision wrappers whose runs are modeled as ordinary runs carrying a `revision`.
@@ -81,12 +112,14 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                     if crate::revisions::is_comment_reference_run(e) {
                         continue;
                     }
-                    if !run_is_safe(e) {
+                    let opaque = !run_is_safe(e);
+                    if opaque && !run_is_opaque(e) {
                         return None;
                     }
                     slots.push(InlineSlot {
                         element: Some(e.clone()),
                         link_wrapper: None,
+                        opaque,
                     });
                 } else if e.local == "hyperlink" {
                     let mut wrapper = e.clone();
@@ -103,6 +136,7 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                                 slots.push(InlineSlot {
                                     element: Some(r.clone()),
                                     link_wrapper: Some(wrapper.clone()),
+                                    opaque: false,
                                 });
                             }
                             Node::Element(m)
@@ -123,6 +157,7 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                                 slots.push(InlineSlot {
                                     element: Some(r.clone()),
                                     link_wrapper: None,
+                                    opaque: false,
                                 });
                             }
                             Node::Text(t) if t.trim().is_empty() => {}

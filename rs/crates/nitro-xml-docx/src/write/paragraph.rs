@@ -68,7 +68,22 @@ pub fn write_paragraph(
     let mut new_runs: Vec<Element> = Vec::new();
     // Which source `w:hyperlink` each new run goes back into (index into `slots`).
     let mut link_slots: Vec<Option<usize>> = Vec::new();
+    // Runs the writer copies back as they were, in order. Each must reappear unchanged in the
+    // model; one that an edit removed or changed refuses the paragraph rather than saving a
+    // broken field or a lost footnote reference.
+    let opaque: Vec<usize> = (0..slots.len()).filter(|j| slots[*j].opaque).collect();
+    let mut next_opaque = 0;
     for (i, run) in runs.iter().enumerate() {
+        if let Some(&j) = opaque.get(next_opaque) {
+            if base_runs.and_then(|b| b.get(j)) == Some(run) {
+                if let Some(el) = slots[j].element.clone() {
+                    new_runs.push(el);
+                    link_slots.push(None);
+                    next_opaque += 1;
+                    continue;
+                }
+            }
+        }
         let base_run = base_runs.and_then(|br| br.get(i));
         let old = slots
             .get(i)
@@ -86,6 +101,13 @@ pub fn write_paragraph(
                 )
             })?),
         });
+    }
+
+    if next_opaque != opaque.len() {
+        return Err(format!(
+            "Cannot edit paragraph {}: unsupported inline content",
+            paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
+        ));
     }
 
     let indices = replaceable_inline_indices(&out);

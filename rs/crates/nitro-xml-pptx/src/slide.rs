@@ -455,6 +455,7 @@ enum SpTreeParseOutcome {
     Other(String),
 }
 
+#[derive(Clone)]
 pub struct ParsedSpTree {
     pub elements: Vec<DumpElement>,
     pub other_kinds: Vec<String>,

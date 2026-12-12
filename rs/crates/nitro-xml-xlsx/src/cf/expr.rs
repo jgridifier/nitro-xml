@@ -407,7 +407,9 @@ fn excel_month(serial: f64) -> Option<u32> {
 }
 
 fn chrono_lite_month() -> u32 {
-    let days = crate::clock::unix_secs().div_euclid(86_400);
+    // The local clock, like TODAY(): a harness pin (`clock::pin_clock`) holds it, and near midnight on
+    // the 1st the month is the reader's, not UTC's (#1265).
+    let days = crate::clock::local_secs().div_euclid(86_400);
     // Unix epoch → Excel serial (date1904=false): 25569 = 1970-01-01.
     excel_month((days + 25569) as f64).unwrap_or(1)
 }
@@ -567,6 +569,23 @@ mod tests {
         assert_eq!(eval_cf_formula_number(&sheet, &index, "33"), Some(33.0));
         // Missing cells are 0 in Excel formulas (not None).
         assert_eq!(eval_cf_formula_number(&sheet, &index, "U9"), Some(0.0));
+    }
+
+    #[test]
+    fn month_today_follows_a_pinned_clock() {
+        // Catches: `MONTH(TODAY())` rules reading the raw wall clock, so a harness pin (#1263) left
+        // poi-ConditionalFormattingSamples highlighting different cells each month (#1265).
+        let mut sheet = sheet_h4("x");
+        sheet.cells[0].value = DumpCellValue::Number(46_298.0); // 2026-10-03
+        let index = CellIndex::build(&sheet);
+        let rule = "MONTH($H$4)=MONTH(TODAY())";
+        let at = |secs: i64| {
+            let _pin = crate::clock::pin_clock(secs);
+            eval_cf_expression(&sheet, &index, rule, 3, 7, 3, 7)
+        };
+        // 2026-10-15 and 2026-02-15 (local seconds since the epoch).
+        assert!(at(1_792_022_400));
+        assert!(!at(1_771_113_600));
     }
 
     #[test]

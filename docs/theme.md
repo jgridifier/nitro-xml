@@ -93,6 +93,8 @@ The demo pages pass `links` to `mountOffice`. They render in a separate strip (`
 
 ## Tokens
 
+In TypeScript, `NitroThemeToken` (from `nitro-xml/theme`) is the union of every token name below, and an object theme autocompletes each one as `accent`, `--nx-accent` or `fontSans`. Keys outside the list are still accepted.
+
 | Token | Role | `office` | `quiet` | `dark` |
 | --- | --- | --- | --- | --- |
 | `--nx-ink` | Primary text, icons | `#242424` | `#121212` | `#f2f2f5` |

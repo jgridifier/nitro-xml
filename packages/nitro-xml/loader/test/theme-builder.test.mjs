@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { readFileSync } from "node:fs";
 import { createTheme, contrastRatio, resolveTheme, themeFromDocument, THEMES } from "../../theme/index.js";
 import { applyTheme } from "../lazy/theme.js";
 
@@ -100,5 +101,17 @@ describe("themeFromDocument", () => {
     assert.equal(dark.extends, "dark");
     assert.ok(contrastRatio(dark.ink, dark.bg) >= 7);
     assert.deepEqual(themeFromDocument(null), createTheme({}));
+  });
+});
+
+describe("NitroThemeToken type", () => {
+  it("lists exactly the runtime TOKENS", async () => {
+    // Catches: a token added to TOKENS (or removed) without the typed union following, so hosts lose autocomplete or get a key that does nothing.
+    const { TOKENS } = await import("../../theme/index.js");
+    const dts = readFileSync(new URL("../../theme/index.d.ts", import.meta.url), "utf8");
+    const m = /export type NitroThemeToken =([^;]+);/.exec(dts);
+    assert.ok(m, "NitroThemeToken union");
+    const typed = [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+    assert.deepEqual([...typed].sort(), [...TOKENS].sort());
   });
 });

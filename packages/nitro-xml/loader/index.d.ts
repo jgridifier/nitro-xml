@@ -628,7 +628,6 @@ export class ViewerElement extends HTMLElement {
   mode: string;
   readonly: boolean;
 }
-/** Chrome theme: a built-in name, or `--nx-*` tokens (`"--nx-accent"` or short `accent`). See docs/theme.md. */
 /** Host spelling service for the Word editor (#685). Replaces the built-in en-US dictionary. */
 export interface NitroSpellchecker {
   /** Candidate words (skip rules applied: no ALL-CAPS, digits or URLs) and the proofing language; return the misspelled ones. */
@@ -641,7 +640,8 @@ export interface NitroSpellchecker {
 /** `nitro-spell-add`: the user chose Add to Dictionary. The core keeps it for the session only; persist it host-side. */
 export interface NitroSpellAddDetail { word: string; words: string[]; }
 export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
-export type NitroTheme = "office" | "quiet" | "dark" | "auto" | ({ extends?: "office" | "quiet" | "dark" } & Record<string, string | undefined>);
+/** Chrome theme: a built-in name, `"auto"`, or `--nx-*` tokens (`"--nx-accent"`, `accent` or `fontSans`). See docs/theme.md. */
+export type NitroTheme = import("../theme/index.js").NitroTheme;
 
 /**
  * All built-in command ids registered in CHROME_COMMANDS (commands.rs) and the office editors.

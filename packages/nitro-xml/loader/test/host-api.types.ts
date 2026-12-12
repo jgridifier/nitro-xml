@@ -261,3 +261,19 @@ async function paragraphIds(d: NitroDocxElement, s: DocumentSession): Promise<vo
   void [byIndex, both];
 }
 void paragraphIds;
+
+// Chrome theme typing: token keys autocomplete in all three spellings, unknown keys still pass, and the
+// document-theme helpers line up with getDocumentTheme().
+import { themeFromDocument, createTheme, type NitroThemeTokens, type NitroDocumentTheme as ThemeDocTheme } from "../../theme/index.js";
+async function themeApi(p: NitroPptxElement) {
+  p.theme = { extends: "dark", accent: "#0b6e4f", "--nx-font-sans": "Inter", fontSans: "Inter", "sp-2": "6px", "--xve-sheet-bg": "#fff" };
+  const tokens: NitroThemeTokens = { accentContrast: "#fff", "surface-1": "#fff" };
+  // @ts-expect-error token values are strings
+  const bad: NitroThemeTokens = { accent: 3 };
+  const doc = await p.getDocumentTheme();
+  const asTheme: ThemeDocTheme | null = doc;
+  p.theme = themeFromDocument(asTheme, { mode: "dark", radius: 6 });
+  p.theme = createTheme({ accent: doc?.colors.accent1 ?? "#185abd" });
+  void [tokens, bad];
+}
+void themeApi;

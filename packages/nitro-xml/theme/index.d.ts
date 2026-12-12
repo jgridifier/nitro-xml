@@ -3,12 +3,28 @@
 
 export type NitroThemePreset = "office" | "quiet" | "dark";
 
+/** Every documented chrome token, without the `--nx-` prefix (kept equal to `TOKENS` by a test). */
+export type NitroThemeToken =
+  "ink" | "ink-muted" | "bg" | "bg-subtle" | "border" | "accent" | "accent-contrast" | "sel"
+  | "highlight" | "font-sans" | "font-mono" | "text-xs" | "text-sm" | "text-md" | "text-lg" | "radius"
+  | "space" | "titlebar" | "titlebar-ink" | "canvas" | "ok" | "warn" | "danger" | "caret"
+  | "canvas-select" | "canvas-handle-fill" | "canvas-handle-border" | "canvas-guide"
+  | "canvas-text-sel" | "canvas-halo" | "sp-1" | "sp-2" | "sp-3" | "sp-4" | "sp-5" | "sp-6" | "sp-7"
+  | "sp-8" | "radius-sm" | "radius-lg" | "radius-full" | "text-xl" | "lh-tight" | "lh" | "w-regular"
+  | "w-semibold" | "surface-1" | "surface-2" | "surface-3" | "ink-disabled" | "border-strong" | "hover"
+  | "pressed" | "checked" | "accent-hover" | "accent-pressed" | "focus" | "focus-inner" | "elev-1"
+  | "elev-2" | "elev-3" | "elev-4" | "scrim" | "dur-1" | "dur-2" | "dur-3" | "dur-4" | "ease"
+  | "ease-out" | "ease-in";
+type Camel<S extends string> = S extends `${infer H}-${infer T}` ? `${H}${Capitalize<Camel<T>>}` : S;
+/** Token keys an object theme may use: `accent`, `--nx-accent` or camelCase `fontSans` (numbered tokens such as `sp-2` have no camelCase form). Other keys are still accepted. */
+export type NitroThemeTokens = { [K in NitroThemeToken | `--nx-${NitroThemeToken}` | Camel<Exclude<NitroThemeToken, `${string}-${number}`>>]?: string };
+
 /**
  * A theme value for `el.theme`: a preset name, `"auto"` (office, or dark while the OS asks for a dark
  * scheme, following changes live), or an object of tokens. Keys may be `--nx-accent`, `accent` or `fontSans`.
  * `extends` names the preset the object's tokens are laid over.
  */
-export type NitroTheme = NitroThemePreset | "auto" | ({ extends?: NitroThemePreset } & Record<string, string | undefined>);
+export type NitroTheme = NitroThemePreset | "auto" | ({ extends?: NitroThemePreset } & NitroThemeTokens & Record<string, string | undefined>);
 
 export interface NitroCreateThemeOptions {
   /** Brand colour, `#rgb` or `#rrggbb`. */

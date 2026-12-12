@@ -51,6 +51,17 @@ node run.mjs                     # writes results/parse/<date>-<sha>.json and do
 
 `build.mjs` needs the upstream submodule built: `cd upstream && bun install && bun run build`. Options: `--runs`, `--warmup`, `--seed`, `--format`, `--entrants`, `--files`.
 
+## Size tiers (headless Node race)
+
+`node node-run.mjs --corpus=tiers` races the generated S, M, L and XL files from `perf/fixtures.json` (make them with `python3 fixtures/gen/generate.py --all`; L and XL are not committed). `--corpus=real` runs the committed real-file corpus the same way; `--corpus=all` runs both. Results go to `results/node/<date>-<sha>-<corpus>.json` and `docs/scoreboard/data/node-<corpus>-latest.json`, shown on [tiers.html](scoreboard/tiers.html).
+
+- **Engine.** Node, not a browser: the same V8 and the same bundles as `run.mjs`, so it runs where Chromium cannot be installed. First paint still needs the browser race.
+- **One process per file and entrant** (`node-worker.mjs`), so one entrant's heap or WASM memory never counts against another. 2 warm-up and 7 timed runs; files of 10 MB or more get 1 warm-up and at most 3 timed runs.
+- **Memory.** Peak RSS (`VmHWM`, reset after the warm-ups so compile and tier-up do not count) minus RSS at that reset, or the WASM linear memory size if that is larger (WASM memory is reserved up front and never returned).
+- **Equivalence and ratios** work exactly as in the browser race (`lib/normalise.mjs`, geometric mean over files both entrants parsed with equal output).
+- **Not in this race.** docx-preview and PPTXjs need a DOM and stay browser-only.
+- **SheetJS version.** The pinned build comes from the SheetJS CDN. Where that is unreachable the run uses npm `xlsx@0.18.5` and says so in the result; its output then differs from the reference on every file (shown as *nc*), so its times are not counted.
+
 ## Known caveats in the first published run (2026-10-11)
 
 - **Loaded machine.** The run was on the shared 8-core development box while other jobs were compiling, so absolute times are noisy. Rankings were consistent file by file (see W/L counts). CI runs on a quiet runner will replace it.

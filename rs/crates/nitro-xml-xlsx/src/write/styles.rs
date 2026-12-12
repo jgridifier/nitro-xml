@@ -12,7 +12,7 @@ use crate::numfmt::builtin_format_id;
 use crate::workbook::default_cell_style;
 use crate::xml_util::{att, num_attr, x_children, x_first};
 
-use super::fragments::direct_child_xml;
+use super::fragments::{direct_child_xml, root_namespaces};
 use super::style_xml::{
     alignment_xml, border_xml, fill_xml, font_xml, num_fmt_xml, protection_xml,
 };
@@ -86,6 +86,7 @@ fn read_source(xml: Option<&str>) -> SourceTail {
 /// Builds `styles.xml` (cellXfs index = style id).
 pub struct StyleWriter<'a> {
     styles: &'a [CellStyle],
+    source_xml: Option<String>,
     named: &'a [NamedStyle],
     fonts: Pool,
     fills: Pool,
@@ -123,6 +124,7 @@ impl<'a> StyleWriter<'a> {
         ));
         Self {
             styles,
+            source_xml: source_xml.map(str::to_owned),
             named,
             fonts: Pool {
                 items: Vec::new(),
@@ -307,12 +309,13 @@ impl<'a> StyleWriter<'a> {
             .map(|(code, id)| (*id, code.clone()))
             .collect();
         custom.sort_by_key(|(id, _)| *id);
-        let mut out = format!(
-            "{XML_HEADER}<styleSheet xmlns=\"{}\" xmlns:mc=\"{}\" mc:Ignorable=\"x14ac\" xmlns:x14ac=\"{}\">",
-            ns::X,
-            ns::MC,
-            ns::X14AC
+        // Carried `dxfs`, `tableStyles`, `colors` and `extLst` keep their source prefixes.
+        let attrs = root_namespaces(
+            self.source_xml.as_deref(),
+            &[("", ns::X), ("mc", ns::MC), ("x14ac", ns::X14AC)],
+            &["x14ac"],
         );
+        let mut out = format!("{XML_HEADER}<styleSheet{attrs}>");
         if !custom.is_empty() {
             let body: String = custom
                 .iter()

@@ -54,6 +54,8 @@ export type NitroViewerProps = {
     gridlines?: "show" | "hide";
     /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
     headings?: "show" | "hide";
+    /** `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live. */
+    contextMenu?: "app" | "browser";
     /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
     spellchecker?: NitroSpellchecker;
     /** Fired after open + first paint attempt with the host element. */

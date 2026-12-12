@@ -639,6 +639,15 @@ sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed col
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
 
+### Right-click menus
+
+Right-click (or Shift+F10 / the Menu key) opens Nitro's own Office-style menu: cells, row and
+column headings, charts and sheet tabs in Excel; shapes, text and the slide thumbnails in PowerPoint;
+spelling suggestions and host `registerContextItem` rows in Word. A host that wants the browser's
+own menu instead sets `contextmenu="browser"` on the element (React and the other wrappers:
+`contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
+are left to the browser. Removing the attribute brings them back; it is read at each right-click.
+
 ### Excel PivotTables (read-only)
 
 A PivotTable is shown the way Excel shows it: its stored cells painted in the pivot's built-in style

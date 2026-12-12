@@ -7,6 +7,8 @@ use crate::xml_util::ElementExt;
 
 pub struct InlineSlot {
     pub element: Option<Element>,
+    /// The `w:hyperlink` the run sat in (children removed), so a rewrite can put it back.
+    pub link_wrapper: Option<Element>,
 }
 
 fn run_is_safe(run: &Element) -> bool {
@@ -84,7 +86,31 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                     }
                     slots.push(InlineSlot {
                         element: Some(e.clone()),
+                        link_wrapper: None,
                     });
+                } else if e.local == "hyperlink" {
+                    let mut wrapper = e.clone();
+                    wrapper.children.clear();
+                    for inner in &e.children {
+                        match inner {
+                            Node::Element(r)
+                                if r.ns.as_deref() == Some(ns::W) && r.local == "r" =>
+                            {
+                                if crate::revisions::is_comment_reference_run(r) || !run_is_safe(r)
+                                {
+                                    return None;
+                                }
+                                slots.push(InlineSlot {
+                                    element: Some(r.clone()),
+                                    link_wrapper: Some(wrapper.clone()),
+                                });
+                            }
+                            Node::Element(m)
+                                if m.ns.as_deref() == Some(ns::W) && m.local == "proofErr" => {}
+                            Node::Text(t) if t.trim().is_empty() => {}
+                            _ => return None,
+                        }
+                    }
                 } else if is_revision_wrapper(e) {
                     for inner in &e.children {
                         match inner {
@@ -96,6 +122,7 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                                 }
                                 slots.push(InlineSlot {
                                     element: Some(r.clone()),
+                                    link_wrapper: None,
                                 });
                             }
                             Node::Text(t) if t.trim().is_empty() => {}
@@ -122,6 +149,7 @@ pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
             if let Node::Element(e) = n {
                 if e.ns.as_deref() == Some(ns::W)
                     && ((e.local == "r" && !crate::revisions::is_comment_reference_run(e))
+                        || e.local == "hyperlink"
                         || is_revision_wrapper(e))
                 {
                     Some(i)

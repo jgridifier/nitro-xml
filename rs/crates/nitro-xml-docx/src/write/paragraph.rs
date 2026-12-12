@@ -66,6 +66,8 @@ pub fn write_paragraph(
     let base_runs = base.and_then(|b| b.get("runs").and_then(|r| r.as_array()));
 
     let mut new_runs: Vec<Element> = Vec::new();
+    // Which source `w:hyperlink` each new run goes back into (index into `slots`).
+    let mut link_slots: Vec<Option<usize>> = Vec::new();
     for (i, run) in runs.iter().enumerate() {
         let base_run = base_runs.and_then(|br| br.get(i));
         let old = slots
@@ -75,21 +77,34 @@ pub fn write_paragraph(
         let created = create_run(run, base_run, old);
         // Runs inside revision wrappers are regenerated with the model's id / author / date.
         new_runs.push(super::run::wrap_tracked_run(run, created));
+        link_slots.push(match run.get("link").filter(|l| !l.is_null()) {
+            None => None,
+            Some(link) => Some(link_source(link, i, &slots, base_runs).ok_or_else(|| {
+                format!(
+                    "Cannot edit paragraph {}: a link that is not in the file",
+                    paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
+                )
+            })?),
+        });
     }
 
     let indices = replaceable_inline_indices(&out);
-    let single_runs = indices.iter().all(|i| match &out.children[*i] {
-        Node::Element(e) if e.local == "r" => true,
-        Node::Element(e) => e.element_children().len() == 1,
-        _ => false,
-    });
+    let has_links =
+        link_slots.iter().any(Option::is_some) || slots.iter().any(|s| s.link_wrapper.is_some());
+    let single_runs = !has_links
+        && indices.iter().all(|i| match &out.children[*i] {
+            Node::Element(e) if e.local == "r" => true,
+            Node::Element(e) => e.element_children().len() == 1,
+            _ => false,
+        });
     if new_runs.len() == indices.len() && single_runs {
         for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
             out.children[*child_idx] = Node::Element(run_el.clone());
         }
     } else {
-        // The run count changed (split by typing, or a tracked edit): lay the new runs out in
-        // order where the first old run sat, after `pPr` when there was none.
+        // The run count changed (split by typing, or a tracked edit), or links need their
+        // wrappers back: lay the new runs out in order where the first old run sat, after `pPr`
+        // when there was none. Neighbouring runs of the same link share one `w:hyperlink`.
         let at = indices.first().copied().unwrap_or_else(|| {
             out.children
                 .iter()
@@ -100,8 +115,31 @@ pub fn write_paragraph(
         for idx in indices.iter().rev() {
             out.children.remove(*idx);
         }
-        for (k, run_el) in new_runs.iter().enumerate() {
-            out.children.insert(at + k, Node::Element(run_el.clone()));
+        let mut laid_out: Vec<Node> = Vec::new();
+        let mut open: Option<(usize, Element)> = None;
+        for (run_el, link) in new_runs.into_iter().zip(link_slots) {
+            if let Some((at_slot, wrapper)) = open.as_mut() {
+                if link == Some(*at_slot) {
+                    wrapper.children.push(Node::Element(run_el));
+                    continue;
+                }
+            }
+            if let Some((_, wrapper)) = open.take() {
+                laid_out.push(Node::Element(wrapper));
+            }
+            match link.and_then(|j| slots[j].link_wrapper.clone().map(|w| (j, w))) {
+                Some((j, mut wrapper)) => {
+                    wrapper.children.push(Node::Element(run_el));
+                    open = Some((j, wrapper));
+                }
+                None => laid_out.push(Node::Element(run_el)),
+            }
+        }
+        if let Some((_, wrapper)) = open {
+            laid_out.push(Node::Element(wrapper));
+        }
+        for (k, node) in laid_out.into_iter().enumerate() {
+            out.children.insert(at + k, node);
         }
         // The spelling marks no longer bracket the words they were about; Word rechecks on open.
         out.children
@@ -135,6 +173,30 @@ pub fn write_paragraph(
     }
 
     Ok(out)
+}
+
+/// The slot whose `w:hyperlink` a run with `link` belongs in: the first source run that had the
+/// same link, or (with no base to compare) the run's own slot.
+fn link_source(
+    link: &Value,
+    i: usize,
+    slots: &[super::inline::InlineSlot],
+    base_runs: Option<&Vec<Value>>,
+) -> Option<usize> {
+    match base_runs {
+        Some(base) => base
+            .iter()
+            .enumerate()
+            .find(|(j, b)| {
+                b.get("link") == Some(link)
+                    && slots.get(*j).is_some_and(|s| s.link_wrapper.is_some())
+            })
+            .map(|(j, _)| j),
+        None => slots
+            .get(i)
+            .is_some_and(|s| s.link_wrapper.is_some())
+            .then_some(i),
+    }
 }
 
 const INDENT_ATTRS: &[(&str, &str)] = &[

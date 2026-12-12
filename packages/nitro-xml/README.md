@@ -208,8 +208,11 @@ import "nitro-xml/xlsx-grid.css"; // document stylesheet; does not pierce the sh
 
 ### Theming
 
-Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
-token object. That sets `data-theme` and the `--nx-*` variables on the element
+Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`,
+`"auto"` (follows the OS light or dark setting), or a token object. For your own
+brand, `createTheme({ accent: "#0b6e4f" })` from `nitro-xml/theme` builds a full
+theme with readable contrast; try it in the
+[theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html). That sets `data-theme` and the `--nx-*` variables on the element
 (lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
 **chrome only** — the painted document stays document-faithful.
 

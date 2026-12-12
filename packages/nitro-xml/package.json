@@ -52,6 +52,10 @@
       "import": "./agent/index.js"
     },
     "./agent/tools.json": "./agent/tools.json",
+    "./theme": {
+      "types": "./theme/index.d.ts",
+      "import": "./theme/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -69,6 +73,8 @@
     "agent/index.d.ts",
     "agent/tools.js",
     "agent/tools.json",
+    "theme/index.js",
+    "theme/index.d.ts",
     "styles/xlsx-grid.css",
     "styles/xlsx-grid-css.js",
     "styles/xlsx-grid-css.d.ts",

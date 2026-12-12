@@ -12,6 +12,7 @@ The theme covers **chrome only** (ribbon, embedded toolbar, title bar, panes, st
 | `office` | Familiar: per-app accent (Excel green, PowerPoint orange-red, Word blue), coloured title bar, Segoe UI. The default of the library. |
 | `quiet` | Nitro Quiet: ink `#121212`, soft `#F7F7FA` surfaces, hairline borders, Inter / system sans, near-black accent, 2 px radius, light title bar. The GitHub Pages Excel and Word demos default to this; the PowerPoint demo defaults to `office` (the theme is not app-wide: each demo page picks its own default, and `?theme=quiet` opts the PowerPoint demo back in). |
 | `dark` | Dark chrome with a restrained gold accent. |
+| `auto` | `office` in a light OS scheme, `dark` in a dark one. Follows the OS live when the user switches. |
 
 ```html
 <!-- custom element attribute: a name, or a JSON object of tokens -->
@@ -20,7 +21,7 @@ The theme covers **chrome only** (ribbon, embedded toolbar, title bar, panes, st
 ```
 
 ```js
-el.theme = "quiet";                                   // 'office' | 'quiet' | 'dark'
+el.theme = "quiet";                                   // 'office' | 'quiet' | 'dark' | 'auto'
 el.theme = { "--nx-accent": "#0b6e4f", fontSans: "Georgia, serif" }; // any subset of tokens
 el.theme = null;                                      // clear (back to the page's own CSS / defaults)
 
@@ -38,6 +39,35 @@ You can also skip the API and set variables from CSS on the element or any ances
 ```
 
 Inline values from `theme` win over page CSS on the same element; set one or the other.
+
+## Your brand in one call
+
+`createTheme` turns a brand colour into a complete theme: ribbon, panes, selection tint, focus ring and title bar, with every text and outline colour checked against WCAG AA (4.5:1 for text, 3:1 for the focus ring and control outlines). A light brand colour such as yellow gets dark text on its buttons; a pale accent gets a darker focus ring so keyboard users can still see it.
+
+```js
+import { createTheme } from "nitro-xml/theme";
+
+el.theme = createTheme({
+  accent: "#0b6e4f",        // required for a brand look; #rgb or #rrggbb
+  mode: "light",            // "light" (default) or "dark"
+  titlebar: "accent",       // "accent" paints the title bar in the brand colour; default is neutral
+  font: "Inter, sans-serif",// optional UI font
+  radius: 6,                // optional corner radius in px
+  density: "compact",       // optional tighter spacing
+});
+```
+
+It returns a plain token object, so you can inspect it, store it, or change single tokens before applying. `contrastRatio(a, b)` is exported too, for your own checks.
+
+To start from a preset and change a few tokens, use `extends`:
+
+```js
+el.theme = { extends: "dark", accent: "#0b6e4f" }; // the whole dark theme, with your accent
+```
+
+Without `extends`, an object sets only the tokens it names, as before.
+
+Try it live in the [theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html): pick a colour, see Word, Excel or PowerPoint restyle, and copy the code.
 
 ## Demo strip
 

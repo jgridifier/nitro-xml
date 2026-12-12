@@ -422,7 +422,7 @@ export interface NitroSpellchecker {
 /** `nitro-spell-add`: the user chose Add to Dictionary. The core keeps it for the session only; persist it host-side. */
 export interface NitroSpellAddDetail { word: string; words: string[]; }
 export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
-export type NitroTheme = "office" | "quiet" | "dark" | Record<string, string>;
+export type NitroTheme = "office" | "quiet" | "dark" | "auto" | ({ extends?: "office" | "quiet" | "dark" } & Record<string, string | undefined>);
 
 /**
  * All built-in command ids registered in CHROME_COMMANDS (commands.rs) and the office editors.

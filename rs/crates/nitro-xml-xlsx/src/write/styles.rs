@@ -83,9 +83,10 @@ fn read_source(xml: Option<&str>) -> SourceTail {
     tail
 }
 
-/// Builds `styles.xml` (cellXfs index = style id).
+/// Builds `styles.xml`. `cellXfs` follows `layout`: entry `i` is the style id written at index `i`.
 pub struct StyleWriter<'a> {
     styles: &'a [CellStyle],
+    layout: &'a [u32],
     named: &'a [NamedStyle],
     fonts: Pool,
     fills: Pool,
@@ -99,7 +100,14 @@ pub struct StyleWriter<'a> {
 }
 
 impl<'a> StyleWriter<'a> {
-    pub fn new(styles: &'a [CellStyle], named: &'a [NamedStyle], source_xml: Option<&str>) -> Self {
+    /// `layout` lists the style id of each `cellXfs` entry in order (see [`super::xf_layout`]); an
+    /// empty layout writes one entry per style.
+    pub fn new(
+        styles: &'a [CellStyle],
+        layout: &'a [u32],
+        named: &'a [NamedStyle],
+        source_xml: Option<&str>,
+    ) -> Self {
         let source = read_source(source_xml);
         let mut fills = Pool {
             items: Vec::new(),
@@ -123,6 +131,7 @@ impl<'a> StyleWriter<'a> {
         ));
         Self {
             styles,
+            layout,
             named,
             fonts: Pool {
                 items: Vec::new(),
@@ -283,7 +292,15 @@ impl<'a> StyleWriter<'a> {
             self.styles.to_vec()
         };
         let mut cell_xfs = Vec::new();
-        for style in &styles {
+        let ordered: Vec<&CellStyle> = if self.layout.is_empty() {
+            styles.iter().collect()
+        } else {
+            self.layout
+                .iter()
+                .map(|&id| styles.get(id as usize).unwrap_or(&styles[0]))
+                .collect()
+        };
+        for style in ordered {
             let xf_id = xf_id_of
                 .get(style.cell_style_name.as_deref().unwrap_or("Normal"))
                 .copied()

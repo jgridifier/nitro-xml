@@ -835,8 +835,8 @@ fn apply_stream_formula(
         };
         let translated = translate_formula(
             &master.formula,
-            (row - master.row) as i32,
-            (col - master.col) as i32,
+            row as i32 - master.row as i32,
+            col as i32 - master.col as i32,
         );
         if let Some(idx) = cell_idx {
             store.set_formula(idx, translated);
@@ -1108,8 +1108,8 @@ fn read_formula(
         let master = master.unwrap();
         let translated = translate_formula(
             &master.formula,
-            (row - master.row) as i32,
-            (col - master.col) as i32,
+            row as i32 - master.row as i32,
+            col as i32 - master.col as i32,
         );
         if let Some(idx) = cell_idx {
             store.set_formula(idx, translated);

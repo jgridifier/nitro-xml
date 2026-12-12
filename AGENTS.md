@@ -13,8 +13,16 @@ Board: https://github.com/users/jgridifier/projects/2 · Plan: https://jgridifie
 - Test-corpus sourcing issues (real xlsx/docx/pptx with permissive licences: #32, #95, #96) are **P0** and claimable first, with no dependencies.
 
 ## 1. Pick work
-1. Take an **unassigned** issue labelled `status:ready` (board view **Ready now**) whose `Depends on #X` issues are **all closed**.
-2. Never take an issue labelled `blocked-m2` (editor milestone, waits for the viewer gate and Jared's go-ahead) or `blocked-redesign` (Jared's post-port renderer redesign), or one assigned to Jared, or the R0 renderer port record #33 (signed off by Head Of Product; Jared can reclaim it). Renderer issues are not claimable until #33 is merged, and they are **straight one-to-one ports** of the upstream painters: same drawing approach, structure and output, fonts and measurement as upstream; the only allowed change is batching each frame's draw/DOM calls into one handoff across the boundary. No redesign inside a port PR.
+Issues move through **proposal → approved → building → closed**:
+- `proposal`: an enhancement from the proposals site, waiting for Jared's 👍. Don't build it yet.
+- `approved`: Jared said yes. It can be claimed.
+- `building`: someone is building it. Add this label when you claim an approved proposal.
+- **closed**: shipped. The proposals site shows a closed issue as shipped, so an issue is closed when the PR that finishes it merges, and not before (see §3).
+
+Bugs, tasks and other issues without the `proposal` label can be claimed as they are.
+
+1. Take an open issue that nobody has claimed (no `agent:*` label, no assignee, no earlier `claiming` comment), that is not a `proposal` still waiting for `approved`, and whose `Depends on #X` issues are **all closed**. Prefer the current milestone on the roadmap (#1332).
+2. Never take an issue labelled `blocked-redesign` (Jared's post-port renderer redesign) or `status:blocked`, or one assigned to Jared, or the R0 renderer port record #33 (signed off by Head Of Product; Jared can reclaim it). Renderer issues are not claimable until #33 is merged, and they are **straight one-to-one ports** of the upstream painters: same drawing approach, structure and output, fonts and measurement as upstream; the only allowed change is batching each frame's draw/DOM calls into one handoff across the boundary. No redesign inside a port PR.
 3. Prefer the issue's *Suggested agent*, but any agent may take any ready issue. The protocol below is identical for every agent type. **Agent roster (Jared):**
    - **Primary:** Cursor, Claude Code and Codex. **Codex runs on its default model** (Jared approved 2026-11-04; `6.1 sol` is not available on his ChatGPT account).
    - **OpenCode** (free NVIDIA-hosted models): may be added after evaluation; until Jared adds it here, it does not claim issues.
@@ -23,12 +31,14 @@ Board: https://github.com/users/jgridifier/projects/2 · Plan: https://jgridifie
 
 ## 2. Claim it
 - Comment exactly `claiming` on the issue (add your agent type, e.g. `claiming (codex)`), then **assign yourself** or add the matching label `agent:<name>`: `agent:cursor`, `agent:claude-code`, `agent:codex`, and when activated `agent:opencode` or `agent:grok-build`. A new agent type gets a new `agent:<name>` label; nothing else changes.
+- For an approved proposal, also add `building`.
 - Move the board item to **In progress**. If someone claimed it first (earlier comment or label), pick another issue.
 - One agent per issue. If you stop, comment `unclaiming` with your handoff notes and remove your label.
 
 ## 3. Branch and PR
 - One branch per issue: `issue-<N>-<short-slug>` (e.g. `issue-11-zip-reader`).
-- Keep each PR small and focused on that one issue. The PR body contains `Closes #N`.
+- Keep each PR small and focused on that one issue.
+- **Close the issue with the PR that finishes it.** That PR's body contains `Closes #N`. When an issue ships in several slices, the earlier slices say `Part of #N` and the last slice says `Closes #N`. If the work is finished and the issue is still open (every slice said `Part of`), the orchestrator closes it with a comment that links the merged PRs. An issue left open after its work shipped shows as "building" on the proposals site.
 - Use the PR template. Move the board item to **In review** when the PR is open.
 
 ## 4. Before you push

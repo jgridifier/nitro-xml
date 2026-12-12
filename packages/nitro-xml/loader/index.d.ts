@@ -266,6 +266,59 @@ export interface EditJournal {
   }): Promise<JournalRecovery<S>>;
 }
 export function createJournal(originalBytes: JournalBytes, opts?: { ops?: JournalOp[]; lastGoodSave?: JournalBytes | null }): EditJournal;
+
+/** One entry in {@link NitroMergeReport.conflicts}. `cell` is an A1 address in the merged file. */
+export interface NitroMergeConflict {
+  kind:
+    | "cell"
+    | "format"
+    | "changedHereDeletedThere"
+    | "rowDeletedHereChangedThere"
+    | "columnDeletedHereChangedThere"
+    | "sheetDeletedHereChangedThere"
+    | "sheetDeletedThereChangedHere"
+    | "sheetName";
+  sheet: string;
+  cell?: string;
+  index?: number;
+  base?: unknown;
+  mine?: unknown;
+  theirs?: unknown;
+  /** Which side's value the merged file holds: the `prefer` side. */
+  kept?: "mine" | "theirs";
+}
+export interface NitroMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    cells: number;
+    formats: number;
+    rowsInserted: number;
+    rowsDeleted: number;
+    columnsInserted: number;
+    columnsDeleted: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: NitroMergeConflict[];
+  /** Changes made on this side that the merge does not carry over yet (e.g. `mergedCells`). */
+  unmerged: { sheet: string; what: string }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .xlsx. `base` is the revision both started from,
+ * `mine` this side's copy, `theirs` the newer revision found in storage (a colleague in Excel,
+ * an agent, another tab). Returns `theirs` with this side's changes applied, so parts only they
+ * touched stay byte for byte, plus a report. In a conflict the `prefer` side wins (default
+ * `"theirs"`). Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergeXlsx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroMergeReport }>;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
 export interface NitroSaveResult {

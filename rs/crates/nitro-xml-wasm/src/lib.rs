@@ -37,6 +37,7 @@ mod formulas_op;
 mod go_to_special_op;
 mod handle;
 mod host_content;
+mod merge;
 mod names_op;
 mod office_edit;
 mod pptx;

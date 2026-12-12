@@ -38,6 +38,7 @@ export {
 } from "./layout-readback.js";
 export { openDocument, DocumentSession } from "./session.js";
 export { createJournal } from "./lazy/journal.js";
+export { mergeXlsx } from "./lazy/merge.js";
 export { WorkerDocument } from "./worker-host.js";
 export {
   defineNitroXml,

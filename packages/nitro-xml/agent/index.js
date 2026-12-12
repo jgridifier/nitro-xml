@@ -197,7 +197,7 @@ function makeKit(a) {
     if (name === "find_text") return find(args.text, args.limit);
     return undefined;
   }
-  const content1 = (args) => a.read("host-content", JSON.stringify({ offset: args.offset, limit: args.limit }));
+  const content1 = (args) => a.read("host-content", JSON.stringify(args.formatting ? { offset: args.offset, limit: args.limit, formatting: true } : { offset: args.offset, limit: args.limit }));
 
   async function find(text, limit = 50) {
     if (typeof text !== "string" || !text) throw kitError("bad_argument", "find_text needs text");
@@ -324,10 +324,11 @@ function strictKeys(schema, value, at) {
 /** Comparable view of a document: docx blocks, pptx shapes and notes, xlsx cell inputs. */
 async function snapshot(kit, format, h) {
   const read = async (op, arg) => parse(await h.shellAction(op, arg));
-  const c = await read("host-content", JSON.stringify({ limit: 1e9 }));
+  // Formatting too, so a bold or a fill change shows in a preview (xlsx reads styles per range below).
+  const c = await read("host-content", JSON.stringify(format === "xlsx" ? { limit: 1e9 } : { limit: 1e9, formatting: true }));
   const map = new Map();
   if (format === "docx") {
-    for (const b of c.blocks || []) map.set(b.id, b.type === "table" ? { type: "table", rows: b.rows } : b.type === "paragraph" ? { type: "paragraph", text: b.text, style: b.style } : { type: b.type, alt: b.alt });
+    for (const b of c.blocks || []) map.set(b.id, b.type === "table" ? { type: "table", rows: b.rows } : b.type === "paragraph" ? { type: "paragraph", text: b.text, style: b.style, align: b.align, runs: b.runs } : { type: b.type, alt: b.alt });
     // Comment threads, so add/reply/resolve/delete show in a preview.
     const threads = await read("comments", "").catch(() => null);
     for (const t of (threads && threads.comments) || [])
@@ -336,7 +337,7 @@ async function snapshot(kit, format, h) {
     for (const s of c.slides || []) {
       map.set(`slide:${s.index}`, { title: s.title, shapes: s.shapes.length });
       map.set(`slide:${s.index}:notes`, { text: s.notes || "" });
-      for (const sh of s.shapes) map.set(`slide:${s.index}:${sh.id}`, { name: sh.name, text: sh.text, frame: sh.frame });
+      for (const sh of s.shapes) map.set(`slide:${s.index}:${sh.id}`, { name: sh.name, text: sh.text, frame: sh.frame, fill: sh.fill, line: sh.line, paragraphs: sh.paragraphs });
     }
   } else {
     let budget = MAX_CELLS;

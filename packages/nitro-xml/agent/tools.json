@@ -6,7 +6,7 @@
       "name": "get_content",
       "format": "*",
       "read": "content",
-      "description": "Read the document as data: docx blocks (paragraphs with ids, style, text; tables as rows), pptx slides (shape ids, text, notes), xlsx sheets with used ranges. Call this first to learn the ids to edit.",
+      "description": "Read the document as data: docx blocks (paragraphs with ids, style, text; tables as rows), pptx slides (shape ids, text, notes), xlsx sheets with used ranges. Call this first to learn the ids to edit. Pass formatting: true to also get each paragraph's runs with bold, italic, size and colour (docx, pptx) and shape fills (pptx).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -17,6 +17,9 @@
           "limit": {
             "type": "integer",
             "minimum": 1
+          },
+          "formatting": {
+            "type": "boolean"
           }
         }
       }

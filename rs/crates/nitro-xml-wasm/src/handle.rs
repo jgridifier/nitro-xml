@@ -1104,9 +1104,14 @@ impl Handle {
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
             }
             if let Some(pp) = self.pptx.as_mut() {
-                return crate::host_content::pptx_content(pp, offset, limit)
-                    .map(|v| v.to_string())
-                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+                return crate::host_content::pptx_content(
+                    pp,
+                    offset,
+                    limit,
+                    p["formatting"].as_bool().unwrap_or(false),
+                )
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
             }
             let mut completed = false;
             if let Some(docx) = self.docx.as_mut() {
@@ -1141,6 +1146,7 @@ impl Handle {
                         styles,
                         offset,
                         limit,
+                        p["formatting"].as_bool().unwrap_or(false),
                     )
                     .to_string()
                 }
@@ -4779,6 +4785,110 @@ mod tests {
         assert_eq!(paged["blocks"].as_array().expect("blocks").len(), 2);
         assert_eq!(paged["truncated"], true);
         assert_eq!(paged["nextOffset"], 3);
+    }
+
+    #[test]
+    fn catches_host_content_docx_formatting_missing_or_always_on() {
+        // Catches: getContent({ formatting: true }) not showing a bolded run, or runs leaking into plain getContent().
+        let mut h = Handle::new(include_bytes!("../../../../demo/samples/notes.docx").to_vec());
+        h.open_document("notes.docx").expect("open");
+        h.set_read_only(false);
+        let plain = host_json(&mut h, "host-content", "");
+        let target = plain["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["type"] == "paragraph" && b["text"].as_str().is_some_and(|t| !t.is_empty()))
+            .expect("a paragraph with text")
+            .clone();
+        assert!(target.get("runs").is_none(), "{target}");
+        let spec = serde_json::json!({
+            "command": "setRunFormatting",
+            "blockIndex": target["index"],
+            "bold": true,
+            "color": "C00000",
+        });
+        h.apply_edit(&spec.to_string()).expect("format");
+        let v = host_json(&mut h, "host-content", r#"{"formatting":true}"#);
+        let b = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["id"] == target["id"])
+            .expect("same block");
+        let runs = b["runs"].as_array().expect("runs");
+        assert!(!runs.is_empty(), "{b}");
+        assert!(runs.iter().all(|r| r["bold"] == true), "{b}");
+        let text: String = runs.iter().filter_map(|r| r["text"].as_str()).collect();
+        assert_eq!(text, target["text"].as_str().expect("text"));
+    }
+
+    #[test]
+    fn catches_host_content_pptx_formatting_missing_or_always_on() {
+        // Catches: getContent({ formatting: true }) missing bold or a new fill, plain getContent() growing runs, or setShapeFill with only fillColor saving nothing.
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx").to_vec(),
+        );
+        h.open_document("python-pptx.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let plain = host_json(&mut h, "host-content", "");
+        assert!(plain["slides"][0]["shapes"][0].get("paragraphs").is_none());
+        let before = host_json(&mut h, "host-content", r#"{"formatting":true}"#);
+        let shape = before["slides"][0]["shapes"]
+            .as_array()
+            .expect("shapes")
+            .iter()
+            .find(|s| {
+                s["paragraphs"]
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|p| p["runs"][0]["bold"] != true))
+            })
+            .expect("a shape with text that is not bold")
+            .clone();
+        assert_ne!(shape["fill"], "#FFF2CC");
+        let id = shape["id"].as_str().expect("id");
+        for spec in [
+            serde_json::json!({ "command": "setShapeTextStyle", "slideIndex": 0, "elementId": id, "bold": true }),
+            serde_json::json!({ "command": "setShapeFill", "slideIndex": 0, "elementId": id, "fillColor": "#FFF2CC" }),
+        ] {
+            h.apply_edit(&spec.to_string()).expect("edit");
+        }
+        {
+            // The fill is saved, not just shown: only fillColor was sent, with no fillMode.
+            let saved = h.save_document().expect("save");
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).expect("zip");
+            let mut xml = String::new();
+            std::io::Read::read_to_string(
+                &mut zip.by_name("ppt/slides/slide1.xml").expect("slide"),
+                &mut xml,
+            )
+            .expect("read");
+            assert!(
+                xml.to_ascii_uppercase().contains("FFF2CC"),
+                "fill not saved"
+            );
+        }
+        let v = host_json(&mut h, "host-content", r#"{"formatting":true}"#);
+        let s = v["slides"][0]["shapes"]
+            .as_array()
+            .expect("shapes")
+            .iter()
+            .find(|s| s["id"] == id)
+            .expect("same shape");
+        let runs: Vec<&serde_json::Value> = s["paragraphs"]
+            .as_array()
+            .expect("paragraphs")
+            .iter()
+            .flat_map(|p| p["runs"].as_array().into_iter().flatten())
+            .collect();
+        assert!(!runs.is_empty(), "{s}");
+        assert!(runs.iter().all(|r| r["bold"] == true), "{s}");
+        assert_eq!(
+            s["fill"].as_str().map(str::to_ascii_uppercase).as_deref(),
+            Some("#FFF2CC"),
+            "{s}"
+        );
     }
 
     #[test]

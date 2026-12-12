@@ -9,7 +9,7 @@ the ones `getSelection()` reports.
 
 | Call | Elements | Returns |
 |---|---|---|
-| `getContent(opts?)` | all three | docx: `title`, `outline[]`, `blocks[]` (paragraph, table, image); pptx: `slides[]` with `title`, `shapes[]` (every top-level shape in z-order, pictures included, each with `frame`), `notes`; xlsx: `sheets[]` with `usedRange` |
+| `getContent(opts?)` | all three | docx: `title`, `outline[]`, `blocks[]` (paragraph, table, image); pptx: `slides[]` with `title`, `shapes[]` (every top-level shape in z-order, pictures included, each with `frame`), `notes`; xlsx: `sheets[]` with `usedRange`. With `{ formatting: true }`, docx paragraphs add `align` and `runs[]` (text with its own bold, italic, size, colour) and pptx shapes add `fill`, `line` and `paragraphs[]` of runs as painted (sizes in points) |
 | `getRange(address, opts?)` | `<nitro-xlsx>` | `values`, and with `{ formulas: true, formats: true }` the formulas and number-format codes; with `{ styles: true }` a `styles` grid of indexes into `styleTable` (entry 0 is the workbook default), each entry in the shape `applyStyle` takes as `patch` |
 
 `getContent({ offset, limit })` pages docx blocks and pptx slides (`truncated`, `nextOffset`).

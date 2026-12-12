@@ -67,5 +67,7 @@ describe("getContent() / getRange() host reads", () => {
     assert.deepEqual(await el.getContent({ offset: 2, limit: 5 }), { schema: 1 });
     assert.equal(sent[0].op, "host-content");
     assert.deepEqual(JSON.parse(sent[0].arg), { offset: 2, limit: 5 });
+    await el.getContent({ formatting: true });
+    assert.equal(JSON.parse(sent[1].arg).formatting, true);
   });
 });

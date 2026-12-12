@@ -157,6 +157,29 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     h.free();
   });
 
+  it("docx and pptx: formatting-only plans show in the preview", async () => {
+    // Catches: bold on a paragraph or a new shape fill previewing as "no change", so a host shows an empty review for a real edit.
+    const d = open(fixture("agent-generated/python-docx.docx"), "doc.docx");
+    const dk = createAgentKit(d, { format: "docx" });
+    const para = content(d).blocks.find((b) => b.type === "paragraph" && b.text === "Editable source text.");
+    const dp = await dk.preview([{ name: "set_run_formatting", arguments: { blockId: para.id, bold: true } }]);
+    assert.equal(dp.ok, true, JSON.stringify(dp.error));
+    const dc = dp.changes.find((c) => c.at === para.id);
+    assert.ok(dc, JSON.stringify(dp.changes));
+    assert.ok(dc.after.runs.every((r) => r.bold === true));
+    assert.equal(dc.after.text, dc.before.text);
+    d.free();
+    const pp = open(fixture("agent-generated/python-pptx.pptx"), "deck.pptx");
+    const pk = createAgentKit(pp, { format: "pptx" });
+    const shape = content(pp).slides[0].shapes.find((x) => x.text);
+    const p = await pk.preview([{ name: "set_shape_fill", arguments: { slideIndex: 0, elementId: shape.id, fillColor: "#FFF2CC" } }]);
+    assert.equal(p.ok, true, JSON.stringify(p.error));
+    const pc = p.changes.find((c) => c.at === `slide:0:${shape.id}`);
+    assert.ok(pc, JSON.stringify(p.changes));
+    assert.equal(String(pc.after.fill).toUpperCase(), "#FFF2CC");
+    pp.free();
+  });
+
   it("xlsx: preview reports the cell change and leaves the live workbook alone", async () => {
     // Catches: a dry run that edits the live document, or reports no change for a formula it would write.
     const h = open(fixture("agent-generated/openpyxl.xlsx"), "book.xlsx");

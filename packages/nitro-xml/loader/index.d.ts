@@ -231,11 +231,25 @@ export class WorkerDocument {
   whenEditReady(): Promise<void>;
 }
 
-/** `getContent()` options: page the docx blocks / pptx slides. */
-export type NitroContentOptions = { offset?: number; limit?: number };
+/** `getContent()` options: page the docx blocks / pptx slides; `formatting` adds runs with their formatting (docx, pptx). */
+export type NitroContentOptions = { offset?: number; limit?: number; formatting?: boolean };
+/** A text run as `getContent({ formatting: true })` reports it. docx gives the run's own (direct) formatting;
+ *  pptx gives it as painted, with inherited values resolved and `fontSize` in points. */
+export type NitroTextRun = {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean | string;
+  strike?: boolean;
+  fontSize?: number;
+  color?: string;
+  highlight?: string;
+  fontFamily?: string;
+  verticalAlign?: string;
+};
 /** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
 export type NitroDocxBlock =
-  | { type: "paragraph"; id: string; /** The `blockIndex` applyEdit takes for this paragraph. */ index: number; text: string; style?: string; listLevel?: number }
+  | { type: "paragraph"; id: string; /** The `blockIndex` applyEdit takes for this paragraph. */ index: number; text: string; style?: string; listLevel?: number; /** With `{ formatting: true }`. */ align?: string; /** With `{ formatting: true }`. */ runs?: NitroTextRun[] }
   | { type: "table"; id: string; /** The `blockIndex` applyEdit takes for this table. */ index: number; rows: string[][] }
   | { type: "image"; id: string; paragraphId: string; alt: string };
 export type NitroDocxContent = {
@@ -293,6 +307,12 @@ export type NitroPptxContent = {
       frame: { x: number; y: number; width: number; height: number };
       title: boolean;
       text: string;
+      /** With `{ formatting: true }`: the shape's own fill as `#RRGGBB`, `null` for no fill; absent when inherited. */
+      fill?: string | null;
+      /** With `{ formatting: true }`: the outline colour and width in px. */
+      line?: { color: string; width: number | null };
+      /** With `{ formatting: true }`: text by paragraph, as painted. */
+      paragraphs?: { align?: string; runs: NitroTextRun[] }[];
     }[];
     notes: string | null;
   }[];

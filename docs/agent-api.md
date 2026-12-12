@@ -78,7 +78,7 @@ if (userAccepts(p.changes)) await kit.apply(plan);
 
 `apply(calls)` runs the same preview first and touches the live document only if every call succeeds there, so a plan whose third step is invalid changes nothing. Pass `{ validate: false }` to skip the dry run (each call still rolls back whole on its own failure).
 
-The preview costs one save and one open of the document, so it is quick for normal files and grows with file size. In a spreadsheet, a cell's entry carries `numberFormat` and `style` (font, fill, borders, alignment) when it differs from the workbook default, so a formatting-only plan shows up too. In Word, new or changed comment threads appear as `comment:<id>`. Run formatting inside Word and PowerPoint text does not appear in `changes` yet.
+The preview costs one save and one open of the document, so it is quick for normal files and grows with file size. In a spreadsheet, a cell's entry carries `numberFormat` and `style` (font, fill, borders, alignment) when it differs from the workbook default, so a formatting-only plan shows up too. In Word, new or changed comment threads appear as `comment:<id>`. In Word and PowerPoint, paragraph and shape entries carry their runs with formatting (and pptx shapes their fill and outline), so bold, colour or a new fill shows too.
 
 ## Edit files from Claude or any MCP client
 

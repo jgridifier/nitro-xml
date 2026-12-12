@@ -249,7 +249,7 @@ async function getContent(el, opts) {
       throw nitroError("bad_argument", `getContent: ${k} must be a non-negative integer`);
     }
   }
-  return hostRead(el, "host-content", JSON.stringify({ offset: o.offset, limit: o.limit }));
+  return hostRead(el, "host-content", JSON.stringify(o.formatting ? { offset: o.offset, limit: o.limit, formatting: true } : { offset: o.offset, limit: o.limit }));
 }
 
 /** Values (and optionally formulas, number formats and cell styles) of any xlsx range, `Sheet!A1:F200` (#630).

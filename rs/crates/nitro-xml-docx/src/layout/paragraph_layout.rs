@@ -495,7 +495,9 @@ fn flush_paragraph_line(
         .is_some_and(|p| matches!(p.token, BreakToken::Space { .. }))
     {
         if let Some(PlacedToken {
-            token: BreakToken::Space { text, run_index, .. },
+            token: BreakToken::Space {
+                text, run_index, ..
+            },
             ..
         }) = rendered.pop()
         {
@@ -656,7 +658,9 @@ mod tests {
                     margin_left_px: 72.0,
                 },
                 columns: None,
-                blocks: vec![json!({ "kind": "paragraph", "id": "p0", "runs": [{ "text": text }] })],
+                blocks: vec![
+                    json!({ "kind": "paragraph", "id": "p0", "runs": [{ "text": text }] }),
+                ],
                 section_break: None,
                 vertical_align: None,
             }],
@@ -664,7 +668,11 @@ mod tests {
         let result = layout_document(&input, &create_fake_measurer());
         let mut lines = Vec::new();
         lines_of(&serde_json::to_value(&result).unwrap(), &mut lines);
-        assert!(lines.len() >= 3, "the paragraph must wrap: {} lines", lines.len());
+        assert!(
+            lines.len() >= 3,
+            "the paragraph must wrap: {} lines",
+            lines.len()
+        );
         let n = text.chars().count();
         let mut counted = 0usize;
         for (i, line) in lines.iter().enumerate() {
@@ -682,6 +690,9 @@ mod tests {
             }
             counted += painted + hidden;
         }
-        assert_eq!(counted, n, "painted plus hidden characters cover the paragraph");
+        assert_eq!(
+            counted, n,
+            "painted plus hidden characters cover the paragraph"
+        );
     }
 }

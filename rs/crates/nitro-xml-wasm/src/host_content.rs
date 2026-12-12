@@ -92,7 +92,7 @@ pub(crate) fn docx_content(
     let mut outline = Vec::new();
     let mut title: Option<String> = None;
     let mut out = Vec::new();
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         let id = str_of(block, "id");
         match str_of(block, "type") {
             "paragraph" => {
@@ -105,7 +105,8 @@ pub(crate) fn docx_content(
                         json!({ "id": id, "level": level, "text": text, "block": out.len() }),
                     );
                 }
-                let mut p = json!({ "type": "paragraph", "id": id, "text": text });
+                // `index` is the `blockIndex` that applyEdit takes, so an agent can address a block by id.
+                let mut p = json!({ "type": "paragraph", "id": id, "index": index, "text": text });
                 if let Some(s) = block.get("style").and_then(|v| v.as_str()) {
                     p["style"] = json!(s);
                 }
@@ -143,7 +144,7 @@ pub(crate) fn docx_content(
                             .collect::<Vec<_>>())
                     })
                     .collect();
-                out.push(json!({ "type": "table", "id": id, "rows": rows }));
+                out.push(json!({ "type": "table", "id": id, "index": index, "rows": rows }));
             }
             _ => {}
         }

@@ -161,6 +161,19 @@ Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some diff
 `unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
 `applyEdit: spec is not valid JSON: ...`.
 
+### Agents: `nitro-xml/agent`
+
+`createAgentKit(el)` turns these commands into MCP-style tools for an LLM, resolves addresses such as
+`Data!C2` or a paragraph's `blockId` to indexes, and previews a plan on a scratch copy (`kit.preview(calls)`
+returns the changed cells, blocks or shapes) before `kit.apply(calls)` touches the live document. It also
+works on a wasm `Handle` in Node. See [docs/agent-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/agent-api.md).
+
+```js
+import { createAgentKit } from "nitro-xml/agent";
+const kit = createAgentKit(viewer);
+const preview = await kit.preview([{ name: "set_cell_input", arguments: { cell: "Data!C10", text: "=SUM(C2:C9)" } }]);
+```
+
 ## Styling
 
 `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>` style themselves inside an

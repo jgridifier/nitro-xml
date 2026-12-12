@@ -235,8 +235,8 @@ export class WorkerDocument {
 export type NitroContentOptions = { offset?: number; limit?: number };
 /** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
 export type NitroDocxBlock =
-  | { type: "paragraph"; id: string; text: string; style?: string; listLevel?: number }
-  | { type: "table"; id: string; rows: string[][] }
+  | { type: "paragraph"; id: string; /** The `blockIndex` applyEdit takes for this paragraph. */ index: number; text: string; style?: string; listLevel?: number }
+  | { type: "table"; id: string; /** The `blockIndex` applyEdit takes for this table. */ index: number; rows: string[][] }
   | { type: "image"; id: string; paragraphId: string; alt: string };
 export type NitroDocxContent = {
   schema: 1;

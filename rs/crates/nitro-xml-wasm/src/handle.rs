@@ -3085,7 +3085,8 @@ impl Handle {
         Ok(payload.to_string())
     }
 
-    /// Toggle a character format on the selected range and repaint (#523).
+    /// Toggle a character format on the selected range, or apply a paragraph style to every selected
+    /// paragraph (#928), and repaint (#523).
     /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
     fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
         if self.docx.is_none() || self.editor.read_only() {
@@ -3112,11 +3113,12 @@ impl Handle {
         let Some(docx) = self.docx.as_mut() else {
             return Ok("{}".into());
         };
-        let k = docx.format_range(
-            cmd,
-            (parts[0], nums[0], nums[1]),
-            (parts[3], nums[2], nums[3]),
-        );
+        let (start, end) = ((parts[0], nums[0], nums[1]), (parts[3], nums[2], nums[3]));
+        let k = match docx.format_range(cmd, start, end) {
+            Some(k) => Some(k),
+            // Paragraph styles go to every selected paragraph (#928).
+            None => docx.style_range(cmd, start, end).map_err(docx_edit_error)?,
+        };
         if k.is_none() {
             return Ok("{}".into());
         }

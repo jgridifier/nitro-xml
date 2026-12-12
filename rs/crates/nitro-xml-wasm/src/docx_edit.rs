@@ -1121,6 +1121,73 @@ impl DocxState {
         self.caret_json()
     }
 
+    /// Apply a paragraph style to every paragraph the selection touches, as one undo step (#928).
+    /// `cmd` is `home.style-apply=<styleId>` or one of the fixed `home.style-*` buttons. Returns the
+    /// caret JSON; `Ok(None)` when `cmd` is not a style command or the selection is not modelled;
+    /// `Err` for a style the document does not define.
+    pub fn style_range(
+        &mut self,
+        cmd: &str,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+    ) -> Result<Option<serde_json::Value>, String> {
+        let style_id = match cmd.strip_prefix("home.style-apply=") {
+            Some(id) => id,
+            None => match canonical_command(cmd) {
+                "style-normal" => "Normal",
+                "style-title" => "Title",
+                "style-heading-1" => "Heading1",
+                "style-heading-2" => "Heading2",
+                "style-heading-3" => "Heading3",
+                _ => return Ok(None),
+            },
+        };
+        let Some((bi1, _)) = self.view_to_block(start.0, start.1, start.2) else {
+            return Ok(None);
+        };
+        let Some((bi2, _)) = self.view_to_block(end.0, end.1, end.2) else {
+            return Ok(None);
+        };
+        let (bi_from, bi_to) = (bi1.min(bi2), bi1.max(bi2));
+        self.typing = None;
+        let Some(edit) = self.edit.as_mut() else {
+            return Ok(None);
+        };
+        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
+            return Ok(None); // a selection ending in a table cell: not modelled
+        }
+        // The gallery checks its own id; the fixed buttons predate the check and keep their behaviour.
+        if cmd.starts_with("home.style-apply=")
+            && !nitro_xml_docx::paragraph_style_defined(
+                edit.session.host.paragraph_styles.as_ref(),
+                style_id,
+            )
+        {
+            return Err(format!(
+                "paragraph style \"{style_id}\" is not defined in this document"
+            ));
+        }
+        let targets: Vec<usize> = (bi_from..=bi_to)
+            .filter(|&bi| {
+                edit.session.host.block_at(bi).is_some_and(|b| {
+                    b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
+                        && b.get("style").and_then(|v| v.as_str()) != Some(style_id)
+                })
+            })
+            .collect();
+        if !targets.is_empty() {
+            edit.session
+                .batch(format!("style {style_id}"), |host: &mut DocxHost| {
+                    for &bi in &targets {
+                        nitro_xml_docx::edit::format::set_paragraph_style(host, bi, style_id)?;
+                    }
+                    Ok(())
+                })
+                .map_err(edit_err)?;
+        }
+        Ok(self.caret_json())
+    }
+
     /// Delete the selected range and insert `key`, atomically as a single undo step (#561).
     /// Returns the new caret JSON, or None on failure.
     pub fn delete_range_and_type(
@@ -2301,6 +2368,70 @@ mod tests {
         assert_eq!(style_attr(&state), "Heading1");
         state.set_caret(1, 0);
         assert_eq!(style_attr(&state), "Normal");
+    }
+
+    #[test]
+    fn catches_style_apply_changing_only_the_caret_paragraph_of_a_multi_paragraph_selection() {
+        // Catches: #928 — picking a style with several paragraphs selected restyled only the caret's
+        // paragraph (Word restyles every paragraph the selection touches), or took more than one undo step.
+        let (bytes, mut state) = paged_state();
+        let host = &state.edit.as_ref().unwrap().session.host;
+        let paras: Vec<usize> = (0..host.blocks.len())
+            .filter(|&i| host.blocks[i]["type"] == "paragraph")
+            .take(3)
+            .collect();
+        assert_eq!(paras.len(), 3, "paged.docx has three paragraphs");
+        let id = |i: usize| host.blocks[i]["id"].as_str().unwrap().to_owned();
+        let len = |i: usize| paragraph_text(&host.blocks[i]).chars().count();
+        let (first, third) = (paras[0], paras[2]);
+        let (id0, n0, id2, n2) = (id(first), len(first), id(third), len(third));
+        let style = |state: &DocxState, i: usize| {
+            state.edit.as_ref().unwrap().session.host.blocks[i]["style"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        };
+        // Selection from inside the first paragraph to the start of the third.
+        let (a, b) = ((id0.as_str(), n0.min(2), n0), (id2.as_str(), 0, n2));
+        let err = state
+            .style_range("home.style-apply=NoSuchStyle", a, b)
+            .unwrap_err();
+        assert!(err.contains("NoSuchStyle"), "{err}");
+        assert_eq!(done_len(&state), 0);
+
+        assert!(state
+            .style_range("home.style-apply=Quote", a, b)
+            .expect("apply")
+            .is_some());
+        for &i in &paras {
+            assert_eq!(style(&state, i), "Quote", "paragraph {i}");
+        }
+        assert_eq!(done_len(&state), 1, "one undo step");
+        // A fixed button takes the same path.
+        assert!(state
+            .style_range("home.style-heading-2", b, a)
+            .expect("heading 2")
+            .is_some());
+        for &i in &paras {
+            assert_eq!(style(&state, i), "Heading2", "paragraph {i}");
+        }
+        // Not a style command: left to the caret path.
+        assert!(state
+            .style_range("home.bold", a, b)
+            .expect("bold")
+            .is_none());
+
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut reopened = DocxState::open(&saved).expect("reopen");
+        reopened.ensure_edit(&saved).expect("ensure_edit");
+        for &i in &paras {
+            assert_eq!(style(&reopened, i), "Heading2", "saved paragraph {i}");
+        }
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        for &i in &paras {
+            assert_ne!(style(&state, i), "Quote", "undone paragraph {i}");
+        }
     }
 
     fn paged_state() -> (Vec<u8>, DocxState) {

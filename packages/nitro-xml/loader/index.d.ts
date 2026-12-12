@@ -137,7 +137,7 @@ export function packLayoutReqs(
  */
 export interface XlsxCellInputEdit { command: "setCellInput"; sheet: number; row: number; col: number; /** Typed as in the formula bar: `=SUM(A1:A3)`, `42`, `hello`. */ text: string }
 export interface XlsxCellValueEdit { command: "setCellValue"; sheet: number; row: number; col: number; value: string | number | boolean | null }
-export interface XlsxApplyStyleEdit { command: "applyStyle"; sheet: number; /** A1 range, e.g. `A1:C3`. */ range: string; /** Style patch, e.g. `{ bold: true }`. */ patch: Record<string, unknown> }
+export interface XlsxApplyStyleEdit { command: "applyStyle"; sheet: number; /** A1 range, e.g. `A1:C3`. */ range: string; /** Style patch, e.g. `{ font: { bold: true }, fill: … }`. Font and alignment keys may also sit at the top (`{ bold: true, horizontal: "center" }`); a key under `font`/`alignment` wins. */ patch: Record<string, unknown> }
 export interface XlsxApplyCellStyleEdit { command: "applyCellStyle"; sheet: number; range: string; /** Named cell style. */ name: string }
 export interface XlsxAddSheetEdit { command: "addSheet"; name?: string; at?: number }
 export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; name: string }

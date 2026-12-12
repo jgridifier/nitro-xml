@@ -1002,17 +1002,16 @@ impl<'a> ParseState<'a> {
         } else {
             runs
         };
-        let mut paragraph = json!({
-            "type": "paragraph",
-            "id": id,
-            "runs": runs,
-        });
+        // Built by moving `runs` in: `json!` would serialise (deep-copy) them and drop the original.
+        let mut paragraph = crate::json_util::object([
+            ("type", Value::from("paragraph")),
+            ("id", Value::from(id)),
+            ("runs", Value::Array(runs)),
+        ]);
         if let Some(obj) = paragraph.as_object_mut() {
             let direct = crate::styles::parse_direct_paragraph_formatting(props);
-            if let Some(d) = direct.as_object() {
-                for (k, v) in d {
-                    obj.insert(k.clone(), v.clone());
-                }
+            if let Value::Object(d) = direct {
+                obj.extend(d);
             }
             if let Some(style) = get_w(first_w(props, "pStyle"), "val") {
                 obj.insert("style".into(), json!(style));
@@ -1244,7 +1243,10 @@ fn resolve_slots(
         };
         slots.insert(
             ref_item.slot.clone(),
-            json!({ "blocks": blocks, "partName": path }),
+            crate::json_util::object([
+                ("blocks", Value::Array(blocks)),
+                ("partName", Value::from(path)),
+            ]),
         );
     }
     if slots.is_empty() {

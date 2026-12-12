@@ -570,12 +570,35 @@ impl Handle {
             }
             JsValue::from(error)
         })?;
+        // Office's "Strict Open XML" Save As type: read it as Transitional, which every format
+        // crate understands; saving then writes Transitional, which Office opens as usual (#882).
+        let strict = match nitro_xml::opc::opc::strict::strict_to_transitional(&self.bytes) {
+            Ok(Some(transitional)) => {
+                self.bytes = std::sync::Arc::<[u8]>::from(transitional);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "open_failed",
+                    format!("Strict Open XML package could not be read: {e}"),
+                )))
+            }
+        };
         nitro_xml::opc::opc::limits::take_notes();
         nitro_xml::opc::opc::repair::take_notes();
         self.repair_scanned = false;
         self.repair_late = false;
         self.open_by_name(name)?;
         self.repair_after_open(name)?;
+        if strict {
+            let message = "This file is Strict Open XML. It opened as Transitional Open XML, and saving writes Transitional.".to_owned();
+            self.shell
+                .diagnostics
+                .ingest_warning("strict_converted", &message, None);
+            self.warnings
+                .push(Warning::new("strict_converted".into(), message, None));
+        }
         // A host limit made a format crate load less than the file holds: say so.
         self.drain_limit_notes();
         Ok(())

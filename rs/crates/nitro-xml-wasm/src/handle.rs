@@ -2855,7 +2855,17 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            docx.apply_raw_edit(spec).map_err(docx_edit_error)?
+            // Refreshes the view itself, so an edit the writer cannot save is taken back whole (#1343).
+            let effect = docx
+                .apply_raw_edit_and_refresh(spec, &self.bytes)
+                .map_err(docx_edit_error)?;
+            if !matches!(effect, crate::office_edit::OfficeEffect::Save) {
+                self.sync_office_tabs();
+                process_frame(self);
+            }
+            self.shell.touch_chrome_rest();
+            let save = matches!(effect, crate::office_edit::OfficeEffect::Save);
+            return Ok(self.chrome_payload(save));
         } else {
             return Err(JsValue::from(OoxmlError::with_code(
                 "no_document",

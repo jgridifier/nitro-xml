@@ -212,3 +212,30 @@ async function extensionApi(x: NitroXlsxElement, d: NitroDocxElement): Promise<v
   void [on, v, one];
 }
 void extensionApi;
+
+// Shared storage (#698): the host's own PUT, the conflict event and the merge.
+async function coEditing(x: NitroXlsxElement): Promise<void> {
+  await x.loadUrl("/book.xlsx", { versionTag: "\"v1\"" });
+  const tag: string | null = x.versionTag;
+  x.conflictPrefer = "mine";
+  // @ts-expect-error only theirs or mine
+  x.conflictPrefer = "newest";
+  const saved = await x.saveVersion((bytes, info) =>
+    fetch("/book.xlsx", { method: "PUT", body: new Blob([bytes.slice()]), headers: info.versionTag ? { "If-Match": info.versionTag } : {} }),
+  );
+  const next: string | null = saved.versionTag;
+  await x.saveVersion(() => ({ versionTag: "\"v3\"" }));
+  x.addEventListener("nitro-conflict", (e) => {
+    const mine: Uint8Array = e.detail.mine;
+    const stale: string | null = e.detail.versionTag;
+    void [mine, stale];
+  });
+  x.addEventListener("nitro-merge", (e) => {
+    const n: number = e.detail.conflictCount;
+    void n;
+  });
+  const report = await x.mergeRemote(new Uint8Array(0), { versionTag: "\"v4\"", prefer: "theirs" });
+  const kept: "merged" | "theirs" | "mine" = report.result;
+  void [tag, next, kept];
+}
+void coEditing;

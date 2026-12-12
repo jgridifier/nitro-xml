@@ -763,6 +763,9 @@ export interface NitroOpenOptions {
   headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
   /** URL sources only: replaces `fetch` for every request. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** The storage version (ETag) these bytes came from, sent back by `saveVersion` (#698).
+   *  `loadUrl` reads the response's `ETag` header when this is not given. */
+  versionTag?: string | null;
 }
 /** One entry in the `el.commands` snapshot. */
 export interface NitroCommandEntry {
@@ -820,6 +823,22 @@ export interface NitroSlideShowDetail {
 }
 /** Bubbles and is composed. */
 export type NitroSlideShowEvent = CustomEvent<NitroSlideShowDetail>;
+/** What the host's storage call answered: a fetch `Response`, or a plain object. */
+export type NitroStorageAnswer =
+  | Response
+  | { ok?: boolean; status?: number; versionTag?: string | null; conflict?: boolean }
+  | void;
+/** `nitro-conflict` detail: the save found a newer copy in storage. Fetch it, then `mergeRemote`. */
+export interface NitroConflictDetail {
+  /** The tag this copy was opened or last saved with. */
+  versionTag: string | null;
+  name: string;
+  status: number;
+  /** The bytes that were refused, with every unsaved edit. */
+  mine: Uint8Array;
+}
+export type NitroConflictEvent = CustomEvent<NitroConflictDetail>;
+export type NitroMergeEvent = CustomEvent<NitroMergeReport>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -864,6 +883,31 @@ export type NitroValidationEvent = CustomEvent<NitroValidationDetail>;
 export class ShellViewerElement extends ViewerElement {
   /** Save using the opened filename and OOXML MIME type. Pending-input semantics match save(). */
   saveAs(): Promise<NitroSaveResult>;
+  /** Storage version (ETag) of the copy on screen: from the open, or from the last `saveVersion`/`mergeRemote` (#698). */
+  readonly versionTag: string | null;
+  /** Which side wins a cell both sides changed when `mergeRemote` runs (`conflict-prefer` attribute).
+   *  Default `"theirs"`: the copy in storage wins. */
+  conflictPrefer: "theirs" | "mine";
+  /**
+   * Save through the host's own storage call (docs/co-editing.md). `put` writes `bytes` with
+   * `versionTag` as a precondition (`If-Match`) and answers with the fetch `Response` or
+   * `{ ok?, status?, versionTag?, conflict? }`. Success keeps the new tag (from `versionTag` or the
+   * `ETag` header), clears `dirty` and fires `nitro-save`. A 409/412 or `conflict: true` fires
+   * `nitro-conflict` and rejects with code `save_conflict`, leaving the edits unsaved; any other
+   * failure rejects with `save_failed`. Sign-in, retries and locks stay with the host.
+   */
+  saveVersion(
+    put: (bytes: Uint8Array, info: { versionTag: string | null; name: string }) => Promise<NitroStorageAnswer> | NitroStorageAnswer,
+  ): Promise<{ bytes: Uint8Array; versionTag: string | null }>;
+  /**
+   * Merge the newer copy from storage into the open workbook (Excel only; `merge_unsupported`
+   * otherwise), show the result where the reader was, and leave the merged edits unsaved for the next
+   * `saveVersion`. `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report.
+   */
+  mergeRemote(
+    theirs: ArrayBuffer | Uint8Array,
+    opts?: { versionTag?: string | null; prefer?: "theirs" | "mine" },
+  ): Promise<NitroMergeReport>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
@@ -1200,6 +1244,8 @@ declare global {
     "nitro-change": NitroChangeEvent;
     "nitro-mode": NitroModeEvent;
     "nitro-save": NitroSaveEvent;
+    "nitro-conflict": NitroConflictEvent;
+    "nitro-merge": NitroMergeEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
     "nitro-validation": NitroValidationEvent;

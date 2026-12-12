@@ -49,6 +49,8 @@ const SHARED = {
   'element:_emb': { owner: 'lazy/embedded/index.js', writers: [{ file: 'lazy/view/index.js', why: 'mode=view mounts into the same slot; the two modes are mutually exclusive' }] },
   'element:_tabFree': { owner: 'lazy/shell-bind.js', writers: [{ file: 'lazy/input-proxy.js', why: 'clears the one-shot Tab pass-through' }] },
   'element:_nxFreshBox': { owner: 'lazy/ribbon/place.js', writers: [{ file: 'lazy/pptx-caret.js', why: 'consumes the flag once the box has text' }] },
+  'element:_versionTag': { owner: 'lazy/cosave.js', writers: [{ file: 'lazy/load-url.js', why: 'each opened document starts from its own storage version (#698)' }] },
+  'element:_mergeBase': { owner: 'lazy/cosave.js', writers: [{ file: 'lazy/load-url.js', why: 'each opened document is its own merge base (#698)' }] },
   'element:_pg': { owner: 'lazy/states.js', writers: [{ file: 'lazy/view/states.js', why: 'view-mode loading state, called from states.js' }] },
   'wdoc:_viewerReloadAttempted': { owner: 'worker-host.js', writers: [{ file: 'lazy/recovery.js', why: 'recovery state machine' }] },
   'wdoc:_editRecoveryAttempted': { owner: 'worker-host.js', writers: [{ file: 'lazy/recovery.js', why: 'recovery state machine' }] },

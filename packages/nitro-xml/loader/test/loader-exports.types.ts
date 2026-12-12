@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT
+// Catches: #531 — loader exports were typed `(...args: unknown[]) => unknown`, so a
+// consumer got no IntelliSense and no compile error for a wrong argument or a misread
+// return value. Run: `npm run test:types`. The @ts-expect-error lines FAIL on the old
+// declarations (anything was accepted), and the typed reads fail on `unknown` returns.
+import {
+  Op,
+  EventKind,
+  applyCommandBuffer,
+  cssColor,
+  encodeEventBatch,
+  createEventCoalescer,
+  flushMeasureBatch,
+  flushLayoutReadBatch,
+  packLayoutReqs,
+  createJournal,
+  applyFontSourceToHandle,
+  setDefaultFontSource,
+  getDefaultFontSource,
+  type NitroFontSource,
+} from "nitro-xml/loader";
+
+const fill: 1 = Op.FillRect;
+const keyboard: 4 = EventKind.Keyboard;
+
+const r = applyCommandBuffer(new Uint8Array([1]), { root: null });
+const applied: number = r.ops;
+const err: string | undefined = r.error;
+// @ts-expect-error the bytes must be a Uint8Array
+applyCommandBuffer("bytes", {});
+
+const color: string = cssColor(0xff112233);
+// @ts-expect-error cssColor takes one ARGB number
+cssColor("#112233");
+
+const batch: Uint8Array = encodeEventBatch([
+  { kind: 6, time_ms: 0, width: 800, height: 600, dpr: 2 },
+  { kind: 4, time_ms: 1, key_id: 1, code_id: 0, type: 0, shiftKey: true },
+]);
+// @ts-expect-error a resize event needs width, height and dpr
+encodeEventBatch([{ kind: 6, time_ms: 0 }]);
+
+const c = createEventCoalescer((b) => void b.byteLength);
+c.push({ kind: 3, time_ms: 0, x: 1, y: 2, dx: 0, dy: 10 });
+const sent: Uint8Array | null = c.flushNow();
+const queued: number = c.length;
+
+const measured: number = flushMeasureBatch(
+  { measureCount: 0, resolve: () => "", setMeasureResults: () => {} },
+  null,
+);
+const read: number = flushLayoutReadBatch({ layoutCount: 0, setLayoutResults: () => {} }, new Map());
+const reqs = packLayoutReqs([1], [1], [0], 3);
+const firstNode: number = reqs[0].nodeId;
+
+const j = createJournal(new Uint8Array([80, 75]));
+j.append({ op: "setCellInput" });
+const snap = j.snapshot();
+const orig: Uint8Array = snap.originalBytes;
+const rec = await j.recover({ openFresh: (b) => ({ bytes: b }), applyOps: () => {} });
+if (rec.ok) {
+  const bytes: Uint8Array = rec.session.bytes;
+  void bytes;
+}
+
+setDefaultFontSource("page");
+const fs: NitroFontSource | undefined = getDefaultFontSource();
+applyFontSourceToHandle({ setFontSource: () => {} }, false);
+// @ts-expect-error the handle must have setFontSource
+applyFontSourceToHandle({}, false);
+
+void [fill, keyboard, applied, err, color, batch, sent, queued, measured, read, firstNode, orig, fs];

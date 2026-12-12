@@ -5,6 +5,8 @@ Give an AI agent the document as a set of tools. The kit turns Nitro's edit comm
 
 It sits on the same `applyEdit` commands the ribbon uses ([`edits/schema.json`](../edits/schema.json)), so an agent's edit is a normal edit: undoable, marks the document dirty, saved like any other. Nothing new loads with the viewer; the kit is a separate import.
 
+Try it in the [agent playground](https://jgridifier.github.io/nitro-xml/demo/agent-playground.html): pick a tool, preview the change, apply it.
+
 ```js
 import { createAgentKit } from "nitro-xml/agent";
 

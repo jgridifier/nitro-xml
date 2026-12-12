@@ -39,7 +39,7 @@ Every format has three reads, then one tool per edit command:
 | Tool | What it returns |
 | --- | --- |
 | `get_content` | The document as data ([getContent](../packages/nitro-xml/README.md#host-api)): docx blocks with ids, style and text (tables as rows); pptx slides with shape ids, text and notes; xlsx sheets with used ranges. |
-| `get_range` | xlsx only: values, and optionally formulas and number formats, of `Sheet1!A1:F20`. |
+| `get_range` | xlsx only: values, and optionally formulas, number formats and styles, of `Sheet1!A1:F20`. Styles come in the shape `apply_style` takes, so an agent can read a header's look and copy it. |
 | `find_text` | Case-insensitive search that returns addresses: xlsx cells (`Data!B3`), docx block ids (and table row and column), pptx slide index and shape id. |
 
 Edit tools are the `applyEdit` commands in snake case: `set_cell_input`, `apply_style`, `insert_rows`, `set_paragraph_text`, `set_table_cell_text`, `add_comment`, `set_shape_text`, `add_slide`, and so on. Each one's `inputSchema` lists its arguments; indexes are 0-based.
@@ -78,7 +78,7 @@ if (userAccepts(p.changes)) await kit.apply(plan);
 
 `apply(calls)` runs the same preview first and touches the live document only if every call succeeds there, so a plan whose third step is invalid changes nothing. Pass `{ validate: false }` to skip the dry run (each call still rolls back whole on its own failure).
 
-The preview costs one save and one open of the document, so it is quick for normal files and grows with file size. Formatting-only changes that `get_content` does not show (a fill colour, a font) apply normally but do not appear in `changes` yet.
+The preview costs one save and one open of the document, so it is quick for normal files and grows with file size. In a spreadsheet, a cell's entry carries `numberFormat` and `style` (font, fill, borders, alignment) when it differs from the workbook default, so a formatting-only plan shows up too. In Word, new or changed comment threads appear as `comment:<id>`. Run formatting inside Word and PowerPoint text does not appear in `changes` yet.
 
 ## Edit files from Claude or any MCP client
 

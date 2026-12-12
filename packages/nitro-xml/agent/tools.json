@@ -25,7 +25,7 @@
       "name": "get_range",
       "format": "xlsx",
       "read": "range",
-      "description": "Read values (and optionally formulas and number formats) of an xlsx range such as 'Sheet1!A1:F20'.",
+      "description": "Read values (and optionally formulas, number formats and styles) of an xlsx range such as 'Sheet1!A1:F20'. With styles, each cell gets an index into styleTable, whose entries have the same shape apply_style takes as patch.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -39,6 +39,9 @@
             "type": "boolean"
           },
           "formats": {
+            "type": "boolean"
+          },
+          "styles": {
             "type": "boolean"
           }
         }
@@ -168,7 +171,7 @@
       "name": "apply_style",
       "format": "xlsx",
       "command": "applyStyle",
-      "description": "Format a range. `patch` is nested like Excel's style parts, e.g. { font: { bold: true, color: { rgb: 'FFC00000' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FFFFF2CC' } }, numFmt: '0.00%', alignment: { horizontal: 'center', wrapText: true } }. Colours are ARGB hex. Keys not listed are refused. `range` may carry the sheet: 'Sheet1!A1:C3'.",
+      "description": "Format a range. `patch` is nested like Excel's style parts, e.g. { font: { bold: true, color: { rgb: 'FFC00000' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FFFFF2CC' } }, numFmt: '0.00%', alignment: { horizontal: 'center', wrapText: true } }. Colours are ARGB hex ({ rgb }) or theme colours ({ theme, tint }). get_range with styles returns this same shape, so a look can be copied. Keys not listed are refused. `range` may carry the sheet: 'Sheet1!A1:C3'.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -203,10 +206,7 @@
                   },
                   "underline": {
                     "type": "string",
-                    "enum": [
-                      "single",
-                      "double"
-                    ]
+                    "description": "single, double, singleAccounting, doubleAccounting or none"
                   },
                   "strike": {
                     "type": "boolean"
@@ -220,42 +220,142 @@
                   },
                   "color": {
                     "type": "object",
-                    "required": [
-                      "rgb"
-                    ],
+                    "additionalProperties": false,
+                    "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
                     "properties": {
                       "rgb": {
                         "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{8}$",
-                        "description": "ARGB hex, e.g. FF1F4E79"
+                        "pattern": "^[0-9A-Fa-f]{8}$"
+                      },
+                      "theme": {
+                        "type": "number"
+                      },
+                      "tint": {
+                        "type": "number"
+                      },
+                      "indexed": {
+                        "type": "number"
+                      },
+                      "auto": {
+                        "type": "boolean"
                       }
                     }
+                  },
+                  "vertAlign": {
+                    "type": "string",
+                    "enum": [
+                      "superscript",
+                      "subscript",
+                      "baseline"
+                    ]
+                  },
+                  "family": {
+                    "type": "number"
+                  },
+                  "scheme": {
+                    "type": "string"
                   }
                 }
               },
               "fill": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                   "type": {
-                    "const": "pattern"
+                    "type": "string",
+                    "enum": [
+                      "pattern",
+                      "gradient"
+                    ]
                   },
                   "pattern": {
                     "type": "string",
-                    "enum": [
-                      "solid",
-                      "none"
-                    ]
+                    "description": "solid, none, gray125, darkGrid, ..."
                   },
                   "fgColor": {
                     "type": "object",
-                    "required": [
-                      "rgb"
-                    ],
+                    "additionalProperties": false,
+                    "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
                     "properties": {
                       "rgb": {
                         "type": "string",
-                        "pattern": "^[0-9A-Fa-f]{8}$",
-                        "description": "ARGB hex, e.g. FF1F4E79"
+                        "pattern": "^[0-9A-Fa-f]{8}$"
+                      },
+                      "theme": {
+                        "type": "number"
+                      },
+                      "tint": {
+                        "type": "number"
+                      },
+                      "indexed": {
+                        "type": "number"
+                      },
+                      "auto": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  "bgColor": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
+                    "properties": {
+                      "rgb": {
+                        "type": "string",
+                        "pattern": "^[0-9A-Fa-f]{8}$"
+                      },
+                      "theme": {
+                        "type": "number"
+                      },
+                      "tint": {
+                        "type": "number"
+                      },
+                      "indexed": {
+                        "type": "number"
+                      },
+                      "auto": {
+                        "type": "boolean"
+                      }
+                    }
+                  },
+                  "gradient": {
+                    "type": "string"
+                  },
+                  "degree": {
+                    "type": "number"
+                  },
+                  "stops": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "position": {
+                          "type": "number"
+                        },
+                        "color": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
+                          "properties": {
+                            "rgb": {
+                              "type": "string",
+                              "pattern": "^[0-9A-Fa-f]{8}$"
+                            },
+                            "theme": {
+                              "type": "number"
+                            },
+                            "tint": {
+                              "type": "number"
+                            },
+                            "indexed": {
+                              "type": "number"
+                            },
+                            "auto": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
                       }
                     }
                   }
@@ -267,32 +367,35 @@
                 "properties": {
                   "left": {
                     "type": "object",
+                    "additionalProperties": false,
                     "required": [
                       "style"
                     ],
                     "properties": {
                       "style": {
                         "type": "string",
-                        "enum": [
-                          "thin",
-                          "medium",
-                          "thick",
-                          "dashed",
-                          "dotted",
-                          "double",
-                          "hair"
-                        ]
+                        "description": "thin, medium, thick, dashed, dotted, double, hair, mediumDashed, dashDot, ..."
                       },
                       "color": {
                         "type": "object",
-                        "required": [
-                          "rgb"
-                        ],
+                        "additionalProperties": false,
+                        "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
                         "properties": {
                           "rgb": {
                             "type": "string",
-                            "pattern": "^[0-9A-Fa-f]{8}$",
-                            "description": "ARGB hex, e.g. FF1F4E79"
+                            "pattern": "^[0-9A-Fa-f]{8}$"
+                          },
+                          "theme": {
+                            "type": "number"
+                          },
+                          "tint": {
+                            "type": "number"
+                          },
+                          "indexed": {
+                            "type": "number"
+                          },
+                          "auto": {
+                            "type": "boolean"
                           }
                         }
                       }
@@ -300,32 +403,35 @@
                   },
                   "right": {
                     "type": "object",
+                    "additionalProperties": false,
                     "required": [
                       "style"
                     ],
                     "properties": {
                       "style": {
                         "type": "string",
-                        "enum": [
-                          "thin",
-                          "medium",
-                          "thick",
-                          "dashed",
-                          "dotted",
-                          "double",
-                          "hair"
-                        ]
+                        "description": "thin, medium, thick, dashed, dotted, double, hair, mediumDashed, dashDot, ..."
                       },
                       "color": {
                         "type": "object",
-                        "required": [
-                          "rgb"
-                        ],
+                        "additionalProperties": false,
+                        "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
                         "properties": {
                           "rgb": {
                             "type": "string",
-                            "pattern": "^[0-9A-Fa-f]{8}$",
-                            "description": "ARGB hex, e.g. FF1F4E79"
+                            "pattern": "^[0-9A-Fa-f]{8}$"
+                          },
+                          "theme": {
+                            "type": "number"
+                          },
+                          "tint": {
+                            "type": "number"
+                          },
+                          "indexed": {
+                            "type": "number"
+                          },
+                          "auto": {
+                            "type": "boolean"
                           }
                         }
                       }
@@ -333,32 +439,35 @@
                   },
                   "top": {
                     "type": "object",
+                    "additionalProperties": false,
                     "required": [
                       "style"
                     ],
                     "properties": {
                       "style": {
                         "type": "string",
-                        "enum": [
-                          "thin",
-                          "medium",
-                          "thick",
-                          "dashed",
-                          "dotted",
-                          "double",
-                          "hair"
-                        ]
+                        "description": "thin, medium, thick, dashed, dotted, double, hair, mediumDashed, dashDot, ..."
                       },
                       "color": {
                         "type": "object",
-                        "required": [
-                          "rgb"
-                        ],
+                        "additionalProperties": false,
+                        "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
                         "properties": {
                           "rgb": {
                             "type": "string",
-                            "pattern": "^[0-9A-Fa-f]{8}$",
-                            "description": "ARGB hex, e.g. FF1F4E79"
+                            "pattern": "^[0-9A-Fa-f]{8}$"
+                          },
+                          "theme": {
+                            "type": "number"
+                          },
+                          "tint": {
+                            "type": "number"
+                          },
+                          "indexed": {
+                            "type": "number"
+                          },
+                          "auto": {
+                            "type": "boolean"
                           }
                         }
                       }
@@ -366,36 +475,81 @@
                   },
                   "bottom": {
                     "type": "object",
+                    "additionalProperties": false,
                     "required": [
                       "style"
                     ],
                     "properties": {
                       "style": {
                         "type": "string",
-                        "enum": [
-                          "thin",
-                          "medium",
-                          "thick",
-                          "dashed",
-                          "dotted",
-                          "double",
-                          "hair"
-                        ]
+                        "description": "thin, medium, thick, dashed, dotted, double, hair, mediumDashed, dashDot, ..."
                       },
                       "color": {
                         "type": "object",
-                        "required": [
-                          "rgb"
-                        ],
+                        "additionalProperties": false,
+                        "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
                         "properties": {
                           "rgb": {
                             "type": "string",
-                            "pattern": "^[0-9A-Fa-f]{8}$",
-                            "description": "ARGB hex, e.g. FF1F4E79"
+                            "pattern": "^[0-9A-Fa-f]{8}$"
+                          },
+                          "theme": {
+                            "type": "number"
+                          },
+                          "tint": {
+                            "type": "number"
+                          },
+                          "indexed": {
+                            "type": "number"
+                          },
+                          "auto": {
+                            "type": "boolean"
                           }
                         }
                       }
                     }
+                  },
+                  "diagonal": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "style"
+                    ],
+                    "properties": {
+                      "style": {
+                        "type": "string",
+                        "description": "thin, medium, thick, dashed, dotted, double, hair, mediumDashed, dashDot, ..."
+                      },
+                      "color": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }",
+                        "properties": {
+                          "rgb": {
+                            "type": "string",
+                            "pattern": "^[0-9A-Fa-f]{8}$"
+                          },
+                          "theme": {
+                            "type": "number"
+                          },
+                          "tint": {
+                            "type": "number"
+                          },
+                          "indexed": {
+                            "type": "number"
+                          },
+                          "auto": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "diagonalUp": {
+                    "type": "boolean"
+                  },
+                  "diagonalDown": {
+                    "type": "boolean"
                   }
                 }
               },
@@ -409,24 +563,16 @@
                 "properties": {
                   "horizontal": {
                     "type": "string",
-                    "enum": [
-                      "general",
-                      "left",
-                      "center",
-                      "right",
-                      "fill",
-                      "justify"
-                    ]
+                    "description": "general, left, center, right, fill, justify, centerContinuous, distributed"
                   },
                   "vertical": {
                     "type": "string",
-                    "enum": [
-                      "top",
-                      "center",
-                      "bottom"
-                    ]
+                    "description": "top, center, bottom, justify, distributed"
                   },
                   "wrapText": {
+                    "type": "boolean"
+                  },
+                  "shrinkToFit": {
                     "type": "boolean"
                   },
                   "indent": {
@@ -434,8 +580,32 @@
                   },
                   "textRotation": {
                     "type": "number"
+                  },
+                  "readingOrder": {
+                    "type": "number"
                   }
                 }
+              },
+              "protection": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "hidden": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "cellStyleName": {
+                "type": "string"
+              },
+              "quotePrefix": {
+                "type": "boolean"
+              },
+              "pivotButton": {
+                "type": "boolean"
               }
             }
           }

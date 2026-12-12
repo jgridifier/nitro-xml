@@ -306,7 +306,17 @@ export type NitroXlsxContent = {
   sheets: { name: string; index: number; hidden: boolean; usedRange: string | null }[];
 };
 export type NitroContent = NitroDocxContent | NitroPptxContent | NitroXlsxContent;
-export type NitroRangeOptions = { formulas?: boolean; formats?: boolean };
+export type NitroRangeOptions = { formulas?: boolean; formats?: boolean; styles?: boolean };
+/** A cell style as `getRange({ styles: true })` reports it; the same shape `applyStyle` takes as its `patch`. */
+export type NitroCellStyle = {
+  font?: { bold?: boolean; italic?: boolean; underline?: string; strike?: boolean; size?: number; name?: string; color?: { rgb?: string; theme?: number; tint?: number } };
+  fill?: { type?: string; pattern?: string; fgColor?: { rgb?: string; theme?: number; tint?: number }; [k: string]: unknown };
+  border?: Record<string, unknown>;
+  numFmt?: string;
+  alignment?: Record<string, unknown>;
+  protection?: Record<string, unknown>;
+  [k: string]: unknown;
+};
 export type NitroRange = {
   sheet: string;
   sheetIndex: number;
@@ -319,6 +329,10 @@ export type NitroRange = {
   formulas?: (string | null)[][];
   /** With `{ formats: true }`: number-format code per cell. */
   formats?: string[][];
+  /** With `{ styles: true }`: per cell, an index into `styleTable`. */
+  styles?: number[][];
+  /** With `{ styles: true }`: each distinct style in the range once; entry 0 is the workbook's default style. */
+  styleTable?: NitroCellStyle[];
   truncated: boolean;
   /** Unread remainder when `truncated`; pass it to `getRange` for the next chunk. */
   nextRange?: string;

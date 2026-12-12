@@ -252,7 +252,7 @@ async function getContent(el, opts) {
   return hostRead(el, "host-content", JSON.stringify({ offset: o.offset, limit: o.limit }));
 }
 
-/** Values (and optionally formulas and number formats) of any xlsx range, `Sheet!A1:F200` (#630).
+/** Values (and optionally formulas, number formats and cell styles) of any xlsx range, `Sheet!A1:F200` (#630).
  *  Rejects with NitroError `unsupported`, `no_document` or `bad_range` (empty address, unknown
  *  sheet, malformed range). */
 async function getRange(el, address, opts) {
@@ -260,7 +260,7 @@ async function getRange(el, address, opts) {
   if (!el.document) throw nitroError("no_document", "getRange() needs a loaded document");
   if (typeof address !== "string" || !address.trim()) throw nitroError("bad_range", "getRange: address must be a non-empty string");
   const o = opts || {};
-  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats }));
+  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats, styles: !!o.styles }));
 }
 
 export async function attach(el) {

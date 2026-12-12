@@ -129,7 +129,7 @@
       const h = document.createElement("div");
       h.textContent = heading;
       out.append(h);
-      if (!changes.length) return void h.append(" No text or value would change. Formatting and comments are not listed in the preview yet.");
+      if (!changes.length) return void h.append(" Nothing would change.");
       const ul = Object.assign(document.createElement("ul"), { className: "diff" });
       for (const ch of changes.slice(0, 50)) {
         const li = Object.assign(document.createElement("li"), { className: ch.kind });

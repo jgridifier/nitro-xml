@@ -245,8 +245,9 @@ pub fn cell_values_json(
 }
 
 /// Host `getRange()` read (#630): values like [`cell_values_json`], plus per-cell formulas
-/// (`"=SUM(A1:A3)"`, `null` for constants) and number-format codes when asked.
-/// Returns `{ range, rows, cols, values, formulas?, formats?, truncated, nextRange? }`;
+/// (`"=SUM(A1:A3)"`, `null` for constants), number-format codes and cell styles when asked.
+/// Returns `{ range, rows, cols, values, formulas?, formats?, styles?, styleTable?, truncated,
+/// nextRange? }`;
 /// `nextRange` is the unread remainder when whole rows were clipped by `cap`.
 pub fn cell_range_json(
     workbook: &WorkbookSlice,
@@ -255,6 +256,7 @@ pub fn cell_range_json(
     cap: usize,
     formulas: bool,
     formats: bool,
+    styles: bool,
 ) -> Result<Value, String> {
     let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
     let (rows, cols) = clipped_dims(&range, cap);
@@ -302,6 +304,35 @@ pub fn cell_range_json(
                 )
             }),
         );
+    }
+    if styles {
+        // Each distinct style once in `styleTable`, in the shape `applyStyle` takes, so a reader
+        // can patch what it read; `styles` holds an index per cell (small for large ranges).
+        // Slot 0 is always the workbook's default style, so a reader can tell formatted cells.
+        let mut table = vec![crate::styles::style_at(&workbook.styles, Some(0)).to_json()];
+        let mut seen: std::collections::HashMap<u32, usize> =
+            std::collections::HashMap::from([(0, 0)]);
+        let ids: Vec<Value> = cells
+            .chunks(cols)
+            .map(|row| {
+                Value::Array(
+                    row.iter()
+                        .map(|c| {
+                            let id = c.and_then(|c| c.style_id).unwrap_or(0);
+                            let slot = *seen.entry(id).or_insert_with(|| {
+                                table.push(
+                                    crate::styles::style_at(&workbook.styles, Some(id)).to_json(),
+                                );
+                                table.len() - 1
+                            });
+                            json!(slot)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        out.insert("styles".into(), Value::Array(ids));
+        out.insert("styleTable".into(), Value::Array(table));
     }
     out.insert("truncated".into(), json!(truncated));
     if truncated && cols as u32 == range.end.col - range.start.col + 1 {

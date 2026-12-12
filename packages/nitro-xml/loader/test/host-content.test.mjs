@@ -28,7 +28,9 @@ describe("getContent() / getRange() host reads", () => {
     const r = await el.getRange("Data!A1:B2", { formulas: true });
     assert.deepEqual(r, { values: [[1]] });
     assert.equal(sent[0].op, "host-range");
-    assert.deepEqual(JSON.parse(sent[0].arg), { address: "Data!A1:B2", formulas: true, formats: false });
+    assert.deepEqual(JSON.parse(sent[0].arg), { address: "Data!A1:B2", formulas: true, formats: false, styles: false });
+    await el.getRange("A1", { styles: true });
+    assert.equal(JSON.parse(sent[1].arg).styles, true);
   });
 
   it("reads reject with a NitroError code instead of resolving empty", async () => {

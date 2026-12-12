@@ -192,7 +192,7 @@ function makeKit(a) {
     if (name === "get_content") return content1(args);
     if (name === "get_range") {
       if (format !== "xlsx") throw kitError("unsupported", "get_range is xlsx only");
-      return a.read("host-range", JSON.stringify({ address: args.range, formulas: !!args.formulas, formats: !!args.formats }));
+      return a.read("host-range", JSON.stringify({ address: args.range, formulas: !!args.formulas, formats: !!args.formats, styles: !!args.styles }));
     }
     if (name === "find_text") return find(args.text, args.limit);
     return undefined;
@@ -343,22 +343,39 @@ async function snapshot(kit, format, h) {
     for (const s of c.sheets || []) {
       map.set(`sheet:${s.name}`, { index: s.index, usedRange: s.usedRange });
       if (!s.usedRange || budget <= 0) continue;
-      const r = await read("host-range", JSON.stringify({ address: `${quoteSheet(s.name)}!${s.usedRange}`, formulas: true, formats: true }));
+      const r = await read("host-range", JSON.stringify({ address: `${quoteSheet(s.name)}!${s.usedRange}`, formulas: true, formats: true, styles: true }));
       const o = parseCell(s.usedRange.split(":")[0]);
+      const styles = r.styles || [];
       (r.values || []).forEach((row, i) =>
         row.forEach((v, j) => {
           if (budget-- <= 0) return;
           const f = r.formulas && r.formulas[i] && r.formulas[i][j];
           const nf = r.formats && r.formats[i] && r.formats[i][j];
-          if (v === null && !f) return;
+          const slot = styles[i] ? styles[i][j] : undefined;
+          // Slot 0 is the workbook's default style; anything else is formatting.
+          const styled = slot !== undefined && slot !== 0;
+          // Empty cells count only once formatted (a header row painted before it is typed).
+          if (v === null && !f && !styled) return;
           const cell = f ? { value: v, formula: f } : { value: v };
           if (nf && nf !== "General") cell.numberFormat = nf;
+          if (styled) cell.style = lookStyle(r.styleTable[slot]);
           map.set(cellAddress(s.name, o.row + i, o.col + j), cell);
         }),
       );
     }
   }
   return map;
+}
+
+/** A style without the number format (reported as numberFormat) or empty parts. */
+function lookStyle(st) {
+  const out = {};
+  for (const [k, v] of Object.entries(st || {})) {
+    if (k === "numFmt") continue;
+    if (v && typeof v === "object" && !Object.keys(v).length) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 function diff(format, before, after) {

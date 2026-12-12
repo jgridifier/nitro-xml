@@ -19,7 +19,7 @@ const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setSha
 const DESC = {
   setCellInput: "Type into one cell as a user would in the formula bar: '=SUM(A1:A3)' becomes a formula, '42' a number, 'hello' text. Address the cell with `cell` ('Sheet1!B3').",
   setCellValue: "Set one cell's literal value (string, number, boolean or null to clear) without formula parsing.",
-  applyStyle: "Format a range. `patch` is nested like Excel's style parts, e.g. { font: { bold: true, color: { rgb: 'FFC00000' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FFFFF2CC' } }, numFmt: '0.00%', alignment: { horizontal: 'center', wrapText: true } }. Colours are ARGB hex. Keys not listed are refused. `range` may carry the sheet: 'Sheet1!A1:C3'.",
+  applyStyle: "Format a range. `patch` is nested like Excel's style parts, e.g. { font: { bold: true, color: { rgb: 'FFC00000' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FFFFF2CC' } }, numFmt: '0.00%', alignment: { horizontal: 'center', wrapText: true } }. Colours are ARGB hex ({ rgb }) or theme colours ({ theme, tint }). get_range with styles returns this same shape, so a look can be copied. Keys not listed are refused. `range` may carry the sheet: 'Sheet1!A1:C3'.",
   applyCellStyle: "Apply a named cell style (e.g. 'Good', 'Heading 1', 'Currency') to a range.",
   addSheet: "Add a worksheet, optionally named and at a position.",
   renameSheet: "Rename the worksheet at `index`.",
@@ -96,17 +96,24 @@ const EXTRA = {
 
 // applyStyle's patch is `{ type: "object" }` in edits/schema.json; spell out what the engine reads (style_patch.rs) so a
 // model does not guess flat keys like `bold`, which the engine ignores.
-const ARGB = { type: "object", required: ["rgb"], properties: { rgb: { type: "string", pattern: "^[0-9A-Fa-f]{8}$", description: "ARGB hex, e.g. FF1F4E79" } } };
-const EDGE = { type: "object", required: ["style"], properties: { style: { type: "string", enum: ["thin", "medium", "thick", "dashed", "dotted", "double", "hair"] }, color: ARGB } };
+// Keys match what the engine's style patch reads (rs/crates/nitro-xml-xlsx/src/edit/style_patch.rs) and what
+// get_range({ styles: true }) returns, so a style read back can be applied again. Unknown keys are refused;
+// values are left loose where Excel has long lists (border styles, fill patterns).
+const COLOR = { type: "object", additionalProperties: false, description: "ARGB hex { rgb: 'FF1F4E79' }, or a theme colour { theme: 4, tint: 0.4 }", properties: { rgb: { type: "string", pattern: "^[0-9A-Fa-f]{8}$" }, theme: { type: "number" }, tint: { type: "number" }, indexed: { type: "number" }, auto: { type: "boolean" } } };
+const EDGE = { type: "object", additionalProperties: false, required: ["style"], properties: { style: { type: "string", description: "thin, medium, thick, dashed, dotted, double, hair, mediumDashed, dashDot, ..." }, color: COLOR } };
 const STYLE_PATCH = {
   type: "object",
   additionalProperties: false,
   properties: {
-    font: { type: "object", additionalProperties: false, properties: { bold: { type: "boolean" }, italic: { type: "boolean" }, underline: { type: "string", enum: ["single", "double"] }, strike: { type: "boolean" }, size: { type: "number", description: "Points" }, name: { type: "string" }, color: ARGB } },
-    fill: { type: "object", properties: { type: { const: "pattern" }, pattern: { type: "string", enum: ["solid", "none"] }, fgColor: ARGB } },
-    border: { type: "object", additionalProperties: false, properties: { left: EDGE, right: EDGE, top: EDGE, bottom: EDGE } },
+    font: { type: "object", additionalProperties: false, properties: { bold: { type: "boolean" }, italic: { type: "boolean" }, underline: { type: "string", description: "single, double, singleAccounting, doubleAccounting or none" }, strike: { type: "boolean" }, size: { type: "number", description: "Points" }, name: { type: "string" }, color: COLOR, vertAlign: { type: "string", enum: ["superscript", "subscript", "baseline"] }, family: { type: "number" }, scheme: { type: "string" } } },
+    fill: { type: "object", additionalProperties: false, properties: { type: { type: "string", enum: ["pattern", "gradient"] }, pattern: { type: "string", description: "solid, none, gray125, darkGrid, ..." }, fgColor: COLOR, bgColor: COLOR, gradient: { type: "string" }, degree: { type: "number" }, stops: { type: "array", items: { type: "object", additionalProperties: false, properties: { position: { type: "number" }, color: COLOR } } } } },
+    border: { type: "object", additionalProperties: false, properties: { left: EDGE, right: EDGE, top: EDGE, bottom: EDGE, diagonal: EDGE, diagonalUp: { type: "boolean" }, diagonalDown: { type: "boolean" } } },
     numFmt: { type: "string", description: "Excel number format code, e.g. '#,##0.00', '0%', 'yyyy-mm-dd'" },
-    alignment: { type: "object", additionalProperties: false, properties: { horizontal: { type: "string", enum: ["general", "left", "center", "right", "fill", "justify"] }, vertical: { type: "string", enum: ["top", "center", "bottom"] }, wrapText: { type: "boolean" }, indent: { type: "number" }, textRotation: { type: "number" } } },
+    alignment: { type: "object", additionalProperties: false, properties: { horizontal: { type: "string", description: "general, left, center, right, fill, justify, centerContinuous, distributed" }, vertical: { type: "string", description: "top, center, bottom, justify, distributed" }, wrapText: { type: "boolean" }, shrinkToFit: { type: "boolean" }, indent: { type: "number" }, textRotation: { type: "number" }, readingOrder: { type: "number" } } },
+    protection: { type: "object", additionalProperties: false, properties: { locked: { type: "boolean" }, hidden: { type: "boolean" } } },
+    cellStyleName: { type: "string" },
+    quotePrefix: { type: "boolean" },
+    pivotButton: { type: "boolean" },
   },
 };
 
@@ -182,7 +189,7 @@ function tool(format, command) {
 
 const READS = [
   { name: "get_content", format: "*", read: "content", description: "Read the document as data: docx blocks (paragraphs with ids, style, text; tables as rows), pptx slides (shape ids, text, notes), xlsx sheets with used ranges. Call this first to learn the ids to edit.", inputSchema: { type: "object", properties: { offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1 } } } },
-  { name: "get_range", format: "xlsx", read: "range", description: "Read values (and optionally formulas and number formats) of an xlsx range such as 'Sheet1!A1:F20'.", inputSchema: { type: "object", required: ["range"], properties: { range: { type: "string" }, formulas: { type: "boolean" }, formats: { type: "boolean" } } } },
+  { name: "get_range", format: "xlsx", read: "range", description: "Read values (and optionally formulas, number formats and styles) of an xlsx range such as 'Sheet1!A1:F20'. With styles, each cell gets an index into styleTable, whose entries have the same shape apply_style takes as patch.", inputSchema: { type: "object", required: ["range"], properties: { range: { type: "string" }, formulas: { type: "boolean" }, formats: { type: "boolean" }, styles: { type: "boolean" } } } },
   { name: "find_text", format: "*", read: "find", description: "Find text (case-insensitive) and return stable addresses: xlsx cells ('Sheet1!B3'), docx block ids, pptx slide index and shape id.", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1 } } } },
 ];
 

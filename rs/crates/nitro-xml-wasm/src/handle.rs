@@ -1074,8 +1074,11 @@ impl Handle {
                 .host_range(
                     &bytes,
                     address,
-                    p["formulas"].as_bool().unwrap_or(false),
-                    p["formats"].as_bool().unwrap_or(false),
+                    crate::xlsx::RangeReads {
+                        formulas: p["formulas"].as_bool().unwrap_or(false),
+                        formats: p["formats"].as_bool().unwrap_or(false),
+                        styles: p["styles"].as_bool().unwrap_or(false),
+                    },
                     HOST_RANGE_CELL_CAP,
                 )
                 .map(|v| v.to_string())
@@ -4796,13 +4799,46 @@ mod tests {
         assert_eq!(v["truncated"], false);
         let bytes = h.bytes.clone();
         let x = h.xlsx.as_mut().expect("xlsx");
-        assert!(x.host_range(&bytes, "Nope!A1", false, false, 10).is_err());
         assert!(x
-            .host_range(&bytes, "Summary!not a range", false, false, 10)
+            .host_range(&bytes, "Nope!A1", Default::default(), 10)
+            .is_err());
+        assert!(x
+            .host_range(&bytes, "Summary!not a range", Default::default(), 10)
             .is_err());
         let c = host_json(&mut h, "host-content", "");
         assert_eq!(c["sheets"][0]["name"], "Summary");
         assert!(c["sheets"][0]["usedRange"].is_string());
+    }
+
+    #[test]
+    fn catches_host_range_styles_missing_or_not_patch_shaped() {
+        // Catches: getRange({ styles: true }) not reporting a bold cell, or styles not shared through styleTable.
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx").to_vec(),
+        );
+        h.open_document("openpyxl.xlsx").expect("open");
+        h.set_read_only(false);
+        h.apply_edit(
+            r#"{"command":"applyStyle","sheet":0,"range":"A1:A2","patch":{"font":{"bold":true}}}"#,
+        )
+        .expect("bold");
+        let v = host_json(
+            &mut h,
+            "host-range",
+            r#"{"address":"Summary!A1:B3","styles":true}"#,
+        );
+        let table = v["styleTable"].as_array().expect("styleTable");
+        let style = |r: usize, c: usize| &table[v["styles"][r][c].as_u64().expect("slot") as usize];
+        assert_eq!(style(0, 0)["font"]["bold"], true, "{v}");
+        assert_eq!(style(1, 0)["font"]["bold"], true, "{v}");
+        assert_ne!(style(2, 1)["font"]["bold"], true, "{v}");
+        assert!(table.len() < 6, "{v}");
+        assert_ne!(v["styles"][0][0], 0, "slot 0 is the default style: {v}");
+        assert!(
+            host_json(&mut h, "host-range", r#"{"address":"Summary!A1"}"#)
+                .get("styles")
+                .is_none()
+        );
     }
 
     #[test]

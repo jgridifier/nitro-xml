@@ -123,6 +123,27 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     h.free();
   });
 
+  it("xlsx: bold and fill on existing cells show in the preview, and get_range returns patch-shaped styles", async () => {
+    // Catches: a formatting-only plan previewing as "no change", or get_range styles that apply_style cannot take back.
+    const h = open(fixture("agent-generated/openpyxl.xlsx"), "book.xlsx");
+    const kit = createAgentKit(h, { format: "xlsx" });
+    const sheet = content(h).sheets[0].name;
+    const patch = { font: { italic: true }, fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFFF2CC" } } };
+    const p = await kit.preview([{ name: "apply_style", arguments: { range: `${sheet}!B3`, patch } }]);
+    assert.equal(p.ok, true, JSON.stringify(p.error));
+    const b3 = p.changes.find((c) => c.at.endsWith("!B3"));
+    assert.ok(b3, JSON.stringify(p.changes));
+    assert.equal(b3.after.style.font.italic, true);
+    assert.equal(b3.after.style.fill.fgColor.rgb, "FFFFF2CC");
+    assert.equal(b3.after.value, b3.before.value);
+    const r = await kit.call("get_range", { range: `${sheet}!A1:B3`, styles: true });
+    assert.equal(r.ok, true);
+    const look = r.data.styleTable[r.data.styles[0][0]];
+    const copy = await kit.call("apply_style", { range: `${sheet}!C1`, patch: look });
+    assert.equal(copy.ok, true, JSON.stringify(copy.error));
+    h.free();
+  });
+
   it("docx: a new comment shows in the preview", async () => {
     // Catches: add_comment previews as "no change", so a host shows an empty diff for a comment the agent is about to post.
     const h = open(fixture("agent-generated/python-docx.docx"), "doc.docx");

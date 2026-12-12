@@ -81,7 +81,10 @@ copy you opened, your edited copy and the newer copy in storage:
 
 - Cells either side changed alone are kept. Rows and columns the other side inserted or deleted move
   your edits with them.
-- Row heights, column widths, hidden rows and columns, and merged cells carry over the same way.
+- Row heights, column widths, hidden rows and columns, merged cells and data-validation rules carry
+  over the same way. Defined names added, changed or removed on your side carry over too.
+- A sheet you added arrives with its cells, formats, sizes, merged cells and validation. If the
+  other side added a sheet with the same name, both stay and yours becomes `Name (2)`.
 - A cell both sides changed to different values is a **conflict**. The copy in storage wins by
   default; set `el.conflictPrefer = "mine"` (or the
   `conflict-prefer="mine"` attribute, or `{ prefer: "mine" }`) to keep yours. Every conflict is

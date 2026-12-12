@@ -13,12 +13,15 @@
 //!   content before cells are compared, so a row inserted in `theirs` does not shift this side's
 //!   edits onto the wrong row;
 //! - row heights, column widths, hidden rows and columns, and row and column formats;
-//! - merged cells added or removed here;
-//! - sheet renames and deletions made here.
+//! - merged cells and data-validation rules added or removed here;
+//! - defined names added, changed or removed here (built-in `_xlnm.` names stay as stored);
+//! - sheets added here (cells, formats, sizes, merged cells, validation, view, tab colour), and
+//!   sheet renames and deletions made here.
 //!
 //! A cell both sides changed differently is a conflict: [`Prefer`] picks the side that wins, and
 //! the report lists every conflict with all three values so the host can show them. Changes the
-//! merge does not carry (a sheet added here, conditional formats, defined names and the like) are listed under `unmerged`, never dropped silently.
+//! merge does not carry (conditional formats, notes, tables and the like) are listed under
+//! `unmerged`, never dropped silently.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -26,14 +29,16 @@ use std::hash::{Hash, Hasher};
 use serde_json::{json, Value};
 
 use super::cells::{clear_contents, ensure_cell, get_cell, prune_cell, set_style_id};
+use super::dv::{commit as commit_validations, without as without_validations};
 use super::host::XlsxHost;
 use super::shift::{delete_columns, delete_rows, insert_columns, insert_rows};
 use super::structure::edit_columns;
-use super::structure::{delete_sheet, rename_sheet};
+use super::structure::{add_sheet, delete_sheet, rename_sheet, validate_sheet_name};
 use super::style_patch::intern_style;
 use crate::address::column_label;
 use crate::model::{
-    ActiveWorksheet, CellAddress, CellRange, CellStyle, DumpCell, DumpCellValue, RowInfo,
+    ActiveWorksheet, CellAddress, CellRange, CellStyle, DataValidation, DefinedName, DumpCell,
+    DumpCellValue, RowInfo,
 };
 use crate::styles::style_at;
 
@@ -105,12 +110,23 @@ pub fn merge3(
     let to_theirs = match_sheets(&b, &t);
     for (mi, ms) in m.sheets.iter().enumerate() {
         if !to_mine.contains(&Some(mi)) {
-            report.unmerged(Some(&ms.name), "addedSheet");
+            if ms.is_chart_sheet() {
+                report.unmerged(Some(&ms.name), "addedSheet");
+            } else {
+                plan.add_sheets.push(mi);
+            }
         }
     }
-    if format!("{:?}", b.workbook.defined_names) != format!("{:?}", m.workbook.defined_names) {
-        report.unmerged(None, "definedNames");
-    }
+    plan_names(
+        &b,
+        &m,
+        &t,
+        &to_mine,
+        &to_theirs,
+        opts.prefer,
+        &mut plan,
+        &mut report,
+    );
 
     for (bi, bs) in b.sheets.iter().enumerate() {
         match (to_mine[bi], to_theirs[bi]) {
@@ -162,13 +178,153 @@ pub fn merge3(
         }
     }
 
-    apply(&mut t, theirs, &plan, &mut report)?;
+    apply(&mut t, &m, theirs, &plan, &mut report)?;
     let bytes = if t.is_dirty() {
         crate::write::save_xlsx(&t, theirs)?
     } else {
         theirs.to_vec()
     };
     Ok(report.finish(bytes, "merged"))
+}
+
+// ---------------------------------------------------------------- defined names
+
+/// Built-in names (`_xlnm.Print_Area`, `_xlnm._FilterDatabase`) belong to the page setup and the
+/// filter they describe; the merge leaves them as the stored copy has them.
+fn is_builtin_name(n: &str) -> bool {
+    n.len() >= 6 && n[..6].eq_ignore_ascii_case("_xlnm.")
+}
+
+fn names_by_key(
+    h: &XlsxHost,
+    scope_of: &dyn Fn(usize) -> Scope,
+) -> BTreeMap<(String, Scope), (String, NameValue)> {
+    h.workbook
+        .defined_names
+        .iter()
+        .filter(|n| !is_builtin_name(&n.name))
+        .map(|n| {
+            let scope = n.local_sheet.map_or(Scope::Book, |i| scope_of(i as usize));
+            (
+                (n.name.to_lowercase(), scope),
+                (
+                    n.name.clone(),
+                    (n.formula.clone(), n.hidden, n.comment.clone()),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// Names added, changed or removed here, carried to `theirs` unless they changed the same name.
+#[allow(clippy::too_many_arguments)]
+fn plan_names(
+    b: &XlsxHost,
+    m: &XlsxHost,
+    t: &XlsxHost,
+    to_mine: &[Option<usize>],
+    to_theirs: &[Option<usize>],
+    prefer: Prefer,
+    plan: &mut Plan,
+    report: &mut Report,
+) {
+    let back = |map: &[Option<usize>], h: &XlsxHost, i: usize| {
+        map.iter()
+            .position(|x| *x == Some(i))
+            .map_or_else(|| Scope::Added(h.sheets[i].name.clone()), Scope::Base)
+    };
+    let nb = names_by_key(b, &Scope::Base);
+    let nm = names_by_key(m, &|i| back(to_mine, m, i));
+    let nt = names_by_key(t, &|i| back(to_theirs, t, i));
+    let mut keys: Vec<&(String, Scope)> = nb.keys().chain(nm.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    for key in keys {
+        let (vb, vm, vt) = (
+            nb.get(key).map(|x| &x.1),
+            nm.get(key).map(|x| &x.1),
+            nt.get(key).map(|x| &x.1),
+        );
+        if vb == vm || vt == vm {
+            continue;
+        }
+        let shown = nm.get(key).or(nb.get(key)).map_or("", |x| x.0.as_str());
+        if vt != vb {
+            report.conflict(json!({
+                "kind": "definedName",
+                "name": shown,
+                "kept": prefer.label(),
+            }));
+            if prefer == Prefer::Theirs {
+                continue;
+            }
+        }
+        let scope = match &key.1 {
+            Scope::Book => NameTarget::Book,
+            Scope::Base(bi) => match to_theirs[*bi] {
+                Some(ti) => NameTarget::SheetId(t.sheets[ti].sheet_id),
+                None => {
+                    report.unmerged(Some(&b.sheets[*bi].name), "definedNames");
+                    continue;
+                }
+            },
+            Scope::Added(name) => NameTarget::Added(name.clone()),
+        };
+        plan.names.push(NameSet {
+            name: shown.to_owned(),
+            scope,
+            value: vm.cloned(),
+        });
+    }
+}
+
+fn set_name(t: &mut XlsxHost, n: &NameSet, added: &HashMap<String, u32>, report: &mut Report) {
+    let id = match &n.scope {
+        NameTarget::Book => None,
+        NameTarget::SheetId(id) => Some(*id),
+        NameTarget::Added(name) => match added.get(name) {
+            Some(id) => Some(*id),
+            None => {
+                report.unmerged(Some(name), "definedNames");
+                return;
+            }
+        },
+    };
+    let local = match id {
+        None => None,
+        Some(id) => match t.sheets.iter().position(|s| s.sheet_id == id) {
+            Some(i) => Some(i as u32),
+            None => {
+                report.unmerged(None, "definedNames");
+                return;
+            }
+        },
+    };
+    let names = &mut t.workbook.defined_names;
+    let at = names
+        .iter()
+        .position(|d| d.local_sheet == local && d.name.eq_ignore_ascii_case(&n.name));
+    match (&n.value, at) {
+        (None, Some(i)) => {
+            names.remove(i);
+        }
+        (None, None) => return,
+        (Some((formula, hidden, comment)), Some(i)) => {
+            let d = &mut names[i];
+            d.formula = formula.clone();
+            d.hidden = *hidden;
+            d.comment = comment.clone();
+        }
+        (Some((formula, hidden, comment)), None) => names.push(DefinedName {
+            name: n.name.clone(),
+            formula: formula.clone(),
+            local_sheet: local,
+            hidden: *hidden,
+            comment: comment.clone(),
+        }),
+    }
+    t.workbook_dirty = true;
+    report.names += 1;
 }
 
 // ---------------------------------------------------------------- report
@@ -183,6 +339,9 @@ struct Report {
     formats: usize,
     line_formats: usize,
     merges: usize,
+    validations: usize,
+    names: usize,
+    sheets_added: usize,
     rows_inserted: u32,
     rows_deleted: u32,
     cols_inserted: u32,
@@ -202,6 +361,9 @@ impl Report {
             rows_inserted: 0,
             line_formats: 0,
             merges: 0,
+            validations: 0,
+            names: 0,
+            sheets_added: 0,
             rows_deleted: 0,
             cols_inserted: 0,
             cols_deleted: 0,
@@ -238,6 +400,9 @@ impl Report {
                 "rowsInserted": self.rows_inserted,
                 "lineFormats": self.line_formats,
                 "mergedCells": self.merges,
+                "dataValidations": self.validations,
+                "definedNames": self.names,
+                "sheetsAdded": self.sheets_added,
                 "rowsDeleted": self.rows_deleted,
                 "columnsInserted": self.cols_inserted,
                 "columnsDeleted": self.cols_deleted,
@@ -295,11 +460,6 @@ fn facet_changes(b: &ActiveWorksheet, m: &ActiveWorksheet) -> Vec<&'static str> 
         "conditionalFormats",
         format!("{:?}", b.conditional_formats),
         format!("{:?}", m.conditional_formats),
-    );
-    check(
-        "dataValidations",
-        format!("{:?}", b.data_validations),
-        format!("{:?}", m.data_validations),
     );
     check("notes", format!("{:?}", b.notes), format!("{:?}", m.notes));
     check(
@@ -772,6 +932,49 @@ struct Plan {
     delete_sheets: Vec<usize>,
     lines: Vec<LineSet>,
     merges: Vec<MergeSet>,
+    /// Validation rules to take out of `theirs` before anything moves, as `theirs` has them.
+    dv_remove: Vec<(usize, DataValidation)>,
+    /// Validation rules from here, with their ranges' corners in `theirs` (see [`Pos`]).
+    dv_add: Vec<DvAdd>,
+    /// Mine sheet indexes of sheets added here.
+    add_sheets: Vec<usize>,
+    names: Vec<NameSet>,
+}
+
+#[derive(Debug, Clone)]
+struct DvAdd {
+    sheet: usize,
+    rule: DataValidation,
+    ranges: Vec<((Pos, Pos), (Pos, Pos))>,
+}
+
+/// Which sheet a defined name belongs to, comparable across the three copies.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    Book,
+    /// A sheet that exists in base, by base index.
+    Base(usize),
+    /// A sheet added on one side, by its name there.
+    Added(String),
+}
+
+/// What a defined name says: formula, hidden, comment.
+type NameValue = (String, Option<bool>, Option<String>);
+
+/// Set (`Some`) or remove (`None`) a defined name in `theirs`.
+#[derive(Debug, Clone)]
+struct NameSet {
+    name: String,
+    /// The `sheetId` in `theirs` of a sheet-scoped name, or the added sheet's name here.
+    scope: NameTarget,
+    value: Option<NameValue>,
+}
+
+#[derive(Debug, Clone)]
+enum NameTarget {
+    Book,
+    SheetId(u32),
+    Added(String),
 }
 
 /// Height or width, hidden flag and format of one row or column, with the format resolved so
@@ -1330,6 +1533,120 @@ fn merge_lines_and_merges(
             });
         }
     }
+
+    // Data validation, rule by rule. A rule edited here is the old rule removed and the new one added.
+    let via = |r: &CellRange, rows: &AxisMap, cols: &AxisMap, back: bool| -> Option<CellRange> {
+        let fr = |x: u32| if back { rows.back(x) } else { rows.get(x) };
+        let fc = |x: u32| if back { cols.back(x) } else { cols.get(x) };
+        Some(CellRange {
+            start: CellAddress {
+                row: fr(r.start.row)?,
+                col: fc(r.start.col)?,
+            },
+            end: CellAddress {
+                row: fr(r.end.row)?,
+                col: fc(r.end.col)?,
+            },
+        })
+    };
+    let in_coords = |rule: &DataValidation, rows: &AxisMap, cols: &AxisMap, back: bool| {
+        let ranges: Option<Vec<CellRange>> = rule
+            .ranges
+            .iter()
+            .map(|r| via(r, rows, cols, back))
+            .collect();
+        ranges.map(|ranges| DataValidation {
+            ranges,
+            ..rule.clone()
+        })
+    };
+    let base_rules = &bs.data_validations;
+    let mine_b: Vec<Option<DataValidation>> = ms
+        .data_validations
+        .iter()
+        .map(|r| in_coords(r, rm, cm, true))
+        .collect();
+    let theirs_b: Vec<Option<DataValidation>> = ts
+        .data_validations
+        .iter()
+        .map(|r| in_coords(r, rt, ct, true))
+        .collect();
+    for rule in base_rules {
+        if mine_b.iter().any(|m| m.as_ref() == Some(rule)) {
+            continue;
+        }
+        if let Some(i) = theirs_b.iter().position(|t| t.as_ref() == Some(rule)) {
+            plan.dv_remove.push((ti, ts.data_validations[i].clone()));
+        }
+    }
+    let theirs_changed: Vec<&DataValidation> = ts
+        .data_validations
+        .iter()
+        .zip(&theirs_b)
+        .filter(|(_, b)| !b.as_ref().is_some_and(|x| base_rules.contains(x)))
+        .map(|(t, _)| t)
+        .collect();
+    for (rule, in_base) in ms.data_validations.iter().zip(&mine_b) {
+        if let Some(x) = in_base {
+            if base_rules.contains(x) || theirs_b.iter().any(|t| t.as_ref() == Some(x)) {
+                continue; // unchanged here, or the same rule there
+            }
+        }
+        let ranges: Option<Vec<_>> = rule
+            .ranges
+            .iter()
+            .map(|r| {
+                Some((
+                    (
+                        to_theirs(true, r.start.row)?,
+                        to_theirs(false, r.start.col)?,
+                    ),
+                    (to_theirs(true, r.end.row)?, to_theirs(false, r.end.col)?),
+                ))
+            })
+            .collect();
+        let Some(ranges) = ranges else {
+            report.unmerged(Some(&ts.name), "dataValidations");
+            continue;
+        };
+        let existing = |p: Pos| match p {
+            Pos::At(x) => Some(x),
+            Pos::New { .. } => None,
+        };
+        let clash = ranges.iter().any(|&((r0, c0), (r1, c1))| {
+            let (Some(a), Some(b), Some(c), Some(d)) =
+                (existing(r0), existing(c0), existing(r1), existing(c1))
+            else {
+                return false;
+            };
+            let want = CellRange {
+                start: CellAddress { row: a, col: b },
+                end: CellAddress { row: c, col: d },
+            };
+            theirs_changed
+                .iter()
+                .any(|t| t.ranges.iter().any(|x| ranges_overlap(x, &want)))
+        });
+        if clash {
+            let cell = rule.ranges.first().map_or(String::new(), |f| {
+                format!("{}{}", column_label(f.start.col), f.start.row + 1)
+            });
+            report.conflict(json!({
+                "kind": "dataValidation",
+                "sheet": ts.name,
+                "cell": cell,
+                "kept": prefer.label(),
+            }));
+            if prefer != Prefer::Mine {
+                continue;
+            }
+        }
+        plan.dv_add.push(DvAdd {
+            sheet: ti,
+            rule: rule.clone(),
+            ranges,
+        });
+    }
 }
 
 fn set_line(t: &mut XlsxHost, l: &LineSet, at: u32, report: &mut Report) {
@@ -1467,9 +1784,35 @@ fn write_cell(t: &mut XlsxHost, sheet: usize, row: u32, col: u32, w: &Write, rep
     }
 }
 
-fn apply(t: &mut XlsxHost, theirs: &[u8], plan: &Plan, report: &mut Report) -> Result<(), String> {
+fn apply(
+    t: &mut XlsxHost,
+    m: &XlsxHost,
+    theirs: &[u8],
+    plan: &Plan,
+    report: &mut Report,
+) -> Result<(), String> {
     t.set_defer_stale(true);
     let empty: Vec<Shift> = Vec::new();
+    // 0. Validation rules removed here, while `theirs` still has them as they were.
+    let mut by_sheet: BTreeMap<usize, Vec<&DataValidation>> = BTreeMap::new();
+    for (sheet, rule) in &plan.dv_remove {
+        by_sheet.entry(*sheet).or_default().push(rule);
+    }
+    for (sheet, gone) in by_sheet {
+        let Ok(s) = t.sheet(sheet as u32) else {
+            continue;
+        };
+        let keep: Vec<DataValidation> = s
+            .data_validations
+            .iter()
+            .filter(|r| !gone.contains(r))
+            .cloned()
+            .collect();
+        report.validations += gone.len();
+        if commit_validations(t, sheet as u32, keep).is_err() {
+            report.unmerged(None, "dataValidations");
+        }
+    }
     // 1. Cells that exist in theirs, before anything moves.
     for w in &plan.writes {
         if let (Pos::At(r), Pos::At(c)) = (w.row, w.col) {
@@ -1549,6 +1892,28 @@ fn apply(t: &mut XlsxHost, theirs: &[u8], plan: &Plan, report: &mut Report) -> R
         };
         set_merge(t, m, range, report);
     }
+    for a in &plan.dv_add {
+        if refused.contains(&a.sheet) {
+            continue;
+        }
+        let rows = plan.rows.get(&a.sheet).unwrap_or(&empty);
+        let cols = plan.cols.get(&a.sheet).unwrap_or(&empty);
+        let ranges: Vec<CellRange> = a
+            .ranges
+            .iter()
+            .map(|&((r0, c0), (r1, c1))| CellRange {
+                start: CellAddress {
+                    row: final_pos(r0, rows),
+                    col: final_pos(c0, cols),
+                },
+                end: CellAddress {
+                    row: final_pos(r1, rows),
+                    col: final_pos(c1, cols),
+                },
+            })
+            .collect();
+        set_validation_rule(t, a.sheet, &a.rule, ranges, report);
+    }
     let edited: Vec<(u32, u32, u32)> = t.touched.iter().copied().collect();
     t.set_defer_stale(false);
     t.settle_deferred_stale(&edited);
@@ -1568,7 +1933,192 @@ fn apply(t: &mut XlsxHost, theirs: &[u8], plan: &Plan, report: &mut Report) -> R
             report.warn(format!("{name}: {e:?}"));
         }
     }
+    // 6. Sheets added here, then defined names (a name may belong to an added sheet).
+    let mut added: HashMap<String, u32> = HashMap::new();
+    if !plan.add_sheets.is_empty() {
+        let before: std::collections::BTreeSet<_> = t.touched.iter().copied().collect();
+        t.set_defer_stale(true);
+        for &mi in &plan.add_sheets {
+            if let Some(id) = add_sheet_from(t, m, mi, report) {
+                added.insert(m.sheets[mi].name.clone(), id);
+            }
+        }
+        let edited: Vec<(u32, u32, u32)> = t
+            .touched
+            .iter()
+            .copied()
+            .filter(|x| !before.contains(x))
+            .collect();
+        t.set_defer_stale(false);
+        t.settle_deferred_stale(&edited);
+    }
+    for n in &plan.names {
+        set_name(t, n, &added, report);
+    }
     Ok(())
+}
+
+/// `rule` over `ranges` in `theirs`: the cells take exactly this rule, as `setDataValidation` does.
+fn set_validation_rule(
+    t: &mut XlsxHost,
+    sheet: usize,
+    rule: &DataValidation,
+    ranges: Vec<CellRange>,
+    report: &mut Report,
+) {
+    let si = sheet as u32;
+    let Ok(s) = t.sheet(si) else { return };
+    let name = s.name.clone();
+    let rules = match without_validations(&s.data_validations, &ranges) {
+        Ok(mut rules) => {
+            rules.push(DataValidation {
+                ranges,
+                ..rule.clone()
+            });
+            rules
+        }
+        Err(_) => {
+            report.unmerged(Some(&name), "dataValidations");
+            return;
+        }
+    };
+    if commit_validations(t, si, rules).is_ok() {
+        report.validations += 1;
+    } else {
+        report.unmerged(Some(&name), "dataValidations");
+    }
+}
+
+/// Add mine's sheet `mi` to `theirs` after the sheet it follows here: cells, formats, row and
+/// column sizes, merged cells, validation, view and tab colour. Returns its new `sheetId`.
+fn add_sheet_from(t: &mut XlsxHost, m: &XlsxHost, mi: usize, report: &mut Report) -> Option<u32> {
+    let ms = &m.sheets[mi];
+    let mut at = (0..mi)
+        .rev()
+        .find_map(|j| t.sheets.iter().position(|s| s.name == m.sheets[j].name))
+        .map_or(0, |i| i + 1);
+    let mut name = ms.name.clone();
+    if validate_sheet_name(t, &name, None).is_some() {
+        // Theirs has a sheet of this name: ours goes right after it, as `Name (2)`.
+        if let Some(i) = t
+            .sheets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(&ms.name))
+        {
+            at = at.max(i + 1);
+        }
+        let stem: String = ms.name.chars().take(26).collect();
+        let Some(free) = (2..1000)
+            .map(|n| format!("{stem} ({n})"))
+            .find(|c| validate_sheet_name(t, c, None).is_none())
+        else {
+            report.unmerged(Some(&ms.name), "addedSheet");
+            return None;
+        };
+        report.conflict(json!({
+            "kind": "sheetAddedBothSides",
+            "sheet": ms.name,
+            "renamedTo": free,
+            "kept": "both",
+        }));
+        name = free;
+    }
+    let active = t
+        .sheets
+        .get(t.workbook.active_sheet as usize)
+        .map(|s| s.sheet_id);
+    let idx = match add_sheet(t, Some(&name), Some(at as u32)) {
+        Ok(i) => i,
+        Err(e) => {
+            report.unmerged(Some(&ms.name), "addedSheet");
+            report.warn(format!("{}: {e:?}", ms.name));
+            return None;
+        }
+    };
+    if let Some(i) = active.and_then(|id| t.sheets.iter().position(|s| s.sheet_id == id)) {
+        t.workbook.active_sheet = i as u32;
+    }
+    {
+        let s = &mut t.sheets[idx as usize];
+        s.view = ms.view.clone();
+        s.format = ms.format.clone();
+        s.default_row_height = ms.default_row_height;
+        s.default_col_width = ms.default_col_width;
+        s.state = ms.state;
+        s.merges = ms.merges.clone();
+        s.page_layout = ms.page_layout.clone();
+    }
+    let default_style = style_at(&m.workbook.styles, None);
+    for c in &ms.cells {
+        let style = style_of(m, ms, c.row, c.col);
+        let has_content = content(Some(c)) != Content::Empty;
+        if !has_content && style == default_style {
+            continue;
+        }
+        let w = Write {
+            sheet: idx as usize,
+            row: Pos::At(c.row),
+            col: Pos::At(c.col),
+            content: has_content.then(|| Some(c.clone())),
+            style: (style != default_style).then(|| style.clone()),
+        };
+        write_cell(t, idx as usize, c.row, c.col, &w, report);
+    }
+    for is_row in [true, false] {
+        for i in lines_with_meta(ms, is_row) {
+            let meta = if is_row {
+                row_meta(m, ms, i)
+            } else {
+                col_meta(m, ms, i)
+            };
+            let l = LineSet {
+                sheet: idx as usize,
+                is_row,
+                pos: Pos::At(i),
+                meta,
+            };
+            set_line(t, &l, i, report);
+        }
+    }
+    let (plain, ext): (Vec<_>, Vec<_>) = ms
+        .data_validations
+        .iter()
+        .cloned()
+        .partition(|r| !r.from_ext);
+    if !ext.is_empty() {
+        report.unmerged(Some(&name), "dataValidations");
+    }
+    if !plain.is_empty() {
+        let n = plain.len();
+        if commit_validations(t, idx, plain).is_ok() {
+            report.validations += n;
+        }
+    }
+    let color = m
+        .tab_color_edits
+        .get(&ms.sheet_id)
+        .cloned()
+        .or_else(|| m.tab_color_base.get(&ms.sheet_id).cloned().map(Some));
+    if let Some(color) = color {
+        let id = t.sheets[idx as usize].sheet_id;
+        t.tab_color_edits.insert(id, color);
+    }
+    for (what, there) in [
+        ("conditionalFormats", !ms.conditional_formats.is_empty()),
+        ("notes", !ms.notes.is_empty()),
+        ("hyperlinks", !ms.hyperlinks.is_empty()),
+        ("drawings", !ms.drawings.is_empty()),
+        ("tables", !ms.tables.is_empty()),
+        ("autoFilter", ms.auto_filter.is_some()),
+        ("sparklines", !ms.sparkline_groups.is_empty()),
+        ("pivotTables", !ms.pivot_tables.is_empty()),
+    ] {
+        if there {
+            report.unmerged(Some(&name), what);
+        }
+    }
+    report.sheets_added += 1;
+    Some(t.sheets[idx as usize].sheet_id)
 }
 
 #[cfg(test)]

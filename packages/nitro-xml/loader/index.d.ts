@@ -280,15 +280,23 @@ export interface NitroMergeConflict {
     | "sheetName"
     | "rowFormat"
     | "columnFormat"
-    | "mergedCells";
-  sheet: string;
+    | "mergedCells"
+    | "dataValidation"
+    | "definedName"
+    | "sheetAddedBothSides";
+  /** Absent for a workbook-level defined name. */
+  sheet?: string;
+  /** `definedName`: the name. */
+  name?: string;
+  /** `sheetAddedBothSides`: the name this side's sheet was given. */
+  renamedTo?: string;
   cell?: string;
   index?: number;
   base?: unknown;
   mine?: unknown;
   theirs?: unknown;
   /** Which side's value the merged file holds: the `prefer` side. */
-  kept?: "mine" | "theirs";
+  kept?: "mine" | "theirs" | "both";
 }
 export interface NitroMergeReport {
   /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
@@ -305,12 +313,18 @@ export interface NitroMergeReport {
     lineFormats: number;
     /** Merged ranges added or removed. */
     mergedCells: number;
+    /** Data-validation rules added or removed. */
+    dataValidations: number;
+    /** Defined names added, changed or removed. */
+    definedNames: number;
+    /** Sheets added on this side and carried over. */
+    sheetsAdded: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
   conflicts: NitroMergeConflict[];
-  /** Changes made on this side that the merge does not carry over yet (e.g. `notes`, `definedNames`). */
-  unmerged: { sheet: string; what: string }[];
+  /** Changes made on this side that the merge does not carry over yet (e.g. `notes`, `conditionalFormats`). */
+  unmerged: { sheet: string | null; what: string }[];
   warnings: string[];
 }
 /**

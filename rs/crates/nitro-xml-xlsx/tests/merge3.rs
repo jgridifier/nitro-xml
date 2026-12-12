@@ -432,3 +432,244 @@ fn a_row_height_both_sides_changed_is_a_conflict_and_the_chosen_side_wins() {
         assert_eq!(h, Some(want), "{report}");
     }
 }
+
+fn rules(bytes: &[u8], sheet: u32) -> Vec<(String, String)> {
+    let ed = EditorSession::open(bytes).expect("open merged");
+    let mut out: Vec<(String, String)> = ed
+        .host()
+        .sheet(sheet)
+        .expect("sheet")
+        .data_validations
+        .iter()
+        .map(|r| {
+            (
+                r.validation_type.clone(),
+                r.ranges
+                    .iter()
+                    .map(nitro_xml_xlsx::format_range)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn validate(sheet: u32, sqref: &str, spec: Value) -> (&'static str, Value) {
+    (
+        "setDataValidation",
+        json!({"sheet": sheet, "sqref": sqref, "spec": spec}),
+    )
+}
+
+#[test]
+fn validation_added_here_follows_rows_inserted_there_and_theirs_stays() {
+    // Catches: a dropdown added here lost in the merge (it used to be listed as unmerged), or landing on the wrong rows.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[validate(
+            0,
+            "B3:B5",
+            json!({"type":"list","formula1":"\"Yes,No\""}),
+        )],
+    );
+    let theirs = edited(
+        &base,
+        &[
+            ("insertRows", json!({"sheet": 0, "at": 0, "count": 2})),
+            validate(
+                0,
+                "D1",
+                json!({"type":"whole","formula1":"1","formula2":"9"}),
+            ),
+        ],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(
+        rules(&bytes, 0),
+        [
+            ("list".into(), "B5:B7".into()),
+            ("whole".into(), "D1".into())
+        ],
+        "{report}"
+    );
+    assert_eq!(report["applied"]["dataValidations"], 1, "{report}");
+    assert!(
+        !report["unmerged"].to_string().contains("dataValidations"),
+        "{report}"
+    );
+}
+
+#[test]
+fn validation_removed_here_is_removed_there_and_overlapping_rules_conflict() {
+    // Catches: a rule deleted here coming back from their copy, and two different rules on one cell merged silently.
+    let base = edited(
+        &workbook(""),
+        &[validate(
+            0,
+            "A1:A3",
+            json!({"type":"list","formula1":"\"a,b\""}),
+        )],
+    );
+    let mine = edited(
+        &base,
+        &[("clearDataValidation", json!({"sheet": 0, "sqref": "A1:A3"}))],
+    );
+    let theirs = edited(&base, &[set(0, "C1", "x")]);
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert!(rules(&bytes, 0).is_empty(), "{report}");
+    assert_eq!(text(&bytes, "C1"), "x");
+
+    let mine = edited(
+        &base,
+        &[validate(
+            0,
+            "C2",
+            json!({"type":"whole","formula1":"1","formula2":"5"}),
+        )],
+    );
+    let theirs = edited(
+        &base,
+        &[validate(
+            0,
+            "C1:C3",
+            json!({"type":"decimal","formula1":"0","formula2":"1"}),
+        )],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflicts"][0]["kind"], "dataValidation", "{report}");
+    assert!(rules(&bytes, 0).contains(&("decimal".into(), "C1:C3".into())));
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    let got = rules(&bytes, 0);
+    assert!(got.contains(&("whole".into(), "C2".into())), "{got:?}");
+    assert!(
+        !got.iter().any(|r| r.0 == "decimal" && r.1.contains("C2")),
+        "{got:?}"
+    );
+}
+
+fn names(bytes: &[u8]) -> Vec<(String, String, Option<u32>)> {
+    let ed = EditorSession::open(bytes).expect("open merged");
+    let mut out: Vec<_> = ed
+        .host()
+        .workbook
+        .defined_names
+        .iter()
+        .map(|n| (n.name.clone(), n.formula.clone(), n.local_sheet))
+        .collect();
+    out.sort();
+    out
+}
+
+fn define(name: &str, formula: &str) -> (&'static str, Value) {
+    ("defineName", json!({"name": name, "formula": formula}))
+}
+
+#[test]
+fn names_defined_on_both_sides_are_kept_and_one_name_two_ways_is_a_conflict() {
+    // Catches: a named range defined here lost in the merge, and one name given two ranges merged silently.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[
+            define("Totals", "Sheet1!$A$1:$A$3"),
+            define("Rate", "Sheet1!$B$1"),
+        ],
+    );
+    let theirs = edited(
+        &base,
+        &[
+            define("Region", "Sheet1!$C$1:$C$9"),
+            define("Rate", "Sheet1!$B$2"),
+        ],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let got = names(&bytes);
+    assert!(
+        got.contains(&("Totals".into(), "Sheet1!$A$1:$A$3".into(), None)),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&("Region".into(), "Sheet1!$C$1:$C$9".into(), None)),
+        "{got:?}"
+    );
+    assert!(
+        got.contains(&("Rate".into(), "Sheet1!$B$2".into(), None)),
+        "{got:?}"
+    );
+    assert_eq!(report["conflicts"][0]["kind"], "definedName", "{report}");
+    assert_eq!(report["applied"]["definedNames"], 1, "{report}");
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    assert!(names(&bytes).contains(&("Rate".into(), "Sheet1!$B$1".into(), None)));
+}
+
+#[test]
+fn a_sheet_added_here_arrives_there_with_its_cells_formats_and_validation() {
+    // Catches: a new sheet made here listed as unmerged and lost when the stored copy wins.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[
+            ("addSheet", json!({"name": "Q4"})),
+            set(1, "A1", "Region"),
+            set(1, "B2", "=Sheet1!A1*2"),
+            (
+                "setColumnWidth",
+                json!({"sheet": 1, "cols": [0], "width": 24}),
+            ),
+            ("mergeCells", json!({"sheet": 1, "range": "C1:D1"})),
+            validate(1, "A2:A9", json!({"type":"list","formula1":"\"N,S\""})),
+            (
+                "defineName",
+                json!({"name": "Q4Region", "formula": "Q4!$A$2:$A$9"}),
+            ),
+        ],
+    );
+    let theirs = edited(&base, &[set(0, "C3", "theirs")]);
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let ed = EditorSession::open(&bytes).unwrap();
+    let h = ed.host();
+    assert_eq!(h.sheets.len(), 2, "{report}");
+    assert_eq!(h.sheets[1].name, "Q4");
+    assert_eq!(ed.input_text(1, 0, 0), "Region");
+    assert_eq!(ed.input_text(1, 1, 1), "=Sheet1!A1*2");
+    assert_eq!(ed.input_text(0, 2, 2), "theirs");
+    assert_eq!(rules(&bytes, 1), [("list".into(), "A2:A9".into())]);
+    assert_eq!(h.sheets[1].merges.len(), 1);
+    assert!(h.sheets[1]
+        .columns
+        .iter()
+        .any(|c| c.min == 0 && c.width.is_some_and(|w| w > 20.0)));
+    assert!(names(&bytes).iter().any(|n| n.0 == "Q4Region"), "{report}");
+    assert_eq!(report["applied"]["sheetsAdded"], 1, "{report}");
+    assert!(
+        !report["unmerged"].to_string().contains("addedSheet"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_sheet_added_on_both_sides_with_one_name_keeps_both() {
+    // Catches: their new sheet replaced by ours, or a save Excel refuses for two sheets with one name.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[("addSheet", json!({"name": "Notes"})), set(1, "A1", "mine")],
+    );
+    let theirs = edited(
+        &base,
+        &[
+            ("addSheet", json!({"name": "Notes"})),
+            set(1, "A1", "theirs"),
+        ],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let ed = EditorSession::open(&bytes).unwrap();
+    let sheets: Vec<_> = ed.host().sheets.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(sheets, ["Sheet1", "Notes", "Notes (2)"], "{report}");
+    assert_eq!(ed.input_text(1, 0, 0), "theirs");
+    assert_eq!(ed.input_text(2, 0, 0), "mine");
+    assert_eq!(report["conflicts"][0]["kind"], "sheetAddedBothSides");
+}

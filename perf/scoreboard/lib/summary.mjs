@@ -79,3 +79,53 @@ export function summarise(files, entrants, referenceId) {
 	}
 	return out;
 }
+
+// Per (format, tier) view: for each entrant, the median of its per-file medians on comparable files,
+// plus the geometric-mean ratio entrant/challenger on files where both are comparable. Used to rank
+// Nitro XML against every competitor tier by tier (a ratio below 1 means the entrant is faster).
+export function summariseByTier(files, entrants, challengerId = 'nitro-xml') {
+	const out = {};
+	for (const f of files) {
+		const key = `${f.format}/${f.tier ?? '?'}`;
+		(out[key] ??= { format: f.format, tier: f.tier ?? null, files: [] }).files.push(f);
+	}
+	const res = {};
+	for (const [key, g] of Object.entries(out)) {
+		const rows = {};
+		for (const e of entrants) {
+			if (e.status !== 'entered' || !e.formats.includes(g.format)) continue;
+			const medians = [];
+			const ratios = [];
+			let errors = 0;
+			let notComparable = 0;
+			const heap = [];
+			for (const f of g.files) {
+				const r = f.results[e.id];
+				if (!r) continue;
+				if (r.status === 'error') errors++;
+				if (r.status !== 'ok') continue;
+				if (!r.comparable) {
+					notComparable++;
+					continue;
+				}
+				medians.push(r.medianMs);
+				const mem = r.peakRssDeltaBytes != null ? Math.max(r.peakRssDeltaBytes, r.wasmMemoryBytes ?? 0) : (r.approxHeapAfterBytes ?? 0) - (r.approxHeapBeforeBytes ?? 0) + Math.max(0, r.wasmMemoryAfterBytes ?? 0);
+				heap.push(mem);
+				const c = f.results[challengerId];
+				if (e.id !== challengerId && c?.status === 'ok' && c.comparable) ratios.push(c.medianMs / r.medianMs);
+			}
+			rows[e.id] = {
+				files: g.files.length,
+				comparable: medians.length,
+				errors,
+				notComparable,
+				medianOfMediansMs: median(medians),
+				approxMemoryBytes: median(heap),
+				[`${challengerId}Over`]: geomean(ratios),
+				sharedWithChallenger: ratios.length,
+			};
+		}
+		res[key] = { format: g.format, tier: g.tier, rows };
+	}
+	return res;
+}

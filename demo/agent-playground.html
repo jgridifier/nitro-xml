@@ -133,8 +133,10 @@
       const ul = Object.assign(document.createElement("ul"), { className: "diff" });
       for (const ch of changes.slice(0, 50)) {
         const li = Object.assign(document.createElement("li"), { className: ch.kind });
-        const b = Object.assign(document.createElement("b"), { textContent: `${ch.kind} ${ch.at}` });
-        li.append(b, document.createElement("br"), `${fmt(ch.before)} → ${fmt(ch.after)}`);
+        const b = Object.assign(document.createElement("b"), { textContent: ch.summary || `${ch.kind} ${ch.at}` });
+        const raw = Object.assign(document.createElement("details"), {});
+        raw.append(Object.assign(document.createElement("summary"), { textContent: "before and after" }), `${fmt(ch.before)} → ${fmt(ch.after)}`);
+        li.append(b, raw);
         ul.append(li);
       }
       out.append(ul);

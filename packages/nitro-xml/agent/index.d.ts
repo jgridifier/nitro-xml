@@ -41,7 +41,12 @@ export interface NitroChange {
   at: string;
   before?: unknown;
   after?: unknown;
+  /** One short line for a review list, e.g. `Data!C2: 41 → 42` or `slide 1, Title 1: formatting`. */
+  summary: string;
 }
+
+/** The `summary` line of a preview change. */
+export function describeChange(change: Omit<NitroChange, "summary">): string;
 
 export type NitroPreview =
   | { ok: true; applied: NitroAppliedSpec[]; changes: NitroChange[] }

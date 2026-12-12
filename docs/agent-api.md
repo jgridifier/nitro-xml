@@ -66,7 +66,7 @@ const plan = [
   { name: "apply_style", arguments: { range: "Data!C10", patch: { font: { bold: true } } } },
 ];
 const p = await kit.preview(plan);
-// { ok: true, applied: [...], changes: [{ kind: "added", at: "Data!C10", after: { value: 4210, formula: "SUM(C2:C9)" } }, ...] }
+// { ok: true, applied: [...], changes: [{ kind: "added", at: "Data!C10", after: { value: 4210, formula: "SUM(C2:C9)" }, summary: "Data!C10 added: SUM(C2:C9)" }, ...] }
 if (userAccepts(p.changes)) await kit.apply(plan);
 ```
 
@@ -75,6 +75,8 @@ if (userAccepts(p.changes)) await kit.apply(plan);
 - xlsx: one entry per cell whose value or formula changed (`Data!C10`), plus `sheet:<name>` for added, removed or resized sheets.
 - docx: one entry per block id whose text, style or table rows changed.
 - pptx: `slide:<i>`, `slide:<i>:notes` and `slide:<i>:<shapeId>` (name, text, frame).
+
+Each change also has `summary`, one line for a review list ("Data!C2: 41 → 42", "paragraph p3: formatting", "new comment on p3 by Agent: "Tighten this""). `describeChange` is exported if you build your own change objects.
 
 `apply(calls)` runs the same preview first and touches the live document only if every call succeeds there, so a plan whose third step is invalid changes nothing. Pass `{ validate: false }` to skip the dry run (each call still rolls back whole on its own failure).
 

@@ -387,5 +387,66 @@ function diff(format, before, after) {
     else if (!same(before.get(k), v)) out.push({ kind: "changed", at: k, before: before.get(k), after: v });
   }
   for (const [k, v] of before) if (!after.has(k)) out.push({ kind: "removed", at: k, before: v });
+  for (const c of out) c.summary = describeChange(c);
   return out;
+}
+
+const short = (v, n = 60) => {
+  const s = v === null || v === undefined ? "empty" : typeof v === "string" ? `"${v}"` : String(v);
+  return s.length > n ? s.slice(0, n - 1) + "…\"" : s;
+};
+
+/** Where a change is, in words a reviewer reads: `Data!C2`, `paragraph p12`, `slide 2, Title 1`. */
+function placeOf(c) {
+  const at = c.at;
+  const v = c.after || c.before || {};
+  let m;
+  if ((m = /^slide:(\d+):notes$/.exec(at))) return `slide ${+m[1] + 1} notes`;
+  if ((m = /^slide:(\d+):(.+)$/.exec(at))) return `slide ${+m[1] + 1}, ${v.name || m[2]}`;
+  if ((m = /^slide:(\d+)$/.exec(at))) return `slide ${+m[1] + 1}`;
+  if ((m = /^sheet:(.+)$/.exec(at))) return `sheet ${m[1]}`;
+  if ((m = /^comment:(.+)$/.exec(at))) return `comment ${m[1]}`;
+  if (v.type === "paragraph" || v.type === "table") return `${v.type} ${at}`;
+  return at;
+}
+
+/** Which parts of a value differ, by key (text, formula, style, runs, fill...). */
+function changedKeys(b, a) {
+  const keys = new Set([...Object.keys(b || {}), ...Object.keys(a || {})]);
+  return [...keys].filter((k) => JSON.stringify((b || {})[k]) !== JSON.stringify((a || {})[k]));
+}
+
+/**
+ * One short line for a preview change, for a review list: "Data!C2: 41 → 42",
+ * "paragraph p3: formatting", "new comment on p3 by Agent: "Tighten this"". Values are quoted as found.
+ */
+export function describeChange(c) {
+  const place = placeOf(c);
+  const v = c.after || c.before || {};
+  if (c.at.startsWith("comment:")) {
+    if (c.kind === "added") return `new comment on ${v.on} by ${v.author}: ${short(v.text)}`;
+    if (c.kind === "removed") return `comment removed from ${v.on}`;
+    const k = changedKeys(c.before, c.after);
+    if (k.length === 1 && k[0] === "resolved") return `comment on ${v.on} ${c.after.resolved ? "resolved" : "reopened"}`;
+    if (k.includes("replies")) return `reply on ${v.on}: ${short((c.after.replies || []).at(-1)?.text)}`;
+    return `comment on ${v.on} changed`;
+  }
+  if (c.kind === "added") return `${place} added${"value" in v ? `: ${short(v.formula || v.value)}` : v.text ? `: ${short(v.text)}` : ""}`;
+  if (c.kind === "removed") return `${place} removed`;
+  const k = changedKeys(c.before, c.after);
+  const parts = [];
+  if (k.includes("value") || k.includes("formula")) {
+    const from = c.before.formula || c.before.value;
+    const to = c.after.formula || c.after.value;
+    parts.push(`${short(from)} → ${short(to)}`);
+  } else if (k.includes("text")) parts.push(`text ${short(c.before.text)} → ${short(c.after.text)}`);
+  if (k.includes("numberFormat")) parts.push(`number format ${c.after.numberFormat || "General"}`);
+  // Runs carry their text too: a text edit alone is not reported as formatting.
+  const noText = (x) => JSON.stringify(x, (key, val) => (key === "text" ? undefined : val));
+  const look = k.filter((x) => ["style", "runs", "paragraphs", "align", "fill", "line"].includes(x));
+  if (look.some((x) => !["runs", "paragraphs"].includes(x) || noText(c.before[x]) !== noText(c.after[x]))) parts.push("formatting");
+  if (k.includes("frame")) parts.push("moved or resized");
+  const rest = k.filter((x) => !["value", "formula", "text", "numberFormat", "style", "runs", "paragraphs", "align", "fill", "line", "frame"].includes(x));
+  if (rest.length) parts.push(rest.join(", "));
+  return `${place}: ${[...new Set(parts)].join("; ")}`;
 }

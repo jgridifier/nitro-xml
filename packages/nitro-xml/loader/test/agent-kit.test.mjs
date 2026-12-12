@@ -5,7 +5,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import catalog from "../../agent/tools.js";
-import { toolsFor, createAgentKit, parseCell, splitSheet, cellAddress } from "../../agent/index.js";
+import { toolsFor, createAgentKit, parseCell, splitSheet, cellAddress, describeChange } from "../../agent/index.js";
 
 const root = new URL("../../../../", import.meta.url);
 const fixture = (p) => readFileSync(new URL(`fixtures/${p}`, root));
@@ -36,6 +36,17 @@ describe("agent kit catalog", () => {
       assert.equal(new Set(names).size, names.length, f);
       for (const n of names) assert.match(n, /^[a-z][a-z0-9_]{0,63}$/);
     }
+  });
+});
+
+describe("agent kit change summaries", () => {
+  it("names the place and what changed, without calling a text edit formatting", () => {
+    // Catches: a review line that says "formatting" for a pure text edit (runs carry text), or loses the old and new value.
+    assert.equal(describeChange({ kind: "changed", at: "Data!C2", before: { value: 41 }, after: { value: 42 } }), "Data!C2: 41 → 42");
+    const para = (text, bold) => ({ type: "paragraph", text, runs: [bold ? { text, bold } : { text }] });
+    assert.equal(describeChange({ kind: "changed", at: "p3", before: para("a"), after: para("b") }), 'paragraph p3: text "a" → "b"');
+    assert.equal(describeChange({ kind: "changed", at: "p3", before: para("a"), after: para("a", true) }), "paragraph p3: formatting");
+    assert.equal(describeChange({ kind: "changed", at: "slide:0:s1", before: { name: "Title 1", fill: null }, after: { name: "Title 1", fill: "#FFF2CC" } }), "slide 1, Title 1: formatting");
   });
 });
 
@@ -154,6 +165,7 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     const c = p.changes.find((x) => x.at.startsWith("comment:"));
     assert.equal(c.kind, "added");
     assert.deepEqual([c.after.on, c.after.text], [target.id, "Tighten this"]);
+    assert.equal(c.summary, `new comment on ${target.id} by Agent: "Tighten this"`);
     h.free();
   });
 
@@ -167,6 +179,7 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
     const dc = dp.changes.find((c) => c.at === para.id);
     assert.ok(dc, JSON.stringify(dp.changes));
     assert.ok(dc.after.runs.every((r) => r.bold === true));
+    assert.equal(dc.summary, `paragraph ${para.id}: formatting`);
     assert.equal(dc.after.text, dc.before.text);
     d.free();
     const pp = open(fixture("agent-generated/python-pptx.pptx"), "deck.pptx");

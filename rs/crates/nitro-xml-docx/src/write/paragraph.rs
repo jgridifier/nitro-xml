@@ -103,6 +103,9 @@ pub fn write_paragraph(
         for (k, run_el) in new_runs.iter().enumerate() {
             out.children.insert(at + k, Node::Element(run_el.clone()));
         }
+        // The spelling marks no longer bracket the words they were about; Word rechecks on open.
+        out.children
+            .retain(|n| !matches!(n, Node::Element(e) if e.local == "proofErr"));
     }
 
     let style_changed = match base {

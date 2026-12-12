@@ -10,10 +10,11 @@ pub struct InlineSlot {
 }
 
 fn run_is_safe(run: &Element) -> bool {
+    // `w:lastRenderedPageBreak` is Word's layout cache; the reader skips it and Word rebuilds it.
     let content: Vec<&Element> = run
         .element_children()
         .into_iter()
-        .filter(|e| e.local != "rPr")
+        .filter(|e| e.local != "rPr" && !crate::breaks::is_cached_page_break(e))
         .collect();
     if content.len() == 1 {
         let only = content[0];
@@ -22,7 +23,21 @@ fn run_is_safe(run: &Element) -> bool {
             return true;
         }
     }
-    content.is_empty()
+    // Several pieces in one run (`text<tab/>text`, `text<br/>text`): the reader joins them into
+    // one string with `\t` / `\n`, which the writer splits back into the same elements. A page or
+    // column break, or a break that clears floats, would come back as a plain line break.
+    content.iter().all(|e| match e.local.as_str() {
+        "t" | "delText" | "tab" => true,
+        "br" => plain_line_break(e),
+        _ => false,
+    })
+}
+
+fn plain_line_break(br: &Element) -> bool {
+    br.attrs.iter().all(|a| {
+        a.ns.as_deref() == Some("http://www.w3.org/2000/xmlns/")
+            || (a.local == "type" && a.value == "textWrapping")
+    })
 }
 
 /// Revision wrappers whose runs are modeled as ordinary runs carrying a `revision`.
@@ -44,6 +59,8 @@ fn is_passthrough(local: &str) -> bool {
             | "moveToRangeEnd"
             | "commentRangeStart"
             | "commentRangeEnd"
+            // Spelling and grammar marks: Word recomputes them on open.
+            | "proofErr"
     )
 }
 

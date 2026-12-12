@@ -75,6 +75,7 @@ export function openDialog(el, { testid, title, html }) {
   sr.querySelectorAll(`dialog[data-testid=${testid}]`).forEach((d) => d.remove());
   const dlg = document.createElement("dialog");
   dlg.className = "xg-rd";
+  dlg.setAttribute("part", "dialog");
   dlg.dataset.testid = testid;
   // A dialog's controls are not the sheet: the viewer's arrow keys (xlsx-selection.js) skip anything under data-nx-ui.
   dlg.dataset.nxUi = "";

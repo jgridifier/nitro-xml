@@ -135,6 +135,7 @@ export function attach(el) {
   const uid = `xgaf${Math.random().toString(36).slice(2, 7)}`;
   const menu = document.createElement("div");
   menu.className = "xg-popup xg-af-menu";
+  menu.setAttribute("part", "popup filter-menu");
   menu.setAttribute("role", "dialog");
   menu.setAttribute("data-testid", "autofilter-menu");
   menu.hidden = true;

@@ -255,6 +255,16 @@ paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
 - Shell chrome (when it is rendered): `toolbar`, `zoom`, `find`, `find-status`,
   `tabs`, `diagnostics`
 - Excel formula bar: `formula-bar`, `name-box`, `formula-input`
+- Excel ribbon: `ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`
+- Dialogs and menus: `dialog` (every modal dialog), `find-replace` (also a
+  `dialog`), `context-menu`, `popup` and `filter-menu` (the AutoFilter drop-down)
+- Notices: `limit-notice`, `repair-notice`, `repair-details`
+
+```css
+nitro-xlsx::part(ribbon) { border-bottom: 2px solid var(--nx-accent); }
+nitro-xlsx::part(dialog) { border-radius: 12px; }
+nitro-docx::part(context-menu) { font-size: 14px; }
+```
 
 ## Host API
 

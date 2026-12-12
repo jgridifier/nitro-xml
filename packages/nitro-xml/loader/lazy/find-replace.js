@@ -250,6 +250,7 @@ export function attach(el) {
     panel.hidden = true;
     el.dispatchEvent(new CustomEvent("nx-find-dialog"));
     panel.setAttribute("role", "dialog");
+    panel.setAttribute("part", "dialog find-replace");
     panel.setAttribute("aria-label", "Find and Replace");
     panel.dataset.testid = "find-replace-dialog";
     panel.dataset.nxUi = "";

@@ -193,4 +193,6 @@ Icons share one `24×24` stroke set (`loader/lazy/ribbon/icons.js`, re-exported 
 5. UI PRs attach a screenshot under the default and one non-default theme.
 6. `loader/test/theme-literals.test.mjs` fails on literal `border-radius:<n>px`, `box-shadow` with a literal colour or a hex colour in the migrated chrome CSS (fallbacks inside `var()` are fine). Add a token instead, or a justified entry to its allow-list.
 
+Tokens restyle everything at once. To style one piece, use `::part()`: the Excel ribbon (`ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`), the formula bar, every modal `dialog`, the `context-menu` and more. The full list is in the [package README](../packages/nitro-xml/README.md), and a test keeps that list true.
+
 See also [embedded-mode.md](embedded-mode.md) (toolbar parts: `::part(embedded-toolbar|embedded-group|embedded-button)`) and [ux-revision.md](ux-revision.md).

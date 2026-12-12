@@ -74,7 +74,7 @@ function showDialog(stats, anchor, container) {
   const trap = document.createElement("div");
   trap.className = "wcd-trap";
   trap.setAttribute("role", "presentation");
-  trap.innerHTML = `<div role="dialog" aria-modal="true" aria-labelledby="wcd-title" class="wcd">
+  trap.innerHTML = `<div role="dialog" part="dialog" aria-modal="true" aria-labelledby="wcd-title" class="wcd">
 <h2 class="wcd-h" id="wcd-title">Word Count</h2>
 <div class="wcd-rows">
 ${row("Pages", stats.pages)}

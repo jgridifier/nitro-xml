@@ -1,0 +1,148 @@
+# Co-editing a file in shared storage
+
+A workbook can be open in three places at once: in your app (a person editing in nitro xml), in an
+agent working through `applyEdit`, and in Excel for someone else in the company, all on the same
+OneDrive or SharePoint file. This page is the pattern for keeping all three edits. Tracking issue:
+[#698](https://github.com/jgridifier/nitro-xml/issues/698).
+
+## Who does what
+
+| Your app | nitro xml |
+|---|---|
+| Signs in and calls Microsoft Graph (or any storage API) | Remembers the version tag (ETag) of the copy on screen |
+| Sends the save with `If-Match`, reads the answer | Raises `nitro-conflict` when storage refuses a stale save |
+| Fetches the newer copy after a conflict | Merges the newer copy with the unsaved edits and lists what clashed |
+| Retries, backs off, gives up | Keeps the merged edits unsaved until the next save |
+| **Locks and checkouts**, if you want them | Nothing: nitro xml never locks or checks out a file |
+| Webhooks or polling for "someone else saved" | `mergeRemote` when you hand it a newer copy |
+
+nitro xml never makes a network call of its own during a save. Your app owns the call, so it owns
+sign-in, tokens, retries, rate limits, locks and the rules of your storage.
+
+### Why locks stay in your app
+
+Locks are a policy about people and time (who may edit, for how long, what happens when a laptop
+closes mid-edit), and every storage system does them differently: Graph has checkout and checkin,
+SharePoint adds required checkout per library, other stores have leases. Only your app knows its
+users and its storage, so nitro xml leaves locking entirely to you. If you want an agent to check out
+a file before a large edit, do it in your app around the agent's `applyEdit` calls, and check it back
+in after `saveVersion` resolves.
+
+Without locks the loop below still keeps every edit: a refused save is merged, never overwritten.
+
+## The loop: save, conflict, merge, retry
+
+```js
+const el = document.querySelector("nitro-xlsx");
+
+// 1. Open with the version tag. loadUrl reads the ETag header itself; with Graph, pass the
+//    driveItem's eTag.
+const item = await graph(`/me/drive/items/${id}`);
+const bytes = await graphBytes(`/me/drive/items/${id}/content`);
+await el.loadBuffer(bytes, item.name, { versionTag: item.eTag });
+
+// 2. Save through your own call, with the tag as a precondition.
+async function put(bytes, { versionTag }) {
+  const r = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${id}/content`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${await token()}`, ...(versionTag ? { "If-Match": versionTag } : {}) },
+    body: bytes,
+  });
+  if (!r.ok) return r;                           // 412 means someone saved first
+  return { versionTag: (await r.json()).eTag };  // Graph returns the new eTag in the body
+}
+
+async function save() {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await el.saveVersion(put);
+    } catch (e) {
+      if (e.code !== "save_conflict") throw e;
+      // 3. Someone saved first: fetch their copy and merge it with ours.
+      const newer = await graph(`/me/drive/items/${id}`);
+      const theirs = await graphBytes(`/me/drive/items/${id}/content`);
+      const report = await el.mergeRemote(theirs, { versionTag: newer.eTag });
+      if (report.conflictCount) showConflicts(report.conflicts);
+      // 4. Loop: the merged workbook is saved against their tag.
+    }
+  }
+  throw new Error("The file keeps changing; try again later");
+}
+```
+
+`saveVersion(put)` accepts a fetch `Response` or a plain object
+`{ ok?, status?, versionTag?, conflict? }` from `put`, so it works with the Graph SDK or any other
+client. A 409 or 412, or `conflict: true`, is a conflict.
+
+## What the merge does
+
+`mergeRemote` (and the stateless `mergeXlsx(base, mine, theirs)` for servers and workers) takes the
+copy you opened, your edited copy and the newer copy in storage:
+
+- Cells either side changed alone are kept. Rows and columns the other side inserted or deleted move
+  your edits with them.
+- Row heights, column widths, hidden rows and columns, merged cells and data-validation rules carry
+  over the same way. Defined names added, changed or removed on your side carry over too.
+- A sheet you added arrives with its cells, formats, sizes, merged cells and validation. If the
+  other side added a sheet with the same name, both stay and yours becomes `Name (2)`.
+- A cell both sides changed to different values is a **conflict**. The copy in storage wins by
+  default; set `el.conflictPrefer = "mine"` (or the
+  `conflict-prefer="mine"` attribute, or `{ prefer: "mine" }`) to keep yours. Every conflict is
+  listed in the report with both values, whichever side won.
+- Anything the merge does not carry yet (conditional formats, notes, tables and the like) is listed
+  under `report.unmerged`, never dropped without a word.
+
+Only Excel workbooks merge so far. Word and PowerPoint reject with `merge_unsupported`; for those,
+reload the newer copy with `loadBuffer` and tell the person.
+
+## Word paragraph ids that survive a save
+
+A position like "paragraph 12" stops meaning the same paragraph as soon as someone inserts one above
+it. So every Word paragraph, table cells included, carries a stable `paraId` (8 hex digits, Word's
+own `w14:paraId`):
+
+- `getContent()` lists it on each paragraph block.
+- `applyEdit` takes `paraId` in place of `blockIndex` for paragraph edits
+  (`{ command: "setParagraphText", paraId: "1A2B3C4D", text: "…" }`). An id no paragraph has is
+  refused as `unknown_para_id`, never guessed.
+- It is kept through typing, formatting, undo and redo. Splitting a paragraph leaves the id on the
+  half with the text before the split (on the right half when the split is at the very start);
+  joining keeps the first paragraph's id. New paragraphs get a fresh id.
+- Every save writes it, and Word, OneDrive and SharePoint keep it, so the id still points at the
+  same paragraph after the file comes back from a colleague's copy.
+- A file with no ids gets them when it is opened. They are derived from the document, so two
+  sessions that open the same file agree on them without talking to each other.
+
+`el.getEditList()` lists what changed since the document was opened or reloaded, by those ids:
+
+```js
+const { edits } = await el.getEditList();
+// [{ op: "insert", paraId: "3F1A0C22", after: "1A2B3C4D", text: "New point", inTable: false },
+//  { op: "setText", paraId: "1A2B3C4D", text: "Revised", was: "Draft", formatChanged: false },
+//  { op: "format", paraId: "0E5D7B10" },
+//  { op: "move", paraId: "2C9E4411", after: null },
+//  { op: "delete", paraId: "5B00A1F3", text: "Old line", after: "1A2B3C4D" }]
+```
+
+Use it to show a person what they (or an agent) changed before saving, to tell an agent what the
+person did, or to send a compact change record to your server. It is also the input a Word merge
+will replay onto a colleague's newer copy.
+
+## Events
+
+| Event | When | Detail |
+|---|---|---|
+| `nitro-conflict` | `saveVersion` was refused with 409 or 412 | `{ versionTag, name, status, mine }` |
+| `nitro-merge` | `mergeRemote` finished | the merge report |
+| `nitro-save` | `saveVersion` succeeded | the saved bytes |
+| `nitro-change` | `dirty` flipped; it stays true after a merge until the next save | `{ dirty }` |
+
+`el.versionTag` is the tag of the copy on screen at any moment.
+
+## Agents
+
+An agent edits through `applyEdit` on the same element, so its edits are unsaved edits like a
+person's, and the same loop saves and merges them. In Word, have it address paragraphs by `paraId`
+from `getContent()`, so an edit planned before a reload or a merge still lands on the right
+paragraph. A server-side agent that never opens a viewer can
+use `mergeXlsx` (JavaScript) or `nitro_xml.merge_xlsx` (Python) with the same three copies.

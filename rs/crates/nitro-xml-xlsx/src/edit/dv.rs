@@ -319,7 +319,7 @@ fn disjoint(ranges: Vec<CellRange>) -> Vec<CellRange> {
 }
 
 /// The sheet's rules with `cover` taken out of every one of them; a rule left with no cells goes.
-fn without(
+pub(super) fn without(
     rules: &[DataValidation],
     cover: &[CellRange],
 ) -> Result<Vec<DataValidation>, EditError> {
@@ -355,7 +355,11 @@ fn without(
     Ok(out)
 }
 
-fn commit(h: &mut XlsxHost, sheet: u32, rules: Vec<DataValidation>) -> Result<(), EditError> {
+pub(super) fn commit(
+    h: &mut XlsxHost,
+    sheet: u32,
+    rules: Vec<DataValidation>,
+) -> Result<(), EditError> {
     let id = h.sheet(sheet).map_err(refuse)?.sheet_id;
     h.sheet_mut(sheet).map_err(refuse)?.data_validations = rules;
     h.dv_authored.insert(id);

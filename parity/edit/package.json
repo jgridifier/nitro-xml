@@ -6,7 +6,7 @@
 	"type": "module",
 	"scripts": {
 		"edit": "bun ./run.mjs",
-		"test": "bun test schema.test.mjs"
+		"test": "bun test schema.test.mjs paraid-compare.test.mjs"
 	},
 	"dependencies": {
 		"@xmldom/xmldom": "0.9.12",

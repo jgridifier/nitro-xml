@@ -15,6 +15,42 @@ pub fn write_paragraph(
     node: &Element,
     base: Option<&Value>,
 ) -> Result<Element, String> {
+    let mut out = write_paragraph_content(paragraph, node, base)?;
+    stamp_para_id(&mut out, paragraph);
+    Ok(out)
+}
+
+/// Write the block's stable `paraId` (#698) as `w14:paraId`, replacing whatever the node had.
+pub(super) fn stamp_para_id(out: &mut Element, paragraph: &Value) {
+    let Some(id) = paragraph.get("paraId").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let w14 = crate::para_ids::W14;
+    if let Some(a) = out
+        .attrs
+        .iter_mut()
+        .find(|a| a.local == "paraId" && a.ns.as_deref() == Some(w14))
+    {
+        if a.value != id {
+            a.value = id.to_owned();
+        }
+        return;
+    }
+    out.attrs.insert(
+        0,
+        nitro_xml_opc::xml::Attr {
+            ns: Some(std::sync::Arc::from(w14)),
+            local: "paraId".into(),
+            value: id.to_owned(),
+        },
+    );
+}
+
+fn write_paragraph_content(
+    paragraph: &Value,
+    node: &Element,
+    base: Option<&Value>,
+) -> Result<Element, String> {
     if base.is_some_and(|b| paragraph == b) {
         return Ok(node.clone());
     }

@@ -44,8 +44,20 @@ pub fn apply_model(doc: &mut Document, host: &DocxHost) -> Result<(), String> {
         .filter_map(|b| block_id(b).map(|id| (id.to_owned(), b)))
         .collect();
 
+    // Every paragraph leaves with a unique `paraId` (#698), even when an edit bypassed the session
+    // that normally assigns them.
+    let normalized;
+    let blocks = if crate::para_ids::needs_para_ids(&host.blocks) {
+        let mut b = host.blocks.clone();
+        let owners = crate::para_ids::para_id_owners(&host.base_blocks);
+        crate::para_ids::ensure_para_ids_owned(&mut b, Some(&owners));
+        normalized = b;
+        &normalized
+    } else {
+        &host.blocks
+    };
     let mut outputs: Vec<Element> = Vec::new();
-    for block in &host.blocks {
+    for block in blocks {
         let id = block_id(block).ok_or_else(|| "block missing id".to_string())?;
         let ty = block
             .get("type")
@@ -77,8 +89,41 @@ pub fn apply_model(doc: &mut Document, host: &DocxHost) -> Result<(), String> {
     if let Some(page) = host.page.as_ref() {
         patch_page_section(body_mut, page)?;
     }
+    mark_w14_ignorable(&mut doc.root, &host.source_document_xml);
 
     Ok(())
+}
+
+/// The saved paragraphs carry `w14:paraId`; when the original part never bound `w14`, list it in
+/// `mc:Ignorable` so readers older than Word 2010 skip it instead of rejecting the file.
+fn mark_w14_ignorable(root: &mut Element, source: &str) {
+    let head = &source[..source
+        .find("<w:body")
+        .or_else(|| source.find(":body"))
+        .unwrap_or(0)];
+    if head.contains(crate::para_ids::W14) || head.contains("xmlns:w14=") {
+        return;
+    }
+    let mc = Some(std::sync::Arc::<str>::from(ns::MC));
+    match root
+        .attrs
+        .iter_mut()
+        .find(|a| a.local == "Ignorable" && a.ns == mc)
+    {
+        Some(a) if a.value.split_whitespace().any(|t| t == "w14") => {}
+        Some(a) => {
+            a.value = if a.value.trim().is_empty() {
+                "w14".into()
+            } else {
+                format!("{} w14", a.value.trim())
+            };
+        }
+        None => root.attrs.push(nitro_xml_opc::xml::Attr {
+            ns: mc,
+            local: "Ignorable".into(),
+            value: "w14".into(),
+        }),
+    }
 }
 
 fn find_body_mut(root: &mut Element) -> Result<&mut Element, String> {

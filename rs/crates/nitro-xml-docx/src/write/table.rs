@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use nitro_xml_opc::xml::{Element, Node};
+use nitro_xml_opc::xml::{ns, Element, Node};
 
 use super::element::{
     children_w, first_w, first_w_mut, make_w, remove_w_children, replace_children_local, set_w_attr,
@@ -65,6 +65,64 @@ pub fn create_table(table: &Value) -> Result<Element, String> {
 }
 
 pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Result<Element, String> {
+    let mut out = write_table_content(table, node, base)?;
+    stamp_cell_para_ids(&mut out, table);
+    Ok(out)
+}
+
+/// Cell paragraphs keep their stable `paraId` (#698) even when the table or cell was copied
+/// through unchanged. A row or cell whose shape does not match the model is left as written.
+fn stamp_cell_para_ids(out: &mut Element, table: &Value) {
+    let Some(rows) = table.get("rows").and_then(|r| r.as_array()) else {
+        return;
+    };
+    let mut trs = out.children.iter_mut().filter_map(|n| match n {
+        Node::Element(e) if e.local == "tr" && e.ns.as_deref() == Some(ns::W) => Some(e),
+        _ => None,
+    });
+    for row in rows {
+        let Some(tr) = trs.next() else { return };
+        let cells = row.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let tcs: Vec<&mut Element> = tr
+            .children
+            .iter_mut()
+            .filter_map(|n| match n {
+                Node::Element(e) if e.local == "tc" && e.ns.as_deref() == Some(ns::W) => Some(e),
+                _ => None,
+            })
+            .collect();
+        if tcs.len() != cells.len() {
+            continue;
+        }
+        for (tc, cell) in tcs.into_iter().zip(cells) {
+            let paras = cell
+                .get("paragraphs")
+                .and_then(|p| p.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let ps: Vec<&mut Element> = tc
+                .children
+                .iter_mut()
+                .filter_map(|n| match n {
+                    Node::Element(e) if e.local == "p" && e.ns.as_deref() == Some(ns::W) => Some(e),
+                    _ => None,
+                })
+                .collect();
+            if ps.len() != paras.len() {
+                continue;
+            }
+            for (p, para) in ps.into_iter().zip(paras) {
+                super::paragraph::stamp_para_id(p, para);
+            }
+        }
+    }
+}
+
+fn write_table_content(
+    table: &Value,
+    node: &Element,
+    base: Option<&Value>,
+) -> Result<Element, String> {
     let empty: &[Value] = &[];
     if base.is_some_and(|b| table == b) {
         return Ok(node.clone());

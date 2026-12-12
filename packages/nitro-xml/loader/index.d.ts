@@ -161,14 +161,20 @@ export type XlsxEditCommand =
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
 
-export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
-export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
-export interface DocxParagraphAlignEdit { command: "setParagraphAlign"; blockIndex: number; align: "left" | "center" | "right" | "justify" | (string & {}) }
+/**
+ * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
+ * moment) or `paraId` (the paragraph's stable id from `getContent()`, which survives saves,
+ * reloads and edits before it; #698). A `paraId` no paragraph has is refused as `unknown_para_id`.
+ */
+export type DocxParagraphTarget = { blockIndex: number; paraId?: never } | { paraId: string; blockIndex?: never };
+export type DocxParagraphTextEdit = { command: "setParagraphText"; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string } & DocxParagraphTarget;
+export type DocxRunFormattingEdit = { command: "setRunFormatting"; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string } & DocxParagraphTarget;
+export type DocxParagraphAlignEdit = { command: "setParagraphAlign"; align: "left" | "center" | "right" | "justify" | (string & {}) } & DocxParagraphTarget;
 export interface DocxTableCellTextEdit { command: "setTableCellText"; blockIndex: number; row: number; col: number; text: string }
 export interface DocxTableStructureEdit { command: "insertTableRow" | "deleteTableRow" | "insertTableColumn" | "deleteTableColumn"; blockIndex: number; at: number }
 export interface DocxRevisionEdit { command: "acceptRevision" | "rejectRevision"; id: string }
 export interface DocxAllRevisionsEdit { command: "acceptAllRevisions" | "rejectAllRevisions" }
-export interface DocxAddCommentEdit { command: "addComment"; blockIndex: number; runIndex?: number; author: string; text: string; id?: string }
+export type DocxAddCommentEdit = { command: "addComment"; runIndex?: number; author: string; text: string; id?: string } & DocxParagraphTarget;
 export interface DocxReplyCommentEdit { command: "replyToComment"; parentId: string; author: string; text: string; id?: string }
 export interface DocxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
 export interface DocxDeleteCommentEdit { command: "deleteComment"; id: string }
@@ -266,6 +272,80 @@ export interface EditJournal {
   }): Promise<JournalRecovery<S>>;
 }
 export function createJournal(originalBytes: JournalBytes, opts?: { ops?: JournalOp[]; lastGoodSave?: JournalBytes | null }): EditJournal;
+
+/** One entry in {@link NitroMergeReport.conflicts}. `cell` is an A1 address in the merged file. */
+export interface NitroMergeConflict {
+  kind:
+    | "cell"
+    | "format"
+    | "changedHereDeletedThere"
+    | "rowDeletedHereChangedThere"
+    | "columnDeletedHereChangedThere"
+    | "sheetDeletedHereChangedThere"
+    | "sheetDeletedThereChangedHere"
+    | "sheetName"
+    | "rowFormat"
+    | "columnFormat"
+    | "mergedCells"
+    | "dataValidation"
+    | "definedName"
+    | "sheetAddedBothSides";
+  /** Absent for a workbook-level defined name. */
+  sheet?: string;
+  /** `definedName`: the name. */
+  name?: string;
+  /** `sheetAddedBothSides`: the name this side's sheet was given. */
+  renamedTo?: string;
+  cell?: string;
+  index?: number;
+  base?: unknown;
+  mine?: unknown;
+  theirs?: unknown;
+  /** Which side's value the merged file holds: the `prefer` side. */
+  kept?: "mine" | "theirs" | "both";
+}
+export interface NitroMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    cells: number;
+    formats: number;
+    rowsInserted: number;
+    rowsDeleted: number;
+    columnsInserted: number;
+    columnsDeleted: number;
+    /** Rows and columns whose height or width, hidden flag or format was carried over. */
+    lineFormats: number;
+    /** Merged ranges added or removed. */
+    mergedCells: number;
+    /** Data-validation rules added or removed. */
+    dataValidations: number;
+    /** Defined names added, changed or removed. */
+    definedNames: number;
+    /** Sheets added on this side and carried over. */
+    sheetsAdded: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: NitroMergeConflict[];
+  /** Changes made on this side that the merge does not carry over yet (e.g. `notes`, `conditionalFormats`). */
+  unmerged: { sheet: string | null; what: string }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .xlsx. `base` is the revision both started from,
+ * `mine` this side's copy, `theirs` the newer revision found in storage (a colleague in Excel,
+ * an agent, another tab). Returns `theirs` with this side's changes applied, so parts only they
+ * touched stay byte for byte, plus a report. In a conflict the `prefer` side wins (default
+ * `"theirs"`). Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergeXlsx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroMergeReport }>;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
 export interface NitroSaveResult {
@@ -318,7 +398,11 @@ export class WorkerDocument {
 export type NitroContentOptions = { offset?: number; limit?: number };
 /** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
 export type NitroDocxBlock =
-  | { type: "paragraph"; id: string; text: string; style?: string; listLevel?: number }
+  | {
+      type: "paragraph"; id: string; text: string; style?: string; listLevel?: number;
+      /** Stable id (Word's `w14:paraId`, 8 hex digits): the same paragraph keeps it across saves, reloads and other people's edits, and `applyEdit` takes it in place of `blockIndex` (#698). */
+      paraId?: string;
+    }
   | { type: "table"; id: string; rows: string[][] }
   | { type: "image"; id: string; paragraphId: string; alt: string };
 export type NitroDocxContent = {
@@ -332,6 +416,17 @@ export type NitroDocxContent = {
   truncated: boolean;
   nextOffset?: number;
 };
+/**
+ * One Word edit since the document was opened (#698), naming its paragraph by stable `paraId`
+ * (never by position). `after` is the paraId of the paragraph before it (`null` at the start).
+ */
+export type NitroDocxEdit =
+  | { op: "insert"; paraId: string; after: string | null; text: string; inTable: boolean }
+  | { op: "setText"; paraId: string; text: string; was: string; formatChanged: boolean }
+  | { op: "format"; paraId: string }
+  | { op: "move"; paraId: string; after: string | null }
+  | { op: "delete"; paraId: string; text: string; after: string | null };
+export type NitroDocxEditList = { schema: 1; format: "docx"; edits: NitroDocxEdit[] };
 /** One tracked change, as `getRevisions()` lists it. */
 export type NitroRevisionKind = "insert" | "delete" | "moveFrom" | "moveTo" | "formatChange" | "paragraphChange";
 export type NitroRevision = {
@@ -703,6 +798,9 @@ export interface NitroOpenOptions {
   headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
   /** URL sources only: replaces `fetch` for every request. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** The storage version (ETag) these bytes came from, sent back by `saveVersion` (#698).
+   *  `loadUrl` reads the response's `ETag` header when this is not given. */
+  versionTag?: string | null;
 }
 /** One entry in the `el.commands` snapshot. */
 export interface NitroCommandEntry {
@@ -760,6 +858,22 @@ export interface NitroSlideShowDetail {
 }
 /** Bubbles and is composed. */
 export type NitroSlideShowEvent = CustomEvent<NitroSlideShowDetail>;
+/** What the host's storage call answered: a fetch `Response`, or a plain object. */
+export type NitroStorageAnswer =
+  | Response
+  | { ok?: boolean; status?: number; versionTag?: string | null; conflict?: boolean }
+  | void;
+/** `nitro-conflict` detail: the save found a newer copy in storage. Fetch it, then `mergeRemote`. */
+export interface NitroConflictDetail {
+  /** The tag this copy was opened or last saved with. */
+  versionTag: string | null;
+  name: string;
+  status: number;
+  /** The bytes that were refused, with every unsaved edit. */
+  mine: Uint8Array;
+}
+export type NitroConflictEvent = CustomEvent<NitroConflictDetail>;
+export type NitroMergeEvent = CustomEvent<NitroMergeReport>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -804,6 +918,31 @@ export type NitroValidationEvent = CustomEvent<NitroValidationDetail>;
 export class ShellViewerElement extends ViewerElement {
   /** Save using the opened filename and OOXML MIME type. Pending-input semantics match save(). */
   saveAs(): Promise<NitroSaveResult>;
+  /** Storage version (ETag) of the copy on screen: from the open, or from the last `saveVersion`/`mergeRemote` (#698). */
+  readonly versionTag: string | null;
+  /** Which side wins a cell both sides changed when `mergeRemote` runs (`conflict-prefer` attribute).
+   *  Default `"theirs"`: the copy in storage wins. */
+  conflictPrefer: "theirs" | "mine";
+  /**
+   * Save through the host's own storage call (docs/co-editing.md). `put` writes `bytes` with
+   * `versionTag` as a precondition (`If-Match`) and answers with the fetch `Response` or
+   * `{ ok?, status?, versionTag?, conflict? }`. Success keeps the new tag (from `versionTag` or the
+   * `ETag` header), clears `dirty` and fires `nitro-save`. A 409/412 or `conflict: true` fires
+   * `nitro-conflict` and rejects with code `save_conflict`, leaving the edits unsaved; any other
+   * failure rejects with `save_failed`. Sign-in, retries and locks stay with the host.
+   */
+  saveVersion(
+    put: (bytes: Uint8Array, info: { versionTag: string | null; name: string }) => Promise<NitroStorageAnswer> | NitroStorageAnswer,
+  ): Promise<{ bytes: Uint8Array; versionTag: string | null }>;
+  /**
+   * Merge the newer copy from storage into the open workbook (Excel only; `merge_unsupported`
+   * otherwise), show the result where the reader was, and leave the merged edits unsaved for the next
+   * `saveVersion`. `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report.
+   */
+  mergeRemote(
+    theirs: ArrayBuffer | Uint8Array,
+    opts?: { versionTag?: string | null; prefer?: "theirs" | "mine" },
+  ): Promise<NitroMergeReport>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
@@ -1063,6 +1202,12 @@ export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
   getContent(opts?: NitroContentOptions): Promise<NitroDocxContent>;
   /**
+   * What changed since the document was opened or reloaded, by stable paragraph id (#698): inserts,
+   * text and formatting changes, moves and deletes, in document order (deletes last). Includes
+   * unsaved edits; read-only. Rejects with a `NitroError` (`no_document`).
+   */
+  getEditList(): Promise<NitroDocxEditList>;
+  /**
    * Comment threads (with replies) in document order, from the open document including unsaved edits.
    * Read-only; works in `readonly` mode. Rejects with a `NitroError` (`no_document`).
    */
@@ -1140,6 +1285,8 @@ declare global {
     "nitro-change": NitroChangeEvent;
     "nitro-mode": NitroModeEvent;
     "nitro-save": NitroSaveEvent;
+    "nitro-conflict": NitroConflictEvent;
+    "nitro-merge": NitroMergeEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
     "nitro-validation": NitroValidationEvent;

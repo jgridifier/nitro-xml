@@ -308,6 +308,19 @@ Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst be
 undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
 order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
 
+### Shared storage: `versionTag`, `saveVersion`, `mergeRemote`, `nitro-conflict` (#698)
+
+For a file in OneDrive, SharePoint or any store with version tags. Open with
+`loadBuffer(bytes, name, { versionTag })` (`loadUrl` reads the `ETag` header itself). Save with
+`el.saveVersion(put)`, where `put(bytes, { versionTag })` is your own storage call with `If-Match`.
+A refused save fires `nitro-conflict` and rejects with `save_conflict`; fetch the newer copy and call
+`el.mergeRemote(theirs, { versionTag })` (Excel only), then save again. The copy in storage wins a
+cell both sides changed unless `el.conflictPrefer = "mine"`. Sign-in, retries and locks stay in your
+app. Word paragraphs carry a stable `paraId` in `getContent()` that survives saves and other
+people's edits; `applyEdit` takes it in place of `blockIndex`, and `el.getEditList()` lists what
+changed since open (inserts, text, formatting, moves, deletes) by those ids. The full loop is in
+[`docs/co-editing.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/co-editing.md).
+
 ### Position, reload, and live readonly
 
 The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.

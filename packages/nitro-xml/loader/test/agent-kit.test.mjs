@@ -61,7 +61,7 @@ describe("agent kit addresses", () => {
       ok: true,
       applied: { command: "setCellInput", sheet: 1, row: 1, col: 2, text: "=1+1" },
     });
-    assert.deepEqual((await kit.call("apply_style", { range: "data!A1:B2", patch: { bold: true } })).applied, { command: "applyStyle", sheet: 1, range: "A1:B2", patch: { bold: true } });
+    assert.deepEqual((await kit.call("apply_style", { range: "data!A1:B2", patch: { font: { bold: true } } })).applied, { command: "applyStyle", sheet: 1, range: "A1:B2", patch: { font: { bold: true } } });
     const bad = await kit.call("set_cell_input", { cell: "Nope!A1", text: "x" });
     assert.equal(bad.ok, false);
     assert.equal(bad.error.code, "bad_address");
@@ -103,6 +103,37 @@ describe("agent kit on the engine", { skip: !existsSync(pkg) && "wasm pkg not bu
       const rejected = catalog.tools.filter((t) => t.format === f && t.command && !ops.has(t.command)).map((t) => t.name);
       assert.deepEqual(rejected, [], f);
     }
+  });
+
+  it("xlsx: a flat style patch is refused, and a number format shows in the preview", async () => {
+    // Catches: apply_style({ patch: { bold: true } }) reporting success while the engine ignores the key (it reads font.bold).
+    const h = open(fixture("agent-generated/openpyxl.xlsx"), "book.xlsx");
+    const kit = createAgentKit(h, { format: "xlsx" });
+    const sheet = content(h).sheets[0].name;
+    const flat = await kit.call("apply_style", { range: `${sheet}!A1`, patch: { bold: true } });
+    assert.equal(flat.ok, false);
+    assert.equal(flat.error.code, "bad_argument");
+    assert.match(flat.error.message, /font/);
+    const p = await kit.preview([
+      { name: "set_cell_input", arguments: { cell: `${sheet}!Z40`, text: "0.5" } },
+      { name: "apply_style", arguments: { range: `${sheet}!Z40`, patch: { numFmt: "0.00%", font: { bold: true } } } },
+    ]);
+    assert.equal(p.ok, true, JSON.stringify(p.error));
+    assert.equal(p.changes.find((c) => c.at.endsWith("!Z40")).after.numberFormat, "0.00%");
+    h.free();
+  });
+
+  it("docx: a new comment shows in the preview", async () => {
+    // Catches: add_comment previews as "no change", so a host shows an empty diff for a comment the agent is about to post.
+    const h = open(fixture("agent-generated/python-docx.docx"), "doc.docx");
+    const kit = createAgentKit(h, { format: "docx" });
+    const target = content(h).blocks.find((b) => b.type === "paragraph" && b.text === "Editable source text.");
+    const p = await kit.preview([{ name: "add_comment", arguments: { blockId: target.id, author: "Agent", text: "Tighten this" } }]);
+    assert.equal(p.ok, true, JSON.stringify(p.error));
+    const c = p.changes.find((x) => x.at.startsWith("comment:"));
+    assert.equal(c.kind, "added");
+    assert.deepEqual([c.after.on, c.after.text], [target.id, "Tighten this"]);
+    h.free();
   });
 
   it("xlsx: preview reports the cell change and leaves the live workbook alone", async () => {

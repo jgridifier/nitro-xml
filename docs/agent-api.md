@@ -63,7 +63,7 @@ The kit resolves these before calling `applyEdit`, so the agent never counts ind
 ```js
 const plan = [
   { name: "set_cell_input", arguments: { cell: "Data!C10", text: "=SUM(C2:C9)" } },
-  { name: "apply_style", arguments: { range: "Data!C10", patch: { bold: true } } },
+  { name: "apply_style", arguments: { range: "Data!C10", patch: { font: { bold: true } } } },
 ];
 const p = await kit.preview(plan);
 // { ok: true, applied: [...], changes: [{ kind: "added", at: "Data!C10", after: { value: 4210, formula: "SUM(C2:C9)" } }, ...] }

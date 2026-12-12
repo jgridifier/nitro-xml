@@ -159,6 +159,7 @@ function makeKit(a) {
       const valid = toolsFor(format).map((t) => t.name);
       throw kitError("unknown_tool", `no ${format} tool '${name}'; valid: ${valid.join(", ")}`);
     }
+    strictKeys(tool.inputSchema, args, "");
     const spec = { command: tool.command, ...args };
     if (format === "xlsx") {
       if (typeof spec.cell === "string") {
@@ -306,6 +307,20 @@ async function previewCalls(a, calls) {
 
 const MAX_CELLS = 250_000;
 
+/**
+ * Refuse keys the schema closes off (`additionalProperties: false`), at any depth. The engine ignores unknown style
+ * keys, so `{ bold: true }` in place of `{ font: { bold: true } }` would otherwise "succeed" and change nothing.
+ */
+function strictKeys(schema, value, at) {
+  if (!schema || !value || typeof value !== "object" || Array.isArray(value)) return;
+  const props = schema.properties || {};
+  for (const [k, v] of Object.entries(value)) {
+    if (props[k]) strictKeys(props[k], v, at ? `${at}.${k}` : k);
+    else if (schema.additionalProperties === false)
+      throw kitError("bad_argument", `${at || "arguments"} has no key '${k}'; allowed: ${Object.keys(props).join(", ")}`);
+  }
+}
+
 /** Comparable view of a document: docx blocks, pptx shapes and notes, xlsx cell inputs. */
 async function snapshot(kit, format, h) {
   const read = async (op, arg) => parse(await h.shellAction(op, arg));
@@ -313,6 +328,10 @@ async function snapshot(kit, format, h) {
   const map = new Map();
   if (format === "docx") {
     for (const b of c.blocks || []) map.set(b.id, b.type === "table" ? { type: "table", rows: b.rows } : b.type === "paragraph" ? { type: "paragraph", text: b.text, style: b.style } : { type: b.type, alt: b.alt });
+    // Comment threads, so add/reply/resolve/delete show in a preview.
+    const threads = await read("comments", "").catch(() => null);
+    for (const t of (threads && threads.comments) || [])
+      map.set(`comment:${t.id}`, { on: t.anchor && t.anchor.start && t.anchor.start.paragraph, author: t.author, text: t.text, resolved: !!t.resolved, replies: (t.replies || []).map((r) => ({ author: r.author, text: r.text })) });
   } else if (format === "pptx") {
     for (const s of c.slides || []) {
       map.set(`slide:${s.index}`, { title: s.title, shapes: s.shapes.length });
@@ -324,14 +343,17 @@ async function snapshot(kit, format, h) {
     for (const s of c.sheets || []) {
       map.set(`sheet:${s.name}`, { index: s.index, usedRange: s.usedRange });
       if (!s.usedRange || budget <= 0) continue;
-      const r = await read("host-range", JSON.stringify({ address: `${quoteSheet(s.name)}!${s.usedRange}`, formulas: true, formats: false }));
+      const r = await read("host-range", JSON.stringify({ address: `${quoteSheet(s.name)}!${s.usedRange}`, formulas: true, formats: true }));
       const o = parseCell(s.usedRange.split(":")[0]);
       (r.values || []).forEach((row, i) =>
         row.forEach((v, j) => {
           if (budget-- <= 0) return;
           const f = r.formulas && r.formulas[i] && r.formulas[i][j];
+          const nf = r.formats && r.formats[i] && r.formats[i][j];
           if (v === null && !f) return;
-          map.set(cellAddress(s.name, o.row + i, o.col + j), f ? { value: v, formula: f } : { value: v });
+          const cell = f ? { value: v, formula: f } : { value: v };
+          if (nf && nf !== "General") cell.numberFormat = nf;
+          map.set(cellAddress(s.name, o.row + i, o.col + j), cell);
         }),
       );
     }

@@ -19,7 +19,7 @@ const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setSha
 const DESC = {
   setCellInput: "Type into one cell as a user would in the formula bar: '=SUM(A1:A3)' becomes a formula, '42' a number, 'hello' text. Address the cell with `cell` ('Sheet1!B3').",
   setCellValue: "Set one cell's literal value (string, number, boolean or null to clear) without formula parsing.",
-  applyStyle: "Apply a style patch to a range, e.g. { bold: true, fill: '#FFF2CC', numFmt: '0.00%' }. `range` may carry the sheet: 'Sheet1!A1:C3'.",
+  applyStyle: "Format a range. `patch` is nested like Excel's style parts, e.g. { font: { bold: true, color: { rgb: 'FFC00000' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FFFFF2CC' } }, numFmt: '0.00%', alignment: { horizontal: 'center', wrapText: true } }. Colours are ARGB hex. Keys not listed are refused. `range` may carry the sheet: 'Sheet1!A1:C3'.",
   applyCellStyle: "Apply a named cell style (e.g. 'Good', 'Heading 1', 'Currency') to a range.",
   addSheet: "Add a worksheet, optionally named and at a position.",
   renameSheet: "Rename the worksheet at `index`.",
@@ -94,8 +94,30 @@ const EXTRA = {
   deleteChart: { required: ["id"], properties: { id: CHART_ID } },
 };
 
+// applyStyle's patch is `{ type: "object" }` in edits/schema.json; spell out what the engine reads (style_patch.rs) so a
+// model does not guess flat keys like `bold`, which the engine ignores.
+const ARGB = { type: "object", required: ["rgb"], properties: { rgb: { type: "string", pattern: "^[0-9A-Fa-f]{8}$", description: "ARGB hex, e.g. FF1F4E79" } } };
+const EDGE = { type: "object", required: ["style"], properties: { style: { type: "string", enum: ["thin", "medium", "thick", "dashed", "dotted", "double", "hair"] }, color: ARGB } };
+const STYLE_PATCH = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    font: { type: "object", additionalProperties: false, properties: { bold: { type: "boolean" }, italic: { type: "boolean" }, underline: { type: "string", enum: ["single", "double"] }, strike: { type: "boolean" }, size: { type: "number", description: "Points" }, name: { type: "string" }, color: ARGB } },
+    fill: { type: "object", properties: { type: { const: "pattern" }, pattern: { type: "string", enum: ["solid", "none"] }, fgColor: ARGB } },
+    border: { type: "object", additionalProperties: false, properties: { left: EDGE, right: EDGE, top: EDGE, bottom: EDGE } },
+    numFmt: { type: "string", description: "Excel number format code, e.g. '#,##0.00', '0%', 'yyyy-mm-dd'" },
+    alignment: { type: "object", additionalProperties: false, properties: { horizontal: { type: "string", enum: ["general", "left", "center", "right", "fill", "justify"] }, vertical: { type: "string", enum: ["top", "center", "bottom"] }, wrapText: { type: "boolean" }, indent: { type: "number" }, textRotation: { type: "number" } } },
+  },
+};
+
 function opSchema(command) {
   if (EXTRA[command]) return structuredClone(EXTRA[command]);
+  if (command === "applyStyle") {
+    const branch = schema.$defs.op.allOf.find((b) => b.if.properties.op.const === "applyStyle");
+    const t = structuredClone(branch.then);
+    t.properties.patch = structuredClone(STYLE_PATCH);
+    return t;
+  }
   for (const branch of schema.$defs.op.allOf) {
     const c = branch.if.properties.op;
     if (c.const === command || (c.enum && c.enum.includes(command))) return structuredClone(branch.then);

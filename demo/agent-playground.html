@@ -92,7 +92,7 @@
           get_range: { range: `${s}!A1:C5` },
           set_cell_input: { cell: `${s}!E2`, text: "=SUM(1,2,3)" },
           set_cell_value: { cell: `${s}!E3`, value: "Written by an agent" },
-          apply_style: { range: `${s}!A1:C1`, patch: { bold: true } },
+          apply_style: { range: `${s}!A1:C1`, patch: { font: { bold: true }, fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFFF2CC" } } } },
           insert_rows: { sheet: s, at: 1, count: 1 },
           rename_sheet: { index: 0, name: "Summary" },
           add_sheet: { name: "Agent notes" },

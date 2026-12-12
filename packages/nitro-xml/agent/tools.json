@@ -168,7 +168,7 @@
       "name": "apply_style",
       "format": "xlsx",
       "command": "applyStyle",
-      "description": "Apply a style patch to a range, e.g. { bold: true, fill: '#FFF2CC', numFmt: '0.00%' }. `range` may carry the sheet: 'Sheet1!A1:C3'.",
+      "description": "Format a range. `patch` is nested like Excel's style parts, e.g. { font: { bold: true, color: { rgb: 'FFC00000' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FFFFF2CC' } }, numFmt: '0.00%', alignment: { horizontal: 'center', wrapText: true } }. Colours are ARGB hex. Keys not listed are refused. `range` may carry the sheet: 'Sheet1!A1:C3'.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -188,7 +188,256 @@
             "description": "A1 range, optionally with the sheet: 'A1:C3' or 'Sheet1!A1:C3'."
           },
           "patch": {
-            "type": "object"
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "font": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "bold": {
+                    "type": "boolean"
+                  },
+                  "italic": {
+                    "type": "boolean"
+                  },
+                  "underline": {
+                    "type": "string",
+                    "enum": [
+                      "single",
+                      "double"
+                    ]
+                  },
+                  "strike": {
+                    "type": "boolean"
+                  },
+                  "size": {
+                    "type": "number",
+                    "description": "Points"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "color": {
+                    "type": "object",
+                    "required": [
+                      "rgb"
+                    ],
+                    "properties": {
+                      "rgb": {
+                        "type": "string",
+                        "pattern": "^[0-9A-Fa-f]{8}$",
+                        "description": "ARGB hex, e.g. FF1F4E79"
+                      }
+                    }
+                  }
+                }
+              },
+              "fill": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "pattern"
+                  },
+                  "pattern": {
+                    "type": "string",
+                    "enum": [
+                      "solid",
+                      "none"
+                    ]
+                  },
+                  "fgColor": {
+                    "type": "object",
+                    "required": [
+                      "rgb"
+                    ],
+                    "properties": {
+                      "rgb": {
+                        "type": "string",
+                        "pattern": "^[0-9A-Fa-f]{8}$",
+                        "description": "ARGB hex, e.g. FF1F4E79"
+                      }
+                    }
+                  }
+                }
+              },
+              "border": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "left": {
+                    "type": "object",
+                    "required": [
+                      "style"
+                    ],
+                    "properties": {
+                      "style": {
+                        "type": "string",
+                        "enum": [
+                          "thin",
+                          "medium",
+                          "thick",
+                          "dashed",
+                          "dotted",
+                          "double",
+                          "hair"
+                        ]
+                      },
+                      "color": {
+                        "type": "object",
+                        "required": [
+                          "rgb"
+                        ],
+                        "properties": {
+                          "rgb": {
+                            "type": "string",
+                            "pattern": "^[0-9A-Fa-f]{8}$",
+                            "description": "ARGB hex, e.g. FF1F4E79"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "right": {
+                    "type": "object",
+                    "required": [
+                      "style"
+                    ],
+                    "properties": {
+                      "style": {
+                        "type": "string",
+                        "enum": [
+                          "thin",
+                          "medium",
+                          "thick",
+                          "dashed",
+                          "dotted",
+                          "double",
+                          "hair"
+                        ]
+                      },
+                      "color": {
+                        "type": "object",
+                        "required": [
+                          "rgb"
+                        ],
+                        "properties": {
+                          "rgb": {
+                            "type": "string",
+                            "pattern": "^[0-9A-Fa-f]{8}$",
+                            "description": "ARGB hex, e.g. FF1F4E79"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "top": {
+                    "type": "object",
+                    "required": [
+                      "style"
+                    ],
+                    "properties": {
+                      "style": {
+                        "type": "string",
+                        "enum": [
+                          "thin",
+                          "medium",
+                          "thick",
+                          "dashed",
+                          "dotted",
+                          "double",
+                          "hair"
+                        ]
+                      },
+                      "color": {
+                        "type": "object",
+                        "required": [
+                          "rgb"
+                        ],
+                        "properties": {
+                          "rgb": {
+                            "type": "string",
+                            "pattern": "^[0-9A-Fa-f]{8}$",
+                            "description": "ARGB hex, e.g. FF1F4E79"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "bottom": {
+                    "type": "object",
+                    "required": [
+                      "style"
+                    ],
+                    "properties": {
+                      "style": {
+                        "type": "string",
+                        "enum": [
+                          "thin",
+                          "medium",
+                          "thick",
+                          "dashed",
+                          "dotted",
+                          "double",
+                          "hair"
+                        ]
+                      },
+                      "color": {
+                        "type": "object",
+                        "required": [
+                          "rgb"
+                        ],
+                        "properties": {
+                          "rgb": {
+                            "type": "string",
+                            "pattern": "^[0-9A-Fa-f]{8}$",
+                            "description": "ARGB hex, e.g. FF1F4E79"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "numFmt": {
+                "type": "string",
+                "description": "Excel number format code, e.g. '#,##0.00', '0%', 'yyyy-mm-dd'"
+              },
+              "alignment": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "horizontal": {
+                    "type": "string",
+                    "enum": [
+                      "general",
+                      "left",
+                      "center",
+                      "right",
+                      "fill",
+                      "justify"
+                    ]
+                  },
+                  "vertical": {
+                    "type": "string",
+                    "enum": [
+                      "top",
+                      "center",
+                      "bottom"
+                    ]
+                  },
+                  "wrapText": {
+                    "type": "boolean"
+                  },
+                  "indent": {
+                    "type": "number"
+                  },
+                  "textRotation": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
           }
         }
       }

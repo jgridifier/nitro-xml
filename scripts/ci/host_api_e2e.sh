@@ -98,30 +98,18 @@ if [[ ${#scripts[@]} -eq 0 ]]; then
   exit 1
 fi
 
-# Default ports already differ (selection_dirty=7892, fonts_focus=7893;
-# others may bind an ephemeral port). Pass unique ports when a script accepts
-# a positional port so sequential runs cannot collide with a leftover server.
+# Every script binds an OS-assigned port by default (common.bind, #1323), so
+# no port is passed: suites can run side by side and never meet a leftover server.
 failed=()
 passed=()
-i=0
 for script in "${scripts[@]}"; do
   name=$(basename "$script" .py)
   log="$OUT/${name}.log"
-  port=$((18000 + i))
-  i=$((i + 1))
-  echo "host-api-e2e: running ${name} (port ${port})"
+  echo "host-api-e2e: running ${name}"
   set +e
-  "$PY" "$script" "$port" >"$log" 2>&1
+  "$PY" "$script" >"$log" 2>&1
   rc=$?
   set -e
-  if [[ "$rc" -eq 2 ]]; then
-    # Script did not accept a port argument; retry with no extras.
-    echo "host-api-e2e: ${name} rejected the port argument; retrying without it"
-    set +e
-    "$PY" "$script" >"$log" 2>&1
-    rc=$?
-    set -e
-  fi
   if [[ "$rc" -ne 0 ]]; then
     echo "host-api-e2e: FAIL ${name} (exit ${rc})" >&2
     tail -n 80 "$log" >&2 || true

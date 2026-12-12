@@ -11,14 +11,14 @@ from pathlib import Path
 import sys
 import threading
 from playwright.sync_api import sync_playwright
-from common import assemble, SITE, CHROME
+from common import assemble, bind, port_arg, SITE, CHROME
 
 
 def run():
     assemble()
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4568
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(SITE))
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    with bind(handler, port_arg()) as server:
+        port = server.server_port
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

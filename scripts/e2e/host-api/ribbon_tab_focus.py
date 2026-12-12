@@ -11,8 +11,8 @@ Usage: python scripts/e2e/host-api/ribbon_tab_focus.py [port]
 Exit 0 = pass, 1 = fail.
 """
 import sys, os, threading, time, http.server
+from common import bind, port_arg
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 4560
 SITE = os.path.join(os.path.dirname(__file__), "..", "..", "..", "_site")
 
 
@@ -24,7 +24,8 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-httpd = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), _Handler)
+httpd = bind(_Handler, port_arg())
+PORT = httpd.server_port
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
 time.sleep(0.3)
 

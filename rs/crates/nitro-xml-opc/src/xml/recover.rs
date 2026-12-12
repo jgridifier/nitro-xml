@@ -146,6 +146,28 @@ pub fn scan(xml: &str) -> Scan {
 /// name that does not start like an XML name) answers `false`, and the full quick-xml pass decides.
 /// Every part of every open went through that full pass, about a third of a worksheet's parse time.
 fn plainly_clean(xml: &str) -> bool {
+    // Byte classes. Spans are short in OOXML (`<c r="A1" t="s"><v>7</v></c>`), so plain loops over a
+    // table beat a memchr call per span.
+    const NAME: u8 = 1; // a plain name byte: [A-Za-z0-9_:.-] or any non-ASCII byte
+    const WS: u8 = 2;
+    const fn classes() -> [u8; 256] {
+        let mut t = [0u8; 256];
+        let mut c = 0usize;
+        while c < 256 {
+            let b = c as u8;
+            if b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'-') || b >= 0x80 {
+                t[c] = NAME;
+            } else if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                t[c] = WS;
+            }
+            c += 1;
+        }
+        t
+    }
+    static CLASS: [u8; 256] = classes();
+    let name_byte = |c: u8| CLASS[c as usize] == NAME;
+    let space = |c: u8| CLASS[c as usize] == WS;
+
     let b = xml.as_bytes();
     let n = b.len();
     let mut i = 0usize;
@@ -159,47 +181,40 @@ fn plainly_clean(xml: &str) -> bool {
     let mut stack: Vec<(usize, usize)> = Vec::with_capacity(32);
     let mut saw_root = false;
     let mut root_closed = false;
-    // Names made of plain name characters only: a quote or `/` inside one reads differently in quick-xml.
-    let name_byte =
-        |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'-') || c >= 0x80;
-    let name_start = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c == b':' || c >= 0x80;
-    // quick-xml's name runs to whitespace or `>`; a `/` inside it is a different name than ours.
-    let name_end = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'>');
     while i < n {
         // Text up to the next markup.
-        let lt = memchr::memchr(b'<', &b[i..]).map_or(n, |o| i + o);
-        let text = &b[i..lt];
+        let text_from = i;
+        let mut amp = false;
+        while i < n && b[i] != b'<' {
+            amp |= b[i] == b'&';
+            i += 1;
+        }
         if stack.is_empty() {
-            if !text
-                .iter()
-                .all(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
-            {
+            if !b[text_from..i].iter().all(|&c| space(c)) {
                 return false;
             }
-        } else if !text_refs_ok(text) {
+        } else if amp && !text_refs_ok(&b[text_from..i]) {
             return false;
         }
-        if lt == n {
+        if i == n {
             break;
         }
-        i = lt + 1;
+        i += 1;
         let Some(&first) = b.get(i) else {
             return false;
         };
         if first == b'/' {
+            // `</name>` or `</name   >`, closing the innermost open element.
             let start = i + 1;
             let mut j = start;
-            while j < n && !name_end(b[j]) {
+            while j < n && name_byte(b[j]) {
                 j += 1;
             }
             let name = &b[start..j];
-            if name.is_empty() || !name.iter().all(|&c| name_byte(c)) {
-                return false;
-            }
-            while j < n && matches!(b[j], b' ' | b'\t' | b'\n' | b'\r') {
+            while j < n && space(b[j]) {
                 j += 1;
             }
-            if j >= n || b[j] != b'>' {
+            if name.is_empty() || j >= n || b[j] != b'>' {
                 return false;
             }
             match stack.pop() {
@@ -212,20 +227,20 @@ fn plainly_clean(xml: &str) -> bool {
             i = j + 1;
             continue;
         }
-        if !name_start(first) {
+        if !(first.is_ascii_alphabetic() || first == b'_' || first == b':' || first >= 0x80) {
             return false;
         }
         let start = i;
         let mut j = i;
-        while j < n && !name_end(b[j]) {
+        while j < n && name_byte(b[j]) {
             j += 1;
         }
-        let mut name_to = j;
-        if b.get(j) == Some(&b'>') && b[name_to - 1] == b'/' {
-            name_to -= 1;
-        }
-        if !b[start..name_to].iter().all(|&c| name_byte(c)) {
-            return false;
+        let name_to = j;
+        // quick-xml's name runs to whitespace or `>`: a `/` right after the name must be `/>`.
+        match b.get(j) {
+            Some(&c) if space(c) || c == b'>' => {}
+            Some(b'/') if b.get(j + 1) == Some(&b'>') => {}
+            _ => return false,
         }
         // Attributes up to the closing `>`, honouring quotes the way quick-xml does.
         loop {
@@ -236,14 +251,15 @@ fn plainly_clean(xml: &str) -> bool {
                 b'>' => break,
                 b'<' | b'&' => return false,
                 b'"' | b'\'' => {
-                    let Some(close) = memchr::memchr(c, &b[j + 1..]) else {
-                        return false;
-                    };
-                    let value = &b[j + 1..j + 1 + close];
-                    if memchr::memchr2(b'<', b'&', value).is_some() {
-                        return false;
+                    j += 1;
+                    loop {
+                        match b.get(j) {
+                            None | Some(b'<' | b'&') => return false,
+                            Some(&q) if q == c => break,
+                            _ => j += 1,
+                        }
                     }
-                    j += close + 2;
+                    j += 1;
                 }
                 _ => j += 1,
             }

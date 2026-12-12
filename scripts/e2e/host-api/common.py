@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
+import errno
 import functools
 import http.server
 import os
+import sys
 from pathlib import Path
 import shutil
 import threading
@@ -22,6 +24,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Content-Security-Policy', CSP)
         super().end_headers()
     def log_message(self, *_): pass
+
+def port_arg(argv=None):
+    """The optional positional port. 0, the default, asks the OS for a free port."""
+    argv = sys.argv if argv is None else argv
+    return int(argv[1]) if len(argv) > 1 else 0
+
+
+def bind(handler, port=0, server_class=http.server.ThreadingHTTPServer):
+    """Bind 127.0.0.1 on `port`, or on an OS-assigned port when it is 0 or already taken.
+
+    Catches: two suites run side by side (or a leftover server) both asking for the
+    same fixed port, so one dies with "Address already in use" before any check runs
+    (#1132-#1135). Callers must read the real port back from `server.server_port`.
+    """
+    try:
+        return server_class(('127.0.0.1', port), handler)
+    except OSError as error:
+        if port == 0 or error.errno != errno.EADDRINUSE:
+            raise
+        print(f'port {port} is in use; binding an OS-assigned port instead', file=sys.stderr, flush=True)
+        return server_class(('127.0.0.1', 0), handler)
+
 
 @contextmanager
 def server():

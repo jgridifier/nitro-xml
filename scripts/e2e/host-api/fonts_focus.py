@@ -27,8 +27,8 @@ import threading
 import time
 import http.server
 import traceback
+from common import bind, port_arg
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 7893
 BASE = os.path.join(os.path.dirname(__file__), "..", "..", "..")
 SITE = os.path.join(BASE, "_site")
 def _chrome_path():
@@ -50,14 +50,10 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-def _serve():
-    try:
-        with http.server.HTTPServer(("127.0.0.1", PORT), _Handler) as httpd:
-            httpd.serve_forever()
-    except OSError:
-        pass  # already in use — existing server on that port is fine
-
-server_thread = threading.Thread(target=_serve, daemon=True)
+# Bind synchronously to our own server: a stale server on a fixed port could serve an old _site.
+_httpd = bind(_Handler, port_arg(), http.server.HTTPServer)
+PORT = _httpd.server_port
+server_thread = threading.Thread(target=_httpd.serve_forever, daemon=True)
 server_thread.start()
 time.sleep(0.5)
 

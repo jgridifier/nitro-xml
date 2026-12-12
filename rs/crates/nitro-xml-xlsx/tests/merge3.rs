@@ -212,13 +212,16 @@ fn no_change_here_returns_the_stored_copy_byte_for_byte() {
 
 #[test]
 fn a_sheet_renamed_here_is_renamed_there_and_unmerged_changes_are_listed() {
-    // Catches: a rename lost in the merge, and changes the merge cannot carry (merged cells) disappearing unreported.
+    // Catches: a rename lost in the merge, and changes the merge cannot carry (notes) disappearing unreported.
     let base = workbook("");
     let mine = edited(
         &base,
         &[
             ("renameSheet", json!({"index": 0, "name": "Budget"})),
-            ("mergeCells", json!({"sheet": 0, "range": "D1:E1"})),
+            (
+                "setNote",
+                json!({"sheet": 0, "row": 0, "col": 3, "text": "check", "author": "Ana"}),
+            ),
         ],
     );
     let theirs = edited(&base, &[set(0, "C2", "x")]);
@@ -227,10 +230,7 @@ fn a_sheet_renamed_here_is_renamed_there_and_unmerged_changes_are_listed() {
     assert_eq!(ed.host().sheets[0].name, "Budget");
     assert_eq!(text(&bytes, "C2"), "x");
     let unmerged = report["unmerged"].as_array().unwrap();
-    assert!(
-        unmerged.iter().any(|u| u["what"] == "mergedCells"),
-        "{report}"
-    );
+    assert!(unmerged.iter().any(|u| u["what"] == "notes"), "{report}");
 }
 
 fn real(name: &str) -> Vec<u8> {
@@ -287,4 +287,148 @@ fn a_hundred_thousand_cells_with_rows_inserted_there_merge_in_reasonable_time() 
     assert_eq!(text(&out, "C503"), "mine", "{report}");
     eprintln!("100k merge: {took:?}");
     assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
+}
+
+fn merged_ranges(bytes: &[u8]) -> Vec<String> {
+    let ed = EditorSession::open(bytes).expect("open merged");
+    let mut out: Vec<String> = ed.host().sheets[0]
+        .merges
+        .iter()
+        .map(|m| {
+            format!(
+                "{}{}:{}{}",
+                nitro_xml_xlsx::address::column_label(m.start.col),
+                m.start.row + 1,
+                nitro_xml_xlsx::address::column_label(m.end.col),
+                m.end.row + 1
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn merged_cells_made_here_follow_their_rows_when_rows_were_inserted_there() {
+    // Catches: a merge made here dropped, or landing on the wrong rows after the stored copy
+    // inserted rows above it.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[(
+            "mergeCells",
+            json!({"sheet": 0, "range": "D5:E6", "confirm": true}),
+        )],
+    );
+    let theirs = edited(
+        &base,
+        &[("insertRows", json!({"sheet": 0, "at": 1, "count": 2}))],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(merged_ranges(&bytes), vec!["D7:E8".to_string()], "{report}");
+    assert_eq!(report["applied"]["mergedCells"], 1, "{report}");
+}
+
+#[test]
+fn a_merge_removed_here_is_removed_there_and_their_new_merge_stays() {
+    // Catches: unmerging here being lost, or removing a merge the stored copy added on its own.
+    let start = workbook("");
+    let base = edited(
+        &start,
+        &[(
+            "mergeCells",
+            json!({"sheet": 0, "range": "D2:E2", "confirm": true}),
+        )],
+    );
+    let mine = edited(&base, &[("unmerge", json!({"sheet": 0, "range": "D2:E2"}))]);
+    let theirs = edited(
+        &base,
+        &[(
+            "mergeCells",
+            json!({"sheet": 0, "range": "D9:F9", "confirm": true}),
+        )],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(merged_ranges(&bytes), vec!["D9:F9".to_string()], "{report}");
+}
+
+#[test]
+fn column_width_and_row_height_changed_here_survive_rows_and_columns_inserted_there() {
+    // Catches: widths and heights listed as unmerged, or applied to the old index after the
+    // stored copy moved rows and columns; and rows plus columns inserted together there
+    // throwing off the alignment of this side's cell edits.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "width": 30}),
+            ),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": [4], "height": 40}),
+            ),
+            set(0, "B5", "Done"),
+        ],
+    );
+    let theirs = edited(
+        &base,
+        &[
+            ("insertRows", json!({"sheet": 0, "at": 0, "count": 1})),
+            ("insertColumns", json!({"sheet": 0, "at": 0, "count": 1})),
+        ],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(text(&bytes, "C6"), "Done", "{report}");
+    let ed = EditorSession::open(&bytes).unwrap();
+    let s = &ed.host().sheets[0];
+    let width = s
+        .columns
+        .iter()
+        .find(|c| c.min <= 2 && 2 <= c.max)
+        .and_then(|c| c.width);
+    assert_eq!(width, Some(30.0), "{report}");
+    assert_eq!(
+        s.row_info.get(&5).and_then(|r| r.height),
+        Some(40.0),
+        "{report}"
+    );
+    assert!(
+        !report["unmerged"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["what"] == "columns"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_row_height_both_sides_changed_is_a_conflict_and_the_chosen_side_wins() {
+    // Catches: one side's row height silently overwriting the other's with no conflict entry.
+    let base = workbook("");
+    let mine = edited(
+        &base,
+        &[(
+            "setRowHeight",
+            json!({"sheet": 0, "rows": [2], "height": 40}),
+        )],
+    );
+    let theirs = edited(
+        &base,
+        &[(
+            "setRowHeight",
+            json!({"sheet": 0, "rows": [2], "height": 25}),
+        )],
+    );
+    for (prefer, want) in [(Prefer::Theirs, 25.0), (Prefer::Mine, 40.0)] {
+        let (bytes, report) = merge(&base, &mine, &theirs, prefer);
+        assert_eq!(report["conflicts"][0]["kind"], "rowFormat", "{report}");
+        let ed = EditorSession::open(&bytes).unwrap();
+        let h = ed.host().sheets[0].row_info.get(&2).and_then(|r| r.height);
+        assert_eq!(h, Some(want), "{report}");
+    }
 }

@@ -277,7 +277,10 @@ export interface NitroMergeConflict {
     | "columnDeletedHereChangedThere"
     | "sheetDeletedHereChangedThere"
     | "sheetDeletedThereChangedHere"
-    | "sheetName";
+    | "sheetName"
+    | "rowFormat"
+    | "columnFormat"
+    | "mergedCells";
   sheet: string;
   cell?: string;
   index?: number;
@@ -298,11 +301,15 @@ export interface NitroMergeReport {
     rowsDeleted: number;
     columnsInserted: number;
     columnsDeleted: number;
+    /** Rows and columns whose height or width, hidden flag or format was carried over. */
+    lineFormats: number;
+    /** Merged ranges added or removed. */
+    mergedCells: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
   conflicts: NitroMergeConflict[];
-  /** Changes made on this side that the merge does not carry over yet (e.g. `mergedCells`). */
+  /** Changes made on this side that the merge does not carry over yet (e.g. `notes`, `definedNames`). */
   unmerged: { sheet: string; what: string }[];
   warnings: string[];
 }

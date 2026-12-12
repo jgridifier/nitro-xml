@@ -12,12 +12,13 @@
 //! - rows and columns inserted or deleted on either side: rows and columns are aligned by their
 //!   content before cells are compared, so a row inserted in `theirs` does not shift this side's
 //!   edits onto the wrong row;
+//! - row heights, column widths, hidden rows and columns, and row and column formats;
+//! - merged cells added or removed here;
 //! - sheet renames and deletions made here.
 //!
 //! A cell both sides changed differently is a conflict: [`Prefer`] picks the side that wins, and
 //! the report lists every conflict with all three values so the host can show them. Changes the
-//! merge does not carry (a sheet added here, merged cells, column widths, conditional formats,
-//! defined names and the like) are listed under `unmerged`, never dropped silently.
+//! merge does not carry (a sheet added here, conditional formats, defined names and the like) are listed under `unmerged`, never dropped silently.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
@@ -27,10 +28,13 @@ use serde_json::{json, Value};
 use super::cells::{clear_contents, ensure_cell, get_cell, prune_cell, set_style_id};
 use super::host::XlsxHost;
 use super::shift::{delete_columns, delete_rows, insert_columns, insert_rows};
+use super::structure::edit_columns;
 use super::structure::{delete_sheet, rename_sheet};
 use super::style_patch::intern_style;
 use crate::address::column_label;
-use crate::model::{ActiveWorksheet, CellStyle, DumpCell, DumpCellValue};
+use crate::model::{
+    ActiveWorksheet, CellAddress, CellRange, CellStyle, DumpCell, DumpCellValue, RowInfo,
+};
 use crate::styles::style_at;
 
 /// Which side wins a cell both sides changed differently.
@@ -177,6 +181,8 @@ struct Report {
     warnings: Vec<String>,
     cells: usize,
     formats: usize,
+    line_formats: usize,
+    merges: usize,
     rows_inserted: u32,
     rows_deleted: u32,
     cols_inserted: u32,
@@ -194,6 +200,8 @@ impl Report {
             cells: 0,
             formats: 0,
             rows_inserted: 0,
+            line_formats: 0,
+            merges: 0,
             rows_deleted: 0,
             cols_inserted: 0,
             cols_deleted: 0,
@@ -228,6 +236,8 @@ impl Report {
                 "cells": self.cells,
                 "formats": self.formats,
                 "rowsInserted": self.rows_inserted,
+                "lineFormats": self.line_formats,
+                "mergedCells": self.merges,
                 "rowsDeleted": self.rows_deleted,
                 "columnsInserted": self.cols_inserted,
                 "columnsDeleted": self.cols_deleted,
@@ -281,21 +291,6 @@ fn facet_changes(b: &ActiveWorksheet, m: &ActiveWorksheet) -> Vec<&'static str> 
             out.push(what);
         }
     };
-    check(
-        "mergedCells",
-        format!("{:?}", b.merges),
-        format!("{:?}", m.merges),
-    );
-    check(
-        "columns",
-        format!("{:?}", b.columns),
-        format!("{:?}", m.columns),
-    );
-    check(
-        "rowHeights",
-        format!("{:?}", b.row_info),
-        format!("{:?}", m.row_info),
-    );
     check(
         "conditionalFormats",
         format!("{:?}", b.conditional_formats),
@@ -364,7 +359,7 @@ fn sheet_cells_equal(
 // ---------------------------------------------------------------- cells
 
 /// What a cell holds, compared across workbooks (formula text, not its cached value).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Content {
     Empty,
     Number(u64),
@@ -664,11 +659,12 @@ fn align_sheet(
 ) -> (AxisMap, AxisMap) {
     let (rb, cb) = extent(gb);
     let (ro, co) = extent(go);
-    // Columns: signature from (row, content); rows are taken as unmoved for the column pass.
-    let col_sigs = |g: &HashMap<(u32, u32), Content>, n: u32| {
+    // 1. A first column pass on content alone (row positions ignored), so rows inserted on
+    // the other side do not make every column look changed.
+    let content_sigs = |g: &HashMap<(u32, u32), Content>, n: u32| {
         let mut v = vec![0u64; n as usize];
-        for (&(r, c), k) in g {
-            v[c as usize] = v[c as usize].wrapping_add(hash_of((r, k)));
+        for (&(_, c), k) in g {
+            v[c as usize] = v[c as usize].wrapping_add(hash_of(k));
         }
         v
     };
@@ -676,17 +672,20 @@ fn align_sheet(
     for (&(r, c), k) in gb {
         by_col_b.entry(c).or_default().push((r, k));
     }
-    let col_sim = |i: usize, j: usize| {
-        by_col_b.get(&(i as u32)).map_or(0, |cells| {
-            cells
-                .iter()
-                .filter(|(r, k)| go.get(&(*r, j as u32)) == Some(*k))
-                .count() as u32
-        })
+    let mut kinds_o: HashMap<u32, HashMap<&Content, u32>> = HashMap::new();
+    for (&(_, c), k) in go {
+        *kinds_o.entry(c).or_default().entry(k).or_default() += 1;
+    }
+    let content_sim = |i: usize, j: usize| {
+        let (Some(cells), Some(other)) = (by_col_b.get(&(i as u32)), kinds_o.get(&(j as u32)))
+        else {
+            return 0;
+        };
+        cells.iter().filter(|(_, k)| other.contains_key(k)).count() as u32
     };
-    let cols = align(&col_sigs(gb, cb), &col_sigs(go, co), &col_sim);
-    // Rows: signature from (base column, content), so a column inserted on the other side does
-    // not make every row look changed.
+    let cols0 = align(&content_sigs(gb, cb), &content_sigs(go, co), &content_sim);
+    // 2. Rows: signature from (base column, content), so a column inserted on the other side
+    // does not make every row look changed.
     let mut sig_b = vec![0u64; rb as usize];
     for (&(r, c), k) in gb {
         sig_b[r as usize] = sig_b[r as usize].wrapping_add(hash_of((c, k)));
@@ -694,7 +693,7 @@ fn align_sheet(
     let mut sig_o = vec![0u64; ro as usize];
     let mut by_row_o: BTreeMap<u32, Vec<(u32, &Content)>> = BTreeMap::new();
     for (&(r, c), k) in go {
-        if let Some(bc) = cols.back(c) {
+        if let Some(bc) = cols0.back(c) {
             sig_o[r as usize] = sig_o[r as usize].wrapping_add(hash_of((bc, k)));
             by_row_o.entry(r).or_default().push((bc, k));
         }
@@ -710,6 +709,29 @@ fn align_sheet(
         x.iter().filter(|e| y.contains(e)).count() as u32
     };
     let rows = align(&sig_b, &sig_o, &row_sim);
+    // 3. Columns again, now from (base row, content) with the rows aligned, which tells apart
+    // columns that hold the same values in a different order.
+    let mut csig_b = vec![0u64; cb as usize];
+    for (&(r, c), k) in gb {
+        csig_b[c as usize] = csig_b[c as usize].wrapping_add(hash_of((r, k)));
+    }
+    let mut csig_o = vec![0u64; co as usize];
+    let mut go_by_base_row: HashMap<(u32, u32), &Content> = HashMap::new();
+    for (&(r, c), k) in go {
+        if let Some(br) = rows.back(r) {
+            csig_o[c as usize] = csig_o[c as usize].wrapping_add(hash_of((br, k)));
+            go_by_base_row.insert((br, c), k);
+        }
+    }
+    let col_sim = |i: usize, j: usize| {
+        by_col_b.get(&(i as u32)).map_or(0, |cells| {
+            cells
+                .iter()
+                .filter(|(r, k)| go_by_base_row.get(&(*r, j as u32)) == Some(k))
+                .count() as u32
+        })
+    };
+    let cols = align(&csig_b, &csig_o, &col_sim);
     (cols, rows)
 }
 
@@ -748,6 +770,89 @@ struct Plan {
     cols: BTreeMap<usize, Vec<Shift>>,
     renames: Vec<(usize, String)>,
     delete_sheets: Vec<usize>,
+    lines: Vec<LineSet>,
+    merges: Vec<MergeSet>,
+}
+
+/// Height or width, hidden flag and format of one row or column, with the format resolved so
+/// two workbooks' style tables compare.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct LineMeta {
+    size: Option<f64>,
+    custom: Option<bool>,
+    hidden: Option<bool>,
+    style: Option<CellStyle>,
+    outline: Option<f64>,
+    collapsed: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct LineSet {
+    sheet: usize,
+    is_row: bool,
+    pos: Pos,
+    meta: LineMeta,
+}
+
+/// Add (or remove) the merged range with these corners in `theirs`.
+#[derive(Debug, Clone)]
+struct MergeSet {
+    sheet: usize,
+    add: bool,
+    rows: (Pos, Pos),
+    cols: (Pos, Pos),
+}
+
+fn row_meta(h: &XlsxHost, s: &ActiveWorksheet, r: u32) -> LineMeta {
+    let Some(i) = s.row_info.get(&r) else {
+        return LineMeta::default();
+    };
+    LineMeta {
+        size: i.height,
+        custom: i.custom_height,
+        hidden: i.hidden,
+        style: i
+            .style_id
+            .map(|id| style_at(&h.workbook.styles, Some(id)).clone()),
+        outline: i.outline_level,
+        collapsed: i.collapsed,
+    }
+}
+
+fn col_meta(h: &XlsxHost, s: &ActiveWorksheet, c: u32) -> LineMeta {
+    let Some(i) = s.columns.iter().find(|i| i.min <= c && c <= i.max) else {
+        return LineMeta::default();
+    };
+    LineMeta {
+        size: i.width,
+        custom: i.custom_width,
+        hidden: i.hidden,
+        style: i
+            .style_id
+            .map(|id| style_at(&h.workbook.styles, Some(id)).clone()),
+        outline: i.outline_level,
+        collapsed: i.collapsed,
+    }
+}
+
+/// Rows or columns of `s` that carry any height, width, hidden flag or format.
+fn lines_with_meta(s: &ActiveWorksheet, is_row: bool) -> Vec<u32> {
+    if is_row {
+        s.row_info.keys().copied().collect()
+    } else {
+        s.columns.iter().flat_map(|i| i.min..=i.max).collect()
+    }
+}
+
+fn range_key(r: &CellRange) -> (u32, u32, u32, u32) {
+    (r.start.row, r.start.col, r.end.row, r.end.col)
+}
+
+fn ranges_overlap(a: &CellRange, b: &CellRange) -> bool {
+    a.start.row <= b.end.row
+        && b.start.row <= a.end.row
+        && a.start.col <= b.end.col
+        && b.start.col <= a.end.col
 }
 
 /// Runs of consecutive indexes.
@@ -1017,11 +1122,268 @@ fn merge_sheet(
             style: (style != default_style).then(|| style.clone()),
         });
     }
+    merge_lines_and_merges(
+        (hb, bs),
+        (hm, ms),
+        (ht, ts),
+        ti,
+        (&rm, &cm, &rt, &ct),
+        (&new_rows, &new_cols),
+        prefer,
+        plan,
+        report,
+    );
     if wrote_formula && theirs_shifted {
         report.warn(format!(
             "{name}: rows or columns moved in the stored copy; formulas carried from this copy keep their references as typed"
         ));
     }
+}
+
+type Side<'a> = (&'a XlsxHost, &'a ActiveWorksheet);
+/// Mine line inserted here → (`at`, `k`) of its [`Pos::New`] in theirs.
+type NewLines = BTreeMap<u32, (u32, u32)>;
+
+/// Row and column formats and merged cells changed here, carried to `theirs` (see [`Plan`]).
+#[allow(clippy::too_many_arguments)]
+fn merge_lines_and_merges(
+    (hb, bs): Side,
+    (hm, ms): Side,
+    (ht, ts): Side,
+    ti: usize,
+    (rm, cm, rt, ct): (&AxisMap, &AxisMap, &AxisMap, &AxisMap),
+    (new_rows, new_cols): (&NewLines, &NewLines),
+    prefer: Prefer,
+    plan: &mut Plan,
+    report: &mut Report,
+) {
+    for is_row in [true, false] {
+        let (mm, tm, news) = if is_row {
+            (rm, rt, new_rows)
+        } else {
+            (cm, ct, new_cols)
+        };
+        let meta = |h: &XlsxHost, s: &ActiveWorksheet, i: u32| {
+            if is_row {
+                row_meta(h, s, i)
+            } else {
+                col_meta(h, s, i)
+            }
+        };
+        let mut idx = lines_with_meta(bs, is_row);
+        idx.extend(
+            lines_with_meta(ms, is_row)
+                .into_iter()
+                .filter_map(|j| mm.back(j)),
+        );
+        idx.sort_unstable();
+        idx.dedup();
+        for bi in idx {
+            let Some(mi) = mm.get(bi) else { continue };
+            let (mb, mine) = (meta(hb, bs, bi), meta(hm, ms, mi));
+            if mb == mine {
+                continue;
+            }
+            let Some(tj) = tm.get(bi) else { continue };
+            let mt = meta(ht, ts, tj);
+            if mt == mine {
+                continue;
+            }
+            if mt == mb || prefer == Prefer::Mine {
+                plan.lines.push(LineSet {
+                    sheet: ti,
+                    is_row,
+                    pos: Pos::At(tj),
+                    meta: mine.clone(),
+                });
+            }
+            if mt != mb {
+                report.conflict(json!({
+                    "kind": if is_row { "rowFormat" } else { "columnFormat" },
+                    "sheet": ts.name,
+                    "index": tj + 1,
+                    "kept": prefer.label(),
+                }));
+            }
+        }
+        for (&j, &(at, k)) in news {
+            let m = meta(hm, ms, j);
+            if m != LineMeta::default() {
+                plan.lines.push(LineSet {
+                    sheet: ti,
+                    is_row,
+                    pos: Pos::New { at, k },
+                    meta: m,
+                });
+            }
+        }
+    }
+
+    // Merged cells. A mine line maps to theirs as an existing line or one inserted here.
+    let to_theirs = |is_row: bool, j: u32| -> Option<Pos> {
+        let (mm, tm, news) = if is_row {
+            (rm, rt, new_rows)
+        } else {
+            (cm, ct, new_cols)
+        };
+        if let Some(&(at, k)) = news.get(&j) {
+            return Some(Pos::New { at, k });
+        }
+        mm.back(j).and_then(|b| tm.get(b)).map(Pos::At)
+    };
+    let base_keys: Vec<_> = bs.merges.iter().map(range_key).collect();
+    let mine_in_base: Vec<Option<(u32, u32, u32, u32)>> = ms
+        .merges
+        .iter()
+        .map(|r| {
+            Some((
+                rm.back(r.start.row)?,
+                cm.back(r.start.col)?,
+                rm.back(r.end.row)?,
+                cm.back(r.end.col)?,
+            ))
+        })
+        .collect();
+    let base_in_theirs = |k: (u32, u32, u32, u32)| -> Option<CellRange> {
+        Some(CellRange {
+            start: CellAddress {
+                row: rt.get(k.0)?,
+                col: ct.get(k.1)?,
+            },
+            end: CellAddress {
+                row: rt.get(k.2)?,
+                col: ct.get(k.3)?,
+            },
+        })
+    };
+    let theirs_from_base: Vec<_> = base_keys
+        .iter()
+        .filter_map(|&k| base_in_theirs(k))
+        .map(|r| range_key(&r))
+        .collect();
+    for (r, in_base) in ms.merges.iter().zip(&mine_in_base) {
+        if in_base.is_some_and(|k| base_keys.contains(&k)) {
+            continue; // unchanged here
+        }
+        let corners = (
+            to_theirs(true, r.start.row),
+            to_theirs(false, r.start.col),
+            to_theirs(true, r.end.row),
+            to_theirs(false, r.end.col),
+        );
+        let (Some(r0), Some(c0), Some(r1), Some(c1)) = corners else {
+            report.unmerged(Some(&ts.name), "mergedCells");
+            continue;
+        };
+        // Clashes only with a merge they added or changed over existing lines.
+        let at = |p: Pos| match p {
+            Pos::At(x) => Some(x),
+            Pos::New { .. } => None,
+        };
+        let clash = match (at(r0), at(c0), at(r1), at(c1)) {
+            (Some(a), Some(b), Some(c), Some(d)) => {
+                let want = CellRange {
+                    start: CellAddress { row: a, col: b },
+                    end: CellAddress { row: c, col: d },
+                };
+                if ts.merges.iter().any(|m| range_key(m) == range_key(&want)) {
+                    continue; // they made the same merge
+                }
+                ts.merges
+                    .iter()
+                    .any(|m| ranges_overlap(m, &want) && !theirs_from_base.contains(&range_key(m)))
+            }
+            _ => false,
+        };
+        if clash {
+            report.conflict(json!({
+                "kind": "mergedCells",
+                "sheet": ts.name,
+                "cell": format!("{}{}", column_label(r.start.col), r.start.row + 1),
+                "kept": prefer.label(),
+            }));
+            if prefer != Prefer::Mine {
+                continue;
+            }
+        }
+        plan.merges.push(MergeSet {
+            sheet: ti,
+            add: true,
+            rows: (r0, r1),
+            cols: (c0, c1),
+        });
+    }
+    let mine_keys: Vec<_> = mine_in_base.iter().flatten().copied().collect();
+    for &k in &base_keys {
+        if mine_keys.contains(&k) || rm.get(k.0).is_none() || cm.get(k.1).is_none() {
+            continue; // kept here, or its lines were deleted here
+        }
+        let Some(img) = base_in_theirs(k) else {
+            continue;
+        };
+        if ts.merges.iter().any(|m| range_key(m) == range_key(&img)) {
+            plan.merges.push(MergeSet {
+                sheet: ti,
+                add: false,
+                rows: (Pos::At(img.start.row), Pos::At(img.end.row)),
+                cols: (Pos::At(img.start.col), Pos::At(img.end.col)),
+            });
+        }
+    }
+}
+
+fn set_line(t: &mut XlsxHost, l: &LineSet, at: u32, report: &mut Report) {
+    let style_id = l
+        .meta
+        .style
+        .clone()
+        .map(|st| intern_style(&mut t.workbook.styles, &mut t.style_cache, st));
+    if style_id.is_some() {
+        t.styles_dirty = true;
+    }
+    let si = l.sheet as u32;
+    let Ok(s) = t.sheet_mut(si) else { return };
+    let m = &l.meta;
+    if l.is_row {
+        let info = RowInfo {
+            height: m.size,
+            custom_height: m.custom,
+            hidden: m.hidden,
+            style_id,
+            outline_level: m.outline,
+            collapsed: m.collapsed,
+        };
+        if info == RowInfo::default() {
+            s.row_info.remove(&at);
+        } else {
+            s.row_info.insert(at, info);
+        }
+    } else {
+        edit_columns(s, &[at], |info| {
+            info.width = m.size;
+            info.custom_width = m.custom;
+            info.hidden = m.hidden;
+            info.style_id = style_id;
+            info.outline_level = m.outline;
+            info.collapsed = m.collapsed;
+            info.best_fit = None;
+        });
+    }
+    t.dirty_sheets.insert(si);
+    report.line_formats += 1;
+}
+
+fn set_merge(t: &mut XlsxHost, m: &MergeSet, range: CellRange, report: &mut Report) {
+    let si = m.sheet as u32;
+    let Ok(s) = t.sheet_mut(si) else { return };
+    if m.add {
+        s.merges.retain(|x| !ranges_overlap(x, &range));
+        s.merges.push(range);
+    } else {
+        s.merges.retain(|x| range_key(x) != range_key(&range));
+    }
+    t.dirty_sheets.insert(si);
+    report.merges += 1;
 }
 
 // ---------------------------------------------------------------- apply
@@ -1160,10 +1522,37 @@ fn apply(t: &mut XlsxHost, theirs: &[u8], plan: &Plan, report: &mut Report) -> R
         let (r, c) = (final_pos(w.row, rows), final_pos(w.col, cols));
         write_cell(t, w.sheet, r, c, w, report);
     }
+    // 4. Row and column formats and merged cells, at their final positions.
+    for l in &plan.lines {
+        if refused.contains(&l.sheet) {
+            continue;
+        }
+        let shifts = if l.is_row { &plan.rows } else { &plan.cols };
+        let at = final_pos(l.pos, shifts.get(&l.sheet).unwrap_or(&empty));
+        set_line(t, l, at, report);
+    }
+    for m in &plan.merges {
+        if refused.contains(&m.sheet) {
+            continue;
+        }
+        let rows = plan.rows.get(&m.sheet).unwrap_or(&empty);
+        let cols = plan.cols.get(&m.sheet).unwrap_or(&empty);
+        let range = CellRange {
+            start: CellAddress {
+                row: final_pos(m.rows.0, rows),
+                col: final_pos(m.cols.0, cols),
+            },
+            end: CellAddress {
+                row: final_pos(m.rows.1, rows),
+                col: final_pos(m.cols.1, cols),
+            },
+        };
+        set_merge(t, m, range, report);
+    }
     let edited: Vec<(u32, u32, u32)> = t.touched.iter().copied().collect();
     t.set_defer_stale(false);
     t.settle_deferred_stale(&edited);
-    // 4. Sheets: renames, then deletions from the last index down.
+    // 5. Sheets: renames, then deletions from the last index down.
     for (ti, name) in &plan.renames {
         if let Err(e) = rename_sheet(t, *ti as u32, name) {
             report.unmerged(Some(name), "sheetName");

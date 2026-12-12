@@ -174,6 +174,9 @@ const kit = createAgentKit(viewer);
 const preview = await kit.preview([{ name: "set_cell_input", arguments: { cell: "Data!C10", text: "=SUM(C2:C9)" } }]);
 ```
 
+To let Claude or another MCP client edit files in a folder directly, run the bundled MCP server:
+`npx -p nitro-xml nitro-xml-mcp ./reports` (setup for Claude Desktop and Claude Code is in the same doc).
+
 ## Styling
 
 `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>` style themselves inside an

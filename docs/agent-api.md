@@ -80,6 +80,22 @@ if (userAccepts(p.changes)) await kit.apply(plan);
 
 The preview costs one save and one open of the document, so it is quick for normal files and grows with file size. Formatting-only changes that `get_content` does not show (a fill colour, a font) apply normally but do not appear in `changes` yet.
 
+## Edit files from Claude or any MCP client
+
+`nitro-xml-mcp` is a Model Context Protocol server over stdio. Point it at a folder and an MCP client (Claude Desktop, Claude Code, your own agent runtime) can open the .xlsx, .docx and .pptx files in it, read them, preview edits and save, with the same tools as above. No browser, no other dependencies.
+
+```bash
+claude mcp add nitro-xml -- npx -y -p nitro-xml nitro-xml-mcp ~/Documents/reports
+```
+
+```json
+{ "mcpServers": { "nitro-xml": { "command": "npx", "args": ["-y", "-p", "nitro-xml", "nitro-xml-mcp", "/Users/me/Documents/reports"] } } }
+```
+
+The server adds five tools to the kit's: `open_document` (returns a document id), `preview_changes` and `apply_changes` (a list of tool calls, checked on a private copy first), `save_document` (back to the same file, or a new path) and `close_document`. Every edit and read tool takes that `document` id. Paths are relative to the folder; anything outside it, through `..`, an absolute path or a symlink, is refused. Saving to a new path must keep the file type.
+
+To embed it in your own process, `createMcpServer({ root, Handle })` from `nitro-xml/agent/mcp` returns `{ handle(message) }`, which answers one JSON-RPC message, and `serveStdio(server)` connects it to stdin and stdout.
+
 ## Outside the browser
 
 `createAgentKit` also takes a wasm `Handle` from `nitro-xml/wasm`, so an agent can edit files on a server with the same tools:

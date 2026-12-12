@@ -74,6 +74,11 @@ pub struct LayoutLine {
     pub gap_before_px: Option<f64>,
     pub source_start: usize,
     pub source_end: usize,
+    /// Code points of trailing white space that end this line in the source but are not painted: the
+    /// space a wrap breaks at (Word hangs it past the margin). The caret counts them so a position after
+    /// the wrap maps to the right model offset (#1044).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_hidden: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_token: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -53,21 +53,81 @@ export function defaultWasmUrl(): URL;
 export function unsupportedBrowserError(): Error;
 export function unsupportedFormatError(): Error;
 
-export const Op: Record<string, number>;
-export function applyCommandBuffer(...args: unknown[]): unknown;
-export function cssColor(...args: unknown[]): string;
+/** Opcodes of the render command buffer (one byte each). */
+export const Op: Readonly<{
+  FillRect: 1; StrokeRect: 2; DrawImage: 3; DrawText: 4; CreateElement: 5; SetAttr: 6;
+  AppendChild: 7; SetText: 8; SetStyle: 9; SetInnerMarkup: 10; PlaceBox: 11; ReplaceChild: 13;
+}>;
+/** Where `applyCommandBuffer` draws. `nodes` and `images` are created on first use and reused across frames. */
+export interface CommandBufferTarget {
+  canvas?: CanvasRenderingContext2D | null;
+  root?: Element | null;
+  /** Keep the existing children of `root` instead of replacing them. */
+  append?: boolean;
+  nodes?: Map<number, Element>;
+  images?: Map<number, unknown>;
+}
+/** `ops` counts applied commands; `part` is true for a partial frame; `error` names the first bad opcode. */
+export interface CommandBufferResult { ops: number; part?: boolean; error?: string }
+export function applyCommandBuffer(bytes: Uint8Array, target: CommandBufferTarget): CommandBufferResult;
+/** ARGB (`0xAARRGGBB`) to a CSS `rgb()` / `rgba()` string. */
+export function cssColor(argb: number): string;
 
-export const EventKind: Record<string, number>;
+export const EventKind: Readonly<{ Input: 1; Pointer: 2; Wheel: 3; Keyboard: 4; Composition: 5; Resize: 6 }>;
 export const EVENT_VERSION: number;
-export function encodeEventBatch(...args: unknown[]): unknown;
-export function createEventCoalescer(...args: unknown[]): unknown;
+interface NitroEventBase { time_ms: number }
+interface NitroEventMods { mods?: number; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean }
+export type NitroInputEvent =
+  | (NitroEventBase & { kind: 1; text_id: number })
+  | (NitroEventBase & NitroEventMods & { kind: 2; x: number; y: number; type: number; button: number; buttons: number })
+  | (NitroEventBase & { kind: 3; x: number; y: number; dx: number; dy: number })
+  | (NitroEventBase & NitroEventMods & { kind: 4; key_id: number; code_id: number; type: number })
+  | (NitroEventBase & { kind: 5; type: number; text_id: number })
+  | (NitroEventBase & { kind: 6; width: number; height: number; dpr: number });
+/** Encodes events into the versioned little-endian batch the core reads. Throws on an unknown `kind`. */
+export function encodeEventBatch(events: readonly NitroInputEvent[]): Uint8Array;
+export interface NitroEventCoalescer {
+  /** Queue an event; resizes and pointer moves replace the pending one of their kind. */
+  push(ev: NitroInputEvent): void;
+  /** Send what is queued now; returns the encoded batch, or `null` when nothing was queued. */
+  flushNow(): Uint8Array | null;
+  /** Events still queued. */
+  readonly length: number;
+  /** Batches sent so far. */
+  readonly f: number;
+}
+export function createEventCoalescer(flush: (batch: Uint8Array) => void): NitroEventCoalescer;
 
-export function flushMeasureBatch(...args: unknown[]): unknown;
-export const LayoutReadKind: Record<string, number>;
+/** The measure / layout-read half of a core handle that the flush helpers call. */
+export interface MeasureHandle {
+  measureCount: number;
+  takeMeasureReqs?(): unknown;
+  resolve(id: number): string | undefined;
+  setMeasureResults(widths: Float64Array, gen?: unknown): void;
+}
+export interface LayoutReq { nodeId: number; kind: number; propId: number }
+export type LayoutReqs = LayoutReq[] & { gen?: number };
+export interface LayoutReadHandle {
+  layoutCount: number;
+  takeLayoutReqs?(): LayoutReqs;
+  setLayoutResults(results: Float64Array, gen?: number): void;
+}
+/** Measures queued text with `ctx` and hands the widths back to the core. Returns the request count. */
+export function flushMeasureBatch(handle: MeasureHandle, ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null): number;
+export const LayoutReadKind: Readonly<{ SpanRect: 1; ScrollHeight: 2; ComputedStyle: 3; NaturalWidth: 4; ContentRect: 5 }>;
 export const LAYOUT_RESULT_LANES: number;
-export function flushLayoutReadBatch(...args: unknown[]): unknown;
-export function readLayoutReqsFromMemory(...args: unknown[]): unknown;
-export function packLayoutReqs(...args: unknown[]): unknown;
+/** Reads queued layout requests from the DOM (`nodes` from the command-buffer target). Returns the request count. */
+export function flushLayoutReadBatch(handle: LayoutReadHandle, nodes: Map<number, Element> | null | undefined): number;
+export function readLayoutReqsFromMemory(
+  handle: { layoutCount: number; layoutNodePtr: number | (() => number); layoutKindPtr: number | (() => number); layoutPropPtr: number | (() => number) },
+  memory: WebAssembly.Memory,
+): LayoutReqs;
+export function packLayoutReqs(
+  nodes: ArrayLike<number>,
+  kinds: ArrayLike<number>,
+  props: ArrayLike<number>,
+  gen?: number,
+): LayoutReqs;
 
 /**
  * Typed `applyEdit` commands. The `command` names are the op ids of `edits/schema.json`
@@ -182,7 +242,30 @@ export class DocumentSession {
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
 }
 
-export function createJournal(...args: unknown[]): unknown;
+type JournalBytes = Uint8Array | ArrayBuffer | number[];
+/** An `edits/*.json` op entry. */
+export type JournalOp = Record<string, unknown>;
+export interface JournalSnapshot { originalBytes: Uint8Array; ops: JournalOp[]; lastGoodSave: Uint8Array | null }
+export type JournalRecovery<S> =
+  | { ok: true; session: S; lastGoodSave: Uint8Array | null }
+  | { ok: false; lastGoodSave: Uint8Array | null; error: unknown };
+/** Append-only edit journal for crash recovery (ADR 0003). Every getter returns a copy. */
+export interface EditJournal {
+  originalBytes(): Uint8Array;
+  append(op: JournalOp): void;
+  ops(): JournalOp[];
+  snapshot(): JournalSnapshot;
+  markSave(blob: JournalBytes): void;
+  lastGoodSave(): Uint8Array | null;
+  /** Opens the original in a fresh session and replays the ops; checks the fingerprint when both are given. */
+  recover<S>(ctx: {
+    openFresh: (original: Uint8Array) => Promise<S> | S;
+    applyOps: (session: S, op: JournalOp) => Promise<void> | void;
+    fingerprint?: (session: S) => Promise<string> | string;
+    expectedFingerprint?: string;
+  }): Promise<JournalRecovery<S>>;
+}
+export function createJournal(originalBytes: JournalBytes, opts?: { ops?: JournalOp[]; lastGoodSave?: JournalBytes | null }): EditJournal;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
 export interface NitroSaveResult {
@@ -1021,9 +1104,12 @@ export class NitroDocxElement extends ShellViewerElement {
   reviewAuthor: string;
 }
 
-export function applyFontSourceToHandle(...args: unknown[]): unknown;
-export function setDefaultFontSource(...args: unknown[]): void;
-export function getDefaultFontSource(): unknown;
+/** Same values as `initCore({ fontSource })`. */
+export type NitroFontSource = string | false | "page" | ((families: string[]) => string | null);
+/** Sets `fontSource` (or the default from `setDefaultFontSource`) on a core handle. */
+export function applyFontSourceToHandle(handle: { setFontSource(value: NitroFontSource | undefined): void }, fontSource?: NitroFontSource): void;
+export function setDefaultFontSource(fontSource: NitroFontSource | undefined): void;
+export function getDefaultFontSource(): NitroFontSource | undefined;
 
 /**
  * Global DOM maps for the nitro elements and their host-visible events (#681).

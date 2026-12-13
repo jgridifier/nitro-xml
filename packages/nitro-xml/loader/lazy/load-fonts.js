@@ -31,6 +31,15 @@ function normEntry(entry) {
 export async function lfm(fonts) {
   if (!fonts || !fonts.length) return [];
   const descriptors = [];
+  try {
+    return await loadEntries(fonts, descriptors);
+  } finally {
+    // A face added after it loaded fires no `loadingdone`; xlsx elements measure their font again when they hear this.
+    if (descriptors.length && typeof document !== "undefined") document.dispatchEvent(new Event("nitro-host-fonts-loaded"));
+  }
+}
+
+async function loadEntries(fonts, descriptors) {
   for (const entry of fonts) {
     if (typeof entry === "string") {
       await _loadStylesheet(entry);

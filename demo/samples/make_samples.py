@@ -31,10 +31,10 @@ d.add_paragraph(
     "WebAssembly engine entirely in your browser: no server, no upload."
 )
 d.add_heading("What we shipped", 1)
-for t in ("A faster first paint for large workbooks", "Embedded toolbars for all three formats", "Right-to-left text that lays out correctly"):
+for t in ("First paint for large workbooks", "Embedded toolbars for all three formats", "Right-to-left text that lays out correctly"):
     d.add_paragraph(t, style="List Bullet")
 d.add_heading("Numbers at a glance", 1)
-rows = [("Metric", "Q2", "Q3"), ("Files opened", "12,400", "18,950"), ("Median open time", "410 ms", "290 ms"), ("Crash-free sessions", "99.2%", "99.7%")]
+rows = [("Metric", "Q2", "Q3"), ("Files opened", "12,400", "18,950"), ("Reports filed", "36", "42"), ("Crash-free sessions", "99.2%", "99.7%")]
 tb = d.add_table(rows=len(rows), cols=3)
 tb.style = "Light Grid Accent 1"
 for r, row in enumerate(rows):

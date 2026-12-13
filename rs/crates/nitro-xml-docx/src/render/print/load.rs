@@ -480,6 +480,10 @@ impl PrintSession {
         measures: &mut MeasureBatch,
         intern: &mut I,
     ) {
+        // An edit can abandon the probes that owned the last reply. Do not let a
+        // new, equally sized probe list absorb those widths before it is taken
+        // and answered by the host (#1045).
+        measures.widths.clear();
         for probe in pending {
             let font = probe.key.to_font_spec();
             let font_id = intern.intern(&measure_font_css(&font));

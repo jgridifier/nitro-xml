@@ -81,7 +81,7 @@ pub fn parse_data_source(element: Option<&Element>) -> Option<ChartDataSource> {
         .or_else(|| c_child(Some(element), "strRef"))
         .or_else(|| c_child(Some(element), "multiLvlStrRef"));
     if let Some(ref_el) = ref_el {
-        source.kind = Some(ref_el.local.clone());
+        source.kind = Some(ref_el.local.to_string());
         if let Some(f) = c_child(Some(ref_el), "f") {
             let t = f.text_content();
             if !t.is_empty() {
@@ -111,7 +111,7 @@ pub fn parse_data_source(element: Option<&Element>) -> Option<ChartDataSource> {
     }
     let literal = c_child(Some(element), "numLit").or_else(|| c_child(Some(element), "strLit"));
     if let Some(literal) = literal {
-        source.kind = Some(literal.local.clone());
+        source.kind = Some(literal.local.to_string());
         source.cache = Some(parse_cache(literal));
         return Some(source);
     }

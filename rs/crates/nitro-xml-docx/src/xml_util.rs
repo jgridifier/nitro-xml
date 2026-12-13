@@ -252,7 +252,7 @@ pub fn parse_part(xml: &str, part: &str) -> nitro_xml_opc::xml::Document {
             nitro_xml_opc::xml::Document {
                 root: Element {
                     ns: None,
-                    local: String::new(),
+                    local: Default::default(),
                     attrs: Vec::new(),
                     children: Vec::new(),
                 },

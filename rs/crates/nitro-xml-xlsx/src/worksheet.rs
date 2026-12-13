@@ -99,8 +99,8 @@ pub fn parse_worksheet(
     for node in elements(root) {
         if node.local == "conditionalFormatting" {
             cf_blocks.push(node);
-        } else if !by_name.contains_key(&node.local) {
-            by_name.insert(node.local.clone(), node);
+        } else if !by_name.contains_key(node.local.as_str()) {
+            by_name.insert(node.local.to_string(), node);
         }
     }
     cap_cf_blocks(&mut cf_blocks, name, part_name);

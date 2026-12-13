@@ -1,14 +1,115 @@
 // SPDX-License-Identifier: MIT
 //! Minimal owned element tree for small OPC parts (rels, styles, theme).
 
+use std::borrow::Borrow;
+use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+
+/// An interned XML local name (`p`, `r`, `val`, ...).
+///
+/// A parsed document repeats a handful of distinct names millions of times. Sharing one `Arc<str>`
+/// per distinct name (the parser interns them) replaces one heap allocation per node with one
+/// refcount bump, which keeps `docx_load` of a 150k-paragraph part under the 1 GiB fuzz limit.
+/// Reads like a `str` (`Deref`, `==` against `str` / `&str` / `String`).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Name(Arc<str>);
+
+impl Name {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for Name {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl AsRef<str> for Name {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+impl fmt::Display for Name {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&*self.0, f)
+    }
+}
+impl From<&str> for Name {
+    fn from(s: &str) -> Self {
+        Name(Arc::from(s))
+    }
+}
+impl From<String> for Name {
+    fn from(s: String) -> Self {
+        Name(Arc::from(s))
+    }
+}
+impl From<&String> for Name {
+    fn from(s: &String) -> Self {
+        Name(Arc::from(s.as_str()))
+    }
+}
+impl From<Arc<str>> for Name {
+    fn from(s: Arc<str>) -> Self {
+        Name(s)
+    }
+}
+impl From<Name> for String {
+    fn from(n: Name) -> String {
+        n.0.to_string()
+    }
+}
+impl PartialEq<str> for Name {
+    fn eq(&self, o: &str) -> bool {
+        &*self.0 == o
+    }
+}
+impl PartialEq<&str> for Name {
+    fn eq(&self, o: &&str) -> bool {
+        &*self.0 == *o
+    }
+}
+impl PartialEq<String> for Name {
+    fn eq(&self, o: &String) -> bool {
+        &*self.0 == o.as_str()
+    }
+}
+impl PartialEq<Name> for str {
+    fn eq(&self, o: &Name) -> bool {
+        self == &*o.0
+    }
+}
+impl PartialEq<Name> for &str {
+    fn eq(&self, o: &Name) -> bool {
+        *self == &*o.0
+    }
+}
+impl PartialEq<Name> for String {
+    fn eq(&self, o: &Name) -> bool {
+        self.as_str() == &*o.0
+    }
+}
 
 /// An attribute with a resolved namespace URI (or none) and local name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attr {
     pub ns: Option<Arc<str>>,
-    pub local: String,
+    pub local: Name,
     pub value: String,
 }
 
@@ -23,13 +124,13 @@ pub enum Node {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Element {
     pub ns: Option<Arc<str>>,
-    pub local: String,
+    pub local: Name,
     pub attrs: Vec<Attr>,
     pub children: Vec<Node>,
 }
 
 impl Element {
-    pub(crate) fn new(ns: Option<Arc<str>>, local: String, attrs: Vec<Attr>) -> Self {
+    pub(crate) fn new(ns: Option<Arc<str>>, local: Name, attrs: Vec<Attr>) -> Self {
         Self {
             ns,
             local,

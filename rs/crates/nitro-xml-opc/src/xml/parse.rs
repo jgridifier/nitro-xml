@@ -13,7 +13,7 @@ use quick_xml::reader::NsReader;
 
 use super::decode::{decode_entities, normalize_attribute_value, normalize_line_endings};
 use super::error::XmlError;
-use super::tree::{Attr, Document, Element, Node};
+use super::tree::{Attr, Document, Element, Name, Node};
 
 /// Parse OOXML part bytes the way upstream `parseXml` does after `TextDecoder('utf-8')`.
 pub fn parse_xml_bytes(bytes: &[u8]) -> Result<Document, XmlError> {
@@ -126,7 +126,7 @@ fn parse_normalized(xml: &str, options: ParseOptions) -> Result<Document, XmlErr
                     ));
                 }
                 let ns = resolve_element_ns(resolve, &mut interner)?;
-                let local = local_name_str(e.local_name().as_ref())?;
+                let local = local_name_str(e.local_name().as_ref(), &mut interner)?;
                 let attrs = collect_attrs(&reader, &e, sort_attributes, &mut interner)?;
                 let el = Element::new(ns, local, attrs);
                 flush_text(&mut stack, &mut root, &mut pending_text)?;
@@ -144,7 +144,7 @@ fn parse_normalized(xml: &str, options: ParseOptions) -> Result<Document, XmlErr
                     ));
                 }
                 let ns = resolve_element_ns(resolve, &mut interner)?;
-                let local = local_name_str(e.local_name().as_ref())?;
+                let local = local_name_str(e.local_name().as_ref(), &mut interner)?;
                 let attrs = collect_attrs(&reader, &e, sort_attributes, &mut interner)?;
                 let el = Element::new(ns, local, attrs);
                 let at_document = stack.is_empty();
@@ -258,16 +258,28 @@ fn append_text(pending: &mut Option<String>, text: &str) {
 /// Namespace URIs seen in this parse: a handful per part, so a linear scan beats hashing and every
 /// element / attribute shares one allocation per URI instead of owning a copy.
 #[derive(Default)]
-struct NsInterner(Vec<Arc<str>>);
-
+struct NsInterner {
+    uris: Vec<Arc<str>>,
+    /// One shared `Name` per distinct element / attribute local name in this parse.
+    names: std::collections::HashMap<Box<str>, Name>,
+}
 impl NsInterner {
     fn intern(&mut self, uri: &str) -> Arc<str> {
-        if let Some(hit) = self.0.iter().find(|u| &***u == uri) {
+        if let Some(hit) = self.uris.iter().find(|u| &***u == uri) {
             return Arc::clone(hit);
         }
         let new: Arc<str> = Arc::from(uri);
-        self.0.push(Arc::clone(&new));
+        self.uris.push(Arc::clone(&new));
         new
+    }
+
+    fn name(&mut self, local: &str) -> Name {
+        if let Some(hit) = self.names.get(local) {
+            return hit.clone();
+        }
+        let name = Name::from(local);
+        self.names.insert(Box::from(local), name.clone());
+        name
     }
 }
 
@@ -293,9 +305,9 @@ fn resolve_element_ns(
     }
 }
 
-fn local_name_str(local: &[u8]) -> Result<String, XmlError> {
+fn local_name_str(local: &[u8], interner: &mut NsInterner) -> Result<Name, XmlError> {
     std::str::from_utf8(local)
-        .map(|s| s.to_owned())
+        .map(|s| interner.name(s))
         .map_err(|_| XmlError::new("parse", "name is not utf-8"))
 }
 
@@ -366,7 +378,7 @@ fn collect_attrs<R: std::io::BufRead>(
         }
         attrs.push(Attr {
             ns,
-            local: local.to_owned(),
+            local: interner.name(local),
             value: value.into_owned(),
         });
     }

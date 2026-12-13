@@ -8,6 +8,7 @@ pub mod guides;
 mod ribbon;
 mod selection;
 mod shortcuts;
+pub mod undo_names;
 
 pub use commands::{
     command_applies, hidden_slide_indexes, pressed_commands, pressed_commands_for,
@@ -210,7 +211,9 @@ impl PptxEditor {
         if !empty {
             return Ok(false);
         }
-        if self.session.history.undo_label() == Some("insert.text-box") {
+        if self.session.history.undo_label()
+            == undo_names::name_for("insert.text-box", None).as_deref()
+        {
             self.session.undo()?;
             self.session.history.drop_last_undone();
         } else {
@@ -250,8 +253,23 @@ impl PptxEditor {
         if id == "home.layout" {
             return self.layout_command(args);
         }
+        let before = self.session.history.position();
         self.commands
-            .dispatch(id, args, &mut self.selection, &mut self.session)
+            .dispatch(id, args, &mut self.selection, &mut self.session)?;
+        // The step reads in PowerPoint's words in the Undo list ("Font Color", "Move Object"), not as the op that
+        // ran: Bold and Font Color are both a `setShapeTextStyle`. Undo and Redo move the position too, and name
+        // nothing.
+        if !undo_names::NO_STEP.contains(&id) && self.session.history.position() != before {
+            let name = if id == "patchShapeGeometry" {
+                Some(undo_names::geometry_name([args]).to_owned())
+            } else {
+                undo_names::name_for(id, self.commands.label(undo_names::bare_id(id)))
+            };
+            if let Some(name) = name {
+                self.session.history.relabel_last(name);
+            }
+        }
+        Ok(())
     }
 
     /// `specs` (command id, args) applied as one undo step; any failure rolls the whole step back.
@@ -260,8 +278,38 @@ impl PptxEditor {
         label: &str,
         specs: &[(String, Value)],
     ) -> Result<(), EditError> {
+        let before = self.session.history.position();
         self.commands
-            .dispatch_batch(label, specs, &self.selection, &mut self.session)
+            .dispatch_batch(label, specs, &self.selection, &mut self.session)?;
+        if self.session.history.position() != before {
+            let name = if label == "patchShapeGeometry" {
+                Some(undo_names::geometry_name(specs.iter().map(|(_, args)| args)).to_owned())
+            } else {
+                undo_names::name_for(label, None)
+            };
+            if let Some(name) = name {
+                self.session.history.relabel_last(name);
+            }
+        }
+        Ok(())
+    }
+
+    /// The Undo and Redo lists in PowerPoint's words, each newest first (the next Undo or Redo is the first entry).
+    /// A step whose label has no name is an error, never an id on screen.
+    pub fn history_labels(&self) -> Result<(Vec<String>, Vec<String>), EditError> {
+        let name = |stored: &str| {
+            undo_names::display_label(stored).ok_or_else(|| EditError::Other {
+                message: format!("the undo step `{stored}` has no name for the history list"),
+            })
+        };
+        let history = &self.session.history;
+        Ok((
+            history.done_labels().map(name).collect::<Result<_, _>>()?,
+            history
+                .undone_labels()
+                .map(name)
+                .collect::<Result<_, _>>()?,
+        ))
     }
 
     /// Find & Replace's write over every slide's shape text (or only the match at `only`): one
@@ -1089,7 +1137,7 @@ mod tests {
                 } }),
             )
             .expect("arrows");
-        assert_eq!(undo_depth(&editor).as_deref(), Some("setShapeLine"));
+        assert_eq!(undo_depth(&editor).as_deref(), Some("Shape Outline"));
         let saved = saved_connectors(&mut editor);
         let sp = &saved[0];
         assert!(sp.contains(r#"<a:headEnd type="oval"/>"#), "{sp}");

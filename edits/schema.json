@@ -126,6 +126,7 @@
             "rejectRevision",
             "acceptAllRevisions",
             "rejectAllRevisions",
+            "setTrackRevisions",
             "addComment",
             "replyToComment",
             "resolveComment",
@@ -1278,6 +1279,29 @@
             ]
           },
           "then": {}
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "setTrackRevisions"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "required": [
+              "on"
+            ],
+            "properties": {
+              "on": {
+                "type": "boolean",
+                "description": "Word's Review > Track Changes setting, saved as w:trackRevisions in word/settings.xml. Like Word, the toggle is not an undo step."
+              }
+            }
+          }
         },
         {
           "if": {

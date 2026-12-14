@@ -46,6 +46,7 @@ pub const SCHEMA_OP_IDS: &[&str] = &[
     "rejectRevision",
     "acceptAllRevisions",
     "rejectAllRevisions",
+    "setTrackRevisions",
     "addComment",
     "replyToComment",
     "resolveComment",
@@ -342,6 +343,9 @@ pub enum Op {
     AcceptAllRevisions,
     #[serde(rename = "rejectAllRevisions")]
     RejectAllRevisions,
+    /// Word's Track Changes setting (`w:trackRevisions`, #1073). Not an undo step.
+    #[serde(rename = "setTrackRevisions")]
+    SetTrackRevisions { on: bool },
     #[serde(rename = "addComment")]
     AddComment {
         #[serde(rename = "blockIndex")]
@@ -538,6 +542,7 @@ impl Op {
             Self::RejectRevision { .. } => "rejectRevision",
             Self::AcceptAllRevisions => "acceptAllRevisions",
             Self::RejectAllRevisions => "rejectAllRevisions",
+            Self::SetTrackRevisions { .. } => "setTrackRevisions",
             Self::AddComment { .. } => "addComment",
             Self::ReplyToComment { .. } => "replyToComment",
             Self::ResolveComment { .. } => "resolveComment",

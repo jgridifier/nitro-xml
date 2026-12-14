@@ -96,7 +96,7 @@ pub fn apply_model(doc: &mut Document, host: &DocxHost) -> Result<(), String> {
 
 /// The saved paragraphs carry `w14:paraId`; when the original part never bound `w14`, list it in
 /// `mc:Ignorable` so readers older than Word 2010 skip it instead of rejecting the file.
-fn mark_w14_ignorable(root: &mut Element, source: &str) {
+pub(crate) fn mark_w14_ignorable(root: &mut Element, source: &str) {
     let head = &source[..source
         .find("<w:body")
         .or_else(|| source.find(":body"))

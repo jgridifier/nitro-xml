@@ -119,6 +119,7 @@ fn scopes_for(op: &Op) -> Vec<EditScope> {
         | Op::RejectRevision { .. }
         | Op::AcceptAllRevisions
         | Op::RejectAllRevisions
+        | Op::SetTrackRevisions { .. }
         | Op::AddComment { .. }
         | Op::ReplyToComment { .. }
         | Op::ResolveComment { .. }
@@ -394,7 +395,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 106, "expected 106 edit scripts");
+        assert_eq!(n, 108, "expected 108 edit scripts");
     }
 
     #[test]

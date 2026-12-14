@@ -10,7 +10,8 @@ pub struct InlineSlot {
     /// The `w:hyperlink` the run sat in (children removed), so a rewrite can put it back.
     pub link_wrapper: Option<Element>,
     /// A run the writer cannot rebuild from the model (a field character, a footnote
-    /// reference, a picture): it is written back unchanged, or the paragraph is refused.
+    /// reference, a picture, a `w:fldSimple`): it is written back unchanged, or the paragraph is
+    /// refused.
     pub opaque: bool,
 }
 
@@ -160,10 +161,22 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                                     opaque: false,
                                 });
                             }
+                            // A spelling mark inside a tracked insertion: dropped on rewrite,
+                            // as Word rechecks spelling on open.
+                            Node::Element(m)
+                                if m.ns.as_deref() == Some(ns::W) && m.local == "proofErr" => {}
                             Node::Text(t) if t.trim().is_empty() => {}
                             _ => return None,
                         }
                     }
+                } else if e.local == "fldSimple" {
+                    // The reader models a simple field as one placeholder run; the writer copies
+                    // the field back as it was.
+                    slots.push(InlineSlot {
+                        element: Some(e.clone()),
+                        link_wrapper: None,
+                        opaque: true,
+                    });
                 } else {
                     return None;
                 }
@@ -185,6 +198,7 @@ pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
                 if e.ns.as_deref() == Some(ns::W)
                     && ((e.local == "r" && !crate::revisions::is_comment_reference_run(e))
                         || e.local == "hyperlink"
+                        || e.local == "fldSimple"
                         || is_revision_wrapper(e))
                 {
                     Some(i)

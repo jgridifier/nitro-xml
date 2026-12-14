@@ -130,12 +130,13 @@ try {
 		await page.evaluate(() => (window.__posts = 0));
 		const keys = [
 			...'abc', 'Backspace', 'd', 'Enter', ...'ef', 'ArrowLeft', 'X', 'ArrowLeft', 'ArrowLeft', 'Y', 'End', 'Z',
-			...'ghijklmnopqrstuvwxyz', 'ArrowLeft', 'ArrowLeft', 'Delete', 'Home', 'H',
+			...'ghijkxyz', 'ArrowLeft', 'ArrowLeft', 'Delete', 'Home', 'H',
 		];
 		for (const k of keys) await page.keyboard.press(k);
 		// abc, Backspace, d, Enter, ef | Left, X (eX|f) | Left Left, Y (Y|eXf) | End, Z | the letters, Left Left (x|yz),
-		// Delete (drops y), Home, H.
-		const want = ['Nitro XMLabd', 'HYeXfZghijklmnopqrstuvwxz'];
+		// Delete (drops y), Home, H. The second paragraph stays shorter than one line of the title box, so Home goes to
+		// the paragraph start; in a wrapped paragraph Home goes to the start of the caret's line, as PowerPoint does.
+		const want = ['Nitro XMLabd', 'HYeXfZghijkxz'];
 		await waitParas(page, want, 'mixed burst');
 		const posts = await page.evaluate(() => window.__posts);
 		check(posts < keys.length, `${keys.length} keys made ${posts} engine keys: nothing was folded, the burst proves nothing`);

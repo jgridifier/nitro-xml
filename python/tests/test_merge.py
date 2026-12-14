@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Catches: the Python merge_xlsx binding dropping one side's edit or the report."""
+"""Catches: the Python merge_xlsx / merge_docx bindings dropping one side's edit or the report."""
 
 from pathlib import Path
 
@@ -24,4 +24,23 @@ def test_merge_xlsx_rejects_an_unknown_prefer():
     base = BASE.read_bytes()
     with pytest.raises(nitro_xml.NitroError) as err:
         nitro_xml.merge_xlsx(base, base, base, prefer="newest")
+    assert err.value.code == "bad_argument"
+
+
+DOCX = ROOT / "fixtures" / "generated" / "docx" / "pages_10.docx"
+
+
+def test_merge_docx_returns_theirs_when_mine_is_unchanged():
+    base = DOCX.read_bytes()
+    theirs = nitro_xml.open_bytes(base, "a.docx").save()
+    merged, report = nitro_xml.merge_docx(base, base, theirs)
+    assert merged == theirs
+    assert report["conflictCount"] == 0
+    assert report["result"] == "theirs"
+
+
+def test_merge_docx_rejects_an_unknown_prefer():
+    base = DOCX.read_bytes()
+    with pytest.raises(nitro_xml.NitroError) as err:
+        nitro_xml.merge_docx(base, base, base, prefer="newest")
     assert err.value.code == "bad_argument"

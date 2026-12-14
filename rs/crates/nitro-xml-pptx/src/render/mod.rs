@@ -10,6 +10,8 @@ mod chart_vm;
 mod chart_vm_axis_format_tests;
 #[cfg(test)]
 mod chart_vm_axis_options_tests;
+#[cfg(test)]
+mod chart_vm_bar_order_tests;
 mod comments;
 mod compound_line;
 mod connector;
@@ -334,6 +336,7 @@ mod tests {
             text_paint_paragraphs: None,
             text_paint_edit_tail: None,
             inherited_level_bullets: Vec::new(),
+            inherited_level_bullet_info: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,

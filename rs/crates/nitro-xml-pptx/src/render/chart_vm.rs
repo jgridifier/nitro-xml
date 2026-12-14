@@ -1387,12 +1387,18 @@ pub fn render(
         }
         let cat_count = categories.len().max(1);
         let band = (l.bottom - l.top).max(1.0) / cat_count as f64;
+        // PowerPoint and Excel draw a `minMax` category axis on a bar chart from the bottom up:
+        // the first category sits at the bottom, and within a cluster the first series is the
+        // lowest bar (#1183). `maxMin` charts go to the shared painter above. The upstream
+        // reference draws top-down; that difference is listed in parity/visual/intended-diffs.json.
+        let row_top = |ci: usize| l.top + band * (cat_count - 1 - ci.min(cat_count - 1)) as f64;
+        let series_slots = series.len().max(1);
         for (i, c) in categories.iter().enumerate() {
             push_text(
                 &mut o,
                 &Text {
                     x: l.left - 4.0,
-                    y: l.top + band * (i as f64 + 0.5),
+                    y: row_top(i) + band * 0.5,
                     text: c,
                     anchor: "end",
                     size: DEFAULT_TEXT_PX,
@@ -1419,7 +1425,7 @@ pub fn render(
             for seg in stacked::segments(&series_values, cat_count, mode, &range, 0.5, x_of) {
                 let (si, ci) = (seg.series, seg.point);
                 let s = &series[si];
-                let y = l.top + band * ci as f64 + bar_y;
+                let y = row_top(ci) + bar_y;
                 let fill = s
                     .color
                     .clone()
@@ -1473,7 +1479,9 @@ pub fn render(
                 let tip = tooltip(&s.name, cat, val);
                 let (bx, by, bw) = (
                     zero_x.min(vx),
-                    l.top + band * ci as f64 + offs + geo.step * si as f64,
+                    row_top(ci)
+                        + offs
+                        + geo.step * (series_slots - 1 - si.min(series_slots - 1)) as f64,
                     (vx - zero_x).abs().max(1.0),
                 );
                 if let Some(dl) = &data_labels {

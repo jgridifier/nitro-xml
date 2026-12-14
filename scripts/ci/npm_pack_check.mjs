@@ -32,7 +32,7 @@ for (const entry of manifest.npm) {
   const files = new Set(pack.files.map(f => f.path));
   assert.equal(pkg.name, entry.name, `${dir} package name`);
   const allowed = entry.kind === 'core'
-    ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|agent\/(?:(?:index|tools|mcp)\.(?:js|d\.ts)|tools\.json)|theme\/index\.(?:js|d\.ts)|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md|lazy\/dict\/(?:en-US(?:\.LICENSE)?\.txt|SOURCE\.json))|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
+    ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md|lazy\/dict\/(?:en-US(?:\.LICENSE)?\.txt|SOURCE\.json))|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
     : /^(?:package\.json|README\.md|LICENSE|dist\/[\w.\/-]+\.(?:m?js|cjs|d\.ts|css))$/;
   for (const file of files) {
     // A source-shipping wrapper (Svelte compiles in the consumer's bundler) may ship src/ components only.
@@ -63,8 +63,10 @@ for (const entry of manifest.npm) {
   assert.equal(pack.version, pkg.version, `${dir} packed version differs from package.json`);
   if (entry.kind === 'core') {
     for (const file of ['NOTICE', 'LICENSE-THIRD-PARTY', 'pkg/nitro_xml_wasm_bg.wasm']) assert.ok(files.has(file), file);
-    // 16 MiB since the agent kit and MCP server (agent/, ~140 kB) joined the tarball; the wasm itself is ~12.5 MB.
-    assert.ok(pack.unpackedSize < 16 * 1024 * 1024, `Unexpected package growth: ${pack.unpackedSize} B unpacked (pack sanity check, not loader budget)`);
+    // Sanity bound on the whole tarball (wasm plus loader), not the shipped-size budget, which
+    // bundle_budget.sh gates on brotli bytes. Raised from 15 MiB when main reached 15.6 MB with the
+    // Word and PowerPoint merges (#698); a jump of several MB past this still means a stray file.
+    assert.ok(pack.unpackedSize < 16 * 1024 * 1024, `Unexpected package growth (pack sanity check, not loader budget): ${pack.unpackedSize} B`);
   } else {
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies'])
       for (const [dep, range] of Object.entries(pkg[field] || {}))

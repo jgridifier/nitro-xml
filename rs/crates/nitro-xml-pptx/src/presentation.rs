@@ -613,6 +613,19 @@ impl<'a> Presentation<'a> {
         )
     }
 
+    /// The theme's face for a theme font reference (`+mj-lt`, `+mn-lt`, `+mj-ea`, ...), the face PowerPoint shows in
+    /// the font box for a run that stores the reference (#1245). `None` for a face name, or a reference the theme
+    /// leaves empty.
+    pub fn theme_reference_face(&self, typeface: &str) -> Option<String> {
+        let t = typeface.trim();
+        if !t.starts_with('+') {
+            return None;
+        }
+        let scheme = self.theme.as_ref().and_then(|t| t.font_scheme.as_ref());
+        crate::theme::resolve_theme_typeface(t, scheme, crate::theme::ThemeTypefaceScript::Latin)
+            .filter(|f| !f.trim().is_empty())
+    }
+
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.
     pub fn canvas_size(&self) -> (f64, f64) {
         (self.width as f64, self.height as f64)

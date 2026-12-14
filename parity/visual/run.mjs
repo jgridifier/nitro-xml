@@ -71,10 +71,15 @@ function hostUrl(base, c, side) {
 		return `${base}/pages/pptx-viewer.html?${q}`;
 	}
 	if (c.kind === 'docx-viewer') {
+		// TS side: the Office-visible copy prepare.mjs wrote for the reference (#1390), if any.
+		const officeVisible = join(OUT, 'payloads', 'office-visible', `${c.id}.docx`);
 		const q = new URLSearchParams({
 			side,
 			id: c.id,
-			fixture: `/repo/${c.fixture}`,
+			fixture:
+				side === 'ts' && existsSync(officeVisible)
+					? `/out/payloads/office-visible/${c.id}.docx`
+					: `/repo/${c.fixture}`,
 			width: String(c.width || 800),
 			height: String(c.height || 600),
 		});

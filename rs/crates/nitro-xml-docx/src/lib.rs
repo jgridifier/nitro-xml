@@ -39,6 +39,7 @@ mod json_util;
 mod layout;
 mod ligatures;
 pub mod merge3;
+mod merge3_notes;
 mod model_dump;
 mod note_format;
 mod notes;

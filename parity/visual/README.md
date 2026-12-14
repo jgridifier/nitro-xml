@@ -41,6 +41,15 @@ intended difference still fails. The summary tags those rows `[intended #N]`.
 `test/intended-diffs.test.mjs` rejects an entry without a reason or spec reference, or one whose
 case no longer exists. Remove the entry once the reference is fixed.
 
+### Oracle input fix: Office-visible docx wrappers (#1390)
+
+Word shows the runs inside inline content controls, smart tags and inline custom XML; the
+upstream reference drops them. Every docx oracle (styles/body, shell, layout, and this visual
+gate's TS side) gets a copy with those wrappers unwrapped (`parity/oracle/office_visible_docx.py`),
+so the rest of each comparison stays exact. Rust reads the original file and its output is the
+same on both copies. Today this touches poi-Bug54849.docx, poi-drawing.docx,
+poi-form_footnotes.docx and poi-60316.dotx; the docx gate notes list them on every run.
+
 ## Local run
 
 ```bash

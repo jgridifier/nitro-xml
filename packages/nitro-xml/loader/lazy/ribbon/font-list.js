@@ -5,8 +5,10 @@
 // entry is drawn in its own face. Typing in the box filters the list and completes the first face that starts with what
 // was typed; Enter applies the box. The theme and the faces the slides use come from the engine (shell read `pptx-fonts`);
 // the installed fonts are never asked for (no Local Font Access, no permission prompt), so a face that is not installed
-// previews in the fallback face. A pick sends the face name through the box, as typing it would: `home.font-name` stores
-// the name (the engine's painter does not resolve a `+mj-lt` / `+mn-lt` reference in an edited run).
+// previews in the fallback face. A pick sends the face name through the box, as typing it would; a Theme Fonts pick
+// sends the theme reference (`+mj-lt` / `+mn-lt`), as PowerPoint stores it, so the text follows a later theme change
+// (#1245). The box shows the theme's face for such runs, and the engine names the reference (`data-pfontref`), which
+// marks the Theme Fonts entry as current.
 
 import { hostRead } from "../s.js";
 import { fontNamesFor } from "../font-names.js";
@@ -67,8 +69,8 @@ const byName = (a, b) => a.localeCompare(b, "en", { sensitivity: "base" }) || (a
 /** `names`: the faces All Fonts offers beside the deck's own (the host's `fontNames`, else OFFICE_FONTS). */
 export function fontSections(r, recentFaces, query = "", names = OFFICE_FONTS) {
   const theme = [];
-  if (r.major) theme.push({ face: r.major, label: `${r.major} (Headings)` });
-  if (r.minor) theme.push({ face: r.minor, label: `${r.minor} (Body)` });
+  if (r.major) theme.push({ face: r.major, label: `${r.major} (Headings)`, ref: "+mj-lt" });
+  if (r.minor) theme.push({ face: r.minor, label: `${r.minor} (Body)`, ref: "+mn-lt" });
   const all = new Map();
   // The deck's own spelling wins over the curated one.
   for (const face of [...r.used, ...names, ...theme.map((t) => t.face)]) {
@@ -82,6 +84,19 @@ export function fontSections(r, recentFaces, query = "", names = OFFICE_FONTS) {
     recent: recentFaces.filter(keep),
     all: [...all.values()].sort(byName).filter(keep),
   };
+}
+
+/**
+ * Whether a list entry is the selection's current font. A run that stores a theme reference marks the Theme Fonts entry
+ * for that reference (Headings for `+mj-*`, Body for `+mn-*`); a run that names a face marks that face's entries
+ * outside Theme Fonts, as PowerPoint does. Pure.
+ * @param {{ face: string, group: string, ref?: string }} entry
+ * @param {{ face: string, ref: string }} cur  the engine's `data-pfont` / `data-pfontref`
+ */
+export function isCurrentEntry(entry, cur) {
+  const ref = (cur.ref || "").toLowerCase();
+  if (ref.startsWith("+")) return entry.group === "theme" && !!entry.ref && entry.ref.slice(0, 4) === ref.slice(0, 4);
+  return entry.group !== "theme" && !!cur.face && entry.face.toLowerCase() === cur.face.toLowerCase();
 }
 
 /** The first face that starts with `typed` (case-insensitive), searching the sections in list order. */
@@ -113,10 +128,10 @@ export function attachFontList(o) {
   const input = () => o.root.querySelector('input.fbi[data-box="font"]');
   const current = () => {
     const s = o.ch() && o.ch().querySelector("[data-pfont]");
-    return s ? s.dataset.pfont || "" : "";
+    return { face: s ? s.dataset.pfont || "" : "", ref: s ? s.dataset.pfontref || "" : "" };
   };
 
-  function entry(face, label, group) {
+  function entry(face, label, group, ref) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "fli";
@@ -126,9 +141,10 @@ export function attachFontList(o) {
     b.title = label;
     b.dataset.face = face;
     b.dataset.group = group;
+    if (ref) b.dataset.ref = ref;
     b.style.fontFamily = `${JSON.stringify(face)}, sans-serif`;
     b.textContent = label;
-    if (face.toLowerCase() === current().toLowerCase()) b.dataset.current = "1";
+    if (isCurrentEntry({ face, group, ref }, current())) b.dataset.current = "1";
     return b;
   }
   function group(name, entries) {
@@ -146,7 +162,7 @@ export function attachFontList(o) {
   function render(query) {
     sections = fontSections(read, recent, query, fontNamesFor(o.el, OFFICE_FONTS));
     const parts = [
-      group("Theme Fonts", sections.theme.map((t) => entry(t.face, t.label, "theme"))),
+      group("Theme Fonts", sections.theme.map((t) => entry(t.face, t.label, "theme", t.ref))),
       group("Recently Used Fonts", sections.recent.map((f) => entry(f, f, "recent"))),
       group("All Fonts", sections.all.map((f) => entry(f, f, "all"))),
     ].filter(Boolean);
@@ -255,8 +271,9 @@ export function attachFontList(o) {
     // The root's own menu handling must not also act on a press in this menu.
     e.stopPropagation();
     const face = t.dataset.face;
+    const ref = t.dataset.ref;
     close(false);
-    o.boxes().apply(input(), face);
+    o.boxes().apply(input(), face, ref);
   });
   pop.addEventListener("keydown", (e) => {
     e.stopPropagation();

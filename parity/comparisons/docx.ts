@@ -17,6 +17,7 @@ import { dumpDocxStylesRust, dumpViewerShellRust, ensureExample } from '../rust/
 import { diffIr, filterKnownDiffs } from '../diff.ts';
 import { normalizeJson } from '../normalize.ts';
 import { upstreamDir } from '../paths.ts';
+import { officeVisibleDocx, officeVisibleChanged } from '../oracle/office-visible.ts';
 
 const DOCX_EXT = /\.(docx|docm|dotx|dotm)$/i;
 
@@ -73,7 +74,7 @@ export function docxKnownDiffs(entries: KnownDiffEntry[]): {
 function dumpOracleSubprocess(file: string): { ok: boolean; json: unknown } {
 	const root = repoRoot();
 	const script = join(root, 'tools/model-compare/gates/ref/docx_styles_ref.ts');
-	const r = spawnSync('bun', [script, file], {
+	const r = spawnSync('bun', [script, officeVisibleDocx(file)], {
 		encoding: 'utf8',
 		env: { ...process.env, UPSTREAM_DIR: upstreamDir(root) },
 		maxBuffer: 32 * 1024 * 1024,
@@ -170,6 +171,9 @@ async function runDocxCorpus(): Promise<CorpusResult> {
 	if (!negativeChecked) {
 		badShell++;
 		notes.push('docx shell negative-control did not run');
+	}
+	for (const f of officeVisibleChanged) {
+		notes.push(`docx oracle input: Office-visible wrappers unwrapped for the reference in ${f} (#1390)`);
 	}
 	notes.push(`docx differential: ${n - bad}/${n} files match upstream`);
 	notes.push(`docx shell differential: ${shellN - badShell}/${shellN} files match upstream`);

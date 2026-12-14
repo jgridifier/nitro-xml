@@ -3,7 +3,7 @@
 
 pub(crate) mod apply;
 mod comment_anchors;
-mod comment_parts;
+pub(crate) mod comment_parts;
 pub(crate) mod document_xml;
 mod element;
 mod inline;

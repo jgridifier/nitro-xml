@@ -326,6 +326,9 @@ pub struct EditableElement {
     /// Never written to the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_bullets: Vec<String>,
+    /// The full marker behind each of `level_bullets`, for rebuilding `text` after an edit. Never written or serialized.
+    #[serde(skip)]
+    pub level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
     /// When set, this element serializes through another element's source XML
     /// node (upstream `cloneElement` shares `rawXml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,6 +355,10 @@ pub struct EditableElement {
     /// from this; `None` (a shape authored this session) counts as changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_text: Option<String>,
+    /// The typed text as parsed (`stored_text_of` the segments: a paragraph break `\n`, an `a:br` `U+000B`). `text`
+    /// writes both as `\n`, so save also compares this to tell a line break from a paragraph break (#1382).
+    #[serde(skip)]
+    pub orig_stored_text: Option<String>,
     /// `text_style` as parsed from the package. Save touches a run's `a:rPr` only for the
     /// style fields that differ from this, so an untouched run keeps its original bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,6 +442,7 @@ impl EditableElement {
             loaded_ph: None,
             ph_retype: None,
             level_bullets: Vec::new(),
+            level_bullet_info: Vec::new(),
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
@@ -442,6 +450,7 @@ impl EditableElement {
             copy_group: None,
             text_body,
             orig_text: None,
+            orig_stored_text: None,
             orig_text_style: None,
             table: None,
             table_authored: false,
@@ -709,6 +718,10 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             None => Vec::new(),
         }
     };
+    let orig_stored_text = el
+        .text
+        .as_ref()
+        .map(|_| shapes::stored_text_of(&text_segments));
     EditableElement {
         id: el.id.clone(),
         type_: el.type_.clone(),
@@ -763,6 +776,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             .iter()
             .map(|k| (*k).to_owned())
             .collect(),
+        level_bullet_info: el.inherited_level_bullet_info.clone(),
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
@@ -770,6 +784,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         copy_group: None,
         text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
+        orig_stored_text,
         orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
@@ -949,12 +964,8 @@ impl PptxHost {
         }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
-        // A field's one code point in `text` is stored as its cached text.
-        el.text = Some(if segments.iter().any(|s| s.field.is_some()) {
-            shapes::stored_text_of(&segments)
-        } else {
-            text.to_owned()
-        });
+        // The summary spells list markers out and a line break as `\n`, as the loader does (#1382).
+        el.text = Some(shapes::summary_text_of(&segments, &el.level_bullet_info));
         el.text_segments = segments;
         // Typing that adds or removes a paragraph no longer lines up with the paste bookkeeping.
         let paragraphs = 1 + el

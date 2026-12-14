@@ -1,11 +1,11 @@
 {
  "race": "parse-node",
  "schema": 1,
- "generatedAt": "2026-12-12T16:53:47.172Z",
- "startedAt": "2026-12-12T16:46:55.743Z",
+ "generatedAt": "2026-12-14T14:19:55.779Z",
+ "startedAt": "2026-12-14T14:14:54.745Z",
  "git": {
-  "sha": "559d9518e1a9971ec5567b174b27a06a17a6f9a6",
-  "short": "559d951",
+  "sha": "2f242ce7cc0e5fe51a5e2f55149d522fae24f9a7",
+  "short": "2f242ce",
   "upstream": "e66aaec24adc0b68472eae1fc42aa4598e09c352"
  },
  "machine": {
@@ -44,16 +44,16 @@
    "reason": null,
    "size": {
     "xlsx": {
-     "rawBytes": 814064,
-     "brotliBytes": 260903
+     "rawBytes": 823971,
+     "brotliBytes": 264308
     },
     "docx": {
-     "rawBytes": 790390,
-     "brotliBytes": 252670
+     "rawBytes": 809552,
+     "brotliBytes": 258162
     },
     "pptx": {
-     "rawBytes": 1428504,
-     "brotliBytes": 417750
+     "rawBytes": 1432524,
+     "brotliBytes": 418185
     }
    },
    "adapters": {
@@ -310,17 +310,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      10.478,
-      8.164,
-      14.33,
-      5.724,
-      7.089,
-      6.394,
-      8.902
+      7.08,
+      5.731,
+      5.933,
+      4.701,
+      5.208,
+      5.227,
+      4.764
      ],
-     "medianMs": 8.163668000000001,
-     "peakRssDeltaBytes": 4685824,
-     "retainedJsBytes": 3676596,
+     "medianMs": 5.227497999999997,
+     "peakRssDeltaBytes": 5070848,
+     "retainedJsBytes": 3670644,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -328,17 +328,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      20.488,
-      21.284,
-      18.978,
-      23.925,
-      16.053,
-      17.747,
-      19.223
+      14.939,
+      12.951,
+      23.857,
+      14.639,
+      15.413,
+      14.638,
+      16.121
      ],
-     "medianMs": 19.222725000000025,
-     "peakRssDeltaBytes": 3538944,
-     "retainedJsBytes": 3274668,
+     "medianMs": 14.93937200000002,
+     "peakRssDeltaBytes": 3194880,
+     "retainedJsBytes": 2973236,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -346,16 +346,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      1.583,
-      1.455,
-      1.38,
-      1.257,
-      1.17,
-      1.239,
-      1.334
+      1.467,
+      1.169,
+      1.168,
+      1.07,
+      1.048,
+      1.02,
+      1.461
      ],
-     "medianMs": 1.334241999999989,
-     "peakRssDeltaBytes": 37322752,
+     "medianMs": 1.1676300000000026,
+     "peakRssDeltaBytes": 33353728,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 1310720,
      "comparable": true
@@ -364,16 +364,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      2.524,
-      2.492,
-      2.389,
-      3.613,
-      1.82,
-      2.43,
-      1.96
+      1.756,
+      1.614,
+      1.572,
+      1.564,
+      1.539,
+      1.512,
+      1.631
      ],
-     "medianMs": 2.429642000000001,
-     "peakRssDeltaBytes": 55812096,
+     "medianMs": 1.5719049999999868,
+     "peakRssDeltaBytes": 53420032,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 1900544,
      "comparable": true
@@ -382,16 +382,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      1.017,
-      0.631,
-      0.802,
-      0.53,
-      0.483,
-      0.505,
-      0.565
+      0.655,
+      0.603,
+      0.625,
+      0.51,
+      0.502,
+      0.488,
+      0.517
      ],
-     "medianMs": 0.5653979999999876,
-     "peakRssDeltaBytes": 5582848,
+     "medianMs": 0.5174900000000093,
+     "peakRssDeltaBytes": 8024064,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 1507328,
      "comparable": true
@@ -400,17 +400,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      3.686,
-      3.157,
-      2.923,
-      2.834,
-      3.052,
-      3.79,
-      4.236
+      3.398,
+      3.394,
+      3.067,
+      2.9,
+      3.151,
+      3.176,
+      3.137
      ],
-     "medianMs": 3.157006999999993,
-     "peakRssDeltaBytes": 5566464,
-     "retainedJsBytes": 1633204,
+     "medianMs": 3.1508759999999967,
+     "peakRssDeltaBytes": 4456448,
+     "retainedJsBytes": 1596500,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -444,17 +444,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      389.679,
-      408.677,
-      401.482,
-      412.999,
-      357.863,
-      331.9,
-      357.001
+      271.352,
+      253.912,
+      288.419,
+      272.565,
+      292.17,
+      275.303,
+      281.574
      ],
-     "medianMs": 389.6785950000001,
-     "peakRssDeltaBytes": 18231296,
-     "retainedJsBytes": 94943606,
+     "medianMs": 275.3033889999997,
+     "peakRssDeltaBytes": 18333696,
+     "retainedJsBytes": 95364286,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -462,35 +462,35 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      51.768,
-      51.189,
-      51.347,
-      52.594,
-      51.668,
-      52.041,
-      52.932
+      39.874,
+      39.089,
+      38.845,
+      42.469,
+      39.091,
+      38.422,
+      32.225
      ],
-     "medianMs": 51.767930999999976,
-     "peakRssDeltaBytes": 57819136,
+     "medianMs": 39.08866499999999,
+     "peakRssDeltaBytes": 61734912,
      "retainedJsBytes": 11512,
-     "wasmMemoryBytes": 15925248,
+     "wasmMemoryBytes": 15466496,
      "comparable": true
     },
     "exceljs": {
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      274.331,
-      292.234,
-      315.922,
-      294.375,
-      295.722,
-      283.657,
-      291.93
+      224.479,
+      225.982,
+      208.036,
+      209.535,
+      213.973,
+      210.614,
+      215.787
      ],
-     "medianMs": 292.23412899999994,
-     "peakRssDeltaBytes": 14090240,
-     "retainedJsBytes": 47075894,
+     "medianMs": 213.97282400000017,
+     "peakRssDeltaBytes": 10838016,
+     "retainedJsBytes": 47439926,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -507,16 +507,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      37.206,
-      36.156,
-      33.249,
-      33.226,
-      33.114,
-      33.385,
-      34.656
+      43.879,
+      32.172,
+      32.173,
+      31.732,
+      32.021,
+      31.578,
+      31.595
      ],
-     "medianMs": 33.38523599999996,
-     "peakRssDeltaBytes": 19922944,
+     "medianMs": 32.02100300000001,
+     "peakRssDeltaBytes": 16515072,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 10682368,
      "comparable": true
@@ -525,17 +525,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      123.419,
-      124.074,
-      126.361,
-      116.6,
-      124.237,
-      105.413,
-      114.859
+      111.396,
+      112.828,
+      117.172,
+      108.839,
+      112.304,
+      102.433,
+      110.649
      ],
-     "medianMs": 123.41856200000007,
-     "peakRssDeltaBytes": 7995392,
-     "retainedJsBytes": 15022351,
+     "medianMs": 111.39564999999999,
+     "peakRssDeltaBytes": 13971456,
+     "retainedJsBytes": 15095279,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -552,16 +552,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      202.806,
-      129.358,
-      127.489,
-      122.977,
-      126.299,
-      125.645,
-      127.175
+      111.323,
+      108.719,
+      110.535,
+      111.447,
+      109.074,
+      108.85,
+      115.319
      ],
-     "medianMs": 127.17539699999975,
-     "peakRssDeltaBytes": 356352,
+     "medianMs": 110.53457800000001,
+     "peakRssDeltaBytes": 413696,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 25624576,
      "comparable": true
@@ -587,17 +587,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      2300.415,
-      2052.809,
-      2099.454,
-      1942.949,
-      1883.685,
-      1887.058,
-      1824.556
+      1412.068,
+      1323.328,
+      1407.797,
+      1299.59,
+      1354.299,
+      1333.182,
+      1397.582
      ],
-     "medianMs": 1942.9490589999987,
-     "peakRssDeltaBytes": 85323776,
-     "retainedJsBytes": 543173459,
+     "medianMs": 1354.2988690000002,
+     "peakRssDeltaBytes": 70025216,
+     "retainedJsBytes": 544181067,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -605,16 +605,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      257.196,
-      253.902,
-      250.5,
-      314.772,
-      386.984,
-      390.146,
-      385.256
+      245.873,
+      244.361,
+      239.578,
+      251.453,
+      247.513,
+      241.046,
+      250.229
      ],
-     "medianMs": 314.77168600000005,
-     "peakRssDeltaBytes": 5324800,
+     "medianMs": 245.87327500000004,
+     "peakRssDeltaBytes": 5361664,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 74907648,
      "comparable": true
@@ -623,17 +623,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      945.503,
-      977.106,
-      949.643,
-      1094.159,
-      975.184,
-      840.615,
-      892.186
+      752.115,
+      767.182,
+      764.688,
+      736.947,
+      768.933,
+      780.319,
+      802.891
      ],
-     "medianMs": 949.6425209999998,
-     "peakRssDeltaBytes": 28602368,
-     "retainedJsBytes": 95229858,
+     "medianMs": 767.1819849999997,
+     "peakRssDeltaBytes": 28184576,
+     "retainedJsBytes": 95105602,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -650,16 +650,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      903.171,
-      934.031,
-      1005.16,
-      951.98,
-      931.831,
-      876.853,
-      1001.424
+      802.918,
+      805.226,
+      801.87,
+      817.101,
+      820.296,
+      815.222,
+      818.747
      ],
-     "medianMs": 934.0314630000003,
-     "peakRssDeltaBytes": 421888,
+     "medianMs": 815.2221660000005,
+     "peakRssDeltaBytes": 5464064,
      "retainedJsBytes": 4296,
      "wasmMemoryBytes": 167706624,
      "comparable": true
@@ -668,17 +668,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      1719.829,
-      1632.401,
-      1637.97,
-      1779.894,
-      1858.68,
-      2001.626,
-      2606.474
+      1218.038,
+      1289.893,
+      1295.241,
+      1355.472,
+      1386.549,
+      1389.408,
+      1312.117
      ],
-     "medianMs": 1779.8938679999992,
-     "peakRssDeltaBytes": 61059072,
-     "retainedJsBytes": 270602499,
+     "medianMs": 1312.1166599999997,
+     "peakRssDeltaBytes": 55255040,
+     "retainedJsBytes": 272899915,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -695,18 +695,18 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      355.899,
-      362.326,
-      408.193,
-      362.992,
-      472.277,
-      384.476,
-      343.374
+      268.035,
+      272.298,
+      276.809,
+      271.868,
+      267.603,
+      283.106,
+      275.493
      ],
-     "medianMs": 362.99226599999974,
-     "peakRssDeltaBytes": 5537792,
+     "medianMs": 272.2981300000001,
+     "peakRssDeltaBytes": 6774784,
      "retainedJsBytes": 11512,
-     "wasmMemoryBytes": 82378752,
+     "wasmMemoryBytes": 80805888,
      "comparable": true
     }
    }
@@ -730,27 +730,27 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      1399.8,
-      1322.017,
-      1408.425
+      1029.722,
+      981.144,
+      988.255
      ],
-     "medianMs": 1399.7997840000003,
-     "peakRssDeltaBytes": 10678272,
+     "medianMs": 988.2552989999999,
+     "peakRssDeltaBytes": 876544,
      "retainedJsBytes": 4008,
-     "wasmMemoryBytes": 215678976,
+     "wasmMemoryBytes": 213516288,
      "comparable": true
     },
     "sheetjs": {
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      4605.467,
-      4630.596,
-      5216.634
+      2853.322,
+      2632.368,
+      2804.315
      ],
-     "medianMs": 4630.595704000001,
-     "peakRssDeltaBytes": 310738944,
-     "retainedJsBytes": 306826709,
+     "medianMs": 2804.314752,
+     "peakRssDeltaBytes": 314073088,
+     "retainedJsBytes": 358011869,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -767,12 +767,12 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      3328.753,
-      3644.453,
-      3760.043
+      2772.411,
+      2777.192,
+      2733.182
      ],
-     "medianMs": 3644.4533819999997,
-     "peakRssDeltaBytes": 22728704,
+     "medianMs": 2772.41053,
+     "peakRssDeltaBytes": 22585344,
      "retainedJsBytes": 4008,
      "wasmMemoryBytes": 478216192,
      "comparable": true
@@ -781,13 +781,13 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      7963.22,
-      9151.143,
-      8655.978
+      6096.869,
+      5557.852,
+      5179.969
      ],
-     "medianMs": 8655.978119999996,
-     "peakRssDeltaBytes": 493756416,
-     "retainedJsBytes": 483433288,
+     "medianMs": 5557.852397999999,
+     "peakRssDeltaBytes": 117092352,
+     "retainedJsBytes": 1300912088,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -795,13 +795,13 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      6958.678,
-      6135.278,
-      7677.641
+      5292.935,
+      4644.874,
+      4931.496
      ],
-     "medianMs": 6958.678030000001,
-     "peakRssDeltaBytes": 220631040,
-     "retainedJsBytes": 56000955,
+     "medianMs": 4931.4959579999995,
+     "peakRssDeltaBytes": 164569088,
+     "retainedJsBytes": 26762610,
      "wasmMemoryBytes": null,
      "comparable": false,
      "firstDifference": {
@@ -818,11 +818,11 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      899.841,
-      924.177,
-      920.308
+      817.018,
+      816.612,
+      849.462
      ],
-     "medianMs": 920.3080260000006,
+     "medianMs": 817.0176769999998,
      "peakRssDeltaBytes": 13709312,
      "retainedJsBytes": 4128,
      "wasmMemoryBytes": 116588544,
@@ -848,16 +848,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      1.869,
-      1.302,
-      1.311,
-      1.126,
-      1.057,
-      1.048,
-      1.157
+      1.113,
+      3.662,
+      1.04,
+      1.034,
+      0.996,
+      1.005,
+      1.083
      ],
-     "medianMs": 1.1567660000000046,
-     "peakRssDeltaBytes": 9154560,
+     "medianMs": 1.0402589999999918,
+     "peakRssDeltaBytes": 17010688,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 1376256,
      "comparable": true
@@ -866,17 +866,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      6.09,
-      9.743,
-      6.603,
-      9.104,
-      5.67,
-      5.321,
-      6.365
+      5.395,
+      5.312,
+      5.015,
+      6.954,
+      4.966,
+      5.421,
+      5.184
      ],
-     "medianMs": 6.364686000000006,
-     "peakRssDeltaBytes": 2273280,
-     "retainedJsBytes": 1643343,
+     "medianMs": 5.312450999999996,
+     "peakRssDeltaBytes": 2310144,
+     "retainedJsBytes": 1419407,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -884,16 +884,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      1.728,
-      1.695,
-      1.523,
-      1.314,
-      1.427,
-      1.521,
-      1.31
+      1.124,
+      1.112,
+      1.087,
+      0.988,
+      1.008,
+      1.02,
+      1.038
      ],
-     "medianMs": 1.521456999999998,
-     "peakRssDeltaBytes": 8351744,
+     "medianMs": 1.0375359999999887,
+     "peakRssDeltaBytes": 9396224,
      "retainedJsBytes": 116687,
      "wasmMemoryBytes": null,
      "comparable": true
@@ -902,17 +902,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      4.258,
-      3.317,
-      3.547,
-      3.301,
-      10.216,
-      3.346,
-      3.732
+      4.15,
+      3.763,
+      3.656,
+      3.631,
+      3.707,
+      3.942,
+      3.98
      ],
-     "medianMs": 3.547446999999991,
-     "peakRssDeltaBytes": 3952640,
-     "retainedJsBytes": 955463,
+     "medianMs": 3.7631350000000054,
+     "peakRssDeltaBytes": 4358144,
+     "retainedJsBytes": 965535,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -920,16 +920,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      0.374,
-      0.456,
-      0.362,
-      0.329,
-      0.314,
-      0.285,
-      0.443
+      0.274,
+      0.275,
+      0.238,
+      0.238,
+      0.233,
+      0.23,
+      0.32
      ],
-     "medianMs": 0.36216300000000956,
-     "peakRssDeltaBytes": 16875520,
+     "medianMs": 0.2381689999999992,
+     "peakRssDeltaBytes": 16756736,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 1507328,
      "comparable": true
@@ -954,16 +954,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      0.861,
-      0.854,
-      0.76,
-      0.739,
-      0.78,
-      0.861,
-      0.994
+      0.744,
+      0.637,
+      0.643,
+      0.658,
+      0.658,
+      0.648,
+      0.811
      ],
-     "medianMs": 0.8536149999999907,
-     "peakRssDeltaBytes": 21110784,
+     "medianMs": 0.6578449999999805,
+     "peakRssDeltaBytes": 33689600,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 2293760,
      "comparable": true
@@ -972,17 +972,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      16.979,
-      14.959,
-      23.853,
-      26.404,
-      15.545,
-      15.666,
-      16.446
+      14.504,
+      11.972,
+      14.961,
+      10.343,
+      16.217,
+      10.19,
+      13.746
      ],
-     "medianMs": 16.44613099999998,
-     "peakRssDeltaBytes": 14561280,
-     "retainedJsBytes": 5759373,
+     "medianMs": 13.745794999999987,
+     "peakRssDeltaBytes": 15220736,
+     "retainedJsBytes": 5826965,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -990,17 +990,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      11.949,
-      10.693,
-      18.715,
-      10.544,
-      18.432,
-      17.389,
-      10.41
+      9.423,
+      18.123,
+      18.726,
+      17.825,
+      19.712,
+      14.221,
+      13.433
      ],
-     "medianMs": 11.948791,
-     "peakRssDeltaBytes": 9457664,
-     "retainedJsBytes": 3139517,
+     "medianMs": 17.825030999999996,
+     "peakRssDeltaBytes": 11091968,
+     "retainedJsBytes": 3584544,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1008,16 +1008,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      21.04,
-      13.907,
-      13.086,
-      13.312,
-      12.833,
-      13.161,
-      12.579
+      10.966,
+      9.72,
+      9.824,
+      8.274,
+      8.215,
+      8.257,
+      9.477
      ],
-     "medianMs": 13.160791000000017,
-     "peakRssDeltaBytes": 12521472,
+     "medianMs": 9.477168000000006,
+     "peakRssDeltaBytes": 10588160,
      "retainedJsBytes": 4612157,
      "wasmMemoryBytes": null,
      "comparable": true
@@ -1026,18 +1026,18 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
+      1.921,
       2.076,
-      2.048,
-      2.026,
-      2.075,
-      2.041,
-      1.824,
-      1.813
+      1.97,
+      2.025,
+      1.898,
+      1.879,
+      1.994
      ],
-     "medianMs": 2.041131000000007,
-     "peakRssDeltaBytes": 29220864,
+     "medianMs": 1.970482000000004,
+     "peakRssDeltaBytes": 51458048,
      "retainedJsBytes": 11512,
-     "wasmMemoryBytes": 1966080,
+     "wasmMemoryBytes": 2031616,
      "comparable": true
     }
    }
@@ -1060,35 +1060,35 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      153.506,
-      154.192,
-      153.973,
-      164.759,
-      154.17,
-      158.715,
-      160.423
+      117.249,
+      123.956,
+      123.894,
+      125.064,
+      126.874,
+      125.583,
+      125.557
      ],
-     "medianMs": 154.192134,
-     "peakRssDeltaBytes": 131072,
+     "medianMs": 125.063849,
+     "peakRssDeltaBytes": 1777664,
      "retainedJsBytes": 11512,
-     "wasmMemoryBytes": 40828928,
+     "wasmMemoryBytes": 42008576,
      "comparable": true
     },
     "betteroffice-docx": {
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      294.387,
-      298.948,
-      301.451,
-      318.792,
-      300.191,
-      308.401,
-      298.493
+      247.215,
+      258.492,
+      260.316,
+      278.742,
+      252.464,
+      261.172,
+      278.243
      ],
-     "medianMs": 300.19057299999986,
-     "peakRssDeltaBytes": 20201472,
-     "retainedJsBytes": 34030808,
+     "medianMs": 260.3155979999999,
+     "peakRssDeltaBytes": 26755072,
+     "retainedJsBytes": 33768586,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1096,16 +1096,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      80.168,
-      68.114,
-      67.327,
-      65.704,
-      67.607,
-      66.684,
-      70.766
+      60.9,
+      60.545,
+      60.255,
+      58.521,
+      59.57,
+      58.645,
+      60.489
      ],
-     "medianMs": 67.60661200000004,
-     "peakRssDeltaBytes": 26083328,
+     "medianMs": 60.25465700000001,
+     "peakRssDeltaBytes": 2490368,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 54067200,
      "comparable": true
@@ -1114,17 +1114,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      1412.844,
-      1757.627,
-      1755.524,
-      1705.4,
-      1754.978,
-      1529.392,
-      1722.295
+      1060.86,
+      1109.052,
+      1220.359,
+      1254.289,
+      1145.578,
+      1208.049,
+      1345.507
      ],
-     "medianMs": 1722.2952239999995,
-     "peakRssDeltaBytes": 20643840,
-     "retainedJsBytes": 106537108,
+     "medianMs": 1208.0494739999995,
+     "peakRssDeltaBytes": 24084480,
+     "retainedJsBytes": 103221708,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1132,17 +1132,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      674.081,
-      618.369,
-      534.428,
-      613.456,
-      638.912,
-      561.992,
-      704.845
+      448.161,
+      506.277,
+      514.594,
+      464.614,
+      458.401,
+      442.484,
+      452.706
      ],
-     "medianMs": 618.3686520000001,
-     "peakRssDeltaBytes": 29847552,
-     "retainedJsBytes": 136112924,
+     "medianMs": 458.4013850000001,
+     "peakRssDeltaBytes": 30298112,
+     "retainedJsBytes": 136821164,
      "wasmMemoryBytes": null,
      "comparable": true
     }
@@ -1166,13 +1166,13 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      2058.87,
-      1880.746,
-      1831.299
+      1364.161,
+      1380.503,
+      1389.603
      ],
-     "medianMs": 1880.7461409999996,
-     "peakRssDeltaBytes": 73510912,
-     "retainedJsBytes": 513592831,
+     "medianMs": 1380.5033630000003,
+     "peakRssDeltaBytes": 64143360,
+     "retainedJsBytes": 446917551,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1180,13 +1180,13 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      5012.811,
-      5261.474,
-      6011.416
+      4465.669,
+      4845.807,
+      4626.453
      ],
-     "medianMs": 5261.474339,
-     "peakRssDeltaBytes": 110534656,
-     "retainedJsBytes": 358386487,
+     "medianMs": 4626.452986000002,
+     "peakRssDeltaBytes": 100675584,
+     "retainedJsBytes": 356699439,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1194,12 +1194,12 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      238.651,
-      256.472,
-      259.91
+      201.963,
+      197.722,
+      198.026
      ],
-     "medianMs": 256.47240399999987,
-     "peakRssDeltaBytes": 10330112,
+     "medianMs": 198.02552300000002,
+     "peakRssDeltaBytes": 3055616,
      "retainedJsBytes": 4008,
      "wasmMemoryBytes": 181862400,
      "comparable": true
@@ -1208,13 +1208,13 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      1621.231,
-      1319.281,
-      1311.431
+      1254.761,
+      1180.576,
+      1208.652
      ],
-     "medianMs": 1319.28111,
-     "peakRssDeltaBytes": 313896960,
-     "retainedJsBytes": 255284423,
+     "medianMs": 1208.6524739999995,
+     "peakRssDeltaBytes": 313950208,
+     "retainedJsBytes": 255398895,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1222,14 +1222,14 @@
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      887.466,
-      890.099,
-      889.464
+      471.885,
+      477.967,
+      498.181
      ],
-     "medianMs": 889.4637269999998,
-     "peakRssDeltaBytes": 1036288,
+     "medianMs": 477.9668119999999,
+     "peakRssDeltaBytes": 679936,
      "retainedJsBytes": 4008,
-     "wasmMemoryBytes": 138084352,
+     "wasmMemoryBytes": 142016512,
      "comparable": true
     }
    }
@@ -1249,35 +1249,35 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      3.185,
-      2.692,
-      2.631,
-      2.519,
-      2.421,
-      2.323,
-      2.476
+      1.831,
+      1.755,
+      1.703,
+      1.613,
+      1.631,
+      1.473,
+      1.558
      ],
-     "medianMs": 2.518898000000007,
-     "peakRssDeltaBytes": 655360,
+     "medianMs": 1.6314849999999979,
+     "peakRssDeltaBytes": 753664,
      "retainedJsBytes": 11512,
-     "wasmMemoryBytes": 1507328,
+     "wasmMemoryBytes": 1441792,
      "comparable": true
     },
     "upstream-ts": {
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      34.754,
-      36.779,
-      41.031,
-      45.51,
-      23.435,
-      40.508,
-      38.429
+      27.04,
+      24.825,
+      29.545,
+      19.988,
+      25.179,
+      23.998,
+      27.964
      ],
-     "medianMs": 38.429084999999986,
-     "peakRssDeltaBytes": 22163456,
-     "retainedJsBytes": 1990847,
+     "medianMs": 25.179358999999977,
+     "peakRssDeltaBytes": 18272256,
+     "retainedJsBytes": 8500367,
      "wasmMemoryBytes": null,
      "comparable": true
     }
@@ -1298,17 +1298,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      124.538,
-      116.642,
-      115.457,
-      125.418,
-      114.544,
-      107.088,
-      96.594
+      92.927,
+      87.524,
+      91.798,
+      100.22,
+      103.249,
+      108.026,
+      101.367
      ],
-     "medianMs": 115.45705699999996,
-     "peakRssDeltaBytes": 20099072,
-     "retainedJsBytes": 14136208,
+     "medianMs": 100.21979099999999,
+     "peakRssDeltaBytes": 17199104,
+     "retainedJsBytes": 24649089,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1316,16 +1316,16 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      10.312,
-      9.643,
-      9.881,
-      9.911,
-      9.924,
-      10.73,
-      8.409
+      5.616,
+      5.817,
+      5.447,
+      5.705,
+      5.641,
+      5.633,
+      5.993
      ],
-     "medianMs": 9.911316,
-     "peakRssDeltaBytes": 48644096,
+     "medianMs": 5.641390999999999,
+     "peakRssDeltaBytes": 62312448,
      "retainedJsBytes": 11512,
      "wasmMemoryBytes": 2621440,
      "comparable": true
@@ -1347,17 +1347,17 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      2403.18,
-      2084.364,
-      1682.002,
-      1826.465,
-      1729.989,
-      1847.526,
-      1986.702
+      1555.115,
+      1557.209,
+      1538.568,
+      1543.139,
+      1562.072,
+      1529.498,
+      1511.128
      ],
-     "medianMs": 1847.5261950000004,
-     "peakRssDeltaBytes": 14315520,
-     "retainedJsBytes": 6925769,
+     "medianMs": 1543.1392830000004,
+     "peakRssDeltaBytes": 7892992,
+     "retainedJsBytes": 19984569,
      "wasmMemoryBytes": null,
      "comparable": true
     },
@@ -1365,18 +1365,18 @@
      "status": "ok",
      "runs": 7,
      "timesMs": [
-      487.849,
-      569.813,
-      565.706,
-      390.219,
-      392.763,
-      433.284,
-      443.237
+      231.382,
+      232.612,
+      232.23,
+      231.612,
+      234.094,
+      237.688,
+      234.775
      ],
-     "medianMs": 443.2366890000003,
-     "peakRssDeltaBytes": 2297856,
+     "medianMs": 232.6121639999999,
+     "peakRssDeltaBytes": 20447232,
      "retainedJsBytes": 4296,
-     "wasmMemoryBytes": 99024896,
+     "wasmMemoryBytes": 100466688,
      "comparable": true
     }
    }
@@ -1393,20 +1393,30 @@
    ],
    "results": {
     "nitro-xml": {
-     "status": "error",
-     "error": "package exceeds the uncompressed content limit"
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      1608.429,
+      1499.826,
+      1744.925
+     ],
+     "medianMs": 1608.4293730000004,
+     "peakRssDeltaBytes": 13135872,
+     "retainedJsBytes": 4008,
+     "wasmMemoryBytes": 731906048,
+     "comparable": true
     },
     "upstream-ts": {
      "status": "ok",
      "runs": 3,
      "timesMs": [
-      6949.582,
-      7560.924,
-      7207.429
+      5450.029,
+      4958.797,
+      4820.034
      ],
-     "medianMs": 7207.429027999999,
-     "peakRssDeltaBytes": 134561792,
-     "retainedJsBytes": 79245145,
+     "medianMs": 4958.797185999998,
+     "peakRssDeltaBytes": 127758336,
+     "retainedJsBytes": 56270897,
      "wasmMemoryBytes": null,
      "comparable": true
     }
@@ -1423,9 +1433,9 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 207.38009849999986,
+    "medianOfMediansMs": 155.69339750000006,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.16003770508116397,
+    "geomeanRatioVsReference": 0.18349985862171456,
     "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
@@ -1440,7 +1450,7 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 1166.3138269999995,
+    "medianOfMediansMs": 814.801129,
     "sharedWithReference": 0,
     "geomeanRatioVsReference": 1,
     "winsVsReference": 0,
@@ -1523,9 +1533,9 @@
     "skipped": 0,
     "comparable": 1,
     "notComparable": 3,
-    "medianOfMediansMs": 19.222725000000025,
+    "medianOfMediansMs": 14.93937200000002,
     "sharedWithReference": 1,
-    "geomeanRatioVsReference": 2.3546676567444957,
+    "geomeanRatioVsReference": 2.8578436567551107,
     "winsVsReference": 0,
     "lossesVsReference": 1,
     "tiesVsReference": 0,
@@ -1577,9 +1587,9 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 174.078461,
+    "medianOfMediansMs": 138.94713900000002,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.10054651787432348,
+    "geomeanRatioVsReference": 0.13240005900624444,
     "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
@@ -1594,9 +1604,9 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 530.60343,
+    "medianOfMediansMs": 462.87837200000024,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.3744488154163931,
+    "geomeanRatioVsReference": 0.43634776283519217,
     "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
@@ -1617,9 +1627,9 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 78.11663250000001,
+    "medianOfMediansMs": 63.517165500000004,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.13592920230075034,
+    "geomeanRatioVsReference": 0.1316319918776981,
     "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
@@ -1634,7 +1644,7 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 869.3706774999997,
+    "medianOfMediansMs": 610.8976344999998,
     "sharedWithReference": 0,
     "geomeanRatioVsReference": 1,
     "winsVsReference": 0,
@@ -1655,11 +1665,11 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 315.15872150000007,
+    "medianOfMediansMs": 238.11320800000004,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.47746378418558666,
-    "winsVsReference": 4,
-    "lossesVsReference": 0,
+    "geomeanRatioVsReference": 0.567892917210055,
+    "winsVsReference": 3,
+    "lossesVsReference": 1,
     "tiesVsReference": 0,
     "notComparableFiles": [],
     "errorFiles": []
@@ -1672,9 +1682,9 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 34.230113500000016,
+    "medianOfMediansMs": 30.456250999999995,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.0487567824016813,
+    "geomeanRatioVsReference": 0.04626267397019734,
     "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
@@ -1689,9 +1699,9 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 156.67568199999994,
+    "medianOfMediansMs": 134.89638299999996,
     "sharedWithReference": 4,
-    "geomeanRatioVsReference": 0.3023813988230228,
+    "geomeanRatioVsReference": 0.2950675354671181,
     "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
@@ -1707,24 +1717,19 @@
    "nitro-xml": {
     "status": "entered",
     "files": 4,
-    "ran": 3,
-    "errors": 1,
+    "ran": 4,
+    "errors": 0,
     "skipped": 0,
-    "comparable": 3,
+    "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 9.911316,
-    "sharedWithReference": 3,
-    "geomeanRatioVsReference": 0.11051862969786645,
-    "winsVsReference": 3,
+    "medianOfMediansMs": 119.12677749999995,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.11555959656145959,
+    "winsVsReference": 4,
     "lossesVsReference": 0,
     "tiesVsReference": 0,
     "notComparableFiles": [],
-    "errorFiles": [
-     {
-      "file": "pptx-XL",
-      "error": "package exceeds the uncompressed content limit"
-     }
-    ]
+    "errorFiles": []
    },
    "upstream-ts": {
     "status": "entered",
@@ -1734,7 +1739,7 @@
     "skipped": 0,
     "comparable": 4,
     "notComparable": 0,
-    "medianOfMediansMs": 981.4916260000002,
+    "medianOfMediansMs": 821.6795370000002,
     "sharedWithReference": 0,
     "geomeanRatioVsReference": 1,
     "winsVsReference": 0,
@@ -1763,8 +1768,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1.334241999999989,
-     "approxMemoryBytes": 37322752,
+     "medianOfMediansMs": 1.1676300000000026,
+     "approxMemoryBytes": 33353728,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -1773,9 +1778,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 8.163668000000001,
-     "approxMemoryBytes": 4685824,
-     "nitro-xmlOver": 0.16343658267337535,
+     "medianOfMediansMs": 5.227497999999997,
+     "approxMemoryBytes": 5070848,
+     "nitro-xmlOver": 0.22336306967501532,
      "sharedWithChallenger": 1
     },
     "sheetjs": {
@@ -1793,9 +1798,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 19.222725000000025,
-     "approxMemoryBytes": 3538944,
-     "nitro-xmlOver": 0.06940961804322682,
+     "medianOfMediansMs": 14.93937200000002,
+     "approxMemoryBytes": 3194880,
+     "nitro-xmlOver": 0.0781579038262118,
      "sharedWithChallenger": 1
     },
     "calamine": {
@@ -1803,9 +1808,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 0.5653979999999876,
-     "approxMemoryBytes": 5582848,
-     "nitro-xmlOver": 2.3598279442092442,
+     "medianOfMediansMs": 0.5174900000000093,
+     "approxMemoryBytes": 8024064,
+     "nitro-xmlOver": 2.2563334557189156,
      "sharedWithChallenger": 1
     },
     "umya-spreadsheet": {
@@ -1813,9 +1818,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 2.429642000000001,
-     "approxMemoryBytes": 55812096,
-     "nitro-xmlOver": 0.5491516857215953,
+     "medianOfMediansMs": 1.5719049999999868,
+     "approxMemoryBytes": 53420032,
+     "nitro-xmlOver": 0.7428120656146602,
      "sharedWithChallenger": 1
     }
    }
@@ -1829,8 +1834,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 51.767930999999976,
-     "approxMemoryBytes": 57819136,
+     "medianOfMediansMs": 39.08866499999999,
+     "approxMemoryBytes": 61734912,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -1839,9 +1844,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 389.6785950000001,
-     "approxMemoryBytes": 18231296,
-     "nitro-xmlOver": 0.1328477665035719,
+     "medianOfMediansMs": 275.3033889999997,
+     "approxMemoryBytes": 18333696,
+     "nitro-xmlOver": 0.14198395865006963,
      "sharedWithChallenger": 1
     },
     "sheetjs": {
@@ -1869,9 +1874,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 33.38523599999996,
-     "approxMemoryBytes": 19922944,
-     "nitro-xmlOver": 1.550623485183691,
+     "medianOfMediansMs": 32.02100300000001,
+     "approxMemoryBytes": 16515072,
+     "nitro-xmlOver": 1.2207195695899964,
      "sharedWithChallenger": 1
     },
     "umya-spreadsheet": {
@@ -1879,9 +1884,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 127.17539699999975,
+     "medianOfMediansMs": 110.53457800000001,
      "approxMemoryBytes": 25624576,
-     "nitro-xmlOver": 0.4070593229600854,
+     "nitro-xmlOver": 0.3536329147608451,
      "sharedWithChallenger": 1
     }
    }
@@ -1895,8 +1900,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 362.99226599999974,
-     "approxMemoryBytes": 82378752,
+     "medianOfMediansMs": 272.2981300000001,
+     "approxMemoryBytes": 80805888,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -1905,9 +1910,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1942.9490589999987,
-     "approxMemoryBytes": 85323776,
-     "nitro-xmlOver": 0.18682541588960927,
+     "medianOfMediansMs": 1354.2988690000002,
+     "approxMemoryBytes": 70025216,
+     "nitro-xmlOver": 0.2010620670465908,
      "sharedWithChallenger": 1
     },
     "sheetjs": {
@@ -1935,9 +1940,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 314.77168600000005,
+     "medianOfMediansMs": 245.87327500000004,
      "approxMemoryBytes": 74907648,
-     "nitro-xmlOver": 1.1531922410581734,
+     "nitro-xmlOver": 1.1074734738860907,
      "sharedWithChallenger": 1
     },
     "umya-spreadsheet": {
@@ -1945,9 +1950,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 934.0314630000003,
+     "medianOfMediansMs": 815.2221660000005,
      "approxMemoryBytes": 167706624,
-     "nitro-xmlOver": 0.38862959159224775,
+     "nitro-xmlOver": 0.33401708314197137,
      "sharedWithChallenger": 1
     }
    }
@@ -1961,8 +1966,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1399.7997840000003,
-     "approxMemoryBytes": 215678976,
+     "medianOfMediansMs": 988.2552989999999,
+     "approxMemoryBytes": 213516288,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -1971,9 +1976,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 8655.978119999996,
-     "approxMemoryBytes": 493756416,
-     "nitro-xmlOver": 0.1617148015619061,
+     "medianOfMediansMs": 5557.852397999999,
+     "approxMemoryBytes": 117092352,
+     "nitro-xmlOver": 0.17781244053109885,
      "sharedWithChallenger": 1
     },
     "sheetjs": {
@@ -2001,9 +2006,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 920.3080260000006,
+     "medianOfMediansMs": 817.0176769999998,
      "approxMemoryBytes": 116588544,
-     "nitro-xmlOver": 1.5210122529128083,
+     "nitro-xmlOver": 1.2095886378233163,
      "sharedWithChallenger": 1
     },
     "umya-spreadsheet": {
@@ -2011,9 +2016,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 3644.4533819999997,
+     "medianOfMediansMs": 2772.41053,
      "approxMemoryBytes": 478216192,
-     "nitro-xmlOver": 0.3840904622113233,
+     "nitro-xmlOver": 0.35646066421483397,
      "sharedWithChallenger": 1
     }
    }
@@ -2027,8 +2032,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1.1567660000000046,
-     "approxMemoryBytes": 9154560,
+     "medianOfMediansMs": 1.0402589999999918,
+     "approxMemoryBytes": 17010688,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2037,9 +2042,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 6.364686000000006,
-     "approxMemoryBytes": 2273280,
-     "nitro-xmlOver": 0.18174753632779425,
+     "medianOfMediansMs": 5.312450999999996,
+     "approxMemoryBytes": 2310144,
+     "nitro-xmlOver": 0.1958152649313834,
      "sharedWithChallenger": 1
     },
     "mammoth": {
@@ -2047,9 +2052,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 3.547446999999991,
-     "approxMemoryBytes": 3952640,
-     "nitro-xmlOver": 0.3260840824401344,
+     "medianOfMediansMs": 3.7631350000000054,
+     "approxMemoryBytes": 4358144,
+     "nitro-xmlOver": 0.2764341433405898,
      "sharedWithChallenger": 1
     },
     "docx-rs": {
@@ -2057,9 +2062,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 0.36216300000000956,
-     "approxMemoryBytes": 16875520,
-     "nitro-xmlOver": 3.1940479839187716,
+     "medianOfMediansMs": 0.2381689999999992,
+     "approxMemoryBytes": 16756736,
+     "nitro-xmlOver": 4.3677346757974185,
      "sharedWithChallenger": 1
     },
     "betteroffice-docx": {
@@ -2067,9 +2072,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1.521456999999998,
-     "approxMemoryBytes": 8351744,
-     "nitro-xmlOver": 0.760301474179031,
+     "medianOfMediansMs": 1.0375359999999887,
+     "approxMemoryBytes": 9396224,
+     "nitro-xmlOver": 1.0026244872467107,
      "sharedWithChallenger": 1
     }
    }
@@ -2083,8 +2088,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 2.041131000000007,
-     "approxMemoryBytes": 29220864,
+     "medianOfMediansMs": 1.970482000000004,
+     "approxMemoryBytes": 51458048,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2093,9 +2098,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 16.44613099999998,
-     "approxMemoryBytes": 14561280,
-     "nitro-xmlOver": 0.12411010224836527,
+     "medianOfMediansMs": 13.745794999999987,
+     "approxMemoryBytes": 15220736,
+     "nitro-xmlOver": 0.14335162135038432,
      "sharedWithChallenger": 1
     },
     "mammoth": {
@@ -2103,9 +2108,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 11.948791,
-     "approxMemoryBytes": 9457664,
-     "nitro-xmlOver": 0.1708232238726083,
+     "medianOfMediansMs": 17.825030999999996,
+     "approxMemoryBytes": 11091968,
+     "nitro-xmlOver": 0.11054578250102368,
      "sharedWithChallenger": 1
     },
     "docx-rs": {
@@ -2113,9 +2118,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 0.8536149999999907,
-     "approxMemoryBytes": 21110784,
-     "nitro-xmlOver": 2.3911611206457586,
+     "medianOfMediansMs": 0.6578449999999805,
+     "approxMemoryBytes": 33689600,
+     "nitro-xmlOver": 2.995359089147235,
      "sharedWithChallenger": 1
     },
     "betteroffice-docx": {
@@ -2123,9 +2128,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 13.160791000000017,
-     "approxMemoryBytes": 12521472,
-     "nitro-xmlOver": 0.15509181780943143,
+     "medianOfMediansMs": 9.477168000000006,
+     "approxMemoryBytes": 10588160,
+     "nitro-xmlOver": 0.20791886352547545,
      "sharedWithChallenger": 1
     }
    }
@@ -2139,8 +2144,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 154.192134,
-     "approxMemoryBytes": 40828928,
+     "medianOfMediansMs": 125.063849,
+     "approxMemoryBytes": 42008576,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2149,9 +2154,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1722.2952239999995,
-     "approxMemoryBytes": 20643840,
-     "nitro-xmlOver": 0.08952712162894558,
+     "medianOfMediansMs": 1208.0494739999995,
+     "approxMemoryBytes": 24084480,
+     "nitro-xmlOver": 0.10352543640940323,
      "sharedWithChallenger": 1
     },
     "mammoth": {
@@ -2159,9 +2164,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 618.3686520000001,
-     "approxMemoryBytes": 29847552,
-     "nitro-xmlOver": 0.24935308978114237,
+     "medianOfMediansMs": 458.4013850000001,
+     "approxMemoryBytes": 30298112,
+     "nitro-xmlOver": 0.272826071413375,
      "sharedWithChallenger": 1
     },
     "docx-rs": {
@@ -2169,9 +2174,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 67.60661200000004,
+     "medianOfMediansMs": 60.25465700000001,
      "approxMemoryBytes": 54067200,
-     "nitro-xmlOver": 2.2807256485504688,
+     "nitro-xmlOver": 2.07558809935637,
      "sharedWithChallenger": 1
     },
     "betteroffice-docx": {
@@ -2179,9 +2184,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 300.19057299999986,
-     "approxMemoryBytes": 20201472,
-     "nitro-xmlOver": 0.5136474888570205,
+     "medianOfMediansMs": 260.3155979999999,
+     "approxMemoryBytes": 26755072,
+     "nitro-xmlOver": 0.4804316374464816,
      "sharedWithChallenger": 1
     }
    }
@@ -2195,8 +2200,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 889.4637269999998,
-     "approxMemoryBytes": 138084352,
+     "medianOfMediansMs": 477.9668119999999,
+     "approxMemoryBytes": 142016512,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2205,9 +2210,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 5261.474339,
-     "approxMemoryBytes": 110534656,
-     "nitro-xmlOver": 0.16905218379703282,
+     "medianOfMediansMs": 4626.452986000002,
+     "approxMemoryBytes": 100675584,
+     "nitro-xmlOver": 0.10331171924719948,
      "sharedWithChallenger": 1
     },
     "mammoth": {
@@ -2215,9 +2220,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1880.7461409999996,
-     "approxMemoryBytes": 73510912,
-     "nitro-xmlOver": 0.4729313050867507,
+     "medianOfMediansMs": 1380.5033630000003,
+     "approxMemoryBytes": 64143360,
+     "nitro-xmlOver": 0.3462264742052641,
      "sharedWithChallenger": 1
     },
     "docx-rs": {
@@ -2225,9 +2230,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 256.47240399999987,
+     "medianOfMediansMs": 198.02552300000002,
      "approxMemoryBytes": 181862400,
-     "nitro-xmlOver": 3.4680679602472955,
+     "nitro-xmlOver": 2.4136626671098345,
      "sharedWithChallenger": 1
     },
     "betteroffice-docx": {
@@ -2235,9 +2240,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1319.28111,
-     "approxMemoryBytes": 313896960,
-     "nitro-xmlOver": 0.6742033371492752,
+     "medianOfMediansMs": 1208.6524739999995,
+     "approxMemoryBytes": 313950208,
+     "nitro-xmlOver": 0.39545429499530405,
      "sharedWithChallenger": 1
     }
    }
@@ -2251,8 +2256,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 2.518898000000007,
-     "approxMemoryBytes": 1507328,
+     "medianOfMediansMs": 1.6314849999999979,
+     "approxMemoryBytes": 1441792,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2261,9 +2266,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 38.429084999999986,
-     "approxMemoryBytes": 22163456,
-     "nitro-xmlOver": 0.06554665561253953,
+     "medianOfMediansMs": 25.179358999999977,
+     "approxMemoryBytes": 18272256,
+     "nitro-xmlOver": 0.06479454063941816,
      "sharedWithChallenger": 1
     }
    }
@@ -2277,8 +2282,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 9.911316,
-     "approxMemoryBytes": 48644096,
+     "medianOfMediansMs": 5.641390999999999,
+     "approxMemoryBytes": 62312448,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2287,9 +2292,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 115.45705699999996,
-     "approxMemoryBytes": 20099072,
-     "nitro-xmlOver": 0.08584417667947314,
+     "medianOfMediansMs": 100.21979099999999,
+     "approxMemoryBytes": 17199104,
+     "nitro-xmlOver": 0.056290189230189074,
      "sharedWithChallenger": 1
     }
    }
@@ -2303,8 +2308,8 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 443.2366890000003,
-     "approxMemoryBytes": 99024896,
+     "medianOfMediansMs": 232.6121639999999,
+     "approxMemoryBytes": 100466688,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2313,9 +2318,9 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 1847.5261950000004,
-     "approxMemoryBytes": 14315520,
-     "nitro-xmlOver": 0.2399082027629926,
+     "medianOfMediansMs": 1543.1392830000004,
+     "approxMemoryBytes": 7892992,
+     "nitro-xmlOver": 0.15073957779610217,
      "sharedWithChallenger": 1
     }
    }
@@ -2326,11 +2331,11 @@
    "rows": {
     "nitro-xml": {
      "files": 1,
-     "comparable": 0,
-     "errors": 1,
+     "comparable": 1,
+     "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": null,
-     "approxMemoryBytes": null,
+     "medianOfMediansMs": 1608.4293730000004,
+     "approxMemoryBytes": 731906048,
      "nitro-xmlOver": null,
      "sharedWithChallenger": 0
     },
@@ -2339,10 +2344,10 @@
      "comparable": 1,
      "errors": 0,
      "notComparable": 0,
-     "medianOfMediansMs": 7207.429027999999,
-     "approxMemoryBytes": 134561792,
-     "nitro-xmlOver": null,
-     "sharedWithChallenger": 0
+     "medianOfMediansMs": 4958.797185999998,
+     "approxMemoryBytes": 127758336,
+     "nitro-xmlOver": 0.32435877344228226,
+     "sharedWithChallenger": 1
     }
    }
   }

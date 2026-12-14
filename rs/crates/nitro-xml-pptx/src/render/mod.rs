@@ -10,6 +10,8 @@ mod chart_vm;
 mod chart_vm_axis_format_tests;
 #[cfg(test)]
 mod chart_vm_axis_options_tests;
+#[cfg(test)]
+mod chart_vm_bar_order_tests;
 mod comments;
 mod compound_line;
 mod connector;

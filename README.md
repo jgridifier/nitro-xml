@@ -141,6 +141,8 @@ export default defineConfig({ worker: { format: "es" } });
 
 `onChange` reports saved bytes, not each keystroke. Mount a new editor for a new document and disable save while it loads. See [release limits and known losses](docs/releases/0.1.0.md).
 
+Building an app on nitro-xml (or asking an agent to)? Follow [docs/fast-loading.md](docs/fast-loading.md) so documents open instantly: when to start the engine, which events to wait for, server headers and prefetching.
+
 ## Rust crates (crates.io)
 
 Workspace crates under `rs/crates/` are versioned together (`0.1.0`) for future [crates.io](https://crates.io) publication. Before publishing, run the packaging dry-run (dependency order, `cargo package` verify plus `cargo publish -n`):

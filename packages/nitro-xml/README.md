@@ -53,6 +53,10 @@ defineNitroPptx();
 - WASM bytes load only when `initCore` / `WorkerDocument.open` run — not at
   module evaluate time.
 - Advanced: `"nitro-xml/wasm"` is the raw wasm-bindgen glue; `"nitro-xml/nitro_xml_wasm_bg.wasm"` is the binary URL for bundlers.
+- Using only the `<nitro-*>` elements? Skip `initCore()` and call `preload()` at app start instead: the elements
+  open in a worker, so a main-thread engine is extra work. The full setup for documents that open instantly
+  (preload, events to wait for, server headers, prefetching), with a checklist for coding agents:
+  [docs/fast-loading.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/fast-loading.md).
 
 ### Use without a framework
 

@@ -63,7 +63,8 @@ for (const entry of manifest.npm) {
   assert.equal(pack.version, pkg.version, `${dir} packed version differs from package.json`);
   if (entry.kind === 'core') {
     for (const file of ['NOTICE', 'LICENSE-THIRD-PARTY', 'pkg/nitro_xml_wasm_bg.wasm']) assert.ok(files.has(file), file);
-    assert.ok(pack.unpackedSize < 15 * 1024 * 1024, 'Unexpected package growth (pack sanity check, not loader budget)');
+    // 16 MiB since the agent kit and MCP server (agent/, ~140 kB) joined the tarball; the wasm itself is ~12.5 MB.
+    assert.ok(pack.unpackedSize < 16 * 1024 * 1024, `Unexpected package growth: ${pack.unpackedSize} B unpacked (pack sanity check, not loader budget)`);
   } else {
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies'])
       for (const [dep, range] of Object.entries(pkg[field] || {}))

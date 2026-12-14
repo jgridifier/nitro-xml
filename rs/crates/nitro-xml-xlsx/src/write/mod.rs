@@ -231,7 +231,6 @@ pub fn save_xlsx_with_options(
         }
     }
 
-    let style_count = host.workbook.styles.len();
     // Authored conditional formats that format with a style each add a `dxf`; ids follow the
     // source `dxfs`, in sheet then op order.
     let base_dxfs = StyleWriter::dxf_count(styles_xml.as_deref());
@@ -243,6 +242,16 @@ pub fn save_xlsx_with_options(
             new_dxfs.extend(crate::cf::author::dxfs_for(ops));
         }
     }
+    // The model folds duplicate source `xf`s into one style id. `cellXfs` keeps the source layout
+    // (duplicates included) whether or not styles.xml is rewritten, so the `s` of a sheet copied
+    // as it was still points at the same style, and a regenerated sheet writes each id's first
+    // source index.
+    let layout = xf_layout(&host.workbook.xf_map, host.workbook.styles.len());
+    let xf_of = xf_of_layout(&layout, host.workbook.styles.len());
+    let rewrite_styles = host.styles_dirty
+        || styles_part.is_none()
+        || !new_dxfs.is_empty()
+        || layout.len() != host.workbook.xf_map.len();
     let dynamic_cm = dynamic_cm_index(metadata_xml.as_deref());
     let mut strings =
         SharedStringTable::from_source(strings_xml.as_deref(), host.workbook.palette.as_deref());
@@ -371,7 +380,7 @@ pub fn save_xlsx_with_options(
         worksheet_xml(
             &host.sheets[index],
             index as u32 == active,
-            style_count,
+            &xf_of,
             strings,
             sheet_sources.get(part).map(String::as_str),
             SheetWriteExtra {
@@ -516,9 +525,10 @@ pub fn save_xlsx_with_options(
     let out_styles = styles_part
         .clone()
         .unwrap_or_else(|| "xl/styles.xml".into());
-    if host.styles_dirty || styles_part.is_none() || !new_dxfs.is_empty() {
+    if rewrite_styles {
         let mut style_writer = StyleWriter::new(
             &host.workbook.styles,
+            &layout,
             &host.workbook.named_styles,
             styles_xml.as_deref(),
         );
@@ -787,6 +797,35 @@ fn unique_sheet_name(reserved: &HashSet<String>, claimed: &HashSet<String>) -> S
         }
         n += 1;
     }
+}
+
+/// The style id written at each `cellXfs` index: the source `xf`s in file order (several may
+/// share an id), then every id no source `xf` maps to (styles added this session), in id order.
+pub(super) fn xf_layout(xf_map: &[u32], style_count: usize) -> Vec<u32> {
+    let mut layout: Vec<u32> = xf_map
+        .iter()
+        .copied()
+        .filter(|&id| (id as usize) < style_count)
+        .collect();
+    let mut seen = vec![false; style_count];
+    for &id in &layout {
+        seen[id as usize] = true;
+    }
+    layout.extend((0..style_count as u32).filter(|&id| !seen[id as usize]));
+    layout
+}
+
+/// For each style id, the first `cellXfs` index of `layout` that holds it.
+fn xf_of_layout(layout: &[u32], style_count: usize) -> Vec<u32> {
+    let mut out = vec![0u32; style_count];
+    let mut set = vec![false; style_count];
+    for (xf, &id) in layout.iter().enumerate() {
+        if !set[id as usize] {
+            set[id as usize] = true;
+            out[id as usize] = xf as u32;
+        }
+    }
+    out
 }
 
 /// One worksheet slot in the output, resolved before any XML is rendered.

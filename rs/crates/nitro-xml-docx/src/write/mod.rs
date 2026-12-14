@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! DOCX package writer (#80): identity shortcut for clean hosts; dirty saves rewrite `word/document.xml`.
 
-mod apply;
+pub(crate) mod apply;
 mod comment_anchors;
 mod comment_parts;
-mod document_xml;
+pub(crate) mod document_xml;
 mod element;
 mod inline;
 pub(crate) mod numbering_part;
 mod paragraph;
-mod picture;
+pub(crate) mod picture;
 pub mod revisions;
 mod run;
 mod settings_part;

@@ -30,6 +30,8 @@ export async function checkPartIdentity(script, input, output) {
     const ops = flattenOps(script.ops || []);
     const allowed = new Set();
     if (script.format === 'docx') allowed.add('word/document.xml');
+    // Track Changes is a document setting (w:trackRevisions, #1073).
+    if (script.format === 'docx' && ops.some(o => o.op === 'setTrackRevisions')) allowed.add('word/settings.xml');
     if (script.format === 'pptx') {
         const slides = await indexedParts(before, 'pptx');
         if (ops.some(o => o.op === 'reorderSlide')) allowed.add('ppt/presentation.xml');

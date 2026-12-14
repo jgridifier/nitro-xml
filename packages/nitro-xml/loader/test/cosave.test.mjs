@@ -68,11 +68,14 @@ describe("saveVersion (#698)", () => {
 });
 
 describe("mergeRemote guards (#698)", () => {
-  it("refuses Word and PowerPoint documents and missing bytes", async () => {
-    // Catches: a docx silently replaced by their copy because merge only knows workbooks.
+  it("refuses PowerPoint decks and missing bytes", async () => {
+    // Catches: a deck silently replaced by their copy because merge only knows workbooks and Word.
+    const deck = fakeElement({ name: "plan.pptx" }).el;
+    deck.localName = "nitro-pptx";
+    await assert.rejects(mergeRemote(deck, new Uint8Array(1)), { code: "merge_unsupported" });
     const doc = fakeElement({ name: "memo.docx" }).el;
     doc.localName = "nitro-docx";
-    await assert.rejects(mergeRemote(doc, new Uint8Array(1)), { code: "merge_unsupported" });
+    await assert.rejects(mergeRemote(doc, null), { code: "bad_argument" });
     await assert.rejects(mergeRemote(fakeElement().el, null), { code: "bad_argument" });
   });
 });

@@ -441,9 +441,21 @@ export function attach(el) {
     return boundaryRect(e.s, Math.max(0, Math.min(e.n, t - e.start)));
   };
 
+  /** Whether focus is in the viewer (or on the custom element hosting its shadow root). */
+  const focusInside = () => {
+    const root = v.getRootNode();
+    const cur = root && root.activeElement;
+    if (cur && (cur === v || v.contains(cur))) return true;
+    const host = root && root.host;
+    return !!(host && document.activeElement === host);
+  };
+
   let placeTries = 0;
   const place = (fresh) => {
     if (el.readonly || listeners.signal.aborted) { bar.style.display = "none"; return; }
+    // The caret shows only while the document has focus (#1071): loading or embedding draws none until the user
+    // clicks in or tabs to it, and a re-layout while focus is elsewhere does not bring it back. focusin re-places it.
+    if (!focusInside()) { bar.style.display = "none"; return; }
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown)) {
       bar.style.display = "none";
@@ -959,13 +971,6 @@ export function attach(el) {
   resize?.observe(v);
 
   let focusGen = 0;
-  const focusInside = () => {
-    const root = v.getRootNode();
-    const cur = root && root.activeElement;
-    if (cur && (cur === v || v.contains(cur))) return true;
-    const host = root && root.host;
-    return !!(host && document.activeElement === host);
-  };
   listen(v, "focusin", () => { focusGen++; place(true); });
   listen(v, "focusout", () => {
     const gen = ++focusGen;

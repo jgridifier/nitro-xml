@@ -155,9 +155,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     if let Some(paragraphs) = editing.as_deref() {
         body_paint.paragraphs = Some(paragraphs);
     }
-    ctx.paint_edit_eol = ctx.is_text_edited(&el.id);
     let block = paint_text_body(ctx, id, text, body_paint);
-    ctx.paint_edit_eol = false;
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
     queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
@@ -1033,8 +1031,9 @@ fn paint_rich_paragraphs<I: StringIntern>(
             }
             // A paragraph that ends in a line break has an empty line after it, as PowerPoint draws; HTML draws none
             // after a trailing `<br>`, so a second one is the empty line. It is no text: the caret layer skips it.
-            // Only while the text is edited: the view at rest paints exactly what upstream paints.
-            if ctx.paint_edit_eol && trimmed_runs.last().is_some_and(|r| r.line_break) {
+            // Painted at rest too (#1113): the upstream reference draws no such line, which PowerPoint does
+            // (parity/visual/intended-diffs.json).
+            if trimmed_runs.last().is_some_and(|r| r.line_break) {
                 let eol = create_child(ctx, para, "br");
                 set_attr(ctx, eol, "data-pptx-eol", "");
             }
@@ -2253,7 +2252,7 @@ mod tests {
         intern_seed: Option<Intern>,
         text: &str,
     ) -> Intern {
-        paint_full(paint, measure, intern_seed, text, false)
+        paint_full(paint, measure, intern_seed, text)
     }
 
     fn paint_full(
@@ -2261,7 +2260,6 @@ mod tests {
         mut measure: MeasureBatch,
         intern_seed: Option<Intern>,
         text: &str,
-        edited: bool,
     ) -> Intern {
         // Keep the caller's MeasureBatch (tests seed GDI tracking cache entries).
         let mut buffer = CommandBuffer::new();
@@ -2287,7 +2285,6 @@ mod tests {
             FieldSubstitutionContext::default(),
             slide_autofit,
         );
-        ctx.paint_edit_eol = edited;
         paint_text_body(&mut ctx, 1, text, paint);
         intern
     }
@@ -2881,7 +2878,7 @@ mod tests {
         // Catches: a paragraph ending in `a:br` (#1113) painting `Four<br>` only, which HTML draws as one line, so the
         // next paragraph moves up and the empty line PowerPoint shows (and the caret sits on) is missing; and the
         // empty-line marker being added to a paragraph whose break is mid-text.
-        let paint = |body: &str, edited: bool| {
+        let paint = |body: &str| {
             let xml = format!(
                 r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr/>{body}</p:txBody>"#
             );
@@ -2912,23 +2909,15 @@ mod tests {
                 MeasureBatch::default(),
                 None,
                 "Hi",
-                edited,
             )
         };
         let marked = |i: &Intern| i.0.iter().any(|s| s == "data-pptx-eol");
         let four = "<a:p><a:r><a:t>Four</a:t></a:r><a:br/></a:p>";
         assert!(
-            marked(&paint(four, true)),
-            "no empty line after a trailing break while edited"
+            marked(&paint(four)),
+            "no empty line after a trailing break (at rest and while edited)"
         );
-        assert!(
-            !marked(&paint(four, false)),
-            "the view at rest must paint what upstream paints"
-        );
-        let inner = paint(
-            "<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>",
-            true,
-        );
+        let inner = paint("<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>");
         assert!(!marked(&inner), "a break between runs is no trailing one");
     }
 }

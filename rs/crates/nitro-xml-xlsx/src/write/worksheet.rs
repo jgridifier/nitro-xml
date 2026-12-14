@@ -116,7 +116,7 @@ pub struct SheetWriteExtra<'a> {
 pub fn worksheet_xml(
     sheet: &ActiveWorksheet,
     tab_selected: bool,
-    style_count: usize,
+    xf_of: &[u32],
     strings: &mut SharedStringTable,
     source_xml: Option<&str>,
     extra: SheetWriteExtra<'_>,
@@ -130,16 +130,10 @@ pub fn worksheet_xml(
         .find(|(name, _)| name == "sheetFormatPr")
         .map(|(_, xml)| xml.as_str());
     generated.insert("sheetFormatPr", sheet_format_xml(sheet, source_format));
-    generated.insert("cols", cols_xml(sheet, style_count));
+    generated.insert("cols", cols_xml(sheet, xf_of));
     generated.insert(
         "sheetData",
-        sheet_data_xml(
-            strings,
-            style_count,
-            extra.dynamic_cm,
-            extra.dynamic_used,
-            sheet,
-        ),
+        sheet_data_xml(strings, xf_of, extra.dynamic_cm, extra.dynamic_used, sheet),
     );
     generated.insert("autoFilter", auto_filter_xml(sheet));
     generated.insert("mergeCells", merge_cells_xml(sheet));

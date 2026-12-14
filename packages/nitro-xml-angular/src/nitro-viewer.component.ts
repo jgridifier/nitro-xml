@@ -183,6 +183,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Input() gridlines?: "show" | "hide";
   /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's own View setting. View-only, never saved. */
   @Input() headings?: "show" | "hide";
+  /** `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live. */
+  @Input() contextMenu?: "app" | "browser";
 
   /** Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; a change to a closure alone re-registers nothing. Registration errors reach `nitroError`. */
   @Input() commands?: NitroCommandDef[];
@@ -272,6 +274,10 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
         if (v === "show" || v === "hide") this.el.setAttribute(attr, v);
         else this.el.removeAttribute(attr);
       }
+    }
+    if (this.el && changes["contextMenu"]) {
+      if (this.contextMenu === "browser") this.el.setAttribute("contextmenu", "browser");
+      else this.el.removeAttribute("contextmenu");
     }
     if (this.el && changes["spellcheck"]) {
       if (this.spellcheck === false) this.el.setAttribute("spellcheck", "false");
@@ -546,6 +552,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       if (this.viewActions !== undefined) el.setAttribute("view-actions", viewActionsAttr(this.viewActions));
       if (this.gridlines === "show" || this.gridlines === "hide") el.setAttribute("gridlines", this.gridlines);
       if (this.headings === "show" || this.headings === "hide") el.setAttribute("headings", this.headings);
+      if (this.contextMenu === "browser") el.setAttribute("contextmenu", "browser");
       if (this.theme !== undefined) el.theme = this.theme;
       if (this.spellcheck === false) el.setAttribute("spellcheck", "false");
       if (this.spellchecker) el.spellchecker = this.spellchecker;

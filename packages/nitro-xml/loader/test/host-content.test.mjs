@@ -70,4 +70,22 @@ describe("getContent() / getRange() host reads", () => {
     await el.getContent({ formatting: true });
     assert.equal(JSON.parse(sent[1].arg).formatting, true);
   });
+
+  it("getEditList reads host-edits on Word and refuses other formats", async () => {
+    // Catches: getEditList() missing, sending the wrong op, or resolving empty on xlsx/pptx instead of rejecting (#698)
+    const edits = { schema: 1, format: "docx", edits: [{ op: "setText", paraId: "1A2B3C4D", text: "b", was: "a", formatChanged: false }] };
+    const d = fakeEl("nitro-docx", edits);
+    await attach(d.el);
+    assert.deepEqual(await d.el.getEditList(), edits);
+    assert.equal(d.sent[0].op, "host-edits");
+    const code = (c) => (e) => e.name === "NitroError" && e.code === c;
+    const x = fakeEl("nitro-xlsx");
+    await attach(x.el);
+    await assert.rejects(() => x.el.getEditList(), code("unsupported"));
+    const none = fakeEl("nitro-docx");
+    none.el.document = null;
+    await attach(none.el);
+    await assert.rejects(() => none.el.getEditList(), code("no_document"));
+    assert.equal(x.sent.length + none.sent.length, 0);
+  });
 });

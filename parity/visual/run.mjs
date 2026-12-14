@@ -14,6 +14,7 @@ import { readyCases, VISUAL_CASES } from './registry.mjs';
 import { startVisualServer } from './server.mjs';
 import { prepareAll } from './prepare.mjs';
 import { comparePngBuffers } from './compare.mjs';
+import { pinHarnessClock } from './clock.mjs';
 import { THRESHOLDS, PPTX_TILE_GUARD } from './thresholds.mjs';
 
 const VISUAL = dirname(fileURLToPath(import.meta.url));
@@ -137,6 +138,7 @@ async function screenshotSide(browser, base, c, side, dpr) {
 		deviceScaleFactor: dpr,
 	});
 	try {
+		await pinHarnessClock(context);
 		const page = await context.newPage();
 		await page.goto(hostUrl(base, c, side), { waitUntil: 'networkidle' });
 		await waitReady(page, readyTimeoutMs(c));
@@ -168,6 +170,7 @@ async function printPdf(browser, base, c, side) {
 		deviceScaleFactor: 1,
 	});
 	try {
+		await pinHarnessClock(context);
 		const page = await context.newPage();
 		await page.goto(hostUrl(base, c, side), { waitUntil: 'networkidle' });
 		await waitReady(page, readyTimeoutMs(c));

@@ -182,6 +182,13 @@ pub fn paragraph_list(host: &DocxHost, block_index: usize) -> Option<(i64, i64)>
     )
 }
 
+/// Whether the paragraph is in a bulleted list (`Some(true)`), a numbered one (`Some(false)`) or
+/// none, direct or from its style: what the Bullets and Numbering buttons read as pressed (#610).
+pub fn paragraph_list_kind(host: &DocxHost, block_index: usize) -> Option<bool> {
+    let (num_id, level) = paragraph_list(host, block_index)?;
+    Some(list_is_bullet(host, num_id, level))
+}
+
 fn list_is_bullet(host: &DocxHost, num_id: i64, level: i64) -> bool {
     host.numbering_catalog
         .as_ref()

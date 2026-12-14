@@ -2388,6 +2388,87 @@ mod tests {
     }
 
     #[test]
+    fn catches_autosum_menu_functions_and_totals_not_surviving_save() {
+        // Catches: #613 — an AutoSum menu entry writing the wrong function, the text header being summed,
+        // an earlier total folded into a new total, a one-row selection's total not landing to its right,
+        // or the totals (formula or cached value) being lost on save and reopen.
+        use crate::model::DumpCellValue;
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let set = |s: &mut EditorSession, r: u32, c: u32, t: &str| {
+            s.apply_raw("setCellInput", json!({"sheet":0,"row":r,"col":c,"text":t}))
+                .unwrap();
+        };
+        // Columns AB..AF (27..=31): a text header in row 101, then 2, 4, 6 in rows 102-104.
+        let menu = [
+            ("home.autosum", "SUM", 12.0),
+            ("home.autosum-average", "AVERAGE", 4.0),
+            ("home.autosum-count", "COUNT", 3.0),
+            ("home.autosum-max", "MAX", 6.0),
+            ("home.autosum-min", "MIN", 2.0),
+        ];
+        for (i, _) in menu.iter().enumerate() {
+            let c = 27 + i as u32;
+            set(&mut session, 100, c, "Qty");
+            for (r, v) in [(101, "2"), (102, "4"), (103, "6")] {
+                set(&mut session, r, c, v);
+            }
+        }
+        let column = |c: u32| crate::address::format_address(&CellAddress { row: 0, col: c });
+        for (i, (id, func, _)) in menu.iter().enumerate() {
+            let c = 27 + i as u32;
+            let col = column(c).trim_end_matches('1').to_owned();
+            session
+                .dispatch_chrome(id, &SelectionTarget::cell(0, 104, c))
+                .unwrap();
+            assert!(session.commit_edit().unwrap(), "{id}");
+            assert_eq!(
+                session.input_text(0, 104, c),
+                format!("={func}({col}102:{col}104)"),
+                "{id}: the header in row 101 stays out"
+            );
+        }
+        // Under a total the run above ends at that total, and nothing is to its left: an empty call.
+        session
+            .dispatch_chrome("home.autosum", &SelectionTarget::cell(0, 105, 27))
+            .unwrap();
+        assert_eq!(session.cell().text(), "=SUM()");
+        session.cancel_edit();
+        // One row selected: the total goes in the next column, written at once.
+        let mut row = SelectionTarget::cell(0, 101, 27);
+        row.range = "AB102:AF102".into();
+        session
+            .dispatch_chrome("home.autosum-average", &row)
+            .unwrap();
+        assert_eq!(session.input_text(0, 101, 32), "=AVERAGE(AB102:AF102)");
+
+        let saved = session.save_settled(&bytes).expect("save");
+        let reopened = EditorSession::open(&saved).expect("reopen");
+        let value = |r: u32, c: u32| {
+            reopened.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == r && cell.col == c)
+                .map(|cell| cell.value.clone())
+        };
+        for (i, (id, func, want)) in menu.iter().enumerate() {
+            let c = 27 + i as u32;
+            assert!(
+                reopened
+                    .input_text(0, 104, c)
+                    .starts_with(&format!("={func}(")),
+                "{id} formula after reopen"
+            );
+            assert!(
+                matches!(value(104, c), Some(DumpCellValue::Number(n)) if n == *want),
+                "{id} value after reopen: {:?}",
+                value(104, c)
+            );
+        }
+        assert!(matches!(value(101, 32), Some(DumpCellValue::Number(n)) if n == 2.0));
+    }
+
+    #[test]
     fn enter_closes_the_parentheses_a_formula_left_open() {
         // Catches: `=SUM(X15:X17` committing as typed (#NAME?) instead of Excel's `=SUM(X15:X17)`, or
         // a plain-text cell that merely contains "(" being given a ")".

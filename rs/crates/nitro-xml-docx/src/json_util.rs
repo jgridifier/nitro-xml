@@ -63,3 +63,14 @@ pub fn insert_number(map: &mut Map<String, Value>, key: &str, value: f64) {
     };
     map.insert(key.to_owned(), n);
 }
+
+/// A JSON object from owned values. Unlike `json!({ "k": v })`, which serialises `&v` (a deep copy
+/// of any nested `Value`) and then drops the original, this moves each value in.
+pub fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
+    Value::Object(
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+    )
+}

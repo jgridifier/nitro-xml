@@ -10,6 +10,7 @@ import sys
 import threading
 import zipfile
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 OUT = ROOT / "_site/demo/host-api"
@@ -119,9 +120,8 @@ def check_alignment(page, hl_id, c0, r0, c1, r1, label):
 
 def main():
     build_variants()
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 18050
     handler = functools.partial(Handler, directory=str(ROOT / "_site"))
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+    with bind(handler, port_arg()) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

@@ -20,7 +20,17 @@ pub(crate) const PRESSABLE: &[&str] = &[
     "home.italic",
     "home.underline",
     "home.strikethrough",
+    "home.subscript",
+    "home.superscript",
+    "home.align-left",
+    "home.align-center",
+    "home.align-right",
+    "home.align-justify",
 ];
+
+/// The list buttons: pressed when every paragraph the caret or selection touches shows that kind
+/// of marker. The docx strip reports them with [`PRESSABLE`]; pptx reads them per table cell too.
+pub(crate) const LIST_TOGGLES: &[&str] = &["home.bullets", "home.numbering"];
 
 pub struct RibbonItem {
     pub id: &'static str,
@@ -36,6 +46,7 @@ pub struct RibbonItem {
 pub fn command_ribbon(aria: &str, items: &[RibbonItem], pressed: &[&str]) -> String {
     let toggles: Vec<(&str, bool)> = PRESSABLE
         .iter()
+        .chain(LIST_TOGGLES)
         .map(|id| (*id, pressed.contains(id)))
         .collect();
     command_ribbon_pressed(aria, items, &toggles)
@@ -4730,5 +4741,77 @@ mod tests {
             "bullet remained after Home+Backspace: {nb:?}"
         );
         assert!(nb.get("numbering").is_none());
+    }
+
+    /// `aria-pressed` of the strip button `id`: `None` when the button carries none.
+    fn strip_pressed(html: &str, id: &str) -> Option<bool> {
+        let at = html.find(&format!("data-g=\"{id}\""))?;
+        let tag = &html[at..at + html[at..].find('>')?];
+        if tag.contains("aria-pressed=\"true\"") {
+            Some(true)
+        } else if tag.contains("aria-pressed=\"false\"") {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn catches_word_and_powerpoint_alignment_script_and_list_buttons_without_a_pressed_state() {
+        // Catches: #610 — Word's and PowerPoint's alignment, Subscript/Superscript and Word's Bullets/Numbering
+        // buttons carrying no aria-pressed, so the ribbon never showed what the caret's paragraph or run already had.
+        let mut docx = open_editable(DOCX, "pages.docx");
+        let strip = |h: &Handle| h.docx.as_ref().unwrap().ribbon_html();
+        let html = strip(&docx);
+        assert_eq!(
+            strip_pressed(&html, "home.align-left"),
+            Some(true),
+            "Word's default alignment is left"
+        );
+        for id in [
+            "home.align-center",
+            "home.subscript",
+            "home.superscript",
+            "home.bullets",
+            "home.numbering",
+        ] {
+            assert_eq!(
+                strip_pressed(&html, id),
+                Some(false),
+                "{id} before any edit"
+            );
+        }
+        docx.shell_action("cmd", "home.align-center")
+            .expect("center");
+        docx.shell_action("cmd", "home.superscript")
+            .expect("superscript");
+        docx.shell_action("cmd", "home.bullets").expect("bullets");
+        let html = strip(&docx);
+        assert_eq!(strip_pressed(&html, "home.align-center"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.align-left"), Some(false));
+        assert_eq!(strip_pressed(&html, "home.superscript"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.subscript"), Some(false));
+        assert_eq!(strip_pressed(&html, "home.bullets"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.numbering"), Some(false));
+        docx.shell_action("cmd", "home.numbering")
+            .expect("numbering");
+        let html = strip(&docx);
+        assert_eq!(
+            strip_pressed(&html, "home.numbering"),
+            Some(true),
+            "Numbering converts the list"
+        );
+        assert_eq!(strip_pressed(&html, "home.bullets"), Some(false));
+
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
+        pptx.shell_action("cmd", "home.align-right").expect("right");
+        pptx.shell_action("cmd", "home.subscript")
+            .expect("subscript");
+        let html = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert_eq!(strip_pressed(&html, "home.align-right"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.align-left"), Some(false));
+        assert_eq!(strip_pressed(&html, "home.subscript"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.superscript"), Some(false));
     }
 }

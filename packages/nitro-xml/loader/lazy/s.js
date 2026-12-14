@@ -263,9 +263,18 @@ async function getRange(el, address, opts) {
   return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats, styles: !!o.styles }));
 }
 
+/** Word edits since the document was opened, each naming its paragraph by stable `paraId` (#698).
+ *  Rejects with NitroError `unsupported` (xlsx, pptx) or `no_document`. */
+async function getEditList(el) {
+  if (el.localName !== "nitro-docx") throw nitroError("unsupported", "getEditList() is only available on <nitro-docx>");
+  if (!el.document) throw nitroError("no_document", "getEditList() needs a loaded document");
+  return hostRead(el, "host-edits", "");
+}
+
 export async function attach(el) {
   el.getSelection = () => getSel(el);
   el.getContent = (opts) => getContent(el, opts);
+  el.getEditList = () => getEditList(el);
   el.getRange = (address, opts) => getRange(el, address, opts);
   // Tracked changes (#628): docx only; the logic is the lazy docx-review chunk. Other formats reject.
   const docx = el.localName === "nitro-docx";

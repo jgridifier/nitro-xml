@@ -279,6 +279,9 @@ return await this._d.save();
 async saveAs() {
 return (await import("./lazy/download.js")).saveAs(this);
 }
+get versionTag(){return this._versionTag??null}
+get conflictPrefer(){return this.getAttribute("conflict-prefer")=="mine"?"mine":"theirs"}
+set conflictPrefer(v){this.setAttribute("conflict-prefer",v=="mine"?"mine":"theirs")}
 async download(name) {
 return (await import("./lazy/download.js")).download(this, name);
 }
@@ -293,6 +296,7 @@ return r;
 }
 }
 for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState print exportPdf whenPrintReady".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
+for(const n of["saveVersion","mergeRemote"])ShellViewerElement.prototype[n]=function(...a){return import("./lazy/cosave.js").then(m=>m[n](this,...a))};
 ShellViewerElement.prototype.extensionApiVersion=1;
 export function defineNitroXml() {
 defineTag("nitro-xml", NitroXmlElement);

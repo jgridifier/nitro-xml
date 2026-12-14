@@ -327,6 +327,19 @@ Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst be
 undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
 order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
 
+### Shared storage: `versionTag`, `saveVersion`, `mergeRemote`, `nitro-conflict` (#698)
+
+For a file in OneDrive, SharePoint or any store with version tags. Open with
+`loadBuffer(bytes, name, { versionTag })` (`loadUrl` reads the `ETag` header itself). Save with
+`el.saveVersion(put)`, where `put(bytes, { versionTag })` is your own storage call with `If-Match`.
+A refused save fires `nitro-conflict` and rejects with `save_conflict`; fetch the newer copy and call
+`el.mergeRemote(theirs, { versionTag })` (Excel only), then save again. The copy in storage wins a
+cell both sides changed unless `el.conflictPrefer = "mine"`. Sign-in, retries and locks stay in your
+app. Word paragraphs carry a stable `paraId` in `getContent()` that survives saves and other
+people's edits; `applyEdit` takes it in place of `blockIndex`, and `el.getEditList()` lists what
+changed since open (inserts, text, formatting, moves, deletes) by those ids. The full loop is in
+[`docs/co-editing.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/co-editing.md).
+
 ### Position, reload, and live readonly
 
 The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.
@@ -657,6 +670,15 @@ per-sheet `showGridLines` / `showRowColHeaders` flags and goes through Undo. In 
 sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed colour, `null` for
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
+
+### Right-click menus
+
+Right-click (or Shift+F10 / the Menu key) opens Nitro's own Office-style menu: cells, row and
+column headings, charts and sheet tabs in Excel; shapes, text and the slide thumbnails in PowerPoint;
+spelling suggestions and host `registerContextItem` rows in Word. A host that wants the browser's
+own menu instead sets `contextmenu="browser"` on the element (React and the other wrappers:
+`contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
+are left to the browser. Removing the attribute brings them back; it is read at each right-click.
 
 ### Excel PivotTables (read-only)
 

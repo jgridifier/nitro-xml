@@ -143,6 +143,11 @@ pub(crate) fn docx_content(
                 }
                 // `index` is the `blockIndex` that applyEdit takes, so an agent can address a block by id.
                 let mut p = json!({ "type": "paragraph", "id": id, "index": index, "text": text });
+                // Stable across saves, reloads and other people's edits (#698); `applyEdit`
+                // takes it in place of `blockIndex`.
+                if let Some(pid) = block.get("paraId").and_then(|v| v.as_str()) {
+                    p["paraId"] = json!(pid);
+                }
                 if let Some(s) = block.get("style").and_then(|v| v.as_str()) {
                     p["style"] = json!(s);
                 }

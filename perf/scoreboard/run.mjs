@@ -7,6 +7,7 @@
 // docs/scoreboard/data/parse-latest.json.
 //
 // Options: --runs=7 --warmup=2 --seed=20261011 --format=xlsx --entrants=a,b --files=substr
+//          --corpus=real|tiers|all --tiers=S,M,L,XL
 //          --chrome=/usr/bin/google-chrome --out=<file>
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { firstDifference } from './lib/normalise.mjs';
-import { median, summarise } from './lib/summary.mjs';
+import { median, summarise, summariseByTier } from './lib/summary.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..', '..');
@@ -117,13 +118,35 @@ const git = (...a) => {
 const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: CHROME_FLAGS });
 const chromeVersion = browser.version();
 
+// --corpus=real (default): the 90 real files in fixtures/real. --corpus=tiers: the generated S/M/L/XL
+// size tiers of perf/fixtures.json (L/XL from `python3 fixtures/gen/generate.py --all`; missing ones are
+// skipped with a warning, never substituted). --corpus=all: both.
+const CORPUS = args.corpus ?? 'real';
+const tierOf = (bytes) => (bytes < 100e3 ? 'S' : bytes < 1e6 ? 'M' : bytes < 10e6 ? 'L' : 'XL');
 const fixtures = [];
-for (const format of FORMATS) {
-	const dir = join(repo, 'fixtures', 'real', format);
-	for (const f of readdirSync(dir).sort()) {
-		if (!/\.(xls[xm]|xltx|doc[xm]|dotx|ppt[xm]|potx)$/.test(f)) continue;
-		if (args.files && !f.includes(args.files)) continue;
-		fixtures.push({ format, file: f, path: `/fixtures/real/${format}/${f}`, bytes: statSync(join(dir, f)).size });
+if (CORPUS === 'real' || CORPUS === 'all') {
+	for (const format of FORMATS) {
+		const dir = join(repo, 'fixtures', 'real', format);
+		for (const f of readdirSync(dir).sort()) {
+			if (!/\.(xls[xm]|xltx|doc[xm]|dotx|ppt[xm]|potx)$/.test(f)) continue;
+			if (args.files && !f.includes(args.files)) continue;
+			const bytes = statSync(join(dir, f)).size;
+			fixtures.push({ format, file: f, path: `/fixtures/real/${format}/${f}`, bytes, tier: tierOf(bytes), corpus: 'real' });
+		}
+	}
+}
+if (CORPUS === 'tiers' || CORPUS === 'all') {
+	const tiers = JSON.parse(readFileSync(join(here, '..', 'fixtures.json'), 'utf8')).fixtures;
+	for (const t of tiers) {
+		if (!FORMATS.includes(t.format)) continue;
+		if (args.tiers && !args.tiers.split(',').includes(t.tier)) continue;
+		if (args.files && !t.id.includes(args.files) && !t.path.includes(args.files)) continue;
+		const abs = join(repo, t.path);
+		if (!existsSync(abs)) {
+			console.warn(`warning: ${t.id} (${t.path}) missing; run python3 fixtures/gen/generate.py --all. Skipped.`);
+			continue;
+		}
+		fixtures.push({ format: t.format, file: `${t.id} (${t.path.split('/').pop()})`, path: '/' + t.path, bytes: statSync(abs).size, tier: t.tier, corpus: 'tiers' });
 	}
 }
 
@@ -213,7 +236,7 @@ for (const fx of fixtures) {
 			if (same.length) r.sameOutputAs = same;
 		}
 	}
-	files.push({ format: fx.format, file: fx.file, bytes: fx.bytes, entrantOrder: order.map((e) => e.id), results });
+	files.push({ format: fx.format, file: fx.file, bytes: fx.bytes, tier: fx.tier, corpus: fx.corpus, entrantOrder: order.map((e) => e.id), results });
 	const line = order.map((e) => {
 		const r = results[e.id];
 		return `${e.id}=${r.status === 'ok' ? `${r.medianMs.toFixed(2)}ms${r.comparable ? '' : '(nc)'}` : r.status}`;
@@ -260,13 +283,14 @@ const result = {
 	evaluated: competitors.evaluated,
 	files,
 	summary: summarise(files, entrants, REFERENCE),
+	byTier: summariseByTier(files, entrants),
 };
 
 const date = new Date().toISOString().slice(0, 10);
 const outFile = args.out ?? join(here, 'results', 'parse', `${date}-${short ?? 'nogit'}.json`);
 mkdirSync(dirname(outFile), { recursive: true });
 writeFileSync(outFile, JSON.stringify(result, null, 1) + '\n');
-if (!args.out) {
+if (!args.out && CORPUS === 'real') {
 	const latest = join(repo, 'docs', 'scoreboard', 'data', 'parse-latest.json');
 	mkdirSync(dirname(latest), { recursive: true });
 	copyFileSync(outFile, latest);
@@ -276,5 +300,11 @@ for (const [format, rows] of Object.entries(result.summary)) {
 	for (const [id, r] of Object.entries(rows)) {
 		if (r.status !== 'entered') console.log(`${format} ${id}: ${r.status}`);
 		else console.log(`${format} ${id}: comparable ${r.comparable}/${r.files}, median-of-medians ${r.medianOfMediansMs?.toFixed(2)} ms, geomean vs TS ${r.geomeanRatioVsReference?.toFixed(3)} on ${r.sharedWithReference}, W/L ${r.winsVsReference}/${r.lossesVsReference}, errors ${r.errors}`);
+	}
+}
+for (const [key, g] of Object.entries(result.byTier)) {
+	for (const [id, r] of Object.entries(g.rows)) {
+		const over = r['nitro-xmlOver'];
+		console.log(`${key} ${id}: ${r.comparable}/${r.files} comparable, median ${r.medianOfMediansMs?.toFixed(2)} ms${over ? `, nitro/this ${over.toFixed(2)} on ${r.sharedWithChallenger}` : ''}`);
 	}
 }

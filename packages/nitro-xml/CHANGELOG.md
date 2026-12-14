@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never published; 0.4.0 is the first release with these changes.
+The Breaking entries below shipped in **0.4.0** (0.3.0 was tagged but never published). Later entries ship in **0.5.0**; the root `CHANGELOG.md` lists what 0.5.0 adds.
 
 ### Breaking
 

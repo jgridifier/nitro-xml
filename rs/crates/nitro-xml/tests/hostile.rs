@@ -214,7 +214,9 @@ fn hostile_corpus() {
     assert_eq!(viewer_kind(&bomb), Some("compression_ratio"), "ratio bomb");
     let total = zeros_part_zip(33, 9_900_000, |i| format!("p{i}.xml"));
     assert_eq!(viewer_kind(&total), Some("total_too_large"), "total bomb");
-    let many = zeros_part_zip(10_001, 0, |i| format!("p{i}.xml"));
+    let many = zeros_part_zip(nitro_xml::opc::zip::MAX_PARTS + 1, 0, |i| {
+        format!("p{i}.xml")
+    });
     assert_eq!(viewer_kind(&many), Some("too_many_parts"), "entry count");
 
     // Zip tricks.

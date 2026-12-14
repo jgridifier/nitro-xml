@@ -1,9 +1,9 @@
 # Co-editing a file in shared storage
 
-A workbook can be open in three places at once: in your app (a person editing in nitro xml), in an
-agent working through `applyEdit`, and in Excel for someone else in the company, all on the same
-OneDrive or SharePoint file. This page is the pattern for keeping all three edits. Tracking issue:
-[#698](https://github.com/jgridifier/nitro-xml/issues/698).
+A workbook or Word document can be open in three places at once: in your app (a person editing in
+nitro xml), in an agent working through `applyEdit`, and in Excel or Word for someone else in the
+company, all on the same OneDrive or SharePoint file. This page is the pattern for keeping all
+three edits. Tracking issue: [#698](https://github.com/jgridifier/nitro-xml/issues/698).
 
 ## Who does what
 
@@ -92,8 +92,27 @@ copy you opened, your edited copy and the newer copy in storage:
 - Anything the merge does not carry yet (conditional formats, notes, tables and the like) is listed
   under `report.unmerged`, never dropped without a word.
 
-Only Excel workbooks merge so far. Word and PowerPoint reject with `merge_unsupported`; for those,
-reload the newer copy with `loadBuffer` and tell the person.
+### Word documents
+
+`mergeRemote` on a `nitro-docx` element (and the stateless `mergeDocx(base, mine, theirs)`) merges
+Word documents the same way, paragraph by paragraph:
+
+- Paragraphs are matched by their paragraph id (below), so your edits and a colleague's edits to
+  different paragraphs both survive, even when one side inserted or deleted paragraphs above.
+  Paragraphs without ids are matched by their text and position.
+- Paragraphs and tables you inserted land after the same neighbour they follow in your copy.
+  Paragraphs you deleted are deleted, unless the other side changed them (a conflict).
+- A table both sides changed merges cell by cell when its shape is the same on both sides.
+- Links and pictures you added arrive with their relationships and image files; paragraph and
+  character styles you added arrive too.
+- A paragraph both sides changed is a **conflict**, listed with both texts; the copy in storage
+  wins by default and `prefer: "mine"` (or `conflictPrefer`) keeps yours.
+- Paragraphs with a new comment, footnote, endnote or list numbering, moved paragraphs, and
+  changes to headers, footers, settings or existing styles are listed under `report.unmerged`
+  (with the paragraph id and a short text), not carried over yet.
+
+PowerPoint rejects with `merge_unsupported`; for a deck, reload the newer copy with `loadBuffer`
+and tell the person.
 
 ## Word paragraph ids that survive a save
 
@@ -125,8 +144,8 @@ const { edits } = await el.getEditList();
 ```
 
 Use it to show a person what they (or an agent) changed before saving, to tell an agent what the
-person did, or to send a compact change record to your server. It is also the input a Word merge
-will replay onto a colleague's newer copy.
+person did, or to send a compact change record to your server. The Word merge uses the same ids to
+line up your copy with a colleague's.
 
 ## Events
 
@@ -145,4 +164,5 @@ An agent edits through `applyEdit` on the same element, so its edits are unsaved
 person's, and the same loop saves and merges them. In Word, have it address paragraphs by `paraId`
 from `getContent()`, so an edit planned before a reload or a merge still lands on the right
 paragraph. A server-side agent that never opens a viewer can
-use `mergeXlsx` (JavaScript) or `nitro_xml.merge_xlsx` (Python) with the same three copies.
+use `mergeXlsx` / `mergeDocx` (JavaScript) or `nitro_xml.merge_xlsx` / `nitro_xml.merge_docx`
+(Python) with the same three copies.

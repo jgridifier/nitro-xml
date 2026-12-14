@@ -39,3 +39,14 @@ def merge_xlsx(
     """Three-way merge of two edited copies of one workbook: ``theirs`` with this side's changes
     applied, plus a report of conflicts and changes it could not carry over."""
     ...
+
+def merge_docx(
+    base: bytes,
+    mine: bytes,
+    theirs: bytes,
+    prefer: Literal["theirs", "mine"] = "theirs",
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Three-way merge of two edited copies of one Word document, matched by paragraph id:
+    ``theirs`` with this side's changes applied, plus a report of conflicts and changes it
+    could not carry over."""
+    ...

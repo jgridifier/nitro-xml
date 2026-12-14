@@ -378,6 +378,47 @@ pub(crate) fn inherited_level_bullet_kinds(
         .collect()
 }
 
+/// The full marker (as [`inherited_level_bullet_kinds`] resolves it) a paragraph with no bullet of its own gets at each
+/// list level 0..=8, so the edit host can rebuild a shape's `text` summary the way [`extract_element_text`] spells it.
+pub(crate) fn inherited_level_bullet_info(
+    tx_body: Option<&Element>,
+    inherited_tx_body: Option<&Element>,
+    is_body_placeholder: bool,
+    effective_level_styles: Option<&LevelStylesMap>,
+    presentation_level_styles: Option<&LevelStylesMap>,
+) -> Vec<crate::edit::shapes::LevelBullet> {
+    (0..9)
+        .map(|level| {
+            let xml = format!(
+                r#"<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:pPr lvl="{level}"/></a:p>"#
+            );
+            let resolved = nitro_xml_opc::xml::parse_xml_str(&xml).ok().and_then(|doc| {
+                resolve_paragraph_bullet_info(
+                    &doc.root,
+                    tx_body,
+                    inherited_tx_body,
+                    is_body_placeholder,
+                    effective_level_styles,
+                    presentation_level_styles,
+                )
+            });
+            match resolved {
+                Some(b) => crate::edit::shapes::LevelBullet {
+                    none: b.none,
+                    char: b.char,
+                    auto_num_type: b.auto_num_type,
+                    auto_num_start_at: b.auto_num_start_at,
+                    picture: b.picture,
+                },
+                None => crate::edit::shapes::LevelBullet {
+                    none: true,
+                    ..Default::default()
+                },
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn resolve_paragraph_bullet_info(
     paragraph: &Element,
     tx_body: Option<&Element>,

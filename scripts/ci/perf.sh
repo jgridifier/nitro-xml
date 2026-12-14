@@ -216,6 +216,9 @@ if [ "${PERF_HISTORY:-1}" = "1" ]; then
 fi
 [ "$history_status" -eq 0 ] || overall_status=1
 
+# Open-stage timings, main vs this commit (report only, never fails the job).
+bash "$ROOT/scripts/ci/stages.sh"
+
 if [ "$overall_status" -ne 0 ]; then
   # Non-zero from perf_beats_ts is either ENFORCE LOSSes or an infra/setup error
   # (report mode exits 0 on measurement LOSS). Always fail the job here.

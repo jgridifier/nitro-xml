@@ -2,10 +2,11 @@
 // Saving to shared storage (OneDrive, SharePoint, any store with version tags) (#698). The host
 // owns the network call, sign-in, retries and locks; the element owns the version tag it opened,
 // the base copy a merge needs, and the merge. See docs/co-editing.md.
-import { mergeDocx, mergeXlsx } from "./merge.js";
+import { mergeDocx, mergePptx, mergeXlsx } from "./merge.js";
 
 const XLSX = /\.(xlsx|xlsm|xltx|xltm)$/i;
 const DOCX = /\.(docx|docm|dotx|dotm)$/i;
+const PPTX = /\.(pptx|pptm|potx|potm)$/i;
 const fail = (message, code, extra) => Object.assign(new Error(message), { name: "NitroError", code }, extra);
 const copy = (b) => new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b));
 const emit = (el, type, detail) => el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
@@ -53,14 +54,15 @@ export async function saveVersion(el, put) {
 /**
  * Merge the newer copy in storage (`theirs`) with the open document's edits, show the result and
  * keep its edits unsaved. `versionTag` is the newer copy's tag, used by the next `saveVersion`.
- * Excel workbooks and Word documents for now.
+ * Excel workbooks, Word documents and PowerPoint decks.
  */
 export async function mergeRemote(el, theirs, opts = {}) {
   const d = live(el);
   const name = d._name || "";
   const merge = XLSX.test(name) || el.localName === "nitro-xlsx" ? mergeXlsx
-    : DOCX.test(name) || el.localName === "nitro-docx" ? mergeDocx : null;
-  if (!merge) throw fail("Only Excel workbooks and Word documents can merge so far", "merge_unsupported");
+    : DOCX.test(name) || el.localName === "nitro-docx" ? mergeDocx
+    : PPTX.test(name) || el.localName === "nitro-pptx" ? mergePptx : null;
+  if (!merge) throw fail("Only Excel, Word and PowerPoint files can merge", "merge_unsupported");
   if (!theirs || typeof theirs.byteLength !== "number") throw fail("mergeRemote needs the newer file's bytes", "bad_argument");
   const prefer = opts.prefer ?? el.conflictPrefer ?? "theirs";
   const base = el._mergeBase ?? (await d._ensureOriginalBytes());

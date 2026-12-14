@@ -414,7 +414,12 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_line_ends(shape, el.head_end.as_ref(), el.tail_end.as_ref());
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
-    let text_changed = el.text.is_some() && el.text != el.orig_text;
+    // `text` is the loader's summary, where a paragraph break and an `a:br` both read `\n`; the typed text tells them apart.
+    let text_changed = el.text.is_some()
+        && (el.text != el.orig_text
+            || el.orig_stored_text.as_ref().is_some_and(|orig| {
+                *orig != crate::edit::shapes::stored_text_of(&el.text_segments)
+            }));
     // A shape with no package baseline (pasted, duplicated or inserted) is written whole, so the
     // typeface its runs carry goes with the style: the shape-level style does not hold it.
     let mut style = el.text_style.clone();
@@ -1824,6 +1829,7 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
 fn without_baseline(el: &EditableElement) -> EditableElement {
     let mut fresh = el.clone();
     fresh.orig_text = None;
+    fresh.orig_stored_text = None;
     fresh.orig_text_style = None;
     fresh
 }

@@ -115,6 +115,8 @@ pub struct PptxState {
     /// The deck was opened for editing but the editor has not unlocked yet (it does so after the first paint):
     /// the first paint already fits up, so a small deck does not jump to its editor size a moment later.
     pub(crate) editable_open: bool,
+    /// Next slide index `warm_edit` looks at once the slides around the active one are parsed.
+    pub(crate) warm_cursor: usize,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
     /// Geometry of shapes mid-drag; only the selection chrome follows it.
     pub(crate) live: Vec<nitro_xml_pptx::render::SelectionBox>,
@@ -191,6 +193,7 @@ impl PptxState {
             text_edit: false,
             interactive: false,
             editable_open: false,
+            warm_cursor: 0,
             drag: None,
             live: Vec::new(),
             pending_edits: Vec::new(),

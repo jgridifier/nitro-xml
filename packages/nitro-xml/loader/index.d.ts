@@ -360,6 +360,17 @@ export interface NitroDocxMergeConflict {
   /** Which side's version the merged file holds: the `prefer` side. */
   kept: "mine" | "theirs";
 }
+/** A comment both sides changed: its text, deleted here and changed there, or its resolved state. */
+export interface NitroDocxCommentConflict {
+  kind: "commentChangedBothSides" | "commentDeletedHereChangedThere" | "commentState";
+  /** Comment id (`w:id`) in the stored copy. */
+  comment: string;
+  /** For `commentState`: the comment paragraph's id and whether each side marks it resolved. */
+  paraId?: string;
+  mine?: boolean | null;
+  theirs?: boolean | null;
+  kept: "mine" | "theirs";
+}
 /** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
 export interface NitroDocxMergeReport {
   /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
@@ -377,16 +388,33 @@ export interface NitroDocxMergeReport {
     media: number;
     /** Paragraph and character styles added on this side. */
     styles: number;
+    /** Comments (and replies) added here, and existing ones edited, resolved or deleted here. */
+    comments: number;
+    commentsChanged: number;
+    commentsDeleted: number;
+    /** Numbered and bulleted list definitions added here, with fresh ids where taken. */
+    lists: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
-  conflicts: NitroDocxMergeConflict[];
+  conflicts: (NitroDocxMergeConflict | NitroDocxCommentConflict)[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
-   * person: a block with a new `comment`, `footnote`, `endnote` or `numbering`, a `move`, a changed
-   * `style`, or another part (`header`, `footer`, `settings`, ...) named by `part`.
+   * person: a block with a new `footnote` or `endnote`, a `comment` (by id, with `change`) or list
+   * (`numbering`, by `numId`) that could not be carried, a `move`, a changed `style`, or another
+   * part (`header`, `footer`, `settings`, ...) named by `part`.
    */
-  unmerged: { what: string; block?: string; paraId?: string | null; text?: string; part?: string; style?: string }[];
+  unmerged: {
+    what: string;
+    block?: string;
+    paraId?: string | null;
+    text?: string;
+    part?: string;
+    style?: string;
+    comment?: string;
+    change?: "added" | "edited" | "deleted";
+    numId?: string;
+  }[];
   warnings: string[];
 }
 /**
@@ -402,6 +430,81 @@ export function mergeDocx(
   theirs: ArrayBuffer | Uint8Array,
   opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
 ): Promise<{ bytes: Uint8Array; report: NitroDocxMergeReport }>;
+/** One entry in {@link NitroPptxMergeReport.conflicts}: a slide, a shape or the slide order both sides touched. */
+export interface NitroPptxMergeConflict {
+  kind:
+    | "shapeChangedBothSides"
+    | "shapeDeletedHereChangedThere"
+    | "shapeDeletedThereChangedHere"
+    | "slideDeletedHereChangedThere"
+    | "slideDeletedThereChangedHere"
+    | "slideOrderChangedBothSides";
+  /** Slide id (`p:sldId/@id`) in the stored copy; absent for `slideOrderChangedBothSides`. */
+  slide?: string;
+  /** Shape id (`p:cNvPr/@id`) for shape conflicts, when the shape has one. */
+  shapeId?: number | null;
+  /** Short text of the shape (or the slide's first text) on each side, `null` where deleted. */
+  base?: string | null;
+  mine?: string | null;
+  theirs?: string | null;
+  /** Which side's version the merged deck holds: the `prefer` side. */
+  kept: "mine" | "theirs";
+}
+/** Report of {@link mergePptx}, and of `mergeRemote` on a PowerPoint deck. */
+export interface NitroPptxMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    /** Slides this side changed whose changes were carried over. */
+    slidesChanged: number;
+    /** Slides added, deleted or moved on this side. */
+    slidesInserted: number;
+    slidesDeleted: number;
+    slidesMoved: number;
+    /** Shapes changed, added or deleted on this side. */
+    shapesChanged: number;
+    shapesInserted: number;
+    shapesDeleted: number;
+    /** Links and pictures added on this side, with their relationships. */
+    relationships: number;
+    media: number;
+    /** Other parts (notes, charts, ...) changed only on this side and taken whole. */
+    parts: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: NitroPptxMergeConflict[];
+  /**
+   * Changes made on this side that the merge does not carry over yet, so the host can tell the
+   * person: a `slide` (added with a `reason`, or its `settings` changed), a `shape` (with
+   * `shapeId`, `change`, `text` and `reason`), a `shapeOrder` change, new `notes`, or another
+   * part (`layout`, `master`, `theme`, `chart`, ...) named by `part`.
+   */
+  unmerged: {
+    what: string;
+    slide?: string;
+    shapeId?: number | null;
+    change?: string;
+    text?: string;
+    reason?: string;
+    part?: string;
+  }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .pptx. Slides are matched by slide id and shapes by
+ * shape id, so edits to different shapes both survive; a shape both sides changed is a conflict
+ * that the `prefer` side wins (default `"theirs"`). Slides and shapes added, deleted or moved on
+ * either side are carried, with their pictures. Returns `theirs` with this side's changes
+ * applied, plus a report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergePptx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroPptxMergeReport }>;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
 export interface NitroSaveResult {
@@ -930,7 +1033,7 @@ export interface NitroConflictDetail {
 }
 export type NitroConflictEvent = CustomEvent<NitroConflictDetail>;
 /** `nitro-merge` detail: the Excel or Word merge report. */
-export type NitroMergeEvent = CustomEvent<NitroMergeReport | NitroDocxMergeReport>;
+export type NitroMergeEvent = CustomEvent<NitroMergeReport | NitroDocxMergeReport | NitroPptxMergeReport>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -992,15 +1095,16 @@ export class ShellViewerElement extends ViewerElement {
     put: (bytes: Uint8Array, info: { versionTag: string | null; name: string }) => Promise<NitroStorageAnswer> | NitroStorageAnswer,
   ): Promise<{ bytes: Uint8Array; versionTag: string | null }>;
   /**
-   * Merge the newer copy from storage into the open workbook or Word document (`merge_unsupported`
-   * for a deck), show the result where the reader was, and leave the merged edits unsaved for the next
-   * `saveVersion`. `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report:
-   * {@link NitroMergeReport} for Excel, {@link NitroDocxMergeReport} for Word.
+   * Merge the newer copy from storage into the open workbook, Word document or deck, show the
+   * result where the reader was, and leave the merged edits unsaved for the next `saveVersion`.
+   * `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report:
+   * {@link NitroMergeReport} for Excel, {@link NitroDocxMergeReport} for Word,
+   * {@link NitroPptxMergeReport} for PowerPoint.
    */
   mergeRemote(
     theirs: ArrayBuffer | Uint8Array,
     opts?: { versionTag?: string | null; prefer?: "theirs" | "mine" },
-  ): Promise<NitroMergeReport | NitroDocxMergeReport>;
+  ): Promise<NitroMergeReport | NitroDocxMergeReport | NitroPptxMergeReport>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */

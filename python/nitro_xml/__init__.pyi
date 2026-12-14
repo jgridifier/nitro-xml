@@ -50,3 +50,14 @@ def merge_docx(
     ``theirs`` with this side's changes applied, plus a report of conflicts and changes it
     could not carry over."""
     ...
+
+def merge_pptx(
+    base: bytes,
+    mine: bytes,
+    theirs: bytes,
+    prefer: Literal["theirs", "mine"] = "theirs",
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Three-way merge of two edited copies of one PowerPoint deck, matched by slide id and shape
+    id: ``theirs`` with this side's changes applied, plus a report of conflicts and changes it
+    could not carry over."""
+    ...

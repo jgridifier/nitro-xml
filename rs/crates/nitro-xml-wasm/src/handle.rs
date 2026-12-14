@@ -789,6 +789,22 @@ impl Handle {
         // Host snapshots are independent of chrome generation and never create edit commands.
         // Navigation pane headings (#607): early-return before ShellAction::parse so the
         // string comparison is never DCE'd by LTO. Returns {"headings": [...]} JSON.
+        // Turning editing on a slice at a time (#1399): an op, not a binding of its own, so the eager glue stays
+        // in budget. `arg` is the slice's budget in ms; the answer is the percent parsed, or -1 when done.
+        if op == "warm-edit" {
+            let budget = arg
+                .parse::<f64>()
+                .ok()
+                .filter(|b| b.is_finite())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1000.0);
+            let deadline = now_ms() + budget;
+            let p = self
+                .pptx
+                .as_mut()
+                .map_or(-1, |pptx| pptx.warm_edit(|| now_ms() >= deadline));
+            return Ok(p.to_string());
+        }
         if op == "nav-headings" {
             let bytes = std::sync::Arc::clone(&self.bytes);
             let mut completed = false;

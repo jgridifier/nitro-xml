@@ -13,6 +13,10 @@ pub struct InlineSlot {
     /// reference, a picture, a `w:fldSimple`): it is written back unchanged, or the paragraph is
     /// refused.
     pub opaque: bool,
+    /// Model runs this slot stands for: 1 for a run, the wrapper's run count for the first slot
+    /// of a content control / smart tag / custom XML wrapper (whose `element` is the whole
+    /// wrapper), 0 for the wrapper's later runs (no element; written with the first).
+    pub group_len: usize,
 }
 
 fn run_is_safe(run: &Element) -> bool {
@@ -121,6 +125,7 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                         element: Some(e.clone()),
                         link_wrapper: None,
                         opaque,
+                        group_len: 1,
                     });
                 } else if e.local == "hyperlink" {
                     let mut wrapper = e.clone();
@@ -138,6 +143,7 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                                     element: Some(r.clone()),
                                     link_wrapper: Some(wrapper.clone()),
                                     opaque: false,
+                                    group_len: 1,
                                 });
                             }
                             Node::Element(m)
@@ -159,6 +165,7 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                                     element: Some(r.clone()),
                                     link_wrapper: None,
                                     opaque: false,
+                                    group_len: 1,
                                 });
                             }
                             // A spelling mark inside a tracked insertion: dropped on rewrite,
@@ -176,7 +183,28 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                         element: Some(e.clone()),
                         link_wrapper: None,
                         opaque: true,
+                        group_len: 1,
                     });
+                } else if crate::revisions::inline_wrapper_content(e).is_some() {
+                    // A content control, smart tag or custom XML wrapper: the reader shows its
+                    // runs; the writer copies the whole wrapper back when they are unchanged.
+                    let n = wrapper_run_count(e)?;
+                    if n > 0 {
+                        slots.push(InlineSlot {
+                            element: Some(e.clone()),
+                            link_wrapper: None,
+                            opaque: true,
+                            group_len: n,
+                        });
+                        for _ in 1..n {
+                            slots.push(InlineSlot {
+                                element: None,
+                                link_wrapper: None,
+                                opaque: true,
+                                group_len: 0,
+                            });
+                        }
+                    }
                 } else {
                     return None;
                 }
@@ -186,6 +214,35 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
         }
     }
     Some(slots)
+}
+
+/// Model runs the reader makes from an inline wrapper (`w:sdt`, `w:smartTag`, `w:customXml`), or
+/// `None` when it holds anything but plain runs, marks and nested wrappers (the writer then
+/// refuses an edit to the paragraph rather than guess).
+pub fn wrapper_run_count(wrapper: &Element) -> Option<usize> {
+    let content = crate::revisions::inline_wrapper_content(wrapper)?;
+    let mut n = 0;
+    for child in &content.children {
+        match child {
+            Node::Element(e) if e.ns.as_deref() == Some(ns::W) => {
+                if e.local == "r" {
+                    if !crate::revisions::is_comment_reference_run(e) {
+                        n += 1;
+                    }
+                } else if is_passthrough(&e.local)
+                    || matches!(e.local.as_str(), "smartTagPr" | "customXmlPr")
+                {
+                } else if crate::revisions::inline_wrapper_content(e).is_some() {
+                    n += wrapper_run_count(e)?;
+                } else {
+                    return None;
+                }
+            }
+            Node::Text(t) if t.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    Some(n)
 }
 
 pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
@@ -199,7 +256,8 @@ pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
                     && ((e.local == "r" && !crate::revisions::is_comment_reference_run(e))
                         || e.local == "hyperlink"
                         || e.local == "fldSimple"
-                        || is_revision_wrapper(e))
+                        || is_revision_wrapper(e)
+                        || wrapper_run_count(e).is_some_and(|n| n > 0))
                 {
                     Some(i)
                 } else {

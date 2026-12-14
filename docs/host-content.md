@@ -10,6 +10,7 @@ the ones `getSelection()` reports.
 | Call | Elements | Returns |
 |---|---|---|
 | `getContent(opts?)` | all three | docx: `title`, `outline[]`, `blocks[]` (paragraph, table, image); pptx: `slides[]` with `title`, `shapes[]` (every top-level shape in z-order, pictures included, each with `frame`), `notes`; xlsx: `sheets[]` with `usedRange` |
+| `getEditList()` | `<nitro-docx>` | `edits[]`: what changed since open, each naming its paragraph by stable `paraId` (`insert`, `setText`, `format`, `move`, `delete`); see [co-editing](co-editing.md#word-paragraph-ids-that-survive-a-save) |
 | `getRange(address, opts?)` | `<nitro-xlsx>` | `values`, and with `{ formulas: true, formats: true }` the formulas and number-format codes |
 
 `getContent({ offset, limit })` pages docx blocks and pptx slides (`truncated`, `nextOffset`).

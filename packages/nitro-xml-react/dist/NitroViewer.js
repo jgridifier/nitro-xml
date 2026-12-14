@@ -56,7 +56,7 @@ async function bytesFromFile(file, fileName, checkSize, request) {
  * Module evaluate does not touch `window` / `document`; custom elements and
  * WASM load only inside `useEffect` on the client.
  */
-export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, theme, viewActions, mode = "embedded", ribbon, headers, fetch: fetchHook, spellcheck, spellchecker, gridlines, headings, onReady, onProgress, onLoad, onChange, onEdit, onHighlightClick, onError, onCommand, commands, contextItems, panes, activePane, hideCommands, disableCommands, onSelectionChange, onCommandExecuted, onPaneChange, onDirtyChange, onHyperlink, onSpellAdd, onModeChange, onSlideShow, onCommentChange, onRequestEdit, className, style, }, ref) {
+export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, theme, viewActions, mode = "embedded", ribbon, headers, fetch: fetchHook, spellcheck, spellchecker, gridlines, headings, contextMenu, onReady, onProgress, onLoad, onChange, onEdit, onHighlightClick, onError, onCommand, commands, contextItems, panes, activePane, hideCommands, disableCommands, onSelectionChange, onCommandExecuted, onPaneChange, onDirtyChange, onHyperlink, onSpellAdd, onModeChange, onSlideShow, onCommentChange, onRequestEdit, className, style, }, ref) {
     const wrapRef = useRef(null);
     const elRef = useRef(null);
     const onReadyRef = useRef(onReady);
@@ -84,6 +84,8 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
     gridlinesRef.current = gridlines;
     const headingsRef = useRef(headings);
     headingsRef.current = headings;
+    const contextMenuRef = useRef(contextMenu);
+    contextMenuRef.current = contextMenu;
     onSpellAddRef.current = onSpellAdd;
     spellcheckRef.current = spellcheck;
     spellcheckerRef.current = spellchecker;
@@ -271,6 +273,15 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
         const el = elRef.current;
         if (!el)
             return;
+        if (contextMenu === "browser")
+            el.setAttribute("contextmenu", "browser");
+        else
+            el.removeAttribute("contextmenu");
+    }, [contextMenu]);
+    useEffect(() => {
+        const el = elRef.current;
+        if (!el)
+            return;
         if (headings === "show" || headings === "hide")
             el.setAttribute("headings", headings);
         else
@@ -361,6 +372,8 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
                 el.setAttribute("gridlines", gridlinesRef.current);
             if (headingsRef.current === "show" || headingsRef.current === "hide")
                 el.setAttribute("headings", headingsRef.current);
+            if (contextMenuRef.current === "browser")
+                el.setAttribute("contextmenu", "browser");
             if (spellcheckerRef.current)
                 el.spellchecker = spellcheckerRef.current;
             // Keep the element's own :host display (flex column for the editors);

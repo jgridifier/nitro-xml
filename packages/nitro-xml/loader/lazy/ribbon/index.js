@@ -1793,6 +1793,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // ---- empty / loading / error states ----
   function drop(kind, text) {
     over.hidden = false;
+    // No workbook on screen yet (opening, nothing open, or failed): keep Excel's "Ready" and the sheet tabs hidden
+    // until ready(), so a placeholder Sheet1 tab and "Ready" never show while the file is still opening (#1331).
+    // A drag over an open file leaves this alone.
+    if (kind !== "drag") root.toggleAttribute("data-nofile", true);
     // Lines paint under this veil, before ready(). While it hit-tests, the first
     // click of a cold WebKit load lands on "Opening…" and the caret never appears.
     over.style.pointerEvents = kind === "loading" ? "none" : "";
@@ -1857,7 +1861,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     loading: (t) => drop("loading", t),
     empty: () => drop("empty"),
     error: (m) => drop("error", m),
-    ready: () => (over.hidden = true),
+    ready: () => {
+      over.hidden = true;
+      root.removeAttribute("data-nofile");
+    },
     destroy() {
       for (const ev of WATCH_EVENTS) o.el.removeEventListener(ev, kick);
       if (full) frameChrome(false);

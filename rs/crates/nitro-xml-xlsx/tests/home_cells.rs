@@ -145,3 +145,68 @@ fn new_number_formats_use_excel_ids_and_codes() {
     assert_eq!(code(1), "@");
     assert!(code(2).contains("dddd"));
 }
+
+#[test]
+fn format_menu_sizes_and_hidden_rows_and_columns_survive_save_and_reopen() {
+    // Catches: #629 — a Row Height answer applied to only the active row or in several undo steps, Unhide Columns
+    // revealing columns outside the selection, or Home > Format's heights, widths and hidden rows/columns being
+    // dropped when the workbook is saved and reopened.
+    let bytes = workbook("");
+    let mut ed = EditorSession::open(&bytes).unwrap();
+    ed.dispatch_chrome("format.row-height:24", &target("A2:B4"))
+        .unwrap();
+    for r in 1..=3 {
+        assert_eq!(
+            ed.host().sheets[0].row_info[&r].height,
+            Some(24.0),
+            "row {r}"
+        );
+    }
+    undo(&mut ed);
+    assert!(
+        (1..=3).all(|r| ed.host().sheets[0]
+            .row_info
+            .get(&r)
+            .is_none_or(|i| i.height != Some(24.0))),
+        "one undo step clears every row"
+    );
+    ed.dispatch_chrome("format.row-height:24", &target("A2:B4"))
+        .unwrap();
+    ed.dispatch_chrome("format.column-width:20", &target("D1:E1"))
+        .unwrap();
+    ed.dispatch_chrome("format.hide-rows", &target("A6:A7"))
+        .unwrap();
+    ed.dispatch_chrome("format.hide-columns", &target("G1:I1"))
+        .unwrap();
+    ed.dispatch_chrome("format.unhide-columns", &target("G1:H1"))
+        .unwrap();
+    assert!(!col_hidden(&ed, 6) && !col_hidden(&ed, 7));
+    assert!(col_hidden(&ed, 8), "column I is outside the selection");
+
+    let saved = ed.save_settled(&bytes).unwrap();
+    let re = EditorSession::open(&saved).unwrap();
+    let sheet = &re.host().sheets[0];
+    for r in 1..=3 {
+        let info = sheet.row_info.get(&r).expect("row kept");
+        assert_eq!(
+            (info.height, info.custom_height),
+            (Some(24.0), Some(true)),
+            "row {r}"
+        );
+    }
+    for c in [3, 4] {
+        let col = sheet
+            .columns
+            .iter()
+            .find(|i| (i.min..=i.max).contains(&c))
+            .expect("column kept");
+        assert!(
+            col.width.is_some_and(|w| w > 20.0),
+            "column {c}: {:?}",
+            col.width
+        );
+        assert_eq!(col.custom_width, Some(true), "column {c}");
+    }
+    assert!(row_hidden(&re, 5) && row_hidden(&re, 6) && !row_hidden(&re, 7));
+    assert!(col_hidden(&re, 8) && !col_hidden(&re, 6) && !col_hidden(&re, 7));
+}

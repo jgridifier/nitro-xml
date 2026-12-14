@@ -78,6 +78,7 @@ export function mountSelStats(el, span, getChrome) {
   }
   const bar = span.closest('.sb') || span;
   bar.addEventListener('contextmenu', (e) => {
+    if (el.getAttribute('contextmenu') === 'browser') return;
     customize(e).catch((err) => el._emitError(err));
   });
 

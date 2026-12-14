@@ -88,18 +88,26 @@ export function attach(el) {
     return blockMap.get(bid) || [];
   };
   const spansOf = (line) => Array.from(line.children).filter((c) => c.tagName === "SPAN" && spanText(c));
-  /** Rendered spans of a paragraph in order, with cumulative char starts. */
+  /**
+   * Rendered spans of a paragraph in order, with cumulative char starts. A wrapped line's `data-trail` counts
+   * the source spaces it breaks at, which are not painted: they are counted here so positions after a wrap
+   * line up with the model (#1044). A position inside that gap reads as the end of the wrapped line.
+   */
   const shownIndex = (bid) => {
-    const spans = [];
-    for (const b of blocksOf(bid)) spans.push(...b.querySelectorAll(".dve-print-line > span"));
     let acc = 0;
     const list = [];
-    for (const s of spans) {
-      const t = spanText(s);
-      if (!t) continue;
-      const n = cpLen(t);
-      list.push({ s, start: acc, n });
-      acc += n;
+    for (const b of blocksOf(bid)) {
+      for (const line of b.querySelectorAll(".dve-print-line")) {
+        for (const s of line.children) {
+          if (s.tagName !== "SPAN") continue;
+          const t = spanText(s);
+          if (!t) continue;
+          const n = cpLen(t);
+          list.push({ s, start: acc, n });
+          acc += n;
+        }
+        acc += Number(line.dataset.trail) || 0;
+      }
     }
     return { list, total: acc };
   };
@@ -337,11 +345,14 @@ export function attach(el) {
         break;
       }
     }
+    let trail = 0;
     if (!pick) {
       pick = entries[entries.length - 1];
       ci = pick.n;
+      // Past the end of a wrapped line (End, or a click in the margin): after the space it breaks at, as in Word.
+      trail = Number(line.dataset.trail) || 0;
     }
-    const shown = pick.start + ci;
+    const shown = pick.start + ci + trail;
     return { bid, shown, total, lineStart: pick === entries[0] && ci === 0 && first > 0 };
   };
 
@@ -417,14 +428,14 @@ export function attach(el) {
       return { x: r.left, top: r.top, h: r.height };
     }
     const t = Math.min(caret.shown, total);
-    let k = -1;
-    for (let i = 0; i < list.length; i++) {
-      const e = list[i];
-      if (t > e.start && t <= e.start + e.n) { k = i; break; }
-      if (t === 0) { k = 0; break; }
-    }
+    let k = list.findIndex((e) => t <= e.start + e.n);
     if (k < 0) k = list.length - 1;
     let e = list[k];
+    // Inside the unpainted space a line wraps at: the end of that line, or the next line's start after Home.
+    if (t < e.start && k > 0) {
+      const prev = list[k - 1];
+      return lineStart ? boundaryRect(e.s, 0) : boundaryRect(prev.s, prev.n);
+    }
     const next = list[k + 1];
     if (lineStart && next && t === e.start + e.n && next.s.parentNode !== e.s.parentNode) e = next;
     return boundaryRect(e.s, Math.max(0, Math.min(e.n, t - e.start)));

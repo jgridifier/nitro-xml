@@ -17,6 +17,7 @@ mod relationships;
 pub mod repair;
 mod safe_href;
 mod signature;
+pub mod strict;
 
 pub use content_types::{content_type_for_part, parse_content_types, ContentTypes};
 pub use error::OpcError;

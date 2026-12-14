@@ -261,14 +261,21 @@ pub fn worksheet_xml(
             }
         }
     }
-    Ok(format!(
-        "{XML_HEADER}<worksheet xmlns=\"{}\" xmlns:r=\"{}\" xmlns:mc=\"{}\" mc:Ignorable=\"x14ac xr xr2 xr3\" xmlns:x14ac=\"{}\" xmlns:xr=\"{}\" xmlns:xr2=\"{NS_XR2}\" xmlns:xr3=\"{NS_XR3}\">{body}</worksheet>",
-        ns::X,
-        ns::R,
-        ns::MC,
-        ns::X14AC,
-        ns::XR,
-    ))
+    // Carried children keep their source prefixes (`<x:pageMargins>` from a prefixed part).
+    let attrs = super::fragments::root_namespaces(
+        source_xml,
+        &[
+            ("", ns::X),
+            ("r", ns::R),
+            ("mc", ns::MC),
+            ("x14ac", ns::X14AC),
+            ("xr", ns::XR),
+            ("xr2", NS_XR2),
+            ("xr3", NS_XR3),
+        ],
+        &["x14ac", "xr", "xr2", "xr3"],
+    );
+    Ok(format!("{XML_HEADER}<worksheet{attrs}>{body}</worksheet>"))
 }
 
 /// `sheetPr` with its `tabColor` replaced (or dropped for `None`); other children stay as carried.

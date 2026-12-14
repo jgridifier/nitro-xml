@@ -595,6 +595,27 @@ fn open_path(path: &str) -> PyResult<Document> {
     })
 }
 
+/// Three-way merge of two edited copies of one workbook (#698): `base` is the revision both
+/// started from, `mine` this side's edits, `theirs` the newer revision in storage. Returns the
+/// merged file and the JSON report (conflicts, changes it could not carry over).
+#[allow(clippy::useless_conversion)]
+#[pyfunction]
+#[pyo3(signature = (base, mine, theirs, prefer = "theirs"))]
+fn merge_xlsx<'py>(
+    py: Python<'py>,
+    base: &[u8],
+    mine: &[u8],
+    theirs: &[u8],
+    prefer: &str,
+) -> PyResult<(Bound<'py, PyBytes>, String)> {
+    use nitro_xml_xlsx::edit::merge3::{merge3, MergeOptions, Prefer};
+    let prefer = Prefer::parse(prefer).map_err(|e| nitro_err("bad_argument", e))?;
+    let out = py
+        .detach(|| merge3(base, mine, theirs, &MergeOptions { prefer }))
+        .map_err(|e| nitro_err("merge_failed", e))?;
+    Ok((PyBytes::new(py, &out.bytes), out.report.to_string()))
+}
+
 #[pymodule(name = "_native")]
 fn nitro_xml_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Document>()?;
@@ -602,5 +623,6 @@ fn nitro_xml_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("NitroError", m.py().get_type::<NitroError>())?;
     m.add_function(wrap_pyfunction!(open_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(open_path, m)?)?;
+    m.add_function(wrap_pyfunction!(merge_xlsx, m)?)?;
     Ok(())
 }

@@ -81,7 +81,41 @@ pub fn style_patch_from_value(v: &Value) -> Result<StylePatch, String> {
         };
         patch.cell_style_name = Some(name);
     }
+    fold_flat_keys(obj, FLAT_FONT_KEYS, &mut patch.font);
+    fold_flat_keys(obj, FLAT_ALIGNMENT_KEYS, &mut patch.alignment);
     Ok(patch)
+}
+
+/// Font keys a caller may give at the top of a patch (`{ bold: true }`), as the host API docs
+/// show, instead of under `font`. A key under `font` wins over the same key at the top.
+const FLAT_FONT_KEYS: &[&str] = &[
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "size",
+    "name",
+    "color",
+    "vertAlign",
+];
+/// Alignment keys accepted at the top of a patch, as for [`FLAT_FONT_KEYS`].
+const FLAT_ALIGNMENT_KEYS: &[&str] = &[
+    "horizontal",
+    "vertical",
+    "wrapText",
+    "shrinkToFit",
+    "indent",
+    "textRotation",
+];
+
+fn fold_flat_keys(obj: &Map<String, Value>, keys: &[&str], into: &mut Option<Map<String, Value>>) {
+    for key in keys {
+        if let Some(v) = obj.get(*key) {
+            into.get_or_insert_with(Map::new)
+                .entry((*key).to_owned())
+                .or_insert_with(|| v.clone());
+        }
+    }
 }
 
 fn merge_font(base: &Font, patch: &Map<String, Value>) -> Font {
@@ -529,4 +563,23 @@ fn protection_from_json(v: &Value) -> Result<Protection, String> {
         locked: obj.get("locked").and_then(|x| x.as_bool()),
         hidden: obj.get("hidden").and_then(|x| x.as_bool()),
     })
+}
+
+#[cfg(test)]
+mod flat_key_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn top_level_font_and_alignment_keys_patch_like_nested_ones() {
+        // Catches: `{ bold: true }`, the shape the host API docs show, being silently ignored
+        // because only `{ font: { bold: true } }` was read.
+        let flat = style_patch_from_value(&json!({"bold": true, "horizontal": "center"})).unwrap();
+        assert_eq!(flat.font.unwrap()["bold"], json!(true));
+        assert_eq!(flat.alignment.unwrap()["horizontal"], json!("center"));
+        let both = style_patch_from_value(&json!({"bold": true, "font": {"bold": false}})).unwrap();
+        assert_eq!(both.font.unwrap()["bold"], json!(false), "nested key wins");
+        let none = style_patch_from_value(&json!({"numFmt": "0.00"})).unwrap();
+        assert!(none.font.is_none() && none.alignment.is_none());
+    }
 }

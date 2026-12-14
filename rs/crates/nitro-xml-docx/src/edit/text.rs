@@ -84,6 +84,7 @@ pub fn split_paragraph(
     let align = block.get("align").cloned();
     let style = block.get("style").cloned();
     let numbering = block.get("numbering").cloned();
+    let para_id = block.get("paraId").cloned();
 
     let mut left_para = json!({
         "type": "paragraph",
@@ -113,6 +114,16 @@ pub fn split_paragraph(
         obj.insert("numbering".into(), n);
     }
 
+    // The stable id stays with the text: on the left half, or on the right one when the split is
+    // at the start (Enter before the first character). The other half gets a fresh id on settle.
+    if let Some(id) = para_id {
+        let keeper = if offset == 0 {
+            &mut right_para
+        } else {
+            &mut left_para
+        };
+        keeper["paraId"] = id;
+    }
     host.blocks[block_index] = left_para;
     host.blocks.insert(block_index + 1, right_para);
     host.mark_touched(block_index);
@@ -825,8 +836,24 @@ pub fn split_paragraph_runs(
     let mut right_para = block;
     right_para["id"] = json!(new_id);
     right_para["runs"] = json!(right);
+    // The stable id stays with the text (#698): with the left half, or with the right one when
+    // the split is at the start. The half without one gets a fresh id on settle.
+    let id_moves_right = offset == 0;
+    if !id_moves_right {
+        if let Some(o) = right_para.as_object_mut() {
+            o.remove("paraId");
+        }
+    }
+    let drop_left_id = |p: &mut Value| {
+        if id_moves_right {
+            if let Some(o) = p.as_object_mut() {
+                o.remove("paraId");
+            }
+        }
+    };
     if let Some(path) = cell_path {
         let paras = cell_paragraphs_mut(host, path)?;
+        drop_left_id(&mut paras[path.para]);
         paras[path.para]["runs"] = json!(left);
         if let Some(mark) = tracked_mark {
             paras[path.para]["markRevision"] = mark;
@@ -835,6 +862,7 @@ pub fn split_paragraph_runs(
         host.mark_touched(block_index);
         return Ok(());
     }
+    drop_left_id(&mut host.blocks[block_index]);
     host.blocks[block_index]["runs"] = json!(left);
     if let Some(mark) = tracked_mark {
         // The new paragraph mark ends the left half; the right half keeps the original mark.

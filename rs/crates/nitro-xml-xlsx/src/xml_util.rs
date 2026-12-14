@@ -161,8 +161,11 @@ pub fn decode_escapes(text: &str) -> String {
                 }
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        // Copy the whole character: `bytes[i] as char` turned each byte of a non-ASCII character
+        // into its own Latin-1 character whenever the text also held an escape.
+        let ch = text[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }

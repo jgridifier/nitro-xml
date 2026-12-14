@@ -180,7 +180,8 @@ export async function loadUrl(el, u, opts = {}) {
     const bytes = await readBody(el, r, total, ev, signal);
     await ev.flush(signal);
     guard(signal);
-    await loadBuffer(el, bytes, n, { ...opts, [EV]: ev });
+    const tag = "versionTag" in opts ? opts.versionTag : r.headers?.get?.("ETag");
+    await loadBuffer(el, bytes, n, { ...opts, versionTag: tag ?? null, [EV]: ev });
   } catch (e) { throw bail(el, signal, e, ev); }
   finally { el._rt = () => el.loadUrl(u, opts); }
 }
@@ -238,6 +239,9 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       prev && prev.dispose();
     }
     el._d = d;
+    // The storage version this copy came from (#698): `saveVersion` sends it, `mergeRemote` starts from these bytes.
+    el._versionTag = opts.versionTag ?? null;
+    el._mergeBase = null;
     // A paint still awaiting the replaced document can never finish; drop its claim so the new one paints.
     el._raf = el._rr = el._rd = 0;
     committed = true;

@@ -114,6 +114,14 @@ async function loaded(el, d, ev) {
   }
   ev.emit("nitro-load", {});
 }
+// A failed prefetch is not an error yet: the step that needs the chunk imports it again and reports it there.
+const later = () => {/* see above */};
+/** Fetch, while the worker opens the file, the chunks that the first paint and the shell wiring need. They used
+ * to be fetched one after another once the file was open, a network round trip each before anything showed. */
+function warmChunks(el) {
+  for (const p of [import("./worker-host-tick.js"), import("./wp.js"), import("./paint-frame.js")]) p.catch(later);
+  if (el._ch) import("./ha.js").then((m) => m.chunks(el)).catch(later);
+}
 // One load's event channel travels from loadUrl/loadFile into loadBuffer without widening the public options.
 const EV = Symbol("nitro-load-events");
 // An aborted load is the host's own doing: it rejects with AbortError and leaves the element as it was.
@@ -202,6 +210,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     }
     ev.start(n, b.byteLength);
     el._surf();
+    warmChunks(el);
     // With a signal the previous document stays live until the new one has opened.
     const prev = el._d;
     if (!signal) {

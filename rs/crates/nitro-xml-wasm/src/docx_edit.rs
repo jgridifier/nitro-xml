@@ -2871,18 +2871,18 @@ mod refused_edit_tests {
 
     #[test]
     fn a_refused_paragraph_edit_does_not_poison_later_edits() {
-        // Catches: one refused setParagraphText (a paragraph holding a hyperlink) leaving its change in the model, so every later edit on the handle failed naming that paragraph (#1343).
+        // Catches: one refused setParagraphText (a paragraph the writer cannot rewrite yet) leaving its change in the model, so every later edit on the handle failed naming that paragraph (#1343).
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../fixtures/agent-generated/python-docx.docx");
-        let bytes = std::fs::read(&path).expect("python-docx.docx fixture");
+            .join("../../../fixtures/agent-generated/docx.docx");
+        let bytes = std::fs::read(&path).expect("docx.docx fixture");
         let mut state = DocxState::open(&bytes).expect("open");
         state.ensure_edit(&bytes).expect("ensure_edit");
-        let p2 = r#"{"command":"setParagraphText","blockIndex":2,"text":"X"}"#;
-        let p3 = r#"{"command":"setParagraphText","blockIndex":3,"text":"X"}"#;
+        let p2 = r#"{"command":"setParagraphText","blockIndex":6,"text":"X"}"#;
+        let p3 = r#"{"command":"setParagraphText","blockIndex":7,"text":"X"}"#;
         let refused = state.apply_raw_edit_and_refresh(p2, &bytes);
         assert!(
             refused.is_err(),
-            "p2 holds a hyperlink and cannot be rewritten"
+            "p6 holds inline content the writer still refuses (hyperlinks save since #1378)"
         );
         let edit = state.edit.as_ref().expect("edit");
         assert!(
@@ -2891,9 +2891,9 @@ mod refused_edit_tests {
         );
         state
             .apply_raw_edit_and_refresh(p3, &bytes)
-            .expect("p3 is plain and saves");
+            .expect("p7 is plain and saves");
         state
             .save_bytes(&bytes)
-            .expect("the saved file keeps p2 as it was");
+            .expect("the saved file keeps p6 as it was");
     }
 }

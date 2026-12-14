@@ -14,6 +14,7 @@ import {
   flushLayoutReadBatch,
   packLayoutReqs,
   createJournal,
+  mergeDocx,
   mergeXlsx,
   applyFontSourceToHandle,
   setDefaultFontSource,
@@ -81,4 +82,15 @@ void (async () => {
   void out; void conflicts; void where;
   // @ts-expect-error prefer is "theirs" or "mine"
   await mergeXlsx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
+})();
+
+// mergeDocx (#698): Word report keyed by paragraph id, same `prefer` sides.
+void (async () => {
+  const merged = await mergeDocx(new Uint8Array(), new ArrayBuffer(0), new Uint8Array(), { prefer: "mine" });
+  const out: Uint8Array = merged.bytes;
+  const changed: number = merged.report.applied.blocksChanged;
+  const id: string | null | undefined = merged.report.conflicts[0]?.paraId;
+  void out; void changed; void id;
+  // @ts-expect-error prefer is "theirs" or "mine"
+  await mergeDocx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
 })();

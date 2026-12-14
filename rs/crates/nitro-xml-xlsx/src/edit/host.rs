@@ -1652,6 +1652,58 @@ impl XlsxHost {
         })
     }
 
+    /// The compact snapshot of a sheet-settings edit: the named sheets' views and page layouts, and
+    /// the dirty-sheet set.
+    fn settings_scope_json(&self, scopes: &[EditScope]) -> Value {
+        let sheets: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, .. } => self.sheets.get(*sheet as usize).map(|sh| {
+                    json!({
+                        "sheet": sheet,
+                        "view": view_to_snap(&sh.view),
+                        "pageLayout": sh.page_layout.to_snap(),
+                    })
+                }),
+                _ => None,
+            })
+            .collect();
+        json!({
+            "kind": "settings",
+            "sheets": sheets,
+            "dirtySheets": self.dirty_sheets.iter().copied().collect::<Vec<_>>(),
+        })
+    }
+
+    /// Put the views, page layouts and the dirty-sheet set back; everything is parsed before the
+    /// host changes.
+    fn apply_settings_scope_json(&mut self, v: &Value) -> Result<(), String> {
+        let mut sheets = Vec::new();
+        for entry in req_array(v, "sheets")? {
+            let sheet = req_u32(entry, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("settings sheet {sheet} out of range"));
+            }
+            let view = view_from_snap(req(entry, "view")?)?;
+            let layout = crate::page_layout::PageLayout::from_snap(req(entry, "pageLayout")?)?;
+            sheets.push((sheet, view, layout));
+        }
+        let dirty = req_array(v, "dirtySheets")?
+            .iter()
+            .map(|x| {
+                x.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("dirtySheets entry is not a number")
+            })
+            .collect::<Result<BTreeSet<u32>, _>>()?;
+        for (sheet, view, layout) in sheets {
+            self.sheets[sheet].view = view;
+            self.sheets[sheet].page_layout = layout;
+        }
+        self.dirty_sheets = dirty;
+        Ok(())
+    }
+
     /// Put the chart list back from a snapshot; `dirtySheets` is restored only by the compact
     /// chart snapshot (the full one restores it with the rest of the workbook state).
     fn apply_charts_json(&mut self, v: &Value) -> Result<(), String> {
@@ -1873,6 +1925,8 @@ impl EditHost for XlsxHost {
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
         let json = if scopes_are_chart_only(scopes) {
             self.charts_scope_json()
+        } else if scopes_are_settings_only(scopes) {
+            self.settings_scope_json(scopes)
         } else if scopes_are_cell_local(scopes) {
             self.cells_scope_json(scopes)
         } else {
@@ -1902,6 +1956,9 @@ impl EditHost for XlsxHost {
             .map_err(|e| refuse("workbook", e.to_string()))?;
         match v.get("kind").and_then(|k| k.as_str()) {
             Some("charts") => self.apply_charts_json(&v).map_err(|e| refuse("chart", e)),
+            Some("settings") => self
+                .apply_settings_scope_json(&v)
+                .map_err(|e| refuse("sheet settings", e)),
             Some("cells") => self
                 .apply_cells_scope_json(&v)
                 .map_err(|e| refuse("cell", e)),
@@ -1932,6 +1989,19 @@ fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
         && scopes.iter().all(
             |s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().all(|p| p == CHARTS_SCOPE)),
         )
+}
+
+/// `EditScope::Parts` tag for an edit of one sheet's view or page setup only (View > Show, zoom,
+/// freeze panes, the Page Layout tab): the undo snapshot is that sheet's `sheetView` and page
+/// layout, not the whole workbook.
+pub const SETTINGS_PART: &str = "sheetSettings";
+
+/// True when every scope names only sheet settings.
+fn scopes_are_settings_only(scopes: &[EditScope]) -> bool {
+    !scopes.is_empty()
+        && scopes.iter().all(|s| {
+            matches!(s, EditScope::Parts { parts, .. } if !parts.is_empty() && parts.iter().all(|p| p == SETTINGS_PART))
+        })
 }
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.

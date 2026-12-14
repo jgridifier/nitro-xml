@@ -24,7 +24,7 @@ use nitro_xml_opc::opc::Package;
 use nitro_xml_opc::xml::parse_xml_str;
 
 use self::apply::apply_model;
-use self::document_xml::build_document_xml;
+use self::document_xml::{build_document_xml, build_document_xml_from};
 use self::numbering_part::write_numbering;
 use self::picture::write_inline_pictures;
 use self::xml_escape::XML_HEADER;
@@ -126,7 +126,11 @@ pub fn save_docx_with_options(
     comment_anchors::reanchor(&mut doc.root, host, &refresh, &plan.deleted, &|id| {
         plan.xml_id(id)
     })?;
-    let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
+    let mut xml = format!(
+        "{}{}",
+        XML_HEADER,
+        build_document_xml_from(&doc.root, &host.source_document_xml)
+    );
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     write_inline_pictures(&mut writer, original, host, &mut xml)?;
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));

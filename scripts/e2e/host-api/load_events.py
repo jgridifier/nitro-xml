@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 OUT = ROOT / '_site/demo/host-api/out'
@@ -72,7 +73,7 @@ def open_page(browser, base, fmt):
 
 
 def run(port):
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(Handler, directory=str(ROOT / '_site')))
+    server = bind(functools.partial(Handler, directory=str(ROOT / '_site')), port)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f'http://127.0.0.1:{server.server_port}'
     out = '/demo/host-api/out/'
@@ -162,4 +163,4 @@ def run(port):
 
 
 if __name__ == '__main__':
-    run(int(sys.argv[1]) if len(sys.argv) > 1 else 4560)
+    run(port_arg())

@@ -43,6 +43,10 @@ bash scripts/build-wasm.sh
 # --- Install @nitro-xml/react dist. ---
 echo "react-e2e: building @nitro-xml/react"
 ( cd packages/nitro-xml-react && npm install --no-fund --no-audit && npm run build )
+# #531: strict-TS checks of the loader's public types (host API, typed exports). tsc is hoisted
+# to the workspace root by the install above; test_npm_react_package.sh is not run by any job.
+echo "react-e2e: type-checking loader public types"
+( cd packages/nitro-xml && npm run test:types )
 
 # --- Prepare fixtures for the vite dev server. ---
 EXAMPLE="$ROOT/examples/vite-react"

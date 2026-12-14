@@ -570,12 +570,35 @@ impl Handle {
             }
             JsValue::from(error)
         })?;
+        // Office's "Strict Open XML" Save As type: read it as Transitional, which every format
+        // crate understands; saving then writes Transitional, which Office opens as usual (#882).
+        let strict = match nitro_xml::opc::opc::strict::strict_to_transitional(&self.bytes) {
+            Ok(Some(transitional)) => {
+                self.bytes = std::sync::Arc::<[u8]>::from(transitional);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "open_failed",
+                    format!("Strict Open XML package could not be read: {e}"),
+                )))
+            }
+        };
         nitro_xml::opc::opc::limits::take_notes();
         nitro_xml::opc::opc::repair::take_notes();
         self.repair_scanned = false;
         self.repair_late = false;
         self.open_by_name(name)?;
         self.repair_after_open(name)?;
+        if strict {
+            let message = "This file is Strict Open XML. It opened as Transitional Open XML, and saving writes Transitional.".to_owned();
+            self.shell
+                .diagnostics
+                .ingest_warning("strict_converted", &message, None);
+            self.warnings
+                .push(Warning::new("strict_converted".into(), message, None));
+        }
         // A host limit made a format crate load less than the file holds: say so.
         self.drain_limit_notes();
         Ok(())
@@ -1080,6 +1103,23 @@ impl Handle {
                 )
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
+        if op == "host-edits" {
+            // getEditList() (#698): Word edits since open, by stable paragraph id. Read-only.
+            let Some(d) = self.docx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "getEditList() is only available on <nitro-docx>",
+                )));
+            };
+            let edits = d
+                .edit
+                .as_ref()
+                .map(|e| e.session.host.edit_list())
+                .unwrap_or_default();
+            return Ok(
+                serde_json::json!({ "schema": 1, "format": "docx", "edits": edits }).to_string(),
+            );
         }
         if op == "host-content" {
             // getContent() (#630): the parsed model as `schema: 1` JSON. `arg` is
@@ -2832,7 +2872,17 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            docx.apply_raw_edit(spec).map_err(docx_edit_error)?
+            // Refreshes the view itself, so an edit the writer cannot save is taken back whole (#1343).
+            let effect = docx
+                .apply_raw_edit_and_refresh(spec, &self.bytes)
+                .map_err(docx_edit_error)?;
+            if !matches!(effect, crate::office_edit::OfficeEffect::Save) {
+                self.sync_office_tabs();
+                process_frame(self);
+            }
+            self.shell.touch_chrome_rest();
+            let save = matches!(effect, crate::office_edit::OfficeEffect::Save);
+            return Ok(self.chrome_payload(save));
         } else {
             return Err(JsValue::from(OoxmlError::with_code(
                 "no_document",
@@ -3085,7 +3135,8 @@ impl Handle {
         Ok(payload.to_string())
     }
 
-    /// Toggle a character format on the selected range and repaint (#523).
+    /// Toggle a character format on the selected range, or apply a paragraph style to every selected
+    /// paragraph (#928), and repaint (#523).
     /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
     fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
         if self.docx.is_none() || self.editor.read_only() {
@@ -3112,11 +3163,12 @@ impl Handle {
         let Some(docx) = self.docx.as_mut() else {
             return Ok("{}".into());
         };
-        let k = docx.format_range(
-            cmd,
-            (parts[0], nums[0], nums[1]),
-            (parts[3], nums[2], nums[3]),
-        );
+        let (start, end) = ((parts[0], nums[0], nums[1]), (parts[3], nums[2], nums[3]));
+        let k = match docx.format_range(cmd, start, end) {
+            Some(k) => Some(k),
+            // Paragraph styles go to every selected paragraph (#928).
+            None => docx.style_range(cmd, start, end).map_err(docx_edit_error)?,
+        };
         if k.is_none() {
             return Ok("{}".into());
         }
@@ -4967,6 +5019,53 @@ mod tests {
             "{}",
             v["blocks"][0]
         );
+    }
+
+    #[test]
+    fn catches_docx_para_ids_missing_from_content_edits_or_edit_list() {
+        // Catches: getContent() without stable paraIds, applyEdit ignoring `paraId`, or
+        // getEditList() naming paragraphs by position instead of id (#698).
+        let mut d = Handle::new(
+            include_bytes!("../../../../fixtures/generated/docx/pages_10.docx").to_vec(),
+        );
+        d.open_document("pages.docx").expect("open");
+        d.load_editor_chrome();
+        d.set_read_only(false);
+        let none = host_json(&mut d, "host-edits", "");
+        assert_eq!(none["edits"].as_array().map(Vec::len), Some(0), "{none}");
+        let v = host_json(&mut d, "host-content", "");
+        let paras: Vec<&serde_json::Value> = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .filter(|b| b["type"] == "paragraph")
+            .collect();
+        let target = paras
+            .iter()
+            .find(|b| b["text"].as_str().is_some_and(|t| t.starts_with("Page 3")))
+            .expect("page 3 paragraph");
+        let pid = target["paraId"].as_str().expect("paraId").to_owned();
+        d.apply_edit(&format!(
+            r#"{{"command":"insertText","paraId":"{pid}","offset":0,"text":"BY-ID "}}"#
+        ))
+        .expect("edit by paraId");
+        let v = host_json(&mut d, "host-content", "");
+        let hit = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["paraId"] == pid.as_str())
+            .expect("same id after the edit");
+        assert!(
+            hit["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("BY-ID Page 3")),
+            "{hit}"
+        );
+        let list = host_json(&mut d, "host-edits", "");
+        assert_eq!(list["edits"][0]["op"], "setText", "{list}");
+        assert_eq!(list["edits"][0]["paraId"], pid.as_str(), "{list}");
+        assert_eq!(list["edits"].as_array().map(Vec::len), Some(1), "{list}");
     }
 
     /// Open one format's state without the Handle. The Handle openers surface errors as

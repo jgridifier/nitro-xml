@@ -268,7 +268,12 @@ export function attach(el) {
   function schedule(ms = IDLE_MS) {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
+      // A check belongs to the document it started on. If that document is replaced or disposed while a query is in
+      // flight, its rejection ("document disposed") is stale: drop it rather than report it against the new document.
+      const d = el._d;
+      const mine = gen + 1;
       run().catch((e) => {
+        if (el._d !== d || !d || !d._worker || gen !== mine) return;
         el.dispatchEvent(new CustomEvent("nitro-error", { detail: { code: "spell_check", message: String((e && e.message) || e) }, bubbles: true }));
       });
     }, ms);
@@ -354,7 +359,7 @@ export function attach(el) {
   };
 
   listen(el, "contextmenu", (ev) => {
-    if (!enabled() || !marks.length) return;
+    if (!enabled() || !marks.length || el.getAttribute("contextmenu") === "browser") return;
     const x = ev.clientX;
     const y = ev.clientY;
     const hit = marks.find((m) => m.rects.some((r) => x >= r.cl - 1 && x <= r.cr + 1 && y >= r.ct - 1 && y <= r.cb + 1));

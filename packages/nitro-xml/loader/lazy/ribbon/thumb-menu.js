@@ -44,6 +44,8 @@ export function attachThumbMenu(o) {
       { label: "Hide Slide", id: "home.hide-slide", checked: hide.on, disabled: !hide.has || hide.dis, run: () => o.act("cmd", "home.hide-slide") },
     ];
   };
+  // contextmenu="browser" on the element: the host keeps the browser's own menu (#557).
+  const browserMenu = () => !!o.root.host && o.root.host.getAttribute("contextmenu") === "browser";
   const open = (x, y) => openMenu({ root: o.root, x, y, label: "Slide", items: items(), fallback: o.fallback, onError: o.onError });
   async function openFor(b, x, y) {
     if (b.getAttribute("aria-current") !== "true") await o.act("sheet", b.dataset.g);
@@ -51,7 +53,7 @@ export function attachThumbMenu(o) {
   }
   o.pl.addEventListener("contextmenu", (e) => {
     const b = e.target.closest && e.target.closest("button[data-g]");
-    if (!b || e.defaultPrevented) return;
+    if (!b || e.defaultPrevented || browserMenu()) return;
     e.preventDefault();
     if (e.button === 2) openFor(b, e.clientX, e.clientY).catch(o.onError);
     else if (!menuOpen(o.root)) {
@@ -63,7 +65,7 @@ export function attachThumbMenu(o) {
     "keydown",
     (e) => {
       const b = e.target.closest && e.target.closest("button[data-g]");
-      if (!b || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!b || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) || e.ctrlKey || e.altKey || e.metaKey || browserMenu()) return;
       e.preventDefault();
       e.stopPropagation();
       const r = b.getBoundingClientRect();

@@ -3,7 +3,7 @@
 """E2E: PowerPoint Align / Distribute and drag smart guides (#619).
 
 Drives demo/pptx-full.html on slide 2 (three card text boxes of different heights) with real
-clicks and drags. Exits nonzero on any failed check. Optional positional port, default 4561.
+clicks and drags. Exits nonzero on any failed check. Optional positional port, default OS-assigned.
 """
 import functools
 import http.server
@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
 CHROME = os.environ.get("HOST_API_CHROME") or None
@@ -276,9 +277,9 @@ def check_save(page, port):
 
 def main():
     handler = functools.partial(Handler, directory=str(SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4561
     failures = []
-    with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
+    with bind(handler, port_arg()) as server:
+        port = server.server_port
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with sync_playwright() as p:
             browser = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox", "--disable-dev-shm-usage"])

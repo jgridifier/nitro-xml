@@ -308,7 +308,7 @@ export function attach(el) {
   }
 
   el.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editing() || !el._nxGridSel) return;
+    if (e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || !e.composedPath().includes(v) || inChrome(e) || editing() || !el._nxGridSel) return;
     if (e.button !== 2) {
       // The keyboard's own contextmenu event, after our Shift+F10 handler already opened the menu, is not asked twice.
       e.preventDefault();
@@ -326,7 +326,7 @@ export function attach(el) {
     "keydown",
     (e) => {
       const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
-      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editing() || !el._nxGridSel) return;
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || inChrome(e) || editing() || !el._nxGridSel) return;
       if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
       e.preventDefault();
       e.stopPropagation();

@@ -139,20 +139,10 @@ pub fn element_is_plain(el: &Element, numbering_part_exists: bool) -> bool {
 pub fn plain_block_flags(xml: &str, numbering_part_exists: bool) -> Result<Vec<bool>, String> {
     let doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
     let body = find_body(&doc.root).ok_or("w:body not found")?;
-    Ok(body
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            Node::Element(e) if is_block(e) => {
-                Some(e.local == "p" && element_is_plain(e, numbering_part_exists))
-            }
-            _ => None,
-        })
+    Ok(crate::body_blocks::blocks(body)
+        .into_iter()
+        .map(|e| e.local == "p" && element_is_plain(e, numbering_part_exists))
         .collect())
-}
-
-fn is_block(e: &Element) -> bool {
-    e.ns.as_deref() == Some(ns::W) && (e.local == "p" || e.local == "tbl")
 }
 
 fn find_body(root: &Element) -> Option<&Element> {
@@ -210,13 +200,9 @@ impl SourceBlocks {
         }
         let doc = parse_xml_str(&host.source_document_xml).map_err(|e| e.to_string())?;
         let body = find_body(&doc.root).ok_or("w:body not found")?;
-        let nodes: Vec<Element> = body
-            .children
-            .iter()
-            .filter_map(|n| match n {
-                Node::Element(e) if is_block(e) => Some(e.clone()),
-                _ => None,
-            })
+        let nodes: Vec<Element> = crate::body_blocks::blocks(body)
+            .into_iter()
+            .cloned()
             .collect();
         let mut node_by_id = HashMap::new();
         for (i, block) in host.base_blocks.iter().zip(nodes.iter()).enumerate() {

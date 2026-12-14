@@ -38,7 +38,7 @@ use crate::warnings::{
     diagram_warnings, for_each_paragraph, image_and_bookmark_warnings, paragraph_bookmark_names,
     warnings_from, WordScan,
 };
-use crate::xml_util::{by_name_w, children_w, first_w, get_w, named_w, ElementExt};
+use crate::xml_util::{by_name_w, children_w, first_w, get_w, named_w};
 
 const PX_PER_TWIP: f64 = 96.0 / 1440.0;
 
@@ -848,16 +848,11 @@ impl<'a> ParseState<'a> {
         max_hard_page_breaks: Option<usize>,
     ) -> (Vec<Value>, BodyParseStats) {
         let field_meta = story_field_results(container);
-        let total_story = container
-            .element_children()
-            .into_iter()
-            .filter(|n| named_w(n, "p") || named_w(n, "tbl"))
-            .count();
+        // Blocks inside block-level content controls and custom XML count, in reading order (#1390).
+        let blocks = crate::body_blocks::blocks(container);
+        let total_story = blocks.len();
         self.parse_nodes_limited(
-            container
-                .element_children()
-                .into_iter()
-                .map(ParseNode::Borrowed),
+            blocks.into_iter().map(ParseNode::Borrowed),
             id_prefix,
             max_hard_page_breaks,
             None,
@@ -875,15 +870,10 @@ impl<'a> ParseState<'a> {
         // Metadata keys are addresses of existing run elements. No child buffer
         // is moved or grown during this pass, so unparsed run addresses stay valid.
         let field_meta = story_field_results(container);
-        let total_story = container
-            .element_children()
-            .into_iter()
-            .filter(|n| named_w(n, "p") || named_w(n, "tbl"))
-            .count();
-        let nodes = container.children.iter_mut().filter_map(|node| match node {
-            Node::Element(el) => Some(ParseNode::Consumed(el)),
-            Node::Text(_) => None,
-        });
+        // Blocks inside block-level content controls and custom XML count, in reading order (#1390).
+        let blocks = crate::body_blocks::blocks_mut(container);
+        let total_story = blocks.len();
+        let nodes = blocks.into_iter().map(ParseNode::Consumed);
         self.parse_nodes_limited(
             nodes,
             "",

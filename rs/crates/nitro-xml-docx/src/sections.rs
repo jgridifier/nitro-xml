@@ -8,7 +8,7 @@ use nitro_xml_opc::xml::Element;
 use crate::simple_types::{
     on_off_element, parse_on_off, parse_signed_twips, parse_twips, parse_unsigned_integer,
 };
-use crate::xml_util::{children_w, first_w, get_w, named_w, ElementExt};
+use crate::xml_util::{children_w, first_w, get_w, named_w};
 
 pub struct RawHeaderFooterRef {
     pub slot: String,
@@ -24,7 +24,7 @@ pub struct RawSection {
 pub fn parse_raw_sections(body: &Element, blocks: &[Value]) -> Vec<RawSection> {
     let mut sections = Vec::new();
     let mut position = 0usize;
-    for node in body.element_children() {
+    for node in crate::body_blocks::blocks(body) {
         if named_w(node, "p") {
             let sect_pr = first_w(first_w(Some(node), "pPr"), "sectPr");
             if let Some(sp) = sect_pr {

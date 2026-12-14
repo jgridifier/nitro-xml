@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Catches: the docx oracle input fix (#1390) unwrapping too much (a smart tag inside a hyperlink,
-// a block-level content control, which the Rust reader does not show either) or too little
-// (leaving a smart tag or inline content control for the reference to drop).
+// a content control in a table cell, which the Rust reader does not flatten either) or too little
+// (leaving a smart tag, inline content control or block-level content control for the reference to drop).
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -24,9 +24,20 @@ test('inline wrappers Word shows are unwrapped, their runs kept in place', () =>
 	expect(out).toBe('<w:p><w:r><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r><w:r><w:t>c</w:t></w:r></w:p>');
 });
 
-test('wrappers outside paragraph run content are left alone (negative control)', () => {
-	const block = '<w:sdt><w:sdtPr/><w:sdtContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:sdtContent></w:sdt>';
-	expect(unwrap(block)).toBe(block);
+test('block-level content controls and custom XML are unwrapped to their paragraphs and tables', () => {
+	const out = unwrap(
+		'<w:p><w:r><w:t>a</w:t></w:r></w:p><w:sdt><w:sdtPr><w:alias w:val="A"/></w:sdtPr><w:sdtContent>' +
+			'<w:customXml w:element="c"><w:customXmlPr/><w:p><w:r><w:t>b</w:t></w:r></w:p></w:customXml>' +
+			'<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:sdtContent><w:sdtEndPr/></w:sdt><w:sectPr/>',
+	);
+	expect(out).toBe(
+		'<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:sectPr/>',
+	);
+});
+
+test('wrappers outside paragraph runs and story blocks are left alone (negative control)', () => {
+	const inCell = '<w:tbl><w:tr><w:tc><w:sdt><w:sdtPr/><w:sdtContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>';
+	expect(unwrap(inCell)).toBe(inCell);
 	const inLink =
 		'<w:p><w:hyperlink w:anchor="a"><w:smartTag w:element="x"><w:r><w:t>y</w:t></w:r></w:smartTag></w:hyperlink></w:p>';
 	expect(unwrap(inLink)).toBe(inLink);

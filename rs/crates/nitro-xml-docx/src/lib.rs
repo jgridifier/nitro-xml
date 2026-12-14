@@ -19,6 +19,7 @@
 )]
 
 mod body;
+mod body_blocks;
 mod borders;
 mod breaks;
 mod chart_host;

@@ -234,14 +234,7 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
     let Some(body) = body(&doc.root) else {
         return true;
     };
-    let node = body
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            Node::Element(e) if element::is_body_block(e) => Some(e),
-            _ => None,
-        })
-        .nth(base_at);
+    let node = crate::body_blocks::blocks(body).into_iter().nth(base_at);
     match node {
         Some(n) if n.local == "p" => inline::collect_inline_slots(n).is_some(),
         _ => true,
@@ -283,14 +276,7 @@ pub fn table_structure_editable(host: &crate::edit::host::DocxHost, block_index:
     let Some(body) = body(&doc.root) else {
         return true;
     };
-    let node = body
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            Node::Element(e) if element::is_body_block(e) => Some(e),
-            _ => None,
-        })
-        .nth(base_at);
+    let node = crate::body_blocks::blocks(body).into_iter().nth(base_at);
     match node {
         Some(n) if n.local == "tbl" => crate::table::can_edit_table_structure_with_spans(n),
         _ => true,

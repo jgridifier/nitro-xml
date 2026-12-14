@@ -10,12 +10,13 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { repoRoot } from '../corpus.ts';
 import { upstreamDir } from '../paths.ts';
+import { officeVisibleDocx } from './office-visible.ts';
 
 /** Stage-4 styles dump (same shape as tools/model-compare/gates/ref/docx_styles_ref.ts). */
 export async function dumpDocxStylesOracle(fixturePath: string): Promise<unknown> {
 	const root = repoRoot();
 	const script = join(root, 'tools/model-compare/gates/ref/docx_styles_ref.ts');
-	const r = spawnSync('bun', [script, fixturePath], {
+	const r = spawnSync('bun', [script, officeVisibleDocx(fixturePath)], {
 		encoding: 'utf8',
 		env: { ...process.env, UPSTREAM_DIR: upstreamDir(root) },
 		maxBuffer: 32 * 1024 * 1024,
@@ -34,7 +35,7 @@ export function dumpDocxShellOracle(fixturePath: string): {
 } {
 	const root = repoRoot();
 	const script = join(root, 'tools/model-compare/gates/ref/docx_shell_ref.ts');
-	const r = spawnSync('bun', [script, fixturePath], {
+	const r = spawnSync('bun', [script, officeVisibleDocx(fixturePath)], {
 		encoding: 'utf8',
 		env: { ...process.env, UPSTREAM_DIR: upstreamDir(root) },
 		maxBuffer: 32 * 1024 * 1024,
@@ -55,7 +56,7 @@ export async function dumpDocxViewIr(fixturePath: string): Promise<unknown> {
 	const { layoutDocumentModel } = await import(`${up}/src/core/docx/layout/layout.ts`);
 	const { createFakeMeasurer } = await import(`${up}/src/core/docx/layout/measure.ts`);
 
-	const bytes = readFileSync(fixturePath);
+	const bytes = readFileSync(officeVisibleDocx(fixturePath));
 	const loaded = await loadDocx(bytes);
 	const result = layoutDocumentModel(loaded.model, createFakeMeasurer());
 	return {

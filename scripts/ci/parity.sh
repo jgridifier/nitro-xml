@@ -63,7 +63,7 @@ set +e
 bun parity/run --ci
 parity_rc=$?
 # Root-level parity unit tests only (roundtrip/ has its own package; see roundtrip.sh).
-( cd parity && bun test diff.test.ts normalize.test.ts )
+( cd parity && bun test diff.test.ts normalize.test.ts office-visible.test.ts )
 test_rc=$?
 set -e
 

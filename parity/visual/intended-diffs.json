@@ -442,6 +442,23 @@
 					"tile": 0.663
 				}
 			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-cht-charts",
+			"issue": 1183,
+			"reason": "A horizontal bar chart (barDir=\"bar\") with a minMax category axis draws its first category at the bottom and its first series lowest in each cluster, as PowerPoint and Excel do. The reference renderer draws them top-down.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:orientation, scaling (minMax runs the axis from its minimum, at the plot area's bottom edge for a vertical category axis); PowerPoint and Excel draw bar charts bottom-up",
+			"measured": "6.5081/93.6 6.5696/98.1 (mismatch %/worst tile %, DPR1 then DPR2, PR #1394 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0824,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.0831,
+					"tile": 1
+				}
+			}
 		}
 	]
 }

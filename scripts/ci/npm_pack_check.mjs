@@ -32,7 +32,7 @@ for (const entry of manifest.npm) {
   const files = new Set(pack.files.map(f => f.path));
   assert.equal(pkg.name, entry.name, `${dir} package name`);
   const allowed = entry.kind === 'core'
-    ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md|lazy\/dict\/(?:en-US(?:\.LICENSE)?\.txt|SOURCE\.json))|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
+    ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|agent\/(?:(?:index|tools|mcp)\.(?:js|d\.ts)|tools\.json)|theme\/index\.(?:js|d\.ts)|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md|lazy\/dict\/(?:en-US(?:\.LICENSE)?\.txt|SOURCE\.json))|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
     : /^(?:package\.json|README\.md|LICENSE|dist\/[\w.\/-]+\.(?:m?js|cjs|d\.ts|css))$/;
   for (const file of files) {
     // A source-shipping wrapper (Svelte compiles in the consumer's bundler) may ship src/ components only.

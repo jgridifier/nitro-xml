@@ -117,5 +117,24 @@ pub fn model_to_dump_json(model: &DocumentModel, settings: Value) -> Value {
     }
     out.insert("mediaPartNames".into(), json!(model.media_part_names));
     out.insert("warnings".into(), json!(model.warnings));
-    Value::Object(out)
+    let mut out = Value::Object(out);
+    strip_para_ids(&mut out);
+    out
+}
+
+/// `paraId` (#698) is nitro xml's stable paragraph id; the upstream model does not carry it.
+fn strip_para_ids(value: &mut Value) {
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Object(o) => {
+                if o.get("type").and_then(|t| t.as_str()) == Some("paragraph") {
+                    o.remove("paraId");
+                }
+                stack.extend(o.values_mut());
+            }
+            Value::Array(a) => stack.extend(a.iter_mut()),
+            _ => {}
+        }
+    }
 }

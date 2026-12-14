@@ -14,6 +14,7 @@ import {
   flushLayoutReadBatch,
   packLayoutReqs,
   createJournal,
+  mergeXlsx,
   applyFontSourceToHandle,
   setDefaultFontSource,
   getDefaultFontSource,
@@ -70,3 +71,14 @@ applyFontSourceToHandle({ setFontSource: () => {} }, false);
 applyFontSourceToHandle({}, false);
 
 void [fill, keyboard, applied, err, color, batch, sent, queued, measured, read, firstNode, orig, fs];
+
+// mergeXlsx (#698): typed report, and `prefer` only takes the two sides.
+void (async () => {
+  const merged = await mergeXlsx(new Uint8Array(), new ArrayBuffer(0), new Uint8Array(), { prefer: "mine" });
+  const out: Uint8Array = merged.bytes;
+  const conflicts: number = merged.report.conflictCount;
+  const where: string | undefined = merged.report.conflicts[0]?.cell;
+  void out; void conflicts; void where;
+  // @ts-expect-error prefer is "theirs" or "mine"
+  await mergeXlsx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
+})();

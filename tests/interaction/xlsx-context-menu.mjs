@@ -230,6 +230,28 @@ export async function runXlsxContextMenuChecks() {
 			[...sr.querySelectorAll('.nx-cs-dlg button')].find((b) => b.textContent === 'OK').click();
 		});
 		check(await until(page, async () => (await headerSize(page, 'col', 1)) > wBefore + 40), 'Column Width 30 did not widen column B');
+
+		// ---- contextmenu="browser": the host keeps the browser's own menu (#557) ----
+		// Catches: a host that asked for the browser's menu still getting ours, or the browser's being suppressed.
+		await page.evaluate(() => {
+			window.__ctxPrevented = [];
+			window.addEventListener('contextmenu', (e) => window.__ctxPrevented.push(e.defaultPrevented));
+			document.querySelector('nitro-xlsx').setAttribute('contextmenu', 'browser');
+		});
+		await page.mouse.click(c4.x, c4.y, { button: 'right' });
+		await page.waitForTimeout(400);
+		check(!(await menuState(page)), 'contextmenu="browser": a right-click still opened our menu');
+		check(JSON.stringify(await page.evaluate(() => window.__ctxPrevented)) === '[false]', `contextmenu="browser": the browser's menu was suppressed: ${JSON.stringify(await page.evaluate(() => window.__ctxPrevented))}`);
+		await page.keyboard.press('Escape');
+		await page.mouse.click(c4.x, c4.y);
+		await page.keyboard.press('Shift+F10');
+		await page.waitForTimeout(400);
+		check(!(await menuState(page)), 'contextmenu="browser": Shift+F10 still opened our menu');
+		await page.keyboard.press('Escape');
+		await page.evaluate(() => document.querySelector('nitro-xlsx').removeAttribute('contextmenu'));
+		m = await rightClick(c4);
+		check(!!m && m.label === 'Cell', `removing contextmenu="browser" did not bring our menu back: ${JSON.stringify(m)}`);
+		await page.keyboard.press('Escape');
 		await page.close();
 
 		// ---- a refused clipboard read says so ----

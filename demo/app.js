@@ -83,7 +83,10 @@ export async function boot(opts) {
       const sr = el.shadowRoot;
       if (!sr) continue;
       const msg = sr.querySelector(".msg");
-      if (msg && !msg.hidden && msg.textContent) return msg.textContent;
+      // The loading skeleton ("Opening…") lives in .msg too; it is not a failure, so keep waiting
+      // (a second load started straight after this one, as a test's reload does, shows it again).
+      const loading = msg && msg.querySelector('[data-state="loading"], .vw-sk');
+      if (msg && !msg.hidden && msg.textContent && !loading) return msg.textContent;
       const painted =
         sr.querySelector(".dve-print-page") ||
         sr.querySelector(".xg-root") ||

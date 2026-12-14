@@ -198,3 +198,123 @@ fn find_seq(chars: &[char], from: usize, seq: &[char]) -> Option<usize> {
     }
     None
 }
+
+/// Namespace attributes for a part's root that is written fresh around carried children.
+///
+/// `ours` are the `(prefix, uri)` pairs the writer declares (`""` is the default namespace) and
+/// `ignorable` the prefixes it marks `mc:Ignorable`. Every `xmlns:p` the source root declares
+/// for a prefix not in `ours` is added, so a carried `<x:pageMargins>` or `x14ac:` attribute
+/// still resolves, and the source's own `mc:Ignorable` prefixes are kept.
+pub fn root_namespaces(source: Option<&str>, ours: &[(&str, &str)], ignorable: &[&str]) -> String {
+    let (decls, source_ignorable) = source.map(source_root_namespaces).unwrap_or_default();
+    let mut out = String::new();
+    let mut declared: Vec<&str> = Vec::new();
+    for (prefix, uri) in ours {
+        declared.push(prefix);
+        if prefix.is_empty() {
+            out.push_str(&format!(" xmlns=\"{uri}\""));
+        } else {
+            out.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+        }
+    }
+    for (prefix, uri) in &decls {
+        if !declared.contains(&prefix.as_str()) {
+            declared.push(prefix);
+            out.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+        }
+    }
+    let mut marked: Vec<&str> = ignorable.to_vec();
+    for prefix in &source_ignorable {
+        if declared.contains(&prefix.as_str()) && !marked.contains(&prefix.as_str()) {
+            marked.push(prefix);
+        }
+    }
+    if !marked.is_empty() {
+        if !declared.contains(&"mc") {
+            out.push_str(
+                " xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"",
+            );
+        }
+        out.push_str(&format!(" mc:Ignorable=\"{}\"", marked.join(" ")));
+    }
+    out
+}
+
+/// `xmlns:p` declarations (in order) and `mc:Ignorable` prefixes on a part's root element.
+fn source_root_namespaces(xml: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let chars: Vec<char> = xml.chars().collect();
+    let mut i = 0;
+    loop {
+        while i < chars.len() && chars[i] != '<' {
+            i += 1;
+        }
+        match chars.get(i + 1) {
+            Some('?') => match find_seq(&chars, i, &['?', '>']) {
+                Some(end) => i = end,
+                None => return Default::default(),
+            },
+            Some('!') => match skip_comment_or_decl(&chars, i) {
+                Some(end) => i = end,
+                None => return Default::default(),
+            },
+            Some(_) => break,
+            None => return Default::default(),
+        }
+    }
+    let Some(end) = end_of_start_tag(&chars, i) else {
+        return Default::default();
+    };
+    let tag: String = chars[i..end].iter().collect();
+    let mut decls = Vec::new();
+    let mut ignorable = Vec::new();
+    let mut rest = tag.as_str();
+    while let Some(eq) = rest.find("=\"") {
+        let name = rest[..eq]
+            .rsplit(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        let after = &rest[eq + 2..];
+        let Some(close) = after.find('"') else { break };
+        let value = &after[..close];
+        if let Some(prefix) = name.strip_prefix("xmlns:") {
+            if !prefix.is_empty() {
+                decls.push((prefix.to_owned(), value.to_owned()));
+            }
+        } else if name.ends_with(":Ignorable") {
+            ignorable.extend(value.split_whitespace().map(str::to_owned));
+        }
+        rest = &after[close + 1..];
+    }
+    (decls, ignorable)
+}
+
+#[cfg(test)]
+mod root_namespace_tests {
+    use super::root_namespaces;
+
+    #[test]
+    fn a_prefixed_source_keeps_its_prefix_declared() {
+        // Catches: carried `<x:pageMargins>` written under a root that declares no `x`, so the
+        // saved sheet is not well-formed XML and its cells read back as nothing.
+        let src = "\u{feff}<?xml version=\"1.0\"?><x:worksheet xmlns:r=\"R\" xmlns:x=\"M\" xmlns:mc=\"MC\" mc:Ignorable=\"x14ac\" xmlns:x14ac=\"AC\"><x:sheetData/></x:worksheet>";
+        let attrs = root_namespaces(Some(src), &[("", "M"), ("r", "R")], &[]);
+        assert_eq!(
+            attrs,
+            " xmlns=\"M\" xmlns:r=\"R\" xmlns:x=\"M\" xmlns:mc=\"MC\" xmlns:x14ac=\"AC\" mc:Ignorable=\"x14ac\""
+        );
+    }
+
+    #[test]
+    fn a_plain_source_adds_nothing() {
+        // Negative control: a source with only the writer's own declarations changes nothing.
+        let src = "<worksheet xmlns=\"M\" xmlns:r=\"R\"><sheetData/></worksheet>";
+        assert_eq!(
+            root_namespaces(Some(src), &[("", "M"), ("r", "R")], &[]),
+            " xmlns=\"M\" xmlns:r=\"R\""
+        );
+        assert_eq!(
+            root_namespaces(None, &[("", "M"), ("mc", "MC")], &["x14ac"]),
+            " xmlns=\"M\" xmlns:mc=\"MC\" mc:Ignorable=\"x14ac\""
+        );
+    }
+}

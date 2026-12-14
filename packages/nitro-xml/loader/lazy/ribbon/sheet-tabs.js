@@ -197,7 +197,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu = null;
   };
   strip.addEventListener("contextmenu", (e) => {
-    if (!writable()) return;
+    if (!writable() || o.el.getAttribute("contextmenu") === "browser") return;
     e.preventDefault();
     const tab = e.target.closest("[role=tab]");
     openMenu(e.clientX, e.clientY, tab);

@@ -473,10 +473,11 @@ pub fn read_package_with_opts(
         "marginLeft": px(get_w(margins, "left"), 96.0),
     });
 
-    let (blocks, parse_stats) = ParseState {
+    let (mut blocks, parse_stats) = ParseState {
         context: Some(&drawings),
     }
     .parse_container_consuming(body, opts.max_hard_page_breaks, opts.max_blocks);
+    crate::para_ids::ensure_para_ids(&mut blocks);
     nitro_xml_opc::opc::cancel::checkpoint()?;
     let mut parse_stats = parse_stats;
     if prefix_mode && !parse_stats.body_truncated {
@@ -1002,17 +1003,19 @@ impl<'a> ParseState<'a> {
         } else {
             runs
         };
-        let mut paragraph = json!({
-            "type": "paragraph",
-            "id": id,
-            "runs": runs,
-        });
+        // Built by moving `runs` in: `json!` would serialise (deep-copy) them and drop the original.
+        let mut paragraph = crate::json_util::object([
+            ("type", Value::from("paragraph")),
+            ("id", Value::from(id)),
+            ("runs", Value::Array(runs)),
+        ]);
         if let Some(obj) = paragraph.as_object_mut() {
+            if let Some(pid) = crate::xml_util::attr_ns(node, crate::para_ids::W14, "paraId") {
+                obj.insert("paraId".into(), json!(pid));
+            }
             let direct = crate::styles::parse_direct_paragraph_formatting(props);
-            if let Some(d) = direct.as_object() {
-                for (k, v) in d {
-                    obj.insert(k.clone(), v.clone());
-                }
+            if let Value::Object(d) = direct {
+                obj.extend(d);
             }
             if let Some(style) = get_w(first_w(props, "pStyle"), "val") {
                 obj.insert("style".into(), json!(style));
@@ -1244,7 +1247,10 @@ fn resolve_slots(
         };
         slots.insert(
             ref_item.slot.clone(),
-            json!({ "blocks": blocks, "partName": path }),
+            crate::json_util::object([
+                ("blocks", Value::Array(blocks)),
+                ("partName", Value::from(path)),
+            ]),
         );
     }
     if slots.is_empty() {

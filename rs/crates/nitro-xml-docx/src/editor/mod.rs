@@ -221,6 +221,8 @@ impl DocxEditor {
     }
 
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
+        let resolved = self.session.host.resolve_para_id_arg(args)?;
+        let args = resolved.as_ref();
         let block = self.print.caret.block_index;
         let run = self.caret_run;
         // Typing and deleting inside one paragraph change that paragraph only: the undo snapshot

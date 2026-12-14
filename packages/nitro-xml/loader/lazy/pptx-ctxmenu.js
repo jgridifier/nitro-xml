@@ -132,7 +132,7 @@ export function attach(el) {
     });
 
   el.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || !el.document) return;
+    if (e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || !e.composedPath().includes(v) || inChrome(e) || !el.document) return;
     // Text being edited: the menu for it, never the browser's. A right-click outside the edited shape is the other shape's or the slide's.
     const here = editingText() && (e.button !== 2 || inEditedShape(e.clientX, e.clientY));
     e.preventDefault();
@@ -149,7 +149,7 @@ export function attach(el) {
     "keydown",
     (e) => {
       const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
-      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || !el.document) return;
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || inChrome(e) || !el.document) return;
       if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
       e.preventDefault();
       e.stopPropagation();

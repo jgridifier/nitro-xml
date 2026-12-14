@@ -309,6 +309,44 @@ impl DocxState {
         self.apply_edit_spec(spec)
     }
 
+    /// [`Self::apply_raw_edit`] and the view refresh after it, as one step. When the edited
+    /// document cannot be written (a paragraph holding content the writer does not model, such
+    /// as a hyperlink), the edit is taken back whole and refused, so later edits on the handle
+    /// work as on a fresh one (#1343).
+    pub fn apply_raw_edit_and_refresh(
+        &mut self,
+        spec: &str,
+        original: &[u8],
+    ) -> Result<OfficeEffect, String> {
+        let before = self.history_position();
+        let effect = self.apply_raw_edit(spec)?;
+        if matches!(effect, OfficeEffect::Save) {
+            return Ok(effect);
+        }
+        if let Err(err) = self.refresh_view(original) {
+            if self.history_position() != before {
+                self.take_back_last_step();
+                // The view was never replaced by the failed refresh; this only re-syncs it.
+                let _ = self.refresh_view(original);
+            }
+            return Err(err);
+        }
+        Ok(effect)
+    }
+
+    fn history_position(&self) -> Option<u64> {
+        self.edit.as_ref().map(|e| e.session.history.position())
+    }
+
+    /// Undo the newest step and forget it, so Redo cannot bring the refused edit back.
+    fn take_back_last_step(&mut self) {
+        if let Some(edit) = self.edit.as_mut() {
+            if edit.session.undo().is_ok_and(|label| label.is_some()) {
+                edit.session.history.drop_last_undone();
+            }
+        }
+    }
+
     fn apply_edit_spec(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.stamp_track_date();
         let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
@@ -2823,5 +2861,39 @@ mod tests {
             "{xml}"
         );
         assert!(!xml.contains('\u{B}') && !xml.contains('\0'));
+    }
+}
+
+#[cfg(test)]
+mod refused_edit_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_refused_paragraph_edit_does_not_poison_later_edits() {
+        // Catches: one refused setParagraphText (a paragraph holding a hyperlink) leaving its change in the model, so every later edit on the handle failed naming that paragraph (#1343).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/python-docx.docx");
+        let bytes = std::fs::read(&path).expect("python-docx.docx fixture");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let p2 = r#"{"command":"setParagraphText","blockIndex":2,"text":"X"}"#;
+        let p3 = r#"{"command":"setParagraphText","blockIndex":3,"text":"X"}"#;
+        let refused = state.apply_raw_edit_and_refresh(p2, &bytes);
+        assert!(
+            refused.is_err(),
+            "p2 holds a hyperlink and cannot be rewritten"
+        );
+        let edit = state.edit.as_ref().expect("edit");
+        assert!(
+            !edit.session.can_undo() && !edit.session.can_redo(),
+            "nothing left in history"
+        );
+        state
+            .apply_raw_edit_and_refresh(p3, &bytes)
+            .expect("p3 is plain and saves");
+        state
+            .save_bytes(&bytes)
+            .expect("the saved file keeps p2 as it was");
     }
 }

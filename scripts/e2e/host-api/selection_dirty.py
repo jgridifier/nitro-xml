@@ -3,7 +3,7 @@
 """Real-input host API checks (#561/#562); any missing capability exits nonzero.
 
 Assemble _site as described in the host-api brief, then run with pw-venv Python.
-An optional positional port defaults to 7892. No synthetic input or model edits.
+An optional positional port defaults to an OS-assigned one. No synthetic input or model edits.
 """
 import functools
 import http.server
@@ -15,6 +15,7 @@ import threading
 import xml.etree.ElementTree as ET
 import zipfile
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 ROOT = Path(__file__).resolve().parents[3]
 SITE = ROOT / "_site"
@@ -692,8 +693,8 @@ def check_selection_s1(page, fmt):
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
-    # Bind synchronously: an occupied port is a hard failure, never an unrelated server.
-    with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1]) if len(sys.argv) > 1 else 7892), handler) as server:
+    # Bind synchronously to our own server (never an unrelated one already on the port).
+    with bind(handler, port_arg()) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

@@ -27,6 +27,7 @@ const viewer = ref(null); // template ref exposes the handle: viewer.value.save(
 | `spellcheck` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `gridlines` | `"show"` or `"hide"`: Excel sheets only; `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `headings` | `"show"` or `"hide"`: Excel sheets only; `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
+| `contextMenu` | `"app"` or `"browser"`: `"browser"` keeps the browser's own right-click menu, so none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live |
 | `spellchecker` | Host `check(words, lang)` replacing the built-in en-US dictionary |
 | `commands`, `context-items`, `panes` | Extension API lists (custom ribbon buttons, right-click rows, side panes), diffed by `id`; a re-render that changes only a closure re-registers nothing. Registration errors surface as `error` |
 | `active-pane` | Id of the extension pane to show; `null` closes it |

@@ -156,3 +156,59 @@ export async function checkReopenedModel(format, expected, actual) {
     while (offset < Math.min(a.length, b.length) && a[offset] === b[offset]) offset++;
     return [{ category: 'reopen-model', detail: `saved model differs at ${offset}: expected ${a.slice(offset, offset + 140)}; got ${b.slice(offset, offset + 140)}` }];
 }
+
+const W14_NS = 'http://schemas.microsoft.com/office/word/2010/wordml';
+const MC_NS = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+
+/**
+ * Canonical document.xml with Word paragraph ids taken out: every w14:paraId
+ * attribute, and the w14 token of mc:Ignorable. The Rust writer stamps a
+ * paraId on every paragraph so ids survive a save (#698); the TS reference
+ * does not add them. Whether existing ids are kept is checked by the Rust
+ * test rs/crates/nitro-xml-docx/tests/para_ids.rs.
+ * @param {string} canonical
+ */
+export function withoutParaIds(canonical) {
+	const id = new RegExp(` \\{${W14_NS.replace(/[.\/]/g, '\\$&')}\\}paraId="[0-9A-Fa-f]{8}"`, 'g');
+	const ign = new RegExp(` \\{${MC_NS.replace(/[.\/]/g, '\\$&')}\\}Ignorable="([^"]*)"`, 'g');
+	return canonical.replace(id, '').replace(ign, (_m, list) => {
+		const kept = list.split(/\s+/).filter((t) => t && t !== 'w14');
+		return kept.length ? ` {${MC_NS}}Ignorable="${kept.join(' ')}"` : '';
+	});
+}
+
+/**
+ * True when the two packages' word/document.xml differ only by paragraph ids.
+ * @param {Uint8Array} a
+ * @param {Uint8Array} b
+ */
+export async function docxDocumentDiffersOnlyByParaIds(a, b) {
+	const read = async (bytes) => {
+		const f = (await JSZip.loadAsync(bytes)).file('word/document.xml');
+		return f ? canonicalizeXml(await f.async('string')) : null;
+	};
+	const [ca, cb] = [await read(a), await read(b)];
+	if (ca == null || cb == null || ca === cb) return false;
+	return onlyAddsParaIds(ca, cb);
+}
+
+/**
+ * True when `out` equals `ref` except for paragraph ids that `ref` lacks and
+ * the w14 token of mc:Ignorable. A paraId that `ref` has must come through
+ * unchanged, so a renumbered existing id still fails.
+ * @param {string} ref canonical XML from the reference
+ * @param {string} out canonical XML from the Rust writer
+ */
+export function onlyAddsParaIds(ref, out) {
+	const a = ref.split('><');
+	const b = out.split('><');
+	if (a.length !== b.length) return false;
+	const idOf = (tag) => tag.match(/\}paraId="([0-9A-Fa-f]{8})"/)?.[1] ?? null;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] === b[i]) continue;
+		if (withoutParaIds(a[i]) !== withoutParaIds(b[i])) return false;
+		const had = idOf(a[i]);
+		if (had !== null && had !== idOf(b[i])) return false;
+	}
+	return true;
+}

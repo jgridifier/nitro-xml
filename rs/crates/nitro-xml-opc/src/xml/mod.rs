@@ -13,6 +13,7 @@ mod parse;
 mod recover;
 mod tree;
 
+pub use decode::{decode_entities, normalize_line_endings};
 pub use error::XmlError;
 pub use namespaces::ns;
 pub use parse::{

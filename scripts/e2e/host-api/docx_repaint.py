@@ -16,7 +16,7 @@ Checks (all three must pass):
      sentinel is still present — proves the repaint did not wipe either page).
 
 Assemble _site as described in the host-api brief, then run with pw-venv Python.
-An optional positional port defaults to 7894. No synthetic input or model edits.
+An optional positional port defaults to an OS-assigned one. No synthetic input or model edits.
 """
 import functools
 import http.server
@@ -25,6 +25,7 @@ import os
 import sys
 import threading
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
 
@@ -163,8 +164,7 @@ def check_repaint(page):
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7894
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    with bind(handler, port_arg()) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

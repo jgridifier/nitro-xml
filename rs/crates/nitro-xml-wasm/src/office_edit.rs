@@ -948,6 +948,42 @@ mod tests {
     }
 
     #[test]
+    fn catches_theme_font_reference_shown_as_the_token_or_saved_as_a_face() {
+        // Catches: a theme entry of the Font list (`home.font-name=+mj-lt`) saved as the face name instead of the
+        // reference, the Font box showing `+mj-lt` instead of the theme's Headings face, or the strip not saying which
+        // reference the runs use (`data-pfontref`), so the list cannot mark its Theme Fonts entry (#1245).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        let (major, minor) = pptx.pptx.as_ref().unwrap().pres.theme_latin_faces();
+        let (major, minor) = (
+            major.expect("theme major face"),
+            minor.expect("theme minor face"),
+        );
+        select_first_shape(&mut pptx);
+        let strip = |p: &Handle| p.pptx.as_ref().unwrap().ribbon_html();
+        pptx.shell_action("cmd", "home.font-name=+mj-lt")
+            .expect("theme heading face");
+        let now = strip(&pptx);
+        assert!(now.contains(&format!("data-pfont=\"{major}\"")), "{now}");
+        assert!(now.contains("data-pfontref=\"+mj-lt\""), "{now}");
+        assert!(!now.contains("data-pfont=\"+mj-lt\""), "{now}");
+        pptx.shell_action("cmd", "home.font-name=+mn-lt")
+            .expect("theme body face");
+        let now = strip(&pptx);
+        assert!(now.contains(&format!("data-pfont=\"{minor}\"")), "{now}");
+        assert!(now.contains("data-pfontref=\"+mn-lt\""), "{now}");
+        let saved = pptx.save_document().expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("reopen");
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        assert!(xml.contains("typeface=\"+mn-lt\""), "{xml}");
+        // Negative control: a face name is shown as itself and carries no reference.
+        pptx.shell_action("cmd", "home.font-name=Verdana")
+            .expect("face");
+        let now = strip(&pptx);
+        assert!(now.contains("data-pfont=\"Verdana\""), "{now}");
+        assert!(now.contains("data-pfontref=\"\""), "{now}");
+    }
+
+    #[test]
     fn catches_thumbnail_menu_picks_landing_on_the_wrong_slide_or_missing_from_the_strip() {
         // Catches: the thumbnail menu's Layout (right-click a slide that is not the current one: `sheet`, then
         // `home.layout=<i>`) changing the slide that was current, Hide Slide not marking its slide in the strip

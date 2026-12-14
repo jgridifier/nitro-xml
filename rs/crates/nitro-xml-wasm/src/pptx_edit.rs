@@ -2721,6 +2721,15 @@ impl PptxState {
         // toggles; the ribbon's boxes read them. Absent for no text, an inherited value or a mixed selection.
         let (face, pt) =
             nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
+        // A theme font reference (`+mj-lt`, `+mn-lt`) shows as the theme's face, as PowerPoint's box does; the
+        // reference rides along (`data-pfontref`) so the Font list marks its Theme Fonts entry (#1245).
+        let (face, face_ref) = match face {
+            Some(f) if f.trim().starts_with('+') => (
+                self.pres.theme_reference_face(&f),
+                Some(f.trim().to_ascii_lowercase()),
+            ),
+            other => (other, None),
+        };
         // The Line Spacing menu's check: the paragraphs the caret or selection touches while text is edited, else the
         // whole shape.
         let spacing = nitro_xml_pptx::editor::shape_line_spacing_state(
@@ -2782,7 +2791,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -2794,7 +2803,8 @@ impl PptxState {
             esc(&layouts),
             fmt_in(size.height_in),
             fmt_in(size.width_in),
-            fmt_deg(size.rotation)
+            fmt_deg(size.rotation),
+            esc(face_ref.as_deref().unwrap_or(""))
         )
     }
 }

@@ -207,11 +207,25 @@ try {
 		return [...el.querySelectorAll('*')].some((n) => n.textContent && getComputedStyle(n).fontFamily.includes('Georgia'));
 	}, null, { timeout: TIMEOUT, polling: 'raf' }).catch(() => failures.push('the selected text is not drawn in Georgia after the pick'));
 
-	// A theme entry: the engine's font command stores the face name (it does not resolve a +mj-lt reference in an edited run).
+	// A theme entry stores the theme reference, as PowerPoint does (#1245): the text follows a later theme change. The box
+	// shows the theme's face, the text is drawn in it, and the Headings entry is the current one when the list reopens.
 	await page.locator(`${FONT.replace('"]', '-options"]')}`).click();
 	await page.waitForFunction((s) => !document.querySelector(s).hidden && document.querySelectorAll(`${s} button[role=menuitem]`).length > 0, FONT_LIST, { timeout: TIMEOUT, polling: 'raf' });
 	await page.locator(`${FONT_LIST} [aria-label="${major} (Headings)"]`).click();
-	await waitState(page, 'theme pick', () => slideXml(page), (x) => new RegExp(`<a:latin typeface="${major}"`).test(spOf(x, SUB)));
+	await waitState(page, 'theme pick', () => slideXml(page), (x) => /<a:latin typeface="\+mj-lt"/.test(spOf(x, SUB)));
+	await page.waitForFunction(([i, m]) => document.querySelector(i).value === m, [FONT, major], { timeout: TIMEOUT, polling: 'raf' }).catch(async () => {
+		failures.push(`the Font box shows "${await page.locator(FONT).inputValue()}" after the Headings pick, not "${major}"`);
+	});
+	await page.waitForFunction((m) => {
+		const sr = document.querySelector('nitro-pptx').shadowRoot;
+		const el = [...sr.querySelectorAll('[data-pptx-element]')][1];
+		return [...el.querySelectorAll('*')].some((n) => n.textContent && getComputedStyle(n).fontFamily.includes(m));
+	}, major, { timeout: TIMEOUT, polling: 'raf' }).catch(() => failures.push(`the selected text is not drawn in ${major} after the Headings pick`));
+	await page.locator(`${FONT.replace('"]', '-options"]')}`).click();
+	await page.waitForFunction((s) => !document.querySelector(s).hidden && document.querySelectorAll(`${s} button[role=menuitem]`).length > 0, FONT_LIST, { timeout: TIMEOUT, polling: 'raf' });
+	const currentEntries = await page.locator(`${FONT_LIST} button[data-current]`).evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label')));
+	check(JSON.stringify(currentEntries) === JSON.stringify([`${major} (Headings)`]), `the current entries after the Headings pick are ${JSON.stringify(currentEntries)}, not only "${major} (Headings)"`);
+	await page.keyboard.press('Escape');
 
 	check((await page.evaluate(() => window.__errors)).length === 0, `errors were raised: ${await page.evaluate(() => window.__errors.join('; '))}`);
 	await context.close();

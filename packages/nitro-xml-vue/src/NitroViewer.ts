@@ -179,6 +179,8 @@ export const NitroViewer = defineComponent({
     gridlines: { type: String as PropType<"show" | "hide">, default: undefined },
     // Excel sheets: "hide" paints no row/column headings, "show" forces them on; unset follows each sheet's View setting. View-only.
     headings: { type: String as PropType<"show" | "hide">, default: undefined },
+    // "browser" keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default "app".
+    contextMenu: { type: String as PropType<"app" | "browser">, default: undefined },
     commands: Array as PropType<CmdDef[]>,
     contextItems: Array as PropType<CtxDef[]>,
     panes: Array as PropType<PaneDef[]>,
@@ -259,6 +261,7 @@ export const NitroViewer = defineComponent({
         if (props.spellchecker) node.spellchecker = props.spellchecker;
         if (props.gridlines === "show" || props.gridlines === "hide") node.setAttribute("gridlines", props.gridlines);
         if (props.headings === "show" || props.headings === "hide") node.setAttribute("headings", props.headings);
+        if (props.contextMenu === "browser") node.setAttribute("contextmenu", "browser");
         node.style.height = "100%";
         node.style.minHeight = "320px";
         node.addEventListener("nitro-load", () => emit("load", node));
@@ -323,6 +326,11 @@ export const NitroViewer = defineComponent({
       if (!el) return;
       if (v === "show" || v === "hide") el.setAttribute("headings", v);
       else el.removeAttribute("headings");
+    });
+    watch(() => props.contextMenu, (v) => {
+      if (!el) return;
+      if (v === "browser") el.setAttribute("contextmenu", "browser");
+      else el.removeAttribute("contextmenu");
     });
     watch(() => props.spellchecker, (v) => {
       if (!el) return;

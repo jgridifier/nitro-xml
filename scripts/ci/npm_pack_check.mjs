@@ -63,7 +63,8 @@ for (const entry of manifest.npm) {
   assert.equal(pack.version, pkg.version, `${dir} packed version differs from package.json`);
   if (entry.kind === 'core') {
     for (const file of ['NOTICE', 'LICENSE-THIRD-PARTY', 'pkg/nitro_xml_wasm_bg.wasm']) assert.ok(files.has(file), file);
-    assert.ok(pack.unpackedSize < 15 * 1024 * 1024, 'Unexpected package growth (pack sanity check, not loader budget)');
+    // 20 MiB (Jared, Dec 14): main sat 17 KB under the old 15 MiB with the WASM at about 12 MB; bundle-budget is the size gate.
+    assert.ok(pack.unpackedSize < 20 * 1024 * 1024, 'Unexpected package growth (pack sanity check, not loader budget)');
   } else {
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies'])
       for (const [dep, range] of Object.entries(pkg[field] || {}))

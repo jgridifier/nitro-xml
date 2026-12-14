@@ -186,6 +186,11 @@ Chrome typography uses the system font stack (`--nx-font-sans`) and a 4-step typ
 
 Icons share one `24×24` stroke set (`loader/lazy/ribbon/icons.js`, re-exported by `loader/lazy/embedded/icons.js`) rendered with `1.5px` `non-scaling-stroke` round caps/joins across four grid-aligned sizes: `12px` (chevrons/carets), `16px` (compact ribbon, QAT, search, status bar, menu items), `20px` (title bar, File menu, embedded toolbar), and `24px` (large ribbon buttons).
 
+## Fonts in the document
+
+The theme sets the frame's own font. Which fonts the document's text can use, and what each font name draws with,
+is in [fonts.md](fonts.md).
+
 ## Rules for contributors
 
 1. No literal chrome colours, fonts, off-scale font sizes or radii in `loader/lazy/ribbon/style.js`, `embedded/style.js`, `dialog.rs`, `menu.rs` or `formula_bar.rs`; read `--nx-*` tokens (with fallbacks equal to the Office look).

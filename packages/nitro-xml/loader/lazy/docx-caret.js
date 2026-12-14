@@ -27,6 +27,8 @@ const CHAR_TOGGLES = new Set([
 ]);
 /** Paragraph styles (gallery tiles and the fixed buttons) apply to every selected paragraph (#928). */
 const isStyleCmd = (id) => /^home\.style-(apply=|normal$|title$|heading-[123]$)/.test(id);
+// A font picked by name (the Font box or its list) goes on the selected characters too.
+const isFontCmd = (id) => typeof id === "string" && id.startsWith("home.font-name=");
 
 export function attach(el) {
   if (el._nxc) return;
@@ -1032,7 +1034,7 @@ export function attach(el) {
     if (op === "cmd" && editable()) preReplaceState = null;
     // Character toggles format only the selected characters, and the selection stays (#523);
     // a paragraph style goes to every paragraph the selection touches (#928).
-    if (op === "cmd" && editable() && (CHAR_TOGGLES.has(arg) || isStyleCmd(arg))) {
+    if (op === "cmd" && editable() && (CHAR_TOGGLES.has(arg) || isStyleCmd(arg) || isFontCmd(arg))) {
       const sa = selArg();
       if (sa) {
         const fr = await origAction("docx-sel-format", `${arg}|${sa}`);

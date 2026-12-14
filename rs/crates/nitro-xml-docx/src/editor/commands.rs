@@ -856,11 +856,18 @@ impl DocxCommandSurface {
                         let run = runs.get(caret_run).ok_or_else(|| EditError::Other {
                             message: "run missing".into(),
                         })?;
+                        // `{fontFamily}` names the font (the Font box, `home.font-name=<name>`).
+                        // A bare press keeps the old two-font switch for hosts that call it so.
+                        let named = args
+                            .get("fontFamily")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
                         let current = run.get("fontFamily").and_then(|v| v.as_str()).unwrap_or("");
-                        let next = if current == "Georgia" {
-                            "Calibri"
-                        } else {
-                            "Georgia"
+                        let next = match named {
+                            Some(name) => name,
+                            None if current == "Georgia" => "Calibri",
+                            None => "Georgia",
                         };
                         let mut patch = serde_json::Map::new();
                         patch.insert("fontFamily".into(), json!(next));

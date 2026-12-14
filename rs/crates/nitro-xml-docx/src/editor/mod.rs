@@ -212,6 +212,16 @@ impl DocxEditor {
             .to_owned()
     }
 
+    /// The font name the caret's run shows, for the Font box; empty when the file names none.
+    pub fn caret_font_family(&self) -> String {
+        crate::edit::format::effective_run_font_family(
+            &self.session.host,
+            self.print.caret.block_index,
+            self.caret_run,
+        )
+        .unwrap_or_default()
+    }
+
     pub fn ribbon_html(&self) -> String {
         format!(
             "{}{}",

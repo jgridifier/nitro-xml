@@ -30,6 +30,7 @@ import { attachTableGallery } from "./table-gallery.js";
 import { attachShapeGallery } from "./shape-gallery.js";
 import { attachTablePicker } from "./table-picker.js";
 import { attachFontList } from "./font-list.js";
+import { fontNamesFor } from "../font-names.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { attachKeyTips } from "./keytips.js";
 import { cmdReader, ready } from "../cmd-state.js";
@@ -276,7 +277,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   let rail = null; // the rail's multi-selection (thumb-select.js), once the rail exists
   const fontBoxes =
-    (o.format === "pptx" || o.format === "xlsx") && edit && full
+    (o.format === "pptx" || o.format === "xlsx" || o.format === "docx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
   // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
@@ -763,7 +764,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
-      if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it.box === "font" ? fontMenu(it) : it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
       if (it.cp) return void toggleCommentsPane();
@@ -832,6 +833,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   document.addEventListener("pointerdown", (e) => menuEl && !menuEl.hidden && !e.composedPath().some((n) => n === menuEl || n === $(".file")) && menu(false));
   // Dropdown (number format): one popup, filled from the control's own entries.
   const dm = $(".dm");
+  // The Font box's list: the element's names (`fontNames`, font-names.js) as the list opens, so a host can change them
+  // while the document is open. Each entry is a key like any other control's, so a press runs `home.font-name=<name>`.
+  function fontMenu(it) {
+    const m = fontNamesFor(o.el).map((v, i) => {
+      const y = { c: `home.font-name=${v}`, i: it.i, l: v, t: `${it.t}: ${v}`, tx: 1, k: `${it.k}:f:${i}` };
+      byKey.set(y.k, y);
+      return y;
+    });
+    return m.length ? { ...it, m } : it;
+  }
   function dropdown(open, focus, btn, it) {
     if (!dm) return;
     if (!open) {

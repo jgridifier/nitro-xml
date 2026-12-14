@@ -277,3 +277,16 @@ async function themeApi(p: NitroPptxElement) {
   void [tokens, bad];
 }
 void themeApi;
+
+// Fonts by name: name mappings sit in `fonts`, the pickers' names in `fontNames` or setDefaultFontNames().
+import { setDefaultFontNames, DEFAULT_FONT_NAMES } from "../../theme/index.js";
+function fontNamesApi(d: NitroDocxElement) {
+  d.fonts = [{ family: "Inter", url: "/i.woff2" }, { family: "Calibri", use: "Inter" }, { family: "Cambria", use: ["Caladea", "Georgia"] }];
+  d.fontNames = ["Inter", "Arial"];
+  d.fontNames = (defaults) => ["Inter", ...defaults];
+  setDefaultFontNames([...DEFAULT_FONT_NAMES, "Inter"]);
+  setDefaultFontNames(null);
+  // @ts-expect-error a mapping names the font to use
+  d.fonts = [{ family: "Calibri", use: 3 }];
+}
+void fontNamesApi;

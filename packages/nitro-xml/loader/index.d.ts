@@ -15,10 +15,25 @@ export function extensionOf(name: string): string;
 export function isSupportedExtension(name: string): boolean;
 export function viewerOpenErrorMessage(err: unknown): string;
 
-/** An explicit font entry: a font file/source URL with family metadata, or a stylesheet URL string. */
+/** An explicit font entry: a font file/source URL with family metadata, a stylesheet URL string, or a name mapping. */
 export type FontEntry =
   | { family: string; url: string; weight?: string; style?: string }
+  | FontMapping
   | string;
+
+/**
+ * Draw the font a document names (`family`, e.g. "Calibri") with another font (`use`). `use` is a family or a list
+ * tried in order: another entry of the same `fonts` list with that family (all its weights), a web font from
+ * `fontSource` when it is set to a CSS2 URL (Google's `https://fonts.googleapis.com/css2` or a mirror), else a font
+ * installed on the device. Applies to drawing and measuring in Word, Excel and PowerPoint, from the next load.
+ */
+export interface FontMapping {
+  family: string;
+  use: string | string[];
+}
+
+/** The names the font pickers list: an array replaces the list; a function gets the default list and returns one. */
+export type FontNames = string[] | ((defaults: string[]) => string[]);
 
 /** Initialized WASM core; hosts usually only await readiness. */
 export interface NitroCore {
@@ -1098,6 +1113,9 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** The names the font pickers list (Word and Excel's Font box, PowerPoint's All Fonts, Excel's Format Cells);
+   * overrides setDefaultFontNames() from "nitro-xml/theme". Unset: the default list plus every family in `fonts`. Read as a list opens. */
+  fontNames: FontNames | null;
   /** Safety limits for opening untrusted files; unset keys keep the documented defaults
    * (docs/security/hostile-files.md). Set before loadBuffer / loadFile / loadUrl. An unknown key rejects the load
    * with code `invalid_limits`. Example: `{ maxParts: 5000, maxCfBlocks: 10000 }`. */

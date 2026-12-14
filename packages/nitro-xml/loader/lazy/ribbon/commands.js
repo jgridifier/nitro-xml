@@ -14,6 +14,7 @@
 //   i icon · l label · t tooltip · o op · a op arg · x op sent while pressed · p toggle · n tab step
 //   nf Number format box: its face shows the active cell's format category · c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
 //   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style · gal: named style-gallery tile (label shown, previewed in that style)
+import { DEFAULT_FONT_NAMES } from "../font-names.js";
 const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
 const nav = (unit) => ({
@@ -41,8 +42,8 @@ const shapesMenu = (l) => ({ ...menu("shape", l, [], l), c: "insert.shape", shg:
  * keeps the face command. The frame draws the two as one block (`split-main` over `split-arrow`).
  */
 const splitBig = (id, l, items) => ({ i: "chevDown", l, tid: `${id}-options`, o: `${id}-options`, t: `${l} options`, m: items, cls: "split-arrow" });
-/** The names the font box lists (the same set the Format Cells font tab offers). */
-const FONT_NAMES = ["Calibri", "Arial", "Times New Roman", "Courier New", "Verdana", "Georgia", "Cambria", "Tahoma", "Segoe UI", "Consolas"];
+/** The names the font box lists when the host sets none (`fontNames`, font-names.js replaces them as the list opens). */
+const FONT_NAMES = DEFAULT_FONT_NAMES;
 /** PowerPoint's size list, in points. */
 const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
 /** An editable box with a list: the box types a value, the list picks one; both send `<command>=<value>`. */
@@ -181,7 +182,7 @@ const wordFont = {
   g: "Font",
   rows: [
     [
-      it("home.font-name", "font", "Font", "Set the font name"),
+      fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
       it("home.font-size", "fontSize", "Font size", "Set the font size"),
       it("home.grow-font", "grow", "Grow font", "Increase the font size"),
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),

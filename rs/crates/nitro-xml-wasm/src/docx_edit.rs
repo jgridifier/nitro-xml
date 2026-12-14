@@ -127,6 +127,18 @@ impl DocxState {
                 .map_err(edit_err)?;
             return Ok(OfficeEffect::Applied);
         }
+        // The Font box and its list: `home.font-name=<name>` sets that font on the caret's run.
+        if let Some(name) = id.strip_prefix("home.font-name=") {
+            let name = font_name_arg(name)?;
+            let args = serde_json::json!({ "fontFamily": name });
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            edit.dispatch_command("font-name", &args)
+                .map_err(edit_err)?;
+            return Ok(OfficeEffect::Applied);
+        }
         if let Some(op) = id.strip_prefix("tablelayout.") {
             return self.table_layout_command(op);
         }
@@ -1096,12 +1108,20 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
-        let key = match canonical_command(cmd) {
-            "bold" => "bold",
-            "italic" => "italic",
-            "underline" => "underline",
-            "strike" => "strike",
-            _ => return None,
+        // A named font (`home.font-name=<name>`) is set on the selection, not toggled.
+        let font = match cmd.strip_prefix("home.font-name=") {
+            Some(name) => Some(font_name_arg(name).ok()?),
+            None => None,
+        };
+        let key = match font {
+            Some(_) => "fontFamily",
+            None => match canonical_command(cmd) {
+                "bold" => "bold",
+                "italic" => "italic",
+                "underline" => "underline",
+                "strike" => "strike",
+                _ => return None,
+            },
         };
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
@@ -1119,42 +1139,52 @@ impl DocxState {
             return None; // a selection ending in a table cell: not modelled
         }
         edit.session
-            .batch(format!("toggle {key}"), |host: &mut DocxHost| {
-                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
-                let mut slices = Vec::new();
-                let last = if bi_from == bi_to {
-                    bi_to
-                } else {
-                    bi_to.min(host.blocks.len().saturating_sub(1))
-                };
-                for bi in bi_from..=last {
-                    let Some(block) = host.block_at(bi) else {
-                        continue;
+            .batch(
+                match &font {
+                    Some(name) => format!("font {name}"),
+                    None => format!("toggle {key}"),
+                },
+                |host: &mut DocxHost| {
+                    // Slice of each paragraph inside the selection (non-paragraphs are skipped).
+                    let mut slices = Vec::new();
+                    let last = if bi_from == bi_to {
+                        bi_to
+                    } else {
+                        bi_to.min(host.blocks.len().saturating_sub(1))
                     };
-                    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
-                        continue;
+                    for bi in bi_from..=last {
+                        let Some(block) = host.block_at(bi) else {
+                            continue;
+                        };
+                        if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+                            continue;
+                        }
+                        let len = paragraph_text(block).len();
+                        let a = if bi == bi_from { off_from.min(len) } else { 0 };
+                        let b = if bi == bi_to { off_to.min(len) } else { len };
+                        if a < b {
+                            slices.push((bi, a, b));
+                        }
                     }
-                    let len = paragraph_text(block).len();
-                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
-                    let b = if bi == bi_to { off_to.min(len) } else { len };
-                    if a < b {
-                        slices.push((bi, a, b));
+                    let mut patch = serde_json::Map::new();
+                    if let Some(name) = &font {
+                        patch.insert(key.into(), serde_json::json!(name));
+                    } else {
+                        // Word: if the whole selection already has it, turn it off; otherwise on.
+                        let on = !slices
+                            .iter()
+                            .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
+                        patch.insert(key.into(), serde_json::json!(on));
                     }
-                }
-                // Word: if the whole selection already has it, turn it off; otherwise on.
-                let on = !slices
-                    .iter()
-                    .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
-                let mut patch = serde_json::Map::new();
-                patch.insert(key.into(), serde_json::json!(on));
-                if key == "underline" {
-                    patch.insert("underlineStyle".into(), serde_json::json!(""));
-                }
-                for (bi, a, b) in slices {
-                    format_text_range(host, bi, a, b, &patch)?;
-                }
-                Ok(())
-            })
+                    if key == "underline" {
+                        patch.insert("underlineStyle".into(), serde_json::json!(""));
+                    }
+                    for (bi, a, b) in slices {
+                        format_text_range(host, bi, a, b, &patch)?;
+                    }
+                    Ok(())
+                },
+            )
             .ok()?;
         self.caret_json()
     }
@@ -1865,11 +1895,26 @@ impl DocxState {
         );
         // The caret paragraph's style rides the same chrome refresh as the toggles above; the
         // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
+        // The Font box shows the caret run's font from here (`data-pfont`, as PowerPoint and Excel do).
         format!(
-            "{strip}<span hidden data-pstyle=\"{}\"></span>",
-            esc(&edit.caret_style_id())
+            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\"></span>",
+            esc(&edit.caret_style_id()),
+            esc(&edit.caret_font_family())
         )
     }
+}
+
+/// The font name after `home.font-name=`: trimmed, not empty, at most 64 characters, and with
+/// no control characters (Word's own box takes any name the user types).
+fn font_name_arg(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("font_name_empty: name a font, for example home.font-name=Arial".into());
+    }
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(format!("font_name_invalid: \"{name}\" is not a font name"));
+    }
+    Ok(name.to_string())
 }
 
 /// Chrome and shortcut ids (`home.bold`) share the xlsx table. The docx editor
@@ -2324,6 +2369,51 @@ mod tests {
             .unwrap()
             .iter()
             .any(|r| r["bold"].as_bool() == Some(true)));
+    }
+
+    #[test]
+    fn a_font_picked_by_name_goes_on_the_selection_and_saves() {
+        // Catches: Word's Font command ignoring the name it was given (it only switched between
+        // Georgia and Calibri), so a font picked from the box or the list never reached the text.
+        let (bytes, mut state) = paged_state();
+        let bid = state.edit.as_ref().unwrap().session.host.blocks[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let n = para_texts(&state)[0].chars().count();
+        assert!(n > 4, "the first paragraph has text");
+        let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
+        assert!(state
+            .format_range("home.font-name=Courier New", a, b)
+            .is_some());
+        assert_eq!(done_len(&state), 1, "one undo step");
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        let runs = runs.as_array().unwrap();
+        assert_eq!(runs[0]["fontFamily"], "Courier New", "{runs:?}");
+        assert_eq!(runs[0]["text"].as_str().unwrap().chars().count(), 4);
+        assert!(
+            runs[1..].iter().all(|r| r["fontFamily"] != "Courier New"),
+            "only the selection changes: {runs:?}"
+        );
+        // The caret's run (no selection) takes a name too, and the Font box reports it.
+        state.set_caret(0, 0);
+        state
+            .dispatch_chrome("home.font-name=Segoe UI")
+            .expect("named font on the caret run");
+        let html = state.ribbon_html();
+        assert!(html.contains("data-pfont=\"Segoe UI\""), "{html}");
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(
+            xml.contains("w:ascii=\"Segoe UI\""),
+            "the name is saved: {xml}"
+        );
+        // An empty name is refused and changes nothing.
+        let before = done_len(&state);
+        assert!(state.dispatch_chrome("home.font-name=  ").is_err());
+        assert!(state.format_range("home.font-name=", a, b).is_none());
+        assert_eq!(done_len(&state), before);
     }
 
     #[test]

@@ -72,3 +72,12 @@ export function resolveTheme(theme: NitroTheme | string | null | undefined): { n
 export const THEMES: Record<NitroThemePreset, Record<string, string>>;
 /** Every documented token name, without the `--nx-` prefix. */
 export const TOKENS: string[];
+
+/** The ten names Word's and Excel's Font box lists when nothing else is set. */
+export const DEFAULT_FONT_NAMES: readonly string[];
+/**
+ * The names every element's font pickers list (Font box, its list, PowerPoint's All Fonts, Excel's Format Cells) when
+ * the element sets no `fontNames`. An array replaces the list; a function gets the default list and returns one;
+ * `null` puts the default back. See docs/fonts.md.
+ */
+export function setDefaultFontNames(names: string[] | ((defaults: string[]) => string[]) | null): void;

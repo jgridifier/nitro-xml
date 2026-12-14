@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-docx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "indexmap",
  "nitro-xml-opc",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-opc"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "indexmap",
  "memchr",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-pptx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "indexmap",
  "nitro-xml-opc",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-render"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "nitro-xml-opc",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-xlsx"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "js-sys",
  "libc",

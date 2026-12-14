@@ -259,6 +259,11 @@ export function applyDocxOp(model, op) {
 				Object.assign(model, rejectAllRevisions(model));
 				return 'rejectAllRevisions';
 			}
+			case 'setTrackRevisions': {
+				// Word's Track Changes setting (w:trackRevisions, #1073); save.ts writes it.
+				model.trackChanges = op.on === true;
+				return `setTrackRevisions ${op.on === true}`;
+			}
 			case 'addComment': {
 				const block = model.blocks[op.blockIndex];
 				if (!block || block.type !== 'paragraph') {

@@ -1,6 +1,59 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## 0.5.0 — 2026-12-14
+
+Everything merged since `v0.4.0` (172 commits). No breaking API changes. Packages versioned 0.5.0
+together: `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/node`, `@nitro-xml/vue`,
+`@nitro-xml/angular`, `@nitro-xml/svelte`, and `nitro-xml` on PyPI (not yet published there).
+`@nitro-xml/server` stays in the publish manifest with no package in the tree yet.
+
+- **Co-editing with shared storage** (#698, `docs/co-editing.md`): Excel three-way merge
+  (`mergeXlsx`, `nitro_xml.merge_xlsx`) covering cells, added sheets, defined names and
+  validations; a version tag with `saveVersion` and `mergeRemote`; the `nitro-conflict` event;
+  Word paragraph ids that survive a save, `applyEdit` by paragraph id, and `getEditList` /
+  host edits so an app, an agent and a colleague can work on the same file.
+- **Speed**: docx incremental relayout and per-page paint on the edit path (#1052) and runs,
+  paragraphs and rows moved into the model instead of deep-copied (#1362); pptx rebuilds only the
+  slides an edit changed (#1019), folds piled-up keystrokes (#1014) and reads each layout, master
+  and shared picture once (#1354); xlsx incremental cell-edit commit on large workbooks (#1055)
+  and shared strings read without a DOM (#1364); OPC skips the second XML pass on well-formed
+  parts (#1345); the unsaved flag reads the undo position instead of serialising (#1070).
+- **Opens more files**: repair on open (open what can be read, say what could not, save a valid
+  file, #1029); Strict Open XML read as Transitional (#1363); xlsx parts written with an `x:`
+  prefix (#1368); part cap raised from 10,000 to 50,000 (#1361); PivotTables shown read-only
+  (#1054); chart sheets render as their chart (#1117).
+- **PDF export**: print-accurate PDF and headless `toPdf` in `@nitro-xml/node` (#1035).
+- **Excel**: Format Cells (Ctrl+1) with Number, Alignment, Font, Fill, Border, Protection and
+  Special tabs; Name Box, named ranges, Go To and Go To Special; formula entry as Excel does it
+  (range colours, point mode, F4 reference cycling, Formulas tab, Insert Function); cut and paste
+  moves cells and the references to them; fill handle series, Auto Fill Options and Fill >
+  Series; Format as Table (Ctrl+T, gallery, header filter menus, Convert to Range); notes you can
+  add, edit, delete and save; Page Layout tab with print titles; Data Validation editor; error
+  checking smart tag; Excel's Conditional Formatting menu; Paste Options and copy that keeps
+  formatting; charts with data labels, stacked and percent-stacked bars, axis options, values
+  drawn from cells when the cache is missing, following edited cells, plus chart handles and
+  nudging.
+- **PowerPoint**: tables behave like PowerPoint tables (cell editing, Merge and Split Cells,
+  bullets in cells, Table Layout tab); Insert Picture (picker, paste, drop); lines and arrows with
+  arrowheads; Shapes gallery and a font list with theme faces and previews; New Slide and Layout
+  galleries from the deck's own layouts; colour pickers for font, fill and outline; multi-shape
+  styling, Rotate/Flip, snapping, Ctrl+drag copy and a contextual Shape Format tab; text
+  highlight, character spacing and Change Case; caret moves by visual line and by word.
+- **Word**: Track Changes saved as `w:trackRevisions`; a paragraph style applies to every
+  selected paragraph (#928); fields, symbols, note references and hyperlinks kept when an edited
+  paragraph is saved (#1378); Home and End land where Word puts them on wrapped lines (#1044); an
+  edit the writer cannot save is taken back so later edits still work (#1343).
+- **Ribbon**: Alt KeyTips on the Excel and PowerPoint ribbons; PowerPoint uses the Office look by
+  default; Excel Home fits laptop widths; pressed state for alignment, sub/superscript and lists.
+- **Host API and wrappers**: Extension API wrappers and examples for React, Vue, Svelte and
+  Angular (#1050); `contextmenu="browser"` keeps the browser's own right-click menu (#1350);
+  `applyStyle` accepts `{ bold: true }` style patches as documented (#1353); real type signatures
+  for the loader's public exports (#1334); loader failures are reported instead of swallowed
+  (#1128, #1130, #1166).
+- **Quality gates** (CI only): headless size-tier scoreboard race, axe node-count ratchet, save
+  latency in the WASM-vs-TS perf comparison, sharded and visibly retried selection-parity stages.
+
 ## 0.4.0 — 2026-12-07
 
 **0.3.0 was tagged (Dec 3, `v0.3.0`) but never published to npm, crates.io or PyPI, and has no

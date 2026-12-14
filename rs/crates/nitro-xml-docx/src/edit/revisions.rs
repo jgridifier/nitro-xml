@@ -686,6 +686,24 @@ pub fn register_revision_commands(registry: &mut CommandRegistry) {
             Ok(cs)
         }),
     );
+    // Word's Review > Track Changes setting, saved as `w:trackRevisions` (#1073). It only sets
+    // what the file saves; the editor's tracking mode needs an author and a clock, so the
+    // wasm layer turns that on. Like Word, the toggle is not an undo step.
+    registry.register(
+        Command::stub("setTrackRevisions", "setTrackRevisions").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let on = args
+                .get("on")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| EditError::Other {
+                    message: "setTrackRevisions missing on".into(),
+                })?;
+            h.track_revisions = Some(on);
+            let mut cs = ChangeSet::new(ChangeKind::Other, format!("setTrackRevisions {on}"));
+            cs.dirty_parts = vec!["word/settings.xml".into()];
+            Ok(cs)
+        }),
+    );
 }
 
 #[cfg(test)]

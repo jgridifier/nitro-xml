@@ -553,11 +553,10 @@ pub fn change_case(
         let n = seg.text.chars().count();
         seg.text = recased[starts[i]..starts[i] + n].iter().collect();
     }
-    el.text = Some(if el.text_segments.iter().any(|s| s.field.is_some()) {
-        super::shapes::stored_text_of(&el.text_segments)
-    } else {
-        super::shapes::flat_text_of(&el.text_segments)
-    });
+    el.text = Some(super::shapes::summary_text_of(
+        &el.text_segments,
+        &el.level_bullet_info,
+    ));
     Ok(())
 }
 

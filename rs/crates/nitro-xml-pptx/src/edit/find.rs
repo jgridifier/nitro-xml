@@ -228,7 +228,6 @@ pub fn replace_text(
             } else {
                 remap_text_to_segments(&next, &el.text_segments, el.text_style.as_ref())
             };
-            let _ = (has_field, next);
             el.text = Some(summary_text_of(&el.text_segments, &el.level_bullet_info));
             total += ranges.len();
             changed = true;

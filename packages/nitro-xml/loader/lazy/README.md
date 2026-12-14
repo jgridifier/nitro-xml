@@ -11,7 +11,7 @@ same way it skips `loader/test/`.
 | `outline-worker.js` | Worker `take-frame` / `outline-results` when `handle.outlineCount > 0`. |
 | `glyph-outline.js` | A paint frame queues `OutlineBatch` probes (WordArt envelope warp). Host dynamic-`import()`s this only if `outlineCount > 0`. |
 | `journal.js` | Editable `WorkerDocument.open` (`readonly: false`) and package `createJournal` import — crash-recovery op journal (#62 / #30), not on the readonly viewer path. |
-| `merge.js` | Package `mergeXlsx` / `mergeDocx` imports: three-way merge of two edited copies of a workbook or Word document (#698). Runs where it is called; nothing loads it on open. |
+| `merge.js` | Package `mergeXlsx` / `mergeDocx` / `mergePptx` imports: three-way merge of two edited copies of a workbook, Word document or deck (#698). Runs where it is called; nothing loads it on open. |
 | `cosave.js` | First `saveVersion` / `mergeRemote` on an element: save to shared storage with a version tag, `nitro-conflict`, merge the newer copy (#698, `docs/co-editing.md`). |
 | `ribbon/*.js` | Demo host dynamic-`import()`s `mountOffice` (title bar, ribbon tabs, slide pane, status bar, drop zone) around an element; uses only `shellAction`. See `docs/ux-revision.md`. |
 | `ribbon/commands.js`, `dirty.js`, `thumbs.js` | Same host import: per-format ribbon manifest (only engine-mapped command ids), unsaved-changes tracking for writable xlsx, lazy slide thumbnails for pptx. |

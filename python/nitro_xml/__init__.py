@@ -5,9 +5,10 @@ import json as _json
 
 from nitro_xml._native import Document, NitroError, RowIter, open_bytes, open_path
 from nitro_xml._native import merge_docx as _merge_docx
+from nitro_xml._native import merge_pptx as _merge_pptx
 from nitro_xml._native import merge_xlsx as _merge_xlsx
 
-__all__ = ["Document", "NitroError", "RowIter", "merge_docx", "merge_xlsx", "open_bytes", "open_path"]
+__all__ = ["Document", "NitroError", "RowIter", "merge_docx", "merge_pptx", "merge_xlsx", "open_bytes", "open_path"]
 
 
 def merge_xlsx(base, mine, theirs, prefer="theirs"):
@@ -33,4 +34,17 @@ def merge_docx(base, mine, theirs, prefer="theirs"):
     ``unmerged``; new comments, replies and lists are carried.
     """
     data, report = _merge_docx(bytes(base), bytes(mine), bytes(theirs), prefer)
+    return data, _json.loads(report)
+
+
+def merge_pptx(base, mine, theirs, prefer="theirs"):
+    """Three-way merge of two edited copies of one PowerPoint deck.
+
+    Same arguments and result as :func:`merge_xlsx`. Slides are matched by slide id and shapes
+    by shape id, so edits to different shapes both survive; a shape both sides changed is a
+    conflict (``prefer`` picks the side kept). Slides and shapes added, deleted or reordered on
+    either side are carried, with any pictures they use. Changes the merge cannot carry over yet
+    (new notes slides, layouts, slide settings) are listed in ``unmerged``.
+    """
+    data, report = _merge_pptx(bytes(base), bytes(mine), bytes(theirs), prefer)
     return data, _json.loads(report)

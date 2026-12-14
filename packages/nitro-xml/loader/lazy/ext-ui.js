@@ -170,7 +170,7 @@ export function menus(el) {
   if (el.localName !== "nitro-docx" || el._xcm) return;
   el._xcm = 1;
   el.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented || !el.document || !el._v || !e.composedPath().includes(el._v)) return;
+    if (e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || !el.document || !el._v || !e.composedPath().includes(el._v)) return;
     const items = ctxItems(el, "text");
     if (!items.length) return;
     e.preventDefault();

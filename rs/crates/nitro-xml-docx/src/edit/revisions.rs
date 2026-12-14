@@ -173,6 +173,11 @@ fn merge_into_next(blocks: &mut Vec<Value>, paragraph_id: &str) -> Result<(), St
     let mut merged = next.clone();
     if let Some(obj) = merged.as_object_mut() {
         obj.insert("runs".into(), json!([current_runs, next_runs].concat()));
+        // The joined paragraph keeps the first one's stable id (#698).
+        match current.get("paraId") {
+            Some(id) => obj.insert("paraId".into(), id.clone()),
+            None => obj.remove("paraId"),
+        };
     }
     blocks[index] = merged;
     blocks.remove(index + 1);

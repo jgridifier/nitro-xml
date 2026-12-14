@@ -359,7 +359,7 @@ export function attach(el) {
   };
 
   listen(el, "contextmenu", (ev) => {
-    if (!enabled() || !marks.length) return;
+    if (!enabled() || !marks.length || el.getAttribute("contextmenu") === "browser") return;
     const x = ev.clientX;
     const y = ev.clientY;
     const hit = marks.find((m) => m.rects.some((r) => x >= r.cl - 1 && x <= r.cr + 1 && y >= r.ct - 1 && y <= r.cb + 1));

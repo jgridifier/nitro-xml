@@ -504,6 +504,9 @@ fn paint_line<I: StringIntern>(
 ) {
     let line_el = dom.el(parent, "div");
     dom.class(line_el, "dve-print-line");
+    if let Some(n) = line.trailing_hidden {
+        dom.attr(line_el, "data-trail", &n.to_string());
+    }
     dom.px(line_el, "top", line.y_px);
     dom.px(line_el, "height", line.height_px);
     for fragment in &line.fragments {

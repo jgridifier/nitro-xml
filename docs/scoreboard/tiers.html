@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nitro XML scoreboard: small to very large files</title>
+<style>
+body{margin:0;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#000;background:#fff}
+header{background:#0b1f3a;color:#fff;padding:18px 16px}header h1{margin:0;font-size:1.3rem}header a{color:#fff}
+main{max-width:980px;margin:0 auto;padding:8px 16px 48px}h2{color:#0b1f3a;border-bottom:3px solid #0b1f3a;padding-bottom:3px}
+.tw{overflow-x:auto;border:1px solid #0b1f3a;margin:10px 0}table{border-collapse:collapse;width:100%;font-size:.85rem}
+th{background:#0b1f3a;color:#fff;text-align:left;padding:5px 8px}td{border-top:1px solid #c9d3e3;padding:5px 8px;vertical-align:top}
+td.n{text-align:right;font-variant-numeric:tabular-nums}.muted{color:#555}.note{background:#e8eef7;border-left:4px solid #0b1f3a;padding:8px 12px}
+details{margin:8px 0}
+</style></head><body>
+<header><h1>Nitro XML scoreboard: small to very large files</h1><div><a href="./">Parse race on real files</a> · <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/scoreboard-method.md#size-tiers-headless-node-race">Method</a> · <a href="data/node-tiers-latest.json">Raw data</a></div></header>
+<main>
+<p class="note">Parse time and memory on the generated size tiers (S, M, L, XL from <code>perf/fixtures.json</code>; XL is a 17 MB workbook, a 2,725-slide deck and a long Word file). Headless Node, one fresh process per file and entrant, bytes already in memory. Lower is better. A dash means the entrant refused or crashed on that file; <i>nc</i> means its output differed from the reference, so its time is not counted. DOM-only readers (docx-preview, PPTXjs) need a browser and are in the real-file race only.</p>
+<div id="meta" class="muted">Loading…</div>
+<div id="out"></div>
+<script type="module">
+const d = await (await fetch('data/node-tiers-latest.json')).json();
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ms = (v) => v == null ? '' : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v).toLocaleString('en-US');
+const mib = (b) => b == null ? '' : (b / 1048576).toFixed(1);
+const kib = (b) => b == null ? '' : Math.round(b / 1024).toLocaleString('en-US');
+document.getElementById('meta').textContent = `Run ${d.generatedAt?.slice(0, 16).replace('T', ' ')} UTC on ${d.git?.sha?.slice(0, 7) ?? '?'} · ${d.machine?.cpuModel ?? ''}, ${d.machine?.logicalCores ?? '?'} cores · Node ${d.machine?.node ?? ''}`;
+const tiers = ['S', 'M', 'L', 'XL'];
+let html = '';
+for (const fmt of ['xlsx', 'docx', 'pptx']) {
+  const ents = d.entrants.filter((e) => e.status === 'entered' && e.formats.includes(fmt) && tiers.some((t) => d.byTier[`${fmt}/${t}`]?.rows?.[e.id]));
+  if (!ents.length) continue;
+  html += `<h2>${fmt}</h2><div class="tw"><table><tr><th>Entrant</th>${tiers.map((t) => `<th>${t} ms</th>`).join('')}${tiers.map((t) => `<th>${t} MiB</th>`).join('')}<th>Download KiB (brotli)</th></tr>`;
+  for (const e of ents) {
+    const cell = (t) => { const r = d.byTier[`${fmt}/${t}`]?.rows?.[e.id]; if (!r) return '<td></td>'; if (r.errors) return '<td class="n">-</td>'; if (!r.comparable && r.notComparable) return '<td class="n">nc</td>'; return `<td class="n">${ms(r.medianOfMediansMs)}</td>`; };
+    const mem = (t) => { const r = d.byTier[`${fmt}/${t}`]?.rows?.[e.id]; return `<td class="n">${r && !r.errors ? mib(r.approxMemoryBytes) : ''}</td>`; };
+    const name = e.id === 'nitro-xml' ? `<b>${esc(e.name)}</b>` : esc(e.name);
+    html += `<tr><td>${name}</td>${tiers.map(cell).join('')}${tiers.map(mem).join('')}<td class="n">${kib(e.size?.[fmt]?.brotliBytes)}</td></tr>`;
+  }
+  html += '</table></div>';
+}
+document.getElementById('out').innerHTML = html;
+</script>
+</main></body></html>

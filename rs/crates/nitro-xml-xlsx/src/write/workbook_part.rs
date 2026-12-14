@@ -78,11 +78,9 @@ pub fn workbook_xml(
     let children = source_xml.map(direct_child_xml).unwrap_or_default();
     let parsed = source_xml.and_then(|xml| parse_xml_str(xml).ok());
     let root = parsed.as_ref().map(|doc| &doc.root);
-    let mut out = format!(
-        "{XML_HEADER}<workbook xmlns=\"{}\" xmlns:r=\"{}\">",
-        ns::X,
-        ns::R
-    );
+    // Carried children (`fileVersion`, `extLst`, ...) keep their source prefixes.
+    let attrs = super::fragments::root_namespaces(source_xml, &[("", ns::X), ("r", ns::R)], &[]);
+    let mut out = format!("{XML_HEADER}<workbook{attrs}>");
     // Never invent a fileVersion: it would claim Excel last edited a file it did not.
     out.push_str(&raw_named(&children, KEPT_BEFORE_SHEETS));
     let date = if workbook.date1904 {

@@ -31,12 +31,19 @@ pub fn parse_table(
                 .collect()
         })
         .collect();
-    let mut table = json!({
-        "type": "table",
-        "id": id,
-        "rows": rows,
-        "structureEditable": can_edit_table_structure(node),
-    });
+    // Built by moving `rows` in: `json!` would serialise (deep-copy) every cell and paragraph.
+    let mut table = crate::json_util::object([
+        ("type", Value::from("table")),
+        ("id", Value::from(id)),
+        (
+            "rows",
+            Value::Array(rows.into_iter().map(Value::Array).collect()),
+        ),
+        (
+            "structureEditable",
+            Value::from(can_edit_table_structure(node)),
+        ),
+    ]);
     if let Some(obj) = table.as_object_mut() {
         let grid_element = first_w(Some(node), "tblGrid");
         if let Some(grid_el) = grid_element {
@@ -104,7 +111,7 @@ pub fn parse_table(
             .iter()
             .any(|r| !r.as_object().map(|o| o.is_empty()).unwrap_or(true))
         {
-            obj.insert("rowProperties".into(), json!(row_properties));
+            obj.insert("rowProperties".into(), Value::Array(row_properties));
         }
     }
     table
@@ -122,7 +129,7 @@ fn parse_cell(
         .enumerate()
         .map(|(pi, p)| parse_paragraph(p, &format!("{}p{}", id, pi)))
         .collect();
-    let mut result = json!({ "paragraphs": paragraphs });
+    let mut result = crate::json_util::object([("paragraphs", Value::Array(paragraphs))]);
     if let Some(obj) = result.as_object_mut() {
         if let Some(gs) =
             parse_unsigned_integer(get_w(first_w(props, "gridSpan"), "val").as_deref())
@@ -172,7 +179,7 @@ fn parse_cell(
             .map(|n| nested_preview(n))
             .collect();
         if !nested.is_empty() {
-            obj.insert("nestedTables".into(), json!(nested));
+            obj.insert("nestedTables".into(), Value::Array(nested));
         }
     }
     result
@@ -191,7 +198,10 @@ fn nested_preview(node: &Element) -> Value {
                 .collect()
         })
         .collect();
-    json!({ "rows": rows })
+    crate::json_util::object([(
+        "rows",
+        Value::Array(rows.into_iter().map(Value::Array).collect()),
+    )])
 }
 
 fn by_name_w_text(cell: &Element) -> Vec<String> {

@@ -2869,12 +2869,43 @@ mod refused_edit_tests {
     use super::*;
     use std::path::Path;
 
-    #[test]
-    fn a_refused_paragraph_edit_does_not_poison_later_edits() {
-        // Catches: one refused setParagraphText (a paragraph holding a hyperlink) leaving its change in the model, so every later edit on the handle failed naming that paragraph (#1343).
+    /// The fixture with paragraph 2's hyperlink swapped for a smart tag, which the writer still
+    /// cannot rewrite.
+    fn fixture_with_smart_tag() -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/agent-generated/python-docx.docx");
         let bytes = std::fs::read(&path).expect("python-docx.docx fixture");
+        let mut ar = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for i in 0..ar.len() {
+            let mut e = ar.by_index(i).expect("entry");
+            let name = e.name().expect("name").into_owned();
+            let mut b = Vec::new();
+            e.read_to_end(&mut b).expect("read");
+            if name == "word/document.xml" {
+                let xml = String::from_utf8(b).expect("utf8");
+                let swapped = xml
+                    .replace(
+                        r#"<w:hyperlink r:id="rId9">"#,
+                        r#"<w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="place">"#,
+                    )
+                    .replace("</w:hyperlink>", "</w:smartTag>");
+                assert_ne!(xml, swapped, "the fixture's hyperlink was found");
+                b = swapped.into_bytes();
+            }
+            out.start_file(&name, opts).expect("start");
+            out.write_all(&b).expect("write");
+        }
+        out.finish().expect("finish").into_inner()
+    }
+
+    #[test]
+    fn a_refused_paragraph_edit_does_not_poison_later_edits() {
+        // Catches: one refused setParagraphText (a paragraph holding a smart tag) leaving its change in the model, so every later edit on the handle failed naming that paragraph (#1343).
+        let bytes = fixture_with_smart_tag();
         let mut state = DocxState::open(&bytes).expect("open");
         state.ensure_edit(&bytes).expect("ensure_edit");
         let p2 = r#"{"command":"setParagraphText","blockIndex":2,"text":"X"}"#;
@@ -2882,7 +2913,7 @@ mod refused_edit_tests {
         let refused = state.apply_raw_edit_and_refresh(p2, &bytes);
         assert!(
             refused.is_err(),
-            "p2 holds a hyperlink and cannot be rewritten"
+            "p2 holds a smart tag and cannot be rewritten"
         );
         let edit = state.edit.as_ref().expect("edit");
         assert!(

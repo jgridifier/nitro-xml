@@ -26,7 +26,7 @@ fi
 OUT=/tmp/stages-out; mkdir -p "$OUT"
 status=0
 node perf/stages/run.mjs --loader "$LOADERS" --fixtures "$FIX" --runs "${STAGES_RUNS:-5}" \
-  --latency "${STAGES_LATENCY:-0,40}" --json "$OUT/stages.json" --md "$OUT/stages.md" || status=$?
+  --latency "${STAGES_LATENCY:-0,40}" --json "$OUT/stages.json" --md "$OUT/stages.md" --waterfall "$OUT/waterfall.md" || status=$?
 rm -rf "$BASE"
 if [ -f "$OUT/stages.md" ]; then
   {
@@ -34,6 +34,14 @@ if [ -f "$OUT/stages.md" ]; then
     echo ""
     cat "$OUT/stages.md"
     echo ""
+    if [ -s "$OUT/waterfall.md" ]; then
+      echo "<details><summary>Requests before first paint (last run, with latency)</summary>"
+      echo ""
+      cat "$OUT/waterfall.md"
+      echo ""
+      echo "</details>"
+      echo ""
+    fi
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi
 [ "$status" -eq 0 ] || echo "stages: run.mjs exited $status (report only)"

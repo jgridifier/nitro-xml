@@ -636,6 +636,26 @@ fn merge_docx<'py>(
     Ok((PyBytes::new(py, &out.bytes), out.report.to_string()))
 }
 
+/// Three-way merge of two edited copies of one PowerPoint deck (#698), matched by slide id and
+/// shape id. Same arguments and result as `merge_xlsx`.
+#[allow(clippy::useless_conversion)]
+#[pyfunction]
+#[pyo3(signature = (base, mine, theirs, prefer = "theirs"))]
+fn merge_pptx<'py>(
+    py: Python<'py>,
+    base: &[u8],
+    mine: &[u8],
+    theirs: &[u8],
+    prefer: &str,
+) -> PyResult<(Bound<'py, PyBytes>, String)> {
+    use nitro_xml_pptx::merge3::{merge3, MergeOptions, Prefer};
+    let prefer = Prefer::parse(prefer).map_err(|e| nitro_err("bad_argument", e))?;
+    let out = py
+        .detach(|| merge3(base, mine, theirs, &MergeOptions { prefer }))
+        .map_err(|e| nitro_err("merge_failed", e))?;
+    Ok((PyBytes::new(py, &out.bytes), out.report.to_string()))
+}
+
 #[pymodule(name = "_native")]
 fn nitro_xml_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Document>()?;
@@ -645,5 +665,6 @@ fn nitro_xml_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open_path, m)?)?;
     m.add_function(wrap_pyfunction!(merge_xlsx, m)?)?;
     m.add_function(wrap_pyfunction!(merge_docx, m)?)?;
+    m.add_function(wrap_pyfunction!(merge_pptx, m)?)?;
     Ok(())
 }

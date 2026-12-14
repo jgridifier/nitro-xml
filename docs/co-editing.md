@@ -1,8 +1,8 @@
 # Co-editing a file in shared storage
 
-A workbook or Word document can be open in three places at once: in your app (a person editing in
-nitro xml), in an agent working through `applyEdit`, and in Excel or Word for someone else in the
-company, all on the same OneDrive or SharePoint file. This page is the pattern for keeping all
+A workbook, Word document or deck can be open in three places at once: in your app (a person
+editing in nitro xml), in an agent working through `applyEdit`, and in Excel, Word or PowerPoint
+for someone else in the company, all on the same OneDrive or SharePoint file. This page is the pattern for keeping all
 three edits. Tracking issue: [#698](https://github.com/jgridifier/nitro-xml/issues/698).
 
 ## Who does what
@@ -107,12 +107,43 @@ Word documents the same way, paragraph by paragraph:
   character styles you added arrive too.
 - A paragraph both sides changed is a **conflict**, listed with both texts; the copy in storage
   wins by default and `prefer: "mine"` (or `conflictPrefer`) keeps yours.
-- Paragraphs with a new comment, footnote, endnote or list numbering, moved paragraphs, and
+- Comments you added arrive with their paragraph, under a fresh id if the other side took the
+  same one. Replies and resolves you made on an existing comment arrive too (this editor's and an
+  agent's replies have no marker in the body; they follow their thread). A comment you edited,
+  resolved or deleted while the other side changed the same comment is a conflict
+  (`commentChangedBothSides`, `commentState`, `commentDeletedHereChangedThere`) the `prefer` side
+  wins.
+- Numbered and bulleted lists you started arrive with their list definitions, under a fresh list
+  id when the other side started one with the same id, so neither list takes the other's numbers.
+- Paragraphs with a new footnote or endnote, a list definition you changed, moved paragraphs, and
   changes to headers, footers, settings or existing styles are listed under `report.unmerged`
-  (with the paragraph id and a short text), not carried over yet.
+  (with the paragraph id and a short text), not carried over yet. So is a comment or list the
+  merge could not place (for example a comment whose paragraph lost a conflict).
 
-PowerPoint rejects with `merge_unsupported`; for a deck, reload the newer copy with `loadBuffer`
-and tell the person.
+### PowerPoint decks
+
+`mergeRemote` on a `nitro-pptx` element (and the stateless `mergePptx(base, mine, theirs)`) merges
+decks slide by slide and shape by shape:
+
+- Slides are matched by their slide id (`p:sldId/@id`) and shapes by their shape id
+  (`p:cNvPr/@id`), so your edits and a colleague's edits to different shapes both survive, even
+  on the same slide.
+- Shapes you added land after the same shape they follow in your copy, under a fresh id when the
+  other side added a shape with the same id. Pictures and web links in them arrive with their
+  image files and relationships. Shapes you deleted are deleted, unless the other side changed them.
+- Slides you added land after the same slide they follow in your copy, with their pictures and
+  links; slides you deleted are deleted, unless the other side changed them. Your new slide order
+  is kept when the other side kept the old one.
+- A shape both sides changed is a **conflict** (`shapeChangedBothSides`), listed with both texts;
+  the copy in storage wins by default and `prefer: "mine"` (or `conflictPrefer`) keeps yours. So
+  are a shape or slide deleted on one side and changed on the other, and a slide order both sides
+  changed (`slideOrderChangedBothSides`).
+- Other parts you changed while the other side left them alone (speaker notes, charts) are taken
+  whole.
+- Listed under `report.unmerged`, not carried over yet: speaker notes on a slide you added, a new
+  slide whose layout the other copy lacks, a changed shape order on a slide, changed slide
+  settings (background, transition), changes to layouts, masters and themes, and a part both
+  sides changed.
 
 ## Word paragraph ids that survive a save
 
@@ -164,5 +195,5 @@ An agent edits through `applyEdit` on the same element, so its edits are unsaved
 person's, and the same loop saves and merges them. In Word, have it address paragraphs by `paraId`
 from `getContent()`, so an edit planned before a reload or a merge still lands on the right
 paragraph. A server-side agent that never opens a viewer can
-use `mergeXlsx` / `mergeDocx` (JavaScript) or `nitro_xml.merge_xlsx` / `nitro_xml.merge_docx`
-(Python) with the same three copies.
+use `mergeXlsx` / `mergeDocx` / `mergePptx` (JavaScript) or `nitro_xml.merge_xlsx` /
+`nitro_xml.merge_docx` / `nitro_xml.merge_pptx` (Python) with the same three copies.

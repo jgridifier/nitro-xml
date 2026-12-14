@@ -127,7 +127,7 @@ fn esc(v: &str) -> String {
 }
 
 /// Prefix `xml` binds to `uri`, if declared.
-pub(super) fn prefix_of(xml: &str, uri: &str) -> Option<String> {
+pub(crate) fn prefix_of(xml: &str, uri: &str) -> Option<String> {
     let at = xml.find(&format!("=\"{uri}\""))?;
     let head = &xml[..at];
     let from = head.rfind("xmlns:")? + "xmlns:".len();
@@ -136,7 +136,7 @@ pub(super) fn prefix_of(xml: &str, uri: &str) -> Option<String> {
 }
 
 /// Index of the `>` closing the tag that starts at `from` (quotes respected).
-pub(super) fn tag_end(xml: &str, from: usize) -> Option<usize> {
+pub(crate) fn tag_end(xml: &str, from: usize) -> Option<usize> {
     let mut quote: Option<char> = None;
     for (i, c) in xml[from..].char_indices() {
         match (quote, c) {
@@ -150,7 +150,7 @@ pub(super) fn tag_end(xml: &str, from: usize) -> Option<usize> {
 }
 
 /// Outer spans of every `<qname ...>...</qname>` (or self-closing) element, in order.
-fn spans(xml: &str, qname: &str) -> Vec<(usize, usize)> {
+pub(crate) fn spans(xml: &str, qname: &str) -> Vec<(usize, usize)> {
     let open = format!("<{qname}");
     let close = format!("</{qname}>");
     let mut out = Vec::new();
@@ -177,7 +177,7 @@ fn spans(xml: &str, qname: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn attr(tag: &str, qname: &str) -> Option<String> {
+pub(crate) fn attr(tag: &str, qname: &str) -> Option<String> {
     let needle = format!(" {qname}=\"");
     let from = tag.find(&needle)? + needle.len();
     let len = tag[from..].find('"')?;
@@ -185,7 +185,7 @@ fn attr(tag: &str, qname: &str) -> Option<String> {
 }
 
 /// Declare `prefix` -> `uri` on the root element when the file does not bind `uri` yet.
-fn ensure_ns(xml: &mut String, prefix: &str, uri: &str) -> String {
+pub(crate) fn ensure_ns(xml: &mut String, prefix: &str, uri: &str) -> String {
     if let Some(p) = prefix_of(xml, uri) {
         return p;
     }
@@ -203,7 +203,7 @@ fn ensure_ns(xml: &mut String, prefix: &str, uri: &str) -> String {
 }
 
 /// Insert `entries` as the last children of the root `qname`.
-fn append_children(xml: &mut String, qname: &str, entries: &str) {
+pub(crate) fn append_children(xml: &mut String, qname: &str, entries: &str) {
     if entries.is_empty() {
         return;
     }

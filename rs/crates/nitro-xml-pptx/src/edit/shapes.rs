@@ -235,6 +235,97 @@ pub fn stored_text_of(segments: &[TextSegmentSnap]) -> String {
         .collect()
 }
 
+/// The list marker a paragraph resolves to: its own `a:pPr` bullet, else its list level's from the shape's list style,
+/// the layout and master placeholder and the master text styles. Never written to the file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelBullet {
+    pub none: bool,
+    pub char: Option<String>,
+    pub auto_num_type: Option<String>,
+    pub auto_num_start_at: u32,
+    pub picture: bool,
+}
+
+/// The shape's `text` summary as the loader gives it (`text::extract_element_text`): each paragraph's list marker spelled
+/// out (`"• "`, `"1. "`), a paragraph break or an `a:br` one `\n`, a field showing its cached text. An edit rebuilds
+/// `text` with this, so a host or agent reads the same summary before an edit, after it and after save and reopen
+/// (#1382). `inherited` is the marker each list level 0..=8 gives a paragraph with no bullet of its own.
+pub fn summary_text_of(segments: &[TextSegmentSnap], inherited: &[LevelBullet]) -> String {
+    use crate::auto_number::{
+        break_auto_number_run, format_auto_number_bullet, next_auto_number, AutoNumberSequence,
+    };
+    let mut paragraphs: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    for s in segments {
+        if s.is_paragraph_break || (s.text == "\n" && !s.is_line_break) {
+            paragraphs.push(Vec::new());
+        } else {
+            paragraphs.last_mut().expect("one paragraph").push(s);
+        }
+    }
+    let mut seq = AutoNumberSequence::default();
+    let mut out = String::new();
+    for (pi, para) in paragraphs.iter().enumerate() {
+        if pi > 0 {
+            out.push('\n');
+        }
+        let first = para.first().copied();
+        let level = first.and_then(|s| s.level).unwrap_or(0) as i32;
+        // A marker the editor added is its own segment; otherwise the paragraph's `a:pPr` bullet rides on its first run.
+        let explicit = para
+            .iter()
+            .find(|s| s.is_list_marker)
+            .copied()
+            .or(first.filter(|s| !s.is_line_break))
+            .and_then(|s| s.bullet_info.as_ref())
+            .map(|b| LevelBullet {
+                none: b.none,
+                char: b.char.clone(),
+                auto_num_type: b.auto_num_type.clone(),
+                auto_num_start_at: b.auto_num_start_at.unwrap_or(1),
+                picture: false,
+            });
+        let bullet = explicit.or_else(|| inherited.get(level.clamp(0, 8) as usize).cloned());
+        // An empty paragraph (no run, field or break) is one empty segment.
+        let renderable = para.iter().any(|s| {
+            !s.is_list_marker && (!s.text.is_empty() || s.is_line_break || s.field.is_some())
+        });
+        let scheme = bullet
+            .as_ref()
+            .filter(|b| !b.none && b.char.is_none() && !b.picture)
+            .and_then(|b| b.auto_num_type.clone());
+        let mut ordinal = None;
+        match &scheme {
+            Some(scheme) if renderable => {
+                let start = bullet.as_ref().map_or(1, |b| b.auto_num_start_at);
+                ordinal = Some(next_auto_number(&mut seq, level, scheme, start));
+            }
+            Some(_) => {}
+            None => break_auto_number_run(&mut seq, level),
+        }
+        if let Some(b) = bullet
+            .as_ref()
+            .filter(|b| !b.none && (renderable || scheme.is_none()))
+        {
+            if let Some(ch) = &b.char {
+                out.push_str(ch);
+                out.push(' ');
+            } else if let (Some(scheme), Some(n)) = (&b.auto_num_type, ordinal) {
+                out.push_str(&format_auto_number_bullet(scheme, n));
+            } else if !b.picture && b.auto_num_type.is_none() {
+                out.push_str("\u{2022} ");
+            }
+        }
+        for s in para.iter().filter(|s| !s.is_list_marker) {
+            if s.is_line_break {
+                out.push('\n');
+            } else {
+                out.push_str(&s.text);
+            }
+        }
+    }
+    out
+}
+
 impl TextSegmentSnap {
     pub(super) fn from_style(text: impl Into<String>, style: Option<&TextStyleSnap>) -> Self {
         let style = style.cloned().unwrap_or_default();

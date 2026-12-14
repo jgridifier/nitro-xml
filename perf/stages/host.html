@@ -1,0 +1,53 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>stages</title>
+<style>html,body{margin:0}nitro-xlsx,nitro-docx,nitro-pptx{display:block;width:1280px;height:760px}</style>
+</head>
+<body>
+<script type="module">
+// Stage timing host (perf/stages/run.mjs): mounts the real element the way an app does and records when
+// each stage lands. All times are ms since navigation start (performance.now()).
+const q = new URLSearchParams(location.search);
+const fmt = q.get("fmt");
+const marks = (window.__marks = { script: performance.now() });
+const T = () => performance.now();
+try {
+  const dir = "/packages/nitro-xml/" + (q.get("loader") || "loader");
+  const L = await import(dir + "/index.js");
+  marks.loaderReady = T();
+  if (q.has("preload")) {
+    const p = await import(dir + "/lazy/preload.js");
+    marks.preloadCalled = T();
+    await p.preload().catch(() => {});
+    marks.preloaded = T();
+  }
+  L[{ xlsx: "defineNitroXlsx", docx: "defineNitroDocx", pptx: "defineNitroPptx" }[fmt]]();
+  marks.defined = T();
+  const el = document.createElement("nitro-" + fmt);
+  el.setAttribute("readonly", q.get("ro") === "1" ? "" : "false");
+  const map = {
+    "nitro-loadstart": "loadstart",
+    "nitro-ready": "firstPaint",
+    "nitro-load": "allLoaded",
+    "nitro-parse-complete": "editable",
+  };
+  for (const [ev, k] of Object.entries(map)) el.addEventListener(ev, () => { marks[k] ??= T(); });
+  el.addEventListener("nitro-error", (e) => { marks.error = (e.detail && e.detail.message) || "error"; });
+  // The ribbon/chrome lands in the element's shadow root; note when it first has content.
+  const chromeSeen = () => {
+    const c = el.shadowRoot && el.shadowRoot.querySelector(".chrome");
+    if (c && c.childElementCount && marks.chrome == null) marks.chrome = T();
+  };
+  const mo = new MutationObserver(chromeSeen);
+  queueMicrotask(() => el.shadowRoot && mo.observe(el.shadowRoot, { childList: true, subtree: true }));
+  el.setAttribute("src", q.get("src"));
+  document.body.append(el);
+  marks.mounted = T();
+  window.__el = el;
+} catch (e) {
+  marks.error = String(e && e.message || e);
+}
+</script>
+</body>
+</html>

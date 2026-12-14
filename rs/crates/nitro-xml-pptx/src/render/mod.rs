@@ -334,6 +334,7 @@ mod tests {
             text_paint_paragraphs: None,
             text_paint_edit_tail: None,
             inherited_level_bullets: Vec::new(),
+            inherited_level_bullet_info: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,

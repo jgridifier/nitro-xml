@@ -6,7 +6,7 @@
 //! [`NOTES_TARGET`]). Tables and grouped shapes are not searched yet.
 
 use super::host::{EditableElement, PptxHost};
-use super::shapes::{flat_text_of, remap_text_to_segments, stored_text_of, TextSegmentSnap};
+use super::shapes::{flat_text_of, remap_text_to_segments, summary_text_of, TextSegmentSnap};
 
 #[derive(Debug, Clone)]
 pub struct TextQuery {
@@ -168,12 +168,13 @@ fn splice_segments(segs: &mut Vec<TextSegmentSnap>, s: usize, e: usize, with: &s
         j += 1;
     }
     segs[i0].text = format!("{head}{with}{tail}");
-    let keep = i0;
+    // Only the runs the match emptied go; an empty paragraph elsewhere keeps its one segment and with it its
+    // paragraph properties (a `a:buNone`), so the shape's summary still reads it as the file does (#1382).
     let mut idx = 0;
     segs.retain(|seg| {
         let k = idx;
         idx += 1;
-        k == keep || !seg.text.is_empty() || seg.is_paragraph_break
+        k <= i0 || k >= j || !seg.text.is_empty() || seg.is_paragraph_break
     });
     true
 }
@@ -227,11 +228,7 @@ pub fn replace_text(
             } else {
                 remap_text_to_segments(&next, &el.text_segments, el.text_style.as_ref())
             };
-            el.text = Some(if has_field {
-                stored_text_of(&el.text_segments)
-            } else {
-                next
-            });
+            el.text = Some(summary_text_of(&el.text_segments, &el.level_bullet_info));
             total += ranges.len();
             changed = true;
         }

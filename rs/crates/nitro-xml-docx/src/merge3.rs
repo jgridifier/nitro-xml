@@ -35,6 +35,10 @@ use nitro_xml_opc::write::{PackageWriter, PartWrite};
 use nitro_xml_opc::xml::{ns, parse_xml_str, Element, Node};
 use serde_json::{json, Value};
 
+use crate::merge3_notes::{
+    merge_comments, reply_parents, CommentCanon, CommentPlanner, ListPlanner, NoteParts, NotesOut,
+    PartOut,
+};
 use crate::para_ids::{format_para_id, parse_para_id, W14};
 use crate::write::apply::mark_w14_ignorable;
 use crate::write::document_xml::build_document_xml_from;
@@ -106,22 +110,55 @@ pub fn merge3(
     }
     let mut b = Side::open(base)?;
     let mut m = Side::open(mine)?;
-    let t = Side::open(theirs)?;
-    for entry in other_part_changes(&mut b, &mut m)? {
+    let mut t = Side::open(theirs)?;
+    let notes = Notes {
+        b: NoteParts::load(&mut b.pkg)?,
+        m: NoteParts::load(&mut m.pkg)?,
+        t: NoteParts::load(&mut t.pkg)?,
+    };
+    let mut skip: Vec<String> = Vec::new();
+    for n in notes.b.names().into_iter().chain(notes.m.names()) {
+        skip.push(n.to_owned());
+    }
+    for entry in other_part_changes(&mut b, &mut m, &skip)? {
         report.unmerged(entry);
     }
+    // Lists defined in both that this side redefined: not carried.
+    let mut redefined: Vec<&String> = b
+        .nums
+        .iter()
+        .filter(|(id, c)| m.nums.get(*id).is_some_and(|mc| mc != *c))
+        .map(|(id, _)| id)
+        .collect();
+    redefined.sort();
+    for id in redefined {
+        report.unmerged(json!({ "what": "numbering", "numId": id }));
+    }
     let base_body = std::mem::take(&mut b.body);
-    let mut ctx = Ctx::new(m, t, opts.prefer, report);
+    let mut ctx = Ctx::new(m, t, notes, &b, opts.prefer, report);
     let mine_body = std::mem::take(&mut ctx.m.body);
+    let mut marked = HashMap::new();
+    for el in &mine_body {
+        comment_marks(el, &mut marked);
+    }
+    ctx.mine_marked = marked.into_keys().collect();
     let theirs_body = std::mem::take(&mut ctx.t.body);
     let base_refs: Vec<&Element> = base_body.iter().collect();
-    let merged = ctx.merge_seq(&base_refs, mine_body, theirs_body);
+    let mut merged = ctx.merge_seq(&base_refs, mine_body, theirs_body);
     ctx.merge_styles(&b);
-    if !ctx.dirty {
+    let parts = ctx.merge_notes(&mut merged, &b);
+    if !ctx.dirty && parts.is_empty() {
         return Ok(ctx.report.finish(theirs.to_vec(), "merged"));
     }
-    let bytes = ctx.write(theirs, merged)?;
+    let bytes = ctx.write(theirs, merged, parts)?;
     Ok(ctx.report.finish(bytes, "merged"))
+}
+
+/// The comment and list parts of the three copies.
+struct Notes {
+    b: NoteParts,
+    m: NoteParts,
+    t: NoteParts,
 }
 
 // ---------------------------------------------------------------- one copy
@@ -269,10 +306,14 @@ fn numbering_by_id(pkg: &mut Package<'_>) -> Result<HashMap<String, String>, Str
     Ok(out)
 }
 
-/// Parts this side changed that the merge does not carry: headers, footers, comments, notes,
-/// settings, and any part added or removed. The body, its relationships, styles (merged
+/// Parts this side changed that the merge does not carry: headers, footers, footnotes, settings,
+/// and any part added or removed. The body, its relationships, styles, comments and lists (merged
 /// separately), pictures (carried with their paragraphs) and document properties are left out.
-fn other_part_changes(b: &mut Side<'_>, m: &mut Side<'_>) -> Result<Vec<Value>, String> {
+fn other_part_changes(
+    b: &mut Side<'_>,
+    m: &mut Side<'_>,
+    skip_parts: &[String],
+) -> Result<Vec<Value>, String> {
     let rels_part = relationships_part_for(DOCUMENT);
     let mut names: Vec<String> = b.pkg.part_names().map(str::to_owned).collect();
     for n in m.pkg.part_names() {
@@ -288,7 +329,8 @@ fn other_part_changes(b: &mut Side<'_>, m: &mut Side<'_>) -> Result<Vec<Value>, 
             || name == "[Content_Types].xml"
             || name.starts_with("docProps/")
             || name.starts_with("word/media/")
-            || Some(&name) == b.styles_part.as_ref();
+            || Some(&name) == b.styles_part.as_ref()
+            || skip_parts.contains(&name);
         if skip {
             continue;
         }
@@ -651,6 +693,14 @@ struct Ctx<'a> {
     new_parts: Vec<(String, Vec<u8>, String)>,
     added_styles: Vec<String>,
     next_rel: u32,
+    notes: Notes,
+    /// Comment and list ids of the copy both sides started from: anything else is new here.
+    base_comments: HashSet<String>,
+    base_nums: HashSet<String>,
+    comments: CommentPlanner,
+    lists: ListPlanner,
+    /// Comment ids this side's body marks; a new comment it does not mark is a reply.
+    mine_marked: HashSet<String>,
 }
 
 /// What a carried block refers to outside itself.
@@ -717,6 +767,79 @@ fn rewrite_rels(el: &mut Element, map: &HashMap<String, String>) {
     }
 }
 
+/// Point a carried block's comment markers and list references at the merged copy's ids.
+fn rewrite_note_ids(
+    el: &mut Element,
+    comments: &IndexMap<String, String>,
+    nums: &IndexMap<String, String>,
+) {
+    let mut stack = vec![el];
+    while let Some(e) = stack.pop() {
+        if e.ns.as_deref() == Some(ns::W) {
+            let (map, key) = match e.local.as_str() {
+                "commentReference" | "commentRangeStart" | "commentRangeEnd" => (comments, "id"),
+                "numId" => (nums, "val"),
+                _ => (comments, ""),
+            };
+            if !key.is_empty() {
+                for a in &mut e.attrs {
+                    if a.local == key && a.ns.as_deref() == Some(ns::W) {
+                        if let Some(new) = map.get(&a.value) {
+                            a.value = new.clone();
+                        }
+                    }
+                }
+            }
+        }
+        for n in &mut e.children {
+            if let Node::Element(c) = n {
+                stack.push(c);
+            }
+        }
+    }
+}
+
+const COMMENT_MARKS: [&str; 3] = ["commentRangeStart", "commentRangeEnd", "commentReference"];
+
+/// Which comment markers (range start, range end, reference) each comment id has.
+fn comment_marks(el: &Element, out: &mut HashMap<String, [bool; 3]>) {
+    let mut stack = vec![el];
+    while let Some(e) = stack.pop() {
+        if e.ns.as_deref() == Some(ns::W) {
+            if let Some(k) = COMMENT_MARKS.iter().position(|l| *l == e.local) {
+                if let Some(id) = w_attr(e, "id") {
+                    out.entry(id).or_default()[k] = true;
+                }
+            }
+        }
+        stack.extend(elems(e));
+    }
+}
+
+fn is_dropped_mark(e: &Element, all: &HashSet<String>, ranges: &HashSet<String>) -> bool {
+    if e.ns.as_deref() != Some(ns::W) {
+        return false;
+    }
+    let Some(k) = COMMENT_MARKS.iter().position(|l| *l == e.local) else {
+        return false;
+    };
+    let id = w_attr(e, "id").unwrap_or_default();
+    all.contains(&id) || (k < 2 && ranges.contains(&id))
+}
+
+/// Remove every marker of the `all` comments and the range markers of the `ranges` ones.
+fn drop_comment_marks(el: &mut Element, all: &HashSet<String>, ranges: &HashSet<String>) {
+    el.children.retain(|n| match n {
+        Node::Element(c) => !is_dropped_mark(c, all, ranges),
+        _ => true,
+    });
+    for n in &mut el.children {
+        if let Node::Element(c) = n {
+            drop_comment_marks(c, all, ranges);
+        }
+    }
+}
+
 /// Only w: elements and plain or w: attributes, so the style serializes with the w prefix.
 fn w_only(el: &Element) -> bool {
     let mut stack = vec![el];
@@ -759,7 +882,14 @@ struct Slot {
 }
 
 impl<'a> Ctx<'a> {
-    fn new(m: Side<'a>, t: Side<'a>, prefer: Prefer, report: Report) -> Self {
+    fn new(
+        m: Side<'a>,
+        t: Side<'a>,
+        notes: Notes,
+        b: &Side<'_>,
+        prefer: Prefer,
+        report: Report,
+    ) -> Self {
         let next_rel = t
             .rels
             .keys()
@@ -776,6 +906,12 @@ impl<'a> Ctx<'a> {
             new_parts: Vec::new(),
             added_styles: Vec::new(),
             next_rel,
+            base_comments: b.comments.keys().cloned().collect(),
+            base_nums: b.nums.keys().cloned().collect(),
+            comments: CommentPlanner::new(&notes.m, &notes.t),
+            lists: ListPlanner::new(&notes.m, &notes.t),
+            notes,
+            mine_marked: HashSet::new(),
         }
     }
 
@@ -1018,12 +1154,20 @@ impl<'a> Ctx<'a> {
         let same = |a: &HashMap<String, String>, b: &HashMap<String, String>, id: &String| {
             a.get(id).is_some() && a.get(id) == b.get(id)
         };
-        if !refs
-            .comments
-            .iter()
-            .all(|id| same(&self.m.comments, &self.t.comments, id))
-        {
-            return Err("comment".into());
+        // Comments: one both started with must still be in the stored copy (edits to its text
+        // merge with the comment parts); one added here must copy over as it is.
+        let mut new_comments: Vec<String> = Vec::new();
+        for id in &refs.comments {
+            if self.base_comments.contains(id) {
+                if !self.t.comments.contains_key(id) {
+                    return Err("comment".into());
+                }
+            } else if !self.comments.map.contains_key(id) && !new_comments.contains(id) {
+                if !self.comments.check(&self.notes.m, &self.notes.t, id) {
+                    return Err("comment".into());
+                }
+                new_comments.push(id.clone());
+            }
         }
         if !refs
             .footnotes
@@ -1039,12 +1183,11 @@ impl<'a> Ctx<'a> {
         {
             return Err("endnote".into());
         }
-        if !refs
-            .nums
-            .iter()
-            .all(|id| id == "0" || same(&self.m.nums, &self.t.nums, id))
-        {
-            return Err("numbering".into());
+        let mut new_nums: Vec<String> = Vec::new();
+        for id in &refs.nums {
+            if !self.list_ok(id, &mut new_nums) {
+                return Err("numbering".into());
+            }
         }
         let mut styles = Vec::new();
         for s in &refs.styles {
@@ -1053,7 +1196,9 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             match self.m.styles.get(s) {
-                Some(st) if w_only(st) => styles.push(s.clone()),
+                Some(st) if w_only(st) && self.style_lists_ok(st, &mut new_nums) => {
+                    styles.push(s.clone())
+                }
                 _ => self
                     .report
                     .warn(format!("style {s} is not in the stored copy")),
@@ -1075,7 +1220,165 @@ impl<'a> Ctx<'a> {
         if !map.is_empty() {
             rewrite_rels(el, &map);
         }
+        for id in new_comments {
+            self.comments.assign(&id);
+        }
+        for id in new_nums {
+            self.lists.assign(&self.notes.m, &self.notes.t, &id);
+        }
+        rewrite_note_ids(el, &self.comments.map, &self.lists.map);
         Ok(())
+    }
+
+    /// Whether list `id` (a `w:numId` value) holds in the stored copy: one both started with must
+    /// still be there; one added here must copy over (it is added to `new`).
+    fn list_ok(&self, id: &String, new: &mut Vec<String>) -> bool {
+        if id == "0" || self.lists.map.contains_key(id) || new.contains(id) {
+            return true;
+        }
+        if self.base_nums.contains(id) {
+            return self.t.nums.contains_key(id);
+        }
+        if self.lists.check(&self.notes.m, &self.notes.t, id) {
+            new.push(id.clone());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Lists a style added here refers to (a list style, a numbered heading).
+    fn style_lists_ok(&self, st: &Element, new: &mut Vec<String>) -> bool {
+        let mut refs = Refs::default();
+        collect_refs(st, &mut refs);
+        let before = new.len();
+        let ok = refs.nums.iter().all(|id| self.list_ok(id, new));
+        if !ok {
+            new.truncate(before);
+        }
+        ok
+    }
+
+    /// Comment and list parts, once the body is merged: comments added here that are still
+    /// anchored, edits and deletions of existing comments, and lists added here.
+    fn merge_notes(&mut self, body: &mut Vec<Element>, b: &Side<'_>) -> Vec<PartOut> {
+        // A comment added here needs its reference in the merged body (a paragraph holding only
+        // its start can be carried while the one with the reference lost a conflict).
+        let mut marks: HashMap<String, [bool; 3]> = HashMap::new();
+        for el in body.iter() {
+            comment_marks(el, &mut marks);
+        }
+        let mut added: Vec<(String, String)> = Vec::new();
+        let mut drop_all: HashSet<String> = HashSet::new();
+        let mut drop_ranges: HashSet<String> = HashSet::new();
+        for (mine_id, new_id) in &self.comments.map {
+            let [start, end, reference] = marks.get(new_id).copied().unwrap_or_default();
+            if !reference {
+                if start || end {
+                    drop_all.insert(new_id.clone());
+                    self.report.unmerged(
+                        json!({ "what": "comment", "comment": mine_id, "change": "added" }),
+                    );
+                }
+                continue;
+            }
+            if start != end {
+                drop_ranges.insert(new_id.clone());
+            }
+            added.push((mine_id.clone(), new_id.clone()));
+        }
+        if !drop_all.is_empty() || !drop_ranges.is_empty() {
+            body.retain(|el| !is_dropped_mark(el, &drop_all, &drop_ranges));
+            for el in body.iter_mut() {
+                drop_comment_marks(el, &drop_all, &drop_ranges);
+            }
+            marks.retain(|id, _| !drop_all.contains(id));
+        }
+        let mut referenced: HashSet<String> = marks.into_keys().collect();
+        self.carry_replies(&mut added, &mut referenced);
+        let mut out = NotesOut::default();
+        merge_comments(
+            &self.notes.b,
+            &self.notes.m,
+            &self.notes.t,
+            &CommentCanon {
+                base: &b.comments,
+                mine: &self.m.comments,
+                theirs: &self.t.comments,
+            },
+            &added,
+            &referenced,
+            self.prefer == Prefer::Mine,
+            &mut out,
+        );
+        self.lists.write(&self.notes.m, &self.notes.t, &mut out);
+        for c in std::mem::take(&mut out.conflicts) {
+            self.report.conflict(c);
+        }
+        for u in std::mem::take(&mut out.unmerged) {
+            self.report.unmerged(u);
+        }
+        self.report.comments_added += out.added;
+        self.report.comments_changed += out.changed;
+        self.report.comments_deleted += out.deleted;
+        self.report.lists += out.lists;
+        out.parts
+    }
+
+    /// Replies added here with no marker in the body (as this editor and agents add them) go in
+    /// with their thread: when the comment they answer is carried, or is one the stored copy still
+    /// has and points at. Others are reported.
+    fn carry_replies(
+        &mut self,
+        added: &mut Vec<(String, String)>,
+        referenced: &mut HashSet<String>,
+    ) {
+        let parents = reply_parents(&self.notes.m);
+        let candidates: Vec<String> = self
+            .comments
+            .ids()
+            .filter(|id| {
+                !self.base_comments.contains(*id)
+                    && !self.mine_marked.contains(*id)
+                    && !self.comments.map.contains_key(*id)
+            })
+            .cloned()
+            .collect();
+        let mut pending: Vec<String> = candidates
+            .iter()
+            .filter(|id| parents.contains_key(*id))
+            .cloned()
+            .collect();
+        loop {
+            let mut progressed = false;
+            pending.retain(|id| {
+                let parent = &parents[id];
+                let in_thread = added.iter().any(|(m, _)| m == parent)
+                    || (self.base_comments.contains(parent)
+                        && self.t.comments.contains_key(parent)
+                        && referenced.contains(parent));
+                if !in_thread {
+                    return true;
+                }
+                if self.comments.check(&self.notes.m, &self.notes.t, id) {
+                    let nid = self.comments.assign(id);
+                    referenced.insert(nid.clone());
+                    added.push((id.clone(), nid));
+                } else {
+                    self.report
+                        .unmerged(json!({ "what": "comment", "comment": id, "change": "added" }));
+                }
+                progressed = true;
+                false
+            });
+            if !progressed {
+                break;
+            }
+        }
+        for id in pending {
+            self.report
+                .unmerged(json!({ "what": "comment", "comment": id, "change": "added" }));
+        }
     }
 
     /// The stored copy's relationship id for this side's relationship `id`, adding it (and an
@@ -1231,7 +1534,11 @@ impl<'a> Ctx<'a> {
                 }
                 None => {
                     if !self.t.styles.contains_key(&id) && !self.added_styles.contains(&id) {
-                        if w_only(st) {
+                        let mut nums = Vec::new();
+                        if w_only(st) && self.style_lists_ok(st, &mut nums) {
+                            for n in nums {
+                                self.lists.assign(&self.notes.m, &self.notes.t, &n);
+                            }
                             self.added_styles.push(id);
                         } else {
                             self.report
@@ -1250,8 +1557,35 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn write(&mut self, theirs: &[u8], body: Vec<Element>) -> Result<Vec<u8>, String> {
+    fn write(
+        &mut self,
+        theirs: &[u8],
+        body: Vec<Element>,
+        parts: Vec<PartOut>,
+    ) -> Result<Vec<u8>, String> {
         let mut writer = PackageWriter::open(theirs).map_err(|e| e.to_string())?;
+        for part in parts {
+            match part.create {
+                None => writer.replace(&part.name, part.xml.into_bytes()),
+                Some((type_, target, ct)) => {
+                    if self.t.pkg.has(&part.name) {
+                        self.report.warn(format!(
+                            "{} is in the stored copy but not linked",
+                            part.name
+                        ));
+                        continue;
+                    }
+                    writer.add_text(&part.name, part.xml, ct.as_deref());
+                    let id = self.fresh_rel();
+                    self.new_rels.push(Relationship {
+                        id,
+                        type_,
+                        target,
+                        mode: RelMode::Internal,
+                    });
+                }
+            }
+        }
         let uses_w14 = body.iter().any(|e| first_para_id(e).is_some());
         let root = &mut self.t.root;
         body_mut(root)
@@ -1321,7 +1655,14 @@ impl<'a> Ctx<'a> {
         let mut fragment = String::new();
         for id in &added {
             if let Some(st) = self.m.styles.get(id) {
-                fragment.push_str(&crate::xml_util::serialize_element(st));
+                let mut xml = crate::xml_util::serialize_element(st);
+                for (old, new) in self.lists.map.iter().filter(|(o, n)| o != n) {
+                    xml = xml.replace(
+                        &format!("<w:numId w:val=\"{old}\"/>"),
+                        &format!("<w:numId w:val=\"{new}\"/>"),
+                    );
+                }
+                fragment.push_str(&xml);
                 self.report.styles += 1;
             }
         }
@@ -1346,6 +1687,10 @@ struct Report {
     relationships: usize,
     media: usize,
     styles: usize,
+    comments_added: usize,
+    comments_changed: usize,
+    comments_deleted: usize,
+    lists: usize,
 }
 
 impl Report {
@@ -1363,6 +1708,10 @@ impl Report {
             relationships: 0,
             media: 0,
             styles: 0,
+            comments_added: 0,
+            comments_changed: 0,
+            comments_deleted: 0,
+            lists: 0,
         }
     }
 
@@ -1397,6 +1746,10 @@ impl Report {
                 "relationships": self.relationships,
                 "media": self.media,
                 "styles": self.styles,
+                "comments": self.comments_added,
+                "commentsChanged": self.comments_changed,
+                "commentsDeleted": self.comments_deleted,
+                "lists": self.lists,
             },
             "conflictCount": self.conflict_count,
             "conflicts": self.conflicts,

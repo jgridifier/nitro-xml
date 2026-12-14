@@ -15,6 +15,7 @@ import {
   packLayoutReqs,
   createJournal,
   mergeDocx,
+  mergePptx,
   mergeXlsx,
   applyFontSourceToHandle,
   setDefaultFontSource,
@@ -93,4 +94,15 @@ void (async () => {
   void out; void changed; void id;
   // @ts-expect-error prefer is "theirs" or "mine"
   await mergeDocx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
+})();
+
+// mergePptx (#698): deck report keyed by slide id and shape id, same `prefer` sides.
+void (async () => {
+  const merged = await mergePptx(new Uint8Array(), new ArrayBuffer(0), new Uint8Array(), { prefer: "mine" });
+  const out: Uint8Array = merged.bytes;
+  const added: number = merged.report.applied.shapesInserted;
+  const shape: number | null | undefined = merged.report.conflicts[0]?.shapeId;
+  void out; void added; void shape;
+  // @ts-expect-error prefer is "theirs" or "mine"
+  await mergePptx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
 })();

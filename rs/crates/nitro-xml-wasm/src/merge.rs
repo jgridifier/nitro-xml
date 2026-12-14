@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! `mergeXlsx` / `mergeDocx`: three-way merge of two edited copies of one workbook or Word
-//! document (#698). Stateless: takes the three files' bytes, returns the merged file and a JSON
+//! `mergeXlsx` / `mergeDocx` / `mergePptx`: three-way merge of two edited copies of one
+//! workbook, Word document or deck (#698). Stateless: takes the three files' bytes, returns the merged file and a JSON
 //! report of conflicts.
 use crate::OoxmlError;
 use nitro_xml_xlsx::edit::merge3::{merge3, MergeOptions, Prefer};
@@ -30,6 +30,21 @@ pub fn merge_docx(
     let prefer =
         docx::Prefer::parse(prefer).map_err(|e| OoxmlError::with_code("bad_argument", e))?;
     let out = docx::merge3(base, mine, theirs, &docx::MergeOptions { prefer })
+        .map_err(|e| OoxmlError::with_code("merge_failed", e))?;
+    Ok(outcome(&out.bytes, &out.report.to_string()))
+}
+
+#[wasm_bindgen(js_name = mergePptx)]
+pub fn merge_pptx(
+    base: &[u8],
+    mine: &[u8],
+    theirs: &[u8],
+    prefer: &str,
+) -> Result<js_sys::Object, OoxmlError> {
+    use nitro_xml_pptx::merge3 as pptx;
+    let prefer =
+        pptx::Prefer::parse(prefer).map_err(|e| OoxmlError::with_code("bad_argument", e))?;
+    let out = pptx::merge3(base, mine, theirs, &pptx::MergeOptions { prefer })
         .map_err(|e| OoxmlError::with_code("merge_failed", e))?;
     Ok(outcome(&out.bytes, &out.report.to_string()))
 }

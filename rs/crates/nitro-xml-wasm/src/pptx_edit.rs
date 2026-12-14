@@ -264,6 +264,47 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
 }
 
 impl PptxState {
+    /// Parse the slides that turning on editing needs, a few at a time, so that `ensure_edit` finds them parsed
+    /// and does not stop a long deck for seconds right after its first paint (#1399). The active slide and its
+    /// neighbours go first, then the rest in order. `over` says when this slice's time is up; at least one slide
+    /// is parsed per call. Returns the percent of slides parsed, or -1 when there is nothing left to do (all
+    /// parsed, the editor already exists, or a slide failed to parse: `ensure_edit` reports that one itself).
+    pub fn warm_edit(&mut self, mut over: impl FnMut() -> bool) -> i32 {
+        let n = self.pres.slide_count();
+        if self.edit.is_some() || n == 0 {
+            return -1;
+        }
+        let a = self.active.min(n - 1);
+        let near = [Some(a), a.checked_add(1), a.checked_sub(1)];
+        let mut todo = near.into_iter().flatten().filter(|&i| i < n);
+        loop {
+            let next = todo
+                .find(|&i| self.pres.slide_if_loaded(i).is_none())
+                .or_else(|| {
+                    while self.warm_cursor < n
+                        && self.pres.slide_if_loaded(self.warm_cursor).is_some()
+                    {
+                        self.warm_cursor += 1;
+                    }
+                    (self.warm_cursor < n).then_some(self.warm_cursor)
+                });
+            let Some(i) = next else { return -1 };
+            if self.pres.slide(i).is_err() {
+                return -1;
+            }
+            if over() {
+                let parsed = (0..n)
+                    .filter(|&i| self.pres.slide_if_loaded(i).is_some())
+                    .count();
+                return if parsed == n {
+                    -1
+                } else {
+                    (parsed * 100 / n) as i32
+                };
+            }
+        }
+    }
+
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
             self.sync_editor_selection();
@@ -3275,6 +3316,53 @@ mod tests {
             Arc::strong_count(&bytes),
             refs_after_open + 1,
             "ensure_edit must retain one more Arc ref on the package, not a duplicate Vec"
+        );
+    }
+
+    #[test]
+    fn catches_turning_on_editing_parsing_the_whole_deck_at_once() {
+        // Catches: ensure_edit parsing every slide of a long deck in one go right after the first paint, which
+        // stopped the worker for seconds (#1399). warm_edit parses it in slices, the open slide's neighbours
+        // first, and the editor it leads to is the same as the one built in one go.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_50.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("viewer open");
+        let n = state.pres.slide_count();
+        assert!(n > 10, "need a deck longer than a slice");
+        state.active = 20;
+        // One slide per slice: the active slide, then the one after, then the one before.
+        assert!(state.warm_edit(|| true) >= 0);
+        for (i, want) in [(20, true), (21, false), (19, false)] {
+            assert_eq!(state.pres.slide_if_loaded(i).is_some(), want, "slide {i}");
+        }
+        assert!(state.warm_edit(|| true) >= 0);
+        assert!(state.warm_edit(|| true) >= 0);
+        assert!(
+            state.pres.slide_if_loaded(21).is_some() && state.pres.slide_if_loaded(19).is_some()
+        );
+        let mut slices = 3;
+        while state.warm_edit(|| true) != -1 {
+            slices += 1;
+            assert!(slices <= n + 1, "warm_edit never finished");
+        }
+        assert!(state.pres.all_slides_loaded());
+        state.ensure_edit(bytes.as_ref()).expect("ensure_edit");
+        let mut whole = PptxState::open(Arc::clone(&bytes)).expect("viewer open");
+        whole.ensure_edit(bytes.as_ref()).expect("ensure_edit");
+        let (a, b) = (state.edit.as_ref().unwrap(), whole.edit.as_ref().unwrap());
+        assert_eq!(a.slide_count(), b.slide_count());
+        for i in 0..n as u32 {
+            assert_eq!(
+                format!("{:?}", a.session.host.slide(i).expect("slide").elements),
+                format!("{:?}", b.session.host.slide(i).expect("slide").elements),
+                "slide {i} differs from the one-go editor"
+            );
+        }
+        assert_eq!(
+            state.warm_edit(|| false),
+            -1,
+            "nothing left once editing is on"
         );
     }
 

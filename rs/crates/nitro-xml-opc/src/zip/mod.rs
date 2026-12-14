@@ -31,8 +31,9 @@ pub use range::{Bytes, RangeSource};
 
 /// Largest accepted compressed package (upstream parity).
 pub const MAX_INPUT_BYTES: u64 = 50 * 1024 * 1024;
-/// Largest number of non-directory entries (upstream parity).
-pub const MAX_PARTS: usize = 10_000;
+/// Largest number of non-directory entries. Upstream caps at 10,000; real decks with a few
+/// thousand slides (each with rels, notes and media) pass that, so this is 50,000 (#1355).
+pub const MAX_PARTS: usize = 50_000;
 /// Largest total of inflated bytes across all parts (upstream parity).
 pub const MAX_UNCOMPRESSED_BYTES: u64 = 300 * 1024 * 1024;
 /// Largest inflated size of one part (upstream parity).
@@ -743,6 +744,18 @@ mod tests {
     // Catches: two parts whose declared sizes sum past MAX_UNCOMPRESSED_BYTES being accepted
     // (zip-bomb via aggregate total, each part under MAX_PART_BYTES). Ratio guard is off so this
     // asserts the absolute package ceiling, not the per-part compression-ratio path.
+    #[test]
+    fn a_package_with_more_than_ten_thousand_parts_opens() {
+        // Catches: the upstream 10,000-part cap, which refused real decks with a few thousand
+        // slides (each slide brings rels, notes and media parts) that PowerPoint opens (#1355).
+        let names: Vec<String> = (0..12_063).map(|i| format!("ppt/p{i}.xml")).collect();
+        let parts: Vec<(&str, &[u8], u32)> =
+            names.iter().map(|n| (n.as_str(), &b"x"[..], 1)).collect();
+        let bytes = stored_zip(&parts);
+        let pkg = ZipPackage::open(&bytes).expect("12,063 parts open");
+        assert_eq!(pkg.len(), 12_063);
+    }
+
     #[test]
     fn declared_total_uncompressed_rejected_at_open() {
         // 160 MiB + 160 MiB = 320 MiB > 300 MiB package ceiling; each under the 200 MiB part cap.

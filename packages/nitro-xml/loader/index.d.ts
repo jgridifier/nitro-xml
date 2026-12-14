@@ -346,6 +346,62 @@ export function mergeXlsx(
   theirs: ArrayBuffer | Uint8Array,
   opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
 ): Promise<{ bytes: Uint8Array; report: NitroMergeReport }>;
+/** One entry in {@link NitroDocxMergeReport.conflicts}: a paragraph or table both sides touched. */
+export interface NitroDocxMergeConflict {
+  kind: "changedBothSides" | "deletedThereChangedHere" | "deletedHereChangedThere";
+  /** Element name of the block: `p`, `tbl`, `sdt`, ... */
+  block: string;
+  /** Word paragraph id (`w14:paraId`) of the block's first paragraph, when it has one. */
+  paraId: string | null;
+  /** Short text of the block on each side (`null` where it was deleted). */
+  base: string | null;
+  mine: string | null;
+  theirs: string | null;
+  /** Which side's version the merged file holds: the `prefer` side. */
+  kept: "mine" | "theirs";
+}
+/** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
+export interface NitroDocxMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    /** Paragraphs and tables changed on this side and carried over. */
+    blocksChanged: number;
+    blocksInserted: number;
+    blocksDeleted: number;
+    /** Tables both sides changed, merged cell by cell. */
+    tablesMergedByCell: number;
+    /** Links and pictures added on this side, with their relationships. */
+    relationships: number;
+    media: number;
+    /** Paragraph and character styles added on this side. */
+    styles: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: NitroDocxMergeConflict[];
+  /**
+   * Changes made on this side that the merge does not carry over yet, so the host can tell the
+   * person: a block with a new `comment`, `footnote`, `endnote` or `numbering`, a `move`, a changed
+   * `style`, or another part (`header`, `footer`, `settings`, ...) named by `part`.
+   */
+  unmerged: { what: string; block?: string; paraId?: string | null; text?: string; part?: string; style?: string }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .docx. Paragraphs are matched by their Word
+ * paragraph id (`w14:paraId`), so edits to different paragraphs both survive; a paragraph both
+ * sides changed is a conflict that the `prefer` side wins (default `"theirs"`), and tables both
+ * sides changed merge cell by cell. Returns `theirs` with this side's changes applied, plus a
+ * report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergeDocx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroDocxMergeReport }>;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
 export interface NitroSaveResult {
@@ -914,7 +970,8 @@ export interface NitroConflictDetail {
   mine: Uint8Array;
 }
 export type NitroConflictEvent = CustomEvent<NitroConflictDetail>;
-export type NitroMergeEvent = CustomEvent<NitroMergeReport>;
+/** `nitro-merge` detail: the Excel or Word merge report. */
+export type NitroMergeEvent = CustomEvent<NitroMergeReport | NitroDocxMergeReport>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -976,14 +1033,15 @@ export class ShellViewerElement extends ViewerElement {
     put: (bytes: Uint8Array, info: { versionTag: string | null; name: string }) => Promise<NitroStorageAnswer> | NitroStorageAnswer,
   ): Promise<{ bytes: Uint8Array; versionTag: string | null }>;
   /**
-   * Merge the newer copy from storage into the open workbook (Excel only; `merge_unsupported`
-   * otherwise), show the result where the reader was, and leave the merged edits unsaved for the next
-   * `saveVersion`. `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report.
+   * Merge the newer copy from storage into the open workbook or Word document (`merge_unsupported`
+   * for a deck), show the result where the reader was, and leave the merged edits unsaved for the next
+   * `saveVersion`. `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report:
+   * {@link NitroMergeReport} for Excel, {@link NitroDocxMergeReport} for Word.
    */
   mergeRemote(
     theirs: ArrayBuffer | Uint8Array,
     opts?: { versionTag?: string | null; prefer?: "theirs" | "mine" },
-  ): Promise<NitroMergeReport>;
+  ): Promise<NitroMergeReport | NitroDocxMergeReport>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */

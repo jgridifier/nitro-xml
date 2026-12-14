@@ -36,7 +36,7 @@ use crate::table_styles::parse_table_style_catalog;
 use crate::theme::{parse_color_scheme_mapping, parse_theme};
 use crate::warnings::{
     diagram_warnings, for_each_paragraph, image_and_bookmark_warnings, paragraph_bookmark_names,
-    warnings_for,
+    warnings_from, WordScan,
 };
 use crate::xml_util::{by_name_w, children_w, first_w, get_w, named_w, ElementExt};
 
@@ -443,8 +443,10 @@ pub fn read_package_with_opts(
         }
     };
     nitro_xml_opc::opc::repair::set_context("word/document.xml");
-    let mut warnings = warnings_for(&document);
-    let has_numbering = !by_name_w(&document.root, "numPr").is_empty();
+    let (mut warnings, has_numbering) = {
+        let scan = WordScan::of(&document.root);
+        (warnings_from(&scan), scan.has("numPr"))
+    };
     let body = first_body_mut(&mut document.root).ok_or_else(|| OpcError::MissingPart {
         name: "w:body".into(),
     })?;

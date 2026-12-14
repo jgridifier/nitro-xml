@@ -1,0 +1,7 @@
+{
+  "id": "docx-track-revisions-off",
+  "format": "docx",
+  "fixture": "real-docx-poi-delins",
+  "description": "Turn Track Changes off in a file that has it on: removes w:trackRevisions (#1073)",
+  "ops": [{ "op": "setTrackRevisions", "on": false }]
+}

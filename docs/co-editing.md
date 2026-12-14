@@ -107,9 +107,18 @@ Word documents the same way, paragraph by paragraph:
   character styles you added arrive too.
 - A paragraph both sides changed is a **conflict**, listed with both texts; the copy in storage
   wins by default and `prefer: "mine"` (or `conflictPrefer`) keeps yours.
-- Paragraphs with a new comment, footnote, endnote or list numbering, moved paragraphs, and
+- Comments you added arrive with their paragraph, under a fresh id if the other side took the
+  same one. Replies and resolves you made on an existing comment arrive too (this editor's and an
+  agent's replies have no marker in the body; they follow their thread). A comment you edited,
+  resolved or deleted while the other side changed the same comment is a conflict
+  (`commentChangedBothSides`, `commentState`, `commentDeletedHereChangedThere`) the `prefer` side
+  wins.
+- Numbered and bulleted lists you started arrive with their list definitions, under a fresh list
+  id when the other side started one with the same id, so neither list takes the other's numbers.
+- Paragraphs with a new footnote or endnote, a list definition you changed, moved paragraphs, and
   changes to headers, footers, settings or existing styles are listed under `report.unmerged`
-  (with the paragraph id and a short text), not carried over yet.
+  (with the paragraph id and a short text), not carried over yet. So is a comment or list the
+  merge could not place (for example a comment whose paragraph lost a conflict).
 
 PowerPoint rejects with `merge_unsupported`; for a deck, reload the newer copy with `loadBuffer`
 and tell the person.

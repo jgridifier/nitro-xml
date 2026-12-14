@@ -288,8 +288,38 @@ fn table_cells_changed_on_each_side_merge_cell_by_cell() {
     assert_eq!(report["conflictCount"], 0, "{report}");
 }
 
+/// Comments of a saved file as the editor reads them back (id, author, text, resolved, parentId).
+fn comments(bytes: &[u8]) -> Vec<Value> {
+    DocxEditor::open(bytes)
+        .unwrap()
+        .session
+        .host
+        .comments
+        .clone()
+        .unwrap_or_default()
+}
+
+fn comment<'a>(all: &'a [Value], text: &str) -> &'a Value {
+    all.iter()
+        .find(|c| c["text"] == text)
+        .unwrap_or_else(|| panic!("no comment {text:?} in {all:?}"))
+}
+
+/// Comment ids the body of a saved file points at with a `w:commentReference`.
+fn referenced_comment_ids(bytes: &[u8]) -> Vec<String> {
+    let doc = part_text(bytes, "word/document.xml");
+    doc.match_indices("<w:commentReference w:id=\"")
+        .map(|(i, m)| {
+            let rest = &doc[i + m.len()..];
+            rest[..rest.find('"').unwrap()].to_owned()
+        })
+        .collect()
+}
+
 #[test]
-fn a_paragraph_with_a_new_comment_is_reported_not_carried() {
+fn a_comment_added_here_is_carried_with_its_paragraph() {
+    // Catches: a comment the agent added being dropped or reported instead of landing in the
+    // stored copy next to the other side's edit.
     let base = fixture("generated/docx/pages_10.docx");
     let bi = block_of(&base, "Page 4 seed=4");
     let mine = edit(
@@ -314,19 +344,225 @@ fn a_paragraph_with_a_new_comment_is_reported_not_carried() {
     );
     let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
     let t = texts(&bytes);
-    assert!(t.contains(&"Page 9 edited".into()));
-    assert!(t.contains(&"Page 4 seed=4".into()), "{t:?}");
-    let unmerged = report["unmerged"].as_array().unwrap();
+    assert!(t.contains(&"Page 9 edited".into()), "{t:?}");
+    assert!(t.contains(&"Page 4 reviewed".into()), "{t:?}");
+    let all = comments(&bytes);
+    let c = comment(&all, "Checked");
+    assert_eq!(c["author"], "Agent");
     assert!(
-        unmerged
-            .iter()
-            .any(|u| u["what"] == "comment" && u["text"] == "Page 4 reviewed"),
+        referenced_comment_ids(&bytes).contains(&c["id"].as_str().unwrap().to_owned()),
+        "the body should point at the carried comment"
+    );
+    assert_eq!(report["applied"]["comments"], 1, "{report}");
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+}
+
+#[test]
+fn comments_added_on_both_sides_keep_distinct_ids() {
+    // Catches: two new comments that both took the next free id colliding, so one paragraph's
+    // marker points at the other side's comment.
+    let base = fixture("generated/docx/pages_10.docx");
+    let mine = edit(
+        &base,
+        &[(
+            "addComment",
+            json!({"blockIndex": block_of(&base, "Page 2 seed=4"), "author": "Agent", "text": "From the agent"}),
+        )],
+    );
+    let theirs = edit(
+        &base,
+        &[(
+            "addComment",
+            json!({"blockIndex": block_of(&base, "Page 7 seed=4"), "author": "Dana", "text": "From OneDrive"}),
+        )],
+    );
+    let mine_id = comment(&comments(&mine), "From the agent")["id"].clone();
+    let theirs_id = comment(&comments(&theirs), "From OneDrive")["id"].clone();
+    assert_eq!(
+        mine_id, theirs_id,
+        "the test needs both sides to pick the same id"
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let all = comments(&bytes);
+    let a = comment(&all, "From the agent")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let o = comment(&all, "From OneDrive")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(a, o);
+    let refs = referenced_comment_ids(&bytes);
+    assert!(refs.contains(&a) && refs.contains(&o), "{refs:?}");
+    // Each marker sits in its own paragraph.
+    let doc = part_text(&bytes, "word/document.xml");
+    let page2 = doc.find("Page 2 seed=4").unwrap();
+    let page7 = doc.find("Page 7 seed=4").unwrap();
+    let mark = |id: &str| {
+        doc.find(&format!("<w:commentReference w:id=\"{id}\""))
+            .unwrap()
+    };
+    assert!(mark(&a) > page2 && mark(&a) < page7, "agent comment moved");
+    assert!(mark(&o) > page7, "OneDrive comment moved");
+    assert_eq!(report["applied"]["comments"], 1, "{report}");
+}
+
+#[test]
+fn replies_and_resolved_state_added_here_are_carried() {
+    // Catches: a reply or a resolve made by an agent on an existing comment (no body marker of
+    // its own) being lost when the other side saved first.
+    let base0 = fixture("generated/docx/pages_10.docx");
+    let base = edit(
+        &base0,
+        &[(
+            "addComment",
+            json!({"blockIndex": block_of(&base0, "Page 3 seed=4"), "author": "Dana", "text": "Is this right?"}),
+        )],
+    );
+    let parent = comment(&comments(&base), "Is this right?")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = edit(
+        &base,
+        &[
+            (
+                "replyToComment",
+                json!({"parentId": parent, "author": "Agent", "text": "Yes, checked against the source"}),
+            ),
+            ("resolveComment", json!({"id": parent})),
+        ],
+    );
+    let theirs = edit(
+        &base,
+        &[(
+            "setParagraphText",
+            json!({"blockIndex": block_of(&base, "Page 8 seed=4"), "text": "Page 8 edited"}),
+        )],
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert!(texts(&bytes).contains(&"Page 8 edited".into()));
+    let all = comments(&bytes);
+    let reply = comment(&all, "Yes, checked against the source");
+    assert_eq!(reply["parentId"], parent.as_str(), "{all:?}");
+    assert_eq!(comment(&all, "Is this right?")["resolved"], true, "{all:?}");
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
         "{report}"
     );
     assert!(
-        unmerged.iter().any(|u| u["what"] == "comments"),
-        "the comments part should be listed: {report}"
+        report["conflicts"].as_array().unwrap().is_empty(),
+        "{report}"
     );
+}
+
+#[test]
+fn a_comment_deleted_here_goes_and_one_edited_there_wins_by_default() {
+    // Catches: a comment deleted by the agent coming back, or a deletion here silently
+    // overriding the other side's change to the same comment.
+    let base0 = fixture("generated/docx/pages_10.docx");
+    let base = edit(
+        &base0,
+        &[
+            (
+                "addComment",
+                json!({"blockIndex": block_of(&base0, "Page 2 seed=4"), "author": "Dana", "text": "Old note"}),
+            ),
+            (
+                "addComment",
+                json!({"blockIndex": block_of(&base0, "Page 5 seed=4"), "author": "Dana", "text": "Shared note"}),
+            ),
+        ],
+    );
+    let all = comments(&base);
+    let old = comment(&all, "Old note")["id"].as_str().unwrap().to_owned();
+    let shared = comment(&all, "Shared note")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = edit(
+        &base,
+        &[
+            ("deleteComment", json!({"id": old})),
+            ("deleteComment", json!({"id": shared})),
+        ],
+    );
+    let theirs = edit(&base, &[("resolveComment", json!({"id": shared}))]);
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let all = comments(&bytes);
+    assert!(all.iter().all(|c| c["text"] != "Old note"), "{all:?}");
+    assert!(!referenced_comment_ids(&bytes).contains(&old));
+    assert_eq!(comment(&all, "Shared note")["resolved"], true, "{all:?}");
+    assert_eq!(report["applied"]["commentsDeleted"], 1, "{report}");
+    assert!(
+        report["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "commentDeletedHereChangedThere"),
+        "{report}"
+    );
+    // Preferring this side removes the shared one too.
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    assert!(comments(&bytes).iter().all(|c| c["text"] != "Shared note"));
+}
+
+/// `numId` of the paragraph with `text`, as the editor reads it back.
+fn num_id(bytes: &[u8], text: &str) -> Option<u64> {
+    let ed = DocxEditor::open(bytes).unwrap();
+    let b = &ed.session.host.blocks[block_of(bytes, text)];
+    b["numbering"]["numId"].as_u64().filter(|n| *n != 0)
+}
+
+/// Turn on a list (`numbering` or `bullets`, as the ribbon buttons) for each paragraph.
+fn listed(bytes: &[u8], button: &str, texts: &[&str]) -> Vec<u8> {
+    let mut ed = DocxEditor::open(bytes).unwrap();
+    for t in texts {
+        ed.set_caret_block(block_of(bytes, t), 0);
+        ed.dispatch_command(button, &json!({})).unwrap();
+    }
+    save_docx(&ed.session.host, bytes).unwrap()
+}
+
+#[test]
+fn a_numbered_list_added_here_is_carried_with_its_definition() {
+    // Catches: a numbered paragraph carried with a numId the stored copy lacks, or both sides'
+    // new lists sharing one id so one side's list turns into the other's.
+    let base = fixture("generated/docx/pages_10.docx");
+    let mine = listed(&base, "numbering", &["Page 2 seed=4"]);
+    let theirs = listed(&base, "bullets", &["Page 6 seed=4"]);
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    let mine_num = num_id(&bytes, "Page 2 seed=4").expect("numbered paragraph carried");
+    let theirs_num = num_id(&bytes, "Page 6 seed=4").expect("their bullet kept");
+    assert_ne!(mine_num, theirs_num, "{report}");
+    let numbering = part_text(&bytes, "word/numbering.xml");
+    assert!(
+        numbering.contains(&format!("<w:num w:numId=\"{mine_num}\"")),
+        "definition carried: {numbering}"
+    );
+    // Word wants every abstractNum before the first num.
+    let last_abs = numbering.rfind("<w:abstractNum ").unwrap();
+    let first_num = numbering.find("<w:num ").unwrap();
+    assert!(last_abs < first_num, "{numbering}");
+    assert_eq!(report["applied"]["lists"], 1, "{report}");
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    // The editor reads the carried list back as numbered.
+    let ed = DocxEditor::open(&bytes).unwrap();
+    let fmt = ed
+        .session
+        .host
+        .numbering_catalog
+        .as_ref()
+        .and_then(|c| c.get("nums"))
+        .and_then(|n| n.get(mine_num.to_string()));
+    assert!(fmt.is_some(), "catalog lacks numId {mine_num}");
 }
 
 #[test]

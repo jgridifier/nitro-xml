@@ -360,6 +360,17 @@ export interface NitroDocxMergeConflict {
   /** Which side's version the merged file holds: the `prefer` side. */
   kept: "mine" | "theirs";
 }
+/** A comment both sides changed: its text, deleted here and changed there, or its resolved state. */
+export interface NitroDocxCommentConflict {
+  kind: "commentChangedBothSides" | "commentDeletedHereChangedThere" | "commentState";
+  /** Comment id (`w:id`) in the stored copy. */
+  comment: string;
+  /** For `commentState`: the comment paragraph's id and whether each side marks it resolved. */
+  paraId?: string;
+  mine?: boolean | null;
+  theirs?: boolean | null;
+  kept: "mine" | "theirs";
+}
 /** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
 export interface NitroDocxMergeReport {
   /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
@@ -377,16 +388,33 @@ export interface NitroDocxMergeReport {
     media: number;
     /** Paragraph and character styles added on this side. */
     styles: number;
+    /** Comments (and replies) added here, and existing ones edited, resolved or deleted here. */
+    comments: number;
+    commentsChanged: number;
+    commentsDeleted: number;
+    /** Numbered and bulleted list definitions added here, with fresh ids where taken. */
+    lists: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
-  conflicts: NitroDocxMergeConflict[];
+  conflicts: (NitroDocxMergeConflict | NitroDocxCommentConflict)[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
-   * person: a block with a new `comment`, `footnote`, `endnote` or `numbering`, a `move`, a changed
-   * `style`, or another part (`header`, `footer`, `settings`, ...) named by `part`.
+   * person: a block with a new `footnote` or `endnote`, a `comment` (by id, with `change`) or list
+   * (`numbering`, by `numId`) that could not be carried, a `move`, a changed `style`, or another
+   * part (`header`, `footer`, `settings`, ...) named by `part`.
    */
-  unmerged: { what: string; block?: string; paraId?: string | null; text?: string; part?: string; style?: string }[];
+  unmerged: {
+    what: string;
+    block?: string;
+    paraId?: string | null;
+    text?: string;
+    part?: string;
+    style?: string;
+    comment?: string;
+    change?: "added" | "edited" | "deleted";
+    numId?: string;
+  }[];
   warnings: string[];
 }
 /**

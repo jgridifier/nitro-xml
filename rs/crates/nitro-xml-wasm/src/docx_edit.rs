@@ -2865,6 +2865,43 @@ mod tests {
 }
 
 #[cfg(test)]
+mod comment_save_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_comment_keeps_the_other_paragraphs_as_they_were() {
+        // Catches: addComment or deleteComment on a just-opened document changing the runs before
+        // the writer's snapshot of the original model, so the save rebuilt every paragraph from
+        // scratch and refused any paragraph holding a hyperlink ("a link that is not in the file").
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/python-docx.docx");
+        let bytes = std::fs::read(&path).expect("python-docx.docx fixture");
+        for second in [None, Some(r#"{"command":"deleteComment","id":"0"}"#)] {
+            let mut state = DocxState::open(&bytes).expect("open");
+            state.ensure_edit(&bytes).expect("ensure_edit");
+            let add = r#"{"command":"addComment","blockIndex":1,"author":"A","text":"Tighten this","id":"0"}"#;
+            state
+                .apply_raw_edit_and_refresh(add, &bytes)
+                .expect("a comment on p1 saves though p2 holds a link");
+            if let Some(del) = second {
+                state
+                    .apply_raw_edit_and_refresh(del, &bytes)
+                    .expect("deleting it saves too");
+            }
+            let saved = state.save_bytes(&bytes).expect("save");
+            let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+            let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+            assert!(
+                xml.contains(r#"<w:hyperlink r:id="rId9">"#),
+                "p2's link is the file's own: {xml}"
+            );
+            assert_eq!(xml.contains("commentRangeStart"), second.is_none(), "{xml}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod refused_edit_tests {
     use super::*;
     use std::path::Path;

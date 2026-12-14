@@ -184,6 +184,9 @@ pub fn add_comment(
             message: format!("block {block_index} is not a paragraph"),
         });
     }
+    // The writer compares each paragraph with the model as opened; snapshot it before the runs
+    // gain this comment's id, or the save rebuilds every paragraph from scratch.
+    host.ensure_base_blocks();
     let comment_id = next_comment_id(id, host.comments.as_deref().unwrap_or(&[]));
     let mut comment = Map::new();
     comment.insert("id".into(), json!(comment_id.clone()));
@@ -336,6 +339,7 @@ pub fn register_comment_commands(registry: &mut CommandRegistry) {
                     message: format!("comment {id} missing"),
                 });
             }
+            h.ensure_base_blocks();
             h.comments = Some(delete_comment(&comments, id));
             for_each_run_mut(&mut h.blocks, |run| remove_comment_anchor(run, id));
             h.mark_all_blocks_touched();

@@ -102,7 +102,11 @@ export async function prep(fonts, fontSource) {
 }
 
 /** Load fonts from an open-message in the worker context. */
+// The first frame's chunk: fetched while the document opens rather than after it. A failure here is reported
+// when frame-build is imported for the first frame.
+const later = () => {/* see above */};
 export async function wof(msg) {
+  import("./frame-build.js").catch(later);
   // Host limits arrive as a `{limits}` entry in the fonts array (see load-url.js).
   const lim = msg.fonts?.find((f) => f && f.limits);
   if (lim) (await (await import("../bootstrap.js")).initCore()).glue.setLimits(JSON.stringify(lim.limits));

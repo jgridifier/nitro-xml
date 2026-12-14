@@ -65,11 +65,19 @@ function hideHint(doc) {
  */
 let arrivals = 0;
 
+/** An edit is waiting on edit-ready while the worker warms editing in slices: ask it to finish now. */
+function editNow(doc) {
+  if (!doc._eR || !doc._editWarming || doc._editWarmNudged || !doc._worker) return;
+  doc._editWarmNudged = 1;
+  doc._worker.postMessage({ type: "edit-now" });
+}
+
 export function patch(WorkerDocument) {
   if (WorkerDocument._nxPark) return;
   WorkerDocument._nxPark = 1;
   Object.assign(WorkerDocument.prototype, layoutMethods);
   WorkerDocument.prototype.whenEditReady = function () {
+    editNow(this);
     return this._eP || Promise.resolve();
   };
   // Eager-free edit-ready: arm on first tick (lazy), resolve on worker `er`
@@ -90,7 +98,14 @@ export function patch(WorkerDocument) {
       if (msg.r) void this.tick().catch((error) => this.onError?.(error));
       return;
     }
+    if (msg && msg.type === "ew") {
+      // The worker is turning editing on in slices (#1399); `edit-now` asks it to finish at once.
+      this._editWarming = 1;
+      return;
+    }
     if (msg && msg.type === "er") {
+      this._editWarming = 0;
+      this._editWarmNudged = 0;
       if (this._eR) {
         this._eR();
         this._eR = null;
@@ -135,6 +150,7 @@ export function patch(WorkerDocument) {
   }
 
   async function mutFrame(doc, fields) {
+    editNow(doc);
     if (doc._eR) await doc._eP;
     return frameLock(doc, async () => {
       // Snapshot the mutation generation the worker is about to paint: anything
@@ -154,6 +170,7 @@ export function patch(WorkerDocument) {
   }
 
   async function flushEditQueue(doc) {
+    editNow(doc);
     if (doc._eR) await doc._eP;
     // Host rAF ticks (element._tick) often overlap mut-frame. Waiting here stops
     // a concurrent take-frame/prepareFrame that rebuilds CellIndex over cells_1m.
@@ -219,6 +236,7 @@ export function patch(WorkerDocument) {
 
   WorkerDocument.prototype.applyEdit = function (spec) {
     const s = spec || "";
+    editNow(this);
     if (this._eR) {
       // #737: parse still running — refuse (never drop) and tell the user why.
       showHint(this);

@@ -19,7 +19,7 @@ unknown key rejects the load with `invalid_limits`.
 | Key | Default | Over the limit |
 |---|---|---|
 | `maxInputBytes` | 50 MiB | refuse `input_too_large` |
-| `maxParts` | 10 000 | refuse `too_many_parts` |
+| `maxParts` | 50 000 (upstream: 10 000; raised in #1355 because decks with a few thousand slides pass 10 000) | refuse `too_many_parts` |
 | `maxPartBytes` | 200 MiB (docx `word/document.xml`: 25 MiB) | refuse `part_too_large`, `part` + `limit` + `actual` |
 | `maxTotalBytes` | 300 MiB declared inflated | refuse `total_too_large` |
 | `maxCompressionRatio` | 1000x per part of 10 MiB or more (`0` disables) | refuse `compression_ratio` |
@@ -40,7 +40,7 @@ Host events: package limits map to `nitro-error` code `over_limit`; the other re
 |---|---|---|---|
 | Zip bomb, ratio | refused `compression_ratio` | same | `hostile_corpus` (ratio bomb, 100 MiB in 100 KiB) |
 | Zip bomb, total inflated | refused `total_too_large` | same | total bomb (33 x 9.9 MB) |
-| Entry count | refused `too_many_parts` | same | 10 001 entries |
+| Entry count | refused `too_many_parts` | same | `MAX_PARTS + 1` entries |
 | Data-descriptor / size lie (header smaller than stream) | rejected while inflating (`size_mismatch`) | same | `under_declared_part_is_rejected_while_reading` (opc) |
 | Overlapping entries (one stream under many names) | opened | refused `overlapping_entries` | aliased bytes |
 | Duplicate names, exact, case-insensitive or differing only by `\` vs `/` | last copy silently won | refused `duplicate_part` (behaviour change; repair-on-open will revisit) | both cases |

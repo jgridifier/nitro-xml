@@ -193,6 +193,9 @@ pub struct DumpElement {
     /// list style chain. For the edit host's Bullets / Numbering buttons (not in the dump).
     #[serde(skip)]
     pub inherited_level_bullets: Vec<&'static str>,
+    /// The full marker behind each of `inherited_level_bullets`, so the edit host can rebuild the `text` summary.
+    #[serde(skip)]
+    pub inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_r_id: Option<String>,
     /// Chart part XML. Not part of the issue-24 dump.
@@ -2129,6 +2132,7 @@ fn build_dump(
         text_paint_paragraphs: extras.text_paint_paragraphs,
         text_paint_edit_tail: extras.text_paint_edit_tail,
         inherited_level_bullets: extras.inherited_level_bullets,
+        inherited_level_bullet_info: extras.inherited_level_bullet_info,
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
         auto_fit_mode: extras.auto_fit_mode,
@@ -2513,6 +2517,7 @@ struct PaintExtras {
     text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     inherited_level_bullets: Vec<&'static str>,
+    inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
     auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
@@ -2979,6 +2984,13 @@ fn shape_paint_extras(
         extras.text_paint_paragraphs = Some(paragraphs);
         extras.text_paint_edit_tail = Some(edit_tail).filter(|tail| !tail.is_empty());
         extras.inherited_level_bullets = crate::text::inherited_level_bullet_kinds(
+            own_tx,
+            inherited_tx,
+            is_body_ph,
+            effective_levels.as_ref(),
+            ctx.presentation_level_styles,
+        );
+        extras.inherited_level_bullet_info = crate::text::inherited_level_bullet_info(
             own_tx,
             inherited_tx,
             is_body_ph,

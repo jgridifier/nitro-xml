@@ -71,6 +71,7 @@ fn seed(families: &[&str], formulas: usize) -> CalcBookSeed {
             merges: Vec::new(),
             cells,
             hidden_rows: Vec::new(),
+            filtered_rows: Vec::new(),
         }],
     }
 }

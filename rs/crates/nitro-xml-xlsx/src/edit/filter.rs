@@ -6,7 +6,7 @@
 //! viewer: [`plan_column_filter`] / [`plan_reapply`] only read the sheets and return a
 //! [`FilterPlan`]; [`commit_plan`] writes it to the one sheet. Nothing clones the workbook.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
@@ -273,6 +273,46 @@ fn hidden_rows(ctx: &FilterCtx<'_>, af: &AutoFilter, skip_col_id: Option<u32>) -
         }
     }
     hidden
+}
+
+/// The hidden rows of `sheet` that its AutoFilter hid, as opposed to rows hidden by hand: data rows whose
+/// cells fail a column's criteria (or, for criteria this model cannot evaluate, every hidden data row).
+/// Empty when the sheet has no AutoFilter or the filter has no criteria. SUBTOTAL leaves these out for
+/// every function number, like Excel (`isFilteredRow` upstream).
+pub fn filtered_rows(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+) -> BTreeSet<u32> {
+    let Some(af) = sheet.auto_filter.as_ref() else {
+        return BTreeSet::new();
+    };
+    if !af.filter_columns.iter().any(column_is_filtered) {
+        return BTreeSet::new();
+    }
+    let first = af.range.start.row.saturating_add(1);
+    let any_hidden = sheet
+        .row_info
+        .range(first..=af.range.end.row.max(first))
+        .any(|(_, info)| info.hidden == Some(true));
+    if !any_hidden {
+        return BTreeSet::new();
+    }
+    let index = CellIndex::build(sheet);
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index: &index,
+        sheet_index,
+        all_sheets,
+    };
+    hidden_rows(&ctx, af, None)
+        .into_iter()
+        .enumerate()
+        .filter(|(i, fails)| *fails && is_row_hidden(sheet, first + *i as u32))
+        .map(|(i, _)| first + i as u32)
+        .collect()
 }
 
 /// A filter change worked out but not yet written.

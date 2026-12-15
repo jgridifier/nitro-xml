@@ -403,7 +403,9 @@ impl SessionCalculator {
                     .filter(|(_, info)| info.hidden == Some(true))
                     .map(|(row, _)| *row)
                     .collect();
-                self.engine.recalculate_hidden_rows(index as u32, hidden);
+                let filtered = filtered_rows_of(host, index);
+                self.engine
+                    .recalculate_hidden_rows(index as u32, hidden, filtered);
             }
             self.finish(host);
             return;
@@ -840,6 +842,16 @@ fn parse_rc(text: &str) -> Option<(u32, u32)> {
     Some((row.parse().ok()?, col.parse().ok()?))
 }
 
+/// The hidden rows of sheet `index` that its AutoFilter hid.
+fn filtered_rows_of(host: &XlsxHost, index: usize) -> std::collections::BTreeSet<u32> {
+    crate::edit::filter::filtered_rows(
+        &host.workbook,
+        &host.sheets[index],
+        index,
+        Some(crate::view::sheets_ref::AllSheetsRef::Dense(&host.sheets)),
+    )
+}
+
 /// Everything of the workbook the engine needs apart from its cells, which
 /// [`SessionCalculator::warm_step`] copies in slices.
 fn book_meta(host: &XlsxHost) -> CalcBookSeed {
@@ -856,7 +868,8 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
         sheets: host
             .sheets
             .iter()
-            .map(|sheet| CalcSheetSeed {
+            .enumerate()
+            .map(|(index, sheet)| CalcSheetSeed {
                 merges: sheet.merges.clone(),
                 hidden_rows: sheet
                     .row_info
@@ -864,6 +877,7 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
                     .filter(|(_, info)| info.hidden == Some(true))
                     .map(|(row, _)| *row)
                     .collect(),
+                filtered_rows: filtered_rows_of(host, index).into_iter().collect(),
                 cells: Vec::new(),
             })
             .collect(),

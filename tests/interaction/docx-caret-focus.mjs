@@ -51,6 +51,13 @@ const caretShown = () => {
 	const r = bar.getBoundingClientRect();
 	return getComputedStyle(bar).display !== 'none' && r.height > 0;
 };
+// The same check negated, self-contained: page.evaluate serialises a function, so it cannot call caretShown.
+const caretHidden = () => {
+	const bar = document.querySelector('nitro-docx')?.shadowRoot?.querySelector('.nxc');
+	if (!bar) return true;
+	const r = bar.getBoundingClientRect();
+	return !(getComputedStyle(bar).display !== 'none' && r.height > 0);
+};
 
 try {
 	for (const [width, height] of [[1280, 800], [1440, 900]]) {
@@ -101,7 +108,7 @@ try {
 			document.body.appendChild(b);
 			b.focus();
 		});
-		await until(() => !caretShown(), 'the caret to hide after focus left the document');
+		await until(caretHidden, 'the caret to hide after focus left the document');
 		await page.setViewportSize({ width: width - 40, height });
 		await page.waitForTimeout(400);
 		check(!(await page.evaluate(caretShown)), `${width}x${height}: a re-layout while unfocused drew the caret again`);

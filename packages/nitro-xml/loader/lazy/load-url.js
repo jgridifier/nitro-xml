@@ -117,8 +117,9 @@ async function loaded(el, d, ev) {
 // A failed prefetch is not an error yet: the step that needs the chunk imports it again and reports it there.
 const later = () => {/* see above */};
 /** Fetch, while the worker opens the file, the chunks that the first paint and the shell wiring need. They used
- * to be fetched one after another once the file was open, a network round trip each before anything showed. */
-function warmChunks(el) {
+ * to be fetched one after another once the file was open, a network round trip each before anything showed.
+ * `paintOnly` leaves out the ribbon's pieces (`ha.js`), which the buffer open fetches once the file is in. */
+function warmChunks(el, paintOnly) {
   const ed = el._readonly === false;
   const all = [import("./worker-host-tick.js"), import("./wp.js"), import("./paint-frame.js"), import("./dh.js")];
   // Each element's own pieces (its `_ao`): imported one after another once the file was open, after the engine
@@ -131,7 +132,7 @@ function warmChunks(el) {
     if (ed) all.push(import("./docx-caret.js"), import("./spell.js"));
   } else if (el._ok("a.xlsx")) all.push(import("./xlsx-grid-style.js"), import("./xlsx-grid-css.js"), import("./gridlines.js"));
   for (const p of all) p.catch(later);
-  if (el._ch) import("./ha.js").then((m) => m.chunks(el)).catch(later);
+  if (el._ch && !paintOnly) import("./ha.js").then((m) => m.chunks(el)).catch(later);
 }
 // One load's event channel travels from loadUrl/loadFile into loadBuffer without widening the public options.
 const EV = Symbol("nitro-load-events");
@@ -178,7 +179,7 @@ export async function loadFile(el, f, n, opts = {}) {
     n = n || f.name || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
-    warmChunks(el);
+    warmChunks(el, true);
     await el.loadBuffer(await f.arrayBuffer(), n, opts);
   } catch (e) { throw bail(el, signal, e); }
   finally { el._rt = () => el.loadFile(f, n, opts); }
@@ -192,9 +193,12 @@ export async function loadUrl(el, u, opts = {}) {
     const n = u.split("?")[0].split("#")[0].split("/").pop() || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
-    // Fetch the interface pieces while the file downloads, not after: a big file took longer than the engine (#1399).
-    warmChunks(el);
-    const r = await makeRequest(opts)(u, { signal });
+    // Fetch the first paint's pieces while the file downloads, not after: a big file took longer than the engine
+    // (#1399). The file goes first, and the ribbon's pieces wait for it: over HTTP/1.1 the browser opens six
+    // connections, and the whole set queued ahead of the file and the engine made a small file slower.
+    const rp = makeRequest(opts)(u, { signal });
+    warmChunks(el, true);
+    const r = await rp;
     if (!r.ok) throw Object.assign(new Error("fetch failed: " + r.status), { code: "fetch_failed", status: r.status });
     const total = Number(r.headers.get("content-length")) || 0;
     checkInputSize(total);

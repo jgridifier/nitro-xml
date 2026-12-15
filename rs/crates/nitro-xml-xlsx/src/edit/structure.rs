@@ -119,7 +119,7 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         cells: Vec::new(),
         cell_pos: Default::default(),
         data_validations: Vec::new(),
-        comment_addresses: Vec::new(),
+        notes: Vec::new(),
         hyperlinks: Vec::new(),
         ext_lst: Vec::new(),
         sparkline_groups: Vec::new(),
@@ -129,6 +129,8 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         pivot_tables: Vec::new(),
         tables: Vec::new(),
         dimension: None,
+        ignored_errors: Vec::new(),
+        page_layout: Default::default(),
     }
 }
 
@@ -508,6 +510,25 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
         return Err(EditError::Other {
             message: "A workbook must contain at least one visible sheet.".into(),
         });
+    }
+    // The conditional formats pasted onto another sheet are saved by replaying the copy over this sheet's own markup.
+    if host.cf_copies.iter().any(|c| c.rect.from == index) {
+        return Err(EditError::refused(
+            "delete_sheet_cf_copied",
+            "You can't delete this sheet yet: conditional formatting copied from it to another sheet in this session would be lost. Save and reopen the file first.",
+        ));
+    }
+    // A cut-paste onto another sheet hands the destination the pieces of this sheet's conditional formats inside the
+    // block; save splits them out of this sheet's own markup, so they are lost with it (#1257).
+    if host
+        .axis_shifts
+        .iter()
+        .any(|rec| rec.rect.is_some_and(|m| m.from == index && m.to != index))
+    {
+        return Err(EditError::refused(
+            "delete_sheet_cf_moved",
+            "You can't delete this sheet yet: cells moved from it to another sheet in this session carry their conditional formatting, which would be lost. Save and reopen the file first.",
+        ));
     }
     let removed = host.sheets.remove(idx);
     // Charts go with their sheet (undo brings both back from the snapshot).
@@ -903,8 +924,10 @@ pub fn set_hidden(
                         info.hidden = Some(true);
                     } else {
                         info.hidden = None;
+                        // A column hidden by a zero width (drag to zero, Column Width 0) comes back at the default.
                         if info.width == Some(0.0) {
                             info.width = None;
+                            info.custom_width = None;
                         }
                     }
                 });
@@ -916,8 +939,10 @@ pub fn set_hidden(
                         info.hidden = Some(true);
                     } else {
                         info.hidden = None;
+                        // A row hidden by a zero height comes back at the default.
                         if info.height == Some(0.0) {
                             info.height = None;
+                            info.custom_height = None;
                         }
                     }
                     if info == RowInfo::default() {
@@ -938,8 +963,66 @@ pub fn set_hidden(
     Ok(())
 }
 
-/// Register `addSheet`, `renameSheet`, `deleteSheet`, `setColumnWidth`, and `setRowHeight` runners.
+/// Home > Format > Default Width: the width of every column nobody sized, in characters (Excel's "Standard column
+/// width"). The file stores it with the cell padding added, as for any column width.
+pub fn set_default_column_width(
+    host: &mut XlsxHost,
+    sheet: u32,
+    chars: f64,
+) -> Result<(), EditError> {
+    if !chars.is_finite() || chars <= 0.0 || chars > MAX_WIDTH {
+        return Err(size_err(
+            "setDefaultColumnWidth",
+            format!("width must be a number above 0 and up to {MAX_WIDTH}"),
+        ));
+    }
+    let width = crate::view::units::characters_to_column_width(
+        chars,
+        crate::view::units::DEFAULT_MAX_DIGIT_WIDTH,
+    );
+    host.sheet_mut(sheet)
+        .map_err(|e| EditError::Other { message: e })?
+        .default_col_width = Some(width);
+    host.dirty_sheets.insert(sheet);
+    Ok(())
+}
+
+/// Register `addSheet`, `renameSheet`, `deleteSheet`, `setColumnWidth`, `setRowHeight`, `setHidden` and
+/// `setDefaultColumnWidth` runners.
 pub fn register_structure_commands(registry: &mut CommandRegistry) {
+    registry.register(
+        Command::stub("setHidden", "setHidden").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let axis = args
+                .get("axis")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| size_err("setHidden", "axis must be row or col".into()))?;
+            let indices = index_list(args, "indices", "setHidden")?;
+            let hidden = args
+                .get("hidden")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| size_err("setHidden", "hidden must be true or false".into()))?;
+            set_hidden(h, sheet, axis, &indices, hidden)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "setHidden").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setDefaultColumnWidth", "setDefaultColumnWidth").with_runner(
+            |host, args| {
+                let h = host_mut(host)?;
+                let sheet = arg_u32(args, "sheet")?;
+                let width = args.get("width").and_then(|v| v.as_f64()).ok_or_else(|| {
+                    size_err("setDefaultColumnWidth", "width must be a number".into())
+                })?;
+                set_default_column_width(h, sheet, width)?;
+                Ok(
+                    ChangeSet::new(ChangeKind::Structure, "setDefaultColumnWidth")
+                        .with_sheet(sheet),
+                )
+            },
+        ),
+    );
     registry.register(
         Command::stub("addSheet", "addSheet").with_runner(|host, args| {
             let h = host_mut(host)?;
@@ -1080,6 +1163,14 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
                 .ok_or_else(|| size_err("setRowHeight", "missing height".into()))?;
             set_row_height(h, sheet, &rows, height)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "setRowHeight").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("autoFitRowHeight", "autoFitRowHeight").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            super::autosize::autofit_command(h, args)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "autoFitRowHeight").with_sheet(sheet))
         }),
     );
 }

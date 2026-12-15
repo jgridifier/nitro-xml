@@ -11,11 +11,11 @@ use nitro_xml_opc::xml::Element;
 use crate::address::parse_range;
 use crate::cells::CellStore;
 use crate::cf::read_conditional_formats;
-use crate::comments::load_comment_addresses;
 use crate::drawing::load_sheet_drawings;
 use crate::hyperlinks::read_hyperlinks;
 use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::{ActiveWorksheet, DifferentialStyle, SharedString};
+use crate::notes::load_notes;
 use crate::sheet_data::{read_sheet_data_element, read_sheet_data_xml, CellContext};
 use crate::sheet_data_source::sheet_data_bounds;
 use crate::sheet_props::{
@@ -74,6 +74,7 @@ pub fn parse_worksheet(
         Some(b) => b.shell_xml.as_str(),
         None => xml.as_str(),
     };
+    let page_layout = crate::page_layout::PageLayout::read(shell);
     let doc = match parse_xml_str(shell) {
         Ok(d) => d,
         Err(e) => {
@@ -165,7 +166,7 @@ pub fn parse_worksheet(
         data_validations.extend(read_x14_data_validations(ext));
     }
     let auto_filter = read_auto_filter(by_name.get("autoFilter").copied());
-    let comment_addresses = load_comment_addresses(pkg, part_name);
+    let notes = load_notes(pkg, part_name);
     let hyperlinks = read_hyperlinks(pkg, part_name, by_name.get("hyperlinks").copied());
     let mut warn = |m: String| push_warn(&mut ctx.warnings, m);
     let drawings = load_sheet_drawings(pkg, part_name, Some(root), &mut warn);
@@ -191,7 +192,7 @@ pub fn parse_worksheet(
         cells: Vec::new(),
         cell_pos: Default::default(),
         data_validations,
-        comment_addresses,
+        notes,
         hyperlinks,
         ext_lst,
         sparkline_groups,
@@ -201,6 +202,10 @@ pub fn parse_worksheet(
         pivot_tables,
         tables,
         dimension: None,
+        ignored_errors: crate::error_check::read_ignored_errors(
+            by_name.get("ignoredErrors").copied(),
+        ),
+        page_layout,
     }
 }
 
@@ -228,7 +233,7 @@ fn empty_worksheet(
         cells: Vec::new(),
         cell_pos: Default::default(),
         data_validations: Vec::new(),
-        comment_addresses: Vec::new(),
+        notes: Vec::new(),
         hyperlinks: Vec::new(),
         ext_lst: Vec::new(),
         sparkline_groups: Vec::new(),
@@ -238,6 +243,8 @@ fn empty_worksheet(
         pivot_tables: Vec::new(),
         tables: Vec::new(),
         dimension: None,
+        ignored_errors: Vec::new(),
+        page_layout: Default::default(),
     }
 }
 

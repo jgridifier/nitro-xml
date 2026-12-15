@@ -61,6 +61,21 @@ impl PendingValidation {
 /// Prefix of the error `applyEdit` raises for a `setCellInput` a Stop rule refuses.
 pub const VALIDATION_BLOCKED: &str = "validation_blocked: ";
 
+/// The ten theme colours the colour menus' grid is built from (`RRGGBB`, theme index 0..=9: lt1, dk1, lt2, dk2,
+/// accent1..6), or `None` when the workbook's theme does not carry ten valid colours (the menus then omit the grid).
+pub(crate) fn picker_theme_colors(theme_colors: &[String]) -> Option<Vec<String>> {
+    let colors: Vec<String> = theme_colors
+        .iter()
+        .take(10)
+        .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
+        .collect();
+    (colors.len() == 10
+        && colors
+            .iter()
+            .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit())))
+    .then_some(colors)
+}
+
 impl XlsxState {
     pub fn pending_validation_json(&self) -> Option<serde_json::Value> {
         self.pending_validation
@@ -87,12 +102,12 @@ impl XlsxState {
         let target = self.selection_target();
         let edit = self.edit.as_ref().ok_or("no edit session")?;
         let mut info = nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)?;
-        // The colours the Fill Color and Font Color menus offer, for the dialog's colour pickers.
+        // The theme colours the dialog's colour pickers build their grid from, as the Fill Color and Font Color menus
+        // do (empty when the theme has no ten colours: the grid is then left out).
         if info["state"].is_object() {
-            info["palette"] = crate::chrome::ribbon::COLOR_SWATCHES
-                .iter()
-                .map(|(hex, name)| serde_json::json!([hex, name]))
-                .collect();
+            info["theme"] = picker_theme_colors(&self.workbook.theme.colors)
+                .unwrap_or_default()
+                .into();
         }
         Ok(info)
     }
@@ -209,6 +224,46 @@ impl XlsxState {
         Ok(out)
     }
 
+    /// The notes of a sheet for the note boxes (`xlsx-notes`). The arg is `{"sheet"?: n}` (none = the active
+    /// sheet). A read: it changes nothing and adds no undo step. The answer is
+    /// `{"sheet": n, "notes": [{row, col, author, text, visible, threaded}]}`, text being what Excel shows in the box.
+    pub fn notes_get(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value = if arg.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arg).map_err(|e| format!("bad xlsx-notes argument: {e}"))?
+        };
+        let sheet = match spec.get("sheet") {
+            None | Some(serde_json::Value::Null) => self.active,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("`sheet` must be a non-negative integer")?,
+        };
+        // The sheet being painted already carries its notes; the edit session is opened only when it is not loaded.
+        if self.sheet_ref(sheet).is_none() {
+            self.ensure_edit(bytes)?;
+        }
+        let ws = self
+            .sheet_ref(sheet)
+            .ok_or_else(|| format!("no sheet {sheet}"))?;
+        let notes: Vec<serde_json::Value> = ws
+            .notes
+            .iter()
+            .map(|n| {
+                serde_json::json!({
+                    "row": n.row,
+                    "col": n.col,
+                    "author": n.author,
+                    "text": n.display_text(),
+                    "visible": n.visible,
+                    "threaded": n.is_threaded(),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({ "sheet": sheet, "notes": notes }))
+    }
+
     /// What a rule spec looks like in the Manage Rules list (`host-cf-describe`), or why it is refused.
     /// Arg `{"sheet": n, "rule": {...}, "id"?: "uid.rule"}`; a read, like [`Self::cf_rules`].
     pub fn cf_describe(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
@@ -309,7 +364,12 @@ impl XlsxState {
         match self.edit.as_mut().map(|edit| edit.warm_calc(budget)) {
             Some(WarmProgress::Working(percent)) => i32::from(percent),
             Some(WarmProgress::Ready) | None => -1,
-            Some(WarmProgress::Applied) => -2,
+            Some(WarmProgress::Applied) => {
+                // Edits taken during the build, or the clock formulas, now hold calculated values: a grid
+                // that is not the edit host's own takes them.
+                self.sync_cells_from_edit(0, &[]);
+                -2
+            }
         }
     }
 
@@ -321,12 +381,10 @@ impl XlsxState {
             // Soft-share reloads every sheet via parse_worksheet (full part + merges/CF).
             // Skip ensure_sheet_complete SeekTail — it re-streams sheetData only to be discarded.
             self.clear_pending_tail_complete();
-            let (workbook, sheets) = self
-                .lazy_first_view_mut()
-                .expect("lazy first view")
-                .materialize_worksheets_for_edit()?;
+            let lazy = self.lazy_first_view_mut().expect("lazy first view");
+            let (workbook, sheets) = lazy.materialize_worksheets_for_edit()?;
             let host = XlsxHost::from_parts(workbook, sheets)?;
-            self.edit = Some(EditorSession::from_host(host));
+            self.edit = Some(EditorSession::from_host_clock_later(host));
             self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
             self.sheets = vec![None; self.workbook.sheets.len()];
             self.grid_in_host = true;
@@ -335,7 +393,7 @@ impl XlsxState {
                 self.active = active_sheet.min(self.sheets.len().saturating_sub(1));
             }
         } else {
-            self.edit = Some(EditorSession::open(bytes)?);
+            self.edit = Some(EditorSession::from_host_clock_later(XlsxHost::open(bytes)?));
             self.sync_model_from_edit();
         }
         self.seed_tab_color_base();
@@ -407,6 +465,43 @@ impl XlsxState {
             serde_json::json!({ "id": id, "kind": kind }),
         )
         .map_err(|e| e.to_string())?;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// `chart.nudge-*` (arrow keys on a selected chart): move it one pixel, one undo step per press. A chart at the
+    /// sheet's top-left edge stays put and nothing is recorded, as in Excel.
+    fn nudge_selected_chart(&mut self, way: &str) -> Result<ChromeEffect, String> {
+        let (dx, dy) = match way {
+            "left" => (-1, 0),
+            "right" => (1, 0),
+            "up" => (0, -1),
+            "down" => (0, 1),
+            other => return Err(format!("chart_bad_argument: no chart nudge `{other}`")),
+        };
+        let id = self.selected_chart_id()?;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        match edit.apply_raw(
+            "nudgeChart",
+            serde_json::json!({ "id": id, "dx": dx, "dy": dy }),
+        ) {
+            Ok(_) => {}
+            // At the sheet's edge the arrow moves nothing: that is no edit and no error.
+            Err(
+                nitro_xml::opc::edit::EditError::Refused {
+                    code: "chart_no_change",
+                    ..
+                }
+                | nitro_xml::opc::edit::EditError::Rollback {
+                    code: Some("chart_no_change"),
+                    ..
+                },
+            ) => return Ok(ChromeEffect::Applied { structure: false }),
+            Err(e) => return Err(e.to_string()),
+        }
         self.sync_drawings_from_edit();
         Ok(ChromeEffect::Applied { structure: false })
     }
@@ -495,6 +590,26 @@ impl XlsxState {
         let blocks = host_sh.conditional_formats.clone();
         match self.sheets.get_mut(sheet as usize) {
             Some(Some(sh)) => sh.conditional_formats = blocks,
+            _ => self.sync_model_from_edit(),
+        }
+    }
+
+    /// Copy one sheet's notes host → viewer, so the red indicator follows an insert, delete or move at once.
+    /// Nothing to copy while the host's grid is painted directly.
+    pub(crate) fn sync_notes_from_edit(&mut self, sheet: u32) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+            self.sync_model_from_edit();
+            return;
+        };
+        let notes = host_sh.notes.clone();
+        match self.sheets.get_mut(sheet as usize) {
+            Some(Some(sh)) => sh.notes = notes,
             _ => self.sync_model_from_edit(),
         }
     }
@@ -672,10 +787,41 @@ impl XlsxState {
         }
     }
 
+    /// The active cell's address (`B3` for the range `A1:C5` with the cursor on B3).
+    pub fn active_cell_ref(&self) -> String {
+        let target = self.selection_target();
+        format_address(&CellAddress {
+            row: target.row,
+            col: target.col,
+        })
+    }
+
     /// Home toggles on for the active cell's style (empty before the edit session opens).
     pub fn pressed_commands(&self) -> Vec<&'static str> {
         self.edit.as_ref().map_or_else(Vec::new, |edit| {
             nitro_xml_xlsx::editor::pressed_commands(&self.selection_target(), edit.host())
+        })
+    }
+
+    /// What Home's Number Format box reads for the active cell (`None` before the edit session opens).
+    pub fn number_format_name(&self) -> Option<&'static str> {
+        self.edit.as_ref().map(|edit| {
+            nitro_xml_xlsx::editor::number_format_category(edit.host(), &self.selection_target())
+        })
+    }
+
+    /// What Home's Font and Font Size boxes read for the active cell: its face and size, each empty when the
+    /// style does not name one (`None` before the edit session opens).
+    pub fn cell_font_text(&self) -> Option<(String, String)> {
+        self.edit.as_ref().map(|edit| {
+            let (name, size) = nitro_xml_xlsx::editor::font_pick::active_font(
+                edit.host(),
+                &self.selection_target(),
+            );
+            (
+                name.unwrap_or_default(),
+                size.map(|s| s.to_string()).unwrap_or_default(),
+            )
         })
     }
 
@@ -694,9 +840,132 @@ impl XlsxState {
         }
     }
 
+    /// F4: inside a formula it cycles the reference at the caret; otherwise it runs the last repeatable command
+    /// again on the current selection (one undo step, like the original). With nothing to cycle or repeat it does
+    /// nothing, as in Excel.
+    fn repeat_or_cycle(&mut self) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        if edit.cell().is_editing() {
+            return Ok(if edit.cycle_reference() {
+                ChromeEffect::Applied { structure: false }
+            } else {
+                ChromeEffect::Unmapped
+            });
+        }
+        let Some(last) = edit.repeat_command().map(str::to_owned) else {
+            return Ok(ChromeEffect::Unmapped);
+        };
+        self.dispatch_chrome(&last)
+    }
+
+    /// Insert Function's OK: `NAME(` at the caret of the cell being edited, or a new formula in the active cell.
+    pub fn insert_function_call(&mut self, name: &str) -> Result<(), String> {
+        let target = self.selection_target();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.insert_function_call(&target, name)
+            .map_err(|e| refusal_message(&e))
+    }
+
+    /// The cells of the selection that error checking flags (see `EditorSession::error_findings`).
+    pub fn error_findings(
+        &self,
+    ) -> Result<Vec<(u32, u32, nitro_xml_xlsx::error_check::Finding)>, String> {
+        let target = self.selection_target();
+        let edit = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.error_findings(&target)
+            .map_err(|e| refusal_message(&e))
+    }
+
+    /// Convert to Number on `cells` of the active sheet, one undo step.
+    pub fn error_convert_to_number(&mut self, cells: &[(u32, u32)]) -> Result<(), String> {
+        let sheet = self.active as u32;
+        let at: Vec<(u32, u32, u32)> = cells.iter().map(|&(r, c)| (sheet, r, c)).collect();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.convert_to_number(&at)
+            .map_err(|e| refusal_message(&e))?;
+        self.sync_cells_from_edit(sheet, cells);
+        Ok(())
+    }
+
+    /// Copy Formula from Above / Left into one cell of the active sheet, one undo step.
+    pub fn error_copy_formula(&mut self, row: u32, col: u32, above: bool) -> Result<(), String> {
+        let sheet = self.active as u32;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.copy_neighbour_formula(sheet, row, col, above)
+            .map_err(|e| refusal_message(&e))?;
+        self.sync_cells_from_edit(sheet, &[(row, col)]);
+        Ok(())
+    }
+
+    /// Ignore Error for `cells` of the active sheet; the viewer's copy of the list follows.
+    pub fn error_ignore(
+        &mut self,
+        rule: nitro_xml_xlsx::error_check::Rule,
+        cells: &[(u32, u32)],
+    ) -> Result<(), String> {
+        let sheet = self.active as u32;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.ignore_errors(sheet, rule, cells)
+            .map_err(|e| refusal_message(&e))?;
+        if !self.grid_in_host {
+            let list = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.host().sheets.get(sheet as usize))
+                .map(|s| s.ignored_errors.clone())
+                .ok_or_else(|| "no active sheet".to_string())?;
+            if let Some(Some(view)) = self.sheets.get_mut(sheet as usize) {
+                view.ignored_errors = list;
+            }
+        }
+        Ok(())
+    }
+
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        if id == nitro_xml_xlsx::editor::REPEAT_ID {
+            return self.repeat_or_cycle();
+        }
+        self.last_fill = None;
         let frozen = self.frozen_state();
+        // The bare Fill / Font Color command applies the last-used colour; a pick carries its colour in the id.
+        let last_used;
+        let id = match id {
+            "home.fill-color" => {
+                last_used = format!("{id}={}", self.last_fill_color);
+                last_used.as_str()
+            }
+            "home.font-color" => {
+                last_used = format!("{id}={}", self.last_font_color);
+                last_used.as_str()
+            }
+            _ => id,
+        };
         let effect = self.dispatch_chrome_inner(id)?;
+        if let Some((command, value)) = nitro_xml_xlsx::editor::color_pick::split_color_id(id) {
+            if command == nitro_xml_xlsx::editor::color_pick::FILL_COLOR {
+                self.last_fill_color = value.to_owned();
+            } else {
+                self.last_font_color = value.to_owned();
+            }
+        }
         self.rehome_scroll_if_split_moved(frozen);
         Ok(effect)
     }
@@ -715,6 +984,12 @@ impl XlsxState {
     }
 
     fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        // Formulas > Show Formulas (Ctrl+`) is View > Show > Formulas: one switch, one view-flag sync below.
+        let id = if id == "formulas.show-formulas" {
+            "view.formulas"
+        } else {
+            id
+        };
         let mut target = self.selection_target();
         if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
             // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
@@ -740,7 +1015,10 @@ impl XlsxState {
             }
             _ => id,
         };
-        if id.starts_with("home.border") && !id.starts_with("home.border-color") {
+        if id.starts_with("home.border")
+            && !id.starts_with("home.border-color")
+            && !id.starts_with("home.border-line-style")
+        {
             // A block is drawn cell by cell, so one past the style cap is refused up front (nothing is
             // edited) instead of drawing on the wrong cells. Whole rows and columns are drawn through
             // their row and column styles and pass.
@@ -762,6 +1040,9 @@ impl XlsxState {
         if let Some(kind) = id.strip_prefix("chart.type-") {
             return self.set_selected_chart_type(kind);
         }
+        if let Some(way) = id.strip_prefix("chart.nudge-") {
+            return self.nudge_selected_chart(way);
+        }
         // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
         if let Some(lines) = match id {
             "edit.select-column" => Some((false, true)),
@@ -782,10 +1063,6 @@ impl XlsxState {
         if matches!(id, "edit.insert-date" | "edit.insert-time") {
             return self.insert_now(id == "edit.insert-date");
         }
-        // Fill / font colour: apply last-used colour stored on XlsxState (face button).
-        if matches!(id, "home.fill-color" | "home.font-color") {
-            return self.apply_color_command(id, None);
-        }
         // Insert/Delete Rows/Columns keep the selection on the same cells (the engine shifts it with the content).
         let keep_selection = id
             .starts_with("cells.")
@@ -797,11 +1074,20 @@ impl XlsxState {
         if matches!(id, "view.gridlines" | "view.headings") {
             self.adopt_view_overrides(target.sheet);
         }
+        // Insert Chart places the chart in the window the person is looking at.
+        let view = if id.starts_with("insert.chart-") {
+            self.visible_plane_box()
+        } else {
+            None
+        };
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        let effect = edit.dispatch_chrome(id, &target).map_err(|e| {
+        edit.host_mut().chart_view_px = view;
+        let dispatched = edit.dispatch_chrome(id, &target);
+        edit.host_mut().chart_view_px = None;
+        let effect = dispatched.map_err(|e| {
             // Only sort and filter show the bare sentence; every other command's refusal keeps its
             // `code: message` text, which the shell parses (Insert Chart's `chart_*` codes).
             if id.starts_with("data.") {
@@ -827,10 +1113,17 @@ impl XlsxState {
                 if !self.grid_in_host {
                     self.sync_model_from_edit();
                 }
+            } else if id.starts_with("review.") || id == "home.clear-comments" {
+                self.sync_notes_from_edit(target.sheet);
             } else if id.starts_with("view.") {
                 self.sync_view_flags_from_edit(target.sheet);
+            } else if id.starts_with("page.") {
+                // Print setup and names only: nothing the grid paints, no cell copied.
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
+            } else if id == nitro_xml_xlsx::editor::CALCULATE_NOW_ID {
+                // Only formula values changed: carry them to the viewer on every sheet.
+                self.sync_cells_from_edit(target.sheet, &[]);
             } else if id.starts_with("insert.chart-") {
                 self.sync_drawings_from_edit();
                 self.selected_chart = self
@@ -849,8 +1142,13 @@ impl XlsxState {
                     | "home.autosum-count"
                     | "home.autosum-max"
                     | "home.autosum-min"
+                    | "format.autofit-rows"
             ) {
-                // Fill writes every selected cell (and, for a one-line selection, the line it copies).
+                // Fill writes every selected cell (and, for a one-line selection, the line it copies);
+                // AutoFit Row Height sets the height of every row of the selection that holds a cell.
+                self.sync_model_from_edit();
+            } else if is_sheet_layout_command(id) {
+                // Row heights, column widths and hidden lines are the sheet's layout, not cells: re-read it whole.
                 self.sync_model_from_edit();
             } else if id == nitro_xml_xlsx::editor::FORMAT_PASTE_ID {
                 // Format Painter paints the copied block's extent, which a single-cell click grows past
@@ -909,58 +1207,8 @@ impl XlsxState {
         self.apply_raw_edit(&spec.to_string())
     }
 
-    /// Apply a fill or font colour. `override_color` is from a palette pick; `None` = last-used.
-    pub fn apply_color_command(
-        &mut self,
-        id: &str,
-        override_color: Option<&str>,
-    ) -> Result<ChromeEffect, String> {
-        let target = self.selection_target();
-        let color = override_color.map(str::to_owned).unwrap_or_else(|| {
-            if id == "home.fill-color" {
-                self.last_fill_color.clone()
-            } else {
-                self.last_font_color.clone()
-            }
-        });
-        let patch = if id == "home.fill-color" {
-            if color == "none" {
-                serde_json::json!({ "fill": { "type": "pattern", "pattern": "none" } })
-            } else {
-                serde_json::json!({
-                    "fill": {
-                        "type": "pattern",
-                        "pattern": "solid",
-                        "fgColor": { "rgb": format!("FF{}", color) }
-                    }
-                })
-            }
-        } else if color == "auto" {
-            serde_json::json!({ "font": { "color": null } })
-        } else {
-            serde_json::json!({ "font": { "color": { "rgb": format!("FF{}", color) } } })
-        };
-        let edit = self
-            .edit
-            .as_mut()
-            .ok_or_else(|| "no edit session".to_string())?;
-        edit.apply_raw(
-            "applyStyle",
-            serde_json::json!({
-                "sheet": target.sheet,
-                "range": target.range,
-                "patch": patch,
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-        match coords_for_style_range(&target.range) {
-            Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
-            None => self.sync_model_from_edit(),
-        }
-        Ok(ChromeEffect::Applied { structure: false })
-    }
-
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
+        self.last_fill = None;
         let frozen = self.frozen_state();
         let effect = self.apply_raw_edit_inner(spec)?;
         self.rehome_scroll_if_split_moved(frozen);
@@ -1002,8 +1250,16 @@ impl XlsxState {
         }
         if matches!(
             command.as_str(),
+            "setPageLayout" | "setPrintArea" | "setPrintTitles"
+        ) {
+            // Only the sheet's print setup and the workbook's names changed: nothing the grid paints, no cell copied.
+            return Ok(ChromeEffect::Applied { structure: false });
+        }
+        if matches!(
+            command.as_str(),
             "insertChart"
                 | "setChartBox"
+                | "nudgeChart"
                 | "deleteChart"
                 | "setChartType"
                 | "setChartRange"
@@ -1027,12 +1283,16 @@ impl XlsxState {
                 command.as_str(),
                 "createTable"
                     | "convertTableToRange"
+                    | "applyTableFilter"
+                    | "sortTable"
+                    | "setTableStyle"
                     | "insertRows"
                     | "deleteRows"
                     | "insertColumns"
                     | "deleteColumns"
                     | "mergeCells"
                     | "unmerge"
+                    | "moveCells"
             )
         {
             self.sync_model_from_edit();
@@ -1054,11 +1314,21 @@ impl XlsxState {
         } else if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_view_flags_from_edit(sheet);
-        } else if matches!(command.as_str(), "setCellInput" | "setCellValue") {
+        } else if matches!(
+            command.as_str(),
+            "setCellInput" | "setCellValue" | "setHyperlink" | "removeHyperlink"
+        ) {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let col = args.get("col").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_cells_from_edit(sheet, &[(row, col)]);
+        } else if matches!(
+            command.as_str(),
+            "setNote" | "deleteNote" | "showNote" | "showAllNotes"
+        ) {
+            // Only the sheet's notes changed: no cell is copied.
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.sync_notes_from_edit(sheet);
         } else if command == "setCellBlock" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -1073,6 +1343,10 @@ impl XlsxState {
                     .flat_map(|r| (col..col + w).map(move |c| (r, c)))
                     .collect();
                 self.sync_cells_from_edit(sheet, &coords);
+                if args.get("fromSheet").is_some() {
+                    // A paste from a copied range carries its notes along.
+                    self.sync_notes_from_edit(sheet);
+                }
             } else {
                 self.sync_model_from_edit();
             }
@@ -1102,6 +1376,7 @@ impl XlsxState {
         alt: bool,
         mac: bool,
     ) -> Result<EditorKeyEffect, String> {
+        self.last_fill = None;
         let target = self.selection_target();
         let editing = self
             .edit
@@ -1110,6 +1385,32 @@ impl XlsxState {
             .unwrap_or(false);
         if !editing {
             return self.editor_key_idle(key, shift, ctrl, meta, alt, &target);
+        }
+        if !ctrl && !meta && !alt {
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            // F2 flips between Edit mode (arrows move the caret) and Enter / Point mode.
+            if key == "F2" {
+                edit.cell_mut().toggle_edit_mode();
+                return Ok(EditorKeyEffect::Handled);
+            }
+            // Point mode: an arrow where a reference is expected moves the pointed cell.
+            if let Some((d_row, d_col)) = arrow_delta(key) {
+                if edit.cell_mut().point_arrow(d_row, d_col, shift) {
+                    if let Some((row, col)) = edit.cell().pointed_cell() {
+                        self.scroll_to_cell(row, col);
+                    }
+                    return Ok(EditorKeyEffect::Handled);
+                }
+            }
+        }
+        // Ctrl+Enter enters into every selected cell and leaves the selection and the active cell where they are.
+        if key == "Enter" && (ctrl || meta) && !alt && !shift {
+            let ranges = self.selected_ranges();
+            self.commit_into(Some(&ranges))?;
+            return Ok(EditorKeyEffect::Handled);
         }
         let effect = {
             let edit = self
@@ -1124,10 +1425,7 @@ impl XlsxState {
                 if self.pending_validation.is_some() {
                     return Ok(EditorKeyEffect::Handled);
                 }
-                let (row, col) = self.nav_for(key, shift, &target);
-                if row != 0 || col != 0 {
-                    let _ = self.nudge_active(row, col);
-                }
+                let (row, col) = self.advance_after(key, shift, &target);
                 Ok(EditorKeyEffect::Move { row, col })
             }
             Surface::Cancel => {
@@ -1190,6 +1488,31 @@ impl XlsxState {
     }
 
     pub fn formula_commit(&mut self) -> Result<bool, String> {
+        self.commit_into(None)
+    }
+
+    /// The selection's ranges (the active cell alone when nothing is selected).
+    fn selected_ranges(&self) -> Vec<CellRange> {
+        let target = self.selection_target();
+        let ranges = self
+            .sheet_ref(self.active)
+            .and_then(|s| s.view.selection.as_ref())
+            .map(|sel| sel.ranges.clone())
+            .unwrap_or_default();
+        if ranges.is_empty() {
+            let at = CellAddress {
+                row: target.row,
+                col: target.col,
+            };
+            vec![CellRange { start: at, end: at }]
+        } else {
+            ranges
+        }
+    }
+
+    /// Commit the cell editor: into the cell being edited, or (`ranges`) into every cell of them as one undo step.
+    /// The data-validation rules are asked about the cell being edited either way; a refusal keeps the editor open.
+    fn commit_into(&mut self, ranges: Option<&[CellRange]>) -> Result<bool, String> {
         let target = self.selection_target();
         let allowed = std::mem::take(&mut self.validation_allow);
         let Some(edit) = self.edit.as_mut() else {
@@ -1213,11 +1536,17 @@ impl XlsxState {
             }
         }
         self.pending_validation = None;
-        let committed = edit.commit_edit().map_err(|e| e.to_string())?;
-        if committed {
-            self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+        let written = match ranges {
+            None => edit
+                .commit_edit()
+                .map_err(|e| e.to_string())?
+                .then(|| vec![(target.row, target.col)]),
+            Some(ranges) => edit.commit_edit_into(ranges).map_err(|e| e.to_string())?,
+        };
+        if let Some(cells) = &written {
+            self.sync_cells_from_edit(target.sheet, cells);
         }
-        Ok(committed)
+        Ok(written.is_some())
     }
 
     pub fn formula_fx(&mut self) -> Result<(), String> {
@@ -1290,8 +1619,7 @@ impl XlsxState {
             return Ok(EditorKeyEffect::Ignored);
         }
         if key == "Tab" || key == "Enter" {
-            let (row, col) = self.nav_for(key, shift, target);
-            let _ = self.nudge_active(row, col);
+            let (row, col) = self.advance_after(key, shift, target);
             return Ok(EditorKeyEffect::Move { row, col });
         }
         if key == "F2" {
@@ -1321,6 +1649,47 @@ impl XlsxState {
             return Ok(EditorKeyEffect::Handled);
         }
         Ok(EditorKeyEffect::Ignored)
+    }
+
+    /// After Enter or Tab commits (or is pressed with no cell edited) the active cell takes one step. Inside a
+    /// selection of several cells it walks the selection and the selection stays; with one cell selected it moves
+    /// off that cell as it always has. Returns the step taken.
+    fn advance_after(&mut self, key: &str, shift: bool, target: &SelectionTarget) -> (i32, i32) {
+        if let Some(step) = self.step_in_selection(key, shift) {
+            self.tab_trail = None;
+            return step;
+        }
+        let (row, col) = self.nav_for(key, shift, target);
+        let _ = self.nudge_active(row, col);
+        (row, col)
+    }
+
+    /// Move the active cell to the next cell of a multi-cell selection (see [`next_in_ranges`]), keeping the ranges
+    /// and the anchor. `None` when the selection is one cell (or one merged block): there is nothing to walk.
+    fn step_in_selection(&mut self, key: &str, shift: bool) -> Option<(i32, i32)> {
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let current = sheet.view.selection.clone()?;
+        let ranges: Vec<CellRange> = current.ranges.iter().map(ordered_range).collect();
+        let alone = select_cell(sheet, current.active);
+        let one_cell = ranges.len() == 1
+            && alone.ranges.len() == 1
+            && ordered_range(&alone.ranges[0]) == ranges[0];
+        if ranges.is_empty() || one_cell {
+            return None;
+        }
+        let next = next_in_ranges(&ranges, current.active, key == "Enter", shift)?;
+        let step = (
+            next.row as i32 - current.active.row as i32,
+            next.col as i32 - current.active.col as i32,
+        );
+        sheet.view.selection = Some(SheetSelection {
+            active: next,
+            anchor: current.anchor,
+            ranges: current.ranges,
+        });
+        self.scroll_to_cell(next.row, next.col);
+        Some(step)
     }
 
     /// Row/col step for Enter / Tab, tracking the Tab trail so Enter returns to the column the
@@ -1496,14 +1865,14 @@ fn coords_for_style_range(range: &str) -> Option<Vec<(u32, u32)>> {
     Some(out)
 }
 
-enum Surface {
+pub(crate) enum Surface {
     Commit,
     Cancel,
     Edited,
     Ignored,
 }
 
-fn apply_surface_key(
+pub(crate) fn apply_surface_key(
     edit: &mut EditorSession,
     key: &str,
     shift: bool,
@@ -1564,6 +1933,79 @@ fn apply_surface_key(
     }
 }
 
+pub(crate) fn arrow_delta(key: &str) -> Option<(i32, i32)> {
+    Some(match key {
+        "ArrowUp" => (-1, 0),
+        "ArrowDown" => (1, 0),
+        "ArrowLeft" => (0, -1),
+        "ArrowRight" => (0, 1),
+        _ => return None,
+    })
+}
+
+/// `range` with its start at the top-left and its end at the bottom-right.
+fn ordered_range(range: &CellRange) -> CellRange {
+    CellRange {
+        start: CellAddress {
+            row: range.start.row.min(range.end.row),
+            col: range.start.col.min(range.end.col),
+        },
+        end: CellAddress {
+            row: range.start.row.max(range.end.row),
+            col: range.start.col.max(range.end.col),
+        },
+    }
+}
+
+/// The cell after `from` (before it with `back`) when Enter (`by_column`: down each column in turn) or Tab (along
+/// each row in turn) walks `ranges` in the order they were selected, wrapping from the last cell to the first. `from`
+/// belongs to the first range that holds it; the ranges must be ordered ([`ordered_range`]). `None` when none does.
+pub(crate) fn next_in_ranges(
+    ranges: &[CellRange],
+    from: CellAddress,
+    by_column: bool,
+    back: bool,
+) -> Option<CellAddress> {
+    let (index, range) = ranges.iter().enumerate().find(|(_, r)| {
+        (r.start.row..=r.end.row).contains(&from.row)
+            && (r.start.col..=r.end.col).contains(&from.col)
+    })?;
+    let height = |r: &CellRange| u64::from(r.end.row - r.start.row) + 1;
+    let width = |r: &CellRange| u64::from(r.end.col - r.start.col) + 1;
+    let size = |r: &CellRange| height(r) * width(r);
+    let (dr, dc) = (
+        u64::from(from.row - range.start.row),
+        u64::from(from.col - range.start.col),
+    );
+    let at = if by_column {
+        dc * height(range) + dr
+    } else {
+        dr * width(range) + dc
+    };
+    let (to, position) = if back {
+        if at > 0 {
+            (index, at - 1)
+        } else {
+            let prev = (index + ranges.len() - 1) % ranges.len();
+            (prev, size(&ranges[prev]) - 1)
+        }
+    } else if at + 1 < size(range) {
+        (index, at + 1)
+    } else {
+        ((index + 1) % ranges.len(), 0)
+    };
+    let r = &ranges[to];
+    let (row, col) = if by_column {
+        (position % height(r), position / height(r))
+    } else {
+        (position / width(r), position % width(r))
+    };
+    Some(CellAddress {
+        row: r.start.row + row as u32,
+        col: r.start.col + col as u32,
+    })
+}
+
 fn nudge_for(key: &str, shift: bool) -> (i32, i32) {
     match key {
         "Enter" if shift => (-1, 0),
@@ -1598,6 +2040,20 @@ fn refusal_message(e: &nitro_xml::opc::edit::EditError) -> String {
         EditError::Refused { message, .. } => message.clone(),
         other => other.to_string(),
     }
+}
+
+/// Home > Format's Hide & Unhide and its Row Height, Column Width and Default Width answers.
+fn is_sheet_layout_command(id: &str) -> bool {
+    matches!(
+        id,
+        "format.hide-rows" | "format.hide-columns" | "format.unhide-rows" | "format.unhide-columns"
+    ) || [
+        "format.row-height:",
+        "format.column-width:",
+        "format.default-width:",
+    ]
+    .iter()
+    .any(|prefix| id.starts_with(prefix))
 }
 
 fn is_chrome_id(id: &str) -> bool {
@@ -2071,6 +2527,133 @@ mod tests {
     }
 
     #[test]
+    fn catches_enter_and_tab_leaving_a_multi_cell_selection_and_ctrl_enter_entering_into_one_cell()
+    {
+        // Catches: Enter/Tab collapsing a selected block to one cell (or walking it in the wrong order or not wrapping),
+        // and Ctrl+Enter entering into the active cell only, moving the cursor, or taking more than one undo step.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        let key = |x: &mut crate::xlsx::XlsxState, k: &str, shift: bool, ctrl: bool| {
+            x.editor_key(k, shift, ctrl, false, false, false).expect(k)
+        };
+        // AO3001:AP3002, far from the fixture's data.
+        xlsx.apply_selection_ref("AO3001:AP3002").expect("select");
+        let walk = |x: &mut crate::xlsx::XlsxState, k: &str, shift: bool| -> Vec<String> {
+            (0..4)
+                .map(|_| {
+                    key(x, k, shift, false);
+                    assert_eq!(
+                        x.selection_ref_now().as_deref(),
+                        Some("AO3001:AP3002"),
+                        "{k} must keep the selection"
+                    );
+                    x.active_cell_ref()
+                })
+                .collect()
+        };
+        assert_eq!(
+            walk(xlsx, "Enter", false),
+            ["AO3002", "AP3001", "AP3002", "AO3001"],
+            "Enter goes down, then to the top of the next column, then wraps"
+        );
+        assert_eq!(
+            walk(xlsx, "Tab", false),
+            ["AP3001", "AO3002", "AP3002", "AO3001"],
+            "Tab goes across, then to the next row, then wraps"
+        );
+        assert_eq!(
+            walk(xlsx, "Enter", true),
+            ["AP3002", "AP3001", "AO3002", "AO3001"],
+            "Shift+Enter reverses, wrapping from the first cell to the last"
+        );
+        assert_eq!(
+            walk(xlsx, "Tab", true),
+            ["AP3002", "AO3002", "AP3001", "AO3001"],
+            "Shift+Tab reverses"
+        );
+        // Typing then Enter commits and moves inside the selection.
+        key(xlsx, "x", false, false);
+        key(xlsx, "Enter", false, false);
+        assert_eq!(xlsx.active_cell_ref(), "AO3002");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("AO3001:AP3002"));
+        // Ctrl+Enter: the entry goes into all four cells, the cursor and the selection stay, one Undo reverts all.
+        let input = |x: &crate::xlsx::XlsxState, r: u32, c: u32| {
+            x.edit.as_ref().expect("edit").input_text(0, r, c)
+        };
+        key(xlsx, "7", false, false);
+        let effect = key(xlsx, "Enter", false, true);
+        assert!(matches!(effect, EditorKeyEffect::Handled));
+        assert_eq!(xlsx.active_cell_ref(), "AO3002");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("AO3001:AP3002"));
+        for (r, c) in [(3000, 40), (3000, 41), (3001, 40), (3001, 41)] {
+            assert_eq!(input(xlsx, r, c), "7", "R{r}C{c}");
+        }
+        xlsx.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            input(xlsx, 3000, 40),
+            "x",
+            "one Undo reverts all four, back to the Enter-committed x"
+        );
+        for (r, c) in [(3000, 41), (3001, 40), (3001, 41)] {
+            assert_eq!(input(xlsx, r, c), "", "R{r}C{c}");
+        }
+        // One cell selected: Ctrl+Enter enters and stays.
+        xlsx.apply_selection_ref("AO3005").expect("select one");
+        key(xlsx, "9", false, false);
+        key(xlsx, "Enter", false, true);
+        assert_eq!(xlsx.active_cell_ref(), "AO3005");
+        assert_eq!(input(xlsx, 3004, 40), "9");
+    }
+
+    #[test]
+    fn catches_an_active_cell_outside_the_selected_range_or_lost_by_a_select() {
+        // Catches: a `range|active` select dropping the active cell to the range's corner (typing then goes into the
+        // wrong cell), or accepting an active cell outside the range.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        xlsx.apply_selection_ref("B2:D5|C4").expect("select");
+        assert_eq!(xlsx.active_cell_ref(), "C4");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("B2:D5"));
+        assert!(xlsx.apply_selection_ref("B2:D5|E9").is_err());
+        assert_eq!(
+            xlsx.active_cell_ref(),
+            "C4",
+            "a refused select changes nothing"
+        );
+    }
+
+    #[test]
+    fn walking_several_ranges_goes_through_each_in_the_order_selected() {
+        // Catches: Enter in a multi-range selection stopping at the end of the range it started in.
+        use super::next_in_ranges;
+        use nitro_xml_xlsx::address::parse_range;
+        let ranges = [
+            parse_range("A1:A2").expect("a"),
+            parse_range("C1:D1").expect("c"),
+        ];
+        let at = |text: &str| nitro_xml_xlsx::address::parse_address(text).expect(text);
+        let name = |a: Option<nitro_xml_xlsx::model::CellAddress>| {
+            nitro_xml_xlsx::address::format_address(&a.expect("next"))
+        };
+        assert_eq!(name(next_in_ranges(&ranges, at("A2"), true, false)), "C1");
+        assert_eq!(name(next_in_ranges(&ranges, at("D1"), true, false)), "A1");
+        assert_eq!(name(next_in_ranges(&ranges, at("A1"), true, true)), "D1");
+        assert!(next_in_ranges(&ranges, at("B1"), true, false).is_none());
+    }
+
+    #[test]
     fn catches_undo_of_an_edited_or_pasted_cell_doing_nothing() {
         // Catches: Ctrl+Z / Undo leaving a typed or pasted cell in place (the history scope named no
         // cells, so the snapshot captured nothing and the grid kept showing the new value).
@@ -2493,5 +3076,172 @@ mod tests {
         )
         .unwrap();
         assert!(plain["v"]["info"].is_null());
+    }
+
+    #[test]
+    fn catches_the_colour_menu_missing_its_theme_or_the_bare_button_forgetting_the_last_pick() {
+        // Catches: the workbook's ten theme colours never reaching the ribbon state (the menu would have no theme grid),
+        // the face button re-applying its built-in default instead of the colour last picked, and a bad pick that is
+        // applied or defaulted instead of refused.
+        use nitro_xml_xlsx::edit::XlsxHost;
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        assert_eq!(h.editor.picker_theme.split(',').count(), 10);
+        assert!(h
+            .editor
+            .ribbon_state_html()
+            .contains(&format!("data-ptheme=\"{}\"", h.editor.picker_theme)));
+        h.shell_action("cmd", "home.fill-color=theme:4:0.39997558519241921")
+            .expect("pick");
+        h.xlsx.as_mut().unwrap().apply_selection_ref("C3").unwrap();
+        h.shell_action("cmd", "home.fill-color").expect("face");
+        let host: &XlsxHost = h.xlsx.as_ref().unwrap().edit.as_ref().unwrap().host();
+        let id = host.sheets[0]
+            .cells
+            .iter()
+            .find(|c| (c.row, c.col) == (2, 2))
+            .and_then(|c| c.style_id);
+        let fill = &nitro_xml_xlsx::styles::style_at(&host.workbook.styles, id).fill;
+        let nitro_xml_xlsx::model::Fill::Pattern { fg_color, .. } = fill else {
+            panic!("C3 should have a pattern fill, got {fill:?}");
+        };
+        let fg = fg_color.as_ref().expect("fg");
+        assert_eq!((fg.theme, fg.tint), (Some(4.0), Some(0.3999755851924192)));
+        let x = h.xlsx.as_mut().unwrap();
+        assert!(x.dispatch_chrome("home.font-color=nope").is_err());
+        assert!(x.dispatch_chrome("home.fill-color=theme:99").is_err());
+    }
+
+    fn cells_handle() -> Handle {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        h
+    }
+
+    /// The last row and column the active sheet's print plan reaches (zero-based).
+    fn printed_extent(x: &mut crate::xlsx::XlsxState, bytes: &[u8]) -> (u64, u64) {
+        let plan = x.print_plan(bytes).map_err(|e| e.message).expect("plan");
+        let pages = plan["pages"].as_array().expect("pages");
+        let max = |axis: &str| {
+            pages
+                .iter()
+                .map(|p| p[axis][1].as_u64().expect("page extent"))
+                .max()
+                .expect("a page")
+        };
+        (max("rows"), max("cols"))
+    }
+
+    #[test]
+    fn catches_print_ignoring_cells_a_fill_wrote() {
+        // Catches: print planning the sheet as it was opened (the file re-parsed), not as edited, once a fill
+        // had synced the viewer: Ctrl+D, Ctrl+R and Home > Fill > Series printed the old extent, and an
+        // empty file reported "has nothing to print". The cells of cells_1k end at row 50, column T.
+        for (label, fill) in [("down", "home.fill-down"), ("right", "home.fill-right")] {
+            let mut h = cells_handle();
+            let bytes = h.bytes.clone();
+            let x = h.xlsx.as_mut().unwrap();
+            x.apply_raw_edit(
+                r#"{"command":"setCellInput","sheet":0,"row":69,"col":25,"text":"1"}"#,
+            )
+            .expect("seed");
+            x.apply_selection_ref(if label == "down" {
+                "Z70:Z72"
+            } else {
+                "Z70:AB70"
+            })
+            .expect("select");
+            x.dispatch_chrome(fill).expect(fill);
+            let (rows, cols) = printed_extent(x, &bytes);
+            let (want_rows, want_cols) = if label == "down" { (71, 25) } else { (69, 27) };
+            assert_eq!((rows, cols), (want_rows, want_cols), "fill {label}");
+        }
+        let mut h = cells_handle();
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_raw_edit(r#"{"command":"setCellInput","sheet":0,"row":69,"col":25,"text":"1"}"#)
+            .expect("seed");
+        x.apply_selection_ref("Z70:Z75").expect("select");
+        x.fill_series(r#"{"axis":"columns","type":"linear","step":1,"stop":null}"#)
+            .expect("series");
+        assert_eq!(printed_extent(x, &bytes), (74, 25), "series fill");
+    }
+
+    #[test]
+    fn catches_fill_up_and_left_doing_nothing_and_a_fill_with_nothing_to_copy_passing_silently() {
+        // Catches: Fill Up / Left copying the wrong end of the selection or taking more than one undo step, and a
+        // Fill on a cell with no neighbouring line to copy (A1 Down / Right) changing nothing without an error.
+        let mut h = cells_handle();
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().unwrap();
+        let put = |x: &mut crate::xlsx::XlsxState, row: u32, col: u32, text: &str| {
+            x.apply_raw_edit(&format!(
+                r#"{{"command":"setCellInput","sheet":0,"row":{row},"col":{col},"text":"{text}"}}"#
+            ))
+            .expect("put");
+        };
+        put(x, 51, 25, "bottom");
+        x.apply_selection_ref("Z50:Z52").expect("select");
+        x.dispatch_chrome("home.fill-up").expect("fill up");
+        assert_eq!(cell_text(x, &bytes, "Z50"), "bottom");
+        assert_eq!(cell_text(x, &bytes, "Z51"), "bottom");
+        x.dispatch_chrome("edit.undo").expect("one undo");
+        assert_eq!(cell_text(x, &bytes, "Z50"), "");
+        assert_eq!(cell_text(x, &bytes, "Z51"), "");
+        assert_eq!(cell_text(x, &bytes, "Z52"), "bottom");
+
+        put(x, 59, 29, "right end");
+        x.apply_selection_ref("AB60:AD60").expect("select");
+        x.dispatch_chrome("home.fill-left").expect("fill left");
+        assert_eq!(cell_text(x, &bytes, "AB60"), "right end");
+        assert_eq!(cell_text(x, &bytes, "AC60"), "right end");
+        x.dispatch_chrome("edit.undo").expect("one undo");
+        assert_eq!(cell_text(x, &bytes, "AB60"), "");
+
+        x.apply_selection_ref("A1").expect("select");
+        for id in ["home.fill-down", "home.fill-right"] {
+            let err = x.dispatch_chrome(id).expect_err(id);
+            assert!(err.contains("fill_nothing"), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn catches_a_refused_font_size_changing_cells_or_the_boxes_showing_the_old_cell() {
+        // Catches: a typed size of 0, 410 or "abc" being applied, and Home's Font Size box not following the
+        // selection (it must read the active cell's size, and apply a good one as a single undo step).
+        let mut h = cells_handle();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_selection_ref("Z70").expect("select");
+        let (before_name, before) = x.cell_font_text().expect("session");
+        for bad in ["0", "410", "abc", "1e2", ""] {
+            let err = x
+                .dispatch_chrome(&format!("home.font-size={bad}"))
+                .expect_err(bad);
+            assert!(err.contains("font_size_invalid"), "{bad}: {err}");
+        }
+        assert_eq!(x.cell_font_text().unwrap().1, before);
+        x.dispatch_chrome("home.font-size=18").expect("18");
+        x.dispatch_chrome("home.font-name=Verdana").expect("name");
+        assert_eq!(
+            x.cell_font_text().unwrap(),
+            ("Verdana".to_owned(), "18".to_owned())
+        );
+        x.apply_selection_ref("Z71").expect("other cell");
+        assert_eq!(x.cell_font_text().unwrap().1, before);
+        x.apply_selection_ref("Z70").expect("back");
+        x.dispatch_chrome("edit.undo").expect("undo name");
+        assert_eq!(x.cell_font_text().unwrap().0, before_name);
+        x.dispatch_chrome("edit.undo").expect("undo size");
+        assert_eq!(x.cell_font_text().unwrap().1, before);
     }
 }

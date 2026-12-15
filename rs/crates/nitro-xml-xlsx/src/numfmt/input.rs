@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::formula::{BinaryOp, FormulaAst};
 use crate::numfmt::input_date::parse_date_time_input;
 use crate::numfmt::types::{CellValue, FormatOptions};
 
@@ -205,6 +206,58 @@ fn parse_fraction_input(text: &str) -> Option<NumberInput> {
     })
 }
 
+/// The number format Excel gives a General cell when a formula's result is a date: Short Date for
+/// `TODAY` and `DATE`, `m/d/yyyy h:mm` for `NOW`, also for a date plus or minus a number
+/// (`=TODAY()+30`, `=NOW()-1`). Microsoft's function pages say a General cell takes the date
+/// format when the function is entered: DATE function
+/// (support.microsoft.com/office/date-function-e36c0c8c-4104-49da-ab83-82328b832349), NOW function
+/// (support.microsoft.com/office/now-function-3337fd29-145a-4347-b2e6-20c904739c46) and TODAY
+/// function (support.microsoft.com/office/today-function-5eb3078d-a82c-4736-8930-2f51a028fdd9).
+/// The page text was not retrievable when this was written; the `+ number` and `- number` forms are
+/// Excel's observed behaviour. The `General` check is the caller's.
+fn formula_date_format(formula: &str) -> Option<&'static str> {
+    let ast = crate::formula::parse_formula(formula).ok()?;
+    match date_kind(&ast)? {
+        DateKind::Date => Some("m/d/yyyy"),
+        DateKind::DateTime => Some("m/d/yyyy h:mm"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DateKind {
+    Date,
+    DateTime,
+}
+
+fn date_kind(ast: &FormulaAst) -> Option<DateKind> {
+    match ast {
+        FormulaAst::Call { name, .. } if name.eq_ignore_ascii_case("TODAY") => Some(DateKind::Date),
+        FormulaAst::Call { name, .. } if name.eq_ignore_ascii_case("DATE") => Some(DateKind::Date),
+        FormulaAst::Call { name, .. } if name.eq_ignore_ascii_case("NOW") => {
+            Some(DateKind::DateTime)
+        }
+        // A date plus a number is a date; two dates added make no date, and a date minus a date is a
+        // number of days.
+        FormulaAst::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+        } => match (date_kind(left), date_kind(right)) {
+            (Some(kind), None) | (None, Some(kind)) => Some(kind),
+            _ => None,
+        },
+        FormulaAst::Binary {
+            op: BinaryOp::Sub,
+            left,
+            right,
+        } => match (date_kind(left), date_kind(right)) {
+            (Some(kind), None) => Some(kind),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Interprets text typed into a cell like Excel's en-US entry: `=` starts a formula, a leading
 /// apostrophe forces text, then booleans, error literals, numbers, fractions, dates and times.
 pub fn parse_cell_input(text: &str, options: &FormatOptions<'_>) -> ParsedInput {
@@ -217,15 +270,9 @@ pub fn parse_cell_input(text: &str, options: &FormatOptions<'_>) -> ParsedInput 
     }
     if let Some(formula) = text.strip_prefix('=') {
         if !formula.is_empty() {
-            // Excel gives a bare `=TODAY()` / `=NOW()` a date format instead of showing the serial.
-            let num_fmt = match formula.trim().to_ascii_uppercase().as_str() {
-                "TODAY()" => Some("m/d/yyyy"),
-                "NOW()" => Some("m/d/yyyy h:mm"),
-                _ => None,
-            };
             return ParsedInput {
                 value: CellValue::Blank,
-                num_fmt: num_fmt.map(String::from),
+                num_fmt: formula_date_format(formula).map(String::from),
                 formula: Some(formula.to_string()),
             };
         }
@@ -288,18 +335,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bare_today_and_now_get_a_date_format() {
-        // Catches: `=TODAY()` showing the serial 46298 instead of a date (#601).
+    fn date_results_get_a_date_format_and_other_results_do_not() {
+        // Catches: `=TODAY()` showing the serial 46298 instead of a date (#601), `=TODAY()+30` and
+        // `=DATE(..)` showing a serial (#1258), and a day count (`=TODAY()-DATE(..)`) or `=YEAR(TODAY())`
+        // being formatted as a date.
         let o = FormatOptions::default();
-        assert_eq!(
-            parse_cell_input("=today()", &o).num_fmt.as_deref(),
-            Some("m/d/yyyy")
-        );
-        assert_eq!(
-            parse_cell_input("=NOW()", &o).num_fmt.as_deref(),
-            Some("m/d/yyyy h:mm")
-        );
-        assert_eq!(parse_cell_input("=TODAY()+1", &o).num_fmt, None);
+        let fmt = |text: &str| parse_cell_input(text, &o).num_fmt;
+        assert_eq!(fmt("=today()").as_deref(), Some("m/d/yyyy"));
+        assert_eq!(fmt("=NOW()").as_deref(), Some("m/d/yyyy h:mm"));
+        assert_eq!(fmt("=TODAY()+30").as_deref(), Some("m/d/yyyy"));
+        assert_eq!(fmt("=7+TODAY()").as_deref(), Some("m/d/yyyy"));
+        assert_eq!(fmt("=NOW()-1").as_deref(), Some("m/d/yyyy h:mm"));
+        assert_eq!(fmt("=DATE(2026,3,12)").as_deref(), Some("m/d/yyyy"));
+        assert_eq!(fmt("=TODAY()-DATE(2026,1,1)"), None);
+        assert_eq!(fmt("=30-TODAY()"), None);
+        assert_eq!(fmt("=YEAR(TODAY())"), None);
+        assert_eq!(fmt("=SUM(1,2)"), None);
     }
 
     #[test]

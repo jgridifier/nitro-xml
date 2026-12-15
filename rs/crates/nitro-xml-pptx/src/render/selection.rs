@@ -1,19 +1,129 @@
 // SPDX-License-Identifier: MIT
 //! Top-level shape hit testing, copy text, and the selection outline (#43).
 
+use super::connector_geometry::is_straight_line_preset;
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_style};
+use super::shape_autofit_resize::{is_turned, TextExtents};
 use crate::presentation::Slide;
 use crate::slide::DumpElement;
 
-pub fn hit_top_level(slide: &Slide, x: f64, y: f64) -> Option<String> {
+/// Topmost element under the slide point `(x, y)`. A straight line is hit within `line_tolerance` (slide
+/// pixels, on top of half its stroke width) of its stroke, not anywhere in its frame: a diagonal line's
+/// frame is mostly empty slide. A text shape is also hit where its text is painted past its frame
+/// (`extents`, as PowerPoint lets overflowing text be clicked and edited where it is drawn); a shape in
+/// front of that text still wins, as the last element under the point does.
+pub fn hit_top_level(
+    slide: &Slide,
+    x: f64,
+    y: f64,
+    line_tolerance: f64,
+    extents: &TextExtents,
+) -> Option<String> {
+    hit_elements(&slide.elements, x, y, line_tolerance, extents)
+}
+
+fn hit_elements(
+    elements: &[DumpElement],
+    x: f64,
+    y: f64,
+    line_tolerance: f64,
+    extents: &TextExtents,
+) -> Option<String> {
     let mut found = None;
-    for el in &slide.elements {
-        if x >= el.x && y >= el.y && x <= el.x + el.width && y <= el.y + el.height {
+    for el in elements {
+        if element_contains(el, x, y, line_tolerance) || text_overhang_contains(el, x, y, extents) {
             found = Some(el.id.clone());
         }
     }
     found
+}
+
+/// Whether the slide point `(x, y)` is on `el`'s painted text (its measured extent, which leaves the frame when the
+/// text overflows it). A turned or flipped shape has none: its extent is not in slide axes.
+fn text_overhang_contains(el: &DumpElement, x: f64, y: f64, extents: &TextExtents) -> bool {
+    let Some([left, top, right, bottom]) = extents.get(&el.id).filter(|_| !is_turned(el)) else {
+        return false;
+    };
+    x >= el.x + left && x <= el.x + right && y >= el.y + top && y <= el.y + bottom
+}
+
+/// Whether the slide point `(x, y)` is on `el`: a straight line's stroke band, any other element's frame.
+fn element_contains(el: &DumpElement, x: f64, y: f64, line_tolerance: f64) -> bool {
+    if is_line_element(el) {
+        let (start, end) = line_end_points(&SelectionBox::of(el));
+        let reach = el.stroke_width_px.unwrap_or(0.0).max(0.0) / 2.0 + line_tolerance;
+        return distance_to_segment((x, y), start, end) <= reach;
+    }
+    x >= el.x && y >= el.y && x <= el.x + el.width && y <= el.y + el.height
+}
+
+/// A top-level straight line (`line` or `straightConnector1`, as a `p:sp` or a `p:cxnSp`).
+fn is_line_element(el: &DumpElement) -> bool {
+    matches!(el.type_.as_str(), "shape" | "connector")
+        && is_straight_line_preset(el.shape_type.as_deref())
+}
+
+/// Distance from point `p` to the segment `a`-`b` (a point when the ends coincide).
+pub fn distance_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (abx, aby) = (b.0 - a.0, b.1 - a.1);
+    let len_sq = abx * abx + aby * aby;
+    let along = if len_sq <= f64::EPSILON {
+        0.0
+    } else {
+        (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len_sq).clamp(0.0, 1.0)
+    };
+    (p.0 - (a.0 + along * abx)).hypot(p.1 - (a.1 + along * aby))
+}
+
+/// Slide-space `(start, end)` of a line frame. The start is the corner the head end sits on: the
+/// top-left, or the opposite corner on each flipped axis, then the frame turns about its centre.
+pub fn line_end_points(b: &SelectionBox) -> ((f64, f64), (f64, f64)) {
+    let (cx, cy) = (b.x + b.width / 2.0, b.y + b.height / 2.0);
+    let corner = |at_far_x: bool, at_far_y: bool| {
+        rotate_about(
+            if at_far_x { b.x + b.width } else { b.x },
+            if at_far_y { b.y + b.height } else { b.y },
+            cx,
+            cy,
+            b.rotation,
+        )
+    };
+    (
+        corner(b.flip_horizontal, b.flip_vertical),
+        corner(!b.flip_horizontal, !b.flip_vertical),
+    )
+}
+
+/// The frame of the line `start`-`end` (slide pixels): axis-aligned, as PowerPoint leaves a line once an end
+/// moves, with the flips that put the head end on `start`.
+pub fn line_box_from_end_points(id: &str, start: (f64, f64), end: (f64, f64)) -> SelectionBox {
+    SelectionBox {
+        id: id.to_owned(),
+        x: start.0.min(end.0),
+        y: start.1.min(end.1),
+        width: (end.0 - start.0).abs(),
+        height: (end.1 - start.1).abs(),
+        rotation: 0.0,
+        flip_horizontal: end.0 < start.0,
+        flip_vertical: end.1 < start.1,
+        end_point_handles: true,
+    }
+}
+
+/// `target` pulled onto the nearest of the eight 45-degree rays out of `fixed`, at the same distance
+/// (Shift while dragging a line end, as in PowerPoint).
+pub fn constrain_to_45_degrees(fixed: (f64, f64), target: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (target.0 - fixed.0, target.1 - fixed.1);
+    let step = std::f64::consts::FRAC_PI_4;
+    let angle = (dy.atan2(dx) / step).round() * step;
+    let len = dx.hypot(dy);
+    // cos(90 deg) is not exactly zero: round the ray's components so a vertical line is exactly vertical.
+    let component = |v: f64| (v * 1e9).round() / 1e9;
+    (
+        fixed.0 + component(len * angle.cos()),
+        fixed.1 + component(len * angle.sin()),
+    )
 }
 
 pub fn top_level_ids(slide: &Slide) -> Vec<String> {
@@ -125,6 +235,11 @@ pub struct SelectionBox {
     pub width: f64,
     pub height: f64,
     pub rotation: f64,
+    /// `a:xfrm/@flipH` / `@flipV`: which frame corner a line starts at.
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
+    /// A straight line: selected by its two end points, not by a box frame with eight handles and a rotate grip.
+    pub end_point_handles: bool,
 }
 
 impl SelectionBox {
@@ -137,6 +252,9 @@ impl SelectionBox {
             width: el.width,
             height: el.height,
             rotation: el.rotation.unwrap_or(0.0),
+            flip_horizontal: el.flip_horizontal,
+            flip_vertical: el.flip_vertical,
+            end_point_handles: is_line_element(el),
         }
     }
 }
@@ -181,6 +299,10 @@ pub fn rotate_about(px: f64, py: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) 
 
 /// Slide-space centres of the visible resize handles and the rotate handle (`"rot"`).
 pub fn handle_centers(b: &SelectionBox, scale: f64) -> Vec<(&'static str, f64, f64)> {
+    if b.end_point_handles {
+        let (start, end) = line_end_points(b);
+        return vec![("start", start.0, start.1), ("end", end.0, end.1)];
+    }
     let (cx, cy) = (b.x + b.width / 2.0, b.y + b.height / 2.0);
     let mut out = Vec::with_capacity(9);
     let small = b.width.min(b.height) * scale < SMALL_SHAPE_PX;
@@ -218,7 +340,7 @@ pub struct Chrome {
 /// carries eight resize handles and a rotate handle (`data-handle`), sized in screen pixels.
 /// `text_edit` (one shape selected, its text being edited) draws the outline dashed with
 /// `data-mode=edit`, PowerPoint's text-edit border; otherwise it is solid with `data-mode=select`.
-/// A multi-selection shows handles on every shape (the press-through ones do not take the pointer).
+/// A multi-selection shows handles on every shape; dragging any of them resizes or rotates all the selected shapes.
 /// `live` overrides a shape's geometry while it is being dragged. Everything is a child of the
 /// overlay `layer`, a sibling of the slide, so the slide's `overflow: hidden` never clips it.
 pub fn paint<I: StringIntern>(
@@ -260,11 +382,17 @@ pub fn paint<I: StringIntern>(
             if editing { "edit" } else { "select" },
         );
         let stroke = if editing { "dashed" } else { "solid" };
+        // A line shows its two end handles and no box; the transparent border keeps the handles' offsets.
+        let outline = if b.end_point_handles {
+            "transparent"
+        } else {
+            SELECT_COLOR
+        };
         set_style(
             ctx,
             id,
             "border",
-            &format!("{} {stroke} {SELECT_COLOR}", px(1.0)),
+            &format!("{} {stroke} {outline}", px(1.0)),
         );
         set_style(ctx, id, "background", "transparent");
         set_style(ctx, id, "pointer-events", "none");
@@ -275,8 +403,6 @@ pub fn paint<I: StringIntern>(
         if !handles {
             continue;
         }
-        // Only a lone selection resizes and rotates from its handles; with several, they just mark each shape.
-        let live_handles = selected.len() == 1;
         // Children are placed from the padding box, which sits one border inside the outline.
         let inset = 1.0 / scale;
         let dot = move |ctx: &mut PaintContext<'_, I>,
@@ -310,13 +436,27 @@ pub fn paint<I: StringIntern>(
                 &format!("0 {} {} rgba(0,0,0,.28)", px(0.5), px(1.5)),
             );
             set_style(ctx, h, "cursor", cursor);
-            set_style(
-                ctx,
-                h,
-                "pointer-events",
-                if live_handles { "auto" } else { "none" },
-            );
+            set_style(ctx, h, "pointer-events", "auto");
         };
+        if b.end_point_handles {
+            // The ends sit on the frame's corners before it turns: the head end on the top-left, or the
+            // opposite corner on each flipped axis.
+            let far = |flipped: bool, side: f64| if flipped { side } else { 0.0 };
+            let (sx, sy) = (
+                far(b.flip_horizontal, b.width),
+                far(b.flip_vertical, b.height),
+            );
+            dot(ctx, "start", sx, sy, HANDLE_PX, "crosshair");
+            dot(
+                ctx,
+                "end",
+                b.width - sx,
+                b.height - sy,
+                HANDLE_PX,
+                "crosshair",
+            );
+            continue;
+        }
         let visible = handle_centers(&b, scale);
         for (name, fx, fy, cursor) in RESIZE_HANDLES {
             if visible.iter().any(|(n, _, _)| *n == name) {
@@ -456,6 +596,9 @@ mod tests {
             width: 140.0,
             height: 5.0,
             rotation: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            end_point_handles: false,
         };
         let names: Vec<_> = handle_centers(&b, 1.0).iter().map(|h| h.0).collect();
         assert_eq!(names, ["nw", "ne", "se", "sw", "rot"]);
@@ -464,6 +607,175 @@ mod tests {
             9,
             "zoomed in, the bar is big enough"
         );
+    }
+
+    /// The first element of a fixture deck, made into a line with the given frame.
+    fn line_el(
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        flip_h: bool,
+        flip_v: bool,
+        rot: f64,
+    ) -> DumpElement {
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut pres = crate::Presentation::open(bytes.as_slice()).expect("open");
+        let mut el = pres.slide(0).expect("slide").elements[0].clone();
+        el.type_ = "shape".to_owned();
+        el.shape_type = Some("line".to_owned());
+        (el.x, el.y, el.width, el.height) = (x, y, w, h);
+        el.flip_horizontal = flip_h;
+        el.flip_vertical = flip_v;
+        el.rotation = Some(rot);
+        el.stroke_width_px = Some(2.0);
+        el
+    }
+
+    #[test]
+    fn catches_line_hit_anywhere_in_its_frame_instead_of_on_its_stroke() {
+        // Catches: a diagonal line selected by clicking empty slide inside its frame box (the frame is mostly
+        // empty), and a hairline that cannot be clicked because only the exact stroke pixels hit.
+        let el = line_el(100.0, 100.0, 200.0, 120.0, false, false, 0.0);
+        let tol = 4.0;
+        // On the stroke, just off it within the tolerance band, and the frame's other corners.
+        assert!(element_contains(&el, 200.0, 160.0, tol));
+        assert!(element_contains(&el, 200.0, 163.0, tol));
+        assert!(
+            !element_contains(&el, 290.0, 110.0, tol),
+            "top-right of the frame"
+        );
+        assert!(
+            !element_contains(&el, 110.0, 210.0, tol),
+            "bottom-left of the frame"
+        );
+        // A flipped line runs the other diagonal.
+        let flipped = line_el(100.0, 100.0, 200.0, 120.0, true, false, 0.0);
+        assert!(element_contains(&flipped, 290.0, 106.0, tol));
+        assert!(!element_contains(&flipped, 110.0, 110.0, tol));
+        // A horizontal line has no frame height at all.
+        let flat = line_el(100.0, 100.0, 200.0, 0.0, false, false, 0.0);
+        assert!(element_contains(&flat, 150.0, 102.0, tol));
+        assert!(!element_contains(&flat, 150.0, 110.0, tol));
+        // A turned frame turns the stroke with it: 200 x 0 about (200, 100) by 90 degrees is vertical.
+        let turned = line_el(100.0, 100.0, 200.0, 0.0, false, false, 90.0);
+        assert!(element_contains(&turned, 201.0, 150.0, tol));
+        assert!(!element_contains(&turned, 150.0, 100.0, tol));
+    }
+
+    /// A plain element with the given id and frame, from a fixture deck.
+    fn framed(id: &str, x: f64, y: f64, w: f64, h: f64) -> DumpElement {
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut pres = crate::Presentation::open(bytes.as_slice()).expect("open");
+        let mut el = pres.slide(0).expect("slide").elements[0].clone();
+        el.id = id.to_owned();
+        el.shape_type = None;
+        (el.x, el.y, el.width, el.height) = (x, y, w, h);
+        (el.rotation, el.flip_horizontal, el.flip_vertical) = (None, false, false);
+        el
+    }
+
+    #[test]
+    fn catches_overflowing_text_hit_through_the_card_behind_it() {
+        // Catches: a click on text drawn below its box's bottom edge landing on the card behind the box (the frame was
+        // the whole hit area), while a shape in front of the overflow, or a point beside the text, must not be taken by
+        // the text box.
+        let slide = [
+            framed("card", 0.0, 0.0, 300.0, 300.0),
+            framed("box", 20.0, 100.0, 200.0, 100.0),
+            framed("cover", 0.0, 260.0, 300.0, 40.0),
+        ];
+        // The box's text runs 80 px past its bottom edge (frame bottom 200, text bottom 280) and 5 px past its right.
+        let mut extents = TextExtents::new();
+        extents.insert("box".to_owned(), [0.0, 0.0, 205.0, 180.0]);
+        let hit = |x, y, extents: &TextExtents| hit_elements(&slide, x, y, 4.0, extents);
+        assert_eq!(
+            hit(60.0, 230.0, &extents).as_deref(),
+            Some("box"),
+            "an overflowing line"
+        );
+        assert_eq!(
+            hit(60.0, 230.0, &TextExtents::new()).as_deref(),
+            Some("card"),
+            "no read-back yet: the frame"
+        );
+        assert_eq!(
+            hit(60.0, 270.0, &extents).as_deref(),
+            Some("cover"),
+            "the cover is in front of the text"
+        );
+        assert_eq!(
+            hit(230.0, 230.0, &extents).as_deref(),
+            Some("card"),
+            "beside the text"
+        );
+        assert_eq!(
+            hit(60.0, 150.0, &extents).as_deref(),
+            Some("box"),
+            "inside the frame"
+        );
+        // A turned box has no extent in slide axes.
+        let mut turned = slide.clone();
+        turned[1].rotation = Some(30.0);
+        assert_eq!(
+            hit_elements(&turned, 60.0, 230.0, 4.0, &extents).as_deref(),
+            Some("card")
+        );
+    }
+
+    #[test]
+    fn catches_shift_drag_leaving_a_line_off_the_45_degree_rays() {
+        // Catches: Shift while dragging a line end not snapping to 0/45/90 degrees (a near-horizontal drag
+        // staying crooked), or changing the line's length when it snaps.
+        let fixed = (100.0, 100.0);
+        let near_flat = constrain_to_45_degrees(fixed, (300.0, 112.0));
+        assert!(
+            (near_flat.1 - 100.0).abs() < 1e-9,
+            "horizontal: {near_flat:?}"
+        );
+        assert!(
+            (near_flat.0 - 100.0 - 200.36).abs() < 0.01,
+            "length kept: {near_flat:?}"
+        );
+        let near_diagonal = constrain_to_45_degrees(fixed, (190.0, 210.0));
+        assert!(
+            ((near_diagonal.0 - 100.0) - (near_diagonal.1 - 100.0)).abs() < 1e-6,
+            "diagonal: {near_diagonal:?}"
+        );
+        let vertical = constrain_to_45_degrees(fixed, (97.0, 40.0));
+        assert!(
+            (vertical.0 - 100.0).abs() < 1e-9 && vertical.1 < 100.0,
+            "{vertical:?}"
+        );
+    }
+
+    #[test]
+    fn catches_flipped_or_turned_line_putting_its_end_handles_on_the_wrong_corners() {
+        // Catches: end handles at the frame's top-left and bottom-right whatever the flips and rotation, so a
+        // flipH line shows its handles on the diagonal it does not paint on.
+        let b = |fh, fv, rot| SelectionBox::of(&line_el(100.0, 100.0, 200.0, 120.0, fh, fv, rot));
+        let ends = |b: &SelectionBox| {
+            let (s, e) = line_end_points(b);
+            ((s.0.round(), s.1.round()), (e.0.round(), e.1.round()))
+        };
+        assert_eq!(
+            ends(&b(false, false, 0.0)),
+            ((100.0, 100.0), (300.0, 220.0))
+        );
+        assert_eq!(ends(&b(true, false, 0.0)), ((300.0, 100.0), (100.0, 220.0)));
+        assert_eq!(ends(&b(false, true, 0.0)), ((100.0, 220.0), (300.0, 100.0)));
+        assert_eq!(
+            ends(&b(false, false, 180.0)),
+            ((300.0, 220.0), (100.0, 100.0))
+        );
+        // Dragging an end rebuilds the frame upright from the two ends and flips it back to match.
+        let (s, e) = line_end_points(&b(true, false, 0.0));
+        let rebuilt = line_box_from_end_points("x", s, e);
+        assert_eq!(
+            (rebuilt.x, rebuilt.y, rebuilt.width, rebuilt.height),
+            (100.0, 100.0, 200.0, 120.0)
+        );
+        assert!(rebuilt.flip_horizontal && !rebuilt.flip_vertical);
     }
 
     #[test]
@@ -477,6 +789,9 @@ mod tests {
             width: 200.0,
             height: 80.0,
             rotation: 30.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            end_point_handles: false,
         };
         // The nw corner stays put on the slide; the box grows to 300 x 120 from there.
         let corner = |b: &SelectionBox, fx: f64, fy: f64| {

@@ -47,6 +47,10 @@ pub struct BuildInput<'a> {
     pub rows: &'a [u32],
     pub cols: &'a [u32],
     pub has_formula: &'a dyn Fn(u32, u32) -> bool,
+    /// Live painter only: whether error checking flags the cell (a number stored as text, an inconsistent formula, an
+    /// error value, minus the cells told to be ignored). `None` keeps upstream's mark, a formula showing an error
+    /// value, which is what the view-IR dumps and the visual-parity harness compare.
+    pub error_check: Option<&'a dyn Fn(u32, u32) -> bool>,
     /// Live grid only (upstream `grid-view.ts`); view-IR dumps omit this so FakeTextMeasure
     /// stays differential-clean against the TS oracle dump path.
     pub enable_number_fit: bool,
@@ -132,7 +136,10 @@ fn make_item(
         overflowing: false,
         font_scale: 1.0,
         merged: merge.is_some(),
-        error_mark: is_error && (input.has_formula)(row, col),
+        error_mark: match input.error_check {
+            Some(flagged) => flagged(row, col),
+            None => is_error && (input.has_formula)(row, col),
+        },
     };
     if item.text.is_empty()
         || item.view.wrap
@@ -154,14 +161,16 @@ fn make_item(
         }
         return item;
     }
-    if item.view.is_number && measured > inner && item.view.rich.is_none() {
+    // An Accounting-style fill (`* `) lays the number out against the cell's width even when it fits.
+    let fill_fit = item.view.num_fill && input.enable_number_fit;
+    if item.view.is_number && (measured > inner || fill_fit) && item.view.rich.is_none() {
         let font = font_memo.get_or_compute(&item.view.font, input.zoom);
         // Catches: General numbers that still fit after Excel-style decimal drop must not
         // become `###` (poi-WithChartSheet D8/D10/D12 live paint vs TS).
         if input.enable_number_fit {
             let measure_ptr: *mut dyn TextMeasure = measure;
             let measure_fn = |text: &str| unsafe { (*measure_ptr).measure(text, font) };
-            item.text = fit_number(
+            let fitted = fit_number(
                 input.workbook,
                 input.sheet,
                 input.index,
@@ -169,8 +178,12 @@ fn make_item(
                 col,
                 inner,
                 &measure_fn,
-            )
-            .unwrap_or_else(|| hashes(inner, measure.measure("#", font)));
+            );
+            match fitted {
+                Some(text) => item.text = text,
+                None if measured > inner => item.text = hashes(inner, measure.measure("#", font)),
+                None => return item,
+            }
         } else {
             item.text = hashes(inner, measure.measure("#", font));
         }
@@ -227,17 +240,10 @@ pub fn build_items(input: &BuildInput, measure: &mut dyn TextMeasure) -> Vec<Cel
     let mut cf_cache = CfPaintCache::default();
     // Style→font/fill/borders once per style_id (cells_1k shares style 0; #30).
     let mut style_cache = StylePaintCache::default();
-    let comment_set: Option<HashSet<(u32, u32)>> = if input.sheet.comment_addresses.is_empty() {
+    let comment_set: Option<HashSet<(u32, u32)>> = if input.sheet.notes.is_empty() {
         None
     } else {
-        Some(
-            input
-                .sheet
-                .comment_addresses
-                .iter()
-                .map(|a| (a.row, a.col))
-                .collect(),
-        )
+        Some(input.sheet.notes.iter().map(|a| (a.row, a.col)).collect())
     };
     let comment_lookup = |r: u32, c: u32| -> bool {
         comment_set
@@ -420,7 +426,7 @@ mod tests {
             }],
             cell_pos: Default::default(),
             data_validations: vec![],
-            comment_addresses: vec![],
+            notes: vec![],
             hyperlinks: vec![],
             ext_lst: vec![],
             sparkline_groups: vec![],
@@ -430,6 +436,8 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         };
         let index = CellIndex::build(&sheet);
         let metrics = create_grid_metrics(&sheet, GridMetricsOptions::default());
@@ -445,6 +453,7 @@ mod tests {
             rows: &[0],
             cols: &[0],
             has_formula: &no_formula,
+            error_check: None,
             enable_number_fit: live_fit,
             skip_blank_items: false,
             include_item_keys: false,

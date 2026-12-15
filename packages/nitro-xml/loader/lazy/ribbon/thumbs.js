@@ -6,6 +6,9 @@
 // thumbnails that scroll into view, so opening a large deck costs nothing until the pane is read.
 const tick = (n) => new Promise((r) => (n > 0 ? requestAnimationFrame(() => tick(n - 1).then(r)) : r()));
 
+/** Frames a thumbnail paint may take before it is reported as failed. */
+const PAINT_FRAMES = 120;
+
 export function createThumbs(TAG = "nitro-pptx") {
   let host = null;
   let ready = null;
@@ -54,14 +57,22 @@ export function createThumbs(TAG = "nitro-pptx") {
   async function paint(g) {
     const el = host;
     await el.shellAction("sheet", g);
-    for (let i = 0; i < 20; i++) {
+    // The slide element exists before its shapes do (the renderer paints the slide frame, then the shapes as measuring
+    // and outlining settle). It is cloned only once nothing is pending and its shape count held across two frames.
+    let shapes = -1;
+    for (let i = 0; i < PAINT_FRAMES; i++) {
       if (el.document) el.document.pushEvent({ kind: 6, time_ms: performance.now(), width: 640, height: 400, dpr: 1 });
       if (typeof el._tick === "function") el._tick();
       await tick(2);
       const slide = el.shadowRoot && el.shadowRoot.querySelector(".dom [aria-roledescription=slide]");
-      if (slide && i >= 1) return slide;
+      if (!slide) continue;
+      const now = slide.querySelectorAll("[data-element-id]").length;
+      const pending = el.document ? (el.document.measureCount | 0) + (el.document.outlineCount | 0) : 0;
+      if (i >= 1 && pending === 0 && now === shapes) return slide;
+      shapes = now;
     }
-    return null;
+    // Reported by the caller (the rail's error path), and the job is dropped so a later request paints again.
+    throw new Error(`the thumbnail renderer did not finish painting slide ${g} in ${PAINT_FRAMES} frames`);
   }
 
   /** A detached copy of a painted slide plus the renderer's slide styles (cloneNode drops canvas pixels, so copy them). */
@@ -196,7 +207,19 @@ export function createThumbs(TAG = "nitro-pptx") {
    * already rendered, under their new positions.
    */
   function reorder(from, to, bytes, name) {
-    const at = (g) => (g === from ? to : from < to ? (g > from && g <= to ? g - 1 : g) : g >= to && g < from ? g + 1 : g);
+    carry((g) => (g === from ? to : from < to ? (g > from && g <= to ? g - 1 : g) : g >= to && g < from ? g + 1 : g), bytes, name);
+  }
+
+  /** Several slides moved together (ascending `moved`, the first landing at `to`) in a deck of `count` slides. */
+  function reorderMany(moved, to, count, bytes, name) {
+    const order = [...Array(count).keys()].filter((i) => !moved.includes(i));
+    order.splice(to, 0, ...moved);
+    const now = new Map(order.map((was, i) => [was, i]));
+    carry((g) => now.get(g), bytes, name);
+  }
+
+  /** Reopen on the new bytes, keeping each rendered thumbnail under the slide position `at` maps its old one to. */
+  function carry(at, bytes, name) {
     const kept = [...cache].filter(([g]) => done.has(String(g))).map(([g, job]) => [String(at(Number(g))), job, got.get(String(g)), parts.get(String(g))]);
     start(bytes, name, slides);
     for (const [g, job, r, part] of kept) {
@@ -210,5 +233,5 @@ export function createThumbs(TAG = "nitro-pptx") {
   /** The slide's finished render if there is one yet (lets a rebuilt rail mount at once, with no placeholder frame). */
   const peek = (g) => got.get(String(g)) || null;
 
-  return { start, stop, render, mount, fit, reorder, capture, peek };
+  return { start, stop, render, mount, fit, reorder, reorderMany, capture, peek };
 }

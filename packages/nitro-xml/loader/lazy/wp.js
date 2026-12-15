@@ -56,17 +56,35 @@ function hideHint(doc) {
   if (el) el.remove();
 }
 
+/**
+ * The order the engine answered in. The worker answers requests one at a time, in the order they were asked, so a
+ * message's arrival number is the order of the state it describes. Chrome (`h`) carries it as `answerOrder`, and
+ * `applyChromePatch` drops a patch numbered below one it already applied: a frame is painted after an `await`, and a
+ * newer `ui` read can apply its chrome first, which brought back a selection the click had already cleared (a stale
+ * Table Layout tab). One counter for every document, so a new document's chrome never ranks below an old one's.
+ */
+let arrivals = 0;
+
+/** An edit is waiting on edit-ready while the worker warms editing in slices: ask it to finish now. */
+function editNow(doc) {
+  if (!doc._eR || !doc._editWarming || doc._editWarmNudged || !doc._worker) return;
+  doc._editWarmNudged = 1;
+  doc._worker.postMessage({ type: "edit-now" });
+}
+
 export function patch(WorkerDocument) {
   if (WorkerDocument._nxPark) return;
   WorkerDocument._nxPark = 1;
   Object.assign(WorkerDocument.prototype, layoutMethods);
   WorkerDocument.prototype.whenEditReady = function () {
+    editNow(this);
     return this._eP || Promise.resolve();
   };
   // Eager-free edit-ready: arm on first tick (lazy), resolve on worker `er`
   // after soft-share. Installed before take-frame so `er` cannot race the wrap.
   const origOnMessage = WorkerDocument.prototype._onMessage;
   WorkerDocument.prototype._onMessage = function (msg) {
+    if (msg && typeof msg === "object") msg.answerOrder = ++arrivals;
     if (msg && msg.type === "calc") {
       // A commit is waiting on the calculation engine: "Calculating (n%)" in the status bar.
       // The status bar is in the ribbon around the viewer element, not inside the element's own shadow root.
@@ -80,7 +98,14 @@ export function patch(WorkerDocument) {
       if (msg.r) void this.tick().catch((error) => this.onError?.(error));
       return;
     }
+    if (msg && msg.type === "ew") {
+      // The worker is turning editing on in slices (#1399); `edit-now` asks it to finish at once.
+      this._editWarming = 1;
+      return;
+    }
     if (msg && msg.type === "er") {
+      this._editWarming = 0;
+      this._editWarmNudged = 0;
       if (this._eR) {
         this._eR();
         this._eR = null;
@@ -125,6 +150,7 @@ export function patch(WorkerDocument) {
   }
 
   async function mutFrame(doc, fields) {
+    editNow(doc);
     if (doc._eR) await doc._eP;
     return frameLock(doc, async () => {
       // Snapshot the mutation generation the worker is about to paint: anything
@@ -144,13 +170,13 @@ export function patch(WorkerDocument) {
   }
 
   async function flushEditQueue(doc) {
+    editNow(doc);
     if (doc._eR) await doc._eP;
     // Host rAF ticks (element._tick) often overlap mut-frame. Waiting here stops
     // a concurrent take-frame/prepareFrame that rebuilds CellIndex over cells_1m.
-    if (doc._ef) {
-      if (doc._efDone) await doc._efDone;
-      return;
-    }
+    // An edit that arrives while a flush is in flight is flushed after it, not dropped: the flush already took its
+    // queue, so leaving this one in `_eq` with `_er` set would strand it and every later edit (they only queue).
+    while (doc._ef) await doc._efDone;
     doc._er = 0;
     const q = doc._eq;
     if (!q || !q.length) return;
@@ -161,7 +187,15 @@ export function patch(WorkerDocument) {
       releaseFlush = r;
     });
     try {
-      if (doc._ej) await doc._ej();
+      if (doc._ej) {
+        try {
+          await doc._ej();
+        } catch (err) {
+          // The journal's original bytes could not be read: refuse these edits, never leave them waiting.
+          for (const e of q) e.reject(err);
+          return;
+        }
+      }
       const last = q[q.length - 1];
       for (let i = 0; i < q.length - 1; i++) {
         const e = q[i];
@@ -202,6 +236,7 @@ export function patch(WorkerDocument) {
 
   WorkerDocument.prototype.applyEdit = function (spec) {
     const s = spec || "";
+    editNow(this);
     if (this._eR) {
       // #737: parse still running — refuse (never drop) and tell the user why.
       showHint(this);
@@ -253,12 +288,31 @@ export function patch(WorkerDocument) {
     const result = await mutFrame(doc, fields);
     const frame = doc._xf;
     doc._xf = null;
+    const answerOrder = frame && frame.answerOrder;
     if (frame && frame.commands) {
       const { paintFrame } = await import("./paint-frame.js");
       await paintFrame(doc, frame);
       notePainted(doc, frame);
     }
-    return result;
+    return { result, answerOrder };
+  }
+
+  /** A worker's JSON answer as an object, numbered (see `arrivals`) so its chrome ranks against the frames'. */
+  function numbered(json, answerOrder) {
+    const r = JSON.parse(json);
+    if (r && typeof r === "object" && answerOrder != null) r.answerOrder = answerOrder;
+    return r;
+  }
+
+  /** A shell action with no frame (`ui`, zoom): the engine's answer, numbered. Same request as the document's own. */
+  async function readNumbered(doc, op, arg) {
+    if (!(doc._worker && typeof doc._request === "function")) return origSa.call(doc, op, arg);
+    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op, arg: arg || "" }));
+    try {
+      return numbered(msg.result, msg.answerOrder);
+    } catch {
+      return { ui: null };
+    }
   }
 
   // A mut-frame with an empty buffer, or one that still owes measure, outline, or
@@ -302,7 +356,7 @@ export function patch(WorkerDocument) {
     }
     // Same ordering as worker-host editorKey (theme 8 / S3-1).
     if (this._events && typeof this._events.flushNow === "function") this._events.flushNow();
-    const result = await mutFrameAndPaint(this, {
+    const { result, answerOrder } = await mutFrameAndPaint(this, {
       op: "k",
       key: (ev && ev.key) || "",
       ctrl: !!(ev && ev.ctrlKey),
@@ -312,7 +366,7 @@ export function patch(WorkerDocument) {
       mac: !!mac,
     });
     try {
-      return JSON.parse(result || "{}");
+      return numbered(result || "{}", answerOrder);
     } catch {
       return {};
     }
@@ -320,12 +374,12 @@ export function patch(WorkerDocument) {
 
   WorkerDocument.prototype.shellAction = async function (op, arg = "") {
     // `ui` is a pure read: it must not defeat the _nxPainted short-circuit.
-    if (op === "ui") return origSa.call(this, op, arg);
+    if (op === "ui") return readNumbered(this, op, arg);
     // Direct worker mutation (xlsx keeps shellAction off mut-frame, and zoom
     // changes the painted view): the next tick must take a fresh frame.
     this._nxMutGen = (this._nxMutGen | 0) + 1;
     // Open-path zoom must stay cheap (no forced frame) on docx/pptx.
-    if (op === "zoom-set" && !isSpreadsheet(this)) return origSa.call(this, op, arg);
+    if (op === "zoom-set" && !isSpreadsheet(this)) return readNumbered(this, op, arg);
     if (
       isSpreadsheet(this) ||
       !(this._worker && typeof this._request === "function")
@@ -342,13 +396,13 @@ export function patch(WorkerDocument) {
     // Pointer / key events batch until the next animation frame; a command sent ahead of them (Ctrl+A right
     // after a click on the slide) would run first and the stale click would then undo it. Same as editorKey.
     if (this._events && typeof this._events.flushNow === "function") this._events.flushNow();
-    const result = await mutFrameAndPaint(this, {
+    const { result, answerOrder } = await mutFrameAndPaint(this, {
       op: "s",
       sa: op || "ui",
       arg: arg || "",
     });
     try {
-      return JSON.parse(result);
+      return numbered(result, answerOrder);
     } catch {
       return { ui: null };
     }

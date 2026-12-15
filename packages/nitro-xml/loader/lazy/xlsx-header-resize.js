@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Hover-resize cursor, drag-to-resize (to 0 hides), multi-select resize, and double-click AutoFit (column: widest
-// displayed text; row: default height) for xlsx column/row headers. Attached for editable documents only.
+// displayed text; row: the height its content needs, fitted by the engine) for xlsx column/row headers. Attached for editable documents only.
 // Column widths are in Excel character units; row heights are in points.
 // Inverse formulas match rs/crates/nitro-xml-xlsx/src/view/units.rs.
 
@@ -20,7 +20,6 @@ function pixelsToPoints(px) {
   return Math.round(Math.max(0, px) * 0.75 * 100) / 100;
 }
 
-const DEFAULT_ROW_PT = 15;
 const CELL_PAD_PX = 8;
 const AUTOFIT_MAX_CHARS = 255;
 
@@ -151,6 +150,12 @@ function rowLabel(px) {
   return `Height: ${pt.toFixed(2)}pt (${Math.round(px)}px)`;
 }
 
+// The grid paints sheet pixels times the zoom; the pointer and the painted header are in screen px, the file in sheet px.
+function zoomFactor(el) {
+  const z = el.document?._position?.zoom;
+  return z > 0 ? z / 100 : 1;
+}
+
 function activeSheet(el) {
   return el.document?._position?.sheet ?? 0;
 }
@@ -191,6 +196,9 @@ export function attach(el) {
 
   const v = sr.querySelector('.v');
   if (!v) return;
+  // Opening a second document attaches again to the same surface: one set of handlers, or a double-click fits twice (two undo steps).
+  if (v._headerResizeBound) return;
+  v._headerResizeBound = true;
 
   v.addEventListener('pointermove', (e) => {
     if (drag) {
@@ -203,7 +211,8 @@ export function attach(el) {
         else drag.guide.style.top = e.clientY + 'px';
       }
       if (drag.tip) {
-        const lbl = drag.kind === 'col' ? colLabel(newPx) : rowLabel(newPx);
+        const sheetPx = newPx / drag.zoom;
+        const lbl = drag.kind === 'col' ? colLabel(sheetPx) : rowLabel(sheetPx);
         drag.tip.textContent = lbl;
         if (drag.kind === 'col') drag.tip.style.left = (e.clientX + 8) + 'px';
         else drag.tip.style.top = (e.clientY + 4) + 'px';
@@ -250,7 +259,8 @@ export function attach(el) {
     lastPress = second ? null : { kind: hover.kind, index: hover.index, t: e.timeStamp, x: e.clientX, y: e.clientY, lines };
     const startClient = isCol ? e.clientX : e.clientY;
     const guide = makeGuide(isCol, startClient);
-    const tip = makeTip(isCol, startClient, isCol ? colLabel(startPx) : rowLabel(startPx));
+    const zoom = zoomFactor(el);
+    const tip = makeTip(isCol, startClient, isCol ? colLabel(startPx / zoom) : rowLabel(startPx / zoom));
     drag = {
       kind: hover.kind,
       index: hover.index,
@@ -258,6 +268,7 @@ export function attach(el) {
       second,
       startClient,
       startPx,
+      zoom,
       curPx: startPx,
       guide,
       tip,
@@ -283,8 +294,8 @@ export function attach(el) {
     e.stopPropagation();
     const d = drag;
     endDrag(v);
-    const px = Math.round(d.curPx);
-    if (px === Math.round(d.startPx)) {
+    const px = Math.round(d.curPx / d.zoom); // sheet px: the file does not know the zoom
+    if (px === Math.round(d.startPx / d.zoom)) {
       // A plain press is not an edit; the second press of a double-click is AutoFit. The browser's own dblclick is
       // not relied on: it is not dispatched when the header under the press is re-rendered between press and release.
       if (d.second) {
@@ -321,8 +332,8 @@ export function attach(el) {
       }
       await commit({ command: 'setColumnWidth', sheet, cols: lines, widths });
     } else {
-      // Rows hold single-line text, so AutoFit is the default row height (15pt).
-      await commit({ command: 'setRowHeight', sheet, rows: lines, height: DEFAULT_ROW_PT });
+      // The engine fits each row to its tallest font and wrapped text (merged cells ignored) and makes it automatic again.
+      await commit({ command: 'autoFitRowHeight', sheet, rows: lines });
     }
     if (hover) hover.lines = null;
   }
@@ -335,4 +346,7 @@ export function attach(el) {
     if (e.timeStamp - autoFitAt <= DBL_MS) return; // the press pair already ran AutoFit
     await autoFit(hover.kind, hover.lines || targetLines(el, hover.kind, hover.index));
   }, { capture: true });
+
+  // Home > Cells > Format > AutoFit Row Height / AutoFit Column Width (xlsx-home-cells.js) fit the selection's lines the same way.
+  el._nxHeaderAutoFit = autoFit;
 }

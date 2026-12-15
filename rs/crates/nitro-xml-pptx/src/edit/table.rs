@@ -4,7 +4,7 @@
 
 //! Slide table edits. Op names are pptx-specific so they do not overload docx table ops (#85).
 
-use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry};
+use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde::{Deserialize, Serialize};
 
 use super::host::{EditableElement, PptxHost};
@@ -18,6 +18,57 @@ pub struct TableModel {
     #[serde(rename = "columnWidths")]
     pub column_widths: Vec<f64>,
     pub rows: Vec<TableRowModel>,
+    /// The size in px of text that names none (the deck's table text size), for stepping a size with Grow Font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_font_px: Option<f64>,
+    /// What each grid column stands for in the opened file, parallel to `column_widths` (kept in step by every insert
+    /// and delete; a table whose list is short reads the missing columns as made up).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<TableColumnModel>,
+}
+
+/// A grid column's tie to the `a:gridCol` of the opened file, whose attributes and extension list (`a16:colId`) are
+/// kept on save, as a row keeps its `a:tr` ([`TableRowModel::source_row`]). Kept in undo snapshots.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TableColumnModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_col: Option<usize>,
+    /// The column was made by copying `source_col`: on save it takes a new `a16:colId` (unique in the table) in place
+    /// of the copied one, and keeps the rest of the column's extension list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_col_id: bool,
+}
+
+/// Where a cell's text sits between its top and bottom edge (`a:tcPr@anchor`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CellAnchor {
+    #[serde(rename = "t")]
+    Top,
+    #[serde(rename = "ctr")]
+    Middle,
+    #[serde(rename = "b")]
+    Bottom,
+}
+
+impl CellAnchor {
+    /// The `a:tcPr@anchor` value.
+    pub fn attr_value(self) -> &'static str {
+        match self {
+            Self::Top => "t",
+            Self::Middle => "ctr",
+            Self::Bottom => "b",
+        }
+    }
+
+    /// The anchor the painter's `vertical-align` names (`top`, `middle`, `bottom`).
+    fn from_css(v: &str) -> Option<Self> {
+        match v {
+            "top" => Some(Self::Top),
+            "middle" => Some(Self::Middle),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -25,6 +76,15 @@ pub struct TableRowModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
     pub cells: Vec<TableCellModel>,
+    /// The `a:tr` of the opened file this row stands for (its attributes and extension list are kept on save).
+    /// A row added by a command copies it from the row it was modelled on. Kept in undo snapshots (which are the
+    /// serialised host), so Undo does not turn the table into one the model made up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_row: Option<usize>,
+    /// The row was made by copying `source_row`: on save it takes a new `a16:rowId` (unique in the table) in place of
+    /// the copied one, and keeps the rest of the row's extension list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_row_id: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -38,6 +98,28 @@ pub struct TableCellModel {
     pub h_merge: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "vMerge")]
     pub v_merge: bool,
+    /// `(row, column)` of the `a:tc` of the opened file whose `a:tcPr` and run properties this cell keeps on save.
+    /// A cell of a row added by Tab names the cell above it; one the model made up has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<(usize, usize)>,
+    /// The source cell holds a line break or a field, which the flat `text` cannot carry back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rich_content: bool,
+    /// Character formats of the cell's text (the opened runs', then those an edit set), as ranges of `text`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<super::cell_format::CellFormat>,
+    /// What an edit set on each paragraph of the cell (alignment, line spacing, list), with the list each showed when
+    /// the file was opened; empty until one was formatted, and while no paragraph shows a list or a level.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "paragraphFormats"
+    )]
+    pub paragraph_formats: Vec<super::cell_format::CellParaFormat>,
+    /// Where the cell's text sits vertically: what the opened `a:tcPr@anchor` said, then what an edit set. `None` when
+    /// the file names none (the text sits at the top), in which case the cell's `a:tcPr` is left as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<CellAnchor>,
 }
 
 fn span_is_one(n: &u32) -> bool {
@@ -52,6 +134,41 @@ impl TableCellModel {
             row_span: 1,
             h_merge: false,
             v_merge: false,
+            source: None,
+            rich_content: false,
+            formats: Vec::new(),
+            paragraph_formats: Vec::new(),
+            anchor: None,
+        }
+    }
+
+    /// The cell is covered by the merged cell to its left or above it: it is no stop for the caret, Tab or a click.
+    pub fn is_covered(&self) -> bool {
+        self.h_merge || self.v_merge
+    }
+
+    /// Whether an edit set a format on this cell, which save writes over the opened runs.
+    pub fn has_authored_format(&self) -> bool {
+        self.formats.iter().any(|f| !f.opened)
+            || self.paragraph_formats.iter().any(|p| p.is_authored())
+    }
+
+    /// Why the cell cannot be typed into, as `(code, message)`. A cell a merge covers holds no text of its own, and
+    /// cells with line breaks or fields are not modelled for editing yet; refusing keeps the file as it was. The cell a
+    /// merge is anchored in is an ordinary cell.
+    pub fn edit_refusal(&self) -> Option<(&'static str, &'static str)> {
+        if self.is_covered() {
+            Some((
+                "table_cell_merged",
+                "This cell is covered by a merged cell. Edit the merged cell instead.",
+            ))
+        } else if self.rich_content {
+            Some((
+                "table_cell_rich",
+                "This cell has line breaks or fields, which can't be edited here yet.",
+            ))
+        } else {
+            None
         }
     }
 
@@ -74,10 +191,14 @@ impl TableModel {
         let frac = 1.0 / cols as f64;
         Self {
             column_widths: vec![frac; cols],
+            columns: vec![TableColumnModel::default(); cols],
+            default_font_px: None,
             rows: (0..rows)
                 .map(|_| TableRowModel {
                     height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
                     cells: (0..cols).map(|_| TableCellModel::blank()).collect(),
+                    source_row: None,
+                    fresh_row_id: false,
                 })
                 .collect(),
         }
@@ -86,47 +207,76 @@ impl TableModel {
     pub(crate) fn from_parsed(data: &crate::table::TableData) -> Self {
         Self {
             column_widths: data.column_widths.clone(),
+            columns: (0..data.column_widths.len())
+                .map(|i| TableColumnModel {
+                    source_col: Some(i),
+                    fresh_col_id: false,
+                })
+                .collect(),
             rows: data
                 .rows
                 .iter()
-                .map(|row| TableRowModel {
+                .enumerate()
+                .map(|(ri, row)| TableRowModel {
                     height: row.height_px.filter(|h| *h > 0.0),
                     cells: row
                         .cells
                         .iter()
-                        .map(|cell| TableCellModel {
+                        .enumerate()
+                        .map(|(ci, cell)| TableCellModel {
                             text: cell.text.clone(),
                             grid_span: cell.grid_span.max(1),
                             row_span: cell.row_span.max(1),
                             h_merge: cell.h_merge,
                             v_merge: cell.v_merge,
+                            source: Some((ri, ci)),
+                            rich_content: cell.has_break_or_field,
+                            formats: super::cell_format::opened_formats(cell),
+                            paragraph_formats: super::cell_format::opened_paragraph_formats(cell),
+                            anchor: cell.rich.style.v_align.and_then(CellAnchor::from_css),
                         })
                         .collect(),
+                    source_row: Some(ri),
+                    fresh_row_id: false,
                 })
                 .collect(),
+            default_font_px: data
+                .default_cell_font_size_pt
+                .filter(|p| *p > 0.0)
+                .map(|p| p * 96.0 / 72.0),
         }
     }
 }
 
-/// `setCellText`. Rejected when the element is not a table (negative control).
+/// `setCellText`. Refused when the element is not a table (negative control), the cell does not exist, or the
+/// cell is merged or holds a line break or field. Nothing changes when it refuses.
 pub fn set_cell_text(
     el: &mut EditableElement,
     row: u32,
     col: u32,
     text: &str,
-) -> Result<(), String> {
+) -> Result<(), EditError> {
+    let not_table =
+        || EditError::refused("table_not_table", "setSlideCellText rejected: not a table");
     if el.type_ != "table" {
-        return Err("setSlideCellText rejected: not a table".into());
+        return Err(not_table());
     }
-    let table = el
-        .table
-        .as_mut()
-        .ok_or_else(|| "setSlideCellText rejected: not a table".to_owned())?;
-    if let Some(row) = table.rows.get_mut(row as usize) {
-        if let Some(cell) = row.cells.get_mut(col as usize) {
-            cell.text = text.to_owned();
-        }
+    let table = el.table.as_mut().ok_or_else(not_table)?;
+    let cell = table
+        .rows
+        .get_mut(row as usize)
+        .and_then(|r| r.cells.get_mut(col as usize))
+        .ok_or_else(|| {
+            EditError::refused(
+                "table_cell_range",
+                format!("The table has no cell at row {row}, column {col}."),
+            )
+        })?;
+    if let Some((code, message)) = cell.edit_refusal() {
+        return Err(EditError::refused(code, message));
     }
+    super::cell_format::rebase(cell, text);
+    cell.text = text.to_owned();
     Ok(())
 }
 
@@ -181,9 +331,130 @@ pub fn insert_row(table: &mut TableModel, row_idx: usize, position: &str) {
     let row = TableRowModel {
         height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
         cells: new_cells,
+        source_row: None,
+        fresh_row_id: false,
     };
     let at = insert_idx.min(table.rows.len());
     table.rows.insert(at, row);
+}
+
+/// A row below `row_idx` that copies that row's height and every cell's properties (`a:tcPr`, run properties)
+/// with the text emptied, as Tab in the last cell of a PowerPoint table does. A cell that spans columns keeps its span
+/// in the new row; one a vertical merge reaches the last row from is a plain cell in the new row (a merge does not
+/// grow by Tab). A row holding a cell with line breaks or fields is refused.
+pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), EditError> {
+    let source = table.rows.get(row_idx).ok_or_else(|| {
+        EditError::refused(
+            "table_row_range",
+            format!("table has no row {row_idx} to add a row after"),
+        )
+    })?;
+    if source.cells.iter().any(|cell| cell.rich_content) {
+        return Err(EditError::refused(
+            "table_cell_rich",
+            "This cell has line breaks or fields, which can't be edited here yet.",
+        ));
+    }
+    let row = TableRowModel {
+        height: source.height,
+        cells: source
+            .cells
+            .iter()
+            .map(|cell| TableCellModel {
+                text: String::new(),
+                // The new cell starts empty: what was set on the text above it stays above.
+                formats: Vec::new(),
+                paragraph_formats: Vec::new(),
+                row_span: 1,
+                v_merge: false,
+                ..cell.clone()
+            })
+            .collect(),
+        source_row: source.source_row,
+        fresh_row_id: source.source_row.is_some(),
+    };
+    table.rows.insert(row_idx + 1, row);
+    Ok(())
+}
+
+/// An empty cell that keeps the cell properties (`a:tcPr`) and the run properties of the empty text of `from`, with no
+/// merge: what PowerPoint puts in a row or column it inserts next to `from`.
+fn emptied_copy(from: &TableCellModel) -> TableCellModel {
+    TableCellModel {
+        source: from.source,
+        ..TableCellModel::blank()
+    }
+}
+
+/// Table Layout > Insert Above / Insert Below: [`insert_row`], and the new row copies the height, the row's own
+/// properties and every cell's properties of row `row_idx`, the row the caret is in, as PowerPoint does. A cell the
+/// insertion continues a vertical merge into stays a continuation. Refused when the row does not exist.
+pub fn insert_row_copying(
+    table: &mut TableModel,
+    row_idx: usize,
+    position: &str,
+) -> Result<(), EditError> {
+    if row_idx >= table.rows.len() {
+        return Err(EditError::refused(
+            "table_row_range",
+            format!("The table has no row {}.", row_idx + 1),
+        ));
+    }
+    insert_row(table, row_idx, position);
+    let (new_at, from_at) = if position == "above" {
+        (row_idx, row_idx + 1)
+    } else {
+        (row_idx + 1, row_idx)
+    };
+    let from = table.rows[from_at].clone();
+    let row = &mut table.rows[new_at];
+    row.height = from.height;
+    row.source_row = from.source_row;
+    row.fresh_row_id = from.source_row.is_some();
+    for (cell, source) in row.cells.iter_mut().zip(&from.cells) {
+        if !cell.v_merge {
+            *cell = emptied_copy(source);
+        }
+    }
+    Ok(())
+}
+
+/// Table Layout > Insert Left / Insert Right: [`insert_column`], and each row's new cell copies the cell properties of
+/// that row's cell in column `col_idx`, the column the caret is in. Refused when the column does not exist.
+pub fn insert_column_copying(
+    table: &mut TableModel,
+    col_idx: usize,
+    position: &str,
+) -> Result<(), EditError> {
+    if col_idx >= table.column_widths.len() {
+        return Err(EditError::refused(
+            "table_col_range",
+            format!("The table has no column {}.", col_idx + 1),
+        ));
+    }
+    insert_column(table, col_idx, position);
+    let (new_at, from_at) = if position == "left" {
+        (col_idx, col_idx + 1)
+    } else {
+        (col_idx + 1, col_idx)
+    };
+    // The new column stands for a copy of the caret's column: its `a:gridCol` (and so its `a16:colId`, renewed on save).
+    let from_col = table.columns[from_at].source_col;
+    table.columns[new_at] = TableColumnModel {
+        source_col: from_col,
+        fresh_col_id: from_col.is_some(),
+    };
+    for row in &mut table.rows {
+        let Some(source) = row.cells.get(from_at).cloned() else {
+            continue;
+        };
+        if let Some(cell) = row.cells.get_mut(new_at) {
+            if !cell.h_merge {
+                *cell = emptied_copy(&source);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `deleteTableRow`. One-row tables and out-of-range indexes are unchanged.
@@ -259,6 +530,11 @@ pub fn insert_column(table: &mut TableModel, col_idx: usize, position: &str) {
     new_widths[split_source] = half;
     let at = insert_idx.min(new_widths.len());
     new_widths.insert(at, half);
+    // The new column is made up: it ties to no column of the opened file until a command makes it a copy of one.
+    table
+        .columns
+        .resize(table.column_widths.len(), TableColumnModel::default());
+    table.columns.insert(at, TableColumnModel::default());
     table.column_widths = normalize_widths(&new_widths);
 
     for row in &mut table.rows {
@@ -348,7 +624,243 @@ pub fn delete_column(table: &mut TableModel, col_idx: usize) {
     }
     let mut widths = table.column_widths.clone();
     widths.remove(col_idx);
+    table
+        .columns
+        .resize(table.column_widths.len(), TableColumnModel::default());
+    table.columns.remove(col_idx);
     table.column_widths = normalize_widths(&widths);
+}
+
+/// The cell `(row, col)` of the grid, which is none when the row is short or the index is out of range.
+fn cell_at(table: &TableModel, row: usize, col: usize) -> Option<&TableCellModel> {
+    table.rows.get(row)?.cells.get(col)
+}
+
+/// The cell a merge anchors in that covers `(row, col)`: the cell itself when it is not covered. A covered cell names
+/// its anchor by the cells to its left (`hMerge`) and above it (`vMerge`).
+pub fn merge_anchor_of(table: &TableModel, row: usize, col: usize) -> (usize, usize) {
+    let (mut r, mut c) = (row, col);
+    while let Some(cell) = cell_at(table, r, c) {
+        if cell.h_merge && c > 0 {
+            c -= 1;
+        } else if cell.v_merge && r > 0 {
+            r -= 1;
+        } else {
+            break;
+        }
+    }
+    (r, c)
+}
+
+/// The grid cells `(first row, first column, last row, last column)` the cell anchored at `(row, col)` covers, cut to
+/// the table.
+pub fn merged_extent(table: &TableModel, row: usize, col: usize) -> (usize, usize, usize, usize) {
+    let (rs, cs) = cell_at(table, row, col).map_or((1, 1), |c| {
+        (c.row_span.max(1) as usize, c.grid_span.max(1) as usize)
+    });
+    let last_row = (row + rs - 1).min(table.rows.len().saturating_sub(1));
+    let last_col = (col + cs - 1).min(table.column_widths.len().saturating_sub(1));
+    (row, col, last_row, last_col)
+}
+
+fn out_of_range(row: usize, col: usize) -> EditError {
+    EditError::refused(
+        "table_cell_range",
+        format!(
+            "The table has no cell at row {}, column {}.",
+            row + 1,
+            col + 1
+        ),
+    )
+}
+
+/// Table Layout > Merge Cells: the cells `cells` (all the cells of a rectangle of the grid, a covered one included)
+/// become one cell anchored in the top-left, as PowerPoint writes it: the anchor holds `gridSpan` and `rowSpan`, the
+/// first row's other cells `hMerge`, the first column's other cells `vMerge`, the rest both. The anchor keeps its text
+/// and every other cell's text that is not empty follows it as new paragraphs, in reading order; the covered cells are
+/// emptied. Refused, with the table unchanged, when the cells are not one rectangle (`table_merge_shape`), when the
+/// rectangle cuts through a merged cell (`table_merge_partial`), when it is one cell or one merged cell already
+/// (`table_merge_single`), or when text that would move holds a line break or a field (`table_cell_rich`).
+/// Returns the anchor `(row, col)`.
+pub fn merge_cells(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+) -> Result<(usize, usize), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    let (Some(r0), Some(r1), Some(c0), Some(c1)) = (
+        cells.iter().map(|p| p.0).min(),
+        cells.iter().map(|p| p.0).max(),
+        cells.iter().map(|p| p.1).min(),
+        cells.iter().map(|p| p.1).max(),
+    ) else {
+        return Err(EditError::refused(
+            "table_merge_single",
+            "Select two or more cells to merge.",
+        ));
+    };
+    let distinct: std::collections::BTreeSet<(usize, usize)> = cells.iter().copied().collect();
+    if distinct.len() != (r1 - r0 + 1) * (c1 - c0 + 1) {
+        return Err(EditError::refused(
+            "table_merge_shape",
+            "Merge needs a rectangle of cells. Select cells that form a rectangle.",
+        ));
+    }
+    let mut anchors = std::collections::BTreeSet::new();
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            let (ar, ac) = merge_anchor_of(table, r, c);
+            let (er0, ec0, er1, ec1) = merged_extent(table, ar, ac);
+            if er0 < r0 || ec0 < c0 || er1 > r1 || ec1 > c1 {
+                return Err(EditError::refused(
+                    "table_merge_partial",
+                    "The selection cuts through a merged cell. Select all of the merged cell, or none of it.",
+                ));
+            }
+            anchors.insert((ar, ac));
+        }
+    }
+    if anchors.len() == 1 {
+        return Err(EditError::refused(
+            "table_merge_single",
+            if distinct.len() == 1 {
+                "Select two or more cells to merge."
+            } else {
+                "These cells are already one merged cell."
+            },
+        ));
+    }
+    // The text that follows the anchor's: every other cell's, in reading order.
+    let mut moved: Vec<&str> = Vec::new();
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            if (r, c) == (r0, c0) {
+                continue;
+            }
+            let cell = &table.rows[r].cells[c];
+            if !cell.text.is_empty() {
+                if cell.rich_content {
+                    return Err(EditError::refused(
+                        "table_cell_rich",
+                        "A cell with line breaks or fields can't be merged here yet.",
+                    ));
+                }
+                moved.push(&cell.text);
+            }
+        }
+    }
+    let anchor = &table.rows[r0].cells[c0];
+    if !moved.is_empty() && anchor.rich_content && !anchor.text.is_empty() {
+        return Err(EditError::refused(
+            "table_cell_rich",
+            "A cell with line breaks or fields can't be merged here yet.",
+        ));
+    }
+    let joined: String = std::iter::once(anchor.text.as_str())
+        .filter(|t| !t.is_empty())
+        .chain(moved.iter().copied())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            let cell = &mut table.rows[r].cells[c];
+            if (r, c) == (r0, c0) {
+                if joined != cell.text {
+                    super::cell_format::rebase(cell, &joined);
+                    cell.text = joined.clone();
+                }
+                cell.grid_span = (c1 - c0 + 1) as u32;
+                cell.row_span = (r1 - r0 + 1) as u32;
+                cell.h_merge = false;
+                cell.v_merge = false;
+            } else {
+                if !cell.text.is_empty() {
+                    super::cell_format::rebase(cell, "");
+                    cell.text.clear();
+                }
+                cell.grid_span = 1;
+                cell.row_span = 1;
+                cell.h_merge = c > c0;
+                cell.v_merge = r > r0;
+            }
+        }
+    }
+    Ok((r0, c0))
+}
+
+/// Table Layout > Split Cells: the merged cell that covers `(row, col)` goes back to the `cols` columns and `rows` rows
+/// of the grid it spans, each cell of it as it was (the text stays in the cell it was merged into).
+///
+/// This is the whole of what is supported: splitting into the grid the cell covers. Splitting a cell that is not merged,
+/// or a merged cell into another number of columns or rows, would insert grid columns or rows and widen the spans of the
+/// cells beside it, which is refused with `table_split_unsupported` and its reason. Sizes outside 1 to
+/// [`MAX_SPLIT_SIDE`] are refused with `table_split_size`. Returns the cell split.
+pub fn split_cell(
+    table: &mut TableModel,
+    row: usize,
+    col: usize,
+    cols: u32,
+    rows: u32,
+) -> Result<(usize, usize), EditError> {
+    cell_at(table, row, col).ok_or_else(|| out_of_range(row, col))?;
+    if !(1..=MAX_SPLIT_SIDE).contains(&cols) || !(1..=MAX_SPLIT_SIDE).contains(&rows) {
+        return Err(EditError::refused(
+            "table_split_size",
+            format!(
+                "Enter a whole number from 1 to {MAX_SPLIT_SIDE} for the columns and the rows."
+            ),
+        ));
+    }
+    let (ar, ac) = merge_anchor_of(table, row, col);
+    let (r0, c0, r1, c1) = merged_extent(table, ar, ac);
+    let (span_cols, span_rows) = ((c1 - c0 + 1) as u32, (r1 - r0 + 1) as u32);
+    if span_cols == 1 && span_rows == 1 {
+        return Err(EditError::refused(
+            "table_split_unsupported",
+            "This cell is not merged. Splitting it would add columns or rows to the table, which can't be done here yet.",
+        ));
+    }
+    if (cols, rows) != (span_cols, span_rows) {
+        return Err(EditError::refused(
+            "table_split_unsupported",
+            format!(
+                "This merged cell can only be split into the {span_cols} columns and {span_rows} rows it covers. Splitting it into another number would add columns or rows to the table, which can't be done here yet."
+            ),
+        ));
+    }
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            let cell = &mut table.rows[r].cells[c];
+            cell.grid_span = 1;
+            cell.row_span = 1;
+            cell.h_merge = false;
+            cell.v_merge = false;
+        }
+    }
+    Ok((r0, c0))
+}
+
+/// Most columns or rows Split Cells takes, as the Insert Table dialog's limit.
+pub const MAX_SPLIT_SIDE: u32 = 75;
+
+/// Table Layout > Align Top / Center Vertically / Align Bottom: sets where the text of each cell in `cells` sits. A
+/// cell a merge covers is left as it is (its merged cell is the one that shows). Refused when a cell is not in the table.
+pub fn set_cell_anchor(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+    anchor: CellAnchor,
+) -> Result<(), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    for &(r, c) in cells {
+        let cell = &mut table.rows[r].cells[c];
+        if !cell.is_covered() {
+            cell.anchor = Some(anchor);
+        }
+    }
+    Ok(())
 }
 
 fn require_table(el: &mut EditableElement) -> Result<&mut TableModel, String> {
@@ -365,6 +877,7 @@ fn change(kind: ChangeKind, label: &str) -> ChangeSet {
 }
 
 pub fn register_table_commands(registry: &mut CommandRegistry) {
+    super::cell_format::register_cell_format_commands(registry);
     registry.register(
         Command::stub("setSlideCellText", "setSlideCellText").with_runner(|host, args| {
             let h = host_mut(host)?;
@@ -379,8 +892,7 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
                 row,
                 col,
                 &text,
-            )
-            .map_err(map_err)?;
+            )?;
             Ok(change(ChangeKind::Other, "setSlideCellText"))
         }),
     );
@@ -390,14 +902,21 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
             let slide = arg_u32(args, "slideIndex")?;
             let row = arg_u32(args, "row")?;
             let position = arg_str(args, "position")?.to_owned();
+            // `copyRow` (Tab in the last cell): the new row copies the cell properties and height of `row`.
+            let copy_row = match args.get("copyRow") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| EditError::Other {
+                    message: "`copyRow` must be a boolean".into(),
+                })?,
+            };
             h.insert_slide_row(
                 slide,
                 arg_id(args),
                 arg_u32_opt(args, "elementIndex"),
                 row,
                 &position,
-            )
-            .map_err(map_err)?;
+                copy_row,
+            )?;
             Ok(change(ChangeKind::Structure, "insertSlideTableRow"))
         }),
     );
@@ -453,10 +972,10 @@ impl PptxHost {
         row: u32,
         col: u32,
         text: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), EditError> {
         let changed = {
-            let slide = self.slide_mut(slide_index)?;
-            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, element_index).map_err(map_err)?;
             let before = slide.elements[idx]
                 .table
                 .as_ref()
@@ -476,7 +995,7 @@ impl PptxHost {
             before != after
         };
         if changed {
-            self.touch(slide_index)?;
+            self.touch(slide_index).map_err(map_err)?;
         }
         Ok(())
     }
@@ -488,23 +1007,28 @@ impl PptxHost {
         element_index: Option<u32>,
         row: u32,
         position: &str,
-    ) -> Result<(), String> {
+        copy_row: bool,
+    ) -> Result<(), EditError> {
         if !matches!(position, "above" | "below") {
-            return Err(format!("insertSlideTableRow position {position}"));
+            return Err(map_err(format!("insertSlideTableRow position {position}")));
+        }
+        if copy_row && position != "below" {
+            return Err(map_err("copyRow goes with position below".to_owned()));
         }
         let changed = {
-            let slide = self.slide_mut(slide_index)?;
-            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, element_index).map_err(map_err)?;
             let before = slide.elements[idx]
                 .table
                 .as_ref()
                 .map(|t| t.rows.len())
                 .unwrap_or(0);
-            insert_row(
-                require_table(&mut slide.elements[idx])?,
-                row as usize,
-                position,
-            );
+            let table = require_table(&mut slide.elements[idx]).map_err(map_err)?;
+            if copy_row {
+                insert_row_like(table, row as usize)?;
+            } else {
+                insert_row(table, row as usize, position);
+            }
             let after = slide.elements[idx]
                 .table
                 .as_ref()
@@ -516,9 +1040,106 @@ impl PptxHost {
             after != before
         };
         if changed {
-            self.touch(slide_index)?;
+            self.touch(slide_index).map_err(map_err)?;
         }
         Ok(())
+    }
+
+    /// Table Layout > Insert Above / Below: one new row copying row `row` (see [`insert_row_copying`]).
+    pub fn insert_slide_row_copying(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        row: u32,
+        position: &str,
+    ) -> Result<(), EditError> {
+        if !matches!(position, "above" | "below") {
+            return Err(map_err(format!("insert row position {position}")));
+        }
+        self.edit_table_structure(slide_index, element_id, |table| {
+            insert_row_copying(table, row as usize, position)
+        })
+    }
+
+    /// Table Layout > Insert Left / Right: one new column copying column `col` (see [`insert_column_copying`]).
+    pub fn insert_slide_column_copying(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        col: u32,
+        position: &str,
+    ) -> Result<(), EditError> {
+        if !matches!(position, "left" | "right") {
+            return Err(map_err(format!("insert column position {position}")));
+        }
+        self.edit_table_structure(slide_index, element_id, |table| {
+            insert_column_copying(table, col as usize, position)
+        })
+    }
+
+    /// Table Layout > Merge Cells on the rectangle of `cells` (see [`merge_cells`]); returns the anchor `(row, col)`.
+    pub fn merge_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+    ) -> Result<(usize, usize), EditError> {
+        let mut anchor = None;
+        self.edit_table_structure(slide_index, element_id, |table| {
+            anchor = Some(merge_cells(table, cells)?);
+            Ok(())
+        })?;
+        anchor.ok_or_else(|| EditError::Other {
+            message: "merge made no anchor".into(),
+        })
+    }
+
+    /// Table Layout > Split Cells on the cell `(row, col)` (see [`split_cell`]); returns the cell split.
+    pub fn split_slide_cell(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        (row, col): (usize, usize),
+        (cols, rows): (u32, u32),
+    ) -> Result<(usize, usize), EditError> {
+        let mut at = None;
+        self.edit_table_structure(slide_index, element_id, |table| {
+            at = Some(split_cell(table, row, col, cols, rows)?);
+            Ok(())
+        })?;
+        at.ok_or_else(|| EditError::Other {
+            message: "split found no cell".into(),
+        })
+    }
+
+    /// Table Layout > Align Top / Center Vertically / Align Bottom on `cells` (see [`set_cell_anchor`]).
+    pub fn anchor_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+        anchor: CellAnchor,
+    ) -> Result<(), EditError> {
+        self.edit_table_structure(slide_index, element_id, |table| {
+            set_cell_anchor(table, cells, anchor)
+        })
+    }
+
+    /// Run `edit` on the table `element_id` of the slide; a table it changed is written back on save.
+    fn edit_table_structure(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        edit: impl FnOnce(&mut TableModel) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        {
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, None).map_err(map_err)?;
+            let table = require_table(&mut slide.elements[idx]).map_err(map_err)?;
+            edit(table)?;
+            slide.elements[idx].table_authored = true;
+        }
+        self.touch(slide_index).map_err(map_err)
     }
 
     pub fn delete_slide_row(

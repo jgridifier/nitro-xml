@@ -5,9 +5,12 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::Value;
 
 use crate::model::DefinedName;
-use crate::names::{name_taken, target_of_formula, validate_name, REFERENCE_INVALID};
+use crate::names::{name_taken, target_of_formula, validate_name, NAME_TAKEN, REFERENCE_INVALID};
 
 use super::cells::host_mut;
+
+/// Longest comment the New Name dialog takes.
+const COMMENT_MAX: usize = 255;
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, EditError> {
     args.get(key).and_then(Value::as_str).ok_or_else(|| {
@@ -15,7 +18,7 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, EditError> {
     })
 }
 
-/// `defineName {name, formula, localSheet?}`: adds a `definedName`. A name Excel would refuse, a name already
+/// `defineName {name, formula, localSheet?, comment?}`: adds a `definedName`. A name Excel would refuse, a name already
 /// taken in that scope, or a formula that is not one reference on a sheet of the workbook is refused.
 pub fn register_name_commands(registry: &mut CommandRegistry) {
     registry.register(
@@ -37,12 +40,29 @@ pub fn register_name_commands(registry: &mut CommandRegistry) {
                         })?,
                 ),
             };
+            // The New Name dialog's comment: optional text, at most 255 characters.
+            let comment = match args.get("comment") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if s.is_empty() => None,
+                Some(Value::String(s)) if s.chars().count() <= COMMENT_MAX => Some(s.clone()),
+                Some(Value::String(_)) => {
+                    return Err(EditError::refused(
+                        "name_comment_too_long",
+                        format!(
+                        "The comment is too long. It can hold at most {COMMENT_MAX} characters."
+                    ),
+                    ))
+                }
+                Some(_) => {
+                    return Err(EditError::refused(
+                        "bad_argument",
+                        "defineName `comment` must be text",
+                    ))
+                }
+            };
             validate_name(name).map_err(|e| EditError::refused(e.code, e.message))?;
             if name_taken(&h.workbook.defined_names, name, local_sheet) {
-                return Err(EditError::refused(
-                    "name_exists",
-                    format!("The name `{name}` already exists."),
-                ));
+                return Err(EditError::refused("name_exists", NAME_TAKEN));
             }
             let sheets: Vec<String> = h.sheets.iter().map(|s| s.name.clone()).collect();
             // Only a reference the Name Box could go to is a name this command writes.
@@ -54,7 +74,7 @@ pub fn register_name_commands(registry: &mut CommandRegistry) {
                 formula: formula.to_owned(),
                 local_sheet,
                 hidden: None,
-                comment: None,
+                comment,
             });
             h.workbook_dirty = true;
             // The workbook-scope snapshot makes this a structural step, so the calculator rebuilds and `=Name`

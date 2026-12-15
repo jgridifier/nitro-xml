@@ -3,8 +3,10 @@
 
 mod chart_cache;
 mod charts;
+mod cross_markup;
 mod dynamic_array;
-mod fragments;
+pub(crate) mod fragments;
+mod notes;
 mod shared_strings;
 mod sheet_data;
 mod sheet_props;
@@ -27,7 +29,6 @@ use nitro_xml_opc::opc::{
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
 use nitro_xml_opc::xml::ns;
 
-use crate::edit::shift::Axis;
 use crate::edit::XlsxHost;
 use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::SheetState;
@@ -36,11 +37,11 @@ use self::dynamic_array::DYNAMIC_ARRAY_METADATA_XML;
 use self::shared_strings::SharedStringTable;
 use self::styles::StyleWriter;
 use self::theme::theme_part;
-use self::workbook_part::{patch_calc_pr, workbook_xml, SheetRef};
+use self::workbook_part::{patch_active_tab, patch_calc_pr, workbook_xml, SheetRef};
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
-pub(crate) use stale::{stale_formula_cells, RefCache, StaleTable};
+pub(crate) use stale::{stale_formula_cells, RefCache, RestoredFormula, StaleTable};
 
 const CT_WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -175,6 +176,9 @@ pub fn save_xlsx_with_options(
     let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
     let table_sources = table_parts::gather(&mut package, host)?;
+    let table_part_edits = table_parts::edited_parts(&mut package, host)?;
+    let cross_sources = cross_markup::gather(&mut package, host)?;
+    let note_sources = notes::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -227,7 +231,6 @@ pub fn save_xlsx_with_options(
         }
     }
 
-    let style_count = host.workbook.styles.len();
     // Authored conditional formats that format with a style each add a `dxf`; ids follow the
     // source `dxfs`, in sheet then op order.
     let base_dxfs = StyleWriter::dxf_count(styles_xml.as_deref());
@@ -239,6 +242,16 @@ pub fn save_xlsx_with_options(
             new_dxfs.extend(crate::cf::author::dxfs_for(ops));
         }
     }
+    // The model folds duplicate source `xf`s into one style id. `cellXfs` keeps the source layout
+    // (duplicates included) whether or not styles.xml is rewritten, so the `s` of a sheet copied
+    // as it was still points at the same style, and a regenerated sheet writes each id's first
+    // source index.
+    let layout = xf_layout(&host.workbook.xf_map, host.workbook.styles.len());
+    let xf_of = xf_of_layout(&layout, host.workbook.styles.len());
+    let rewrite_styles = host.styles_dirty
+        || styles_part.is_none()
+        || !new_dxfs.is_empty()
+        || layout.len() != host.workbook.xf_map.len();
     let dynamic_cm = dynamic_cm_index(metadata_xml.as_deref());
     let mut strings =
         SharedStringTable::from_source(strings_xml.as_deref(), host.workbook.palette.as_deref());
@@ -267,6 +280,8 @@ pub fn save_xlsx_with_options(
             None
         };
         let dirty = host.dirty_sheets.contains(&(index as u32))
+            || host.ignored_authored.contains(&host.sheets[index].sheet_id)
+            || host.sheets[index].page_layout.authored
             || table_parts::changed(&host.sheets[index]);
         plans.push(SheetPlan {
             part,
@@ -320,6 +335,31 @@ pub fn save_xlsx_with_options(
         table_plans.insert(index, table_plan);
     }
 
+    // Conditional formats and hyperlinks a cut-paste moved to another sheet, with the relationships they need.
+    let reused: Vec<bool> = assigned.iter().map(Option::is_some).collect();
+    let mut cross = cross_markup::plan(
+        host,
+        &sheet_sources,
+        cross_sources,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &reused,
+        &mut chart_plans,
+        &mut table_plans,
+    )?;
+    // Notes added, edited, moved or deleted: their parts, relationships and `<legacyDrawing>`.
+    let notes_plan = notes::plan(
+        host,
+        note_sources,
+        &sheet_sources,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &reused,
+        &part_ct,
+        &mut taken,
+        &mut chart_plans,
+        &mut table_plans,
+        &mut cross.own_rels,
+    )?;
+
     let render = |index: usize,
                   part: &str,
                   strings: &mut SharedStringTable,
@@ -329,36 +369,18 @@ pub fn save_xlsx_with_options(
             .axis_shifts
             .iter()
             .filter(|rec| rec.sheet == index as u32)
-            .map(|rec| crate::edit::shift::BandedShift {
-                shift: crate::edit::shift::AxisShift {
-                    axis: if rec.row { Axis::Row } else { Axis::Col },
-                    at: rec.at,
-                    count: rec.count,
-                },
-                band: rec.band,
-            })
+            .map(crate::edit::shift::banded_of)
             .collect();
         let mut formula_shifts = Vec::new();
         for rec in &host.axis_shifts {
-            let Some((b0, b1)) = rec.band else { continue };
-            let shifted = host
-                .sheets
-                .get(rec.sheet as usize)
-                .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
-            formula_shifts.push((
-                crate::edit::shift::ShiftSpec {
-                    sheet: shifted.name.clone(),
-                    axis: if rec.row { Axis::Row } else { Axis::Col },
-                    at: rec.at as i32,
-                    count: rec.count,
-                },
-                (b0 as i32, b1 as i32),
-            ));
+            if let Some(shift) = crate::edit::shift::formula_shift_of(host, rec)? {
+                formula_shifts.push(shift);
+            }
         }
         worksheet_xml(
             &host.sheets[index],
             index as u32 == active,
-            style_count,
+            &xf_of,
             strings,
             sheet_sources.get(part).map(String::as_str),
             SheetWriteExtra {
@@ -369,6 +391,11 @@ pub fn save_xlsx_with_options(
                 new_drawing_rid: chart_plans
                     .get(&index)
                     .and_then(|p| p.new_drawing_rid.as_deref()),
+                legacy_drawing_rid: notes_plan
+                    .sheets
+                    .get(&index)
+                    .and_then(|p| p.legacy_rid.as_deref()),
+                drop_legacy_drawing: notes_plan.sheets.get(&index).is_some_and(|p| p.drop_legacy),
                 cf_ops: host
                     .cf_ops
                     .get(&host.sheets[index].sheet_id)
@@ -379,7 +406,16 @@ pub fn save_xlsx_with_options(
                     .contains(&host.sheets[index].sheet_id)
                     .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
+                moved_markup: cross.markup.get(&index),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
+                ignored_errors: host
+                    .ignored_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].ignored_errors.as_slice()),
+                page_layout: host.sheets[index]
+                    .page_layout
+                    .authored
+                    .then_some(&host.sheets[index].page_layout),
                 tab_color: host
                     .tab_color_edits
                     .get(&host.sheets[index].sheet_id)
@@ -461,6 +497,11 @@ pub fn save_xlsx_with_options(
     for (_, table_plan) in table_plans {
         table_parts::write(&mut writer, table_plan);
     }
+    for (part, xml) in table_part_edits {
+        writer.replace(&part, xml.into_bytes());
+    }
+    cross_markup::write(&mut writer, std::mem::take(&mut cross.own_rels));
+    notes::write(&mut writer, notes_plan);
 
     let out_strings = strings_part
         .clone()
@@ -484,9 +525,10 @@ pub fn save_xlsx_with_options(
     let out_styles = styles_part
         .clone()
         .unwrap_or_else(|| "xl/styles.xml".into());
-    if host.styles_dirty || styles_part.is_none() || !new_dxfs.is_empty() {
+    if rewrite_styles {
         let mut style_writer = StyleWriter::new(
             &host.workbook.styles,
+            &layout,
             &host.workbook.named_styles,
             styles_xml.as_deref(),
         );
@@ -517,30 +559,35 @@ pub fn save_xlsx_with_options(
         dynamic_used,
     );
 
-    let needs_workbook = host.workbook_dirty || has_stale || ids_changed;
+    let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
+        Some(Ok(src)) => Some(src),
+        // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
+        Some(Err(_)) | None => None,
+    };
+    // The sheet showing now is not the one the file opens on (the user switched sheets, then edited): workbook.xml
+    // carries it as `activeTab`, so it is written even when nothing else in it changed.
+    let active_moved =
+        source.is_some_and(|src| patch_active_tab(src, active).as_deref() != Some(src));
+    let needs_workbook = host.workbook_dirty || has_stale || ids_changed || active_moved;
     if needs_workbook {
         let book_ct = if kept_vba {
             CT_WORKBOOK_MACRO
         } else {
             CT_WORKBOOK
         };
-        // Stale formulas alone touch only calcPr: patch the original bytes instead of rebuilding
-        // workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
+        // Stale formulas or a switched sheet touch only calcPr and activeTab: patch the original bytes instead of
+        // rebuilding workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
         // Sheet list, names, states or rel ids changing still need the model rebuild.
         let states_kept = states
             .iter()
             .zip(&host.sheets)
             .all(|(state, sheet)| *state == sheet.state);
         let calc_only = !host.workbook_dirty && !ids_changed && states_kept;
-        let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
-            Some(Ok(src)) => Some(src),
-            // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
-            Some(Err(_)) | None => None,
-        };
-        // No parseable <workbook> root also takes the model rebuild (patch_calc_pr returns None).
+        // No parseable <workbook> root also takes the model rebuild (the patchers return None).
         let patched = source
             .filter(|_| calc_only)
-            .and_then(|src| patch_calc_pr(src, full_calc));
+            .and_then(|src| patch_calc_pr(src, full_calc))
+            .and_then(|xml| patch_active_tab(&xml, active));
         match (patched, source) {
             (Some(xml), Some(src)) if xml == src => {}
             (Some(xml), _) => {
@@ -750,6 +797,35 @@ fn unique_sheet_name(reserved: &HashSet<String>, claimed: &HashSet<String>) -> S
         }
         n += 1;
     }
+}
+
+/// The style id written at each `cellXfs` index: the source `xf`s in file order (several may
+/// share an id), then every id no source `xf` maps to (styles added this session), in id order.
+pub(super) fn xf_layout(xf_map: &[u32], style_count: usize) -> Vec<u32> {
+    let mut layout: Vec<u32> = xf_map
+        .iter()
+        .copied()
+        .filter(|&id| (id as usize) < style_count)
+        .collect();
+    let mut seen = vec![false; style_count];
+    for &id in &layout {
+        seen[id as usize] = true;
+    }
+    layout.extend((0..style_count as u32).filter(|&id| !seen[id as usize]));
+    layout
+}
+
+/// For each style id, the first `cellXfs` index of `layout` that holds it.
+fn xf_of_layout(layout: &[u32], style_count: usize) -> Vec<u32> {
+    let mut out = vec![0u32; style_count];
+    let mut set = vec![false; style_count];
+    for (xf, &id) in layout.iter().enumerate() {
+        if !set[id as usize] {
+            set[id as usize] = true;
+            out[id as usize] = xf as u32;
+        }
+    }
+    out
 }
 
 /// One worksheet slot in the output, resolved before any XML is rendered.

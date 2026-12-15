@@ -215,6 +215,26 @@ pub fn paint<I: StringIntern>(
         buf.set_text(id, label);
     }
 
+    // A filtered range's visible row numbers (its header row and the records that match) are blue, as Excel shows them.
+    // The class is in the shared painter (viewer and editor); the colour is the grid stylesheet's.
+    let mut filtered_rows: Vec<std::ops::RangeInclusive<u32>> =
+        crate::edit::filter::record_counts(sheet)
+            .and(sheet.auto_filter.as_ref())
+            .map(|af| af.range.start.row..=af.range.end.row)
+            .into_iter()
+            .collect();
+    // A table's own filter is shown the same way.
+    filtered_rows.extend(
+        crate::table::live_tables(sheet)
+            .filter(|t| {
+                t.auto_filter
+                    && t.header_row
+                    && t.filter_columns.iter().any(|fc| {
+                        fc.filters.is_some() || fc.custom.is_some() || fc.raw_xml.is_some()
+                    })
+            })
+            .map(|t| t.range.start.row..=t.range.end.row),
+    );
     let rows_ordered = rows
         .iter()
         .filter(|r| **r >= viewport.frozen_rows)
@@ -231,6 +251,9 @@ pub fn paint<I: StringIntern>(
         buf.create_element(id, div, HDR_ROW_ID);
         let mut hdr_class = String::from(if frozen { "xg-hd xg-hd-fz" } else { "xg-hd" });
         apply_header_sel(row_selected(&selection, *row), &mut hdr_class);
+        if filtered_rows.iter().any(|r| r.contains(row)) {
+            hdr_class.push_str(" xg-hd-flt");
+        }
         set_attr_v(buf, intern, id, keys.class, &hdr_class);
         buf.set_attr(id, keys.role, role_row);
         set_attr_v(buf, intern, id, keys.aria_rowindex, &(row + 1).to_string());

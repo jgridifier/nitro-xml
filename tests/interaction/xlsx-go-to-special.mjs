@@ -169,7 +169,7 @@ const CHECKS = [
 			await accept(page);
 			const want = 'C1,C2:D2,A3:D4,B5:D5';
 			await step('the blanks are selected', waitState(page, (s) => s.selection === want));
-			await step('the Name Box lists them', waitBox(page, want));
+			await step('the Name Box shows the active cell, the first match (#1260)', waitBox(page, 'C1'));
 			const a = await anchor(page);
 			if (a !== 'C1') return `the active cell is ${a}, not the first match C1`;
 			await step('focus returns to the grid', gridFocused(page));
@@ -184,7 +184,7 @@ const CHECKS = [
 			for (const k of ['text', 'logicals', 'errors']) await page.getByTestId(`gs-${k}`).uncheck();
 			await accept(page);
 			await step('the numbers are selected', waitState(page, (s) => s.selection === 'A1:B1,A2,A5'));
-			await step('the Name Box lists them', waitBox(page, 'A1:B1,A2,A5'));
+			await step('the Name Box shows the active cell, the first match (#1260)', waitBox(page, 'A1'));
 			return null;
 		},
 	},
@@ -248,7 +248,7 @@ const CHECKS = [
 			if (sub) await page.getByTestId(`gs-${sub[0]}-${sub[1]}`).check();
 			await accept(page);
 			await step(`${type} selects ${want}`, waitState(page, (s) => s.selection === want));
-			await step('the Name Box lists them', waitBox(page, want));
+			await step('the Name Box shows the active cell, the first match (#1260)', waitBox(page, want.split(/[,:]/)[0]));
 			const a = await anchor(page);
 			if (a !== want.split(/[,:]/)[0]) return `the active cell is ${a}, not the first match`;
 			return null;

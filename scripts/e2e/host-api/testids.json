@@ -49,6 +49,7 @@
         "ribbon-command-home.copy",
         "ribbon-command-home.paste",
         "ribbon-command-home.font-name",
+        "ribbon-command-home.font-name-options",
         "ribbon-command-home.font-size",
         "ribbon-command-home.grow-font",
         "ribbon-command-home.shrink-font",
@@ -104,7 +105,6 @@
         "ribbon-command-zoom-set",
         "ribbon-command-zoom-fit-width",
         "ribbon-command-zoom-fit-page",
-        "ribbon-command-diagnostics-toggle",
         "ribbon-command-nav-prev",
         "ribbon-command-nav-next"
       ]
@@ -134,12 +134,12 @@
         "ribbon-command-home.accounting",
         "ribbon-command-home.percent",
         "ribbon-command-home.comma",
-        "ribbon-command-cells.insert-rows",
-        "ribbon-command-cells.delete-rows",
-        "ribbon-command-cells.insert-columns",
-        "ribbon-command-cells.delete-columns",
-        "ribbon-command-sheet.insert",
-        "ribbon-command-sheet.delete",
+        "ribbon-command-merge-menu",
+        "ribbon-command-cells.insert",
+        "ribbon-command-insert-options",
+        "ribbon-command-cells.delete",
+        "ribbon-command-delete-options",
+        "ribbon-command-cells.format",
         "ribbon-command-nav-prev",
         "ribbon-command-nav-next",
         "ribbon-command-home.clear-contents",
@@ -148,8 +148,7 @@
       "View": [
         "ribbon-command-zoom-out",
         "ribbon-command-zoom-in",
-        "ribbon-command-zoom-set",
-        "ribbon-command-diagnostics-toggle"
+        "ribbon-command-zoom-set"
       ]
     },
     "pptx": {
@@ -216,7 +215,6 @@
         "ribbon-command-table.delete-row",
         "ribbon-command-table.insert-column",
         "ribbon-command-table.delete-column",
-        "ribbon-command-table.cell-text",
         "ribbon-command-table.delete",
         "ribbon-command-insert.picture",
         "ribbon-command-insert.shape",
@@ -229,7 +227,6 @@
         "ribbon-command-normal",
         "ribbon-command-slide-sorter",
         "ribbon-command-slide-pane",
-        "ribbon-command-diagnostics-toggle",
         "ribbon-command-nav-prev",
         "ribbon-command-nav-next"
       ]

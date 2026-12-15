@@ -14,6 +14,8 @@ fn main() {
         eprintln!("usage: xlsx_calc_dump <file.xlsx>...");
         process::exit(2);
     }
+    // The parity gate compares against the reference engine's fixed test clock.
+    let _clock = nitro_xml_xlsx::pin_harness_clock();
     print!("{{\"results\":[");
     for (index, path) in args.iter().enumerate() {
         if index > 0 {

@@ -173,7 +173,7 @@ fn xlsx_trendline_chart_names_the_trendline_and_plain_chart_has_none() {
 }
 
 /// The openpyxl workbook opened on its "Table" sheet (the one that carries the three charts).
-fn openpyxl_on_table_sheet() -> Vec<u8> {
+pub(crate) fn openpyxl_on_table_sheet() -> Vec<u8> {
     let bytes = fixture("fixtures/upstream/xlsx/2f38830758e8_openpyxl-features.xlsx");
     let book = String::from_utf8(read_part(&bytes, "xl/workbook.xml")).expect("utf8");
     let book = book.replace("activeTab=\"0\"", "activeTab=\"1\"");

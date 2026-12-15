@@ -2,7 +2,7 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/xlsx/numfmt/tokenizer.ts; changes listed in PROVENANCE.md.
 
 use crate::numfmt::types::{
-    AmpmKind, Condition, ConditionOp, DatePart, Section, SectionKind, Token,
+    AmpmKind, Condition, ConditionOp, DatePart, Section, SectionKind, Token, FILL_MARK,
 };
 
 const NAMED_COLORS: &[(&str, &str)] = &[
@@ -334,6 +334,10 @@ pub(crate) fn tokenize_section(src: &str) -> Section {
             push_lit(&mut tokens, " ");
             i += 2;
         } else if ch == '*' {
+            // A fill (`*x`): a marked literal, so `format_value` can repeat `x` over the cell's spare width.
+            if let Some(fill) = cs.get(i + 1) {
+                push_lit(&mut tokens, &format!("{FILL_MARK}{fill}"));
+            }
             i += 2;
         } else if ch == '[' {
             let end = find_char(&cs, ']', i + 1);

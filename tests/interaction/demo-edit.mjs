@@ -260,6 +260,17 @@ async function editDemo(page, base, demo, shotDir) {
 	await placeCaret(page, demo.format);
 	await typeMark(page, demo.format);
 	await waitState(page, demo.format, (s) => s.present, 'typed text missing from save()');
+	if (demo.format === 'pptx') {
+		// #1251: Bold with a caret at a word edge arms the next typed text (PowerPoint), so select the typed word first.
+		await page.keyboard.press('Control+Shift+ArrowLeft');
+		const hasSel = () =>
+			page.evaluate(() => (document.querySelector('nitro-pptx')?.shadowRoot?.querySelectorAll('.nxph-r').length ?? 0) > 0);
+		const deadline = Date.now() + 8_000;
+		while (!(await hasSel())) {
+			if (Date.now() > deadline) return 'Ctrl+Shift+Left did not select the typed word';
+			await page.waitForTimeout(100);
+		}
+	}
 	await clickButton(page, ['Bold']);
 	const styled = await waitState(page, demo.format, (s) => s.present && s.bold, 'bold did not mark the typed run');
 

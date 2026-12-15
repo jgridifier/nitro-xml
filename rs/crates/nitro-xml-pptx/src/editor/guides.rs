@@ -3,7 +3,8 @@
 //!
 //! Boxes are axis-aligned bounds `(left, top, right, bottom)` in slide pixels. The moving box
 //! snaps on each axis to the nearest sibling edge or centre (or the slide centre) within
-//! `threshold`, or to a position that makes its gaps equal to its neighbours'.
+//! `threshold`, or to a position that makes its gaps equal to its neighbours'. Its left and right edges (and top and
+//! bottom) also snap to the slide's own edges, as PowerPoint's smart guides do.
 
 use crate::render::Guide;
 
@@ -104,14 +105,17 @@ fn gap_targets(m: &Span, others: &[Span]) -> Vec<f64> {
     out
 }
 
-/// Offset along one axis that lines `m` up with something, if anything is within `threshold`.
-fn snap_axis(m: &Span, others: &[Span], centre: f64, threshold: f64) -> f64 {
+/// Offset along one axis that lines `m` up with something, if anything is within `threshold`. `extent` is the slide's
+/// size along the axis: the box's low edge snaps to 0 and its high edge to `extent`.
+fn snap_axis(m: &Span, others: &[Span], centre: f64, extent: f64, threshold: f64) -> f64 {
     let mut best = (threshold + 1.0, 0.0);
     let mut consider = |d: f64| {
         if d.abs() <= threshold && d.abs() < best.0 {
             best = (d.abs(), d);
         }
     };
+    consider(0.0 - m.lo);
+    consider(extent - m.hi);
     for t in others
         .iter()
         .flat_map(|o| [o.lo, o.mid(), o.hi])
@@ -159,11 +163,19 @@ fn line(horizontal: bool, along: f64, c1: f64, c2: f64, gap: bool) -> Guide {
 /// aligned objects (the moving box and the siblings on it), never the whole slide. Only the nearest
 /// line is kept (the one `m` was snapped to, the longest when two are equally near) so a drag shows
 /// one line per axis, as PowerPoint's smart guides do.
-fn align_line(m: &Span, others: &[Span], centre: f64, horizontal: bool) -> Option<Guide> {
+fn align_line(
+    m: &Span,
+    parts: &[f64],
+    others: &[Span],
+    centre: f64,
+    extent: f64,
+    horizontal: bool,
+) -> Option<Guide> {
     // (position, residual of the closest edge/centre of `m`, cross-axis span)
     let mut cands: Vec<(f64, f64, f64, f64)> = Vec::new();
-    let mut add = |t: f64, c1: f64, c2: f64| {
-        let r = [m.lo, m.mid(), m.hi]
+    // `from`: the parts of `m` that can line up with `t`.
+    let mut add_from = |t: f64, c1: f64, c2: f64, from: &[f64]| {
+        let r = from
             .iter()
             .map(|v| (v - t).abs())
             .fold(f64::INFINITY, f64::min);
@@ -181,10 +193,13 @@ fn align_line(m: &Span, others: &[Span], centre: f64, horizontal: bool) -> Optio
     };
     for o in others {
         for t in [o.lo, o.mid(), o.hi] {
-            add(t, m.clo.min(o.clo), m.chi.max(o.chi));
+            add_from(t, m.clo.min(o.clo), m.chi.max(o.chi), parts);
         }
     }
-    add(centre, m.clo, m.chi);
+    add_from(centre, m.clo, m.chi, parts);
+    // The slide's edges: only the box's own matching edge lines up with them.
+    add_from(0.0, m.clo, m.chi, &[m.lo]);
+    add_from(extent, m.clo, m.chi, &[m.hi]);
     let best = cands.into_iter().min_by(|a, b| {
         a.1.total_cmp(&b.1)
             .then((b.3 - b.2).total_cmp(&(a.3 - a.2)))
@@ -193,8 +208,22 @@ fn align_line(m: &Span, others: &[Span], centre: f64, horizontal: bool) -> Optio
 }
 
 /// Guides for `m` once snapped: the nearest alignment line and the equal-gap markers.
-fn guides_axis(m: &Span, others: &[Span], centre: f64, horizontal: bool, out: &mut Vec<Guide>) {
-    out.extend(align_line(m, others, centre, horizontal));
+fn guides_axis(
+    m: &Span,
+    others: &[Span],
+    centre: f64,
+    extent: f64,
+    horizontal: bool,
+    out: &mut Vec<Guide>,
+) {
+    out.extend(align_line(
+        m,
+        &[m.lo, m.mid(), m.hi],
+        others,
+        centre,
+        extent,
+        horizontal,
+    ));
     let gap_marker = |a: &Span, b: &Span| {
         // `a` ends where `b` begins; the marker runs through the middle of their shared rows.
         let c = (a.clo.max(b.clo) + a.chi.min(b.chi)) / 2.0;
@@ -246,13 +275,116 @@ fn guides_axis(m: &Span, others: &[Span], centre: f64, horizontal: bool, out: &m
 pub fn snap_move(moving: Rect, others: &[Rect], slide: (f64, f64), threshold: f64) -> Snap {
     let ox: Vec<Span> = others.iter().map(|r| spans(*r, true)).collect();
     let oy: Vec<Span> = others.iter().map(|r| spans(*r, false)).collect();
-    let dx = snap_axis(&spans(moving, true), &ox, slide.0 / 2.0, threshold);
-    let dy = snap_axis(&spans(moving, false), &oy, slide.1 / 2.0, threshold);
+    let dx = snap_axis(&spans(moving, true), &ox, slide.0 / 2.0, slide.0, threshold);
+    let dy = snap_axis(
+        &spans(moving, false),
+        &oy,
+        slide.1 / 2.0,
+        slide.1,
+        threshold,
+    );
     let m = (moving.0 + dx, moving.1 + dy, moving.2 + dx, moving.3 + dy);
     let mut guides = Vec::new();
-    guides_axis(&spans(m, true), &ox, slide.0 / 2.0, true, &mut guides);
-    guides_axis(&spans(m, false), &oy, slide.1 / 2.0, false, &mut guides);
+    guides_axis(
+        &spans(m, true),
+        &ox,
+        slide.0 / 2.0,
+        slide.0,
+        true,
+        &mut guides,
+    );
+    guides_axis(
+        &spans(m, false),
+        &oy,
+        slide.1 / 2.0,
+        slide.1,
+        false,
+        &mut guides,
+    );
     Snap { dx, dy, guides }
+}
+
+/// The edge of a box a resize drags on one axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Low,
+    High,
+}
+
+impl Edge {
+    fn of(self, s: &Span) -> f64 {
+        match self {
+            Self::Low => s.lo,
+            Self::High => s.hi,
+        }
+    }
+}
+
+/// Offset that puts a dragged edge at `at` on a sibling's edge or centre, or the slide's edges or centre, if any is
+/// within `threshold`. A resize moves one edge, so every target applies to it (a move only lines up like with like).
+fn snap_edge(at: f64, others: &[Span], centre: f64, extent: f64, threshold: f64) -> f64 {
+    let mut best: Option<f64> = None;
+    let targets = others
+        .iter()
+        .flat_map(|o| [o.lo, o.mid(), o.hi])
+        .chain([0.0, centre, extent]);
+    for t in targets {
+        let d = t - at;
+        if d.abs() <= threshold && best.is_none_or(|b| d.abs() < b.abs()) {
+            best = Some(d);
+        }
+    }
+    best.unwrap_or(0.0)
+}
+
+/// How far the dragged edges of `sized` (the box the pointer asks for) move to land on a target within
+/// `threshold`: `(dx, dy)`, each 0 where the axis has no dragged edge or nothing is near. `slide` is the slide size.
+pub fn snap_resize(
+    sized: Rect,
+    x: Option<Edge>,
+    y: Option<Edge>,
+    others: &[Rect],
+    slide: (f64, f64),
+    threshold: f64,
+) -> (f64, f64) {
+    let axis = |edge: Option<Edge>, horizontal: bool, centre: f64, extent: f64| {
+        edge.map_or(0.0, |e| {
+            let o: Vec<Span> = others.iter().map(|r| spans(*r, horizontal)).collect();
+            snap_edge(
+                e.of(&spans(sized, horizontal)),
+                &o,
+                centre,
+                extent,
+                threshold,
+            )
+        })
+    };
+    (
+        axis(x, true, slide.0 / 2.0, slide.0),
+        axis(y, false, slide.1 / 2.0, slide.1),
+    )
+}
+
+/// The alignment lines to draw for a resize that has snapped: one per dragged edge that sits on a target. `sized` is
+/// the box as it now is.
+pub fn resize_guides(
+    sized: Rect,
+    x: Option<Edge>,
+    y: Option<Edge>,
+    others: &[Rect],
+    slide: (f64, f64),
+) -> Vec<Guide> {
+    let mut out = Vec::new();
+    for (edge, horizontal, centre, extent) in [
+        (x, true, slide.0 / 2.0, slide.0),
+        (y, false, slide.1 / 2.0, slide.1),
+    ] {
+        let Some(e) = edge else { continue };
+        let m = spans(sized, horizontal);
+        let o: Vec<Span> = others.iter().map(|r| spans(*r, horizontal)).collect();
+        out.extend(align_line(&m, &[e.of(&m)], &o, centre, extent, horizontal));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -308,6 +440,30 @@ mod tests {
     }
 
     #[test]
+    fn catches_slide_edges_not_acting_as_snap_targets() {
+        // Catches: a dragged shape sliding past the slide's left, right, top or bottom edge without snapping to it
+        // (only siblings and the slide centre were targets), or snapping without drawing the guide on that edge.
+        let w = SLIDE.0;
+        let h = SLIDE.1;
+        let left = snap_move((3.0, 200.0, 83.0, 260.0), &[], SLIDE, 5.0);
+        assert_eq!((left.dx, left.dy), (-3.0, 0.0));
+        assert!(left.guides.iter().any(|g| g.x1 == 0.0 && g.x2 == 0.0));
+        let right = snap_move((w - 83.0 - 4.0, 200.0, w - 4.0, 260.0), &[], SLIDE, 5.0);
+        assert_eq!(right.dx, 4.0);
+        assert!(right.guides.iter().any(|g| g.x1 == w && g.x2 == w));
+        let top = snap_move((100.0, 2.0, 180.0, 62.0), &[], SLIDE, 5.0);
+        assert_eq!((top.dx, top.dy), (0.0, -2.0));
+        assert!(top.guides.iter().any(|g| g.y1 == 0.0 && g.y2 == 0.0));
+        let bottom = snap_move((100.0, h - 62.0 + 3.0, 180.0, h + 3.0), &[], SLIDE, 5.0);
+        assert_eq!(bottom.dy, -3.0);
+        assert!(bottom.guides.iter().any(|g| g.y1 == h && g.y2 == h));
+        // Far from every edge nothing snaps.
+        let far = snap_move((100.0, 200.0, 180.0, 260.0), &[], SLIDE, 5.0);
+        assert_eq!((far.dx, far.dy), (0.0, 0.0));
+        assert!(far.guides.is_empty());
+    }
+
+    #[test]
     fn catches_guides_spanning_the_slide_or_stacking_per_axis() {
         // Catches: a drag that lines up with two siblings drawing every matching line (or one running
         // the full slide) instead of the nearest line cropped to the aligned objects.
@@ -317,5 +473,37 @@ mod tests {
         assert_eq!(g.len(), 1, "{g:?}");
         assert_eq!((g[0].y1, g[0].y2), (100.0, 100.0));
         assert_eq!((g[0].x1, g[0].x2), (100.0, 540.0));
+    }
+
+    #[test]
+    fn catches_resize_edge_snapping_like_with_like_or_to_the_wrong_side() {
+        // Catches: a dragged edge only lining up with the same kind of edge (a right edge ignoring a sibling's left edge
+        // or centre, the way a move matches like with like), the slide's edges and centre not being targets, an edge
+        // the handle does not drag snapping, and a guide drawn for the box's other, undragged edge.
+        let others = [(300.0, 100.0, 380.0, 160.0)];
+        let snap = |sized: Rect, x, y| snap_resize(sized, x, y, &others, SLIDE, 5.0);
+        let right = Some(Edge::High);
+        let left = Some(Edge::Low);
+        // A right edge 3 short of a sibling's left edge, 2 short of its centre, 3 past its right edge.
+        assert_eq!(snap((100.0, 200.0, 297.0, 260.0), right, None).0, 3.0);
+        assert_eq!(snap((100.0, 200.0, 338.0, 260.0), right, None).0, 2.0);
+        assert_eq!(snap((100.0, 200.0, 383.0, 260.0), right, None).0, -3.0);
+        // The slide's right edge and centre, and the bottom edge.
+        assert_eq!(snap((100.0, 200.0, 957.0, 260.0), right, None).0, 3.0);
+        assert_eq!(snap((100.0, 200.0, 478.0, 260.0), right, None).0, 2.0);
+        assert_eq!(snap((100.0, 200.0, 180.0, 538.0), None, right).1, 2.0);
+        // The undragged edge and the axis without a dragged edge stay put, whatever they line up with.
+        assert_eq!(snap((298.0, 200.0, 600.0, 260.0), right, None).0, 0.0);
+        assert_eq!(snap((100.0, 200.0, 297.0, 260.0), None, None), (0.0, 0.0));
+        assert_eq!(snap((298.0, 200.0, 600.0, 260.0), left, None).0, 2.0);
+        // Out of reach.
+        assert_eq!(snap((100.0, 200.0, 250.0, 260.0), right, None), (0.0, 0.0));
+        // Only the dragged edge gets a guide: the left edge also sits on the sibling's left edge.
+        let g = resize_guides((300.0, 200.0, 380.0, 260.0), right, None, &others, SLIDE);
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!((g[0].x1, g[0].x2), (380.0, 380.0));
+        assert!(
+            resize_guides((100.0, 200.0, 250.0, 260.0), right, None, &others, SLIDE).is_empty()
+        );
     }
 }

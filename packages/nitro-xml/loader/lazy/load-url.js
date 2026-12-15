@@ -114,6 +114,25 @@ async function loaded(el, d, ev) {
   }
   ev.emit("nitro-load", {});
 }
+// A failed prefetch is not an error yet: the step that needs the chunk imports it again and reports it there.
+const later = () => {/* see above */};
+/** Fetch, while the worker opens the file, the chunks that the first paint and the shell wiring need. They used
+ * to be fetched one after another once the file was open, a network round trip each before anything showed. */
+function warmChunks(el) {
+  const ed = el._readonly === false;
+  const all = [import("./worker-host-tick.js"), import("./wp.js"), import("./paint-frame.js"), import("./dh.js")];
+  // Each element's own pieces (its `_ao`): imported one after another once the file was open, after the engine
+  // had downloaded, so every one of them added a round trip to the first paint (#1399).
+  if (el._ok("a.pptx")) {
+    all.push(import("./pptx-slideshow.js"), import("./pptx-show-builds.js"), import("./pptx-show-transition.js"));
+    if (ed) all.push(import("./pptx-caret.js"), import("./pptx-live.js"), import("./pptx-picture.js"), import("./spell.js"));
+  } else if (el._ok("a.docx")) {
+    all.push(import("./docx-pages.js"));
+    if (ed) all.push(import("./docx-caret.js"), import("./spell.js"));
+  } else if (el._ok("a.xlsx")) all.push(import("./xlsx-grid-style.js"));
+  for (const p of all) p.catch(later);
+  if (el._ch) import("./ha.js").then((m) => m.chunks(el)).catch(later);
+}
 // One load's event channel travels from loadUrl/loadFile into loadBuffer without widening the public options.
 const EV = Symbol("nitro-load-events");
 // An aborted load is the host's own doing: it rejects with AbortError and leaves the element as it was.
@@ -180,7 +199,8 @@ export async function loadUrl(el, u, opts = {}) {
     const bytes = await readBody(el, r, total, ev, signal);
     await ev.flush(signal);
     guard(signal);
-    await loadBuffer(el, bytes, n, { ...opts, [EV]: ev });
+    const tag = "versionTag" in opts ? opts.versionTag : r.headers?.get?.("ETag");
+    await loadBuffer(el, bytes, n, { ...opts, versionTag: tag ?? null, [EV]: ev });
   } catch (e) { throw bail(el, signal, e, ev); }
   finally { el._rt = () => el.loadUrl(u, opts); }
 }
@@ -201,6 +221,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     }
     ev.start(n, b.byteLength);
     el._surf();
+    warmChunks(el);
     // With a signal the previous document stays live until the new one has opened.
     const prev = el._d;
     if (!signal) {
@@ -238,6 +259,9 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       prev && prev.dispose();
     }
     el._d = d;
+    // The storage version this copy came from (#698): `saveVersion` sends it, `mergeRemote` starts from these bytes.
+    el._versionTag = opts.versionTag ?? null;
+    el._mergeBase = null;
     // A paint still awaiting the replaced document can never finish; drop its claim so the new one paints.
     el._raf = el._rr = el._rd = 0;
     committed = true;

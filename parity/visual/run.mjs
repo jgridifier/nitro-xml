@@ -14,7 +14,9 @@ import { readyCases, VISUAL_CASES } from './registry.mjs';
 import { startVisualServer } from './server.mjs';
 import { prepareAll } from './prepare.mjs';
 import { comparePngBuffers } from './compare.mjs';
+import { pinHarnessClock } from './clock.mjs';
 import { THRESHOLDS, PPTX_TILE_GUARD } from './thresholds.mjs';
+import { intendedDiffs, intendedDiffFor, intendedThreshold, intendedTileGuard } from './intended-diffs.mjs';
 
 const VISUAL = dirname(fileURLToPath(import.meta.url));
 const OUT = join(VISUAL, 'out');
@@ -26,9 +28,14 @@ function caseThreshold(c) {
 	return c.threshold ?? THRESHOLDS[c.format];
 }
 
-/** pptx only: local tile guard on top of the 0.5% slide budget. */
+/** TS-vs-Rust limit: intended-diffs.json ceiling for this DPR, else the case/format default. */
+function rustThreshold(c, dpr = 1) {
+	return intendedThreshold(c, dpr);
+}
+
+/** pptx tile guard on top of the 0.5% slide budget; intended entries carry their own tile ceilings. */
 function caseTileGuard(c) {
-	return c.format === 'pptx' ? PPTX_TILE_GUARD : undefined;
+	return intendedTileGuard(c);
 }
 
 function hostUrl(base, c, side) {
@@ -64,10 +71,15 @@ function hostUrl(base, c, side) {
 		return `${base}/pages/pptx-viewer.html?${q}`;
 	}
 	if (c.kind === 'docx-viewer') {
+		// TS side: the Office-visible copy prepare.mjs wrote for the reference (#1390), if any.
+		const officeVisible = join(OUT, 'payloads', 'office-visible', `${c.id}.docx`);
 		const q = new URLSearchParams({
 			side,
 			id: c.id,
-			fixture: `/repo/${c.fixture}`,
+			fixture:
+				side === 'ts' && existsSync(officeVisible)
+					? `/out/payloads/office-visible/${c.id}.docx`
+					: `/repo/${c.fixture}`,
 			width: String(c.width || 800),
 			height: String(c.height || 600),
 		});
@@ -114,7 +126,8 @@ function shotSelector(c) {
 function recordRow(rows, c, row) {
 	const informational = Boolean(c.informational);
 	const hardFail = !row.ok && !informational;
-	rows.push({ ...row, informational, hardFail });
+	const intended = row.mode === 'ts-vs-ts' ? undefined : intendedDiffFor(c)?.issue;
+	rows.push({ ...row, informational, hardFail, intended });
 	return hardFail ? 1 : 0;
 }
 
@@ -137,6 +150,7 @@ async function screenshotSide(browser, base, c, side, dpr) {
 		deviceScaleFactor: dpr,
 	});
 	try {
+		await pinHarnessClock(context);
 		const page = await context.newPage();
 		await page.goto(hostUrl(base, c, side), { waitUntil: 'networkidle' });
 		await waitReady(page, readyTimeoutMs(c));
@@ -168,6 +182,7 @@ async function printPdf(browser, base, c, side) {
 		deviceScaleFactor: 1,
 	});
 	try {
+		await pinHarnessClock(context);
 		const page = await context.newPage();
 		await page.goto(hostUrl(base, c, side), { waitUntil: 'networkidle' });
 		await waitReady(page, readyTimeoutMs(c));
@@ -233,7 +248,7 @@ export async function runVisualGate({ continueOnHostError = false } = {}) {
 				: `visual: ${failed === 0 ? 'PASS' : 'FAIL'} (${hardOk}/${rows.length} comparisons; ${rows.filter((r) => r.informational && !r.ok).length} informational)`,
 			...rows.map((r) => {
 				const tag = r.ok ? 'OK' : r.informational ? 'INFO' : 'FAIL';
-				return `  ${tag} ${r.case} ${r.mode} dpr=${r.dpr} mismatch=${(r.ratio * 100).toFixed(4)}% (limit ${(r.threshold * 100).toFixed(2)}%)${r.worstTile != null ? ` tile=${(r.worstTile * 100).toFixed(1)}%` : ''}${r.reason ? ` ${r.reason}` : ''}${r.informational && !r.ok ? ' [informational]' : ''}`;
+				return `  ${tag} ${r.case} ${r.mode} dpr=${r.dpr} mismatch=${(r.ratio * 100).toFixed(4)}% (limit ${(r.threshold * 100).toFixed(2)}%)${r.worstTile != null ? ` tile=${(r.worstTile * 100).toFixed(1)}%` : ''}${r.reason ? ` ${r.reason}` : ''}${r.informational && !r.ok ? ' [informational]' : ''}${r.intended ? ` [intended #${r.intended}]` : ''}`;
 			}),
 			...(pptxTable.length
 				? [
@@ -260,6 +275,7 @@ export async function runVisualGate({ continueOnHostError = false } = {}) {
 	};
 
 	try {
+		intendedDiffs(); // fail fast on an entry without a reason or spec reference
 		await prepareAll();
 		server = await startVisualServer();
 		// Match TS and Rust glyph AA at DPR2 (Linux Chromium otherwise keeps
@@ -303,7 +319,7 @@ export async function runVisualGate({ continueOnHostError = false } = {}) {
 					const rust = await screenshotSide(browser, server.url, c, 'rust', dpr);
 					writeFileSync(join(SHOTS, `${c.id}-ts-dpr${dpr}.png`), ts);
 					writeFileSync(join(SHOTS, `${c.id}-rust-dpr${dpr}.png`), rust);
-					const thr = caseThreshold(c);
+					const thr = rustThreshold(c, dpr);
 					const cmp = comparePngBuffers(ts, rust, {
 						format: c.format,
 						threshold: thr,
@@ -344,7 +360,7 @@ export async function runVisualGate({ continueOnHostError = false } = {}) {
 				const rustRaster = await rasterizePdf(browser, server.url, `/out/pdfs/${c.id}-rust.pdf`);
 				writeFileSync(join(SHOTS, `${c.id}-ts-print.png`), tsRaster);
 				writeFileSync(join(SHOTS, `${c.id}-rust-print.png`), rustRaster);
-				const thr = caseThreshold(c);
+				const thr = rustThreshold(c, 1);
 				const cmp = comparePngBuffers(tsRaster, rustRaster, {
 					format: c.format,
 					threshold: thr,

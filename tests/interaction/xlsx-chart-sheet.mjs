@@ -46,8 +46,18 @@ const CHECKS = [
 			if (seen.cells || seen.headers) return `a chart sheet paints ${seen.cells} cells and ${seen.headers} headers`;
 			if (seen.shapes < 4) return `the chart holds ${seen.shapes} shapes, want its bars and axes`;
 			if (Math.abs(seen.w - seen.rw) > 2 || Math.abs(seen.h - seen.rh) > 2) return `chart ${seen.w}x${seen.h} does not fill the sheet view ${seen.rw}x${seen.rh}`;
+			// Catches: the refusal of a key typed on a chart sheet reaching nobody (a rejection nothing handles), or the refused key
+			// marking the document changed (an error reply rejecting the unsaved-changes tracker's position read beside it).
+			await page.evaluate(() => {
+				window.__refusals = [];
+				document.querySelector('nitro-xlsx').addEventListener('nitro-error', (e) => window.__refusals.push(`${e.detail.code}: ${e.detail.message}`));
+			});
 			await page.keyboard.type('x');
 			await page.keyboard.press('Delete');
+			await pollUntil(page, () => window.__refusals.length, null, (n) => n > 0, { label: 'the chart sheet refusal reported' });
+			const codes = await page.evaluate(() => window.__refusals);
+			// The public code of an engine refusal is edit_failed; the message names the refusal.
+			if (!codes.some((c) => /chart sheet: it has no cells to change/.test(c))) return `typing on a chart sheet reported ${JSON.stringify(codes)}, want the chart sheet refusal`;
 			if ((await dirtyText(page)) !== 'clean') return 'typing on a chart sheet dirtied the document';
 			// Back on a worksheet the grid returns.
 			await page.locator('.shbar .sheets [role=tab]').first().click();

@@ -148,6 +148,10 @@ const CHROME_META = [
   { id: "home.format-date",        label: "Date format",                     shortcut: null,            editing: true  },
   { id: "home.format-time",        label: "Time format",                     shortcut: null,            editing: true  },
   { id: "home.format-number",      label: "Number format",                   shortcut: null,            editing: true  },
+  { id: "home.format-long-date",   label: "Long Date format",                shortcut: null,            editing: true  },
+  { id: "home.format-fraction",    label: "Fraction format",                 shortcut: null,            editing: true  },
+  { id: "home.format-text",        label: "Text format",                     shortcut: null,            editing: true  },
+  { id: "format.cells-font",       label: "Format Cells, Font tab",          shortcut: "Ctrl+Shift+F",  editing: true  },
   { id: "edit.insert-date",        label: "Insert the current date",         shortcut: null,            editing: true  },
   { id: "edit.insert-time",        label: "Insert the current time",         shortcut: null,            editing: true  },
   { id: "formulas.show-formulas",  label: "Show Formulas",                   shortcut: null,            editing: true  },
@@ -157,17 +161,32 @@ const CHROME_META = [
   { id: "sheet.next",              label: "Next sheet",                      shortcut: "Ctrl+PageDown", editing: false },
   { id: "insert.table",            label: "Create a table",                  shortcut: null,            editing: true  },
   { id: "insert.link",             label: "Insert link",                     shortcut: "Ctrl+K",        editing: true  },
-  { id: "insert.chart-column",     label: "Column Chart",                    shortcut: null,            editing: true  },
+  { id: "insert.chart-column",     label: "Column Chart",                    shortcut: "Alt+F1",        editing: true  },
   { id: "insert.chart-bar",        label: "Bar Chart",                       shortcut: null,            editing: true  },
   { id: "insert.chart-line",       label: "Line Chart",                      shortcut: null,            editing: true  },
   { id: "insert.chart-pie",        label: "Pie Chart",                       shortcut: null,            editing: true  },
   { id: "chart.delete",            label: "Delete Chart",                    shortcut: null,            editing: true  },
-  { id: "chart.type-column",       label: "Change to Column Chart",          shortcut: null,            editing: true  },
+  { id: "chart.nudge-left",        label: "Nudge Chart Left",                shortcut: null,            editing: true  },
+  { id: "chart.nudge-right",       label: "Nudge Chart Right",               shortcut: null,            editing: true  },
+  { id: "chart.nudge-up",          label: "Nudge Chart Up",                  shortcut: null,            editing: true  },
+  { id: "chart.nudge-down",        label: "Nudge Chart Down",                shortcut: null,            editing: true  },
+  { id: "chart.type-column",       label: "Change to Column Chart",         shortcut: null,            editing: true  },
   { id: "chart.type-bar",          label: "Change to Bar Chart",             shortcut: null,            editing: true  },
   { id: "chart.type-line",         label: "Change to Line Chart",            shortcut: null,            editing: true  },
   { id: "chart.type-pie",          label: "Change to Pie Chart",             shortcut: null,            editing: true  },
   { id: "review.new-comment",      label: "New comment",                     shortcut: null,            editing: true  },
+  { id: "review.new-note",         label: "New Note",                        shortcut: "Shift+F2",      editing: true  },
+  { id: "review.edit-note",        label: "Edit Note",                       shortcut: null,            editing: true  },
+  { id: "review.delete-note",      label: "Delete Note",                     shortcut: null,            editing: true  },
+  { id: "review.toggle-note",      label: "Show/Hide Note",                  shortcut: null,            editing: true  },
+  { id: "review.show-all-notes",   label: "Show All Notes",                  shortcut: null,            editing: true  },
   { id: "formulas.calculate-now",  label: "Calculate Now",                   shortcut: null,            editing: true  },
+  { id: "edit.repeat",             label: "Repeat",                          shortcut: "F4",            editing: true  },
+  { id: "formulas.insert-function", label: "Insert Function...",             shortcut: "Shift+F3",      editing: true  },
+  { id: "formulas.name-manager",   label: "Name Manager...",                 shortcut: "Ctrl+F3",       editing: true  },
+  { id: "formulas.define-name",    label: "Define Name...",                  shortcut: null,            editing: true  },
+  { id: "formulas.trace-precedents", label: "Trace Precedents",              shortcut: "Ctrl+[",        editing: false },
+  { id: "formulas.trace-dependents", label: "Trace Dependents",              shortcut: "Ctrl+]",        editing: false },
   // Pptx/docx office commands (from ribbon/commands.js — editor ops)
   { id: "home.shape-fill",         label: "Shape fill",                      shortcut: null,            editing: true  },
   { id: "home.shape-outline",      label: "Shape outline",                   shortcut: null,            editing: true  },
@@ -384,6 +403,25 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
+      if (id === "insert.picture" && el.localName === "nitro-pptx") {
+        // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
+        // The picker opens synchronously, inside the click's user gesture (Safari ignores a file input clicked after an await); the insert code loads in parallel.
+        const loaded = import("./pptx-picture.js");
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
+        input.multiple = true;
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.addEventListener("change", () => {
+          const files = [...input.files];
+          if (!files.length) return executed();
+          loaded.then((m) => m.insertImageFiles(el, files)).catch((err) => el._emitError(err)).then(executed);
+        });
+        input.addEventListener("cancel", executed);
+        el._pickInput = input; // held while the picker is open, so the input is not collected before `change`
+        input.click();
+        return {};
+      }
       const r = id === "file.print" || id === "file.export-pdf" ? await (await import("./print.js")).command(el, id) : await origShellAction(op, arg);
       el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: !(r && r.pe) }, bubbles: true, composed: true }));
       return r;
@@ -469,7 +507,8 @@ export function attachRibbon(el) {
       );
       return false;
     }
-    el.shellAction("cmd", id);
+    // The call returns at once; an engine refusal reaches the host as `nitro-error`.
+    el.shellAction("cmd", id).catch((error) => el._emitError(error));
     return true;
   };
 }

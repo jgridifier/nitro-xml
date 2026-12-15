@@ -6,6 +6,8 @@
 // `home.shape-fill=none`); the engine owns the colour and refuses a bad value. The deck's theme colours arrive on the
 // pptx strip as `data-ptheme` (ten `RRGGBB`, Background 1 to Accent 6). A theme colour is sent as a scheme reference so
 // it is saved as `a:schemeClr` with lumMod/lumOff; the swatch shown here uses the same luminance math the painter does.
+// The menu itself is format-agnostic (#1193): `o.spec` says which commands the pickers run, how a theme cell is written
+// and how a stored choice shows as a swatch. pptx is the default spec below; Excel's is color-spec-xlsx.js.
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
@@ -43,8 +45,26 @@ export const STANDARD = [
   ["002060", "Dark Blue"],
   ["7030A0", "Purple"],
 ];
-/** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1. */
-const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1" };
+/** Text Highlight Color's fixed palette: the colours a highlighter comes in (no theme colours, no More Colors). */
+export const HIGHLIGHTS = [
+  ["FFFF00", "Yellow"],
+  ["00FF00", "Bright Green"],
+  ["00FFFF", "Turquoise"],
+  ["FF00FF", "Pink"],
+  ["0000FF", "Blue"],
+  ["FF0000", "Red"],
+  ["000080", "Dark Blue"],
+  ["008080", "Teal"],
+  ["008000", "Green"],
+  ["800080", "Violet"],
+  ["800000", "Dark Red"],
+  ["808000", "Dark Yellow"],
+  ["808080", "Gray-50%"],
+  ["C0C0C0", "Gray-25%"],
+  ["000000", "Black"],
+];
+/** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1, the highlighter is yellow. */
+const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00" };
 
 const NAMES = [
   ["Black", "000000"], ["Dark Gray", "404040"], ["Gray", "808080"], ["Light Gray", "BFBFBF"], ["White", "FFFFFF"],
@@ -121,14 +141,33 @@ const KIND = {
   font: { cmd: "home.font-color", label: "Font Color" },
   fill: { cmd: "home.shape-fill", label: "Shape Fill", none: ["No Fill", "color-no-fill"] },
   outline: { cmd: "home.shape-outline", label: "Shape Outline", none: ["No Outline", "color-no-outline"] },
+  highlight: { cmd: "home.highlight", label: "Text Highlight Color", none: ["No Highlight", "color-no-highlight"], palette: HIGHLIGHTS },
 };
 
 /**
+ * What a format brings to the menu. `kinds[k]`: the command a pick runs, the menu's name and the entry that clears it
+ * (`[label, test id, value]`, value defaulting to `none`); `last`: where each picker starts; `grid(base)`: the theme grid
+ * as rows of `{ value, hex, name }`; `swatch(value, base)`: the colour a stored choice shows as.
+ */
+export const PPTX_SPEC = { kinds: KIND, last: DEFAULT_LAST, grid: themeGrid, swatch: swatchHex };
+
+/**
  * @param {{ root: HTMLElement, act: (op: string, arg?: string) => Promise<unknown>, ch: () => Element | null,
- *   byKey: Map<string, any>, testId: (x: any) => string, refocus: () => void, fail: (e: unknown) => void, sync: () => void }} o
+ *   byKey: Map<string, any>, testId: (x: any) => string, refocus: () => void, fail: (e: unknown) => void, sync: () => void,
+ *   spec?: typeof PPTX_SPEC }} o
  */
 export function attachColorPickers(o) {
-  const last = { ...DEFAULT_LAST };
+  const { kinds: KIND, last: start, grid: gridOf, swatch } = o.spec || PPTX_SPEC;
+  const last = { ...start };
+  // Recent Colors live for the life of this ribbon (one per element): never written anywhere, so nothing can fail to save.
+  const RECENT_MAX = 10;
+  const recent = [];
+  const remember = (hex) => {
+    const at = recent.indexOf(hex);
+    if (at >= 0) recent.splice(at, 1);
+    recent.unshift(hex);
+    recent.length = Math.min(recent.length, RECENT_MAX);
+  };
   const pop = document.createElement("div");
   // `dm` gives it the dropdown look and keeps keys and presses in it away from the document; `cpm` is this menu.
   pop.className = "dm cpm";
@@ -156,7 +195,7 @@ export function attachColorPickers(o) {
   const apply = (k, value, remember = true) =>
     run(KIND[k].cmd, value).then(
       () => {
-        if (remember && value !== "none") last[k] = value;
+        if (remember && value !== "none" && value !== "auto") last[k] = value;
         paint();
       },
       () => {},
@@ -167,21 +206,45 @@ export function attachColorPickers(o) {
     `<button type="button" role="menuitem" class="sw" tabindex="-1" data-v="${esc(c.value)}" data-testid="${esc(tid || "color-swatch-" + c.value.replace(/[^A-Za-z0-9]+/g, "-"))}" aria-label="${esc(c.name)}" title="${esc(c.name)}" style="--c:#${c.hex}"></button>`;
   const item = (label, tid, extra = "") => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${tid}" ${extra}><span>${esc(label)}</span></button>`;
   function render(k, it) {
+    // A line-style list (Excel's Borders > Line Style): previews of the lines, no palette.
+    if (KIND[k].lines) {
+      pop.innerHTML = KIND[k].lines
+        .map(([v, label, w, dash, dbl]) => {
+          const path = dbl ? `<path d="M1 2.5h38M1 5.5h38" stroke="currentColor" stroke-width="1" fill="none"/>` : `<path d="M1 4h38" stroke="currentColor" stroke-width="${w}" fill="none"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`;
+          return `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="line-style-${esc(v)}" data-c="${esc(KIND[k].cmd)}=${esc(v)}"><svg class="cpm-ln" viewBox="0 0 40 8" aria-hidden="true">${path}</svg><span>${esc(label)}</span></button>`;
+        })
+        .join("");
+      pop.setAttribute("aria-label", KIND[k].label);
+      return;
+    }
+    // A fixed palette (Text Highlight Color): rows of five swatches, then the entry that clears it. No theme, no More Colors.
+    if (KIND[k].palette) {
+      const chips = KIND[k].palette.map(([hex, name]) => ({ value: hex, hex, name }));
+      let h = `<div class="cpm-h">${esc(KIND[k].label)}</div><div class="cpm-g" role="group" aria-label="${esc(KIND[k].label)}">`;
+      for (let at = 0; at < chips.length; at += 5) h += `<div class="cpm-r" data-row="h${at / 5}">${chips.slice(at, at + 5).map((c) => sw(c)).join("")}</div>`;
+      h += "</div>";
+      h += item(KIND[k].none[0], KIND[k].none[1], 'data-v="none"');
+      pop.innerHTML = h;
+      pop.setAttribute("aria-label", KIND[k].label);
+      return;
+    }
     const base = theme();
-    const grid = base ? themeGrid(base) : null;
+    const grid = base ? gridOf(base) : null;
     const std = STANDARD.map(([hex, name]) => ({ value: hex, hex, name }));
     let h = "";
     if (grid) h += `<div class="cpm-h">Theme Colors</div><div class="cpm-g" role="group" aria-label="Theme Colors">${grid.map((r, i) => `<div class="cpm-r" data-row="t${i}">${r.map((c) => sw(c)).join("")}</div>`).join("")}</div>`;
     h += `<div class="cpm-h">Standard Colors</div><div class="cpm-g" role="group" aria-label="Standard Colors"><div class="cpm-r" data-row="s">${std.map((c) => sw(c)).join("")}</div></div>`;
+    // Excel's Recent Colors: the custom colours picked in More Colors, newest first, shared by every picker.
+    if (recent.length) h += `<div class="cpm-h">Recent Colors</div><div class="cpm-g" role="group" aria-label="Recent Colors"><div class="cpm-r" data-row="r">${recent.map((hex) => sw({ value: hex, hex, name: "#" + hex }, "color-recent-" + hex)).join("")}</div></div>`;
     const none = KIND[k].none;
-    if (none) h += item(none[0], none[1], 'data-v="none"');
+    if (none) h += item(none[0], none[1], `data-v="${none[2] || "none"}"`);
     h += item("More Colors…", "color-more", 'data-more="1"');
     if (k === "outline") {
-      for (const [grp, label, tid] of [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"]]) {
+      for (const [grp, label, tid] of [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"], ["arrows", "Arrows", "color-arrows"]]) {
         h += `<button type="button" role="menuitem" class="it sub" tabindex="-1" data-testid="${tid}" data-sub="${grp}" aria-haspopup="menu" aria-expanded="false"><span>${label}</span><i aria-hidden="true">▸</i></button>`;
         h += `<div class="dm cpm-fly" role="menu" aria-label="${label}" data-fly="${grp}" hidden>${it.m
           .filter((m) => m.grp === grp)
-          .map((m) => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${esc(o.testId(m))}" data-c="${esc(m.c)}">${grp === "weight" ? preview(Number(m.c.split(":")[1]) * 1.333, "") : preview(2, DASH_ARRAYS[m.dash])}<span>${esc(m.l)}</span></button>`)
+          .map((m) => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${esc(o.testId(m))}" data-c="${esc(m.c)}">${grp === "weight" ? preview(Number(m.c.split(":")[1]) * 1.333, "") : grp === "dash" ? preview(2, DASH_ARRAYS[m.dash]) : ""}<span>${esc(m.l)}</span></button>`)
           .join("")}</div>`;
       }
     }
@@ -267,6 +330,7 @@ export function attachColorPickers(o) {
       run(KIND[k].cmd, text).then(
         () => {
           last[k] = text.replace(/^#/, "").toUpperCase();
+          remember(last[k]);
           paint();
           done();
         },
@@ -367,7 +431,7 @@ export function attachColorPickers(o) {
   function paint() {
     const base = theme() || [];
     for (const b of o.root.querySelectorAll('[data-sp="main"]')) {
-      const hex = swatchHex(last[b.dataset.pick], base);
+      const hex = swatch(last[b.dataset.pick], base);
       b.style.setProperty("--cp", hex ? "#" + hex : "transparent");
     }
   }

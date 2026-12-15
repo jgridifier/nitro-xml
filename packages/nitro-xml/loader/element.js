@@ -279,13 +279,16 @@ return await this._d.save();
 async saveAs() {
 return (await import("./lazy/download.js")).saveAs(this);
 }
+get versionTag(){return this._versionTag??null}
+get conflictPrefer(){return this.getAttribute("conflict-prefer")=="mine"?"mine":"theirs"}
+set conflictPrefer(v){this.setAttribute("conflict-prefer",v=="mine"?"mine":"theirs")}
 async download(name) {
 return (await import("./lazy/download.js")).download(this, name);
 }
 async shellAction(op, arg = "") {
 if (!this._d) return null;
 const r = await this._d.shellAction(op, arg);
-r.h!=null&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,{h:r.h});
+(r.h!=null||r.hf!=null)&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,r);
 if (r.save || r.c != null || r.p) await (await import("./lazy/shell-result.js")).settle(this, r);
 r.ui&&r.ui.find&&!op.indexOf("find")&&this.dispatchEvent(new CustomEvent("nitro-find",{detail:r.ui.find,bubbles:!0}));
 this._tick();
@@ -293,6 +296,7 @@ return r;
 }
 }
 for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState print exportPdf whenPrintReady".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
+for(const n of["saveVersion","mergeRemote"])ShellViewerElement.prototype[n]=function(...a){return import("./lazy/cosave.js").then(m=>m[n](this,...a))};
 ShellViewerElement.prototype.extensionApiVersion=1;
 export function defineNitroXml() {
 defineTag("nitro-xml", NitroXmlElement);

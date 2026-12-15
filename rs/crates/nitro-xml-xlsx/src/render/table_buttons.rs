@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! The filter buttons of a table's header row (a table with an `<autoFilter>` and a header row).
-//! Drawn only, like the PivotTable buttons: the table's filter menu is a later slice, so the
-//! buttons take no pointer events and cannot be focused.
+//! The filter buttons of a table's header row (a table with an `<autoFilter>` and a header row). Each is a
+//! real button the loader's filter menu opens from (`data-tb-id` is the table, `data-tb-col` the column's offset
+//! in it), drawn like the sheet filter's arrows and marked `xg-af-on` while the column is filtered.
 
 use nitro_xml_render::command_buffer::CommandBuffer;
 
@@ -42,12 +42,21 @@ pub fn paint<I: StringIntern>(
     }
     let sizes = header_sizes(sheet, metrics, metrics.last_row);
     let vis = visible_cells_for_host(metrics, viewport, sizes.w, sizes.h);
-    let span = intern.intern("span");
-    let class_btn = intern.intern("xg-dd xg-tb");
-    let hidden_key = intern.intern("aria-hidden");
-    let hidden_val = intern.intern("true");
+    let button = intern.intern("button");
+    let type_key = intern.intern("type");
+    let type_val = intern.intern("button");
+    let class_plain = intern.intern("xg-dd xg-tb");
+    let class_filtered = intern.intern("xg-dd xg-tb xg-af-on");
+    let tabindex_key = intern.intern("tabindex");
+    let tabindex_val = intern.intern("-1");
+    let haspopup_key = intern.intern("aria-haspopup");
+    let haspopup_val = intern.intern("dialog");
+    let expanded_key = intern.intern("aria-expanded");
+    let expanded_val = intern.intern("false");
     let testid_key = intern.intern("data-testid");
     let table_key = intern.intern("data-table");
+    let table_id_key = intern.intern("data-tb-id");
+    let table_col_key = intern.intern("data-tb-col");
     let mut drawn = 0u32;
     for table in live_tables(sheet).filter(|t| t.auto_filter && t.header_row) {
         let row = table.range.start.row;
@@ -62,6 +71,13 @@ pub fn paint<I: StringIntern>(
             if col < table.range.start.col || col > table.range.end.col {
                 continue;
             }
+            let col_id = col - table.range.start.col;
+            let column = table.filter_columns.iter().find(|fc| fc.col_id == col_id);
+            if column
+                .is_some_and(|fc| fc.hidden_button == Some(true) || fc.show_button == Some(false))
+            {
+                continue;
+            }
             let col_w = metrics.col_width(col);
             if col_w <= 0 {
                 continue;
@@ -71,17 +87,45 @@ pub fn paint<I: StringIntern>(
             }
             let id = TABLE_BUTTON_BASE + drawn;
             drawn += 1;
+            let filtered = column.is_some_and(|fc| {
+                fc.filters.is_some() || fc.custom.is_some() || fc.raw_xml.is_some()
+            });
             let (btn_w, btn_h) = (17.min(col_w), 17.min(row_h));
-            buf.create_element(id, span, overlay_layer(viewport, row, col));
-            buf.set_attr(id, keys.class, class_btn);
-            buf.set_attr(id, hidden_key, hidden_val);
+            buf.create_element(id, button, overlay_layer(viewport, row, col));
+            buf.set_attr(id, type_key, type_val);
+            buf.set_attr(
+                id,
+                keys.class,
+                if filtered {
+                    class_filtered
+                } else {
+                    class_plain
+                },
+            );
+            buf.set_attr(id, tabindex_key, tabindex_val);
+            buf.set_attr(id, haspopup_key, haspopup_val);
+            buf.set_attr(id, expanded_key, expanded_val);
             set_attr_v(buf, intern, id, table_key, &table.display_name);
+            set_attr_v(buf, intern, id, table_id_key, &table.id.to_string());
+            set_attr_v(buf, intern, id, table_col_key, &col_id.to_string());
             set_attr_v(
                 buf,
                 intern,
                 id,
                 testid_key,
                 &format!("table-filter-button-{}{}", column_label(col), row + 1),
+            );
+            set_attr_v(
+                buf,
+                intern,
+                id,
+                keys.aria_label,
+                &format!(
+                    "Filter {} column {}{}",
+                    table.display_name,
+                    column_label(col),
+                    if filtered { ", filtered" } else { "" }
+                ),
             );
             place_style_attr(
                 buf,

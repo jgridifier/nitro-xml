@@ -6,6 +6,7 @@
  * past the save dirty; a selection change stays clean (docx zoom too; a docx Track Changes toggle and an xlsx zoom change are saved or Word-dirty settings outside the undo stack, so they go dirty until saved); and no `save` request reaches the worker while
  * typing 20 keys (counted on `Worker.prototype.postMessage`). xlsx also drags a header border (a resize is an edit).
  * Run: node tests/interaction/dirty-state.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ * DIRTY_THROTTLE=<rate> slows the page's CPU by that factor (Chromium), to meet a slow runner's timing on a fast machine.
  */
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -22,7 +23,7 @@ const dirtyNow = (page, fmt) =>
 	page.evaluate((tag) => ({ el: document.querySelector(tag).dirty === true, frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty') }), TAGS[fmt]);
 
 /** Wait until the element and the frame both read `want`. */
-const expectDirty = (page, fmt, want, label) =>
+export const expectDirty = (page, fmt, want, label) =>
 	pollUntil(page, (tag) => ({ el: document.querySelector(tag).dirty === true, frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty') }), TAGS[fmt],
 		(s) => s.el === want && s.frame === want, { label, timeout: 15_000 });
 
@@ -47,7 +48,7 @@ async function stillState(page, fmt, want, label) {
 const typedLanded = (page, fmt) =>
 	pollUntil(page, ([tag, text]) => (document.querySelector(tag).shadowRoot.textContent || '').includes(text), [TAGS[fmt], TYPED], Boolean, { label: 'the typed text to land', timeout: 30_000 });
 
-const save = (page, fmt) => page.evaluate(async (tag) => { await document.querySelector(tag).download('dirty-state'); }, TAGS[fmt]);
+export const save = (page, fmt) => page.evaluate(async (tag) => { await document.querySelector(tag).download('dirty-state'); }, TAGS[fmt]);
 
 /** The shared script once the format's `edit(page)` has been typed into. */
 async function script(page, fmt, { edit, view, click }) {
@@ -80,6 +81,16 @@ const xlsxCell = (page, c, r) =>
 		const col = hd('col', a.c), row = hd('row', a.r);
 		return col && row ? { x: (col.left + col.right) / 2, y: (row.top + row.bottom) / 2 } : null;
 	}, { c, r });
+
+/** Column D's header box and the header band's, as drawn now. */
+const columnD = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3);
+		const box = sr.querySelector('.xg-hbox-col');
+		if (!hd || !box) return null;
+		const r = hd.getBoundingClientRect(), b = box.getBoundingClientRect();
+		return { left: r.left, right: r.right, width: r.width, top: b.top, bottom: b.bottom };
+	});
 
 const FORMATS = {
 	xlsx: async (page) => {
@@ -115,18 +126,53 @@ const FORMATS = {
 		await expectDirty(page, 'xlsx', true, 'a zoom change (saved as zoomScale)');
 		await save(page, 'xlsx');
 		await expectDirty(page, 'xlsx', false, 'save after the zoom change');
-		// A header drag is an edit that no key or clipboard event announces.
-		const hdr = await inEl(page, 'xlsx', (el, sr) => {
+		// A header drag is an edit that no key or clipboard event announces. Aim it at the border as drawn once the layout
+		// has settled: the default column is 64px, 96px at the 150% just saved, and the header band reads the same on two
+		// polls in a row (the dirty flags above say nothing about whether the grid has been laid out at the new zoom).
+		let last = '';
+		const hdr = await pollUntil(page, () => {
+			const sr = document.querySelector('nitro-xlsx').shadowRoot;
 			const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3);
-			const box = sr.querySelector('.xg-hbox-col').getBoundingClientRect();
-			const r = hd.getBoundingClientRect();
-			return { x: r.right - 2, y: (box.top + box.bottom) / 2 };
+			const box = sr.querySelector('.xg-hbox-col');
+			if (!hd || !box) return null;
+			const r = hd.getBoundingClientRect(), b = box.getBoundingClientRect();
+			return { x: r.right - 2, y: (b.top + b.bottom) / 2, width: r.width, key: [r.left, r.right, b.top, b.bottom].join() };
+		}, null, (g) => {
+			const steady = !!g && g.width === 96 && g.key === last;
+			last = g ? g.key : '';
+			return steady;
+		}, { label: 'column D laid out at 150% zoom', timeout: 15_000 });
+		// Say what became of the drag if it never reads dirty: no edit issued (the press missed the border), an edit
+		// issued and still waiting (dropped), refused, or applied (the column is wider) with the tracker missing it.
+		await page.evaluate(() => {
+			const d = document.querySelector('nitro-xlsx').document;
+			const issue = Object.getPrototypeOf(d).applyEdit;
+			window.__resize = { issued: 0, settled: [], pointer: [] };
+			d.applyEdit = function (spec) {
+				window.__resize.issued++;
+				const p = issue.call(this, spec);
+				p.then(() => window.__resize.settled.push('applied'), (e) => window.__resize.settled.push(`refused: ${e && e.message}`));
+				return p;
+			};
+			for (const t of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+				window.addEventListener(t, (e) => {
+					const hit = e.composedPath()[0];
+					window.__resize.pointer.push(`${t}@${Math.round(e.clientX)},${Math.round(e.clientY)} on ${(hit && (hit.className || hit.localName)) || '?'}`);
+				}, true);
+			}
 		});
 		await page.mouse.move(hdr.x, hdr.y);
+		// The product's own hit test must see the border under the pointer (it shows the resize cursor) before the press.
+		await pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.v').style.cursor, null, (c) => c === 'col-resize', { label: `the resize cursor over the D|E border at ${Math.round(hdr.x)},${Math.round(hdr.y)}`, timeout: 15_000 });
 		await page.mouse.down();
 		await page.mouse.move(hdr.x + 60, hdr.y, { steps: 6 });
 		await page.mouse.up();
-		await expectDirty(page, 'xlsx', true, 'header-drag column resize');
+		try {
+			await expectDirty(page, 'xlsx', true, 'header-drag column resize');
+		} catch (e) {
+			const r = await page.evaluate(() => window.__resize);
+			throw new Error(`${e.message}; column D ${hdr.width}px -> ${(await columnD(page))?.width}px, edits issued ${r.issued}, settled [${r.settled.join(', ')}], pointer [${r.pointer.join('; ')}]`);
+		}
 		await page.keyboard.press('Control+z');
 		await expectDirty(page, 'xlsx', false, 'undo of the column resize');
 	},
@@ -174,6 +220,14 @@ const FORMATS = {
 			}
 			return null;
 		});
+		// Catches: a "save request while typing" that is the deck's own open finishing late (slow WebKit): the demo shows the first paint, and
+		// the test starts, before the open is over. The open then asks the edit worker for the journal's original bytes (`_ej`) and starts the rail's hidden
+		// read-only renderer (`ui.opened`), which opens a second document and asks that worker for its original bytes. Wait for both before counting.
+		await pollUntil(page, () => {
+			const main = document.querySelector('nitro-pptx');
+			const rail = document.querySelector('nitro-pptx[aria-hidden=true][readonly]');
+			return !!(main && main._d && main._d._journal && rail && rail.document);
+		}, null, Boolean, { label: 'the deck to finish opening (journal and the rail thumbnail renderer)', timeout: 30_000 });
 		await script(page, 'pptx', {
 			click: async () => {
 				const p = await word();
@@ -197,7 +251,7 @@ const FORMATS = {
 };
 
 /** Leave the open document edited (dirty), by typing as a user would. */
-const EDIT = {
+export const EDIT = {
 	xlsx: async (page) => {
 		const p = await xlsxCell(page, 1, 2);
 		await page.mouse.click(p.x, p.y);
@@ -280,6 +334,28 @@ const editThenReopen = (fmt) => async (page) => {
 	if (errs.length) throw new Error(`nitro-error after reopening: ${errs.join('; ')}`);
 };
 
+/**
+ * Catches: an edit made while the first edit is still being flushed (the first one reads the journal's original bytes, a worker round trip) never
+ * applied or resolved: it stayed in the queue behind a flush that had already taken its own, and so did every edit after it, so a column resize
+ * (or any edit) made in that window was silently dropped and the workbook stayed clean.
+ */
+const editsInFlight = async (page) => {
+	await page.evaluate(async () => {
+		const d = document.querySelector('nitro-xlsx').document;
+		const cmd = (col, width) => JSON.stringify({ command: 'setColumnWidth', sheet: 0, cols: [col], width });
+		window.__both = { first: 'waiting', second: 'waiting' };
+		const note = (k, p) => p.then(() => (window.__both[k] = 'applied'), (e) => (window.__both[k] = `refused: ${e && e.message}`));
+		note('first', d.applyEdit(cmd(3, 20)));
+		await Promise.resolve(); // the flush of the first edit starts in the microtask the first call queued
+		if (!d._ef) throw new Error('the first edit is not being flushed yet: the test no longer overlaps two edits');
+		note('second', d.applyEdit(cmd(4, 25)));
+	});
+	await pollUntil(page, () => window.__both, null, (s) => s.first !== 'waiting' && s.second !== 'waiting', { label: 'both edits to settle', timeout: 15_000 });
+	const s = await page.evaluate(() => window.__both);
+	if (s.first !== 'applied' || s.second !== 'applied') throw new Error(`two edits made back to back: first ${s.first}, second ${s.second}`);
+	await expectDirty(page, 'xlsx', true, 'two edits made back to back');
+};
+
 const DAMAGED_FILES = { xlsx: DAMAGED, docx: DAMAGED_DOCX, pptx: DAMAGED_PPTX };
 const SAMPLE = { xlsx: 'sample.xlsx', docx: 'notes.docx', pptx: 'deck.pptx' };
 const reopenDamaged = (page, fmt) =>
@@ -322,7 +398,7 @@ export async function runDirtyStateChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx'), 'xlsx-repair': repairedReadsDirty('xlsx'), 'docx-repair': repairedReadsDirty('docx'), 'pptx-repair': repairedReadsDirty('pptx') })) {
+				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-inflight': editsInFlight, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx'), 'xlsx-repair': repairedReadsDirty('xlsx'), 'docx-repair': repairedReadsDirty('docx'), 'pptx-repair': repairedReadsDirty('pptx') })) {
 					if (process.env.DIRTY_ONLY && process.env.DIRTY_ONLY !== fmt) continue;
 					const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
 					await context.addInitScript(() => {
@@ -334,6 +410,7 @@ export async function runDirtyStateChecks(browserNames) {
 						};
 					});
 					const page = await context.newPage();
+					if (process.env.DIRTY_THROTTLE) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.DIRTY_THROTTLE) });
 					if (process.env.DIRTY_DEBUG) { page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 200))); page.on('pageerror', (e) => console.log('pageerror', String(e).slice(0, 300))); }
 					let msg = '';
 					try {

@@ -10,7 +10,7 @@ use super::dom::{
 };
 use super::field_substitution;
 use super::font_substitution::substitute_font_family_stack;
-use super::shape_autofit_resize::queue_sp_autofit_scroll_height;
+use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
 use crate::east_asian_breaks::{split_east_asian_breaks, EastAsianBreakOptions};
 use crate::slide::DumpElement;
 use crate::text_body_rect::{resolve_text_body_rect_padding, TextBodyRectPadding};
@@ -147,12 +147,41 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         }
     }
 
-    let block = paint_text_body(ctx, id, text, TextBodyPaint::from_element(el));
+    let editing = ctx
+        .is_text_edited(&el.id)
+        .then(|| paragraphs_while_edited(el))
+        .flatten();
+    let mut body_paint = TextBodyPaint::from_element(el);
+    if let Some(paragraphs) = editing.as_deref() {
+        body_paint.paragraphs = Some(paragraphs);
+    }
+    let block = paint_text_body(ctx, id, text, body_paint);
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+    queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
     let font_size_prop = ctx.intern.intern("font-size");
     ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);
     ctx.view_ir.push_painted("text", el, None);
+}
+
+/// The paragraphs `el` paints while its text is edited, when that differs from what it paints at rest: an empty bulleted
+/// paragraph (and the ones after the last content, which are not painted at rest) shows its marker, as in PowerPoint.
+/// `None` when nothing changes.
+pub(super) fn paragraphs_while_edited(el: &DumpElement) -> Option<Vec<TextPaintParagraph>> {
+    let at_rest = el.text_paint_paragraphs.as_deref()?;
+    let tail = el.text_paint_edit_tail.as_deref().unwrap_or_default();
+    if tail.is_empty() && at_rest.iter().all(|p| p.edit_marker.is_none()) {
+        return None;
+    }
+    let mut paragraphs: Vec<TextPaintParagraph> = at_rest.iter().chain(tail).cloned().collect();
+    for paragraph in &mut paragraphs {
+        if let Some(marker) = paragraph.edit_marker.take() {
+            paragraph.bullet_marker = Some(marker.text);
+            paragraph.margin_left_px = marker.margin_left_px;
+            paragraph.text_indent_px = marker.text_indent_px;
+        }
+    }
+    Some(paragraphs)
 }
 
 fn paragraphs_have_paintable_runs(paragraphs: &[TextPaintParagraph]) -> bool {
@@ -660,8 +689,10 @@ pub fn paint_text_body<I: StringIntern>(
         set_style(ctx, block, "word-break", "normal");
     }
     if paint.layout.is_some() {
-        // Upstream text bodies use content-box (default): `width: 100%` is the
-        // text column inside `a:bodyPr` insets, not including padding.
+        // PowerPoint lays the text out in the shape box minus the `a:bodyPr` insets, so the
+        // inset padding sits inside `width/height: 100%` (border-box); content-box made the
+        // text box wider and taller than its shape and wrapped at the full shape width.
+        set_style(ctx, block, "box-sizing", "border-box");
         set_style(ctx, block, "width", "100%");
         set_style(ctx, block, "height", "100%");
         if paint.layout.is_some_and(|l| l.column_count > 1) {
@@ -928,10 +959,18 @@ fn paint_rich_paragraphs<I: StringIntern>(
                 .runs
                 .first()
                 .map(|r| merge_run_level_paint(&para_paint, r, para_size));
-            let (bullet_paint, bullet_size) = match &bullet_typo {
+            // An empty paragraph's marker takes its size from `a:endParaRPr`, as the line does.
+            let (bullet_paint, text_size) = match &bullet_typo {
                 Some((p, s)) => (p, *s),
-                None => (&para_paint, para_size),
+                None => (
+                    &para_paint,
+                    para_model.empty_line_font_size_px.unwrap_or(para_size),
+                ),
             };
+            // `a:buSzPct`: the marker's size as a percentage of the text's.
+            let bullet_size = para_model
+                .bullet_size_pct
+                .map_or(text_size, |pct| text_size * pct / 100.0);
             let bullet_stack = if let Some(face) = para_model.bullet_font_family.as_deref() {
                 substitute_font_family_stack(Some(face))
             } else {
@@ -990,6 +1029,14 @@ fn paint_rich_paragraphs<I: StringIntern>(
                     following,
                 );
             }
+            // A paragraph that ends in a line break has an empty line after it, as PowerPoint draws; HTML draws none
+            // after a trailing `<br>`, so a second one is the empty line. It is no text: the caret layer skips it.
+            // Painted at rest too (#1113): the upstream reference draws no such line, which PowerPoint does
+            // (parity/visual/intended-diffs.json).
+            if trimmed_runs.last().is_some_and(|r| r.line_break) {
+                let eol = create_child(ctx, para, "br");
+                set_attr(ctx, eol, "data-pptx-eol", "");
+            }
         }
     }
 }
@@ -1047,6 +1094,21 @@ fn paint_bullet_marker<I: StringIntern>(
     stack: &str,
     bullet_color: Option<&str>,
 ) {
+    let bullet = append_bullet_marker(ctx, para, marker, text_indent_px);
+    paint_run_typography(ctx, bullet, paint, size, stack);
+    if let Some(color) = bullet_color {
+        set_style(ctx, bullet, "color", color);
+    }
+}
+
+/// The span that holds a list marker at the start of a paragraph (shape text and table cells): it hangs in the
+/// indent when the paragraph has a hanging indent, else a gap follows it. The caller sets its typography.
+pub(super) fn append_bullet_marker<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    para: u32,
+    marker: &str,
+    text_indent_px: Option<f64>,
+) -> u32 {
     let bullet = create_child(ctx, para, "span");
     set_attr(ctx, bullet, "data-pptx-bullet-marker", "");
     set_style(ctx, bullet, "display", "inline-block");
@@ -1057,10 +1119,7 @@ fn paint_bullet_marker<I: StringIntern>(
         set_style(ctx, bullet, "margin-inline-end", "0.35em");
     }
     set_text_content(ctx, bullet, marker);
-    paint_run_typography(ctx, bullet, paint, size, stack);
-    if let Some(color) = bullet_color {
-        set_style(ctx, bullet, "color", color);
-    }
+    bullet
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1180,6 +1239,7 @@ fn append_paint_run<I: StringIntern>(
                 paint.font_italic,
             );
         }
+        apply_run_character_spacing_and_highlight(ctx, base, run_model);
         let open_rp = create_child(ctx, ruby_el, "rp");
         set_text_content(ctx, open_rp, "(");
         paint_ruby_annotation(ctx, ruby_el, ruby, size, stack);
@@ -1502,6 +1562,24 @@ fn paint_run_span_styles<I: StringIntern>(
             paint.font_italic,
         );
     }
+    apply_run_character_spacing_and_highlight(ctx, run, run_model);
+}
+
+/// `a:rPr/@spc` as the run's letter spacing (it wins over the metric tracking above) and `a:highlight` as the
+/// background behind the run. Only what the run itself carries: an inherited spacing is not read here.
+fn apply_run_character_spacing_and_highlight<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    run: u32,
+    run_model: &TextPaintRun,
+) {
+    if let Some(spc) = run_model.run_spacing_hundredths {
+        // Hundredths of a point to CSS px.
+        let px = f64::from(spc) / 100.0 * (96.0 / 72.0);
+        set_style(ctx, run, "letter-spacing", &format_layout_px(px));
+    }
+    if let Some(color) = run_model.run_highlight.as_deref() {
+        set_style(ctx, run, "background-color", color);
+    }
 }
 
 /// Upstream `splitStyledRun`: skip per-run GDI tracking when the run is one metric piece.
@@ -1740,6 +1818,7 @@ fn paint_css_tab_run<I: StringIntern>(
             paint.font_italic,
         );
     }
+    apply_run_character_spacing_and_highlight(ctx, run, run_model);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1822,6 +1901,7 @@ fn paint_tabbed_run<I: StringIntern>(
                 paint.font_italic,
             );
         }
+        apply_run_character_spacing_and_highlight(ctx, piece, run_model);
     }
 }
 
@@ -2167,6 +2247,15 @@ mod tests {
     }
 
     fn paint_with_measure(
+        paint: TextBodyPaint<'_>,
+        measure: MeasureBatch,
+        intern_seed: Option<Intern>,
+        text: &str,
+    ) -> Intern {
+        paint_full(paint, measure, intern_seed, text)
+    }
+
+    fn paint_full(
         paint: TextBodyPaint<'_>,
         mut measure: MeasureBatch,
         intern_seed: Option<Intern>,
@@ -2651,8 +2740,8 @@ mod tests {
     }
 
     #[test]
-    fn text_body_layout_omits_border_box_sizing() {
-        // Catches: border-box on `.pptxv-text` shrinking the wrap column inside default body insets.
+    fn text_body_layout_uses_border_box_sizing() {
+        // Catches: `.pptxv-text` as content-box, so width/height 100% plus the bodyPr insets overflow the shape.
         use crate::text_layout::{TextAlignCss, TextBodyLayout, TextBodyVAlign};
         let layout = TextBodyLayout {
             v_align: TextBodyVAlign::Top,
@@ -2685,8 +2774,8 @@ mod tests {
             compat_line_spacing: false,
         });
         assert!(
-            !intern.0.iter().any(|s| s == "border-box"),
-            "text body must use content-box like upstream, got {:?}",
+            intern.0.iter().any(|s| s == "border-box"),
+            "text body must be border-box so insets stay inside the shape, got {:?}",
             intern.0
         );
     }
@@ -2782,5 +2871,53 @@ mod tests {
             Some("rotate(30deg) scaleX(-1) scaleY(-1)")
         );
         assert_eq!(super::container_transform(Some(0.0), false, false), None);
+    }
+
+    #[test]
+    fn catches_a_trailing_line_break_painting_no_empty_line_after_it() {
+        // Catches: a paragraph ending in `a:br` (#1113) painting `Four<br>` only, which HTML draws as one line, so the
+        // next paragraph moves up and the empty line PowerPoint shows (and the caret sits on) is missing; and the
+        // empty-line marker being added to a paragraph whose break is mid-text.
+        let paint = |body: &str| {
+            let xml = format!(
+                r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr/>{body}</p:txBody>"#
+            );
+            let doc = nitro_xml_opc::xml::parse_xml_str(&xml).expect("xml");
+            let paras = crate::text_layout::parse_text_paint_paragraphs(&doc.root);
+            paint_full(
+                TextBodyPaint {
+                    text_color: None,
+                    font_size_px: Some(16.0),
+                    font_family: None,
+                    font_bold: false,
+                    font_italic: false,
+                    font_kern_hundredths: None,
+                    text_caps: None,
+                    text_stroke_width_px: None,
+                    text_stroke_color: None,
+                    layout: None,
+                    paragraphs: Some(&paras),
+                    text_shadow: None,
+                    geom_rect_padding: TextBodyRectPadding::default(),
+                    presentation_kinsoku: false,
+                    body_box_height_px: None,
+                    text_warp_preset: None,
+                    text_warp_adj: None,
+                    text_warp_adj2: None,
+                    compat_line_spacing: false,
+                },
+                MeasureBatch::default(),
+                None,
+                "Hi",
+            )
+        };
+        let marked = |i: &Intern| i.0.iter().any(|s| s == "data-pptx-eol");
+        let four = "<a:p><a:r><a:t>Four</a:t></a:r><a:br/></a:p>";
+        assert!(
+            marked(&paint(four)),
+            "no empty line after a trailing break (at rest and while edited)"
+        );
+        let inner = paint("<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>");
+        assert!(!marked(&inner), "a break between runs is no trailing one");
     }
 }

@@ -225,14 +225,14 @@ fn refuse_objects(
             crate::address::format_range(&link.range)
         )));
     }
-    if let Some(at) = sheet
-        .comment_addresses
+    if let Some(note) = sheet
+        .notes
         .iter()
         .find(|a| point_in_range(a.row, a.col, area))
     {
         return Err(no(format!(
             "a comment ({})",
-            crate::address::format_address(at)
+            crate::address::format_address(&note.address())
         )));
     }
     if let Some(d) = sheet
@@ -267,17 +267,38 @@ fn refuse_objects(
 }
 
 /// The most areas one rule may be split into before the shift is refused instead.
-const MAX_SPLIT_AREAS: usize = 64;
+pub(super) const MAX_SPLIT_AREAS: usize = 64;
 
 fn refuse_code(code: &'static str, message: &str) -> EditError {
     EditError::refused(code, message)
 }
 
 /// A sheet's conditional formats and data validations after the shift.
-struct Moved {
-    sheet: usize,
-    conditional_formats: Vec<ConditionalFormat>,
-    data_validations: Vec<DataValidation>,
+pub(super) struct Moved {
+    pub(super) sheet: usize,
+    pub(super) conditional_formats: Vec<ConditionalFormat>,
+    pub(super) data_validations: Vec<DataValidation>,
+}
+
+/// Puts the conditional formats and data validations [`moved_cf_dv`] planned in place, logging each changed
+/// conditional-format model so undo can pick it.
+pub(super) fn apply_moved(host: &mut XlsxHost, moved: Vec<Moved>) {
+    for m in moved {
+        let id = host.sheets[m.sheet].sheet_id;
+        if m.conditional_formats != host.sheets[m.sheet].conditional_formats {
+            let entry = CfShiftEntry {
+                sheet_id: id,
+                before: host.sheets[m.sheet].conditional_formats.clone(),
+                after: m.conditional_formats.clone(),
+            };
+            host.cf_shift_log.push(entry);
+            host.cf_shift_applied.push(host.cf_shift_log.len() - 1);
+        }
+        let target = &mut host.sheets[m.sheet];
+        target.conditional_formats = m.conditional_formats;
+        target.data_validations = m.data_validations;
+        host.dirty_sheets.insert(m.sheet as u32);
+    }
 }
 
 fn move_areas(ranges: &[CellRange], banded: &BandedShift) -> Result<Vec<CellRange>, EditError> {
@@ -296,13 +317,12 @@ fn move_areas(ranges: &[CellRange], banded: &BandedShift) -> Result<Vec<CellRang
 
 /// A rule's formulas after the shift; a `cfvo` formula threshold (kept as an attribute in the carried part, which a
 /// cell shift does not rewrite) that would change refuses.
-fn move_rule(
+pub(super) fn move_rule(
     rule: &ConditionalRule,
     holder: &str,
-    spec: &ShiftSpec,
-    band: (i32, i32),
+    rewrite: &dyn Fn(&str, &str) -> String,
 ) -> Result<ConditionalRule, EditError> {
-    let f = |text: &String| shift_formula_in(text, holder, spec, Some(band));
+    let f = |text: &String| rewrite(text, holder);
     let thresholds = |list: &[crate::model::CfvoThreshold]| -> Result<(), EditError> {
         for t in list {
             if let (true, Some(value)) = (t.kind == "formula", t.value.as_ref()) {
@@ -334,16 +354,12 @@ fn move_rule(
 }
 
 /// What every sheet's conditional formats and data validations become, or the reason to refuse. Nothing is changed.
-fn moved_cf_dv(
+pub(super) fn moved_cf_dv(
     host: &XlsxHost,
     sheet_index: u32,
     banded: &BandedShift,
-    spec: &ShiftSpec,
+    rewrite: &dyn Fn(&str, &str) -> String,
 ) -> Result<Vec<Moved>, EditError> {
-    let band = banded
-        .band
-        .ok_or_else(|| refuse("a cell shift has a band"))?;
-    let band = (band.0 as i32, band.1 as i32);
     let mut out = Vec::new();
     for (index, sheet) in host.sheets.iter().enumerate() {
         let own = index == sheet_index as usize;
@@ -376,7 +392,7 @@ fn moved_cf_dv(
             let rules = block
                 .rules
                 .iter()
-                .map(|r| move_rule(r, &sheet.name, spec, band))
+                .map(|r| move_rule(r, &sheet.name, rewrite))
                 .collect::<Result<Vec<_>, _>>()?;
             cfs.push(ConditionalFormat {
                 uid: block.uid,
@@ -406,7 +422,7 @@ fn moved_cf_dv(
                 .into_iter()
                 .flatten()
             {
-                *f = shift_formula_in(f, &sheet.name, spec, Some(band));
+                *f = rewrite(f, &sheet.name);
             }
             dvs.push(next);
         }
@@ -415,10 +431,7 @@ fn moved_cf_dv(
         if !(changed_cf || changed_dv) {
             continue;
         }
-        if changed_cf
-            && (host.cf_base.contains_key(&sheet.sheet_id)
-                || host.cf_ops.contains_key(&sheet.sheet_id))
-        {
+        if changed_cf && host.cf_authored(sheet.sheet_id) {
             return Err(refuse_code(
                 "shift_cells_cf_authored",
                 "You can't do that here: this sheet's conditional formats were edited in this session and would not follow the cells. Save and reopen the file first.",
@@ -559,11 +572,15 @@ pub fn shift_cell_block(
     let banded = BandedShift {
         shift,
         band: Some(band),
+        rect: None,
     };
+    let band_i = (band.0 as i32, band.1 as i32);
     // Everything that can refuse has run before the first change.
-    let moved = moved_cf_dv(host, sheet_index, &banded, &spec)?;
+    let moved = moved_cf_dv(host, sheet_index, &banded, &|formula, holder| {
+        shift_formula_in(formula, holder, &spec, Some(band_i))
+    })?;
     let charts = super::chart_refs::plan_shift(host, sheet_index, &banded)?;
-    rewrite_formulas_in(host, &spec, Some((band.0 as i32, band.1 as i32)));
+    rewrite_formulas_in(host, &spec, Some(band_i));
     let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
     move_cells(sheet, &shift, band);
     move_markup(sheet, &shift, band);
@@ -571,28 +588,14 @@ pub fn shift_cell_block(
         inherit_formats(sheet, axis, line.0, n as u32, band);
     }
     charts.apply(host);
-    for m in moved {
-        let id = host.sheets[m.sheet].sheet_id;
-        if m.conditional_formats != host.sheets[m.sheet].conditional_formats {
-            let entry = CfShiftEntry {
-                sheet_id: id,
-                before: host.sheets[m.sheet].conditional_formats.clone(),
-                after: m.conditional_formats.clone(),
-            };
-            host.cf_shift_log.push(entry);
-            host.cf_shift_applied.push(host.cf_shift_log.len() - 1);
-        }
-        let target = &mut host.sheets[m.sheet];
-        target.conditional_formats = m.conditional_formats;
-        target.data_validations = m.data_validations;
-        host.dirty_sheets.insert(m.sheet as u32);
-    }
+    apply_moved(host, moved);
     host.axis_shifts.push(AxisShiftRecord {
         sheet: sheet_index,
         row: axis == Axis::Row,
         at: shift.at,
         count: shift.count,
         band: Some(band),
+        rect: None,
     });
     host.dirty_sheets.insert(sheet_index);
     Ok(())
@@ -643,7 +646,7 @@ mod tests {
         blank.conditional_formats.clear();
         blank.data_validations.clear();
         blank.hyperlinks.clear();
-        blank.comment_addresses.clear();
+        blank.notes.clear();
         blank.drawings.clear();
         blank.merges.clear();
         for (at, text) in cells {
@@ -805,7 +808,7 @@ mod tests {
     fn catches_shift_cells_moving_under_carried_markup_or_straddling_names() {
         // Catches: Insert/Delete Cells leaving a hyperlink, comment, drawing or defined name (print area) behind that no longer matches its cells.
         use crate::model::{
-            CellAddress, DefinedName, DrawingAnchor, DrawingMarker, DrawingObject, HyperlinkInfo,
+            DefinedName, DrawingAnchor, DrawingMarker, DrawingObject, HyperlinkInfo,
         };
         let rng = |t: &str| parse_range(t).expect("range");
         let base = || host_with(&[("A1", "1")]);
@@ -824,8 +827,8 @@ mod tests {
         let mut h = base();
         h.sheet_mut(0)
             .expect("s")
-            .comment_addresses
-            .push(CellAddress { row: 4, col: 1 });
+            .notes
+            .push(crate::notes::Note::made(4, 1, "Author", "x").expect("note"));
         assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("comment (B5)"));
         let mut h = base();
         let marker = |row, col| DrawingMarker {

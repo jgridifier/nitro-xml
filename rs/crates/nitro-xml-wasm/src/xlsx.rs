@@ -3,6 +3,7 @@
 
 use crate::events::{Event, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::transport::StringTable;
+use crate::xlsx_edit::{apply_surface_key, arrow_delta};
 use nitro_xml_xlsx::edit::host::XlsxHost;
 use nitro_xml_xlsx::editor::EditorSession;
 use nitro_xml_xlsx::model::ActiveWorksheet;
@@ -22,18 +23,19 @@ use std::sync::Arc;
 use nitro_xml_xlsx::{
     cell_range_json, cell_values_json, clipped_dims, column_display_texts, hyperlink_at,
     load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
-    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
-    visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
-    ViewportRect, WorkbookSlice,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_sheets, search_workbook,
+    visible_cell_text_tsv, visible_cell_text_tsv_dense, visible_sheets_json, FirstView,
+    GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
 const DEFAULT_H: i32 = 600;
 
-/// Pointer drag of an inserted chart (#606): move from the body, resize from the bottom-right grip.
+/// Pointer drag of an inserted chart (#606): move from the body, resize from one of the eight handles.
 struct ChartDrag {
     id: u32,
-    resize: bool,
+    /// The handle grabbed, or `None` when the body moves the chart.
+    handle: Option<nitro_xml_xlsx::edit::chart::ChartHandle>,
     start: (i32, i32),
     /// Plane box `(x, y, w, h)` at 100% zoom when the drag began.
     orig: (i64, i64, i64, i64),
@@ -41,8 +43,8 @@ struct ChartDrag {
     now: Option<(i64, i64, i64, i64)>,
 }
 
-/// Square (px) at the chart's bottom-right corner that resizes instead of moves.
-const CHART_GRIP_PX: i32 = 12;
+/// Reach (px, each way from its centre) of a selected chart's resize handle.
+const CHART_HANDLE_HIT_PX: i64 = 6;
 
 /// Fill-handle drag: `src` is the selection being extended, `to` the pending extension.
 struct FillDrag {
@@ -65,6 +67,29 @@ impl FillDrag {
     }
 }
 
+/// A finished fill-handle drag (or double-click), as the Auto Fill Options button re-does it.
+#[derive(Clone)]
+pub(crate) struct LastFill {
+    src: CellRange,
+    dir: &'static str,
+    count: u32,
+    /// The mode of the fill now on the sheet: "series", "copy", "formats" or "noformats".
+    mode: &'static str,
+    /// The undo history's shape right after the fill (steps done, steps waiting for a redo): any later edit or undo moves it.
+    shape: (usize, usize),
+}
+
+impl LastFill {
+    /// The block the fill covers: the source plus the lines added.
+    fn area(&self) -> CellRange {
+        FillDrag {
+            src: self.src.clone(),
+            to: Some((self.dir, self.count)),
+        }
+        .area()
+    }
+}
+
 pub struct XlsxState {
     pub workbook: WorkbookSlice,
     pub sheets: Vec<Option<ActiveWorksheet>>,
@@ -79,8 +104,12 @@ pub struct XlsxState {
     drag: Option<(u32, u32)>,
     /// A point-mode drag is extending the reference being typed into a formula.
     point_drag: bool,
+    /// Pointing changed the text being edited from the grid: the formula bar has to follow.
+    edit_text_moved: bool,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
+    /// The fill the Auto Fill Options button can still re-do: nothing has been edited, selected or typed since.
+    pub(crate) last_fill: Option<LastFill>,
     /// The inserted chart (by id) drawn as selected; Delete removes it.
     pub(crate) selected_chart: Option<u32>,
     chart_drag: Option<ChartDrag>,
@@ -127,6 +156,14 @@ pub struct XlsxState {
     pub(crate) recent_goto: Vec<String>,
 }
 
+/// What `getRange()` reads besides values (#630).
+#[derive(Clone, Copy, Default)]
+pub struct RangeReads {
+    pub formulas: bool,
+    pub formats: bool,
+    pub styles: bool,
+}
+
 impl XlsxState {
     /// Open via the shared package `Arc` so [`FirstView`] does not retain a second copy.
     pub fn open(bytes: Arc<[u8]>) -> Result<(Self, Vec<String>), String> {
@@ -160,7 +197,9 @@ impl XlsxState {
                 zoom_pct: None,
                 drag: None,
                 point_drag: false,
+                edit_text_moved: false,
                 fill: None,
+                last_fill: None,
                 selected_chart: None,
                 chart_drag: None,
                 lazy: Some(first),
@@ -241,15 +280,39 @@ impl XlsxState {
 
     /// Apply an A1 selection ref to the active sheet view (paints `.xg-outline`).
     /// Returns the normalized ref string (`A1` / `A1:B2`) for shell UI parity.
+    ///
+    /// `A1:C5|B2` selects the range with `B2` as its active cell (the cell typing goes into); without the `|` the
+    /// active cell is the range's top-left corner. An active cell outside the range is refused.
     pub fn apply_selection_ref(&mut self, range_ref: &str) -> Result<String, String> {
         self.selected_chart = None;
         let _ = self.ensure_merges_ready();
+        let (range_ref, active_ref) = match range_ref.split_once('|') {
+            Some((range, active)) => (range, Some(active)),
+            None => (range_ref, None),
+        };
         let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {range_ref}"))?;
+        let active = match active_ref {
+            None => range.start,
+            Some(text) => {
+                let cell = nitro_xml_xlsx::address::parse_address(text)
+                    .ok_or_else(|| format!("invalid active cell {text}"))?;
+                let inside = (range.start.row..=range.end.row).contains(&cell.row)
+                    && (range.start.col..=range.end.col).contains(&cell.col);
+                if !inside {
+                    return Err(format!("active cell {text} is outside {range_ref}"));
+                }
+                cell
+            }
+        };
+        // The viewer syncs its own selection here: any other block than the one just filled ends the fill's options.
+        if self.last_fill.as_ref().is_some_and(|l| l.area() != range) {
+            self.last_fill = None;
+        }
         let sheet = self
             .sheet_mut(self.active)
             .ok_or_else(|| "no active sheet".to_string())?;
         let selection = SheetSelection {
-            active: range.start,
+            active,
             anchor: range.start,
             ranges: vec![CellRange {
                 start: range.start,
@@ -427,6 +490,11 @@ impl XlsxState {
         bytes: &[u8],
         load: fn(&[u8], &WorkbookSlice, usize) -> Result<ActiveWorksheet, String>,
     ) -> Result<(), String> {
+        // With an edit session every sheet is already in the edit host (the viewer's copy is synced from it):
+        // loading again would re-parse the file as opened over the edits (`materialise_full` in lazy mode).
+        if self.edit.is_some() {
+            return Ok(());
+        }
         let active = self.active;
         let Some(sheet) = self.sheet_ref(active) else {
             return Ok(());
@@ -541,6 +609,17 @@ impl XlsxState {
         if self.edit.is_none() && !self.grid_in_host {
             self.ensure_sheet_parsed(bytes, index)?;
         }
+        // The edit host's workbook is what a save writes `activeTab` from: it must follow the tab the user is on.
+        if let Some(edit) = self.edit.as_mut() {
+            let host = edit.host_mut();
+            if index >= host.sheets.len() {
+                return Err(format!(
+                    "sheet index {index} out of range for the edit session ({} sheets)",
+                    host.sheets.len()
+                ));
+            }
+            host.workbook.active_sheet = index as u32;
+        }
         self.active = index;
         self.workbook.active_sheet = index as u32;
         // Upstream resets scroll then reveal(topLeft) on sheet change.
@@ -589,19 +668,26 @@ impl XlsxState {
     /// Plan the active sheet's printout and keep the plan for [`Self::print_page`]. Parses the whole
     /// sheet: the viewer's first view holds only the rows near the screen.
     pub fn print_plan(&mut self, bytes: &[u8]) -> Result<Value, nitro_xml_xlsx::print::PrintError> {
-        self.materialise_full(bytes)
-            .map_err(|message| nitro_xml_xlsx::print::PrintError {
-                code: "open_failed",
-                message,
-            })?;
+        // With an edit session the host holds the whole, current workbook. `materialise_full` re-parses
+        // the file as opened, so using it here would print the sheet without the edits made since
+        // (a fill leaves the viewer's copy to a later sync, and an empty file printed as empty).
+        if self.edit.is_none() {
+            self.materialise_full(bytes)
+                .map_err(|message| nitro_xml_xlsx::print::PrintError {
+                    code: "open_failed",
+                    message,
+                })?;
+        }
         let active = self.active;
-        let sheet = self
-            .sheet_ref(active)
-            .ok_or_else(|| nitro_xml_xlsx::print::PrintError {
-                code: "print_empty",
-                message: "the active sheet is not loaded".into(),
-            })?;
-        let plan = nitro_xml_xlsx::print::plan_sheet(bytes, &self.workbook, active, sheet)?;
+        let (workbook, sheet) = match self.edit.as_ref() {
+            Some(edit) => (&edit.host().workbook, edit.host().sheets.get(active)),
+            None => (&self.workbook, self.sheet_ref(active)),
+        };
+        let sheet = sheet.ok_or_else(|| nitro_xml_xlsx::print::PrintError {
+            code: "print_empty",
+            message: "the active sheet is not loaded".into(),
+        })?;
+        let plan = nitro_xml_xlsx::print::plan_sheet(workbook, active, sheet)?;
         let json = plan.to_json(&sheet.name);
         self.print = Some((plan, None));
         Ok(json)
@@ -766,6 +852,7 @@ impl XlsxState {
                     .map(str::to_owned)
                     .collect(),
                 suggestion: edit.cell().suggestion_index(),
+                tokens: edit.cell().ref_tokens(),
                 tooltip: edit.cell().arg_tooltip().map(|t| {
                     (
                         t.name,
@@ -850,6 +937,10 @@ impl XlsxState {
     }
 
     fn on_pointer(&mut self, type_: u8, button: u8, x: f32, y: f32, mods: u8) -> Option<String> {
+        // A press moves the selection (or starts a new fill): the last fill's options are gone.
+        if type_ == 0 {
+            self.last_fill = None;
+        }
         let px = x.round() as i32;
         let py = y.round() as i32;
         match type_ {
@@ -875,6 +966,7 @@ impl XlsxState {
                         if pointed {
                             self.drag = None;
                             self.point_drag = true;
+                            self.edit_text_moved = true;
                             return None;
                         }
                     }
@@ -919,13 +1011,14 @@ impl XlsxState {
                 self.drag = Some((at.row, at.col));
                 self.commit_selection(at, mods & MOD_SHIFT != 0)
             }
-            1 if self.chart_drag.is_some() => self.chart_move(px, py),
+            1 if self.chart_drag.is_some() => self.chart_move(px, py, mods),
             2 if self.chart_drag.is_some() => self.chart_finish(),
             3 if self.chart_drag.is_some() => self.chart_cancel(),
             1 if self.point_drag => {
                 if let Some(at) = self.clamped_cell_at(px, py) {
                     if let Some(edit) = self.edit.as_mut() {
                         edit.cell_mut().point_ref(at.row, at.col, true);
+                        self.edit_text_moved = true;
                     }
                 }
                 None
@@ -967,8 +1060,47 @@ impl XlsxState {
         }
     }
 
-    /// Inserted chart under `(px, py)` of the active sheet, topmost first. Sheets with frozen panes
-    /// are not hit-tested: their drawings sit on a scrolled plane this does not model.
+    /// The visible scrolling area of the active sheet as `(x, y, w, h)` in plane pixels at 100% zoom: right and below
+    /// the frozen panes and the headers, from the scroll offset. `None` before the grid has a size.
+    pub(crate) fn visible_plane_box(&self) -> Option<(i64, i64, i64, i64)> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let frozen_w = if input.frozen_cols > 0 {
+            metrics.col_left(input.frozen_cols)
+        } else {
+            0
+        };
+        let frozen_h = if input.frozen_rows > 0 {
+            metrics.row_top(input.frozen_rows)
+        } else {
+            0
+        };
+        let w = i64::from(input.width - input.header_w - frozen_w);
+        let h = i64::from(input.height - input.header_h - frozen_h);
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
+        let at100 = |px: i32| (f64::from(px) * 100.0 / zoom).round() as i64;
+        Some((
+            at100(frozen_w + self.scroll_x.max(0)),
+            at100(frozen_h + self.scroll_y.max(0)),
+            at100(w as i32),
+            at100(h as i32),
+        ))
+    }
+
+    /// Inserted chart under `(px, py)` of the active sheet, topmost first; the handles of the selected chart come
+    /// first (they reach out past its box). With frozen panes the point is read in the plane of the pane it is in,
+    /// the one that paints it, so a chart across the freeze line is hit on both sides of it.
     fn chart_hit(&self, px: i32, py: i32) -> Option<ChartDrag> {
         let host = self.edit.as_ref()?.host();
         if host.charts.is_empty() {
@@ -984,46 +1116,89 @@ impl XlsxState {
             self.viewport_w,
             self.viewport_h,
         );
-        if input.frozen_rows > 0 || input.frozen_cols > 0 {
-            return None;
-        }
         if px < input.header_w || py < input.header_h {
             return None;
         }
+        // The point in sheet-plane pixels: the frozen panes sit unscrolled, the scrolling pane at its scroll.
+        let frozen_w = if input.frozen_cols > 0 {
+            metrics.col_left(input.frozen_cols)
+        } else {
+            0
+        };
+        let frozen_h = if input.frozen_rows > 0 {
+            metrics.row_top(input.frozen_rows)
+        } else {
+            0
+        };
+        let (vx, vy) = (px - input.header_w, py - input.header_h);
+        let qx = i64::from(if vx < frozen_w {
+            vx
+        } else {
+            vx + self.scroll_x.max(0)
+        });
+        let qy = i64::from(if vy < frozen_h {
+            vy
+        } else {
+            vy + self.scroll_y.max(0)
+        });
         let sheet_id = sheet.sheet_id;
-        for chart in host.charts.iter().rev().filter(|c| c.sheet_id == sheet_id) {
+        let drag = |id: u32, handle, orig| ChartDrag {
+            id,
+            handle,
+            start: (px, py),
+            orig,
+            now: None,
+        };
+        let boxed = |chart: &nitro_xml_xlsx::edit::chart::InsertedChart| {
             let b = nitro_xml_xlsx::view::anchors::anchor_to_pixel_box(&chart.anchor, &metrics);
-            let vx = input.header_w + b.x - self.scroll_x.max(0);
-            let vy = input.header_h + b.y - self.scroll_y.max(0);
-            if px >= vx && px < vx + b.w && py >= vy && py < vy + b.h {
-                return Some(ChartDrag {
-                    id: chart.id,
-                    resize: px >= vx + b.w - CHART_GRIP_PX && py >= vy + b.h - CHART_GRIP_PX,
-                    start: (px, py),
-                    orig: host.chart_box_px(chart)?,
-                    now: None,
-                });
+            (b.x.into(), b.y.into(), b.w.into(), b.h.into())
+        };
+        let selected = self.selected_chart.and_then(|id| {
+            host.charts
+                .iter()
+                .find(|c| c.id == id && c.sheet_id == sheet_id)
+        });
+        if let Some(chart) = selected {
+            let b: (i64, i64, i64, i64) = boxed(chart);
+            for handle in nitro_xml_xlsx::edit::chart::ChartHandle::ALL {
+                let (cx, cy) = handle.center(b);
+                if (qx - cx).abs() <= CHART_HANDLE_HIT_PX && (qy - cy).abs() <= CHART_HANDLE_HIT_PX
+                {
+                    return Some(drag(chart.id, Some(handle), host.chart_box_px(chart)?));
+                }
+            }
+        }
+        for chart in host.charts.iter().rev().filter(|c| c.sheet_id == sheet_id) {
+            let (x, y, w, h): (i64, i64, i64, i64) = boxed(chart);
+            if qx >= x && qx < x + w && qy >= y && qy < y + h {
+                return Some(drag(chart.id, None, host.chart_box_px(chart)?));
             }
         }
         None
     }
 
-    /// Live preview: the drawing follows the pointer; the model changes only on release.
-    fn chart_move(&mut self, px: i32, py: i32) -> Option<String> {
+    /// Live preview: the drawing follows the pointer; the model changes only on release. Shift on a corner handle
+    /// keeps the chart's proportions.
+    fn chart_move(&mut self, px: i32, py: i32, mods: u8) -> Option<String> {
         let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
-        let (id, resize, start, (x, y, w, h)) = {
+        let (id, handle, start, orig) = {
             let d = self.chart_drag.as_ref()?;
-            (d.id, d.resize, d.start, d.orig)
+            (d.id, d.handle, d.start, d.orig)
         };
+        let (x, y, w, h) = orig;
         let dx = (f64::from(px - start.0) * 100.0 / zoom).round() as i64;
         let dy = (f64::from(py - start.1) * 100.0 / zoom).round() as i64;
         if dx == 0 && dy == 0 && self.chart_drag.as_ref()?.now.is_none() {
             return None;
         }
-        let next = if resize {
-            (x, y, w + dx, h + dy)
-        } else {
-            ((x + dx).max(0), (y + dy).max(0), w, h)
+        let next = match handle {
+            Some(handle) => nitro_xml_xlsx::edit::chart::resized_box(
+                orig,
+                handle,
+                (dx, dy),
+                mods & MOD_SHIFT != 0,
+            ),
+            None => ((x + dx).max(0), (y + dy).max(0), w, h),
         };
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
@@ -1195,15 +1370,33 @@ impl XlsxState {
     fn fill_finish(&mut self) -> Option<String> {
         let fill = self.fill.take()?;
         let (dir, count) = fill.to?;
+        self.run_fill(&fill.src, dir, count, "series").ok()
+    }
+
+    /// One `fillRange` (one undo step), then select the filled block and remember the fill for the Auto Fill
+    /// Options button. Returns the new selection's text.
+    pub(crate) fn run_fill(
+        &mut self,
+        src: &CellRange,
+        dir: &'static str,
+        count: u32,
+        mode: &'static str,
+    ) -> Result<String, String> {
         let sheet = self.active as u32;
         let args = serde_json::json!({
             "command": "fillRange", "sheet": sheet,
-            "range": nitro_xml_xlsx::address::format_range(&fill.src),
-            "direction": dir, "count": count,
+            "range": nitro_xml_xlsx::address::format_range(src),
+            "direction": dir, "count": count, "mode": mode,
         });
-        self.apply_raw_edit(&args.to_string()).ok()?;
-        let area = fill.area();
-        let active_sheet = self.sheet_mut(self.active)?;
+        self.apply_raw_edit(&args.to_string())?;
+        let area = FillDrag {
+            src: src.clone(),
+            to: Some((dir, count)),
+        }
+        .area();
+        let active_sheet = self
+            .sheet_mut(self.active)
+            .ok_or_else(|| "no active sheet".to_string())?;
         let active = active_sheet
             .view
             .selection
@@ -1216,18 +1409,156 @@ impl XlsxState {
         };
         let text = selection_ref(&next);
         active_sheet.view.selection = Some(next);
-        Some(text)
+        let shape = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?
+            .history_shape();
+        self.last_fill = Some(LastFill {
+            src: src.clone(),
+            dir,
+            count,
+            mode,
+            shape,
+        });
+        Ok(text)
+    }
+
+    /// Double-click on the fill handle: fill down to the end of the data next to the selection.
+    pub(crate) fn fill_double_click(&mut self) -> Result<String, String> {
+        let sel = self
+            .active_sheet()
+            .and_then(|s| s.view.selection.as_ref())
+            .ok_or_else(|| "nothing is selected".to_string())?;
+        let [range] = sel.ranges.as_slice() else {
+            return Err("Fill needs a single selection".into());
+        };
+        let range = range.clone();
+        let extent = {
+            let edit = self
+                .edit
+                .as_ref()
+                .ok_or_else(|| "no edit session".to_string())?;
+            nitro_xml_xlsx::edit::double_click_extent(edit.host(), self.active as u32, &range)
+                .map_err(|e| e.to_string())?
+        };
+        self.run_fill(&extent.range, "down", extent.count, "series")
+    }
+
+    /// Auto Fill Options: undo the fill just made and make it again in `mode`, so the drag and the re-do are
+    /// one undo step in all. Refused when anything was edited, selected or typed since the fill.
+    pub(crate) fn fill_option(&mut self, mode: &str) -> Result<String, String> {
+        let mode: &'static str = match mode {
+            "series" => "series",
+            "copy" => "copy",
+            "formats" => "formats",
+            "noformats" => "noformats",
+            other => return Err(format!("unknown fill option \"{other}\"")),
+        };
+        let last = self
+            .last_fill
+            .clone()
+            .ok_or_else(|| "there is no fill to change".to_string())?;
+        let shape = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?
+            .history_shape();
+        if shape != last.shape {
+            self.last_fill = None;
+            return Err("the sheet changed after the fill".into());
+        }
+        self.dispatch_chrome("edit.undo")?;
+        self.run_fill(&last.src, last.dir, last.count, mode)
+    }
+
+    /// Home > Fill > Series...: `fillSeries` over the one selected block, with the dialog's answers in `spec`
+    /// (`axis`, `type`, `dateUnit` for dates, `step`, `stop`). The filled block becomes the selection.
+    pub(crate) fn fill_series(&mut self, spec: &str) -> Result<String, String> {
+        let mut args: serde_json::Value = serde_json::from_str(spec)
+            .map_err(|e| format!("fill_bad_argument: not valid JSON: {e}"))?;
+        let obj = args
+            .as_object_mut()
+            .ok_or_else(|| "fill_bad_argument: expected a JSON object".to_string())?;
+        let sel = self
+            .active_sheet()
+            .and_then(|s| s.view.selection.as_ref())
+            .ok_or_else(|| "nothing is selected".to_string())?;
+        let [range] = sel.ranges.as_slice() else {
+            return Err("fill_bad_argument: Series needs a single selection".into());
+        };
+        let active = sel.active;
+        obj.insert(
+            "range".into(),
+            nitro_xml_xlsx::address::format_range(range).into(),
+        );
+        obj.insert("sheet".into(), (self.active as u64).into());
+        obj.insert("command".into(), "fillSeries".into());
+        let area = {
+            let edit = self
+                .edit
+                .as_ref()
+                .ok_or_else(|| "no edit session".to_string())?;
+            nitro_xml_xlsx::edit::series_area(edit.host(), &args).map_err(|e| e.to_string())?
+        };
+        self.apply_raw_edit(&args.to_string())?;
+        let sheet = self
+            .sheet_mut(self.active)
+            .ok_or_else(|| "no active sheet".to_string())?;
+        let next = SheetSelection {
+            active,
+            anchor: area.start,
+            ranges: vec![area],
+        };
+        let text = selection_ref(&next);
+        sheet.view.selection = Some(next);
+        Ok(text)
+    }
+
+    /// The fill the options button belongs to, as JSON, while it can still be changed.
+    pub(crate) fn last_fill_json(&self) -> serde_json::Value {
+        let Some(last) = self.last_fill.as_ref() else {
+            return serde_json::Value::Null;
+        };
+        let fresh = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.history_shape() == last.shape);
+        if !fresh {
+            return serde_json::Value::Null;
+        }
+        let area = last.area();
+        serde_json::json!({
+            "area": nitro_xml_xlsx::address::format_range(&area),
+            "direction": last.dir,
+            "mode": last.mode,
+        })
     }
 
     fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
+        self.last_fill = None;
         if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
-            // Arrows reach the host as grid key events, not through `editor_key`: the function
-            // list's highlight moves here; with no list showing they do nothing mid-edit.
-            match key {
+            // Arrows typed in the grid reach the host as key events, not through `editor_key`. They
+            // move the function list's highlight; with no list showing, at an operand position (Enter
+            // mode) they point at a cell, otherwise Left and Right move the caret (Edit mode).
+            let listed = match key {
                 "ArrowDown" => edit.cell_mut().move_suggestion(1),
                 "ArrowUp" => edit.cell_mut().move_suggestion(-1),
                 _ => false,
             };
+            let plain = mods & (MOD_CTRL | MOD_META | MOD_ALT) == 0;
+            let shift = mods & MOD_SHIFT != 0;
+            if let (false, true, Some((d_row, d_col))) = (listed, plain, arrow_delta(key)) {
+                if edit.cell_mut().point_arrow(d_row, d_col, shift) {
+                    self.edit_text_moved = true;
+                    if let Some((row, col)) = edit.cell().pointed_cell() {
+                        self.scroll_to_cell(row, col);
+                    }
+                } else if d_row == 0 {
+                    apply_surface_key(edit, key, shift, false, false, false, false);
+                    self.edit_text_moved = true;
+                }
+            }
             return None;
         }
         if mods & MOD_ALT != 0 {
@@ -1458,6 +1789,23 @@ impl XlsxState {
         (row, col)
     }
 
+    /// The active sheet's print setup for the Page Layout tab (JSON); empty while no edit session holds the workbook.
+    pub fn active_page_layout(&self) -> String {
+        let Some(edit) = self.edit.as_ref() else {
+            return String::new();
+        };
+        let host = edit.host();
+        host.sheets
+            .get(self.active)
+            .map_or_else(String::new, |sheet| {
+                nitro_xml_xlsx::page_layout::chrome_state(
+                    sheet,
+                    &host.workbook.defined_names,
+                    self.active as u32,
+                )
+            })
+    }
+
     /// The active sheet has frozen rows or columns.
     pub fn active_view_frozen(&self) -> bool {
         self.active_sheet()
@@ -1605,6 +1953,7 @@ impl XlsxState {
         col_id: Option<u32>,
         any_row: bool,
     ) -> Result<Value, String> {
+        // Without an edit session the file as opened is the model; with one, the host answers below.
         if self.edit.is_none() {
             self.materialise_full(bytes)?;
             self.ensure_sheet_parsed(bytes, sheet_index)?;
@@ -1613,6 +1962,21 @@ impl XlsxState {
             .sheet_ref(sheet_index)
             .and_then(|s| s.view.selection.as_ref())
             .map(|sel| sel.active);
+        // Alt+Down on a table's header cell opens that table's menu, not a sheet filter's.
+        let table_hit = if col_id.is_none() && !any_row {
+            active.and_then(|at| {
+                let sheet = match self.edit.as_ref() {
+                    Some(e) => e.host().sheets.get(sheet_index),
+                    None => self.sheets.get(sheet_index).and_then(|s| s.as_ref()),
+                }?;
+                nitro_xml_xlsx::edit::table_filter::header_button_at(sheet, at.row, at.col)
+            })
+        } else {
+            None
+        };
+        if let Some((table_id, table_col)) = table_hit {
+            return self.table_menu(bytes, sheet_index, table_id, table_col);
+        }
         let host = self.edit.as_ref().map(|e| e.host());
         let sheet = match host {
             Some(h) => h.sheets.get(sheet_index),
@@ -1654,6 +2018,44 @@ impl XlsxState {
         }
     }
 
+    /// The filter menu payload of one column of table `table_id` (its header button): the sheet filter menu's, plus
+    /// `table` and `tableName`.
+    pub fn table_menu(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        table_id: u32,
+        col_id: u32,
+    ) -> Result<Value, String> {
+        // Without an edit session the file as opened is the model; with one, the host answers below.
+        if self.edit.is_none() {
+            self.materialise_full(bytes)?;
+            self.ensure_sheet_parsed(bytes, sheet_index)?;
+        }
+        let out_of_range = || format!("sheet index {} out of range", sheet_index);
+        match self.edit.as_ref().map(|e| e.host()) {
+            Some(h) => nitro_xml_xlsx::edit::table_filter::table_menu_json(
+                &h.workbook,
+                h.sheets.get(sheet_index).ok_or_else(out_of_range)?,
+                sheet_index,
+                Some(AllSheetsRef::Dense(&h.sheets)),
+                table_id,
+                col_id,
+            ),
+            None => nitro_xml_xlsx::edit::table_filter::table_menu_json(
+                &self.workbook,
+                self.sheets
+                    .get(sheet_index)
+                    .and_then(|s| s.as_ref())
+                    .ok_or_else(out_of_range)?,
+                sheet_index,
+                Some(AllSheetsRef::Sparse(&self.sheets)),
+                table_id,
+                col_id,
+            ),
+        }
+    }
+
     /// Custom Sort dialog start state for the current selection.
     pub fn sort_dialog(&mut self) -> Result<Value, String> {
         let target = self.selection_target();
@@ -1683,6 +2085,15 @@ impl XlsxState {
     /// `values`+`blank`, `custom`, or `clear`.
     pub fn view_filter(&mut self, bytes: &[u8], spec: &Value) -> Result<(), String> {
         use nitro_xml_xlsx::edit::filter::{commit_plan, plan_column_filter};
+        // As-opened on purpose: a read-only viewer that was never editable has no edit session, so the file
+        // as opened is its model. A viewer that was edited and then set read-only keeps its session (the host
+        // owns the grid and paints from it), so refuse rather than filter a copy that is not what is shown.
+        if self.edit.is_some() {
+            return Err(
+                "this document was edited in this session: filtering a read-only view is not available for it"
+                    .into(),
+            );
+        }
         self.materialise_full(bytes)?;
         let idx = self.active;
         self.ensure_sheet_parsed(bytes, idx)?;
@@ -1726,6 +2137,14 @@ impl XlsxState {
     ) -> Result<Option<Value>, String> {
         let r = parse_range(range).ok_or_else(|| format!("invalid range {}", range))?;
         let sheet = if let Some(host) = self.edit_host_grid() {
+            // Once editing, the copy also snapshots the block's formats, merges and validations, so a paste
+            // inside the workbook brings them (the text clipboard carries none).
+            let clip =
+                nitro_xml_xlsx::edit::paste_cells::capture_clip(host, sheet_index as u32, &r, cap)
+                    .map_err(|e| e.to_string())?;
+            if clip.is_some() {
+                return Ok(clip);
+            }
             host.sheets
                 .get(sheet_index)
                 .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?
@@ -1735,7 +2154,7 @@ impl XlsxState {
         };
         Ok(
             nitro_xml_xlsx::editor::cell_inputs_block(&self.workbook, sheet, &r, cap).map(
-                |rows| serde_json::json!({ "row": r.start.row, "col": r.start.col, "rows": rows }),
+                |rows| serde_json::json!({ "sheet": sheet_index, "row": r.start.row, "col": r.start.col, "rows": rows }),
             ),
         )
     }
@@ -1801,8 +2220,7 @@ impl XlsxState {
         &mut self,
         bytes: &[u8],
         address: &str,
-        formulas: bool,
-        formats: bool,
+        reads: RangeReads,
         cap: usize,
     ) -> Result<Value, String> {
         let (name, range) = split_sheet_address(address);
@@ -1813,15 +2231,7 @@ impl XlsxState {
                 .sheets
                 .get(sheet_index)
                 .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
-            return Self::finish_range(
-                &self.workbook,
-                sheet,
-                sheet_index,
-                range,
-                cap,
-                formulas,
-                formats,
-            );
+            return Self::finish_range(&self.workbook, sheet, sheet_index, range, cap, reads);
         }
         let (rows, cols) = clipped_dims(&r, cap);
         if self.lazy.is_some() {
@@ -1838,15 +2248,7 @@ impl XlsxState {
         let sheet = self.sheets[sheet_index]
             .as_ref()
             .ok_or("sheet not parsed")?;
-        Self::finish_range(
-            &self.workbook,
-            sheet,
-            sheet_index,
-            range,
-            cap,
-            formulas,
-            formats,
-        )
+        Self::finish_range(&self.workbook, sheet, sheet_index, range, cap, reads)
     }
 
     fn finish_range(
@@ -1855,10 +2257,14 @@ impl XlsxState {
         sheet_index: usize,
         range: &str,
         cap: usize,
-        formulas: bool,
-        formats: bool,
+        reads: RangeReads,
     ) -> Result<Value, String> {
-        let mut v = cell_range_json(workbook, sheet, range, cap, formulas, formats)?;
+        let RangeReads {
+            formulas,
+            formats,
+            styles,
+        } = reads;
+        let mut v = cell_range_json(workbook, sheet, range, cap, formulas, formats, styles)?;
         v["sheet"] = serde_json::json!(workbook.sheets[sheet_index].name);
         v["sheetIndex"] = serde_json::json!(sheet_index);
         Ok(v)
@@ -1901,6 +2307,16 @@ impl XlsxState {
         row: u32,
         col: u32,
     ) -> Result<Option<Value>, String> {
+        // With an edit session the host holds the current workbook, hyperlinks included: it
+        // answers, and a sheet it lacks is an error (never the file as opened).
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {sheet_index} out of range"))?;
+            return Ok(hyperlink_at(&host.workbook, sheet, sheet_index, row, col));
+        }
         self.materialise_full(bytes)?;
         let workbook = &self.workbook;
         let sheet = self
@@ -1917,6 +2333,17 @@ impl XlsxState {
         query: &str,
         opts: SearchOptions,
     ) -> Result<Value, String> {
+        // With an edit session the host holds the current cells: `materialise_full` re-parses the
+        // file as opened, so Find would miss typed or filled text and still find deleted text.
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            return Ok(search_sheets(
+                &host.workbook,
+                AllSheetsRef::Dense(&host.sheets),
+                query,
+                opts,
+            ));
+        }
         self.materialise_full(bytes)?;
         Ok(search_workbook(&self.workbook, &self.sheets, query, opts))
     }
@@ -2014,6 +2441,13 @@ pub fn process_frame(handle: &mut crate::handle::Handle) {
         }
     }
     handle.events.drain();
+    if handle
+        .xlsx
+        .as_mut()
+        .is_some_and(|xlsx| std::mem::take(&mut xlsx.edit_text_moved))
+    {
+        handle.shell.dirty_ui = true;
+    }
     if let Some(ref mut xlsx) = handle.xlsx {
         // Second+ frames: finish deferred SeekTail/SkipRows shell, then paint.
         // First openDocument frame paints without this (pending set during that paint).
@@ -2098,5 +2532,27 @@ mod tests {
         x.sheets[active] = None;
         x.lazy = None;
         assert!(x.set_host_scroll(None, Some(80.0)).is_err());
+    }
+
+    #[test]
+    fn visible_plane_box_is_in_sheet_pixels_at_any_zoom() {
+        // Catches: the visible area for a new chart's placement left in screen pixels at a zoom other than 100%, so a chart
+        // inserted at 150% or 50% lands partly or wholly off screen.
+        let bytes: Arc<[u8]> =
+            Arc::from(&include_bytes!("../../../../demo/samples/sample.xlsx")[..]);
+        let (mut x, _) = XlsxState::open(bytes).unwrap();
+        x.viewport_w = 1200;
+        x.viewport_h = 800;
+        let (_, _, w100, h100) = x.visible_plane_box().unwrap();
+        x.set_zoom_pct(200.0);
+        let (left0, top0, w200, h200) = x.visible_plane_box().unwrap();
+        assert!(
+            w200 * 10 < w100 * 6 && h200 * 10 < h100 * 6,
+            "{w100}x{h100} at 100%, {w200}x{h200} at 200%"
+        );
+        x.scroll_x = 400;
+        x.scroll_y = 300;
+        let (left1, top1, _, _) = x.visible_plane_box().unwrap();
+        assert_eq!((left1 - left0, top1 - top0), (200, 150));
     }
 }

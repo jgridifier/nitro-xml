@@ -116,9 +116,10 @@ export async function runXlsxContextMenuChecks() {
 		const c4 = await cellPoint(page, 2, 3);
 		let m = await rightClick(c4);
 		check(!!m && m.role === 'menu' && m.label === 'Cell', `right-click on a cell: menu ${JSON.stringify(m)}`);
-		const want = ['Cut', 'Copy', 'Paste', 'Insert…', 'Delete…', 'Clear Contents', 'Sort', 'Filter', 'Insert Chart'];
+		const want = ['Cut', 'Copy', 'Paste', 'Paste Special…', 'Insert…', 'Delete…', 'Clear Contents', 'Filter', 'Sort', 'Insert Chart', 'Insert Note', 'Format Cells…', 'Pick From Drop-down List…', 'Define Name…', 'Link…'];
 		check(m && JSON.stringify(m.rows.map((r) => r.label)) === JSON.stringify(want), `cell menu rows: ${m && m.rows.map((r) => r.label)}`);
-		check(m && m.rows.every((r) => !r.disabled), `cell menu has a disabled row: ${m && JSON.stringify(m.rows.filter((r) => r.disabled))}`);
+		// Paste Special… waits for copied cells, as Excel's does for its clipboard.
+		check(m && m.rows.every((r) => !r.disabled || r.label === 'Paste Special…'), `cell menu has a disabled row: ${m && JSON.stringify(m.rows.filter((r) => r.disabled))}`);
 		check((await selection(page)) === 'C4', `right-click outside the selection did not select C4: ${await selection(page)}`);
 		check(m && m.focusRow === 'Cut', `focus is not on the first row: ${m && m.focusRow}`);
 		await page.keyboard.press('Escape');
@@ -161,7 +162,7 @@ export async function runXlsxContextMenuChecks() {
 		await page.keyboard.press('ArrowDown');
 		check(await until(page, async () => (await menuState(page)).focusRow === 'Copy'), 'ArrowDown did not move focus to Copy');
 		await page.keyboard.press('End');
-		check(await until(page, async () => (await menuState(page)).focusRow === 'Insert Chart'), 'End did not move focus to the last row');
+		check(await until(page, async () => (await menuState(page)).focusRow === 'Link…'), 'End did not move focus to the last row');
 		await page.keyboard.press('Escape');
 		check(await menuGone(page) && (await until(page, () => gridFocused(page))), 'Escape after Shift+F10 did not close the menu and refocus the grid');
 		await page.keyboard.press('ContextMenu');
@@ -229,6 +230,28 @@ export async function runXlsxContextMenuChecks() {
 			[...sr.querySelectorAll('.nx-cs-dlg button')].find((b) => b.textContent === 'OK').click();
 		});
 		check(await until(page, async () => (await headerSize(page, 'col', 1)) > wBefore + 40), 'Column Width 30 did not widen column B');
+
+		// ---- contextmenu="browser": the host keeps the browser's own menu (#557) ----
+		// Catches: a host that asked for the browser's menu still getting ours, or the browser's being suppressed.
+		await page.evaluate(() => {
+			window.__ctxPrevented = [];
+			window.addEventListener('contextmenu', (e) => window.__ctxPrevented.push(e.defaultPrevented));
+			document.querySelector('nitro-xlsx').setAttribute('contextmenu', 'browser');
+		});
+		await page.mouse.click(c4.x, c4.y, { button: 'right' });
+		await page.waitForTimeout(400);
+		check(!(await menuState(page)), 'contextmenu="browser": a right-click still opened our menu');
+		check(JSON.stringify(await page.evaluate(() => window.__ctxPrevented)) === '[false]', `contextmenu="browser": the browser's menu was suppressed: ${JSON.stringify(await page.evaluate(() => window.__ctxPrevented))}`);
+		await page.keyboard.press('Escape');
+		await page.mouse.click(c4.x, c4.y);
+		await page.keyboard.press('Shift+F10');
+		await page.waitForTimeout(400);
+		check(!(await menuState(page)), 'contextmenu="browser": Shift+F10 still opened our menu');
+		await page.keyboard.press('Escape');
+		await page.evaluate(() => document.querySelector('nitro-xlsx').removeAttribute('contextmenu'));
+		m = await rightClick(c4);
+		check(!!m && m.label === 'Cell', `removing contextmenu="browser" did not bring our menu back: ${JSON.stringify(m)}`);
+		await page.keyboard.press('Escape');
 		await page.close();
 
 		// ---- a refused clipboard read says so ----

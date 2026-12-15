@@ -78,7 +78,7 @@ self._pendingEditorChrome = msg.readonly === false ? 1 : 0;
 handle.holdRepair(msg.readonly === false);
 // `er` is owed to an editable open even if another op unlocks the chrome first.
 self._erOwed = self._pendingEditorChrome;
-self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false});
+self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false,ep:handle.editPosition()});
 break;
 }
 case "events": {

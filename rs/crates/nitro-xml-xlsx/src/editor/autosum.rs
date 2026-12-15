@@ -78,6 +78,48 @@ fn span(r: &CellRange) -> String {
     }
 }
 
+/// What AutoSum on one cell opens for editing (Excel shows the formula; Enter commits it).
+pub struct EditProposal {
+    pub text: String,
+    /// The guessed range: its byte span in `text` and the cells, pointed at so a click or arrow
+    /// replaces it. `None` when there is nothing to add up and the call is left empty.
+    pub pointed: Option<((usize, usize), CellRange)>,
+    /// Caret for the empty call: between the parentheses.
+    pub caret: usize,
+}
+
+/// The edit AutoSum opens on a single selected cell; `None` for another command or a selection of
+/// several cells, which AutoSum writes straight away ([`autosum_op`]).
+pub fn edit_proposal(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<EditProposal> {
+    let func = function_for(id)?;
+    let a = CellAddress {
+        row: target.row,
+        col: target.col,
+    };
+    let sel = parse_range(&target.range).unwrap_or(CellRange { start: a, end: a });
+    if sel.start != sel.end {
+        return None;
+    }
+    let open = func.len() + 2;
+    Some(
+        match guess_range(host, target.sheet, target.row, target.col) {
+            Some(range) => {
+                let reference = span(&range);
+                EditProposal {
+                    text: format!("={func}({reference})"),
+                    pointed: Some(((open, open + reference.len()), range)),
+                    caret: open + reference.len(),
+                }
+            }
+            None => EditProposal {
+                text: format!("={func}()"),
+                pointed: None,
+                caret: open,
+            },
+        },
+    )
+}
+
 pub fn autosum_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
     let Some(func) = function_for(id) else {
         return MappedCommand::Unmapped;

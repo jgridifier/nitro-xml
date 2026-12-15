@@ -16,6 +16,7 @@
  * candidate window opens next to the text being edited.
  */
 import { applyChromePatch } from "./chrome-patch.js";
+import { PASTE_MODES, pasteBlock } from "./xlsx-paste-modes.js";
 
 const STYLE =
   ".nxp{position:absolute;z-index:6;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;" +
@@ -174,6 +175,8 @@ export function attach(el) {
     const openAtPoint = (e) => {
       tr("loader.dblclick", { editable: editable(), button: e.button, detail: e.detail });
       if (!editable() || e.button !== 0) return;
+      // A double-click on the fill handle fills down to the end of the data beside the selection; it does not edit.
+      if (el._nxFill && el._nxFill.dblclick(e)) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
       const onCell = sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-c") || n.classList.contains("xg-tx"));
       // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously (and not at all
@@ -237,6 +240,11 @@ export function attach(el) {
     // search box and moves focus into that hidden input (focus falls to <body>), so cancel it here, synchronously.
     // The engine still gets the key: preventDefault does not stop the shell's listener.
     if (el.localName === "nitro-xlsx" && CMD_KEY(e) && /^[zy]$/i.test(e.key)) e.preventDefault();
+    // Hide / Unhide Rows and Columns (Ctrl+9, Ctrl+0 and with Shift), the border chords (Ctrl+Shift+&, Ctrl+Shift+_) and
+    // Format Cells on the Font tab (Ctrl+Shift+F, Ctrl+Shift+P) and the formula bar toggle (Ctrl+Shift+U) are matched asynchronously like the keys above, so the
+    // browser's own meaning (Ctrl+9 last tab, Ctrl+0 zoom reset, ...) is cancelled here. A key the browser keeps for
+    // itself (Firefox's Ctrl+Shift+P private window) never reaches the page, and nothing can cancel that one.
+    if (el.localName === "nitro-xlsx" && CMD_KEY(e) && (/^[90()&_]$/.test(e.key) || (e.shiftKey && /^[fpu]$/i.test(e.key)))) e.preventDefault();
     if (CMD_KEY(e) && (e.key === "x" || e.key === "X")) cutKeyAt = performance.now();
     // A textarea with nothing selected may fire no copy / cut event, so the shape clipboard keys are taken here.
     if (CMD_KEY(e) && !e.shiftKey && /^[cx]$/i.test(e.key) && editable() && shapeSelected()) {
@@ -318,10 +326,16 @@ export function attach(el) {
   let lastCopy = ""; // fallback for ribbon Paste when the browser denies clipboard reads
   // xlsx: input texts (formulas included) of the last in-app copy, so pasting it back keeps formulas.
   let lastCells = null;
+  el._nxpHoldsCells = () => !!lastCells;
+  // Copy Formatting (Format Painter) was used after the last copy: Ctrl+Shift+V paints that, not the copied cells' formats.
+  let painterNewer = false;
   /** Remember what a copy put on the clipboard (Ctrl+C via the shortcut table, copy event, ribbon, menu). */
   const rememberCopy = (r) => {
     if (r && r.c != null) lastCopy = r.c;
     lastCells = (r && r.cells) || null;
+    painterNewer = false;
+    dropPaste(); // a new copy ends the Paste Options of the paste before it
+    dropCut(false); // a new copy ends a pending cut (cutCells marks its own after copying)
     return r;
   };
   const copyOut = async () => {
@@ -338,19 +352,8 @@ export function attach(el) {
     const tab = (ui.tabs || []).find((t) => t.active);
     return { rg: rangeOf(ui.selection), sheet: tab ? tab.index : 0 };
   };
-  /** One undoable setCellBlock for a grid of cell input texts. */
-  const writeBlock = async (sheet, row, col, rows, from) => {
-    const d = el.document;
-    if (!d || !d.applyEdit) return;
-    let last;
-    try {
-      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
-    } catch (e) {
-      // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
-      if (!(e && e.code === "pivot_cell_read_only")) throw e;
-      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
-      return;
-    }
+  /** The chrome patch an engine command answered with, applied the way a handled key's is (undo state, formula bar). */
+  const adoptPatch = (last) => {
     let patch = null;
     try {
       patch = last && JSON.parse(last);
@@ -360,15 +363,131 @@ export function attach(el) {
     if (patch && el._ch) applyChromePatch(el._ch, patch);
     el._tick();
   };
-  /** Cut: copy the selection, then clear it in a single undo step (Ctrl+X, ribbon Cut, context menu). */
+  /** One undoable setCellBlock for a grid of cell input texts. True when written; false when refused (and said so). */
+  const writeBlock = async (sheet, row, col, rows, from, withNotes) => {
+    const d = el.document;
+    if (!d || !d.applyEdit) return false;
+    let last;
+    try {
+      // A plain paste of a copy brings the copied cells' notes; the paste options (Values, Formulas, ...) do not.
+      const fromSheet = withNotes && from ? from.sheet : undefined;
+      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col, fromSheet }));
+    } catch (e) {
+      // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
+      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
+      return false;
+    }
+    adoptPatch(last);
+    return true;
+  };
+  /** A refusal of a paste or a move: nothing changed; the engine's own message says why (a box, and the `error` event). */
+  const refused = async (e, title) => {
+    if (e && e.code === "pivot_cell_read_only") return void (await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e));
+    const { showRefusal } = await import("./xlsx-clip-ui.js");
+    const message = String((e && e.message) || e).replace(/^rolled back `[^`]+`: /, "");
+    await showRefusal(el, Object.assign(new Error(message), { code: e && e.code }), title);
+  };
+  /** Whether the copy carries the in-workbook snapshot (formats, merges, validations) that `pasteCells` writes. */
+  const hasClip = (cells) => !!cells && Array.isArray(cells.styles);
+  /**
+   * One undoable `pasteCells`: the in-workbook copy `clip` written at `row`, `col` (mode `all` or `formats`). `fill` is the
+   * selection's size: the engine fills it with copies of the block when it is a whole multiple of it (Excel's tiling).
+   */
+  const pasteClip = async (clip, mode, sheet, row, col, fill) => {
+    const d = el.document;
+    if (!d || !d.applyEdit) return false;
+    let last;
+    try {
+      last = await d.applyEdit(JSON.stringify({ command: "pasteCells", sheet, row, col, mode, clip, fill }));
+    } catch (e) {
+      // A refused paste changed nothing; any failure of this command is the engine's answer, never swallowed.
+      await refused(e, "Paste");
+      return false;
+    }
+    adoptPatch(last);
+    return true;
+  };
+  /** The cells a Cut marked (sheet, range and the clipboard text it put out), moved by the next Paste of that text. */
+  let pendingCut = null;
+  // The clipboard text of a cut that was cancelled (Escape, an edit): Excel's Paste is unavailable for it, so pasting it does nothing.
+  let cancelledCut = null;
+  const touchCut = () => void checkCut();
+  /** Ends the pending cut: the outline goes; `cancelled` also makes a paste of its text a no-op. */
+  const dropCut = (cancelled) => {
+    if (cancelled && pendingCut) cancelledCut = pendingCut.text;
+    else if (!cancelled) cancelledCut = null;
+    if (el._d && el._d._mutationTouches) el._d._mutationTouches.delete(touchCut);
+    if (!pendingCut) return;
+    pendingCut = null;
+    el._nxCut = null;
+    el._nxGridSel && el._nxGridSel.repaint && el._nxGridSel.repaint();
+  };
+  /** Where the undo history is (the engine's `editPosition`), as the unsaved-changes tracker reads it. */
+  const editPos = async () => {
+    const d = el._d;
+    if (!d || !d._worker || !d._request) return null;
+    const msg = await d._request("edit-pos", () => d._worker.postMessage({ type: "edit-pos" }));
+    if (!msg || typeof msg.ep !== "number") throw new Error("cut: the worker sent no edit position");
+    return msg.ep;
+  };
+  /** Any edit made since the cut (typing, Delete, any engine edit) cancels it, as in Excel. */
+  const checkCut = async () => {
+    const cut = pendingCut;
+    if (!cut) return;
+    try {
+      const ep = await editPos();
+      if (pendingCut === cut && ep !== null && ep !== cut.ep) dropCut(true);
+    } catch (e) {
+      el._emitError(e);
+    }
+  };
+  listen(sr, "keydown", (e) => {
+    if (e.key === "Escape" && pendingCut && !editingCell()) dropCut(true);
+  }, true);
+  const colName = (c) => {
+    let s = "";
+    for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+    return s;
+  };
+  const a1 = (r, c) => colName(c) + (r + 1);
+  /** The engine's `moveCells` (one undo step): `rg` of `sheet` lands with its top-left cell on `row`, `col` of `toSheet`. True when moved; a refusal changed nothing and is said (the engine's own message). */
+  const moveEngine = async (sheet, rg, toSheet, row, col, title = "Move") => {
+    const d = el.document;
+    if (!d || !d.applyEdit) return false;
+    let last;
+    try {
+      last = await d.applyEdit(JSON.stringify({ command: "moveCells", sheet, toSheet, range: `${a1(rg.r0, rg.c0)}:${a1(rg.r1, rg.c1)}`, row, col }));
+    } catch (e) {
+      // Whatever the engine refuses (a PivotTable, a merge, a comment, ...) is its answer: shown, never swallowed.
+      await refused(e, title);
+      return false;
+    }
+    adoptPatch(last);
+    return true;
+  };
+  /** Paste of a cut: ONE engine move (undo step) that takes the cells, and every reference to them, to the target. */
+  const moveBlock = async (cut, toSheet, row, col) => {
+    const { rg } = cut;
+    // Pasting a cut onto itself does nothing (and is not an edit).
+    if (cut.sheet === toSheet && rg.r0 === row && rg.c0 === col) return void dropCut(false);
+    // A refused move changed nothing: the cut stays pending.
+    if (!(await moveEngine(cut.sheet, rg, toSheet, row, col, "Paste"))) return;
+    dropCut(false);
+    lastCells = lastCells && { ...lastCells, cut: true }; // a second Paste writes the cells as they are
+  };
+  /** Cut: copy the selection and mark it; the cells leave when the text is pasted (Ctrl+X, ribbon Cut, context menu). */
   const cutCells = () =>
     enqueue(async () => {
-      // Both requests go out before any later click is flushed, so the cleared cells are the ones cut.
+      // Both requests go out before any later click is flushed, so the cells marked are the ones cut.
       const [, { rg, sheet }] = await Promise.all([copyOut(), sel()]);
       if (!rg || (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > 100000) return;
-      const rows = Array.from({ length: rg.r1 - rg.r0 + 1 }, () => Array(rg.c1 - rg.c0 + 1).fill(""));
-      await writeBlock(sheet, rg.r0, rg.c0, rows);
-      lastCells = lastCells && { ...lastCells, cut: true }; // a moved formula keeps its references
+      pendingCut = { sheet, rg, text: lastCopy, ep: await editPos() };
+      cancelledCut = null;
+      el._nxCut = { sheet, rg };
+      el._nxGridSel && el._nxGridSel.repaint && el._nxGridSel.repaint();
+      // Every reply that may have edited the document re-checks the cut (the unsaved-changes tracker's hook).
+      if (el._d && el._d._mutationTouches) el._d._mutationTouches.add(touchCut);
     });
   // PowerPoint: with a shape selected (not text editing) the clipboard keys run the ribbon's
   // Copy / Cut / Paste commands on the shapes; while text is edited they act on the text.
@@ -417,29 +536,177 @@ export function attach(el) {
     const viaKey = performance.now() - cutKeyAt < 400; // Ctrl+X already reached the keydown path
     void copyOut().then(() => !viaKey && sendKeys(["Delete"]));
   });
+  /** An image pasted onto the slide (not into text): one picture insert, in order with the keys before it. */
+  const pasteImage = (file) =>
+    enqueue(async () => {
+      try {
+        await (await import("./pptx-picture.js")).insertImageFiles(el, [file]);
+      } catch (err) {
+        el._fail ? el._fail(err) : el._emitError(err);
+      }
+    });
+  // Dropped image files go on the slide at the drop point (the listeners must exist before the first drag).
+  if (isPptx) void import("./pptx-picture.js").then((m) => m.attachDrop(el, listeners.signal, editable)).catch((err) => el._emitError(err));
   listen(ta, "paste", (e) => {
     if (!editable()) return;
     e.preventDefault();
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || (isXlsx ? lastCopy : "");
+    // An image on the clipboard wins over text, unless the text is a shape copied in this deck (those paste as shapes).
+    if (isPptx && !editingText()) {
+      const items = e.clipboardData && e.clipboardData.items;
+      const img = items && [...items].find((i) => i.kind === "file" && i.type.startsWith("image/"));
+      if (img && !(shapeText && text === shapeText)) return void pasteImage(img.getAsFile());
+    }
     // Shapes copied in this deck paste as shapes (the system clipboard only carries their text).
     if (isPptx && !editingText() && (!text || inDeckClip(text))) return void shapeCmd("home.paste");
     if (isPptx && !editingText()) return void pasteExternal(text);
     if (text || (isXlsx && lastCells)) void pasteText(text);
   });
   // Text paste (docx, pptx, a cell being edited) dispatches at once like typed text; only xlsx's range paste waits (clipboard / selection reads).
-  const pasteText = (text) => {
+  // ---- Excel's Paste Options: the paste into cells that the floating button can re-do as another paste ----
+  /** The last paste into cells: where it went and what it was made from. `ep` is where the undo history was after it. */
+  let lastPaste = null;
+  const touchPaste = () => void checkPaste();
+  /** The paste is over for the Paste Options: the button goes (an edit, a new copy, Escape). */
+  const dropPaste = () => {
+    if (el._d && el._d._mutationTouches) el._d._mutationTouches.delete(touchPaste);
+    if (!lastPaste) return;
+    lastPaste = null;
+    void import("./xlsx-clip-ui.js").then((m) => m.hidePasteOptions(el)).catch(report);
+  };
+  /** Any edit made since the paste (typing, Delete, any engine edit, Undo) ends its options. */
+  const checkPaste = async () => {
+    const paste = lastPaste;
+    if (!paste) return;
+    try {
+      const ep = await editPos();
+      if (lastPaste === paste && ep !== null && ep !== paste.ep) dropPaste();
+    } catch (e) {
+      el._emitError(e);
+    }
+  };
+  const refusal = (code, message) => Object.assign(new Error(message), { code });
+  /**
+   * One paste of `text` (the clipboard's text) at `row`, `col`: `all` (Excel's Paste: the copied cells with their formats,
+   * merges and validations when this workbook made the copy, else the text), `values`, `formulas`, `transpose` or `formats`.
+   * Resolves to what was written, or null when nothing was (a move of a cut, a refusal that was said).
+   */
+  /** Copies of an `h` by `w` block that fill a selection of `fill.rows` by `fill.cols`: as many as fit whole, else one (the engine's rule). */
+  const tilesOf = (fill, h, w) => (fill && fill.rows % h === 0 && fill.cols % w === 0 ? { down: fill.rows / h, across: fill.cols / w } : { down: 1, across: 1 });
+  const tileGrid = (rows, t) => {
+    const out = [];
+    for (let i = 0; i < t.down; i++) for (const r of rows) out.push(Array.from({ length: t.across }, () => r).flat());
+    return out;
+  };
+  const pasteInto = async (mode, text, sheet, row, col, fill) => {
+    const ours = !!lastCells && text === lastCopy;
+    const clip = ours && hasClip(lastCells) && !lastCells.cut ? lastCells : null;
+    if (mode === "formats") {
+      if (!clip) throw refusal("paste_formatting_nothing_copied", "Copy cells in this workbook first, then use Paste Formatting.");
+      const t = tilesOf(fill, clip.rows.length, clip.rows[0].length);
+      if (!(await pasteClip(clip, "formats", sheet, row, col, fill))) return null;
+      return { sheet, row, col, h: clip.rows.length * t.down, w: clip.rows[0].length * t.across, text, ours, clipped: true, mode, fill, tiled: t.down * t.across > 1 };
+    }
+    if (mode === "all") {
+      // The clipboard still holds our own copy: paste its formulas (relative references shift with the move) instead of the displayed text.
+      if (ours && pendingCut && pendingCut.text === text) {
+        await moveBlock(pendingCut, sheet, row, col);
+        return null; // a move of the cut cells: Excel offers no Paste Options for it
+      }
+      let rows;
+      let t = { down: 1, across: 1 };
+      if (clip) {
+        t = tilesOf(fill, clip.rows.length, clip.rows[0].length);
+        if (!(await pasteClip(clip, "all", sheet, row, col, fill))) return null;
+        rows = tileGrid(clip.rows, t);
+      } else {
+        rows = ours ? lastCells.rows : parseTsv(text);
+        if (!(await writeBlock(sheet, row, col, rows, ours && !lastCells.cut ? lastCells : null, true))) return null;
+      }
+      return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
+    }
+    // Values, Formulas, Transpose: one block write, never a move of a pending cut.
+    const block = pasteBlock(mode, { text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
+    // Values of cells copied here fill a larger selection the same way the cells do (formulas and Transpose do not tile).
+    const t = mode === "values" && clip ? tilesOf(fill, block.rows.length, Math.max(1, ...block.rows.map((r) => r.length))) : { down: 1, across: 1 };
+    const rows = t.down * t.across > 1 ? tileGrid(block.rows, t) : block.rows;
+    if (!(await writeBlock(sheet, row, col, rows, block.from && !block.from.cut ? block.from : null))) return null;
+    return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
+  };
+  /**
+   * The options a paste can be re-done as: all five for cells copied here, the ones that make sense for text from
+   * elsewhere. A paste that filled a larger selection offers the ones that fill it too (Formulas and Transpose do not).
+   */
+  const modesOf = (p) => (p.tiled ? ["all", "values", "formats"] : p.ours ? (hasClip(lastCells) ? ["all", "values", "formulas", "transpose", "formats"] : ["all", "values", "formulas", "transpose"]) : ["all", "transpose"]);
+  const infoOf = (p) => ({ range: { r0: p.row, c0: p.col, r1: p.row + p.h - 1, c1: p.col + p.w - 1 }, mode: p.mode, modes: modesOf(p) });
+  /** A paste was made: remember it for the Paste Options and show the button. */
+  const afterPaste = async (paste) => {
+    paste.ep = await editPos();
+    lastPaste = paste;
+    if (el._d && el._d._mutationTouches) el._d._mutationTouches.add(touchPaste);
+    (await import("./xlsx-clip-ui.js")).showPasteOptions(el, infoOf(paste), repaste);
+  };
+  /**
+   * Paste Options' choice: the paste is taken back and the chosen one made in its place, so the two are never both on the
+   * undo stack (one Undo returns to before the first paste). A choice that is refused leaves the first paste as it was.
+   */
+  const repaste = (mode) =>
+    new Promise((resolve, reject) => {
+      void enqueue(async () => {
+        try {
+          const paste = lastPaste;
+          if (!paste || (await editPos()) !== paste.ep) return void resolve(null);
+          // What would be refused before anything changes is refused now (Transpose of formulas), so no undo is needed.
+          if (mode === "formulas" || mode === "values" || mode === "transpose") pasteBlock(mode, { text: paste.text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
+          await el.shellAction("cmd", "edit.undo");
+          let next = null;
+          let refusedBy = null;
+          try {
+            next = await pasteInto(mode, paste.text, paste.sheet, paste.row, paste.col, paste.fill);
+          } catch (e) {
+            refusedBy = e;
+          }
+          // Refused (nothing was written): the undone paste comes back.
+          if (!next) await el.shellAction("cmd", "edit.redo");
+          // The undo and the new paste were edits: the paste now on the sheet (the chosen one, or the first again) is the one the button belongs to.
+          const now = next || paste;
+          now.ep = await editPos();
+          lastPaste = now;
+          if (el._d && el._d._mutationTouches) el._d._mutationTouches.add(touchPaste);
+          if (refusedBy) {
+            if (!/^paste_/.test(refusedBy.code || "")) throw refusedBy;
+            await refused(refusedBy, "Paste Options");
+          }
+          resolve(infoOf(now));
+        } catch (e) {
+          if (e && /^paste_/.test(e.code || "")) {
+            await refused(e, "Paste Options").catch(report);
+            return void resolve(null);
+          }
+          reject(e);
+        }
+      });
+    });
+  const pasteText = (text, mode) => {
     if (isXlsx && !editingCell()) {
       return enqueue(async () => {
         const { rg, sheet } = await sel();
         if (!rg) return;
-        // The clipboard still holds our own copy: paste its formulas (relative references shift
-        // with the move) instead of the displayed text.
-        if (lastCells && text === lastCopy) {
-          await writeBlock(sheet, rg.r0, rg.c0, lastCells.rows, lastCells.cut ? null : lastCells);
-          return;
+        await checkCut(); // an edit since the cut cancels it
+        if (cancelledCut !== null && text === cancelledCut) return; // the cancelled cut has nothing left to paste
+        let paste;
+        try {
+          // A selection of several cells is filled with copies of the block when it is a whole multiple of it (within what a copy holds).
+          const cells = (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1);
+          const fill = cells > 1 && cells <= 100000 ? { rows: rg.r1 - rg.r0 + 1, cols: rg.c1 - rg.c0 + 1 } : undefined;
+          paste = await pasteInto(mode || "all", text, sheet, rg.r0, rg.c0, fill);
+        } catch (err) {
+          // A refusal is an answer: nothing was written.
+          if (err && err.code === "paste_formatting_nothing_copied") return void (await refused(err, "Paste Formatting"));
+          if (err && /^paste_/.test(err.code || "")) return void pasteFail(err);
+          throw err;
         }
-        await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));
-        return;
+        if (paste) await afterPaste(paste);
       });
     }
     const job = isXlsx ? () => pasteCellEdit(text) : el.localName === "nitro-docx" ? () => pasteDocx(text) : () => pastePptx(text);
@@ -495,11 +762,35 @@ export function attach(el) {
   };
   el._nxpPaste = pasteText;
   if (isXlsx) {
+    // Drag-move (xlsx-drag-move.js): the same engine writes a cut-paste and a paste make, one undo step each.
+    el._nxClip = {
+      /** `moveCells`: true when moved, false when refused (said). */
+      move: moveEngine,
+      /** Ctrl+drag: the selected cells copied to `row`, `col` as `pasteCells` (true when written, false when refused and said). */
+      copyTo: async (row, col) => {
+        el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+        const r = await el._d.shellAction("copy", "");
+        const clip = r && r.cells;
+        if (!hasClip(clip)) {
+          await refused(refusal("drag_copy_unsupported", "These cells cannot be copied by dragging yet (an array formula is in them, or there are too many). Use Copy and Paste."), "Copy");
+          return false;
+        }
+        return pasteClip(clip, "all", clip.sheet, row, col);
+      },
+    };
+  }
+  if (isXlsx) {
     // Ribbon / embedded toolbar Cut and Paste arrive as shellAction("cmd", id); they need the browser clipboard.
     const shell = el.shellAction.bind(el);
     el.shellAction = async (op, arg) => {
       if (op === "cmd" && arg === "home.cut") return void (await cutCells());
-      if (op === "cmd" && arg === "home.paste") {
+      // Ctrl+C, the ribbon and the menu's Copy arrive as the command: the same copy op, so the cells (formats, merges) are remembered for Paste.
+      if (op === "cmd" && arg === "home.copy") return shell("copy", "").then(rememberCopy);
+      if (op === "cmd" && (arg === "home.format-copy" || arg === "home.format-painter")) painterNewer = true;
+      // Paste Formatting (Home > Paste, and Ctrl+Shift+V while the copied cells are the newest copy): formats only, one undo step.
+      // Ctrl+Shift+V after Copy Formatting (Format Painter) still paints what the painter holds.
+      const pasteFormats = arg === "home.paste-formatting" || (arg === "home.format-paste" && !painterNewer && hasClip(lastCells));
+      if (op === "cmd" && (arg === "home.paste" || PASTE_MODES[arg] || pasteFormats)) {
         let text = "";
         try {
           text = await navigator.clipboard.readText();
@@ -507,9 +798,19 @@ export function attach(el) {
           // Denied or unsupported: the last in-app copy still pastes; with none, say so instead of pasting nothing.
           if (!lastCopy) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
         }
-        return void (await pasteText(text || lastCopy));
+        return void (await pasteText(text || lastCopy, pasteFormats ? "formats" : PASTE_MODES[arg]));
       }
-      const r = await shell(op, arg);
+      let r;
+      try {
+        r = await shell(op, arg);
+      } catch (err) {
+        // A refused Font box value or Fill with nothing to copy: say why in a message box, and still raise the error.
+        if (op === "cmd" && err && typeof err.code === "string") {
+          const { HOME_REFUSALS, showHomeRefusal } = await import("./xlsx-refusal.js");
+          if (HOME_REFUSALS.has(err.code)) void showHomeRefusal(el, err);
+        }
+        throw err;
+      }
       return op === "copy" ? rememberCopy(r) : r;
     };
   }
@@ -540,6 +841,7 @@ export function attach(el) {
   el._detachInput = () => {
     listeners.abort(); st.remove(); ta.remove();
     el.shellAction = originalAction;
-    el._nxp = 0; el._nxpTa = null; el._nxpPaste = null;
+    el._nxp = 0; el._nxpTa = null; el._nxpPaste = null; el._nxpHoldsCells = null; el._nxClip = null;
+    dropPaste();
   };
 }

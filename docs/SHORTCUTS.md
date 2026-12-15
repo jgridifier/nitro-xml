@@ -8,6 +8,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | --- | --- | --- | --- |
 | docx, pptx | Shift+F10, ContextMenu | (shell) context-menu | Open the context menu |
 | xlsx | Shift+F10, ContextMenu | (shell) context-menu | Open the context menu |
+| xlsx | Mod+Shift+U | (shell) formula-expand | Expand or collapse the formula bar |
 | docx, pptx | Mod+/, F1 | (shell) help | Keyboard shortcuts |
 | xlsx | Mod+/, F1 | (shell) help | Keyboard shortcuts |
 | docx, pptx | F10, Alt | (shell) keytips | Show KeyTips |
@@ -23,6 +24,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+:, Mod+Shift+; | edit.insert-time | Insert the current time |
 | docx, pptx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
 | xlsx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
+| xlsx | F4 | edit.repeat | Repeat the last action, or cycle a reference in a formula |
 | xlsx | Mod+  | edit.select-column | Select the entire column |
 | xlsx | Shift+  | edit.select-row | Select the entire row |
 | docx, pptx | Mod+Z | edit.undo | Undo |
@@ -36,15 +38,31 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx, pptx | Mod+S | file.save | Save |
 | xlsx | Mod+S | file.save | Save |
 | xlsx | Mod+1 | format.cells | Format Cells |
+| xlsx | Mod+Shift+F, Mod+Shift+P | format.cells-font | Format Cells, Font tab |
+| xlsx | Mod+0 | format.hide-columns | Hide the selected columns |
+| xlsx | Mod+9 | format.hide-rows | Hide the selected rows |
+| xlsx | Mod+Shift+), Mod+Shift+code:Digit0 | format.unhide-columns | Unhide the hidden columns in the selection |
+| xlsx | Mod+Shift+(, Mod+Shift+code:Digit9 | format.unhide-rows | Unhide the hidden rows in the selection |
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
+| xlsx | Alt+Shift+F10 | formulas.error-menu | Error Checking Menu |
+| xlsx | Shift+F3 | formulas.insert-function | Insert Function |
+| xlsx | Mod+F3 | formulas.name-manager | Name Manager |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |
+| xlsx | Mod+] | formulas.trace-dependents | Trace Dependents |
+| xlsx | Mod+[ | formulas.trace-precedents | Trace Precedents |
 | docx | Mod+E | home.align-center | Center |
+| pptx | Mod+E | home.align-center | Center |
 | docx | Mod+J | home.align-justify | Justify |
+| pptx | Mod+J | home.align-justify | Justify |
 | docx | Mod+L | home.align-left | Align Left |
+| pptx | Mod+L | home.align-left | Align Left |
 | docx | Mod+R | home.align-right | Align Right |
+| pptx | Mod+R | home.align-right | Align Right |
 | xlsx | Alt+= | home.autosum | AutoSum |
 | docx, pptx | Mod+B | home.bold | Bold |
 | xlsx | Mod+B, Mod+2 | home.bold | Bold |
+| xlsx | Mod+Shift+_, Mod+Shift+code:Minus | home.border-none | Remove borders |
+| xlsx | Mod+Shift+&, Mod+Shift+code:Digit7 | home.border-outside | Outline border |
 | docx | Mod+Shift+L | home.bullets | Bullets |
 | pptx | Mod+D | home.duplicate | Duplicate |
 | xlsx | Mod+D | home.fill-down | Fill Down |
@@ -64,6 +82,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+@, Mod+Shift+code:Digit2 | home.format-time | Time format |
 | xlsx | Mod+G, F5 | home.go-to | Go To |
 | pptx | Mod+G | home.group | Group |
+| pptx | Mod+Shift+>, Mod+Shift+., Mod+] | home.grow-font | Increase Font Size |
 | docx | Mod+M | home.indent | Increase Indent |
 | docx, pptx | Mod+I | home.italic | Italic |
 | xlsx | Mod+I, Mod+3 | home.italic | Italic |
@@ -75,14 +94,16 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx, pptx | Mod+H | home.replace | Replace |
 | xlsx | Mod+H | home.replace | Replace |
 | pptx | Mod+A | home.select-all | Select All |
+| pptx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |
 | xlsx | Mod+5 | home.strikethrough | Strikethrough |
 | docx, pptx | Mod+U | home.underline | Underline |
 | xlsx | Mod+U, Mod+4 | home.underline | Underline |
 | pptx | Mod+Shift+G | home.ungroup | Ungroup |
+| xlsx | Alt+F1 | insert.chart-column | Insert an embedded chart |
 | xlsx | Mod+K | insert.link | Insert link |
 | pptx | Mod+M | insert.slide | New Slide |
 | xlsx | Mod+T, Mod+L | insert.table | Create a table |
 | docx | Mod+Alt+M | review.new-comment | New comment |
-| xlsx | Shift+F2 | review.new-comment | New comment |
+| xlsx | Shift+F2 | review.new-note | New note |
 | xlsx | Mod+PageDown | sheet.next | Next sheet |
 | xlsx | Mod+PageUp | sheet.previous | Previous sheet |

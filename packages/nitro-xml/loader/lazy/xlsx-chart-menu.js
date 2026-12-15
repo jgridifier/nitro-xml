@@ -115,7 +115,7 @@ export function attach(el) {
   el.addEventListener(
     "contextmenu",
     (e) => {
-      if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editing()) return;
+      if (e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || !e.composedPath().includes(v) || inChrome(e) || editing()) return;
       // The selection layer sits above the drawings, so the target is never the chart: hit-test by its box.
       const onChart = [...sr.querySelectorAll(".xg-chart")].some((c) => {
         const r = c.getBoundingClientRect();
@@ -134,7 +134,7 @@ export function attach(el) {
     "keydown",
     (e) => {
       const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
-      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editing() || !selectedEl()) return;
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || inChrome(e) || editing() || !selectedEl()) return;
       if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
       e.preventDefault();
       e.stopImmediatePropagation();

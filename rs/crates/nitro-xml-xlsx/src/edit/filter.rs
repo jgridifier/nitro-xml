@@ -302,6 +302,27 @@ pub fn plan_column_filter(
         .auto_filter
         .as_ref()
         .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
+    plan_column_filter_on(
+        af,
+        workbook,
+        sheet,
+        sheet_index,
+        all_sheets,
+        col_id,
+        criteria,
+    )
+}
+
+/// [`plan_column_filter`] for any filter over `sheet`'s cells: the sheet's own, or a table's.
+pub fn plan_column_filter_on(
+    af: &AutoFilter,
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+    col_id: u32,
+    criteria: ColumnCriteria,
+) -> Result<FilterPlan, String> {
     let width = af.range.end.col.saturating_sub(af.range.start.col) + 1;
     if col_id >= width {
         return Err(format!("AutoFilter column {col_id} is outside the range"));
@@ -389,11 +410,17 @@ pub fn plan_reapply(
 
 /// Write a plan to its sheet.
 pub fn commit_plan(sheet: &mut ActiveWorksheet, plan: FilterPlan) {
+    let auto_filter = plan.auto_filter.clone();
+    commit_hidden_rows(sheet, plan);
+    sheet.auto_filter = Some(auto_filter);
+}
+
+/// Hide and show the data rows of a plan. The filter itself is the caller's to store (a table keeps its own).
+pub fn commit_hidden_rows(sheet: &mut ActiveWorksheet, plan: FilterPlan) {
     let first = plan.auto_filter.range.start.row.saturating_add(1);
     for (i, h) in plan.hidden.into_iter().enumerate() {
         set_row_hidden(sheet, first + i as u32, h);
     }
-    sheet.auto_filter = Some(plan.auto_filter);
 }
 
 /// The "N of M records found" pair for the status bar: visible and total data rows, when a
@@ -606,6 +633,18 @@ pub fn autofilter_menu_json(
         .auto_filter
         .as_ref()
         .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
+    autofilter_menu_json_on(af, workbook, sheet, sheet_index, all_sheets, col_id)
+}
+
+/// [`autofilter_menu_json`] for any filter over `sheet`'s cells: the sheet's own, or a table's.
+pub fn autofilter_menu_json_on(
+    af: &AutoFilter,
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+    col_id: u32,
+) -> Result<Value, String> {
     let width = af.range.end.col.saturating_sub(af.range.start.col) + 1;
     if col_id >= width {
         return Err(format!("AutoFilter column {col_id} is outside the range"));

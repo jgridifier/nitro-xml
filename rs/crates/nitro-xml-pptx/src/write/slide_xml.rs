@@ -15,7 +15,7 @@
 //! (`a:buChar` / `a:buAutoNum` / `a:buNone`) are written.
 //! Rich multi-run splits, autofit and notes parts are TODO(#85) / TODO(#86).
 //! An authored table (`table_authored`) is written as `p:graphicFrame` / `a:tbl`.
-//! A picture inserted this session (`image_png`) is a fresh `p:pic` whose
+//! A picture inserted this session (`image`) is a fresh `p:pic` whose
 //! `a:blip/@r:embed` is the id in `pic_rels`.
 
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,7 @@ use nitro_xml_opc::xml::ns;
 use nitro_xml_opc::xml::{parse_xml_str, Attr, Document, Element, Node};
 
 use crate::edit::host::{EditableElement, EditableSlide};
+use crate::edit::line_end::LineEnd;
 use crate::edit::shapes::{BulletInfoSnap, TextStyleSnap};
 
 use super::clones::CloneSources;
@@ -90,6 +91,7 @@ fn rewrite_document(
     pic_rels: &HashMap<String, String>,
     clones: &CloneSources,
 ) -> Result<(), String> {
+    apply_slide_show_flag(&mut doc.root, slide.hidden);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
@@ -210,6 +212,23 @@ fn rewrite_document(
         .extend(units.into_iter().map(Node::Element));
     sp_tree.children.extend(suffix);
     Ok(())
+}
+
+/// `p:sld/@show`: `0` hides the slide from the show. Only a difference from the part's own value is written, so a
+/// slide the user never hid or showed keeps its attribute bytes (`show="1"` stays, an absent one stays absent).
+fn apply_slide_show_flag(root: &mut Element, hidden: bool) {
+    if root.local != "sld" {
+        return;
+    }
+    let in_file = matches!(attr(root, "show"), Some(v) if matches!(v.trim().to_lowercase().as_str(), "0" | "false"));
+    if in_file == hidden {
+        return;
+    }
+    if hidden {
+        set_attr(root, "show", "0");
+    } else {
+        remove_attr(root, "show");
+    }
 }
 
 /// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
@@ -380,6 +399,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         retarget_placeholder(shape, ph);
     }
     apply_xfrm(shape, el);
+    apply_aspect_lock(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
     }
@@ -391,9 +411,15 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
             el.stroke_dash.as_deref(),
         );
     }
+    apply_line_ends(shape, el.head_end.as_ref(), el.tail_end.as_ref());
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
-    let text_changed = el.text.is_some() && el.text != el.orig_text;
+    // `text` is the loader's summary, where a paragraph break and an `a:br` both read `\n`; the typed text tells them apart.
+    let text_changed = el.text.is_some()
+        && (el.text != el.orig_text
+            || el.orig_stored_text.as_ref().is_some_and(|orig| {
+                *orig != crate::edit::shapes::stored_text_of(&el.text_segments)
+            }));
     // A shape with no package baseline (pasted, duplicated or inserted) is written whole, so the
     // typeface its runs carry goes with the style: the shape-level style does not hold it.
     let mut style = el.text_style.clone();
@@ -408,46 +434,193 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     let style_changed = style != el.orig_text_style;
     let authored = style.as_ref().is_some_and(style_authored);
-    if el.text_painted {
-        if text_changed {
-            write_text(shape, el)?;
+    // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
+    // that had no run yet gets its style once the text has created one.
+    let mut styled = false;
+    if style_changed && authored {
+        if let Some(style) = style.as_ref() {
+            styled = style_first_run(shape, style, el.orig_text_style.as_ref());
         }
-        if let Some(style) = el.text_style.as_ref() {
-            paint_runs(shape, style);
-        }
-    } else {
-        // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
-        // that had no run yet gets its style once the text has created one.
-        let mut styled = false;
-        if style_changed && authored {
+    }
+    if text_changed {
+        write_text(shape, el)?;
+        if !styled && style_changed && authored {
             if let Some(style) = style.as_ref() {
-                styled = style_first_run(shape, style, el.orig_text_style.as_ref());
-            }
-        }
-        if text_changed {
-            write_text(shape, el)?;
-            if !styled && style_changed && authored {
-                if let Some(style) = style.as_ref() {
-                    style_first_run(shape, style, el.orig_text_style.as_ref());
-                }
+                style_first_run(shape, style, el.orig_text_style.as_ref());
             }
         }
     }
-    if !el.text_painted {
+    // A format on part of a run split it in two (the text is the same, the runs are not): the paragraph is
+    // rebuilt from its segments, each new run starting from the `a:rPr` of the run it was cut from, and the
+    // style the model gives it is then written on top.
+    if !text_changed && run_count(&segments_before) != run_count(&el.text_segments) {
+        write_text(shape, el)?;
+        let rebuilt = node_segments(shape);
+        // A list marker is a segment of the model but never a run of the file.
+        let wanted = el
+            .text_segments
+            .iter()
+            .filter(|s| !s.is_list_marker)
+            .count();
+        if rebuilt.len() != wanted {
+            return Err(format!(
+                "shape {}: {} runs were written for {} text segments, so their formatting cannot be placed",
+                el.id,
+                rebuilt.len(),
+                wanted
+            ));
+        }
+        apply_run_styles(shape, el, &rebuilt);
+    } else {
         apply_run_styles(shape, el, &segments_before);
     }
     let now = ParaProps::of_segments(&el.text_segments);
-    if now.align != para_before.align {
-        apply_paragraph_align(shape, el);
-    }
-    if now.bullet != para_before.bullet {
+    if !apply_paragraph_bullets(shape, el) && now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
     }
-    if now.indent != para_before.indent || now.spacing != para_before.spacing {
-        apply_paragraph_metrics(shape, el);
+    if now.indent != para_before.indent {
+        apply_paragraph_indent(shape, el);
     }
-    apply_table(shape, el);
+    apply_later_paragraph_indents(shape, el);
+    // Spacing is compared with the node as the text write left it, not with the file as opened: an earlier edit of the
+    // same save may have added paragraphs, and every one the model gives a value must carry it.
+    if now.spacing.iter().any(Option::is_some) {
+        apply_paragraph_spacing(shape, &ParaProps::of_node(shape).spacing, &now.spacing)?;
+    }
+    apply_paragraph_levels(shape, el);
+    apply_paragraph_aligns(shape, el)?;
+    apply_table(shape, el)?;
     Ok(())
+}
+
+/// How many runs a list of segments holds: text, line breaks and fields, not the paragraph separators or the empty
+/// placeholder of an empty paragraph.
+fn run_count(segments: &[crate::edit::shapes::TextSegmentSnap]) -> usize {
+    segments
+        .iter()
+        .filter(|s| {
+            !is_separator(s)
+                && !s.is_list_marker
+                && (s.is_line_break || s.field.is_some() || !s.text.is_empty())
+        })
+        .count()
+}
+
+/// Each paragraph's alignment (`a:pPr/@algn`). Only a paragraph whose alignment differs from the file's is written, so
+/// Center on the second paragraph does not touch the first.
+fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let mut wanted: Vec<Option<&'static str>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start {
+            if let Some(last) = wanted.last_mut() {
+                *last = match seg.align.as_deref() {
+                    None => None,
+                    Some(align) => Some(ooxml_algn_token(align).ok_or_else(|| {
+                        format!("shape {}: `{align}` is not a paragraph alignment", el.id)
+                    })?),
+                };
+            }
+            at_start = false;
+        }
+    }
+    if wanted.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return Err(format!(
+            "shape {}: paragraph alignment was set but the shape has no p:txBody to write it to",
+            el.id
+        ));
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return Err(format!(
+            "shape {}: the model has {} paragraphs but the file has {}, so their alignment cannot be placed",
+            el.id,
+            wanted.len(),
+            paras.len()
+        ));
+    }
+    for (p, want) in paras.into_iter().zip(wanted) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A).and_then(|pp| attr(pp, "algn"));
+        if have == Some(want) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_attr(p_pr, "algn", want);
+        }
+    }
+    Ok(())
+}
+
+/// Each paragraph's list level (`a:pPr/@lvl`). Only a paragraph whose level differs from the file's is written. As in
+/// PowerPoint, the level then sets the indent (from the shape's or placeholder's list style), so an explicit `marL` /
+/// `indent` on that paragraph, which would fight it, is dropped; level 0 removes the attribute.
+fn apply_paragraph_levels(shape: &mut Element, el: &EditableElement) {
+    let mut wanted: Vec<Option<u8>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start {
+            if let Some(last) = wanted.last_mut() {
+                *last = seg.level;
+            }
+            at_start = false;
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return;
+    }
+    for (p, want) in paras.into_iter().zip(wanted) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A)
+            .and_then(|pp| attr(pp, "lvl"))
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0);
+        if want == have {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            if want == 0 {
+                remove_attr(p_pr, "lvl");
+            } else {
+                set_attr(p_pr, "lvl", &want.to_string());
+            }
+            remove_attr(p_pr, "marL");
+            remove_attr(p_pr, "indent");
+        }
+    }
 }
 
 /// Another layout was applied (#1172): point the shape's `p:ph` at the placeholder of the new layout it matched.
@@ -478,6 +651,13 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     let Some(sp_pr) = child_mut(shape, "spPr", ns::P) else {
         return;
     };
+    if el.inherit_geometry {
+        // A layout was applied: the placeholder takes the layout's position and size.
+        if let Some(at) = child_index(sp_pr, "xfrm", ns::A) {
+            sp_pr.children.remove(at);
+        }
+        return;
+    }
     if child_index(sp_pr, "xfrm", ns::A).is_none() {
         if !el.geometry_dirty {
             return;
@@ -501,6 +681,8 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
         && axis_is(xfrm, "ext", "cx", cx)
         && axis_is(xfrm, "ext", "cy", cy)
         && rot_is(xfrm, rot)
+        && flip_is(xfrm, "flipH", el.flip_horizontal)
+        && flip_is(xfrm, "flipV", el.flip_vertical)
     {
         return;
     }
@@ -509,6 +691,67 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     set_axis(xfrm, "ext", "cx", cx);
     set_axis(xfrm, "ext", "cy", cy);
     set_attr(xfrm, "rot", &rot.to_string());
+    set_flip(xfrm, "flipH", el.flip_horizontal);
+    set_flip(xfrm, "flipV", el.flip_vertical);
+}
+
+/// `noChangeAspect` on the shape's locks element (`a:spLocks` under `p:cNvSpPr`, `a:picLocks`, `a:cxnSpLocks`,
+/// `a:graphicFrameLocks`), as PowerPoint writes Lock aspect ratio. Only a difference from the node is written, so an
+/// untouched shape keeps its bytes. Locked is `1`. Unlocked removes the attribute, except on a picture, where an absent
+/// attribute reads as locked in the editor, so it is written as `0`.
+fn apply_aspect_lock(shape: &mut Element, el: &EditableElement) {
+    let Some(want) = el.lock_aspect else {
+        return;
+    };
+    let (nv, c_nv, locks) = match shape.local.as_str() {
+        "sp" => ("nvSpPr", "cNvSpPr", "spLocks"),
+        "pic" => ("nvPicPr", "cNvPicPr", "picLocks"),
+        "cxnSp" => ("nvCxnSpPr", "cNvCxnSpPr", "cxnSpLocks"),
+        "graphicFrame" => ("nvGraphicFramePr", "cNvGraphicFramePr", "graphicFrameLocks"),
+        _ => return,
+    };
+    let is_picture = shape.local == "pic";
+    let Some(c_nv_el) = child_mut(shape, nv, ns::P).and_then(|n| child_mut(n, c_nv, ns::P)) else {
+        return;
+    };
+    let have = child_ref(c_nv_el, locks, ns::A)
+        .and_then(|l| attr(l, "noChangeAspect"))
+        .map(str::to_owned);
+    let have_on = matches!(have.as_deref(), Some("1") | Some("true"));
+    let have_off = matches!(have.as_deref(), Some("0") | Some("false"));
+    if want == have_on && (want || have_off || (have.is_none() && !is_picture)) {
+        return;
+    }
+    if child_index(c_nv_el, locks, ns::A).is_none() {
+        c_nv_el
+            .children
+            .insert(0, Node::Element(elem(ns::A, locks)));
+    }
+    let Some(lock_el) = child_mut(c_nv_el, locks, ns::A) else {
+        return;
+    };
+    if want {
+        set_attr(lock_el, "noChangeAspect", "1");
+    } else if is_picture {
+        set_attr(lock_el, "noChangeAspect", "0");
+    } else {
+        remove_attr(lock_el, "noChangeAspect");
+    }
+}
+
+/// Whether `a:xfrm/@flipH` or `@flipV` reads as `want` (`1` and `true` are set; absent or `0` is not).
+fn flip_is(xfrm: &Element, name: &str, want: bool) -> bool {
+    let set = matches!(attr(xfrm, name), Some("1") | Some("true"));
+    set == want
+}
+
+/// Write a flip attribute only when it is on; an unflipped frame carries none, as PowerPoint writes it.
+fn set_flip(xfrm: &mut Element, name: &str, on: bool) {
+    if on {
+        set_attr(xfrm, name, "1");
+    } else if attr(xfrm, name).is_some() {
+        remove_attr(xfrm, name);
+    }
 }
 
 fn axis_is(xfrm: &Element, child: &str, attr_name: &str, want: i64) -> bool {
@@ -575,18 +818,14 @@ fn color_node(color: &str) -> Element {
     clr
 }
 
-fn solid_fill_of(color: &str) -> Element {
+pub(super) fn solid_fill_of(color: &str) -> Element {
     let mut fill = elem(ns::A, "solidFill");
     fill.children.push(Node::Element(color_node(color)));
     fill
 }
 
-/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
-/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
-/// the authored `a:prstDash` (a solid line is the default).
-fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
-    let has_line_style =
-        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+/// The shape's own `a:ln`, added in schema order (before effects and the extension list) when it has none.
+fn ensure_ln(shape: &mut Element) -> Option<&mut Element> {
     let sp_pr = ensure_child(shape, "spPr", ns::P);
     if child_index(sp_pr, "ln", ns::A).is_none() {
         let at = sp_pr
@@ -605,7 +844,58 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
             .unwrap_or(sp_pr.children.len());
         sp_pr.children.insert(at, Node::Element(elem(ns::A, "ln")));
     }
-    let Some(ln) = child_mut(sp_pr, "ln", ns::A) else {
+    child_mut(sp_pr, "ln", ns::A)
+}
+
+/// Write the arrowheads the model carries onto the shape's `a:ln`: `a:headEnd` then `a:tailEnd`, after the dash and join
+/// and before any extension list. An end the file already has keeps its position and any attribute the edit did not set.
+fn apply_line_ends(shape: &mut Element, head: Option<&LineEnd>, tail: Option<&LineEnd>) {
+    if head.is_none() && tail.is_none() {
+        return;
+    }
+    let Some(ln) = ensure_ln(shape) else {
+        return;
+    };
+    for (local, end, before) in [
+        ("headEnd", head, &["tailEnd", "extLst"][..]),
+        ("tailEnd", tail, &["extLst"][..]),
+    ] {
+        let Some(end) = end else { continue };
+        if child_index(ln, local, ns::A).is_none() {
+            let at = ln
+                .children
+                .iter()
+                .position(|c| match c {
+                    Node::Element(el) => {
+                        el.ns.as_deref() == Some(ns::A) && before.contains(&el.local.as_str())
+                    }
+                    _ => false,
+                })
+                .unwrap_or(ln.children.len());
+            ln.children.insert(at, Node::Element(elem(ns::A, local)));
+        }
+        let Some(node) = child_mut(ln, local, ns::A) else {
+            continue;
+        };
+        for (name, value) in [
+            ("type", end.type_.as_deref()),
+            ("w", end.w.as_deref()),
+            ("len", end.len.as_deref()),
+        ] {
+            if let Some(value) = value {
+                set_attr(node, name, value);
+            }
+        }
+    }
+}
+
+/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
+/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
+/// the authored `a:prstDash` (a solid line is the default).
+fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
+    let has_line_style =
+        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+    let Some(ln) = ensure_ln(shape) else {
         return;
     };
     let had_width = attr(ln, "w").is_some();
@@ -672,8 +962,42 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
         all_caps: Some(seg.all_caps),
         baseline: seg.baseline,
         typeface: seg.typeface.clone(),
+        spacing: seg.spacing,
+        highlight: seg.highlight.clone(),
         ..TextStyleSnap::default()
     }
+}
+
+/// Clear All Formatting on one run: drop its direct `a:rPr` formatting, keeping the language and spell-check tags
+/// (`lang`, `dirty`, `err`) and a hyperlink, which is a link and not a format.
+pub(super) fn strip_rpr(run: &mut Element) {
+    let Some(rpr) = child_mut(run, "rPr", ns::A) else {
+        return;
+    };
+    rpr.attrs
+        .retain(|a| a.ns.is_none() && matches!(a.local.as_str(), "lang" | "dirty" | "err"));
+    rpr.children.retain(|n| match n {
+        Node::Element(e) => is_a(e, "hlinkClick") || is_a(e, "hlinkMouseOver"),
+        Node::Text(_) => false,
+    });
+}
+
+/// The run-level style an `a:rPr` carries, read the way the editor model reads a run.
+fn rpr_style(rpr: &Element) -> TextStyleSnap {
+    let mut run = elem(ns::A, "r");
+    run.children.push(Node::Element(rpr.clone()));
+    let mut text = elem(ns::A, "t");
+    set_text(&mut text, "x");
+    run.children.push(Node::Element(text));
+    let mut paragraph = elem(ns::A, "p");
+    paragraph.children.push(Node::Element(run));
+    let mut body = elem(ns::P, "txBody");
+    body.children.push(Node::Element(paragraph));
+    crate::edit::text::parse_editor_text(&body)
+        .segments
+        .first()
+        .map(segment_style)
+        .unwrap_or_default()
 }
 
 /// Per-run style edits (`setShapeRunStyle`): a segment whose style differs from what the node
@@ -686,7 +1010,12 @@ fn apply_run_styles(
     el: &EditableElement,
     before: &[crate::edit::shapes::TextSegmentSnap],
 ) {
-    let segs = &el.text_segments;
+    // The file has no run for a list marker segment, so the segments are lined up with the file's without them.
+    let segs: Vec<&crate::edit::shapes::TextSegmentSnap> = el
+        .text_segments
+        .iter()
+        .filter(|s| !s.is_list_marker)
+        .collect();
     if before.len() != segs.len() {
         return;
     }
@@ -694,7 +1023,7 @@ fn apply_run_styles(
         .filter(|&i| {
             !segs[i].is_paragraph_break
                 && !segs[i].is_line_break
-                && segment_style(&segs[i]) != segment_style(&before[i])
+                && (segs[i].format_cleared || segment_style(segs[i]) != segment_style(&before[i]))
         })
         .collect();
     if changed.is_empty() {
@@ -737,11 +1066,14 @@ fn apply_run_styles(
         if let Node::Element(p) = &mut tx.children[ci] {
             if let Node::Element(run) = &mut p.children[ri] {
                 if run.local != "br" {
-                    upsert_rpr(
-                        run,
-                        &segment_style(&segs[i]),
-                        Some(&segment_style(&before[i])),
-                    );
+                    // Cleared runs are rebuilt from nothing: the style the model holds is what is written.
+                    let base = if segs[i].format_cleared {
+                        strip_rpr(run);
+                        TextStyleSnap::default()
+                    } else {
+                        segment_style(&before[i])
+                    };
+                    upsert_rpr(run, &segment_style(segs[i]), Some(&base));
                 }
             }
         }
@@ -750,10 +1082,10 @@ fn apply_run_styles(
 
 /// The first-paragraph properties the writer can change, as the editor model carries them.
 struct ParaProps {
-    align: Option<String>,
     bullet: Option<BulletInfoSnap>,
     indent: Option<i64>,
-    spacing: Option<i32>,
+    /// `a:lnSpc/a:spcPct` of every paragraph, in order.
+    spacing: Vec<Option<i32>>,
 }
 
 impl ParaProps {
@@ -762,10 +1094,9 @@ impl ParaProps {
             .iter()
             .find(|s| !s.is_paragraph_break && !s.is_line_break);
         Self {
-            align: segments.iter().find_map(|s| s.align.clone()),
             bullet: segments.iter().find_map(|s| s.bullet_info.clone()),
             indent: first.and_then(|s| s.indent_left_emu),
-            spacing: first.and_then(|s| s.line_spacing_pct),
+            spacing: crate::edit::text::paragraph_line_spacings(segments),
         }
     }
 
@@ -779,25 +1110,24 @@ impl ParaProps {
 
 /// The first paragraph's `a:pPr`, created as its first child when missing.
 fn first_ppr(shape: &mut Element) -> Option<&mut Element> {
-    let p = child_mut(shape, "txBody", ns::P).and_then(|tx| child_mut(tx, "p", ns::A))?;
+    nth_ppr(shape, 0)
+}
+
+/// The `a:pPr` of paragraph `n`, created as its first child when missing.
+fn nth_ppr(shape: &mut Element, n: usize) -> Option<&mut Element> {
+    let tx = child_mut(shape, "txBody", ns::P)?;
+    let p = tx
+        .children
+        .iter_mut()
+        .filter_map(|c| match c {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .nth(n)?;
     if child_index(p, "pPr", ns::A).is_none() {
         p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
     }
     child_mut(p, "pPr", ns::A)
-}
-
-/// First paragraph `a:pPr/@algn`. Editor tokens (`center`) become OOXML (`ctr`).
-fn apply_paragraph_align(shape: &mut Element, el: &EditableElement) {
-    let Some(align) = el.text_segments.iter().find_map(|s| s.align.as_deref()) else {
-        return;
-    };
-    let Some(token) = ooxml_algn_token(align) else {
-        return;
-    };
-    let Some(p_pr) = first_ppr(shape) else {
-        return;
-    };
-    set_attr(p_pr, "algn", token);
 }
 
 /// First paragraph list marker. Skipped when the model has no bullet info, so an
@@ -809,6 +1139,65 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
+    set_bullet_in_ppr(p_pr, info);
+}
+
+/// Every paragraph's list marker, from the model's per-paragraph bullet info. Writes only the paragraphs whose marker
+/// differs from the node's (after the text was written), so an untouched paragraph keeps its `a:pPr` as authored.
+/// Returns false, writing nothing, when the model and the node disagree on how many paragraphs there are.
+fn apply_paragraph_bullets(shape: &mut Element, el: &EditableElement) -> bool {
+    let mut groups: Vec<Option<&BulletInfoSnap>> = vec![None];
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            groups.push(None);
+        } else if let Some(last) = groups.last_mut() {
+            if last.is_none() {
+                *last = seg.bullet_info.as_ref();
+            }
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return false;
+    };
+    let paragraphs: Vec<usize> = tx
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| matches!(n, Node::Element(p) if is_a(p, "p")).then_some(i))
+        .collect();
+    if paragraphs.len() != groups.len() {
+        return false;
+    }
+    for (at, want) in paragraphs.into_iter().zip(groups) {
+        let Some(want) = want else { continue };
+        let Node::Element(p) = &mut tx.children[at] else {
+            continue;
+        };
+        let have = crate::edit::text::bullet_from_ppr(child_ref(p, "pPr", ns::A));
+        if have.as_ref().is_some_and(|h| same_bullet(h, want)) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_bullet_in_ppr(p_pr, want);
+        }
+    }
+    true
+}
+
+/// Two bullets write the same `a:bu*` element (the ordinal an auto-number was shown with is not written).
+fn same_bullet(a: &BulletInfoSnap, b: &BulletInfoSnap) -> bool {
+    if a.none || b.none {
+        return a.none == b.none;
+    }
+    a.char == b.char
+        && a.auto_num_type == b.auto_num_type
+        && a.auto_num_start_at.unwrap_or(1) == b.auto_num_start_at.unwrap_or(1)
+}
+
+fn set_bullet_in_ppr(p_pr: &mut Element, info: &BulletInfoSnap) {
     // The marker sits after buClr/buSz/buFont and before tabLst/defRPr/extLst.
     let at = p_pr
         .children
@@ -823,28 +1212,92 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     p_pr.children.insert(at, Node::Element(bullet_marker(info)));
 }
 
-/// First paragraph `marL` and `a:lnSpc/a:spcPct`. Absent fields leave the file's values alone.
-fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
+/// First paragraph `marL`. An absent value leaves the file's alone.
+fn apply_paragraph_indent(shape: &mut Element, el: &EditableElement) {
     let first = el
         .text_segments
         .iter()
         .find(|s| !s.is_paragraph_break && !s.is_line_break);
-    let indent = first.and_then(|s| s.indent_left_emu);
-    let spacing = first.and_then(|s| s.line_spacing_pct);
-    if indent.is_none() && spacing.is_none() {
+    let Some(emu) = first.and_then(|s| s.indent_left_emu) else {
         return;
-    }
+    };
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
-    if let Some(emu) = indent {
-        if emu <= 0 {
-            remove_attr(p_pr, "marL");
-        } else {
-            set_attr(p_pr, "marL", &emu.to_string());
+    if emu <= 0 {
+        remove_attr(p_pr, "marL");
+    } else {
+        set_attr(p_pr, "marL", &emu.to_string());
+    }
+}
+
+/// `marL` of every paragraph after the first (Format Painter paints a paragraph's indent onto any paragraph): written
+/// where the model gives a value that differs from the node's. A paragraph the model has no value for keeps the file's.
+fn apply_later_paragraph_indents(shape: &mut Element, el: &EditableElement) {
+    let mut wanted: Vec<Option<i64>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start && !seg.is_line_break {
+            if let Some(last) = wanted.last_mut() {
+                *last = seg.indent_left_emu;
+            }
+            at_start = false;
         }
     }
-    if let Some(pct) = spacing {
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return;
+    }
+    for (p, want) in paras.into_iter().zip(wanted).skip(1) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A)
+            .and_then(|pp| attr(pp, "marL"))
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        if want.max(0) == have {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            if want <= 0 {
+                remove_attr(p_pr, "marL");
+            } else {
+                set_attr(p_pr, "marL", &want.to_string());
+            }
+        }
+    }
+}
+
+/// `a:lnSpc/a:spcPct` of each paragraph whose value in the model differs from the node's (`in_node`). A paragraph the
+/// model has no value for leaves the file's alone.
+fn apply_paragraph_spacing(
+    shape: &mut Element,
+    in_node: &[Option<i32>],
+    now: &[Option<i32>],
+) -> Result<(), String> {
+    for (n, pct) in now.iter().enumerate() {
+        let Some(pct) = *pct else { continue };
+        if in_node.get(n) == Some(&Some(pct)) {
+            continue;
+        }
+        let Some(p_pr) = nth_ppr(shape, n) else {
+            return Err(format!("paragraph {n} has no a:p to hold its line spacing"));
+        };
         remove_children(p_pr, ns::A, &["lnSpc"]);
         let mut spc_pct = elem(ns::A, "spcPct");
         set_attr(&mut spc_pct, "val", &pct.to_string());
@@ -853,6 +1306,7 @@ fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
         // `a:lnSpc` is the first child of `a:pPr`.
         p_pr.children.insert(0, Node::Element(ln));
     }
+    Ok(())
 }
 
 fn bullet_marker(info: &BulletInfoSnap) -> Element {
@@ -901,7 +1355,7 @@ fn insert_before_line(sp_pr: &mut Element, node: Element) {
     }
 }
 
-fn is_a(el: &Element, local: &str) -> bool {
+pub(super) fn is_a(el: &Element, local: &str) -> bool {
     el.ns.as_deref() == Some(ns::A) && el.local == local
 }
 
@@ -909,7 +1363,7 @@ fn is_content_run(el: &Element) -> bool {
     is_a(el, "r") || is_a(el, "fld") || is_a(el, "br")
 }
 
-fn run_text(run: &Element) -> String {
+pub(super) fn run_text(run: &Element) -> String {
     let Some(t) = child_ref(run, "t", ns::A) else {
         return String::new();
     };
@@ -977,6 +1431,8 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     for seg in &el.text_segments {
         if is_separator(seg) {
             groups.push(Vec::new());
+        } else if seg.is_list_marker {
+            // The Bullets / Numbering toggle's marker is drawn from `a:buChar` / `a:buAutoNum`, never written as text.
         } else if let Some(last) = groups.last_mut() {
             last.push(seg);
         }
@@ -1136,17 +1592,37 @@ fn rewrite_paragraph(
             continue;
         }
         let mut r = elem(ns::A, "r");
+        // What the copied `a:rPr` says, to write only what the segment has on top of it (text typed with a character
+        // format held, a run split by a format and then edited).
+        let mut copied_style = None;
         if let Some(rpr) = from_src.or_else(|| rpr_of(false, n)) {
+            copied_style = Some(rpr_style(&rpr));
             r.children.push(Node::Element(rpr));
         } else if runs.is_empty() {
             // First text in an empty paragraph, as PowerPoint writes it.
             let mut rpr = elem(ns::A, "rPr");
             set_attr(&mut rpr, "lang", "en-US");
             r.children.push(Node::Element(rpr));
+            // The first typed text has no run to copy: only the formats a caret can hold (bold, italic, ...) are
+            // written, not the size or colour the model carries from the paragraph.
+            let own = segment_style(seg);
+            copied_style = Some(TextStyleSnap {
+                font_size: own.font_size,
+                color: own.color,
+                typeface: own.typeface,
+                ..TextStyleSnap::default()
+            });
+        }
+        if seg.format_cleared {
+            strip_rpr(&mut r);
+            copied_style = Some(TextStyleSnap::default());
         }
         let mut t = elem(ns::A, "t");
         set_text(&mut t, &seg.text);
         r.children.push(Node::Element(t));
+        if let Some(copied) = copied_style {
+            upsert_rpr(&mut r, &segment_style(seg), Some(&copied));
+        }
         fresh.push(Node::Element(r));
     }
     let at = runs.first().copied().unwrap_or_else(|| {
@@ -1190,80 +1666,6 @@ fn style_first_run(
     false
 }
 
-/// Format Painter: the shape's text style is the formatting of every run, so each run's
-/// `a:rPr` is rebuilt from it (a hyperlink and the language tag stay).
-fn paint_runs(node: &mut Element, style: &TextStyleSnap) {
-    if node.local == "r" && node.ns.as_deref() == Some(ns::A) {
-        paint_rpr(node, style);
-        return;
-    }
-    for child in &mut node.children {
-        if let Node::Element(el) = child {
-            paint_runs(el, style);
-        }
-    }
-}
-
-fn paint_rpr(run: &mut Element, style: &TextStyleSnap) {
-    let lang = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| attr(rpr, "lang"))
-        .map(str::to_owned);
-    let link = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| child_ref(rpr, "hlinkClick", ns::A))
-        .cloned();
-    remove_children(run, ns::A, &["rPr"]);
-    let mut rpr = elem(ns::A, "rPr");
-    if let Some(lang) = lang {
-        set_attr(&mut rpr, "lang", &lang);
-    }
-    if let Some(size) = style.font_size {
-        let sz = (size * (72.0 / 96.0) * 100.0).round() as i64;
-        set_attr(&mut rpr, "sz", &sz.to_string());
-    }
-    if style.bold {
-        set_attr(&mut rpr, "b", "1");
-    }
-    if style.italic {
-        set_attr(&mut rpr, "i", "1");
-    }
-    if style.underline == Some(true) {
-        set_attr(&mut rpr, "u", "sng");
-    }
-    if style.double_strike == Some(true) {
-        set_attr(&mut rpr, "strike", "dblStrike");
-    } else if style.strike == Some(true) {
-        set_attr(&mut rpr, "strike", "sngStrike");
-    }
-    if style.all_caps == Some(true) {
-        set_attr(&mut rpr, "cap", "all");
-    } else if style.small_caps == Some(true) {
-        set_attr(&mut rpr, "cap", "small");
-    }
-    if let Some(n) = style.baseline.filter(|n| *n != 0) {
-        set_attr(&mut rpr, "baseline", &n.to_string());
-    }
-    // Schema order: fill, then typeface, then the hyperlink.
-    if let Some(color) = style.color.as_deref() {
-        rpr.children.push(Node::Element(solid_fill_of(color)));
-    }
-    if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
-        let mut latin = elem(ns::A, "latin");
-        set_attr(&mut latin, "typeface", face);
-        rpr.children.push(Node::Element(latin));
-    }
-    if let Some(link) = link {
-        rpr.children.push(Node::Element(link));
-    }
-    let at = run.children.iter().position(|c| match c {
-        Node::Element(el) => el.local == "t" && el.ns.as_deref() == Some(ns::A),
-        _ => false,
-    });
-    match at {
-        Some(i) => run.children.insert(i, Node::Element(rpr)),
-        None => run.children.insert(0, Node::Element(rpr)),
-    }
-}
-
 fn style_authored(style: &TextStyleSnap) -> bool {
     style.bold
         || style.italic
@@ -1274,6 +1676,8 @@ fn style_authored(style: &TextStyleSnap) -> bool {
         || style.all_caps.is_some()
         || style.baseline.is_some()
         || style.typeface.is_some()
+        || style.spacing.is_some()
+        || style.highlight.is_some()
         || style.font_size.is_some()
         || style.color.is_some()
 }
@@ -1302,7 +1706,7 @@ fn rpr_child_rank(el: &Element) -> u8 {
     }
 }
 
-fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
+pub(super) fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
     remove_children(rpr, ns::A, replaces);
     rpr.children.push(Node::Element(node));
     rpr.children.sort_by_key(|n| match n {
@@ -1376,6 +1780,24 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
             None => {}
         }
     }
+    if style.spacing != base.spacing {
+        match style.spacing {
+            Some(n) => set_attr(rpr, "spc", &n.to_string()),
+            None => remove_attr(rpr, "spc"),
+        }
+    }
+    if style.highlight != base.highlight {
+        match style.highlight.as_deref().filter(|h| !h.is_empty()) {
+            Some(hex) => {
+                let mut hl = elem(ns::A, "highlight");
+                let mut clr = elem(ns::A, "srgbClr");
+                set_attr(&mut clr, "val", &hex_val(hex));
+                hl.children.push(Node::Element(clr));
+                set_rpr_child(rpr, &["highlight"], hl);
+            }
+            None => remove_children(rpr, ns::A, &["highlight"]),
+        }
+    }
     if style.color != base.color {
         if let Some(color) = style.color.as_deref() {
             let fill = solid_fill_of(color);
@@ -1407,6 +1829,7 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
 fn without_baseline(el: &EditableElement) -> EditableElement {
     let mut fresh = el.clone();
     fresh.orig_text = None;
+    fresh.orig_stored_text = None;
     fresh.orig_text_style = None;
     fresh
 }
@@ -1483,6 +1906,8 @@ fn new_shape_xml(
     set_attr(&mut ext, "cy", &cy.to_string());
     let mut xfrm = elem(ns::A, "xfrm");
     set_attr(&mut xfrm, "rot", &rot.to_string());
+    set_flip(&mut xfrm, "flipH", el.flip_horizontal);
+    set_flip(&mut xfrm, "flipV", el.flip_vertical);
     xfrm.children.push(Node::Element(off));
     xfrm.children.push(Node::Element(ext));
 
@@ -1624,33 +2049,42 @@ fn new_table_frame(el: &EditableElement, id: i64) -> Element {
 
 /// Replace `a:tbl` grid and rows from the edited model. `a:tblPr` already on the
 /// frame is kept so an existing table style id survives a row or column edit.
-fn apply_table(shape: &mut Element, el: &EditableElement) {
+fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     if !el.table_authored {
-        return;
+        return Ok(());
     }
     let Some(model) = el.table.as_ref() else {
-        return;
+        return Ok(());
     };
     if shape.local != "graphicFrame" || shape.ns.as_deref() != Some(ns::P) {
-        return;
+        return Ok(());
     }
     let Some(data) =
         child_mut(shape, "graphic", ns::A).and_then(|g| child_mut(g, "graphicData", ns::A))
     else {
-        return;
+        return Ok(());
     };
     let tbl = ensure_child(data, "tbl", ns::A);
     let kept_pr = child_index(tbl, "tblPr", ns::A).and_then(|i| match &tbl.children[i] {
         Node::Element(pr) => Some(pr.clone()),
         Node::Text(_) => None,
     });
+    let opened_rows = super::table_cells::source_rows(tbl);
+    let opened_columns = super::table_cells::source_columns(tbl);
     tbl.children.clear();
     tbl.children
         .push(Node::Element(kept_pr.unwrap_or_else(default_tbl_pr)));
-    tbl.children.push(Node::Element(table_grid(el, model)));
+    tbl.children
+        .push(Node::Element(table_grid(el, model, &opened_columns)));
+    let mut row_ids = super::table_cells::FreshIds::for_rows(&opened_rows);
     for row in &model.rows {
-        tbl.children.push(Node::Element(table_row(row)));
+        let mut tr = super::table_cells::table_row(row, &opened_rows)?;
+        if row.fresh_row_id {
+            row_ids.renew(&mut tr);
+        }
+        tbl.children.push(Node::Element(tr));
     }
+    Ok(())
 }
 
 fn default_tbl_pr() -> Element {
@@ -1660,11 +2094,27 @@ fn default_tbl_pr() -> Element {
     pr
 }
 
-fn table_grid(el: &EditableElement, model: &crate::edit::table::TableModel) -> Element {
+/// The `a:tblGrid`. A column that came from the opened file is that `a:gridCol` (its extension list with `a16:colId`
+/// stays), with the width the model gives it; one made by copying a column takes a new `a16:colId` in place of the
+/// copied one, and a made-up column has none.
+fn table_grid(
+    el: &EditableElement,
+    model: &crate::edit::table::TableModel,
+    opened: &[Element],
+) -> Element {
     let mut grid = elem(ns::A, "tblGrid");
-    for width in column_emus(el, model) {
-        let mut col = elem(ns::A, "gridCol");
+    let mut col_ids = super::table_cells::FreshIds::for_columns(opened);
+    for (i, width) in column_emus(el, model).into_iter().enumerate() {
+        let column = model.columns.get(i);
+        let mut col = column
+            .and_then(|c| c.source_col)
+            .and_then(|s| opened.get(s))
+            .cloned()
+            .unwrap_or_else(|| elem(ns::A, "gridCol"));
         set_attr(&mut col, "w", &width.to_string());
+        if column.is_some_and(|c| c.fresh_col_id) {
+            col_ids.renew(&mut col);
+        }
         grid.children.push(Node::Element(col));
     }
     grid
@@ -1702,58 +2152,6 @@ fn column_emus(el: &EditableElement, model: &crate::edit::table::TableModel) -> 
             }
         })
         .collect()
-}
-
-fn table_row(row: &crate::edit::table::TableRowModel) -> Element {
-    let px = row.height.filter(|h| *h > 0.0).unwrap_or(40.0);
-    let h = (px * EMU_PER_PIXEL as f64).round() as i64;
-    let mut tr = elem(ns::A, "tr");
-    set_attr(&mut tr, "h", &h.max(1).to_string());
-    for cell in &row.cells {
-        tr.children.push(Node::Element(table_cell(cell)));
-    }
-    tr
-}
-
-fn table_cell(cell: &crate::edit::table::TableCellModel) -> Element {
-    let mut tc = elem(ns::A, "tc");
-    if cell.grid_span > 1 {
-        set_attr(&mut tc, "gridSpan", &cell.grid_span.to_string());
-    }
-    if cell.row_span > 1 {
-        set_attr(&mut tc, "rowSpan", &cell.row_span.to_string());
-    }
-    if cell.h_merge {
-        set_attr(&mut tc, "hMerge", "1");
-    }
-    if cell.v_merge {
-        set_attr(&mut tc, "vMerge", "1");
-    }
-    let mut body = elem(ns::A, "txBody");
-    body.children.push(Node::Element(elem(ns::A, "bodyPr")));
-    body.children.push(Node::Element(elem(ns::A, "lstStyle")));
-    // One `a:p` per line of the cell's text (a pasted line break is a paragraph).
-    for line in cell.text.split('\n') {
-        let mut p = elem(ns::A, "p");
-        if line.is_empty() {
-            let mut end = elem(ns::A, "endParaRPr");
-            set_attr(&mut end, "lang", "en-US");
-            p.children.push(Node::Element(end));
-        } else {
-            let mut rpr = elem(ns::A, "rPr");
-            set_attr(&mut rpr, "lang", "en-US");
-            let mut t = elem(ns::A, "t");
-            set_text(&mut t, line);
-            let mut r = elem(ns::A, "r");
-            r.children.push(Node::Element(rpr));
-            r.children.push(Node::Element(t));
-            p.children.push(Node::Element(r));
-        }
-        body.children.push(Node::Element(p));
-    }
-    tc.children.push(Node::Element(body));
-    tc.children.push(Node::Element(elem(ns::A, "tcPr")));
-    tc
 }
 
 #[derive(Clone, Copy)]
@@ -2065,7 +2463,7 @@ fn grp_cnv_mut(sp_tree: &mut Element) -> Option<&mut Element> {
     child_mut(nv, "cNvPr", ns::P)
 }
 
-fn elem(uri: &str, local: &str) -> Element {
+pub(super) fn elem(uri: &str, local: &str) -> Element {
     Element {
         ns: Some(uri.into()),
         local: local.to_owned(),
@@ -2081,7 +2479,7 @@ fn child_index(el: &Element, local: &str, uri: &str) -> Option<usize> {
     })
 }
 
-fn child_ref<'a>(el: &'a Element, local: &str, uri: &str) -> Option<&'a Element> {
+pub(super) fn child_ref<'a>(el: &'a Element, local: &str, uri: &str) -> Option<&'a Element> {
     let i = child_index(el, local, uri)?;
     match &el.children[i] {
         Node::Element(e) => Some(e),
@@ -2089,7 +2487,11 @@ fn child_ref<'a>(el: &'a Element, local: &str, uri: &str) -> Option<&'a Element>
     }
 }
 
-fn child_mut<'a>(el: &'a mut Element, local: &str, uri: &str) -> Option<&'a mut Element> {
+pub(super) fn child_mut<'a>(
+    el: &'a mut Element,
+    local: &str,
+    uri: &str,
+) -> Option<&'a mut Element> {
     let i = child_index(el, local, uri)?;
     match &mut el.children[i] {
         Node::Element(e) => Some(e),
@@ -2122,25 +2524,25 @@ fn has_child(el: &Element, local: &str, uri: &str) -> bool {
     child_index(el, local, uri).is_some()
 }
 
-fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
+pub(super) fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
     el.children.retain(|n| match n {
         Node::Element(e) => !(e.ns.as_deref() == Some(uri) && locals.contains(&e.local.as_str())),
         _ => true,
     });
 }
 
-fn attr<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
+pub(super) fn attr<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
     el.attrs
         .iter()
         .find(|a| a.ns.is_none() && a.local == local)
         .map(|a| a.value.as_str())
 }
 
-fn remove_attr(el: &mut Element, local: &str) {
+pub(super) fn remove_attr(el: &mut Element, local: &str) {
     el.attrs.retain(|a| !(a.ns.is_none() && a.local == local));
 }
 
-fn set_attr(el: &mut Element, local: &str, value: &str) {
+pub(super) fn set_attr(el: &mut Element, local: &str, value: &str) {
     if let Some(a) = el
         .attrs
         .iter_mut()
@@ -2156,7 +2558,7 @@ fn set_attr(el: &mut Element, local: &str, value: &str) {
     });
 }
 
-fn set_text(el: &mut Element, text: &str) {
+pub(super) fn set_text(el: &mut Element, text: &str) {
     el.children.retain(|n| !matches!(n, Node::Text(_)));
     if !text.is_empty() {
         el.children.push(Node::Text(text.to_owned()));
@@ -2300,6 +2702,48 @@ mod tests {
     use super::*;
     use crate::edit::host::{EditableElement, EditableSlide};
 
+    // Catches: a paragraph alignment the user set being dropped silently on save when the model and the file disagree
+    // on the paragraph count (or the shape has no text body), instead of refusing the save.
+    #[test]
+    fn catches_paragraph_alignment_dropped_when_paragraph_counts_differ() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>
+<p:sp><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>one</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:spPr/></p:sp>
+</p:spTree></p:cSld>
+</p:sld>"#;
+        let mut nodes = source_nodes(xml).expect("parse");
+        let mut el = EditableElement::blank("shape-7", "shape");
+        let mut first = crate::edit::shapes::TextSegmentSnap {
+            text: "one".into(),
+            align: Some("center".into()),
+            ..Default::default()
+        };
+        let sep = crate::edit::shapes::TextSegmentSnap {
+            text: "\n".into(),
+            is_paragraph_break: true,
+            ..Default::default()
+        };
+        let second = crate::edit::shapes::TextSegmentSnap {
+            text: "two".into(),
+            ..Default::default()
+        };
+        el.text_segments = vec![first.clone(), sep, second];
+        let err = apply_paragraph_aligns(&mut nodes[0], &el).expect_err("2 vs 1 paragraphs");
+        assert!(
+            err.contains("shape-7") && err.contains('2') && err.contains('1'),
+            "{err}"
+        );
+        let err = apply_paragraph_aligns(&mut nodes[1], &el).expect_err("no txBody");
+        assert!(err.contains("shape-7") && err.contains("p:txBody"), "{err}");
+        first.align = Some("sideways".into());
+        el.text_segments = vec![first];
+        let err = apply_paragraph_aligns(&mut nodes[0], &el).expect_err("unknown token");
+        assert!(err.contains("sideways"), "{err}");
+    }
+
     // Catches: patchShapeGeometry lost when shape has empty <p:spPr/> (no <a:xfrm>).
     #[test]
     fn apply_xfrm_creates_xfrm_when_absent() {
@@ -2324,6 +2768,7 @@ mod tests {
             elements: vec![el],
             source_slide_id: None,
             layout_target: None,
+            hidden: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())
@@ -2402,5 +2847,35 @@ mod tests {
         assert_eq!(fld.expect("fld kept").1.as_deref(), Some("slidenum"));
         // Deleting the field itself removes it.
         assert_eq!(written("one  two").0, ["one ", " two"]);
+    }
+
+    #[test]
+    fn a_level_change_writes_lvl_on_that_paragraph_only_and_drops_its_indent() {
+        // Catches: Tab with the caret in paragraph 3 rewriting paragraph 1, or a demoted paragraph keeping an
+        // explicit marL / indent that overrides the level's list style.
+        use crate::edit::text::{parse_editor_text, plan_level_change, set_paragraph_level};
+        let xml = r#"<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody><a:bodyPr/><a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:t>one</a:t></a:r></a:p><a:p><a:r><a:t>two</a:t></a:r></a:p><a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="x"/></a:pPr><a:r><a:t>three</a:t></a:r></a:p></p:txBody></p:sp>"#;
+        let mut shape = parse_xml_str(xml).expect("xml").root;
+        let mut el = EditableElement::blank("t", "shape");
+        el.text_body = true;
+        el.text_segments =
+            parse_editor_text(child_ref(&shape, "txBody", ns::P).expect("txBody")).segments;
+        for (p, level) in plan_level_change(&el, Some(2), Some(2), 1).expect("plan") {
+            set_paragraph_level(&mut el, p, level).expect("set");
+        }
+        apply_paragraph_levels(&mut shape, &el);
+        let out = write_xml(&shape);
+        assert!(
+            out.contains(r#"<a:p><a:pPr indent="-342900" marL="342900"/><a:r><a:t>one</a:t>"#),
+            "paragraph 1 changed: {out}"
+        );
+        assert!(
+            out.contains(r#"<a:pPr lvl="1"><a:buChar char="x"/></a:pPr><a:r><a:t>three"#),
+            "paragraph 3 not demoted without its marL / indent: {out}"
+        );
+        assert!(
+            out.contains("<a:p><a:r><a:t>two</a:t>"),
+            "paragraph 2 changed: {out}"
+        );
     }
 }

@@ -127,6 +127,11 @@ pub struct GeometryPatch {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub rotation: Option<f64>,
+    /// `a:xfrm/@flipH` / `@flipV`. A line's end-point drag sets both with its frame.
+    pub flip_horizontal: Option<bool>,
+    pub flip_vertical: Option<bool>,
+    /// `noChangeAspect` on the shape's locks (Format > Size > Lock aspect ratio).
+    pub lock_aspect: Option<bool>,
 }
 
 /// Fields merged into `textStyle`. `None` means leave the current value.
@@ -143,10 +148,16 @@ pub struct TextStylePatch<'a> {
     pub all_caps: Option<bool>,
     pub baseline: Option<i32>,
     pub typeface: Option<&'a str>,
+    /// `a:rPr/@spc` in hundredths of a point; `Some(0)` is an explicit normal spacing.
+    pub spacing: Option<i32>,
+    /// `RRGGBB` for `a:highlight`; `Some("")` removes it.
+    pub highlight: Option<&'a str>,
+    /// Clear All Formatting: drop the run's direct formatting before the other fields apply.
+    pub clear: bool,
 }
 
 /// A new shape appended at the front of the slide (z-order end).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct NewShape<'a> {
     pub shape_type: &'a str,
     pub x: f64,
@@ -154,6 +165,12 @@ pub struct NewShape<'a> {
     pub width: f64,
     pub height: f64,
     pub id: Option<&'a str>,
+    /// A line drawn right to left or bottom to top starts at the frame's opposite corner.
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
+    /// Arrowheads of an inserted line (PowerPoint's Arrow and Double Arrow). Ignored for shapes that are not lines.
+    pub head_end: Option<super::line_end::LineEnd>,
+    pub tail_end: Option<super::line_end::LineEnd>,
 }
 
 /// One slide's editable element list (layout/master decorations are not included).
@@ -174,6 +191,10 @@ pub struct EditableSlide {
     /// snapshot so undo restores `None` and the writer leaves `.rels` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_target: Option<String>,
+    /// `p:sld/@show="0"`: the slide is hidden from the show. Read from the file; the writer sets or clears the
+    /// attribute only when this differs from the part's own. Omitted from snapshots when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// One thumbnail-rail cell. `preview` stays empty until a painter fills it.
@@ -232,9 +253,22 @@ pub struct EditableElement {
     pub height: f64,
     #[serde(default)]
     pub rotation: f64,
+    /// `a:xfrm/@flipH` / `@flipV`. Omitted from snapshots when unset so an unflipped host keeps its shape.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_horizontal: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flip_vertical: bool,
+    /// `noChangeAspect` of the shape's locks: `Some` once the file or an edit states it, `None` when it never was
+    /// (a picture then counts as locked, anything else as free: see [`EditableElement::aspect_locked`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_aspect: Option<bool>,
     /// An explicit geometry edit must materialize an inherited transform on save.
     #[serde(default)]
     pub geometry_dirty: bool,
+    /// Applying a layout matched this loaded placeholder to the layout's: save drops its own `a:xfrm` so the shape
+    /// inherits the new layout's position and size. Cleared by a later geometry edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit_geometry: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_emu: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -260,6 +294,12 @@ pub struct EditableElement {
     /// Authored `a:ln/a:prstDash/@val` (`dash`). Omitted when the line is solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_dash: Option<String>,
+    /// Arrowhead at the start (`a:ln/a:headEnd`) and end (`a:ln/a:tailEnd`) of a line, as edited this session. Fields left
+    /// `None` keep what the file has. Omitted when unset so an unedited host snapshot keeps its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_end: Option<super::line_end::LineEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_end: Option<super::line_end::LineEnd>,
     #[serde(default)]
     pub children: Vec<EditableElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,6 +320,15 @@ pub struct EditableElement {
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sp_index: Option<usize>,
+    /// The marker (`none`, `bullet` or `numbered`) a paragraph with no bullet of its own gets at list level 0..=8, from
+    /// the shape's list style, the layout and master placeholder and the master text styles. The Bullets and Numbering
+    /// buttons look a paragraph up here by its current level, so adding or deleting paragraphs cannot misalign it.
+    /// Never written to the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_bullets: Vec<String>,
+    /// The full marker behind each of `level_bullets`, for rebuilding `text` after an edit. Never written or serialized.
+    #[serde(skip)]
+    pub level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
     /// When set, this element serializes through another element's source XML
     /// node (upstream `cloneElement` shares `rawXml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,10 +347,6 @@ pub struct EditableElement {
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_group: Option<u64>,
-    /// Format Painter wrote this shape's whole text formatting: save writes `text_style` onto
-    /// every run, not just the first, and drops the run properties it replaces (#589).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub text_painted: bool,
     /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
     /// group or connector.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -310,6 +355,10 @@ pub struct EditableElement {
     /// from this; `None` (a shape authored this session) counts as changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_text: Option<String>,
+    /// The typed text as parsed (`stored_text_of` the segments: a paragraph break `\n`, an `a:br` `U+000B`). `text`
+    /// writes both as `\n`, so save also compares this to tell a line break from a paragraph break (#1382).
+    #[serde(skip)]
+    pub orig_stored_text: Option<String>,
     /// `text_style` as parsed from the package. Save touches a run's `a:rPr` only for the
     /// style fields that differ from this, so an untouched run keeps its original bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,11 +370,11 @@ pub struct EditableElement {
     /// Omitted when false so an unedited host snapshot stays the same shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub table_authored: bool,
-    /// PNG bytes for a picture inserted this session. Omitted so an unedited
+    /// Image of a picture inserted this session. Omitted so an unedited
     /// snapshot stays the same shape. Existing package pictures keep `None`
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_png: Option<Vec<u8>>,
+    pub image: Option<super::picture::PictureData>,
     /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
     /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
     /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
@@ -368,7 +417,11 @@ impl EditableElement {
             width: 0.0,
             height: 0.0,
             rotation: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            lock_aspect: None,
             geometry_dirty: false,
+            inherit_geometry: false,
             x_emu: None,
             y_emu: None,
             width_emu: None,
@@ -381,30 +434,41 @@ impl EditableElement {
             stroke_color: None,
             stroke_width: None,
             stroke_dash: None,
+            head_end: None,
+            tail_end: None,
             children: Vec::new(),
             shape_type: None,
             placeholder: None,
             loaded_ph: None,
             ph_retype: None,
+            level_bullets: Vec::new(),
+            level_bullet_info: Vec::new(),
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
             clone_origin: None,
             copy_group: None,
-            text_painted: false,
             text_body,
             orig_text: None,
+            orig_stored_text: None,
             orig_text_style: None,
             table: None,
             table_authored: false,
-            image_png: None,
+            image: None,
             para_src: Vec::new(),
         }
+    }
+
+    /// Whether resizing keeps this shape's proportions: what its locks say, and a picture with no statement is locked
+    /// (PowerPoint inserts pictures with the lock on).
+    pub fn aspect_locked(&self) -> bool {
+        self.lock_aspect.unwrap_or(self.type_ == "picture")
     }
 
     /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`).
     pub fn set_box(&mut self, x: f64, y: f64, width: f64, height: f64, rotation: f64) {
         self.geometry_dirty = true;
+        self.inherit_geometry = false;
         self.x = x;
         self.y = y;
         self.width = width;
@@ -476,6 +540,10 @@ pub struct PptxHost {
     /// not edited, so a restore keeps the catalog it has.
     #[serde(skip)]
     pub catalog: std::sync::Arc<LayoutCatalog>,
+    /// Slide canvas in CSS pixels (96 dpi), for placing an inserted picture. Fixed by the opened
+    /// deck, so it is not part of an undo snapshot.
+    #[serde(skip)]
+    pub slide_px: (f64, f64),
 }
 
 impl PptxHost {
@@ -514,6 +582,7 @@ impl PptxHost {
                 elements,
                 source_slide_id: None,
                 layout_target: None,
+                hidden: slide.hidden,
             });
         }
         Ok(Self {
@@ -523,6 +592,7 @@ impl PptxHost {
             notes_dirty: BTreeSet::new(),
             structure_dirty: false,
             catalog: std::sync::Arc::new(pres.layout_catalog().map_err(|e| e.to_string())?),
+            slide_px: pres.canvas_size(),
         })
     }
 
@@ -628,6 +698,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             all_caps: None,
             baseline: None,
             typeface: None,
+            spacing: None,
+            highlight: None,
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
         })
@@ -646,6 +718,10 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             None => Vec::new(),
         }
     };
+    let orig_stored_text = el
+        .text
+        .as_ref()
+        .map(|_| shapes::stored_text_of(&text_segments));
     EditableElement {
         id: el.id.clone(),
         type_: el.type_.clone(),
@@ -654,7 +730,11 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         width: el.width,
         height: el.height,
         rotation: el.rotation.unwrap_or(0.0),
+        flip_horizontal: el.flip_horizontal,
+        flip_vertical: el.flip_vertical,
+        lock_aspect: el.lock_aspect,
         geometry_dirty: false,
+        inherit_geometry: false,
         x_emu: el.x_emu,
         y_emu: el.y_emu,
         width_emu: el.width_emu,
@@ -675,6 +755,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_color: None,
         stroke_width: None,
         stroke_dash: None,
+        head_end: None,
+        tail_end: None,
         children: el
             .children
             .as_ref()
@@ -689,18 +771,24 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             }
         }),
         ph_retype: None,
+        level_bullets: el
+            .inherited_level_bullets
+            .iter()
+            .map(|k| (*k).to_owned())
+            .collect(),
+        level_bullet_info: el.inherited_level_bullet_info.clone(),
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
         clone_origin: None,
         copy_group: None,
-        text_painted: false,
         text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
+        orig_stored_text,
         orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
-        image_png: None,
+        image: None,
         para_src: Vec::new(),
     }
 }
@@ -876,12 +964,8 @@ impl PptxHost {
         }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
-        // A field's one code point in `text` is stored as its cached text.
-        el.text = Some(if segments.iter().any(|s| s.field.is_some()) {
-            shapes::stored_text_of(&segments)
-        } else {
-            text.to_owned()
-        });
+        // The summary spells list markers out and a line break as `\n`, as the loader does (#1382).
+        el.text = Some(shapes::summary_text_of(&segments, &el.level_bullet_info));
         el.text_segments = segments;
         // Typing that adds or removes a paragraph no longer lines up with the paste bookkeeping.
         let paragraphs = 1 + el
@@ -912,6 +996,11 @@ impl PptxHost {
             patch.height.unwrap_or(el.height),
             patch.rotation.unwrap_or(el.rotation),
         );
+        el.flip_horizontal = patch.flip_horizontal.unwrap_or(el.flip_horizontal);
+        el.flip_vertical = patch.flip_vertical.unwrap_or(el.flip_vertical);
+        if patch.lock_aspect.is_some() {
+            el.lock_aspect = patch.lock_aspect;
+        }
         self.touch(slide_index)
     }
 
@@ -959,6 +1048,28 @@ impl PptxHost {
             }
             if let Some(typeface) = patch.typeface {
                 style.typeface = Some(typeface.to_owned());
+            }
+            if let Some(spacing) = patch.spacing {
+                style.spacing = Some(spacing);
+            }
+            if let Some(highlight) = patch.highlight {
+                style.highlight = Some(highlight.to_owned());
+            }
+        }
+        if let Some(spacing) = patch.spacing {
+            for seg in &mut el.text_segments {
+                if seg.is_paragraph_break || seg.is_line_break {
+                    continue;
+                }
+                seg.spacing = Some(spacing);
+            }
+        }
+        if let Some(highlight) = patch.highlight {
+            for seg in &mut el.text_segments {
+                if seg.is_paragraph_break || seg.is_line_break {
+                    continue;
+                }
+                seg.highlight = (!highlight.is_empty()).then(|| highlight.to_owned());
             }
         }
         if let Some(underline) = patch.underline {
@@ -1029,11 +1140,25 @@ impl PptxHost {
         let mut el = EditableElement::blank(id, "shape");
         el.shape_type = Some(shape.shape_type.to_owned());
         el.set_box(shape.x, shape.y, shape.width, shape.height, 0.0);
-        // ElementFactory default solid fill.
-        el.patch_fill(
-            Some(Some(shapes::DEFAULT_SHAPE_FILL.to_owned())),
-            Some("solid"),
-        );
+        el.flip_horizontal = shape.flip_horizontal;
+        el.flip_vertical = shape.flip_vertical;
+        if crate::render::is_open_line_preset(Some(shape.shape_type)) {
+            // PowerPoint's Line has an outline and no fill; with no outline it would not paint at all.
+            el.patch_fill(Some(Some("transparent".to_owned())), Some("none"));
+            el.patch_line(
+                Some(Some(shapes::DEFAULT_LINE_COLOR.to_owned())),
+                Some(shapes::DEFAULT_LINE_WIDTH_PX),
+                None,
+            );
+            el.head_end = shape.head_end;
+            el.tail_end = shape.tail_end;
+        } else {
+            // ElementFactory default solid fill.
+            el.patch_fill(
+                Some(Some(shapes::DEFAULT_SHAPE_FILL.to_owned())),
+                Some("solid"),
+            );
+        }
         slide.elements.push(el);
         self.touch(slide_index)
     }
@@ -1048,25 +1173,59 @@ impl PptxHost {
         width: f64,
         height: f64,
     ) -> Result<(), String> {
+        self.add_table_grid(slide_index, id, (x, y, width, height), (2, 2))
+    }
+
+    /// Append an empty `rows` × `cols` table on the slide, in the box `(x, y, width, height)`.
+    pub fn add_table_grid(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        (x, y, width, height): (f64, f64, f64, f64),
+        (rows, cols): (usize, usize),
+    ) -> Result<(), String> {
         {
             let slide = self.slide_mut(slide_index)?;
             let mut el = EditableElement::blank(id, "table");
             el.set_box(x, y, width, height, 0.0);
-            el.table = Some(super::table::TableModel::blank_grid(2, 2));
+            el.table = Some(super::table::TableModel::blank_grid(rows, cols));
             el.table_authored = true;
             slide.elements.push(el);
         }
         self.touch(slide_index)
     }
 
-    /// Append a picture (`p:pic` / `a:blip`) at a fixed box. `png` is written to
-    /// `ppt/media` on save. Fill mode stays unset so `apply_fill` does not replace the blip.
-    pub fn add_picture(&mut self, slide_index: u32, id: &str, png: &[u8]) -> Result<(), String> {
+    /// Append a picture (`p:pic` / `a:blip`) from image file bytes (PNG, JPEG, GIF or BMP), at the
+    /// image's natural size (96 dpi) scaled down to fit the slide and centred on `centre` (the slide
+    /// centre when `None`), clamped onto the slide. The bytes are written to `ppt/media` on save.
+    /// Fill mode stays unset so `apply_fill` does not replace the blip. A non-image or a header cut
+    /// short is refused with `picture_*: ...` and nothing is added.
+    pub fn add_picture(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        bytes: &[u8],
+        centre: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        let (x, y, width, height) =
+            super::picture::placement((info.width, info.height), self.slide_px, centre)
+                .map_err(|e| e.to_string())?;
         {
             let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
             let mut el = EditableElement::blank(id, "picture");
-            el.set_box(120.0, 120.0, 160.0, 120.0, 0.0);
-            el.image_png = Some(png.to_vec());
+            el.set_box(x, y, width, height, 0.0);
+            // PowerPoint inserts a picture with its aspect ratio locked.
+            el.lock_aspect = Some(true);
+            el.image = Some(super::picture::PictureData {
+                format: info.format,
+                bytes: bytes.to_vec(),
+            });
             slide.elements.push(el);
         }
         self.touch(slide_index)
@@ -1292,6 +1451,35 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Edit a line's arrowheads. `head` is the start of the line, `tail` its end; a field of either left `None` keeps
+    /// what the line has. Refused for a shape that is not a line or connector, as PowerPoint disables Arrows there.
+    pub fn set_line_ends(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        head: Option<&super::line_end::LineEnd>,
+        tail: Option<&super::line_end::LineEnd>,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        let idx = Self::resolve_index(slide, element_id, element_index)?;
+        let el = &mut slide.elements[idx];
+        let is_line =
+            el.type_ == "connector" || crate::render::is_open_line_preset(el.shape_type.as_deref());
+        if !is_line {
+            return Err(format!(
+                "arrowheads apply to lines and connectors, and {} is not one",
+                el.id
+            ));
+        }
+        for (slot, patch) in [(&mut el.head_end, head), (&mut el.tail_end, tail)] {
+            if let Some(patch) = patch {
+                slot.get_or_insert_with(Default::default).merge(patch);
+            }
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_line(
         &mut self,
         slide_index: u32,
@@ -1320,6 +1508,12 @@ impl PptxHost {
         }
         slide.layout_target = target;
         Ok(())
+    }
+
+    /// Hide or show a slide in the slide show (`p:sld/@show`). Marks the slide part for a rewrite.
+    pub fn set_slide_hidden(&mut self, slide_index: u32, hidden: bool) -> Result<(), String> {
+        self.slide_mut(slide_index)?.hidden = hidden;
+        self.touch(slide_index)
     }
 
     /// Insert a slide at `at` (append when `at` is `None`). Returns the new index.
@@ -1362,6 +1556,7 @@ impl PptxHost {
                 elements,
                 source_slide_id: None,
                 layout_target,
+                hidden: false,
             },
         );
         self.structure_dirty = true;
@@ -1430,6 +1625,38 @@ impl PptxHost {
         Ok(())
     }
 
+    /// Move the slides at `slides` (strictly ascending, each in range) together, keeping their order, so that the first
+    /// of them ends up at index `to` of the deck. `to` is counted in the final deck, so it can be at most
+    /// `len - slides.len()`.
+    pub fn move_slides(&mut self, slides: &[u32], to: u32) -> Result<(), String> {
+        let len = self.slides.len();
+        if slides.is_empty() {
+            return Err("no slides to move".into());
+        }
+        if slides.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("slide indexes must be strictly ascending".into());
+        }
+        if slides.iter().any(|&i| i as usize >= len) {
+            return Err("slide index out of range".into());
+        }
+        let to = to as usize;
+        if to + slides.len() > len {
+            return Err(format!(
+                "cannot put {} slides at index {to} of {len}",
+                slides.len()
+            ));
+        }
+        let mut taken: Vec<_> = slides
+            .iter()
+            .rev()
+            .map(|&i| self.slides.remove(i as usize))
+            .collect();
+        taken.reverse();
+        self.slides.splice(to..to, taken);
+        self.structure_dirty = true;
+        Ok(())
+    }
+
     pub fn set_notes_text(&mut self, slide_index: u32, text: &str) -> Result<(), String> {
         let slide = self.slide_mut(slide_index)?;
         slide.notes = Some(text.to_owned());
@@ -1473,8 +1700,10 @@ impl EditHost for PptxHost {
             )
         })?;
         let catalog = std::mem::take(&mut self.catalog);
+        let slide_px = self.slide_px;
         *self = restored;
         self.catalog = catalog;
+        self.slide_px = slide_px;
         Ok(())
     }
 

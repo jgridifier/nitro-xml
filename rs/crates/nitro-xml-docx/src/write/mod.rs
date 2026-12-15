@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! DOCX package writer (#80): identity shortcut for clean hosts; dirty saves rewrite `word/document.xml`.
 
-mod apply;
+pub(crate) mod apply;
 mod comment_anchors;
-mod comment_parts;
-mod document_xml;
+pub(crate) mod comment_parts;
+pub(crate) mod document_xml;
 mod element;
 mod inline;
 pub(crate) mod numbering_part;
 mod paragraph;
-mod picture;
+pub(crate) mod picture;
 pub mod revisions;
 mod run;
 mod settings_part;
@@ -24,7 +24,7 @@ use nitro_xml_opc::opc::Package;
 use nitro_xml_opc::xml::parse_xml_str;
 
 use self::apply::apply_model;
-use self::document_xml::build_document_xml;
+use self::document_xml::{build_document_xml, build_document_xml_from};
 use self::numbering_part::write_numbering;
 use self::picture::write_inline_pictures;
 use self::xml_escape::XML_HEADER;
@@ -126,7 +126,11 @@ pub fn save_docx_with_options(
     comment_anchors::reanchor(&mut doc.root, host, &refresh, &plan.deleted, &|id| {
         plan.xml_id(id)
     })?;
-    let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
+    let mut xml = format!(
+        "{}{}",
+        XML_HEADER,
+        build_document_xml_from(&doc.root, &host.source_document_xml)
+    );
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     write_inline_pictures(&mut writer, original, host, &mut xml)?;
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));
@@ -230,14 +234,7 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
     let Some(body) = body(&doc.root) else {
         return true;
     };
-    let node = body
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            Node::Element(e) if element::is_body_block(e) => Some(e),
-            _ => None,
-        })
-        .nth(base_at);
+    let node = crate::body_blocks::blocks(body).into_iter().nth(base_at);
     match node {
         Some(n) if n.local == "p" => inline::collect_inline_slots(n).is_some(),
         _ => true,
@@ -279,14 +276,7 @@ pub fn table_structure_editable(host: &crate::edit::host::DocxHost, block_index:
     let Some(body) = body(&doc.root) else {
         return true;
     };
-    let node = body
-        .children
-        .iter()
-        .filter_map(|n| match n {
-            Node::Element(e) if element::is_body_block(e) => Some(e),
-            _ => None,
-        })
-        .nth(base_at);
+    let node = crate::body_blocks::blocks(body).into_iter().nth(base_at);
     match node {
         Some(n) if n.local == "tbl" => crate::table::can_edit_table_structure_with_spans(n),
         _ => true,

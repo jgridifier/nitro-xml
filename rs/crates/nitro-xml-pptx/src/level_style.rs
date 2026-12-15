@@ -26,6 +26,8 @@ pub struct PlaceholderTextLevelStyle {
     pub bullet_color_hex: Option<String>,
     /// Scheme colour from `a:buClr` for resolve against the slide colour map.
     pub bullet_color: Option<DrawingColor>,
+    /// `a:buSzPct/@val` as a percentage of the text size (25 to 400), when the level declares a bullet size.
+    pub bullet_size_pct: Option<f64>,
     pub bullet_none: bool,
     /// Resolved `#RRGGBB` when `a:defRPr/a:solidFill` does not need a theme.
     pub text_color_hex: Option<String>,
@@ -83,6 +85,11 @@ pub fn parse_level_bullet_from_ppr(p_pr: &Element) -> PlaceholderTextLevelStyle 
     if let Some(bu_font) = child_local(p_pr, "buFont", ns::A) {
         style.bullet_font_family = attr(bu_font, "typeface").map(str::to_owned);
     }
+    style.bullet_size_pct = child_local(p_pr, "buSzPct", ns::A)
+        .and_then(|s| attr(s, "val"))
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|v| v as f64 / 1000.0)
+        .filter(|v| (25.0..=400.0).contains(v));
     if let Some(bu_clr) = child_local(p_pr, "buClr", ns::A) {
         if let Some(color) = parse_drawing_color_in(Some(bu_clr)) {
             if let Some(resolved) = resolve_drawing_color(&color, None, None) {
@@ -147,6 +154,7 @@ fn level_style_has_payload(style: &PlaceholderTextLevelStyle) -> bool {
         || style.bullet_font_family.is_some()
         || style.bullet_color_hex.is_some()
         || style.bullet_color.is_some()
+        || style.bullet_size_pct.is_some()
 }
 
 fn apply_paragraph_spacing_attrs(
@@ -364,6 +372,8 @@ fn merge_level_style(
         } else {
             base.bullet_color.clone()
         },
+        // A layout level that sets only the bullet colour keeps the master's bullet size.
+        bullet_size_pct: over.bullet_size_pct.or(base.bullet_size_pct),
         text_color_hex: if over_has_color {
             over.text_color_hex.clone()
         } else {
@@ -421,21 +431,6 @@ pub fn presentation_default_ea_line_break(styles: Option<&LevelStylesMap>) -> bo
 
 pub fn level_style_for(map: &LevelStylesMap, level: i8) -> Option<&PlaceholderTextLevelStyle> {
     map.get(&level).or_else(|| map.get(&-1))
-}
-
-/// Resolved bullet marker colour from `a:buClr` on a list level.
-pub fn level_style_bullet_color(
-    style: &PlaceholderTextLevelStyle,
-    theme: &dyn nitro_xml_opc::drawingml::DrawingColorTheme,
-) -> Option<String> {
-    if let Some(hex) = &style.bullet_color_hex {
-        return Some(hex.clone());
-    }
-    style
-        .bullet_color
-        .as_ref()
-        .and_then(|color| resolve_drawing_color(color, Some(theme), None))
-        .map(|r| r.hex)
 }
 
 /// `@cap` token (`all`, `small`, `none`; anything else inherits).

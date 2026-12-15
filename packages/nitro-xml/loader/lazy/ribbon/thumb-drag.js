@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Drag-to-reorder for the pptx slide pane. Pointer-driven (not HTML5 drag and drop) so it behaves the same in
 // Chromium and WebKit; touch keeps scrolling the pane. The dragged thumbnail lifts (scale 1.02, elevated) and
-// follows the pointer while its neighbours slide apart to open the drop gap. The lifted picture is a copy in a
-// fixed layer outside the frame, so neither the pane's nor the frame's overflow clips it at the rail's edge; the
-// real thumbnail keeps its slot, hidden. Everything per frame is a transform,
+// follows the pointer while its neighbours slide apart to open the drop gap, and a line (the insertion line, as in
+// PowerPoint) marks where it will land. The lifted picture is a copy in a fixed layer outside the frame, so neither the
+// pane's nor the frame's overflow clips it at the rail's edge; the real thumbnail moves into the open gap, dimmed, so no
+// slot of the rail is ever blank. Dragging a thumbnail of the selected set (`selected(button)`: the set's slide indexes, or none)
+// moves the whole set: each member sits dimmed in the gap, and the lifted copy carries a count. Everything per frame is a transform,
 // so a move costs no layout: slot rectangles are measured once, when the drag starts. Dropping settles the lifted
 // thumbnail into its slot before the edit is applied; Esc (or a cancelled pointer) settles it back. The rail
 // edges auto-scroll. Alt+Up / Alt+Down (Alt+Left / Alt+Right in the sorter grid) moves the focused slide one step
-// for keyboard users. `move(from, to)` does the actual edit and resolves once the rail shows it.
+// for keyboard users. `move(from, to, set)` does the actual edit and resolves once the rail shows it (`set`: the slides
+// moving, ascending; just `[from]` for one slide).
 const SLOP = 5;
 const LIFT = 1.02;
 const EDGE = 40; // px from the pane's top or bottom edge where auto-scroll starts
 const SETTLE_MS = 160; // the neighbours' slide and the drop settle (the --nx-dur-2 token is 150 ms; 200 ms is --nx-dur-3)
 
-export function attachThumbDrag(pl, { enabled, move }) {
+export function attachThumbDrag(pl, { enabled, move, selected }) {
   let d = null;
   // Opt-in test trace (window.__nxTraceOn): which drag steps ran. A no-op otherwise.
   const tr = (k, o) => {
@@ -38,10 +41,10 @@ export function attachThumbDrag(pl, { enabled, move }) {
     return rects.length;
   };
 
-  /** Where each thumbnail sits once `from` has been dropped at index `to`: item -> slot. */
-  const layout = (n, from, to) => {
-    const order = [...Array(n).keys()].filter((i) => i !== from);
-    order.splice(to, 0, from);
+  /** Where each thumbnail sits once the slides in `set` (ascending) have been dropped together at index `to`: item -> slot. */
+  const layout = (n, set, to) => {
+    const order = [...Array(n).keys()].filter((i) => !set.includes(i));
+    order.splice(to, 0, ...set);
     const slot = [];
     order.forEach((item, at) => (slot[item] = at));
     return slot;
@@ -71,6 +74,7 @@ export function attachThumbDrag(pl, { enabled, move }) {
       b.style.willChange = "";
       b.classList.remove("lifted");
     }
+    // The insertion line and the count badge live in the lifted layer, which goes with it.
     if (d && d.gh) d.gh.remove();
     delete pl.dataset.lift;
     delete pl.dataset.settle;
@@ -98,6 +102,19 @@ export function attachThumbDrag(pl, { enabled, move }) {
     });
     pane.append(copy);
     gh.append(pane);
+    // The insertion line marks the drop position between thumbnails (its place is set every frame); several slides show a count.
+    const line = document.createElement("div");
+    line.className = "nx-ins";
+    line.setAttribute("aria-hidden", "true");
+    gh.append(line);
+    if (g.set.length > 1) {
+      const badge = document.createElement("span");
+      badge.className = "nx-badge";
+      badge.textContent = String(g.set.length);
+      gh.append(badge);
+    }
+    g.line = line;
+    g.origin = [r.left, r.top];
     const root = pl.getRootNode();
     (root.body || root).append(gh);
     g.gh = gh;
@@ -116,11 +133,11 @@ export function attachThumbDrag(pl, { enabled, move }) {
       const r = b.getBoundingClientRect();
       return { x: r.left + left, y: r.top + top, w: r.width, h: r.height };
     });
-    d.to = d.from;
+    d.to = -1; // the first frame lays the thumbnails out for wherever the pointer is
     d.on = true;
     pl.dataset.lift = "1";
     for (const b of l) b.style.willChange = "transform";
-    d.b.classList.add("lifted");
+    for (const i of d.set) l[i].classList.add("lifted");
     lift(d);
     try {
       pl.setPointerCapture(d.id);
@@ -146,8 +163,20 @@ export function attachThumbDrag(pl, { enabled, move }) {
 
   /** The index the dragged slide lands at for the pointer's latest position. */
   function dropAt(g) {
-    const slot = slotAt(g.rects, g.cx + g.sc.scrollLeft, g.cy + g.sc.scrollTop);
-    return slot > g.from ? slot - 1 : slot;
+    const gap = slotAt(g.rects, g.cx + g.sc.scrollLeft, g.cy + g.sc.scrollTop);
+    // The gap is counted with the dragged slides still in the list: the ones before it are not in the list the rest lands in.
+    return gap - g.set.filter((i) => i < gap).length;
+  }
+
+  /** Put the insertion line at the top (the left edge, in the sorter grid) of the slot the first dragged slide lands in. */
+  function showLine(g, to) {
+    const r = g.rects[to];
+    const [ox, oy] = g.origin;
+    const x = r.x - g.sc.scrollLeft - ox;
+    const y = r.y - g.sc.scrollTop - oy;
+    const s = g.line.style;
+    const at = grid() ? [x - 1.5, y, 3, r.h] : [g.view.left - ox, y - 1.5, g.view.width, 3];
+    [s.left, s.top, s.width, s.height] = at.map((n) => `${n}px`);
   }
 
   function frame() {
@@ -165,22 +194,28 @@ export function attachThumbDrag(pl, { enabled, move }) {
       d.to = to;
       neighbours(to);
     }
+    showLine(d, d.to);
     d.raf = requestAnimationFrame(frame);
   }
 
-  /** Slide every neighbour to where it sits with the lifted one dropped at `to`. */
+  /**
+   * Slide every thumbnail to where it sits with the dragged slides dropped at `to` (the dragged ones sit dimmed in the gap
+   * that opens); `null` puts every thumbnail back where it started (the drag was cancelled).
+   */
   function neighbours(to) {
     const l = items();
-    const slot = layout(l.length, d.from, to);
+    const slot = to === null ? l.map((_, i) => i) : layout(l.length, d.set, to);
     l.forEach((b, i) => {
-      if (i === d.from) return;
       const a = d.rects[i];
       const z = d.rects[slot[i]];
       place(b, z.x - a.x, z.y - a.y, false);
     });
   }
 
-  /** Finish the gesture: settle the lifted thumbnail into slot `to`, then apply the edit when it moved. */
+  /** True when dropping the set at `to` changes the order of the deck. */
+  const reorders = (g, to) => to !== g.set[0] || g.set[g.set.length - 1] - g.set[0] !== g.set.length - 1;
+
+  /** Finish the gesture: settle the lifted thumbnail into its slot for a drop at `to` (`null`: back where it started), then apply the edit when it moved. */
   async function finish(g, to) {
     g.over = true;
     cancelAnimationFrame(g.raf);
@@ -189,14 +224,14 @@ export function attachThumbDrag(pl, { enabled, move }) {
     pl.dataset.settle = "1";
     g.gh.dataset.settle = "1";
     const a = g.rects[g.from];
-    const z = g.rects[to];
+    const z = g.rects[to === null ? g.from : layout(g.rects.length, g.set, to)[g.from]];
     // Slot rectangles are in content coordinates; the copy sits in the viewport, where the pane may have scrolled since.
     place(g.copy, z.x - a.x - (g.sc.scrollLeft - g.sc0[0]), z.y - a.y - (g.sc.scrollTop - g.sc0[1]), false);
     await settled(g.copy, true);
     try {
       tr("drag.finish", { from: g.from, to });
-      if (to !== g.from) {
-        await move(g.from, to);
+      if (to !== null && (g.set.length > 1 ? reorders(g, to) : to !== g.from)) {
+        await move(g.from, to, g.set);
         tr("drag.moved", { from: g.from, to });
       }
     } finally {
@@ -211,14 +246,16 @@ export function attachThumbDrag(pl, { enabled, move }) {
     e.stopPropagation();
     // Cancelled: settle back to where the slide started. The pointer is still down; its release is ignored.
     d.cancelled = true;
-    finish(d, d.from).catch((err) => console.error("slide drag", (err && err.message) || err));
+    finish(d, null).catch((err) => console.error("slide drag", (err && err.message) || err));
   }
 
   pl.addEventListener("pointerdown", (e) => {
     const b = e.target.closest && e.target.closest("button[data-g]");
     if (d || e.button !== 0 || e.pointerType === "touch" || !b || !enabled()) return;
     tr("drag.down", { from: items().indexOf(b) });
-    d = { b, from: items().indexOf(b), x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, on: false, id: e.pointerId };
+    const from = items().indexOf(b);
+    const set = selected(b);
+    d = { b, from, set: set.length > 1 ? set : [from], x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, on: false, id: e.pointerId };
   });
   pl.addEventListener("pointermove", (e) => {
     if (!d || d.over || d.cancelled) return;
@@ -261,7 +298,7 @@ export function attachThumbDrag(pl, { enabled, move }) {
       g.to = dropAt(g);
     }
     tr("drag.end", { type: e.type, from: g.from, to: g.to });
-    finish(g, e.type === "pointercancel" ? g.from : g.to).catch((err) => console.error("slide drag", (err && err.message) || err));
+    finish(g, e.type === "pointercancel" ? null : g.to).catch((err) => console.error("slide drag", (err && err.message) || err));
   };
   pl.addEventListener("pointerup", end);
   pl.addEventListener("pointercancel", end);
@@ -275,6 +312,6 @@ export function attachThumbDrag(pl, { enabled, move }) {
     const to = from + (back ? -1 : 1);
     if (to < 0 || to >= pl.children.length) return;
     e.preventDefault();
-    move(from, to);
+    move(from, to, [from]);
   });
 }

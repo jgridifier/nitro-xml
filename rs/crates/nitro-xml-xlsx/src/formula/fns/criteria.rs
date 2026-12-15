@@ -9,6 +9,7 @@ use super::helpers::{make_criteria, scalar_of};
 use super::host::CallCtx;
 use super::ops::pick;
 use super::value::{Area, ErrorCode, Fx, Matrix, Scalar, Value};
+use std::sync::Arc;
 
 const CLIP: i64 = 100_000;
 
@@ -49,7 +50,14 @@ fn shape_of(value: &Value) -> Fx<(i64, i64)> {
     }
 }
 
-fn read_block(ctx: &CallCtx<'_>, area: Area, rows: usize, cols: usize) -> Fx<Matrix> {
+fn read_block(ctx: &CallCtx<'_>, area: Area, rows: usize, cols: usize) -> Fx<Arc<Matrix>> {
+    // Thousands of SUMIFS over one range read it once.
+    if let Some(block) = ctx
+        .host
+        .read_block(area.sheet, area.start_row, area.start_col, rows, cols)
+    {
+        return Ok(block);
+    }
     Matrix::build(rows, cols, |r, c| {
         Ok(ctx.read_cell(
             area.sheet,
@@ -57,13 +65,14 @@ fn read_block(ctx: &CallCtx<'_>, area: Area, rows: usize, cols: usize) -> Fx<Mat
             area.start_col + c as i32,
         ))
     })
+    .map(Arc::new)
 }
 
 fn shaped_matrices(
     ctx: &CallCtx<'_>,
     values: &[Value],
     same_shape: bool,
-) -> Fx<(Vec<Matrix>, f64, f64)> {
+) -> Fx<(Vec<Arc<Matrix>>, f64, f64)> {
     let (mut rows, mut cols) = shape_of(values.first().unwrap_or(&Value::blank()))?;
     if same_shape {
         for value in values {
@@ -93,9 +102,9 @@ fn shaped_matrices(
         let matrix = if matches!(value, Value::Ref(_)) {
             read_block(ctx, area_of(value)?, rows_us, cols_us)?
         } else if let Value::Matrix(matrix) = value {
-            matrix.clone()
+            Arc::new(matrix.clone())
         } else {
-            Matrix::from_rows(vec![vec![scalar_of(value)?]])
+            Arc::new(Matrix::from_rows(vec![vec![scalar_of(value)?]]))
         };
         matrices.push(matrix);
     }
@@ -123,7 +132,7 @@ pub fn matching_cells(
     for pair in pairs {
         tests.push(make_criteria(scalar_of(&pair.criteria)?, ctx.date1904));
     }
-    let empty = Matrix::from_rows(vec![]);
+    let empty = Arc::new(Matrix::from_rows(vec![]));
     let values = matrices.last().unwrap_or(&empty);
     let first = matrices.first().unwrap_or(&empty);
     let mut out = Vec::new();

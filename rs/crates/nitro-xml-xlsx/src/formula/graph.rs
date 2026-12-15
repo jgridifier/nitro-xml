@@ -533,6 +533,8 @@ pub(crate) struct DepInfo {
     pub deps: Vec<Area>,
     pub dynamic_deps: Vec<Area>,
     pub volatile: bool,
+    /// Calls `NOW` or `TODAY`, directly or through a defined name: the value is as old as the file.
+    pub clock: bool,
     pub unsupported: bool,
     pub has_call: bool,
 }
@@ -550,6 +552,8 @@ pub(crate) struct FormulaNode {
     pub deps: Vec<Area>,
     pub dynamic_deps: Vec<Area>,
     pub volatile: bool,
+    /// See [`DepInfo::clock`].
+    pub clock: bool,
     pub unsupported: bool,
     pub keep_cached: bool,
     pub has_call: bool,
@@ -578,6 +582,7 @@ impl FormulaNode {
             deps: Vec::new(),
             dynamic_deps: Vec::new(),
             volatile: false,
+            clock: false,
             unsupported: false,
             keep_cached: false,
             has_call: false,
@@ -617,6 +622,7 @@ struct DepCtx {
     dynamic_deps: Vec<Area>,
     dynamic: u32,
     volatile: bool,
+    clock: bool,
     unsupported: bool,
     has_call: bool,
     depth: u32,
@@ -810,6 +816,9 @@ fn visit(node: &FormulaAst, ctx: &mut DepCtx, host: &mut dyn DepHost) {
             let spec = function_volatile(name);
             if spec == Some(true) {
                 ctx.volatile = true;
+                if matches!(name.as_str(), "NOW" | "TODAY") {
+                    ctx.clock = true;
+                }
             }
             if spec.is_none()
                 && !is_xlpm(raw_name)
@@ -906,6 +915,7 @@ pub(crate) fn analyze(
         dynamic_deps: Vec::new(),
         dynamic: 0,
         volatile: false,
+        clock: false,
         unsupported: false,
         has_call: false,
         depth: 0,
@@ -915,6 +925,7 @@ pub(crate) fn analyze(
         deps: ctx.deps,
         dynamic_deps: ctx.dynamic_deps,
         volatile: ctx.volatile,
+        clock: ctx.clock,
         unsupported: ctx.unsupported,
         has_call: ctx.has_call,
     }

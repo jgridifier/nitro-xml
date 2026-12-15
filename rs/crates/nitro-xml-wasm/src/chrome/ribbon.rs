@@ -603,7 +603,7 @@ fn layout_small(chrome: &EditorChrome, run: &[&Control], out: &mut String) {
 }
 
 fn render_group(chrome: &EditorChrome, group: &Group, out: &mut String) {
-    out.push_str("<div class=\"ribbon-group\" data-label=\"");
+    out.push_str("<div class=\"ribbon-group\" part=\"ribbon-group\" data-label=\"");
     out.push_str(&esc(group.label));
     out.push_str("\" data-caption=\"");
     out.push_str(&esc(group.label));
@@ -939,7 +939,7 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
     }
     let tab = esc(chrome.active_tab());
     format!(
-        r##"<div class="xve-ribbon rb" role="toolbar" aria-label="Ribbon" style="{vars}"><style>.xve-ribbon{{{vars}}}{skin}.rb-menu-stub{{display:none!important}}</style><div role="tablist" aria-label="Ribbon tabs"><button type="button" role="tab" aria-selected="true" aria-label="Home" data-tab="{tab}">Home</button></div><div class="ribbon-panel" id="xve-panel-{tab}" data-tab="{tab}" data-ribbon-tab="{tab}" data-label="Home">{groups}</div></div>"##,
+        r##"<div class="xve-ribbon rb" part="ribbon" role="toolbar" aria-label="Ribbon" style="{vars}"><style>.xve-ribbon{{{vars}}}{skin}.rb-menu-stub{{display:none!important}}</style><div role="tablist" part="ribbon-tabs" aria-label="Ribbon tabs"><button type="button" role="tab" aria-selected="true" aria-label="Home" data-tab="{tab}">Home</button></div><div class="ribbon-panel" part="ribbon-panel" id="xve-panel-{tab}" data-tab="{tab}" data-ribbon-tab="{tab}" data-label="Home">{groups}</div></div>"##,
         vars = RIBBON_VARS,
         skin = RIBBON_SKIN,
         tab = tab,
@@ -1034,9 +1034,20 @@ pub fn ribbon_state_html(chrome: &EditorChrome) -> String {
         .iter()
         .map(|(id, flags)| format!("{id}:{flags}"))
         .collect();
+    // The colour menus read the workbook's theme colours from here (`data-ptheme`, as the pptx strip does).
+    let theme = if chrome.picker_theme.is_empty() {
+        String::new()
+    } else {
+        format!(" data-ptheme=\"{}\"", esc(&chrome.picker_theme))
+    };
+    // The Font and Font Size boxes read the active cell's face and size from here (`data-pfont` / `data-psize`).
+    let (face, size) = chrome.cell_font();
     format!(
-        "<i class=\"nx-cs\" hidden data-cs=\"{}\"></i>",
-        esc(&list.join(" "))
+        "<i class=\"nx-cs\" hidden data-cs=\"{}\" data-nf=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"{theme}></i>",
+        esc(&list.join(" ")),
+        esc(chrome.number_format()),
+        esc(face),
+        esc(size)
     )
 }
 

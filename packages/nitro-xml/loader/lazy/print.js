@@ -18,6 +18,7 @@ const px = (v) => `${Math.round(v * 1000) / 1000}px`;
 const BASE_CSS = `@media print{
 [data-nxp-hide]{display:none!important}
 [data-nxp-path]{display:block!important;position:static!important;float:none!important;width:auto!important;height:auto!important;min-height:0!important;max-height:none!important;margin:0!important;padding:0!important;border:0!important;overflow:visible!important;transform:none!important;zoom:1!important;contain:none!important;box-shadow:none!important;background:none!important;inset:auto!important;flex:none!important}
+[data-nxp-path],[data-nxp-path] *{print-color-adjust:exact!important;-webkit-print-color-adjust:exact!important}
 html,body{margin:0!important;padding:0!important;background:#fff!important;height:auto!important;overflow:visible!important}
 ::selection{background:transparent!important}
 .nxp-surface{display:block!important}
@@ -284,9 +285,34 @@ async function run(el, hint) {
 
 export const exportPdf = (el) => print(el, "In the print dialog, choose “Save as PDF” as the destination.");
 
+/**
+ * A print that could not start (nothing to print, a page that did not lay out) is told to the host app (the element's
+ * `error` and `nitro-error` events) and to the person (a message box); it never ends as an uncaught rejection.
+ */
+async function report(el, e) {
+  el._emitError(e);
+  const { openDialog, cleanMessage } = await import("./xlsx-dialog-kit.js");
+  const { dlg, done } = openDialog(el, {
+    testid: "print-error",
+    title: "Print",
+    html: `<p class="err" role="alert" data-testid="print-error-text"></p><div class="foot"><button type="button" class="ok" data-testid="print-error-ok">OK</button></div>`,
+  });
+  dlg.querySelector("[data-testid=print-error-text]").textContent = cleanMessage(e);
+  const ok = dlg.querySelector("[data-testid=print-error-ok]");
+  ok.addEventListener("click", () => dlg.close());
+  ok.focus();
+  await done;
+}
+
 /** The built-in `file.print` and `file.export-pdf` commands (ribbon, shortcut, execCommand). */
 export async function command(el, id) {
-  await (id === "file.print" ? print(el) : exportPdf(el));
+  try {
+    await (id === "file.print" ? print(el) : exportPdf(el));
+  } catch (e) {
+    await report(el, e);
+    // The command was refused, not lost: `ok` is false in `nitro-commandexecuted`, and `execCommand` rejects.
+    return { pe: { code: (e && e.code) || "print_failed", message: String((e && e.message) || e) } };
+  }
   return {};
 }
 
@@ -296,7 +322,7 @@ export function attach(el) {
   el._nxPrintKey = (e) => {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return;
     e.preventDefault();
-    print(el).catch((x) => el._emitError(x));
+    print(el).catch((x) => report(el, x)).catch((x) => el._emitError(x));
   };
   el.addEventListener("keydown", el._nxPrintKey);
 }

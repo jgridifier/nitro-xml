@@ -16,6 +16,9 @@ import {
   type NitroXlsxElement,
   type NitroPptxElement,
   type NitroXmlElement,
+  type DocxParagraphTextEdit,
+  type DocumentSession,
+  type DocxParagraphAlignEdit,
   type NitroHyperlinkDetail,
   type NitroChangeDetail,
   type NitroModeDetail,
@@ -212,3 +215,78 @@ async function extensionApi(x: NitroXlsxElement, d: NitroDocxElement): Promise<v
   void [on, v, one];
 }
 void extensionApi;
+
+// Shared storage (#698): the host's own PUT, the conflict event and the merge.
+async function coEditing(x: NitroXlsxElement): Promise<void> {
+  await x.loadUrl("/book.xlsx", { versionTag: "\"v1\"" });
+  const tag: string | null = x.versionTag;
+  x.conflictPrefer = "mine";
+  // @ts-expect-error only theirs or mine
+  x.conflictPrefer = "newest";
+  const saved = await x.saveVersion((bytes, info) =>
+    fetch("/book.xlsx", { method: "PUT", body: new Blob([bytes.slice()]), headers: info.versionTag ? { "If-Match": info.versionTag } : {} }),
+  );
+  const next: string | null = saved.versionTag;
+  await x.saveVersion(() => ({ versionTag: "\"v3\"" }));
+  x.addEventListener("nitro-conflict", (e) => {
+    const mine: Uint8Array = e.detail.mine;
+    const stale: string | null = e.detail.versionTag;
+    void [mine, stale];
+  });
+  x.addEventListener("nitro-merge", (e) => {
+    const n: number = e.detail.conflictCount;
+    void n;
+  });
+  const report = await x.mergeRemote(new Uint8Array(0), { versionTag: "\"v4\"", prefer: "theirs" });
+  const kept: "merged" | "theirs" | "mine" = report.result;
+  void [tag, next, kept];
+}
+void coEditing;
+
+// Stable paragraph ids (#698): read from getContent, edit by paraId instead of position.
+async function paragraphIds(d: NitroDocxElement, s: DocumentSession): Promise<void> {
+  const doc = await d.getContent();
+  const first = doc.blocks.find((b) => b.type === "paragraph");
+  const id: string | undefined = first && first.type === "paragraph" ? first.paraId : undefined;
+  const byId: DocxParagraphTextEdit = { command: "setParagraphText", paraId: id ?? "1A2B3C4D", text: "x" };
+  const byIndex: DocxParagraphAlignEdit = { command: "setParagraphAlign", blockIndex: 0, align: "center" };
+  // @ts-expect-error give blockIndex or paraId, not both
+  const both: DocxParagraphTextEdit = { command: "setParagraphText", paraId: "1A2B3C4D", blockIndex: 0, text: "x" };
+  await s.applyEdit(byId);
+  const list = await d.getEditList();
+  for (const e of list.edits) {
+    if (e.op === "setText") void [e.was, e.formatChanged];
+    if (e.op === "insert") void e.after;
+  }
+  void [byIndex, both];
+}
+void paragraphIds;
+
+// Chrome theme typing: token keys autocomplete in all three spellings, unknown keys still pass, and the
+// document-theme helpers line up with getDocumentTheme().
+import { themeFromDocument, createTheme, type NitroThemeTokens, type NitroDocumentTheme as ThemeDocTheme } from "../../theme/index.js";
+async function themeApi(p: NitroPptxElement) {
+  p.theme = { extends: "dark", accent: "#0b6e4f", "--nx-font-sans": "Inter", fontSans: "Inter", "sp-2": "6px", "--xve-sheet-bg": "#fff" };
+  const tokens: NitroThemeTokens = { accentContrast: "#fff", "surface-1": "#fff" };
+  // @ts-expect-error token values are strings
+  const bad: NitroThemeTokens = { accent: 3 };
+  const doc = await p.getDocumentTheme();
+  const asTheme: ThemeDocTheme | null = doc;
+  p.theme = themeFromDocument(asTheme, { mode: "dark", radius: 6 });
+  p.theme = createTheme({ accent: doc?.colors.accent1 ?? "#185abd" });
+  void [tokens, bad];
+}
+void themeApi;
+
+// Fonts by name: name mappings sit in `fonts`, the pickers' names in `fontNames` or setDefaultFontNames().
+import { setDefaultFontNames, DEFAULT_FONT_NAMES } from "../../theme/index.js";
+function fontNamesApi(d: NitroDocxElement) {
+  d.fonts = [{ family: "Inter", url: "/i.woff2" }, { family: "Calibri", use: "Inter" }, { family: "Cambria", use: ["Caladea", "Georgia"] }];
+  d.fontNames = ["Inter", "Arial"];
+  d.fontNames = (defaults) => ["Inter", ...defaults];
+  setDefaultFontNames([...DEFAULT_FONT_NAMES, "Inter"]);
+  setDefaultFontNames(null);
+  // @ts-expect-error a mapping names the font to use
+  d.fonts = [{ family: "Calibri", use: 3 }];
+}
+void fontNamesApi;

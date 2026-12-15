@@ -20,7 +20,7 @@ pub use ast::{
     FormulaError, RefCorner, RefKind, RefSpec, SheetPrefix, StructuredRef, StructuredSpecial,
     UnaryOp,
 };
-pub(crate) use calc::lone_formula_value;
+pub(crate) use calc::{formula_reads_clock, lone_formula_value};
 pub use calc::{
     load_calc_engine, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
     CellPos, CIRCULAR_REFERENCE_WARNING,

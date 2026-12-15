@@ -28,7 +28,20 @@ describe("getContent() / getRange() host reads", () => {
     const r = await el.getRange("Data!A1:B2", { formulas: true });
     assert.deepEqual(r, { values: [[1]] });
     assert.equal(sent[0].op, "host-range");
-    assert.deepEqual(JSON.parse(sent[0].arg), { address: "Data!A1:B2", formulas: true, formats: false });
+    assert.deepEqual(JSON.parse(sent[0].arg), { address: "Data!A1:B2", formulas: true, formats: false, styles: false });
+    await el.getRange("A1", { styles: true });
+    assert.equal(JSON.parse(sent[1].arg).styles, true);
+  });
+
+  it("getDocumentTheme reads host-doc-theme and passes null through", async () => {
+    // Catches: getDocumentTheme() missing from the element, sending the wrong op, or turning a theme-less file's null into {}.
+    const { el, sent } = fakeEl("nitro-pptx", { colors: { accent1: "#4F81BD" }, fonts: { body: "Calibri" } });
+    await attach(el);
+    assert.equal((await el.getDocumentTheme()).colors.accent1, "#4F81BD");
+    assert.equal(sent[0].op, "host-doc-theme");
+    const bare = fakeEl("nitro-docx", null);
+    await attach(bare.el);
+    assert.equal(await bare.el.getDocumentTheme(), null);
   });
 
   it("reads reject with a NitroError code instead of resolving empty", async () => {
@@ -65,5 +78,25 @@ describe("getContent() / getRange() host reads", () => {
     assert.deepEqual(await el.getContent({ offset: 2, limit: 5 }), { schema: 1 });
     assert.equal(sent[0].op, "host-content");
     assert.deepEqual(JSON.parse(sent[0].arg), { offset: 2, limit: 5 });
+    await el.getContent({ formatting: true });
+    assert.equal(JSON.parse(sent[1].arg).formatting, true);
+  });
+
+  it("getEditList reads host-edits on Word and refuses other formats", async () => {
+    // Catches: getEditList() missing, sending the wrong op, or resolving empty on xlsx/pptx instead of rejecting (#698)
+    const edits = { schema: 1, format: "docx", edits: [{ op: "setText", paraId: "1A2B3C4D", text: "b", was: "a", formatChanged: false }] };
+    const d = fakeEl("nitro-docx", edits);
+    await attach(d.el);
+    assert.deepEqual(await d.el.getEditList(), edits);
+    assert.equal(d.sent[0].op, "host-edits");
+    const code = (c) => (e) => e.name === "NitroError" && e.code === c;
+    const x = fakeEl("nitro-xlsx");
+    await attach(x.el);
+    await assert.rejects(() => x.el.getEditList(), code("unsupported"));
+    const none = fakeEl("nitro-docx");
+    none.el.document = null;
+    await attach(none.el);
+    await assert.rejects(() => none.el.getEditList(), code("no_document"));
+    assert.equal(x.sent.length + none.sent.length, 0);
   });
 });

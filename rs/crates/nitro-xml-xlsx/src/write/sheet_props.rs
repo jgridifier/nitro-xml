@@ -307,7 +307,7 @@ pub fn sheet_format_xml(sheet: &ActiveWorksheet, source: Option<&str>) -> String
     format!("<sheetFormatPr{attrs}{carried}/>")
 }
 
-pub fn cols_xml(sheet: &ActiveWorksheet, style_count: usize) -> String {
+pub fn cols_xml(sheet: &ActiveWorksheet, xf_of: &[u32]) -> String {
     let mut sorted = sheet.columns.clone();
     sorted.sort_by_key(|col| col.min);
     let mut previous = -1i64;
@@ -318,9 +318,7 @@ pub fn cols_xml(sheet: &ActiveWorksheet, style_count: usize) -> String {
             continue;
         }
         previous = i64::from(column.max);
-        let style = column
-            .style_id
-            .filter(|id| (*id as usize) < style_count && *id > 0);
+        let style = super::sheet_data::style_attr(column.style_id, xf_of);
         let attrs = format!(
             "{}{}{}{}{}{}{}{}{}",
             attr_u32("min", Some(min + 1)),
@@ -361,6 +359,11 @@ pub fn auto_filter_xml(sheet: &ActiveWorksheet) -> String {
     let Some(af) = &sheet.auto_filter else {
         return String::new();
     };
+    auto_filter_element(af)
+}
+
+/// The `<autoFilter>` element of `af`: the sheet's own, or a table's (`xl/tables/tableN.xml`).
+pub fn auto_filter_element(af: &crate::model::AutoFilter) -> String {
     let ref_attr = attr_str("ref", Some(&format_range(&af.range)));
     let mut cols = String::new();
     for fc in &af.filter_columns {

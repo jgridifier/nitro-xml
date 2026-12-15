@@ -24,6 +24,8 @@ export type NitroViewerProps = {
   gridlines?: "show" | "hide";
   /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
   headings?: "show" | "hide";
+  /** `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live. */
+  contextMenu?: "app" | "browser";
   /** Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; a change to a closure alone re-registers nothing. Registration errors reach `onError`. */
   commands?: NitroCommandDef[];
   /** Extension API: right-click rows, shown while `when(ctx)` holds. */

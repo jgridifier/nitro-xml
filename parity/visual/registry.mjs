@@ -53,6 +53,9 @@ const STATIC_CASES = [
 		height: 480,
 		rust: true,
 		// Hard case: live `<nitro-xlsx>` vs upstream `<xlsx-editor>` ≤0.1% at DPR1/2/print (#150).
+		// Visual-gate exception (#1112), approved by the maintainer on #1250: poi-45544 has notes marked always visible
+		// (`<x:Visible/>`). Excel draws those boxes; `<nitro-xlsx>` does too, the TS reference does not (0.31-0.42% here).
+		informational: true,
 	},
 	{
 		// #29 AC: layout checked at 375 px (mobile viewport) + DPR 1/2.
@@ -65,6 +68,9 @@ const STATIC_CASES = [
 		height: 667,
 		rust: true,
 		// Hard at DPR1/2 and print: all three measured 0% (#150 follow-up).
+		// Visual-gate exception (#1112), approved by the maintainer on #1250: poi-45544 has notes marked always visible
+		// (`<x:Visible/>`). Excel draws those boxes; `<nitro-xlsx>` does too, the TS reference does not (1.2-1.5% here).
+		informational: true,
 	},
 	{
 		id: 'xlsx-edit-chrome-poi-45544',

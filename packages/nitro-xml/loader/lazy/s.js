@@ -60,7 +60,7 @@ async function xlsxSel(el, withValues = true) {
  *  collapsed carets attach to the preceding run. */
 export function charOffsetToRunPos(charOff, runLens, isRangeStart = false) {
   if (!Array.isArray(runLens) || !runLens.length) {
-    throw new Error("getSelection: run lengths missing or empty; cannot map offset to a run index");
+    throw nitroError("selection_unmapped", "getSelection: run lengths missing or empty; cannot map offset to a run index");
   }
   let lastNonEmpty = -1;
   for (let i = 0; i < runLens.length; i++) {
@@ -86,7 +86,7 @@ export function charOffsetToRunPos(charOff, runLens, isRangeStart = false) {
  *  `{ paragraph, run, offset }`. */
 export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false) {
   if (!Array.isArray(paragraphs) || !paragraphs.length) {
-    throw new Error("getSelection: shape paragraph run lengths missing; cannot map offset to a run index");
+    throw nitroError("selection_unmapped", "getSelection: shape paragraph run lengths missing; cannot map offset to a run index");
   }
   let acc = 0;
   for (let pi = 0; pi < paragraphs.length; pi++) {
@@ -94,6 +94,8 @@ export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false
     let pLen = 0;
     for (const n of runs) pLen += n || 0;
     if (offset <= acc + pLen) {
+      // An empty paragraph (Enter pressed twice) has no run to count: the caret sits at the start of its first.
+      if (!runs.length) return { paragraph: pi, run: 0, offset: 0 };
       const { run, offset: rOff } = charOffsetToRunPos(
         Math.max(0, offset - acc),
         runs,
@@ -103,7 +105,7 @@ export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false
     }
     acc += pLen + 1; // '\n' separator between paragraphs
   }
-  throw new Error(`getSelection: shape offset ${offset} is out of range for the paragraph run lengths`);
+  throw nitroError("selection_unmapped", `getSelection: shape offset ${offset} is out of range for the paragraph run lengths`);
 }
 
 async function docxSel(el) {
@@ -180,10 +182,19 @@ async function pptxSel(el) {
   const selState = el._nxPptxSel;
   // A multi-shape selection reports its first shape; "A1" means nothing is selected.
   // Fall back to the active text-selection shapeId (e.g. overflowing/zero-height shapes).
+  // Text selected inside a table cell names the cell `<table id>#<row>,<col>`.
+  const inCell = selState && selState.anchorPos && /^(.*)#(\d+),(\d+)$/.exec(selState.anchorPos.shapeId);
   const id = (ui.selection && ui.selection !== "A1" ? ui.selection.split(",")[0] : null) ||
-    (selState && selState.anchorPos && selState.anchorPos.shapeId) || null;
+    (inCell ? inCell[1] : selState && selState.anchorPos && selState.anchorPos.shapeId) || null;
   const s = id ? await hostAction(el, "host-selection", id) : {};
   if (!s.shapeId) return { format: "pptx", slide, shapeId: null, shapeName: null, text: null, textRange: null, collapsed: true };
+  if (inCell && selState.text) {
+    return {
+      format: "pptx", slide, shapeId: s.shapeId, shapeName: s.shapeName || null,
+      text: s.shapeText || "", textRange: null, collapsed: false,
+      cell: { row: +inCell[2], col: +inCell[3], text: selState.text },
+    };
+  }
 
   if (selState && selState.text && selState.anchorPos && selState.caretPos) {
     const ap = selState.anchorPos;
@@ -238,10 +249,10 @@ async function getContent(el, opts) {
       throw nitroError("bad_argument", `getContent: ${k} must be a non-negative integer`);
     }
   }
-  return hostRead(el, "host-content", JSON.stringify({ offset: o.offset, limit: o.limit }));
+  return hostRead(el, "host-content", JSON.stringify(o.formatting ? { offset: o.offset, limit: o.limit, formatting: true } : { offset: o.offset, limit: o.limit }));
 }
 
-/** Values (and optionally formulas and number formats) of any xlsx range, `Sheet!A1:F200` (#630).
+/** Values (and optionally formulas, number formats and cell styles) of any xlsx range, `Sheet!A1:F200` (#630).
  *  Rejects with NitroError `unsupported`, `no_document` or `bad_range` (empty address, unknown
  *  sheet, malformed range). */
 async function getRange(el, address, opts) {
@@ -249,13 +260,29 @@ async function getRange(el, address, opts) {
   if (!el.document) throw nitroError("no_document", "getRange() needs a loaded document");
   if (typeof address !== "string" || !address.trim()) throw nitroError("bad_range", "getRange: address must be a non-empty string");
   const o = opts || {};
-  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats }));
+  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats, styles: !!o.styles }));
+}
+
+/** Word edits since the document was opened, each naming its paragraph by stable `paraId` (#698).
+ *  Rejects with NitroError `unsupported` (xlsx, pptx) or `no_document`. */
+async function getEditList(el) {
+  if (el.localName !== "nitro-docx") throw nitroError("unsupported", "getEditList() is only available on <nitro-docx>");
+  if (!el.document) throw nitroError("no_document", "getEditList() needs a loaded document");
+  return hostRead(el, "host-edits", "");
+}
+
+/** The file's Office theme (colours and fonts), or null when it has none. */
+async function getDocumentTheme(el) {
+  if (!el.document) throw nitroError("no_document", "getDocumentTheme() needs a loaded document");
+  return hostRead(el, "host-doc-theme", "");
 }
 
 export async function attach(el) {
   el.getSelection = () => getSel(el);
   el.getContent = (opts) => getContent(el, opts);
+  el.getEditList = () => getEditList(el);
   el.getRange = (address, opts) => getRange(el, address, opts);
+  el.getDocumentTheme = () => getDocumentTheme(el);
   // Tracked changes (#628): docx only; the logic is the lazy docx-review chunk. Other formats reject.
   const docx = el.localName === "nitro-docx";
   const rv = () => import("./docx-review.js");

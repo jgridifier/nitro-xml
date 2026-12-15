@@ -9,6 +9,20 @@ pub fn connector_needs_path(shape_type: Option<&str>) -> bool {
     connector_kind(shape_type) != ConnectorKind::Straight
 }
 
+/// A straight stroke from the frame's top-left to its bottom-right: `line` and `straightConnector1`.
+/// PowerPoint selects these by their two end points and never fills them.
+pub fn is_straight_line_preset(shape_type: Option<&str>) -> bool {
+    shape_type.is_some_and(|t| {
+        t.eq_ignore_ascii_case("line") || t.eq_ignore_ascii_case("straightConnector1")
+    })
+}
+
+/// Presets drawn as an open stroke (a line or a bent or curved connector), whether the element is a
+/// `p:cxnSp` or a `p:sp`. They go through the connector painter: stroke only, never a fill.
+pub fn is_open_line_preset(shape_type: Option<&str>) -> bool {
+    is_straight_line_preset(shape_type) || shape_type.is_some_and(is_bent_or_curved_preset)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectorKind {
     Straight,

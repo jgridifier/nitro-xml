@@ -40,6 +40,7 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
 
   const dlg = document.createElement("dialog");
   dlg.className = "xg-sd";
+  dlg.setAttribute("part", "dialog");
   dlg.setAttribute("aria-labelledby", "xg-sd-t");
   dlg.setAttribute("data-testid", "sort-dialog");
   dlg.innerHTML = `

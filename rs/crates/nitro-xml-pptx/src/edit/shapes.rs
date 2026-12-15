@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::host::{EditableElement, GeometryPatch, NewShape, PptxHost, TextStylePatch};
+use super::line_end::LineEnd;
 
 /// Duplicate nudge in CSS pixels (`DUPLICATE_OFFSET_PX` / `DEFAULT_DUPLICATE_OFFSET`).
 pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
@@ -22,8 +23,12 @@ pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
 /// Default solid fill from `createShapeElement` (`ElementFactory`).
 pub const DEFAULT_SHAPE_FILL: &str = "#4472C4";
 
+/// Outline of an inserted Line: Office's default line (accent 1, darkened 50%) at 1 pt (12700 EMU).
+pub const DEFAULT_LINE_COLOR: &str = "#2F528F";
+pub const DEFAULT_LINE_WIDTH_PX: f64 = 12_700.0 / EMU_PER_PIXEL as f64;
+
 /// `a:prstGeom/@prst` values `addShape` (Insert > Shape) accepts. Anything else is rejected.
-pub const INSERTABLE_SHAPE_PRESETS: [&str; 16] = [
+pub const INSERTABLE_SHAPE_PRESETS: [&str; 17] = [
     "rect",
     "roundRect",
     "ellipse",
@@ -38,6 +43,7 @@ pub const INSERTABLE_SHAPE_PRESETS: [&str; 16] = [
     "downArrow",
     "star5",
     "line",
+    "straightConnector1",
     "chevron",
     "wedgeRectCallout",
 ];
@@ -85,6 +91,12 @@ pub struct TextStyleSnap {
     /// `a:rPr/a:latin/@typeface`. `None` leaves the file's latin typeface alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typeface: Option<String>,
+    /// `a:rPr/@spc` in hundredths of a point. `Some(0)` writes an explicit normal spacing; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<i32>,
+    /// `a:rPr/a:highlight` as `RRGGBB`. `Some("")` removes it; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +149,16 @@ pub struct TextSegmentSnap {
     /// `a:latin/@typeface` on this run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typeface: Option<String>,
+    /// `a:rPr/@spc` in hundredths of a point (`300` loose, `-150` tight). `Some(0)` is an explicit normal spacing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<i32>,
+    /// `a:rPr/a:highlight` as `RRGGBB`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<String>,
+    /// Clear All Formatting ran on this run: the writer drops its direct `a:rPr` formatting (all but `lang`, `dirty`
+    /// and `err`) before writing the style above. Not part of the file; omitted when unset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub format_cleared: bool,
     /// First-paragraph `a:pPr/@marL` in EMUs. `Some(0)` clears a direct indent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent_left_emu: Option<i64>,
@@ -148,10 +170,18 @@ pub struct TextSegmentSnap {
     pub align: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bullet_info: Option<BulletInfoSnap>,
+    /// Paragraph list level (`a:pPr/@lvl`, 0 to 8) on the first segment of a paragraph. `None`: the paragraph
+    /// names no level of its own (level 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_paragraph_break: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_line_break: bool,
+    /// The segment is the list marker the Bullets / Numbering toggle put in front of a paragraph's text (the
+    /// `bullet_info` it carries is what gets written, as `a:buChar` / `a:buAutoNum`). Its text is never saved as a run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_list_marker: bool,
     /// Where this segment's run formatting lives in the package as first opened: the slide part's
     /// `a:p` index and the index of the content run (`a:r`, `a:fld`, `a:br`) inside it. Paste
     /// sets it so a run split across paragraphs keeps its own `a:rPr`; `None` means "the run at
@@ -172,10 +202,12 @@ pub const FIELD_CHAR: char = '\u{fffc}';
 pub const LINE_BREAK_CHAR: char = '\u{b}';
 
 /// A shape's flat text from its segments: paragraphs joined by `\n`, an `a:br` one `U+000B`, a
-/// field one `FIELD_CHAR`. The loader's caret DOM counts code points the same way.
+/// field one `FIELD_CHAR`. The loader's caret DOM counts code points the same way. A list marker takes none: it is drawn,
+/// not typed, so the caret never counts it (the same widths `range.rs` uses).
 pub fn flat_text_of(segments: &[TextSegmentSnap]) -> String {
     segments
         .iter()
+        .filter(|s| !s.is_list_marker)
         .map(|s| {
             if s.is_line_break {
                 LINE_BREAK_CHAR.to_string()
@@ -192,6 +224,7 @@ pub fn flat_text_of(segments: &[TextSegmentSnap]) -> String {
 pub fn stored_text_of(segments: &[TextSegmentSnap]) -> String {
     segments
         .iter()
+        .filter(|s| !s.is_list_marker)
         .map(|s| {
             if s.is_line_break {
                 LINE_BREAK_CHAR.to_string()
@@ -200,6 +233,97 @@ pub fn stored_text_of(segments: &[TextSegmentSnap]) -> String {
             }
         })
         .collect()
+}
+
+/// The list marker a paragraph resolves to: its own `a:pPr` bullet, else its list level's from the shape's list style,
+/// the layout and master placeholder and the master text styles. Never written to the file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelBullet {
+    pub none: bool,
+    pub char: Option<String>,
+    pub auto_num_type: Option<String>,
+    pub auto_num_start_at: u32,
+    pub picture: bool,
+}
+
+/// The shape's `text` summary as the loader gives it (`text::extract_element_text`): each paragraph's list marker spelled
+/// out (`"• "`, `"1. "`), a paragraph break or an `a:br` one `\n`, a field showing its cached text. An edit rebuilds
+/// `text` with this, so a host or agent reads the same summary before an edit, after it and after save and reopen
+/// (#1382). `inherited` is the marker each list level 0..=8 gives a paragraph with no bullet of its own.
+pub fn summary_text_of(segments: &[TextSegmentSnap], inherited: &[LevelBullet]) -> String {
+    use crate::auto_number::{
+        break_auto_number_run, format_auto_number_bullet, next_auto_number, AutoNumberSequence,
+    };
+    let mut paragraphs: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    for s in segments {
+        if s.is_paragraph_break || (s.text == "\n" && !s.is_line_break) {
+            paragraphs.push(Vec::new());
+        } else {
+            paragraphs.last_mut().expect("one paragraph").push(s);
+        }
+    }
+    let mut seq = AutoNumberSequence::default();
+    let mut out = String::new();
+    for (pi, para) in paragraphs.iter().enumerate() {
+        if pi > 0 {
+            out.push('\n');
+        }
+        let first = para.first().copied();
+        let level = first.and_then(|s| s.level).unwrap_or(0) as i32;
+        // A marker the editor added is its own segment; otherwise the paragraph's `a:pPr` bullet rides on its first run.
+        let explicit = para
+            .iter()
+            .find(|s| s.is_list_marker)
+            .copied()
+            .or(first.filter(|s| !s.is_line_break))
+            .and_then(|s| s.bullet_info.as_ref())
+            .map(|b| LevelBullet {
+                none: b.none,
+                char: b.char.clone(),
+                auto_num_type: b.auto_num_type.clone(),
+                auto_num_start_at: b.auto_num_start_at.unwrap_or(1),
+                picture: false,
+            });
+        let bullet = explicit.or_else(|| inherited.get(level.clamp(0, 8) as usize).cloned());
+        // An empty paragraph (no run, field or break) is one empty segment.
+        let renderable = para.iter().any(|s| {
+            !s.is_list_marker && (!s.text.is_empty() || s.is_line_break || s.field.is_some())
+        });
+        let scheme = bullet
+            .as_ref()
+            .filter(|b| !b.none && b.char.is_none() && !b.picture)
+            .and_then(|b| b.auto_num_type.clone());
+        let mut ordinal = None;
+        match &scheme {
+            Some(scheme) if renderable => {
+                let start = bullet.as_ref().map_or(1, |b| b.auto_num_start_at);
+                ordinal = Some(next_auto_number(&mut seq, level, scheme, start));
+            }
+            Some(_) => {}
+            None => break_auto_number_run(&mut seq, level),
+        }
+        if let Some(b) = bullet
+            .as_ref()
+            .filter(|b| !b.none && (renderable || scheme.is_none()))
+        {
+            if let Some(ch) = &b.char {
+                out.push_str(ch);
+                out.push(' ');
+            } else if let (Some(scheme), Some(n)) = (&b.auto_num_type, ordinal) {
+                out.push_str(&format_auto_number_bullet(scheme, n));
+            } else if !b.picture && b.auto_num_type.is_none() {
+                out.push_str("\u{2022} ");
+            }
+        }
+        for s in para.iter().filter(|s| !s.is_list_marker) {
+            if s.is_line_break {
+                out.push('\n');
+            } else {
+                out.push_str(&s.text);
+            }
+        }
+    }
+    out
 }
 
 impl TextSegmentSnap {
@@ -213,6 +337,8 @@ impl TextSegmentSnap {
             color: style.color,
             baseline: style.baseline.filter(|n| *n != 0),
             typeface: style.typeface,
+            spacing: style.spacing,
+            highlight: style.highlight.filter(|h| !h.is_empty()),
             ..Self::default()
         }
     }
@@ -231,6 +357,8 @@ impl TextSegmentSnap {
             color: self.color.clone(),
             baseline: self.baseline,
             typeface: self.typeface.clone(),
+            spacing: self.spacing,
+            highlight: self.highlight.clone(),
             ..Self::default()
         }
     }
@@ -250,10 +378,16 @@ pub fn remap_text_to_segments(
 
     // A paragraph separator is a `\n` segment that is not an `a:br`; a soft line break is
     // `U+000B` in the new text.
+    // A list marker is drawn, not typed: `new_text` (the caret's flat text) never holds it, so it is set aside here and
+    // put back in front of its paragraph, whatever the paragraph's text became.
     let mut original_paras: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    let mut markers: Vec<Option<&TextSegmentSnap>> = vec![None];
     for seg in original {
         if seg.text == "\n" && !seg.is_line_break {
             original_paras.push(Vec::new());
+            markers.push(None);
+        } else if seg.is_list_marker {
+            *markers.last_mut().expect("para") = Some(seg);
         } else {
             original_paras.last_mut().expect("para").push(seg);
         }
@@ -265,7 +399,11 @@ pub fn remap_text_to_segments(
             let break_style = original_paras
                 .get(pi - 1)
                 .and_then(|p| p.first().copied())
-                .or_else(|| original.iter().find(|s| s.text != "\n"));
+                .or_else(|| {
+                    original
+                        .iter()
+                        .find(|s| s.text != "\n" && !s.is_list_marker)
+                });
             output.push(TextSegmentSnap {
                 text: "\n".to_owned(),
                 bold: break_style.map(|s| s.bold).unwrap_or(false),
@@ -279,9 +417,14 @@ pub fn remap_text_to_segments(
                 color: break_style.and_then(|s| s.color.clone()),
                 baseline: break_style.and_then(|s| s.baseline),
                 typeface: break_style.and_then(|s| s.typeface.clone()),
+                spacing: break_style.and_then(|s| s.spacing),
+                highlight: break_style.and_then(|s| s.highlight.clone()),
                 is_paragraph_break: true,
                 ..TextSegmentSnap::default()
             });
+        }
+        if let Some(marker) = markers.get(pi).copied().flatten() {
+            output.push(marker.clone());
         }
         let orig = original_paras.get(pi).map(Vec::as_slice).unwrap_or(&[]);
         if orig.iter().any(|s| s.field.is_some()) {
@@ -361,6 +504,7 @@ fn remap_fields(
             if let Some(first) = part.first_mut() {
                 first.align = None;
                 first.indent_left_emu = None;
+                first.level = None;
                 first.line_spacing_pct = None;
                 first.bullet_info = None;
             }
@@ -374,6 +518,7 @@ fn remap_fields(
         if !out.is_empty() {
             kept_field.align = None;
             kept_field.indent_left_emu = None;
+            kept_field.level = None;
             kept_field.line_spacing_pct = None;
             kept_field.bullet_info = None;
         }
@@ -388,12 +533,14 @@ fn remap_fields(
     let attrs = |s: &TextSegmentSnap| {
         s.align.is_some()
             || s.indent_left_emu.is_some()
+            || s.level.is_some()
             || s.line_spacing_pct.is_some()
             || s.bullet_info.is_some()
     };
     if !attrs(&out[0]) && attrs(orig[0]) {
         out[0].align = orig[0].align.clone();
         out[0].indent_left_emu = orig[0].indent_left_emu;
+        out[0].level = orig[0].level;
         out[0].line_spacing_pct = orig[0].line_spacing_pct;
         out[0].bullet_info = orig[0].bullet_info.clone();
     }
@@ -466,9 +613,13 @@ fn remap_paragraph(
             color: first.color.clone(),
             baseline: first.baseline,
             typeface: first.typeface.clone(),
+            spacing: first.spacing,
+            highlight: first.highlight.clone(),
+            format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
+            level: first.level,
             line_spacing_pct: first.line_spacing_pct,
             src: first.src,
             ..TextSegmentSnap::default()
@@ -490,9 +641,13 @@ fn remap_paragraph(
             color: first.color.clone(),
             baseline: first.baseline,
             typeface: first.typeface.clone(),
+            spacing: first.spacing,
+            highlight: first.highlight.clone(),
+            format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
+            level: first.level,
             line_spacing_pct: first.line_spacing_pct,
             src: first.src,
             ..TextSegmentSnap::default()
@@ -532,12 +687,16 @@ fn remap_paragraph(
                 color: orig_seg.color.clone(),
                 baseline: orig_seg.baseline,
                 typeface: orig_seg.typeface.clone(),
+                spacing: orig_seg.spacing,
+                highlight: orig_seg.highlight.clone(),
+                format_cleared: orig_seg.format_cleared,
                 align: if i == 0 { orig_seg.align.clone() } else { None },
                 indent_left_emu: if i == 0 {
                     orig_seg.indent_left_emu
                 } else {
                     None
                 },
+                level: if i == 0 { orig_seg.level } else { None },
                 line_spacing_pct: if i == 0 {
                     orig_seg.line_spacing_pct
                 } else {
@@ -569,9 +728,13 @@ fn remap_paragraph(
             color: first.color.clone(),
             baseline: first.baseline,
             typeface: first.typeface.clone(),
+            spacing: first.spacing,
+            highlight: first.highlight.clone(),
+            format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
+            level: first.level,
             line_spacing_pct: first.line_spacing_pct,
             src: first.src,
             ..TextSegmentSnap::default()
@@ -632,8 +795,55 @@ pub fn reorder(elements: &[EditableElement], id: &str, op: ZOrder) -> Vec<Editab
     }
 }
 
-/// `groupElements`: union bbox, children relative to the group's top-left,
-/// inserted where the lowest-index member was. Fewer than 2 matches is a no-op.
+/// Z-order of several selected shapes at once. They keep their order among themselves: Bring to Front and Send to
+/// Back move them as a block, Bring Forward and Send Backward move each one step past the neighbour that is not
+/// selected (a selected shape already blocked by another selected one, or by the end of the stack, stays).
+pub fn reorder_many(
+    elements: &[EditableElement],
+    ids: &[String],
+    op: ZOrder,
+) -> Vec<EditableElement> {
+    let picked = |i: usize| ids.contains(&elements[i].id);
+    let n = elements.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    match op {
+        ZOrder::BringToFront => order.sort_by_key(|&i| picked(i)),
+        ZOrder::SendToBack => order.sort_by_key(|&i| !picked(i)),
+        ZOrder::BringForward => {
+            for i in (0..n.saturating_sub(1)).rev() {
+                if picked(order[i]) && !picked(order[i + 1]) {
+                    order.swap(i, i + 1);
+                }
+            }
+        }
+        ZOrder::SendBackward => {
+            for i in 1..n {
+                if picked(order[i]) && !picked(order[i - 1]) {
+                    order.swap(i, i - 1);
+                }
+            }
+        }
+    }
+    order.into_iter().map(|i| elements[i].clone()).collect()
+}
+
+/// The axis-aligned box a shape paints in once its rotation (degrees, about its centre) is applied.
+fn rotated_bounds(el: &EditableElement) -> (f64, f64, f64, f64) {
+    if el.rotation == 0.0 {
+        // Exact: the centre round trip below would add float noise to an unrotated frame.
+        return (el.x, el.y, el.x + el.width, el.y + el.height);
+    }
+    let (sin, cos) = el.rotation.to_radians().sin_cos();
+    let half_w = (el.width * cos.abs() + el.height * sin.abs()) / 2.0;
+    let half_h = (el.width * sin.abs() + el.height * cos.abs()) / 2.0;
+    let cx = el.x + el.width / 2.0;
+    let cy = el.y + el.height / 2.0;
+    (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+}
+
+/// `groupElements`: union of the members' rotated bounds, children relative to the group's
+/// top-left, inserted where the front-most member was (PowerPoint; upstream uses the back-most
+/// member's slot). Fewer than 2 matches is a no-op.
 pub fn group_elements(
     elements: &[EditableElement],
     ids: &[String],
@@ -641,27 +851,25 @@ pub fn group_elements(
 ) -> Vec<EditableElement> {
     let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let mut gathered: Vec<&EditableElement> = Vec::new();
+    // PowerPoint puts the group at the front-most member's slot; upstream's first-member
+    // slot sends members that sat in front of other shapes behind them.
     let mut insertion_index = None;
     for (i, el) in elements.iter().enumerate() {
         if id_set.contains(el.id.as_str()) {
-            if insertion_index.is_none() {
-                insertion_index = Some(i);
-            }
+            insertion_index = Some(i);
             gathered.push(el);
         }
     }
     if gathered.len() < 2 {
         return elements.to_vec();
     }
-    let mut min_x = gathered[0].x;
-    let mut min_y = gathered[0].y;
-    let mut max_x = gathered[0].x + gathered[0].width;
-    let mut max_y = gathered[0].y + gathered[0].height;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = rotated_bounds(gathered[0]);
     for el in gathered.iter().skip(1) {
-        min_x = min_x.min(el.x);
-        min_y = min_y.min(el.y);
-        max_x = max_x.max(el.x + el.width);
-        max_y = max_y.max(el.y + el.height);
+        let (x0, y0, x1, y1) = rotated_bounds(el);
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
     }
     let emu = EMU_PER_PIXEL as f64;
     let children: Vec<EditableElement> = gathered
@@ -779,6 +987,26 @@ pub(super) fn arg_bool_opt(args: &Value, key: &str) -> Option<bool> {
     args.get(key).and_then(|v| v.as_bool())
 }
 
+/// An optional boolean argument: absent is `None`, present but not a boolean is refused rather than read as false.
+fn arg_flag(args: &Value, key: &str) -> Result<Option<bool>, EditError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(EditError::Other {
+            message: format!("`{key}` must be a boolean"),
+        }),
+    }
+}
+
+/// `headEnd` and `tailEnd`: the arrowheads at the start and end of a line (`{ type, w, len }`, each optional).
+fn arg_line_ends(args: &Value) -> Result<(Option<LineEnd>, Option<LineEnd>), EditError> {
+    let end = |key: &str| match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => LineEnd::parse(key, v).map(Some),
+    };
+    Ok((end("headEnd")?, end("tailEnd")?))
+}
+
 pub(super) fn arg_id(args: &Value) -> Option<&str> {
     args.get("elementId").and_then(|v| v.as_str())
 }
@@ -841,6 +1069,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         Command::stub("patchShapeGeometry", "patchShapeGeometry").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
+            let flip_horizontal = arg_flag(args, "flipH")?;
+            let flip_vertical = arg_flag(args, "flipV")?;
             h.patch_geometry(
                 slide,
                 arg_id(args),
@@ -851,6 +1081,9 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     width: arg_f64_opt(args, "width"),
                     height: arg_f64_opt(args, "height"),
                     rotation: arg_f64_opt(args, "rotation"),
+                    flip_horizontal,
+                    flip_vertical,
+                    lock_aspect: None,
                 },
             )
             .map_err(map_err)?;
@@ -889,6 +1122,12 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                         .and_then(|v| v.as_i64())
                         .map(|n| n as i32),
                     typeface: args.get("typeface").and_then(|v| v.as_str()),
+                    spacing: args
+                        .get("spacing")
+                        .and_then(|v| v.as_i64())
+                        .map(|n| n as i32),
+                    highlight: args.get("highlight").and_then(|v| v.as_str()),
+                    clear: false,
                 },
             )
             .map_err(map_err)?;
@@ -919,6 +1158,9 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 message: "addShape missing height".into(),
             })?;
             let id = args.get("id").and_then(|v| v.as_str());
+            let flip_horizontal = arg_flag(args, "flipH")?.unwrap_or(false);
+            let flip_vertical = arg_flag(args, "flipV")?.unwrap_or(false);
+            let (head_end, tail_end) = arg_line_ends(args)?;
             h.add_shape(
                 slide,
                 NewShape {
@@ -928,6 +1170,10 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     width,
                     height,
                     id,
+                    flip_horizontal,
+                    flip_vertical,
+                    head_end,
+                    tail_end,
                 },
             )
             .map_err(map_err)?;
@@ -1034,6 +1280,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         Command::stub("setShapeLine", "setShapeLine").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
+            let (head_end, tail_end) = arg_line_ends(args)?;
             h.set_line(
                 slide,
                 arg_id(args),
@@ -1043,7 +1290,110 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 arg_nullable_string(args, "strokeDash"),
             )
             .map_err(map_err)?;
+            if head_end.is_some() || tail_end.is_some() {
+                h.set_line_ends(
+                    slide,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                    head_end.as_ref(),
+                    tail_end.as_ref(),
+                )
+                .map_err(map_err)?;
+            }
             Ok(change(h, slide, ChangeKind::Format, "setShapeLine"))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(id: &str, x: f64, y: f64, w: f64, h: f64, rotation: f64) -> EditableElement {
+        let mut el = EditableElement::blank(id, "shape");
+        el.set_box(x, y, w, h, rotation);
+        el
+    }
+
+    fn ids(elements: &[EditableElement]) -> Vec<&str> {
+        elements.iter().map(|el| el.id.as_str()).collect()
+    }
+
+    fn strings(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn catches_multi_select_z_order_reordering_the_selected_shapes_among_themselves() {
+        // Catches: Bring Forward / Send Backward over several selected shapes moving them one after another (a
+        // selected shape swapping with the selected shape in front of it, or each stepping past the others), so their
+        // order among themselves changes; and Bring to Front / Send to Back not keeping their relative order.
+        let deck: Vec<_> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| shape(id, 0.0, 0.0, 10.0, 10.0, 0.0))
+            .collect();
+        let pick = |s: &[&str]| strings(s);
+        let order = |ids_: &[&str], op| ids(&reorder_many(&deck, &pick(ids_), op)).join("");
+        assert_eq!(order(&["b", "d"], ZOrder::BringToFront), "acebd");
+        assert_eq!(order(&["b", "d"], ZOrder::SendToBack), "bdace");
+        assert_eq!(order(&["b", "c"], ZOrder::BringForward), "adbce");
+        assert_eq!(order(&["b", "d"], ZOrder::BringForward), "acbed");
+        assert_eq!(order(&["b", "c"], ZOrder::SendBackward), "bcade");
+        // Already at the top: the block cannot move and must not swap internally.
+        assert_eq!(order(&["d", "e"], ZOrder::BringForward), "abcde");
+        assert_eq!(order(&["a", "b"], ZOrder::SendBackward), "abcde");
+    }
+
+    #[test]
+    fn catches_group_placed_behind_shapes_that_were_in_front_of_its_members() {
+        // Catches: the group taking the back-most member's z slot (upstream), so a member that was
+        // in front of a card paints behind it once grouped. PowerPoint uses the front-most slot.
+        let deck = vec![
+            shape("circle-a", 0.0, 0.0, 10.0, 10.0, 0.0),
+            shape("card", 0.0, 0.0, 50.0, 50.0, 0.0),
+            shape("circle-b", 20.0, 0.0, 10.0, 10.0, 0.0),
+            shape("top", 0.0, 0.0, 5.0, 5.0, 0.0),
+        ];
+        let out = group_elements(&deck, &strings(&["circle-a", "circle-b"]), "g");
+        assert_eq!(ids(&out), ["card", "g", "top"]);
+        let kids: Vec<&str> = ids(&out[1].children);
+        assert_eq!(kids, ["circle-a", "circle-b"], "members keep their order");
+    }
+
+    #[test]
+    fn catches_group_frame_ignoring_a_rotated_members_rotated_bounds() {
+        // Catches: the group frame using a rotated member's unrotated box, so the painted member
+        // sticks out of the group (PowerPoint's frame encloses the rotated bounds).
+        let deck = vec![
+            shape("flat", 0.0, 0.0, 10.0, 10.0, 0.0),
+            // 100x20 turned 90 degrees about its centre (150, 60): paints as x 140..160, y 10..110.
+            shape("turned", 100.0, 50.0, 100.0, 20.0, 90.0),
+        ];
+        let out = group_elements(&deck, &strings(&["flat", "turned"]), "g");
+        let g = &out[0];
+        assert!((g.x - 0.0).abs() < 1e-9 && (g.y - 0.0).abs() < 1e-9);
+        assert!((g.width - 160.0).abs() < 1e-9, "width {}", g.width);
+        assert!((g.height - 110.0).abs() < 1e-9, "height {}", g.height);
+        let turned = &g.children[1];
+        assert!((turned.x - 100.0).abs() < 1e-9 && (turned.y - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn catches_ungroup_not_returning_members_at_the_groups_slot_in_order() {
+        // Catches: Ungroup scattering members or reversing them instead of putting them back at
+        // the group's z position in their relative order.
+        let deck = vec![
+            shape("a", 0.0, 0.0, 10.0, 10.0, 0.0),
+            shape("card", 0.0, 0.0, 50.0, 50.0, 0.0),
+            shape("b", 20.0, 5.0, 10.0, 10.0, 0.0),
+            shape("c", 40.0, 9.0, 10.0, 10.0, 0.0),
+            shape("top", 0.0, 0.0, 5.0, 5.0, 0.0),
+        ];
+        let grouped = group_elements(&deck, &strings(&["a", "b", "c"]), "g");
+        assert_eq!(ids(&grouped), ["card", "g", "top"]);
+        let flat = ungroup_elements(&grouped, "g", &[]);
+        assert_eq!(ids(&flat), ["card", "a", "b", "c", "top"]);
+        let b = &flat[2];
+        assert!((b.x - 20.0).abs() < 1e-9 && (b.y - 5.0).abs() < 1e-9);
+    }
 }

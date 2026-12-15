@@ -6,7 +6,7 @@
 /// `Mod` is Cmd on Apple platforms and Ctrl elsewhere; `code:` matches `KeyboardEvent.code`.
 pub type KeySpec = &'static str;
 
-pub type ShellAction = &'static str; // 'help' | 'keytips' | 'next-region' | 'previous-region' | 'context-menu'
+pub type ShellAction = &'static str; // 'help' | 'keytips' | 'next-region' | 'previous-region' | 'context-menu' | 'formula-expand'
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shortcut {
@@ -309,6 +309,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
         action: None,
         global: false,
     },
+    // Excel's Alt+F1: the default (clustered column) chart of the current region, embedded on this sheet. F11 (a chart on its
+    // own chart sheet) is not bound: the editor cannot add a chart sheet, and an embedded chart would not be what F11 does.
+    Shortcut {
+        keys: &["Alt+F1"],
+        label: "Insert an embedded chart",
+        command: Some("insert.chart-column"),
+        arg: None,
+        action: None,
+        global: false,
+    },
     Shortcut {
         keys: &["Mod+K"],
         label: "Insert link",
@@ -319,8 +329,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: &["Shift+F2"],
-        label: "New comment",
-        command: Some("review.new-comment"),
+        label: "New note",
+        command: Some("review.new-note"),
         arg: None,
         action: None,
         global: false,
@@ -341,10 +351,126 @@ pub const SHORTCUTS: &[Shortcut] = &[
         action: None,
         global: false,
     },
+    // Home > Cells > Format and Borders, on the keys Excel gives them. `code:` keys cover layouts where the shifted
+    // digit is another glyph. The browser keeps Ctrl+0 (zoom reset) and Ctrl+9 (last tab) unless the page cancels the key
+    // before the engine answers, which the input proxy does for these chords; Ctrl+Shift+P stays a private window in
+    // Firefox, which no page can cancel.
+    Shortcut {
+        keys: &["Mod+9"],
+        label: "Hide the selected rows",
+        command: Some("format.hide-rows"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+(", "Mod+Shift+code:Digit9"],
+        label: "Unhide the hidden rows in the selection",
+        command: Some("format.unhide-rows"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+0"],
+        label: "Hide the selected columns",
+        command: Some("format.hide-columns"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+)", "Mod+Shift+code:Digit0"],
+        label: "Unhide the hidden columns in the selection",
+        command: Some("format.unhide-columns"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+&", "Mod+Shift+code:Digit7"],
+        label: "Outline border",
+        command: Some("home.border-outside"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+_", "Mod+Shift+code:Minus"],
+        label: "Remove borders",
+        command: Some("home.border-none"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+F", "Mod+Shift+P"],
+        label: "Format Cells, Font tab",
+        command: Some("format.cells-font"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+U"],
+        label: "Expand or collapse the formula bar",
+        command: None,
+        arg: None,
+        action: Some("formula-expand"),
+        global: false,
+    },
     Shortcut {
         keys: &["F9"],
         label: "Calculate Now",
         command: Some("formulas.calculate-now"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["F4"],
+        label: "Repeat the last action, or cycle a reference in a formula",
+        command: Some("edit.repeat"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Shift+F3"],
+        label: "Insert Function",
+        command: Some("formulas.insert-function"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Alt+Shift+F10"],
+        label: "Error Checking Menu",
+        command: Some("formulas.error-menu"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+F3"],
+        label: "Name Manager",
+        command: Some("formulas.name-manager"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+["],
+        label: "Trace Precedents",
+        command: Some("formulas.trace-precedents"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+]"],
+        label: "Trace Dependents",
+        command: Some("formulas.trace-dependents"),
         arg: None,
         action: None,
         global: false,
@@ -625,6 +751,21 @@ const PPTX_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
     cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
     cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
+    cmd(&["Mod+E"], "Center", "home.align-center"),
+    cmd(&["Mod+L"], "Align Left", "home.align-left"),
+    cmd(&["Mod+R"], "Align Right", "home.align-right"),
+    cmd(&["Mod+J"], "Justify", "home.align-justify"),
+    // Ctrl+Shift+> arrives as key ">" or, on layouts where Shift+. is another glyph, as key "." with Shift.
+    cmd(
+        &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
+        "Increase Font Size",
+        "home.grow-font",
+    ),
+    cmd(
+        &["Mod+Shift+<", "Mod+Shift+,", "Mod+["],
+        "Decrease Font Size",
+        "home.shrink-font",
+    ),
 ];
 
 /// Shortcut tables live for one format: `xlsx` gets the Excel table, `docx` the shared Office
@@ -744,6 +885,66 @@ mod tests {
             }
         }
         assert_eq!(command_for("pptx", "1", "Digit1", false), None);
+    }
+
+    #[test]
+    fn home_cells_keys_run_their_commands_on_any_layout_and_only_in_excel() {
+        // Catches: Ctrl+9 / Ctrl+0 / Ctrl+Shift+& / Ctrl+Shift+_ / Ctrl+Shift+F / Ctrl+Shift+P staying dead, the shifted
+        // digit keys missing on layouts where Shift+7 or Shift+9 is not `&` or `(` (the physical key must match), and
+        // Word or PowerPoint answering Excel's hide-rows and border keys.
+        let table = [
+            ("9", "Digit9", false, "format.hide-rows"),
+            ("(", "Digit9", true, "format.unhide-rows"),
+            ("9", "Digit9", true, "format.unhide-rows"),
+            ("0", "Digit0", false, "format.hide-columns"),
+            (")", "Digit0", true, "format.unhide-columns"),
+            ("&", "Digit7", true, "home.border-outside"),
+            ("/", "Digit7", true, "home.border-outside"),
+            ("_", "Minus", true, "home.border-none"),
+            ("F", "KeyF", true, "format.cells-font"),
+            ("P", "KeyP", true, "format.cells-font"),
+        ];
+        for (key, code, shift, want) in table {
+            assert_eq!(command_for("xlsx", key, code, shift), Some(want), "{key}");
+            for format in ["docx", "pptx"] {
+                assert_ne!(
+                    command_for(format, key, code, shift),
+                    Some(want),
+                    "{format} {key}"
+                );
+            }
+        }
+        // Plain Ctrl+F stays Find and Ctrl+P stays Print: only the Shift chords are Format Cells.
+        assert_eq!(command_for("xlsx", "f", "KeyF", false), Some("home.find"));
+        assert_eq!(command_for("xlsx", "p", "KeyP", false), Some("file.print"));
+        assert_eq!(
+            command_for("xlsx", "-", "Minus", false),
+            Some("cells.delete")
+        );
+    }
+
+    #[test]
+    fn alt_f1_inserts_the_chart_and_does_not_swallow_help_or_f11() {
+        // Catches: Alt+F1 opening the shortcut help (F1 matched without its modifiers), Alt+F1 answered in Word or
+        // PowerPoint, and F11 bound to an embedded chart (Excel's F11 makes a chart sheet, which the editor cannot).
+        let f = |key: &'static str, alt: bool| KeyEventLike {
+            key,
+            code: Some(key),
+            ctrl_key: false,
+            meta_key: false,
+            alt_key: alt,
+            shift_key: false,
+        };
+        let cmd = |format: &str, ev: &KeyEventLike<'static>| {
+            find_shortcut(ev, false, format).and_then(|s| s.command)
+        };
+        assert_eq!(cmd("xlsx", &f("F1", true)), Some("insert.chart-column"));
+        let plain = find_shortcut(&f("F1", false), false, "xlsx").expect("F1");
+        assert_eq!(plain.action, Some("help"));
+        assert!(find_shortcut(&f("F11", false), false, "xlsx").is_none());
+        for format in ["docx", "pptx"] {
+            assert_ne!(cmd(format, &f("F1", true)), Some("insert.chart-column"));
+        }
     }
 
     #[test]

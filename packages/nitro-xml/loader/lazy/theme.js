@@ -116,17 +116,122 @@ export const CORE_CHROME_CSS = `
 
 const norm = (k) => (k.startsWith("--nx-") ? k.slice(5) : k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()));
 
-/** Resolve `'office'|'quiet'|'dark'|object|JSON string` to `{ name, vars }` (vars keyed by token, no prefix). */
+const darkScheme = () => typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+
+/**
+ * Resolve `'office'|'quiet'|'dark'|'auto'|object|JSON string` to `{ name, vars }` (vars keyed by token, no
+ * prefix). `auto` is `office`, or `dark` while the OS asks for a dark scheme. An object may name a preset
+ * in `extends` (`{ extends: "dark", accent: "#0b6e4f" }`): its tokens are the base and the object's win.
+ */
 export function resolveTheme(t) {
   if (typeof t === "string" && t.trim().startsWith("{")) t = JSON.parse(t);
   if (t == null || t === "") return { name: "", vars: {} };
+  if (t === "auto") return { name: "auto", vars: THEMES[darkScheme() ? "dark" : "office"] };
   if (typeof t === "string") {
-    if (!THEMES[t]) throw new Error(`nitro-xml: unknown theme "${t}" (use ${Object.keys(THEMES).join(", ")} or an object of --nx-* tokens)`);
+    if (!THEMES[t]) throw new Error(`nitro-xml: unknown theme "${t}" (use ${Object.keys(THEMES).join(", ")}, auto or an object of --nx-* tokens)`);
     return { name: t, vars: THEMES[t] };
   }
-  const vars = {};
-  for (const [k, v] of Object.entries(t)) if (typeof v === "string" && v && !/[;}]/.test(v)) vars[norm(k)] = v;
+  const base = t.extends;
+  if (base !== undefined && !THEMES[base]) throw new Error(`nitro-xml: theme extends unknown preset "${base}" (use ${Object.keys(THEMES).join(", ")})`);
+  const vars = base ? { ...THEMES[base] } : {};
+  for (const [k, v] of Object.entries(t)) if (k !== "extends" && typeof v === "string" && v && !/[;}]/.test(v)) vars[norm(k)] = v;
   return { name: "custom", vars };
+}
+
+// ---------- createTheme: a whole chrome theme from a brand colour ----------
+
+function rgb(hex) {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) throw new Error(`nitro-xml: createTheme needs #rgb or #rrggbb colours, got "${hex}"`);
+  const h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join("") : m[1];
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+}
+const toHex = (c) => "#" + c.map((v) => Math.round(Math.min(255, Math.max(0, v))).toString(16).padStart(2, "0")).join("");
+const mixRgb = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const lum = (c) => {
+  const [r, g, b] = c.map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** WCAG contrast ratio of two `#rrggbb` colours (1 to 21). */
+export function contrastRatio(a, b) {
+  const [x, y] = [lum(rgb(a)), lum(rgb(b))].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+/** `c` moved toward `toward` until it has `min` contrast on `bg` (or as close as it gets). */
+function ensureContrast(c, bg, min, toward) {
+  let cur = rgb(c);
+  for (let i = 0; i < 20 && contrastRatio(toHex(cur), bg) < min; i++) cur = mixRgb(cur, rgb(toward), 0.15);
+  return toHex(cur);
+}
+
+/**
+ * A complete chrome theme from a few choices, for `el.theme`, `mountOffice({ theme })` or React's `theme` prop.
+ * Text on the accent, the focus ring and muted text are picked to keep WCAG contrast (4.5:1 for text, 3:1 for
+ * the ring). Document paint is never themed.
+ *
+ * @param {{ accent: string, mode?: "light"|"dark", ink?: string, bg?: string, font?: string,
+ *   radius?: number|string, density?: "comfortable"|"compact", titlebar?: "accent"|"surface" }} o
+ */
+export function createTheme(o = {}) {
+  const dark = o.mode === "dark";
+  const accent = toHex(rgb(o.accent || (dark ? "#4c9aff" : "#185abd")));
+  const bg = toHex(rgb(o.bg || (dark ? "#161618" : "#ffffff")));
+  const ink = toHex(rgb(o.ink || (dark ? "#f2f2f5" : "#1f1f1f")));
+  const B = rgb(bg), I = rgb(ink);
+  const shade = (t) => toHex(mixRgb(B, I, t));
+  const onAccent = contrastRatio("#ffffff", accent) >= contrastRatio("#121212", accent) ? "#ffffff" : "#121212";
+  const subtle = dark ? toHex(mixRgb(B, [0, 0, 0], 0.45)) : shade(0.035);
+  const focus = ensureContrast(accent, bg, 3, ink);
+  const t = {
+    extends: dark ? "dark" : "quiet",
+    accent, "accent-contrast": onAccent, ink, bg, "bg-subtle": subtle,
+    "ink-muted": ensureContrast(shade(0.62), bg, 4.5, ink),
+    "ink-disabled": shade(0.4),
+    border: shade(dark ? 0.16 : 0.12), "border-strong": ensureContrast(shade(0.45), bg, 3, ink),
+    sel: toHex(mixRgb(B, rgb(accent), dark ? 0.28 : 0.14)),
+    "surface-1": bg, "surface-2": dark ? shade(0.05) : bg, "surface-3": dark ? shade(0.08) : bg,
+    canvas: dark ? toHex(mixRgb(B, [0, 0, 0], 0.5)) : shade(0.07),
+    focus, "focus-inner": bg,
+    titlebar: o.titlebar === "accent" ? accent : bg, "titlebar-ink": o.titlebar === "accent" ? onAccent : ink,
+  };
+  if (o.font) t["font-sans"] = String(o.font);
+  if (o.radius !== undefined) {
+    const r = typeof o.radius === "number" ? o.radius : parseFloat(o.radius);
+    if (Number.isFinite(r) && r >= 0) Object.assign(t, { radius: `${r}px`, "radius-sm": `${Math.min(r, 2)}px`, "radius-lg": `${r + 2}px` });
+  }
+  if (o.density === "compact") t.space = "6px";
+  return t;
+}
+
+/**
+ * A chrome theme that matches the open file's own Office theme: pass what `el.getDocumentTheme()`
+ * returned. The accent is the first of accent1..accent6 that stays readable on the background
+ * (3:1), the font is the theme's body font, and in light mode the background and text are the
+ * theme's lt1/dk1 when they contrast well (7:1). Any `createTheme` option you pass wins. A file
+ * with no theme (`null`) gives the plain `createTheme` result.
+ *
+ * @param {{ colors?: Record<string,string>, fonts?: { heading?: string|null, body?: string|null } } | null} doc
+ * @param {Parameters<typeof createTheme>[0] | {}} [o]
+ */
+export function themeFromDocument(doc, o = {}) {
+  const c = (doc && doc.colors) || {};
+  const ok = (h) => typeof h === "string" && /^#[0-9a-f]{6}$/i.test(h);
+  const dark = o.mode === "dark";
+  const pick = {};
+  if (!dark && ok(c.lt1) && ok(c.dk1) && contrastRatio(c.lt1, c.dk1) >= 7) Object.assign(pick, { bg: c.lt1, ink: c.dk1 });
+  const bg = o.bg || pick.bg || (dark ? "#161618" : "#ffffff");
+  const accents = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"].map((k) => c[k]).filter(ok);
+  if (accents.length) {
+    pick.accent = accents.find((a) => contrastRatio(a, bg) >= 3) || accents.reduce((a, b) => (contrastRatio(b, bg) > contrastRatio(a, bg) ? b : a));
+  }
+  const body = doc && doc.fonts && typeof doc.fonts.body === "string" ? doc.fonts.body.replace(/["';{}\\<>]/g, "").trim() : "";
+  if (body) pick.font = `"${body}", system-ui, sans-serif`;
+  const out = {};
+  for (const [k, v] of Object.entries(o)) if (v !== undefined) out[k] = v;
+  return createTheme({ ...pick, ...out });
 }
 
 /**
@@ -135,6 +240,8 @@ export function resolveTheme(t) {
  * CSS provides. Pass a falsy theme to clear. Returns the applied token map.
  */
 export function applyTheme(el, theme) {
+  if (el._nxAutoOff) el._nxAutoOff();
+  el._nxAutoOff = null;
   for (const k of el._nxTheme || []) el.style.removeProperty("--nx-" + k);
   const { name, vars } = resolveTheme(theme);
   el._nxTheme = Object.keys(vars);
@@ -150,6 +257,13 @@ export function applyTheme(el, theme) {
       st.textContent = CORE_CHROME_CSS;
       root.append(st);
     } else if (!name && st) st.remove();
+  }
+  if (theme === "auto" && typeof matchMedia === "function") {
+    // Follow the OS colour scheme live; the next applyTheme (any theme, or none) removes the listener.
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const on = () => applyTheme(el, "auto");
+    mq.addEventListener("change", on);
+    el._nxAutoOff = () => mq.removeEventListener("change", on);
   }
   return vars;
 }

@@ -86,7 +86,12 @@ async function checkCase(c, browser, base) {
 		await context.close();
 	}
 	const tsKeys = new Set(bySide.ts.map(keyOf));
-	const newOnRust = bySide.rust.filter((v) => !tsKeys.has(keyOf(v)));
+	const tsNodes = new Map(bySide.ts.map((v) => [keyOf(v), v.nodes]));
+	// New rule on rust, or a shared rule hitting more nodes than upstream (ratchet:
+	// the carried aria-required-* grid criticals may not grow while they are open).
+	const newOnRust = bySide.rust.filter(
+		(v) => !tsKeys.has(keyOf(v)) || v.nodes > tsNodes.get(keyOf(v)),
+	);
 	const ok = newOnRust.length === 0;
 	return {
 		ok,
@@ -96,7 +101,7 @@ async function checkCase(c, browser, base) {
 		rust: bySide.rust,
 		newOnRust,
 		summary: ok
-			? `OK ${c.id}: axe new-vs-upstream 0 (ts=${bySide.ts.length} rust=${bySide.rust.length} serious/critical after allow-list)`
+			? `OK ${c.id}: axe new-vs-upstream 0, nodes<=upstream (ts=${bySide.ts.length} rust=${bySide.rust.length} serious/critical after allow-list)`
 			: `FAIL ${c.id}: ${newOnRust.length} new serious/critical on rust: ${newOnRust
 					.map((v) => {
 						const detail = [

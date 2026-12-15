@@ -225,7 +225,9 @@ const sel = await viewer.getSelection();
 
 DOCX and PPTX `start`/`end` positions report `{ paragraph, run, offset }` with
 zero-based `paragraph`, `run` within that paragraph, and code-point `offset`
-within that run. Reading the selection never marks the document dirty. The
+within that run. Offsets map through the paragraphs as they are now, edits made in
+the session included; a selection that cannot be mapped rejects with a `NitroError`
+whose `code` is `selection_unmapped`. Reading the selection never marks the document dirty. The
 coarse `nitro-selectionchange` event (extension API) fires when the selection
 settles on something new; this call returns the full snapshot.
 
@@ -252,7 +254,7 @@ and they work in read-only and edit mode; they include unsaved edits. The JSON i
 | Element | `getContent()` returns |
 |---|---|
 | `<nitro-docx>` | `{ schema, format, title, outline[{id,level,text,block}], blocks[], blockCount, truncated }`. Blocks are `paragraph` (`text`, `style`, `listLevel`), `table` (`rows` of cell text) and `image` (`alt`). `opts.offset` / `opts.limit` page the blocks (default limit 10 000); the outline is always complete. |
-| `<nitro-pptx>` | `{ schema, format, title, slideCount, slides[{index,title,shapes[{id,name,type,title,text}],notes}], truncated }`, shapes in reading order. `opts.offset` / `opts.limit` page the slides. |
+| `<nitro-pptx>` | `{ schema, format, title, slideCount, slides[{index,title,shapes[{id,name,type,frame{x,y,width,height},title,text}],notes}], truncated }`, every top-level shape (pictures too) in z-order, `text` empty when a shape has none. `opts.offset` / `opts.limit` page the slides. |
 | `<nitro-xlsx>` | `{ schema, format, activeSheet, sheets[{name,index,hidden,usedRange}] }` |
 
 `<nitro-xlsx>.getRange("Sheet1!A1:F200", { formulas: true, formats: true })` reads any
@@ -438,6 +440,22 @@ await initCore({ fontSource: "page" });
 The `fonts` array is loaded via `FontFace` on the main thread **and** forwarded
 to the WASM worker. No request to `fonts.googleapis.com` or `fonts.gstatic.com`
 is made when `fonts` is set or `fontSource` is `"off"` / `"page"`.
+
+### Choosing fonts by name (`fontNames`, `{ family, use }`)
+
+People pick a font by name in the Font box of every format (Word included). You decide which names the pickers list
+with `el.fontNames` (or `setDefaultFontNames()` from `nitro-xml/theme` for every element), and which font each name draws with by adding mappings to `fonts`:
+
+```js
+el.fontNames = ["Inter", "Brand Serif", "Arial"];
+el.fonts = [
+  { family: "Inter", url: "/fonts/Inter.woff2" },
+  { family: "Calibri", use: "Inter" },              // the document's Calibri is drawn with Inter
+  { family: "Cambria", use: ["Caladea", "Georgia"] } // tried in order; a web font only when fontSource is a URL
+];
+```
+
+Full guide: [docs/fonts.md](../../../docs/fonts.md).
 
 ### Focus — load never steals focus (`autofocus`, `{focus:true}`) — #567
 

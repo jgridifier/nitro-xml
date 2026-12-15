@@ -53,12 +53,15 @@ export async function goTo(el, target) {
 /** Run a navigating engine op, bring the overlay and chrome along, and tell the host. Rejects with the engine's refusal. */
 async function navigate(el, op, arg, asked, source) {
   const grid = el._nxGridSel;
-  if (grid) await grid.settled();
-  const res = await hostAction(el, op, arg);
-  if (res.action !== "goto") throw coded("goto_failed", "the engine did not move the selection");
-  if ((res.h != null || res.hf != null) && el._ch) applyChromePatch(el._ch, res);
-  if (grid) await grid.afterGoto(res);
-  return announce(el, asked, res, source);
+  // One link of the input chain: whatever is clicked or typed from now on reaches the engine after the go-to, and acts on its target.
+  const run = async () => {
+    const res = await hostAction(el, op, arg);
+    if (res.action !== "goto") throw coded("goto_failed", "the engine did not move the selection");
+    if ((res.h != null || res.hf != null) && el._ch) applyChromePatch(el._ch, res);
+    if (grid) await grid.afterGoto(res);
+    return res;
+  };
+  return announce(el, asked, await (grid ? grid.chain(run) : run()), source);
 }
 
 /** Tell the host where the selection went (`nitro-goto`); returns the detail. */
@@ -107,18 +110,23 @@ export function attach(el) {
     }
     try {
       const grid = el._nxGridSel;
-      if (grid) await grid.settled();
-      const res = await hostAction(el, "host-name-box", text);
-      if (res.action === "goto") {
-        if ((res.h != null || res.hf != null) && el._ch) applyChromePatch(el._ch, res);
-        if (grid) await grid.afterGoto(res);
-        announce(el, text, res, "name-box");
-      } else if (res.action === "define") {
-        if (grid && grid.getRangeRefs().length > 1) throw coded("multi_selection", "That command cannot be used on multiple selections.");
-        await runEdit(el, { command: "defineName", name: res.name, formula: res.formula });
-        edited(el);
-        grid && grid.toast(`Defined name ${res.name}`);
-      }
+      // The whole entry is one link of the input chain: a click or key made after Enter reaches the engine after the go-to
+      // (or the new name) and so acts on its target, never on the cell that was selected before.
+      const run = async () => {
+        const res = await hostAction(el, "host-name-box", text);
+        if (res.action === "goto") {
+          if ((res.h != null || res.hf != null) && el._ch) applyChromePatch(el._ch, res);
+          if (grid) await grid.afterGoto(res);
+        } else if (res.action === "define") {
+          if (grid && grid.getRangeRefs().length > 1) throw coded("multi_selection", "That command cannot be used on multiple selections.");
+          await runEdit(el, { command: "defineName", name: res.name, formula: res.formula });
+          edited(el);
+          grid && grid.toast(`Defined name ${res.name}`);
+        }
+        return res;
+      };
+      const res = await (grid ? grid.chain(run) : run());
+      if (res.action === "goto") announce(el, text, res, "name-box");
     } catch (e) {
       // Excel's refusal: a message, and the selection stays where it was.
       restore();
@@ -126,7 +134,8 @@ export function attach(el) {
       return;
     }
     restore();
-    focusGrid(el);
+    // Focus goes back to the sheet, unless the person has moved it on (the formula bar, say) while the entry was being taken.
+    if (sr.activeElement === nb) focusGrid(el);
   }
 
   const inBox = (e) => (e.target && e.target.closest ? e.target.closest(".xfb-name") : null);

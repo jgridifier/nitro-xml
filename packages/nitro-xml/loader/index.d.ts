@@ -15,10 +15,25 @@ export function extensionOf(name: string): string;
 export function isSupportedExtension(name: string): boolean;
 export function viewerOpenErrorMessage(err: unknown): string;
 
-/** An explicit font entry: a font file/source URL with family metadata, or a stylesheet URL string. */
+/** An explicit font entry: a font file/source URL with family metadata, a stylesheet URL string, or a name mapping. */
 export type FontEntry =
   | { family: string; url: string; weight?: string; style?: string }
+  | FontMapping
   | string;
+
+/**
+ * Draw the font a document names (`family`, e.g. "Calibri") with another font (`use`). `use` is a family or a list
+ * tried in order: another entry of the same `fonts` list with that family (all its weights), a web font from
+ * `fontSource` when it is set to a CSS2 URL (Google's `https://fonts.googleapis.com/css2` or a mirror), else a font
+ * installed on the device. Applies to drawing and measuring in Word, Excel and PowerPoint, from the next load.
+ */
+export interface FontMapping {
+  family: string;
+  use: string | string[];
+}
+
+/** The names the font pickers list: an array replaces the list; a function gets the default list and returns one. */
+export type FontNames = string[] | ((defaults: string[]) => string[]);
 
 /** Initialized WASM core; hosts usually only await readiness. */
 export interface NitroCore {
@@ -53,21 +68,81 @@ export function defaultWasmUrl(): URL;
 export function unsupportedBrowserError(): Error;
 export function unsupportedFormatError(): Error;
 
-export const Op: Record<string, number>;
-export function applyCommandBuffer(...args: unknown[]): unknown;
-export function cssColor(...args: unknown[]): string;
+/** Opcodes of the render command buffer (one byte each). */
+export const Op: Readonly<{
+  FillRect: 1; StrokeRect: 2; DrawImage: 3; DrawText: 4; CreateElement: 5; SetAttr: 6;
+  AppendChild: 7; SetText: 8; SetStyle: 9; SetInnerMarkup: 10; PlaceBox: 11; ReplaceChild: 13;
+}>;
+/** Where `applyCommandBuffer` draws. `nodes` and `images` are created on first use and reused across frames. */
+export interface CommandBufferTarget {
+  canvas?: CanvasRenderingContext2D | null;
+  root?: Element | null;
+  /** Keep the existing children of `root` instead of replacing them. */
+  append?: boolean;
+  nodes?: Map<number, Element>;
+  images?: Map<number, unknown>;
+}
+/** `ops` counts applied commands; `part` is true for a partial frame; `error` names the first bad opcode. */
+export interface CommandBufferResult { ops: number; part?: boolean; error?: string }
+export function applyCommandBuffer(bytes: Uint8Array, target: CommandBufferTarget): CommandBufferResult;
+/** ARGB (`0xAARRGGBB`) to a CSS `rgb()` / `rgba()` string. */
+export function cssColor(argb: number): string;
 
-export const EventKind: Record<string, number>;
+export const EventKind: Readonly<{ Input: 1; Pointer: 2; Wheel: 3; Keyboard: 4; Composition: 5; Resize: 6 }>;
 export const EVENT_VERSION: number;
-export function encodeEventBatch(...args: unknown[]): unknown;
-export function createEventCoalescer(...args: unknown[]): unknown;
+interface NitroEventBase { time_ms: number }
+interface NitroEventMods { mods?: number; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean }
+export type NitroInputEvent =
+  | (NitroEventBase & { kind: 1; text_id: number })
+  | (NitroEventBase & NitroEventMods & { kind: 2; x: number; y: number; type: number; button: number; buttons: number })
+  | (NitroEventBase & { kind: 3; x: number; y: number; dx: number; dy: number })
+  | (NitroEventBase & NitroEventMods & { kind: 4; key_id: number; code_id: number; type: number })
+  | (NitroEventBase & { kind: 5; type: number; text_id: number })
+  | (NitroEventBase & { kind: 6; width: number; height: number; dpr: number });
+/** Encodes events into the versioned little-endian batch the core reads. Throws on an unknown `kind`. */
+export function encodeEventBatch(events: readonly NitroInputEvent[]): Uint8Array;
+export interface NitroEventCoalescer {
+  /** Queue an event; resizes and pointer moves replace the pending one of their kind. */
+  push(ev: NitroInputEvent): void;
+  /** Send what is queued now; returns the encoded batch, or `null` when nothing was queued. */
+  flushNow(): Uint8Array | null;
+  /** Events still queued. */
+  readonly length: number;
+  /** Batches sent so far. */
+  readonly f: number;
+}
+export function createEventCoalescer(flush: (batch: Uint8Array) => void): NitroEventCoalescer;
 
-export function flushMeasureBatch(...args: unknown[]): unknown;
-export const LayoutReadKind: Record<string, number>;
+/** The measure / layout-read half of a core handle that the flush helpers call. */
+export interface MeasureHandle {
+  measureCount: number;
+  takeMeasureReqs?(): unknown;
+  resolve(id: number): string | undefined;
+  setMeasureResults(widths: Float64Array, gen?: unknown): void;
+}
+export interface LayoutReq { nodeId: number; kind: number; propId: number }
+export type LayoutReqs = LayoutReq[] & { gen?: number };
+export interface LayoutReadHandle {
+  layoutCount: number;
+  takeLayoutReqs?(): LayoutReqs;
+  setLayoutResults(results: Float64Array, gen?: number): void;
+}
+/** Measures queued text with `ctx` and hands the widths back to the core. Returns the request count. */
+export function flushMeasureBatch(handle: MeasureHandle, ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null): number;
+export const LayoutReadKind: Readonly<{ SpanRect: 1; ScrollHeight: 2; ComputedStyle: 3; NaturalWidth: 4; ContentRect: 5 }>;
 export const LAYOUT_RESULT_LANES: number;
-export function flushLayoutReadBatch(...args: unknown[]): unknown;
-export function readLayoutReqsFromMemory(...args: unknown[]): unknown;
-export function packLayoutReqs(...args: unknown[]): unknown;
+/** Reads queued layout requests from the DOM (`nodes` from the command-buffer target). Returns the request count. */
+export function flushLayoutReadBatch(handle: LayoutReadHandle, nodes: Map<number, Element> | null | undefined): number;
+export function readLayoutReqsFromMemory(
+  handle: { layoutCount: number; layoutNodePtr: number | (() => number); layoutKindPtr: number | (() => number); layoutPropPtr: number | (() => number) },
+  memory: WebAssembly.Memory,
+): LayoutReqs;
+export function packLayoutReqs(
+  nodes: ArrayLike<number>,
+  kinds: ArrayLike<number>,
+  props: ArrayLike<number>,
+  gen?: number,
+): LayoutReqs;
 
 /**
  * Typed `applyEdit` commands. The `command` names are the op ids of `edits/schema.json`
@@ -77,7 +152,7 @@ export function packLayoutReqs(...args: unknown[]): unknown;
  */
 export interface XlsxCellInputEdit { command: "setCellInput"; sheet: number; row: number; col: number; /** Typed as in the formula bar: `=SUM(A1:A3)`, `42`, `hello`. */ text: string }
 export interface XlsxCellValueEdit { command: "setCellValue"; sheet: number; row: number; col: number; value: string | number | boolean | null }
-export interface XlsxApplyStyleEdit { command: "applyStyle"; sheet: number; /** A1 range, e.g. `A1:C3`. */ range: string; /** Style patch, e.g. `{ bold: true }`. */ patch: Record<string, unknown> }
+export interface XlsxApplyStyleEdit { command: "applyStyle"; sheet: number; /** A1 range, e.g. `A1:C3`. */ range: string; /** Style patch, e.g. `{ font: { bold: true }, fill: … }`. Font and alignment keys may also sit at the top (`{ bold: true, horizontal: "center" }`); a key under `font`/`alignment` wins. */ patch: Record<string, unknown> }
 export interface XlsxApplyCellStyleEdit { command: "applyCellStyle"; sheet: number; range: string; /** Named cell style. */ name: string }
 export interface XlsxAddSheetEdit { command: "addSheet"; name?: string; at?: number }
 export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; name: string }
@@ -92,21 +167,29 @@ export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; r
 /** Set the title text; empty text removes the title (at most 255 characters, no control characters). */
 export interface XlsxSetChartTitleEdit { command: "setChartTitle"; id: number; title: string }
 export interface XlsxSetChartBoxEdit { command: "setChartBox"; id: number; x: number; y: number; w: number; h: number }
+/** Move a chart by `dx`, `dy` pixels (at 100% zoom); a nudge that would move nothing is refused as `chart_no_change`. */
+export interface XlsxNudgeChartEdit { command: "nudgeChart"; id: number; dx: number; dy: number }
 export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
-  | XlsxSetChartBoxEdit | XlsxDeleteChartEdit;
+  | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
 
-export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
-export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
-export interface DocxParagraphAlignEdit { command: "setParagraphAlign"; blockIndex: number; align: "left" | "center" | "right" | "justify" | (string & {}) }
+/**
+ * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
+ * moment) or `paraId` (the paragraph's stable id from `getContent()`, which survives saves,
+ * reloads and edits before it; #698). A `paraId` no paragraph has is refused as `unknown_para_id`.
+ */
+export type DocxParagraphTarget = { blockIndex: number; paraId?: never } | { paraId: string; blockIndex?: never };
+export type DocxParagraphTextEdit = { command: "setParagraphText"; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string } & DocxParagraphTarget;
+export type DocxRunFormattingEdit = { command: "setRunFormatting"; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string } & DocxParagraphTarget;
+export type DocxParagraphAlignEdit = { command: "setParagraphAlign"; align: "left" | "center" | "right" | "justify" | (string & {}) } & DocxParagraphTarget;
 export interface DocxTableCellTextEdit { command: "setTableCellText"; blockIndex: number; row: number; col: number; text: string }
 export interface DocxTableStructureEdit { command: "insertTableRow" | "deleteTableRow" | "insertTableColumn" | "deleteTableColumn"; blockIndex: number; at: number }
 export interface DocxRevisionEdit { command: "acceptRevision" | "rejectRevision"; id: string }
 export interface DocxAllRevisionsEdit { command: "acceptAllRevisions" | "rejectAllRevisions" }
-export interface DocxAddCommentEdit { command: "addComment"; blockIndex: number; runIndex?: number; author: string; text: string; id?: string }
+export type DocxAddCommentEdit = { command: "addComment"; runIndex?: number; author: string; text: string; id?: string } & DocxParagraphTarget;
 export interface DocxReplyCommentEdit { command: "replyToComment"; parentId: string; author: string; text: string; id?: string }
 export interface DocxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
 export interface DocxDeleteCommentEdit { command: "deleteComment"; id: string }
@@ -180,7 +263,263 @@ export class DocumentSession {
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
 }
 
-export function createJournal(...args: unknown[]): unknown;
+type JournalBytes = Uint8Array | ArrayBuffer | number[];
+/** An `edits/*.json` op entry. */
+export type JournalOp = Record<string, unknown>;
+export interface JournalSnapshot { originalBytes: Uint8Array; ops: JournalOp[]; lastGoodSave: Uint8Array | null }
+export type JournalRecovery<S> =
+  | { ok: true; session: S; lastGoodSave: Uint8Array | null }
+  | { ok: false; lastGoodSave: Uint8Array | null; error: unknown };
+/** Append-only edit journal for crash recovery (ADR 0003). Every getter returns a copy. */
+export interface EditJournal {
+  originalBytes(): Uint8Array;
+  append(op: JournalOp): void;
+  ops(): JournalOp[];
+  snapshot(): JournalSnapshot;
+  markSave(blob: JournalBytes): void;
+  lastGoodSave(): Uint8Array | null;
+  /** Opens the original in a fresh session and replays the ops; checks the fingerprint when both are given. */
+  recover<S>(ctx: {
+    openFresh: (original: Uint8Array) => Promise<S> | S;
+    applyOps: (session: S, op: JournalOp) => Promise<void> | void;
+    fingerprint?: (session: S) => Promise<string> | string;
+    expectedFingerprint?: string;
+  }): Promise<JournalRecovery<S>>;
+}
+export function createJournal(originalBytes: JournalBytes, opts?: { ops?: JournalOp[]; lastGoodSave?: JournalBytes | null }): EditJournal;
+
+/** One entry in {@link NitroMergeReport.conflicts}. `cell` is an A1 address in the merged file. */
+export interface NitroMergeConflict {
+  kind:
+    | "cell"
+    | "format"
+    | "changedHereDeletedThere"
+    | "rowDeletedHereChangedThere"
+    | "columnDeletedHereChangedThere"
+    | "sheetDeletedHereChangedThere"
+    | "sheetDeletedThereChangedHere"
+    | "sheetName"
+    | "rowFormat"
+    | "columnFormat"
+    | "mergedCells"
+    | "dataValidation"
+    | "definedName"
+    | "sheetAddedBothSides";
+  /** Absent for a workbook-level defined name. */
+  sheet?: string;
+  /** `definedName`: the name. */
+  name?: string;
+  /** `sheetAddedBothSides`: the name this side's sheet was given. */
+  renamedTo?: string;
+  cell?: string;
+  index?: number;
+  base?: unknown;
+  mine?: unknown;
+  theirs?: unknown;
+  /** Which side's value the merged file holds: the `prefer` side. */
+  kept?: "mine" | "theirs" | "both";
+}
+export interface NitroMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    cells: number;
+    formats: number;
+    rowsInserted: number;
+    rowsDeleted: number;
+    columnsInserted: number;
+    columnsDeleted: number;
+    /** Rows and columns whose height or width, hidden flag or format was carried over. */
+    lineFormats: number;
+    /** Merged ranges added or removed. */
+    mergedCells: number;
+    /** Data-validation rules added or removed. */
+    dataValidations: number;
+    /** Defined names added, changed or removed. */
+    definedNames: number;
+    /** Sheets added on this side and carried over. */
+    sheetsAdded: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: NitroMergeConflict[];
+  /** Changes made on this side that the merge does not carry over yet (e.g. `notes`, `conditionalFormats`). */
+  unmerged: { sheet: string | null; what: string }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .xlsx. `base` is the revision both started from,
+ * `mine` this side's copy, `theirs` the newer revision found in storage (a colleague in Excel,
+ * an agent, another tab). Returns `theirs` with this side's changes applied, so parts only they
+ * touched stay byte for byte, plus a report. In a conflict the `prefer` side wins (default
+ * `"theirs"`). Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergeXlsx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroMergeReport }>;
+/** One entry in {@link NitroDocxMergeReport.conflicts}: a paragraph or table both sides touched. */
+export interface NitroDocxMergeConflict {
+  kind: "changedBothSides" | "deletedThereChangedHere" | "deletedHereChangedThere";
+  /** Element name of the block: `p`, `tbl`, `sdt`, ... */
+  block: string;
+  /** Word paragraph id (`w14:paraId`) of the block's first paragraph, when it has one. */
+  paraId: string | null;
+  /** Short text of the block on each side (`null` where it was deleted). */
+  base: string | null;
+  mine: string | null;
+  theirs: string | null;
+  /** Which side's version the merged file holds: the `prefer` side. */
+  kept: "mine" | "theirs";
+}
+/** A comment both sides changed: its text, deleted here and changed there, or its resolved state. */
+export interface NitroDocxCommentConflict {
+  kind: "commentChangedBothSides" | "commentDeletedHereChangedThere" | "commentState";
+  /** Comment id (`w:id`) in the stored copy. */
+  comment: string;
+  /** For `commentState`: the comment paragraph's id and whether each side marks it resolved. */
+  paraId?: string;
+  mine?: boolean | null;
+  theirs?: boolean | null;
+  kept: "mine" | "theirs";
+}
+/** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
+export interface NitroDocxMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    /** Paragraphs and tables changed on this side and carried over. */
+    blocksChanged: number;
+    blocksInserted: number;
+    blocksDeleted: number;
+    /** Tables both sides changed, merged cell by cell. */
+    tablesMergedByCell: number;
+    /** Links and pictures added on this side, with their relationships. */
+    relationships: number;
+    media: number;
+    /** Paragraph and character styles added on this side. */
+    styles: number;
+    /** Comments (and replies) added here, and existing ones edited, resolved or deleted here. */
+    comments: number;
+    commentsChanged: number;
+    commentsDeleted: number;
+    /** Numbered and bulleted list definitions added here, with fresh ids where taken. */
+    lists: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: (NitroDocxMergeConflict | NitroDocxCommentConflict)[];
+  /**
+   * Changes made on this side that the merge does not carry over yet, so the host can tell the
+   * person: a block with a new `footnote` or `endnote`, a `comment` (by id, with `change`) or list
+   * (`numbering`, by `numId`) that could not be carried, a `move`, a changed `style`, or another
+   * part (`header`, `footer`, `settings`, ...) named by `part`.
+   */
+  unmerged: {
+    what: string;
+    block?: string;
+    paraId?: string | null;
+    text?: string;
+    part?: string;
+    style?: string;
+    comment?: string;
+    change?: "added" | "edited" | "deleted";
+    numId?: string;
+  }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .docx. Paragraphs are matched by their Word
+ * paragraph id (`w14:paraId`), so edits to different paragraphs both survive; a paragraph both
+ * sides changed is a conflict that the `prefer` side wins (default `"theirs"`), and tables both
+ * sides changed merge cell by cell. Returns `theirs` with this side's changes applied, plus a
+ * report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergeDocx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroDocxMergeReport }>;
+/** One entry in {@link NitroPptxMergeReport.conflicts}: a slide, a shape or the slide order both sides touched. */
+export interface NitroPptxMergeConflict {
+  kind:
+    | "shapeChangedBothSides"
+    | "shapeDeletedHereChangedThere"
+    | "shapeDeletedThereChangedHere"
+    | "slideDeletedHereChangedThere"
+    | "slideDeletedThereChangedHere"
+    | "slideOrderChangedBothSides";
+  /** Slide id (`p:sldId/@id`) in the stored copy; absent for `slideOrderChangedBothSides`. */
+  slide?: string;
+  /** Shape id (`p:cNvPr/@id`) for shape conflicts, when the shape has one. */
+  shapeId?: number | null;
+  /** Short text of the shape (or the slide's first text) on each side, `null` where deleted. */
+  base?: string | null;
+  mine?: string | null;
+  theirs?: string | null;
+  /** Which side's version the merged deck holds: the `prefer` side. */
+  kept: "mine" | "theirs";
+}
+/** Report of {@link mergePptx}, and of `mergeRemote` on a PowerPoint deck. */
+export interface NitroPptxMergeReport {
+  /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
+  result: "merged" | "theirs" | "mine";
+  prefer: "theirs" | "mine";
+  applied: {
+    /** Slides this side changed whose changes were carried over. */
+    slidesChanged: number;
+    /** Slides added, deleted or moved on this side. */
+    slidesInserted: number;
+    slidesDeleted: number;
+    slidesMoved: number;
+    /** Shapes changed, added or deleted on this side. */
+    shapesChanged: number;
+    shapesInserted: number;
+    shapesDeleted: number;
+    /** Links and pictures added on this side, with their relationships. */
+    relationships: number;
+    media: number;
+    /** Other parts (notes, charts, ...) changed only on this side and taken whole. */
+    parts: number;
+  };
+  conflictCount: number;
+  /** Capped at 500; `conflictCount` is the full count. */
+  conflicts: NitroPptxMergeConflict[];
+  /**
+   * Changes made on this side that the merge does not carry over yet, so the host can tell the
+   * person: a `slide` (added with a `reason`, or its `settings` changed), a `shape` (with
+   * `shapeId`, `change`, `text` and `reason`), a `shapeOrder` change, new `notes`, or another
+   * part (`layout`, `master`, `theme`, `chart`, ...) named by `part`.
+   */
+  unmerged: {
+    what: string;
+    slide?: string;
+    shapeId?: number | null;
+    change?: string;
+    text?: string;
+    reason?: string;
+    part?: string;
+  }[];
+  warnings: string[];
+}
+/**
+ * Three-way merge of two edited copies of one .pptx. Slides are matched by slide id and shapes by
+ * shape id, so edits to different shapes both survive; a shape both sides changed is a conflict
+ * that the `prefer` side wins (default `"theirs"`). Slides and shapes added, deleted or moved on
+ * either side are carried, with their pictures. Returns `theirs` with this side's changes
+ * applied, plus a report. Rejects with a `NitroError` (`bad_argument`, `merge_failed`).
+ */
+export function mergePptx(
+  base: ArrayBuffer | Uint8Array,
+  mine: ArrayBuffer | Uint8Array,
+  theirs: ArrayBuffer | Uint8Array,
+  opts?: { prefer?: "theirs" | "mine"; glueUrl?: string | URL; wasmUrl?: string | URL },
+): Promise<{ bytes: Uint8Array; report: NitroPptxMergeReport }>;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
 export interface NitroSaveResult {
@@ -229,12 +568,37 @@ export class WorkerDocument {
   whenEditReady(): Promise<void>;
 }
 
-/** `getContent()` options: page the docx blocks / pptx slides. */
-export type NitroContentOptions = { offset?: number; limit?: number };
+/** `getDocumentTheme()`: the file's Office theme colours (`#RRGGBB`) and Latin fonts. */
+export interface NitroDocumentTheme {
+  name: string | null;
+  colors: Partial<Record<"dk1" | "lt1" | "dk2" | "lt2" | "accent1" | "accent2" | "accent3" | "accent4" | "accent5" | "accent6" | "hlink" | "folHlink", string>>;
+  fonts: { heading: string | null; body: string | null };
+}
+/** `getContent()` options: page the docx blocks / pptx slides; `formatting` adds runs with their formatting (docx, pptx). */
+export type NitroContentOptions = { offset?: number; limit?: number; formatting?: boolean };
+/** A text run as `getContent({ formatting: true })` reports it. docx gives the run's own (direct) formatting;
+ *  pptx gives it as painted, with inherited values resolved and `fontSize` in points. */
+export type NitroTextRun = {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean | string;
+  strike?: boolean;
+  fontSize?: number;
+  color?: string;
+  highlight?: string;
+  fontFamily?: string;
+  verticalAlign?: string;
+};
 /** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
 export type NitroDocxBlock =
-  | { type: "paragraph"; id: string; text: string; style?: string; listLevel?: number }
-  | { type: "table"; id: string; rows: string[][] }
+  | {
+      type: "paragraph"; id: string; /** The `blockIndex` applyEdit takes for this paragraph. */ index: number; text: string; style?: string; listLevel?: number;
+      /** Stable id (Word's `w14:paraId`, 8 hex digits): the same paragraph keeps it across saves, reloads and other people's edits, and `applyEdit` takes it in place of `blockIndex` (#698). */
+      paraId?: string;
+      /** With `{ formatting: true }`. */ align?: string; /** With `{ formatting: true }`. */ runs?: NitroTextRun[];
+    }
+  | { type: "table"; id: string; /** The `blockIndex` applyEdit takes for this table. */ index: number; rows: string[][] }
   | { type: "image"; id: string; paragraphId: string; alt: string };
 export type NitroDocxContent = {
   schema: 1;
@@ -247,6 +611,17 @@ export type NitroDocxContent = {
   truncated: boolean;
   nextOffset?: number;
 };
+/**
+ * One Word edit since the document was opened (#698), naming its paragraph by stable `paraId`
+ * (never by position). `after` is the paraId of the paragraph before it (`null` at the start).
+ */
+export type NitroDocxEdit =
+  | { op: "insert"; paraId: string; after: string | null; text: string; inTable: boolean }
+  | { op: "setText"; paraId: string; text: string; was: string; formatChanged: boolean }
+  | { op: "format"; paraId: string }
+  | { op: "move"; paraId: string; after: string | null }
+  | { op: "delete"; paraId: string; text: string; after: string | null };
+export type NitroDocxEditList = { schema: 1; format: "docx"; edits: NitroDocxEdit[] };
 /** One tracked change, as `getRevisions()` lists it. */
 export type NitroRevisionKind = "insert" | "delete" | "moveFrom" | "moveTo" | "formatChange" | "paragraphChange";
 export type NitroRevision = {
@@ -280,8 +655,24 @@ export type NitroPptxContent = {
   slides: {
     index: number;
     title: string | null;
-    /** Shapes with text, in reading order; `id` matches `getSelection().shapeId`. */
-    shapes: { id: string; name: string | null; type: string; title: boolean; text: string }[];
+    /**
+     * Every top-level shape in z-order (back to front), including pictures, tables and lines; `id`
+     * matches `getSelection().shapeId`. `frame` is the box in slide pixels; `text` is empty for a shape without text.
+     */
+    shapes: {
+      id: string;
+      name: string | null;
+      type: string;
+      frame: { x: number; y: number; width: number; height: number };
+      title: boolean;
+      text: string;
+      /** With `{ formatting: true }`: the shape's own fill as `#RRGGBB`, `null` for no fill; absent when inherited. */
+      fill?: string | null;
+      /** With `{ formatting: true }`: the outline colour and width in px. */
+      line?: { color: string; width: number | null };
+      /** With `{ formatting: true }`: text by paragraph, as painted. */
+      paragraphs?: { align?: string; runs: NitroTextRun[] }[];
+    }[];
     notes: string | null;
   }[];
   truncated: boolean;
@@ -294,7 +685,17 @@ export type NitroXlsxContent = {
   sheets: { name: string; index: number; hidden: boolean; usedRange: string | null }[];
 };
 export type NitroContent = NitroDocxContent | NitroPptxContent | NitroXlsxContent;
-export type NitroRangeOptions = { formulas?: boolean; formats?: boolean };
+export type NitroRangeOptions = { formulas?: boolean; formats?: boolean; styles?: boolean };
+/** A cell style as `getRange({ styles: true })` reports it; the same shape `applyStyle` takes as its `patch`. */
+export type NitroCellStyle = {
+  font?: { bold?: boolean; italic?: boolean; underline?: string; strike?: boolean; size?: number; name?: string; color?: { rgb?: string; theme?: number; tint?: number } };
+  fill?: { type?: string; pattern?: string; fgColor?: { rgb?: string; theme?: number; tint?: number }; [k: string]: unknown };
+  border?: Record<string, unknown>;
+  numFmt?: string;
+  alignment?: Record<string, unknown>;
+  protection?: Record<string, unknown>;
+  [k: string]: unknown;
+};
 export type NitroRange = {
   sheet: string;
   sheetIndex: number;
@@ -307,6 +708,10 @@ export type NitroRange = {
   formulas?: (string | null)[][];
   /** With `{ formats: true }`: number-format code per cell. */
   formats?: string[][];
+  /** With `{ styles: true }`: per cell, an index into `styleTable`. */
+  styles?: number[][];
+  /** With `{ styles: true }`: each distinct style in the range once; entry 0 is the workbook's default style. */
+  styleTable?: NitroCellStyle[];
   truncated: boolean;
   /** Unread remainder when `truncated`; pass it to `getRange` for the next chunk. */
   nextRange?: string;
@@ -355,6 +760,8 @@ export type NitroPptxSelection = {
   } | null;
   /** `true` when no text range is selected (shape selected / caret only). */
   collapsed: boolean;
+  /** Set when text is selected inside a table cell (`shapeId` is the table); `textRange` is null for cells. */
+  cell?: { row: number; col: number; text: string };
 };
 export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptxSelection;
 
@@ -395,7 +802,6 @@ export class ViewerElement extends HTMLElement {
   mode: string;
   readonly: boolean;
 }
-/** Chrome theme: a built-in name, or `--nx-*` tokens (`"--nx-accent"` or short `accent`). See docs/theme.md. */
 /** Host spelling service for the Word editor (#685). Replaces the built-in en-US dictionary. */
 export interface NitroSpellchecker {
   /** Candidate words (skip rules applied: no ALL-CAPS, digits or URLs) and the proofing language; return the misspelled ones. */
@@ -408,7 +814,8 @@ export interface NitroSpellchecker {
 /** `nitro-spell-add`: the user chose Add to Dictionary. The core keeps it for the session only; persist it host-side. */
 export interface NitroSpellAddDetail { word: string; words: string[]; }
 export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
-export type NitroTheme = "office" | "quiet" | "dark" | Record<string, string>;
+/** Chrome theme: a built-in name, `"auto"`, or `--nx-*` tokens (`"--nx-accent"`, `accent` or `fontSans`). See docs/theme.md. */
+export type NitroTheme = import("../theme/index.js").NitroTheme;
 
 /**
  * All built-in command ids registered in CHROME_COMMANDS (commands.rs) and the office editors.
@@ -451,9 +858,11 @@ export type NitroCommandId =
   | "file.save" | "file.open" | "file.new" | "file.print" | "file.export-pdf" | "edit.undo" | "edit.redo"
   | "home.format-general" | "home.format-currency" | "home.format-percent"
   | "home.format-scientific" | "home.format-date" | "home.format-time" | "home.format-number"
+  | "home.format-long-date" | "home.format-fraction" | "home.format-text" | "format.cells-font"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
+  | "review.new-note" | "review.edit-note" | "review.delete-note" | "review.toggle-note" | "review.show-all-notes"
   | "home.shape-fill" | "home.shape-outline" | "home.shape-dash"
   | "home.duplicate" | "home.delete" | "home.group" | "home.ungroup"
   | "home.bring-forward" | "home.send-backward" | "home.bring-to-front" | "home.send-to-back"
@@ -463,6 +872,7 @@ export type NitroCommandId =
   | "home.scale-up" | "home.scale-down"
   | "home.bullets" | "home.numbering" | "home.outdent" | "home.indent" | "home.align-justify"
   | "home.line-spacing" | "home.space-before" | "home.space-after"
+  | "home.highlight" | "home.char-spacing" | "home.change-case" | "home.clear-format"
   | "home.hanging-indent" | "home.first-line" | "home.indent-right" | "home.outdent-right"
   | "home.shading" | "home.border-bottom" | "home.border-top" | "home.border-left"
   | "home.border-right" | "home.border-double" | "home.border-dash" | "home.border-dot"
@@ -603,6 +1013,9 @@ export interface NitroOpenOptions {
   headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
   /** URL sources only: replaces `fetch` for every request. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** The storage version (ETag) these bytes came from, sent back by `saveVersion` (#698).
+   *  `loadUrl` reads the response's `ETag` header when this is not given. */
+  versionTag?: string | null;
 }
 /** One entry in the `el.commands` snapshot. */
 export interface NitroCommandEntry {
@@ -660,6 +1073,23 @@ export interface NitroSlideShowDetail {
 }
 /** Bubbles and is composed. */
 export type NitroSlideShowEvent = CustomEvent<NitroSlideShowDetail>;
+/** What the host's storage call answered: a fetch `Response`, or a plain object. */
+export type NitroStorageAnswer =
+  | Response
+  | { ok?: boolean; status?: number; versionTag?: string | null; conflict?: boolean }
+  | void;
+/** `nitro-conflict` detail: the save found a newer copy in storage. Fetch it, then `mergeRemote`. */
+export interface NitroConflictDetail {
+  /** The tag this copy was opened or last saved with. */
+  versionTag: string | null;
+  name: string;
+  status: number;
+  /** The bytes that were refused, with every unsaved edit. */
+  mine: Uint8Array;
+}
+export type NitroConflictEvent = CustomEvent<NitroConflictDetail>;
+/** `nitro-merge` detail: the Excel or Word merge report. */
+export type NitroMergeEvent = CustomEvent<NitroMergeReport | NitroDocxMergeReport | NitroPptxMergeReport>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -704,6 +1134,33 @@ export type NitroValidationEvent = CustomEvent<NitroValidationDetail>;
 export class ShellViewerElement extends ViewerElement {
   /** Save using the opened filename and OOXML MIME type. Pending-input semantics match save(). */
   saveAs(): Promise<NitroSaveResult>;
+  /** Storage version (ETag) of the copy on screen: from the open, or from the last `saveVersion`/`mergeRemote` (#698). */
+  readonly versionTag: string | null;
+  /** Which side wins a cell both sides changed when `mergeRemote` runs (`conflict-prefer` attribute).
+   *  Default `"theirs"`: the copy in storage wins. */
+  conflictPrefer: "theirs" | "mine";
+  /**
+   * Save through the host's own storage call (docs/co-editing.md). `put` writes `bytes` with
+   * `versionTag` as a precondition (`If-Match`) and answers with the fetch `Response` or
+   * `{ ok?, status?, versionTag?, conflict? }`. Success keeps the new tag (from `versionTag` or the
+   * `ETag` header), clears `dirty` and fires `nitro-save`. A 409/412 or `conflict: true` fires
+   * `nitro-conflict` and rejects with code `save_conflict`, leaving the edits unsaved; any other
+   * failure rejects with `save_failed`. Sign-in, retries and locks stay with the host.
+   */
+  saveVersion(
+    put: (bytes: Uint8Array, info: { versionTag: string | null; name: string }) => Promise<NitroStorageAnswer> | NitroStorageAnswer,
+  ): Promise<{ bytes: Uint8Array; versionTag: string | null }>;
+  /**
+   * Merge the newer copy from storage into the open workbook, Word document or deck, show the
+   * result where the reader was, and leave the merged edits unsaved for the next `saveVersion`.
+   * `versionTag` is the newer copy's tag. Fires `nitro-merge` with the report:
+   * {@link NitroMergeReport} for Excel, {@link NitroDocxMergeReport} for Word,
+   * {@link NitroPptxMergeReport} for PowerPoint.
+   */
+  mergeRemote(
+    theirs: ArrayBuffer | Uint8Array,
+    opts?: { versionTag?: string | null; prefer?: "theirs" | "mine" },
+  ): Promise<NitroMergeReport | NitroDocxMergeReport | NitroPptxMergeReport>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
@@ -739,6 +1196,12 @@ export class ShellViewerElement extends ViewerElement {
    * `offset` / `limit`, `open_failed` when the document cannot be read.
    */
   getContent(opts?: NitroContentOptions): Promise<NitroContent>;
+  /**
+   * The file's own Office theme: `#RRGGBB` colour slots (dk1, lt1, dk2, lt2, accent1..6, hlink,
+   * folHlink) and the heading/body fonts, or `null` when the file has no theme. Pass it to
+   * `themeFromDocument()` from `nitro-xml/theme` for chrome that matches the document. Read-only.
+   */
+  getDocumentTheme(): Promise<NitroDocumentTheme | null>;
   /** Last painted position, synchronously. Before open: zero scroll offsets. */
   getPosition(): NitroPosition;
   /** Navigate without focus/change events. Bounds clamp; unknown sheet names reject. */
@@ -754,6 +1217,9 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** The names the font pickers list (Word and Excel's Font box, PowerPoint's All Fonts, Excel's Format Cells);
+   * overrides setDefaultFontNames() from "nitro-xml/theme". Unset: the default list plus every family in `fonts`. Read as a list opens. */
+  fontNames: FontNames | null;
   /** Safety limits for opening untrusted files; unset keys keep the documented defaults
    * (docs/security/hostile-files.md). Set before loadBuffer / loadFile / loadUrl. An unknown key rejects the load
    * with code `invalid_limits`. Example: `{ maxParts: 5000, maxCfBlocks: 10000 }`. */
@@ -829,6 +1295,11 @@ export class NitroXmlElement extends ShellViewerElement {}
 
 export function defineNitroXlsx(): void;
 export class NitroXlsxElement extends ShellViewerElement {
+  /**
+   * The author a new note (Review > New Note, Shift+F2) is written as: the note starts with this name and a colon,
+   * as in Excel. Unset or empty, it is "Author". Read when the note is created; a plain property.
+   */
+  reviewAuthor?: string;
   /** Sheet list with used ranges; `offset` / `limit` do not apply to workbooks. */
   getContent(): Promise<NitroXlsxContent>;
   /**
@@ -958,6 +1429,12 @@ export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
   getContent(opts?: NitroContentOptions): Promise<NitroDocxContent>;
   /**
+   * What changed since the document was opened or reloaded, by stable paragraph id (#698): inserts,
+   * text and formatting changes, moves and deletes, in document order (deletes last). Includes
+   * unsaved edits; read-only. Rejects with a `NitroError` (`no_document`).
+   */
+  getEditList(): Promise<NitroDocxEditList>;
+  /**
    * Comment threads (with replies) in document order, from the open document including unsaved edits.
    * Read-only; works in `readonly` mode. Rejects with a `NitroError` (`no_document`).
    */
@@ -999,9 +1476,12 @@ export class NitroDocxElement extends ShellViewerElement {
   reviewAuthor: string;
 }
 
-export function applyFontSourceToHandle(...args: unknown[]): unknown;
-export function setDefaultFontSource(...args: unknown[]): void;
-export function getDefaultFontSource(): unknown;
+/** Same values as `initCore({ fontSource })`. */
+export type NitroFontSource = string | false | "page" | ((families: string[]) => string | null);
+/** Sets `fontSource` (or the default from `setDefaultFontSource`) on a core handle. */
+export function applyFontSourceToHandle(handle: { setFontSource(value: NitroFontSource | undefined): void }, fontSource?: NitroFontSource): void;
+export function setDefaultFontSource(fontSource: NitroFontSource | undefined): void;
+export function getDefaultFontSource(): NitroFontSource | undefined;
 
 /**
  * Global DOM maps for the nitro elements and their host-visible events (#681).
@@ -1032,6 +1512,8 @@ declare global {
     "nitro-change": NitroChangeEvent;
     "nitro-mode": NitroModeEvent;
     "nitro-save": NitroSaveEvent;
+    "nitro-conflict": NitroConflictEvent;
+    "nitro-merge": NitroMergeEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
     "nitro-validation": NitroValidationEvent;

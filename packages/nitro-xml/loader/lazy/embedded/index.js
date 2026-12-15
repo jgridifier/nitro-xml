@@ -234,14 +234,13 @@ function build(host, spec) {
     }
     if (b.dataset.hcmd) {
       if (!pop.hidden) closePop(false);
-      host.shellAction("cmd", b.dataset.hcmd);
+      host.shellAction("cmd", b.dataset.hcmd).catch((e) => host._emitError(e));
       return;
     }
     const it = btns[b.dataset.i];
     if (!it) return;
     if (!pop.hidden) closePop(false);
-    if (it.c) host.shellAction("cmd", it.c);
-    else host.shellAction(it.x && b.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a || "");
+    (it.c ? host.shellAction("cmd", it.c) : host.shellAction(it.x && b.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a || "")).catch((e) => host._emitError(e));
   });
   const outside = (e) => !e.composedPath().includes(more) && closePop(false);
   document.addEventListener("pointerdown", outside);

@@ -259,6 +259,36 @@ impl PptxHost {
                         }
                         changed = true;
                     }
+                    // Plain Layout (not only Reset) re-inherits the geometry: a matched placeholder the user had
+                    // moved or resized goes back to the new layout's box.
+                    let moved = [
+                        (el.x, t.x),
+                        (el.y, t.y),
+                        (el.width, t.width),
+                        (el.height, t.height),
+                    ]
+                    .iter()
+                    .any(|(have, want)| (have - want).abs() > 0.5);
+                    if el.placeholder.is_some() {
+                        if moved {
+                            el.set_box(t.x, t.y, t.width, t.height, 0.0);
+                            changed = true;
+                        }
+                    } else {
+                        el.x = t.x;
+                        el.y = t.y;
+                        el.width = t.width;
+                        el.height = t.height;
+                        el.rotation = 0.0;
+                        el.x_emu = None;
+                        el.y_emu = None;
+                        el.width_emu = None;
+                        el.height_emu = None;
+                        el.sync_emus();
+                        el.geometry_dirty = false;
+                        el.inherit_geometry = true;
+                        changed |= moved;
+                    }
                     keep.push(el);
                 }
                 (Some(_), None) if is_empty_text(&el) => changed = true,

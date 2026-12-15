@@ -25,6 +25,10 @@ const CHAR_TOGGLES = new Set([
   "home.bold", "home.italic", "home.underline", "home.strikethrough",
   "bold", "italic", "underline", "strike",
 ]);
+/** Paragraph styles (gallery tiles and the fixed buttons) apply to every selected paragraph (#928). */
+const isStyleCmd = (id) => /^home\.style-(apply=|normal$|title$|heading-[123]$)/.test(id);
+// A font picked by name (the Font box or its list) goes on the selected characters too.
+const isFontCmd = (id) => typeof id === "string" && id.startsWith("home.font-name=");
 
 export function attach(el) {
   if (el._nxc) return;
@@ -86,18 +90,26 @@ export function attach(el) {
     return blockMap.get(bid) || [];
   };
   const spansOf = (line) => Array.from(line.children).filter((c) => c.tagName === "SPAN" && spanText(c));
-  /** Rendered spans of a paragraph in order, with cumulative char starts. */
+  /**
+   * Rendered spans of a paragraph in order, with cumulative char starts. A wrapped line's `data-trail` counts
+   * the source spaces it breaks at, which are not painted: they are counted here so positions after a wrap
+   * line up with the model (#1044). A position inside that gap reads as the end of the wrapped line.
+   */
   const shownIndex = (bid) => {
-    const spans = [];
-    for (const b of blocksOf(bid)) spans.push(...b.querySelectorAll(".dve-print-line > span"));
     let acc = 0;
     const list = [];
-    for (const s of spans) {
-      const t = spanText(s);
-      if (!t) continue;
-      const n = cpLen(t);
-      list.push({ s, start: acc, n });
-      acc += n;
+    for (const b of blocksOf(bid)) {
+      for (const line of b.querySelectorAll(".dve-print-line")) {
+        for (const s of line.children) {
+          if (s.tagName !== "SPAN") continue;
+          const t = spanText(s);
+          if (!t) continue;
+          const n = cpLen(t);
+          list.push({ s, start: acc, n });
+          acc += n;
+        }
+        acc += Number(line.dataset.trail) || 0;
+      }
     }
     return { list, total: acc };
   };
@@ -335,11 +347,14 @@ export function attach(el) {
         break;
       }
     }
+    let trail = 0;
     if (!pick) {
       pick = entries[entries.length - 1];
       ci = pick.n;
+      // Past the end of a wrapped line (End, or a click in the margin): after the space it breaks at, as in Word.
+      trail = Number(line.dataset.trail) || 0;
     }
-    const shown = pick.start + ci;
+    const shown = pick.start + ci + trail;
     return { bid, shown, total, lineStart: pick === entries[0] && ci === 0 && first > 0 };
   };
 
@@ -415,22 +430,34 @@ export function attach(el) {
       return { x: r.left, top: r.top, h: r.height };
     }
     const t = Math.min(caret.shown, total);
-    let k = -1;
-    for (let i = 0; i < list.length; i++) {
-      const e = list[i];
-      if (t > e.start && t <= e.start + e.n) { k = i; break; }
-      if (t === 0) { k = 0; break; }
-    }
+    let k = list.findIndex((e) => t <= e.start + e.n);
     if (k < 0) k = list.length - 1;
     let e = list[k];
+    // Inside the unpainted space a line wraps at: the end of that line, or the next line's start after Home.
+    if (t < e.start && k > 0) {
+      const prev = list[k - 1];
+      return lineStart ? boundaryRect(e.s, 0) : boundaryRect(prev.s, prev.n);
+    }
     const next = list[k + 1];
     if (lineStart && next && t === e.start + e.n && next.s.parentNode !== e.s.parentNode) e = next;
     return boundaryRect(e.s, Math.max(0, Math.min(e.n, t - e.start)));
   };
 
+  /** Whether focus is in the viewer (or on the custom element hosting its shadow root). */
+  const focusInside = () => {
+    const root = v.getRootNode();
+    const cur = root && root.activeElement;
+    if (cur && (cur === v || v.contains(cur))) return true;
+    const host = root && root.host;
+    return !!(host && document.activeElement === host);
+  };
+
   let placeTries = 0;
   const place = (fresh) => {
     if (el.readonly || listeners.signal.aborted) { bar.style.display = "none"; return; }
+    // The caret shows only while the document has focus (#1071): loading or embedding draws none until the user
+    // clicks in or tabs to it, and a re-layout while focus is elsewhere does not bring it back. focusin re-places it.
+    if (!focusInside()) { bar.style.display = "none"; return; }
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown)) {
       bar.style.display = "none";
@@ -946,13 +973,6 @@ export function attach(el) {
   resize?.observe(v);
 
   let focusGen = 0;
-  const focusInside = () => {
-    const root = v.getRootNode();
-    const cur = root && root.activeElement;
-    if (cur && (cur === v || v.contains(cur))) return true;
-    const host = root && root.host;
-    return !!(host && document.activeElement === host);
-  };
   listen(v, "focusin", () => { focusGen++; place(true); });
   listen(v, "focusout", () => {
     const gen = ++focusGen;
@@ -1017,8 +1037,9 @@ export function attach(el) {
       }
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    // Character toggles format only the selected characters, and the selection stays (#523).
-    if (op === "cmd" && editable() && CHAR_TOGGLES.has(arg)) {
+    // Character toggles format only the selected characters, and the selection stays (#523);
+    // a paragraph style goes to every paragraph the selection touches (#928).
+    if (op === "cmd" && editable() && (CHAR_TOGGLES.has(arg) || isStyleCmd(arg) || isFontCmd(arg))) {
       const sa = selArg();
       if (sa) {
         const fr = await origAction("docx-sel-format", `${arg}|${sa}`);

@@ -144,6 +144,7 @@ pub fn check_paste(
         elements: clip.to_vec(),
         source_slide_id: dest.source_slide_id.clone(),
         layout_target: None,
+        hidden: dest.hidden,
     };
     for el in &mut probe.elements {
         el.clone_xml = el.clone_origin.is_some();

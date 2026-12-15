@@ -13,6 +13,7 @@ import sys
 import threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
 SS_DIR = Path(__file__).resolve().parents[3] / "docs" / "pr-shots" / "617"
@@ -40,7 +41,7 @@ def expect(actual, expected, msg):
 
 def start_server(port: int):
     os.chdir(SITE)
-    srv = http.server.HTTPServer(("127.0.0.1", port), Handler)
+    srv = bind(Handler, port, http.server.HTTPServer)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv
@@ -208,8 +209,8 @@ def run_checks(browser, port, width, height):
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4567
-    srv = start_server(port)
+    srv = start_server(port_arg())
+    port = srv.server_port
     try:
         launch_opts = {}
         if CHROME:

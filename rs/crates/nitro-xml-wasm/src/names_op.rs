@@ -21,8 +21,8 @@ use crate::xlsx::{process_frame, XlsxState};
 const RECENT_GOTO_MAX: usize = 4;
 
 /// The workbook as names see it: sheet names, which sheets a person can be taken to, and the names.
-struct Book {
-    sheets: Vec<String>,
+pub(crate) struct Book {
+    pub(crate) sheets: Vec<String>,
     visible: Vec<bool>,
     defined: Vec<DefinedName>,
 }
@@ -40,7 +40,7 @@ impl XlsxState {
     }
 
     /// Read from the edit session when one is open (it holds names defined or undone since the file opened).
-    fn name_book(&self) -> Book {
+    pub(crate) fn name_book(&self) -> Book {
         match &self.edit {
             Some(edit) => {
                 let host = edit.host();
@@ -112,7 +112,7 @@ impl Handle {
     }
 
     /// `Sheet!$B$2:$B$13` for the one range selected.
-    fn selection_formula(&self, book: &Book) -> Result<String, JsValue> {
+    pub(crate) fn selection_formula(&self, book: &Book) -> Result<String, JsValue> {
         let x = self.xlsx.as_ref().ok_or_else(no_sheet)?;
         let target = x.selection_target();
         if x.selection_range_count().ok_or_else(no_sheet)? > 1 {

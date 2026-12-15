@@ -17,6 +17,13 @@ impl<'a> AllSheetsRef<'a> {
         }
     }
 
+    pub fn len(&self) -> usize {
+        match self {
+            AllSheetsRef::Sparse(s) => s.len(),
+            AllSheetsRef::Dense(s) => s.len(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         match self {
             AllSheetsRef::Sparse(s) => s.is_empty(),

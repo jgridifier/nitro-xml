@@ -10,10 +10,10 @@ use std::collections::HashMap;
 
 use nitro_xml_opc::edit::EditError;
 
-use crate::model::{CellRange, Color};
+use crate::model::CellRange;
 use crate::styles::style_at;
 
-use super::borders::with_preset;
+use super::borders::{with_preset, Ink};
 use super::cells::finish_lines;
 use super::format_lines::{is_whole_columns, is_whole_rows, patch_lines, Boundary, Sides};
 use super::host::XlsxHost;
@@ -27,7 +27,7 @@ pub(super) fn apply_border_lines(
     sheet_index: u32,
     range: &CellRange,
     preset: &str,
-    color: &Color,
+    ink: &Ink,
 ) -> Result<(), EditError> {
     let cols = is_whole_columns(range);
     let rows = is_whole_rows(range);
@@ -58,7 +58,7 @@ pub(super) fn apply_border_lines(
         let old = id.unwrap_or(0);
         *memo.entry((old, sides)).or_insert_with(|| {
             let base = style_at(styles, id).clone();
-            match with_preset(&base.border, preset, sides, color) {
+            match with_preset(&base.border, preset, sides, ink) {
                 Some(border) => {
                     let mut style = base;
                     style.border = border;

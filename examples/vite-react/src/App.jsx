@@ -66,8 +66,11 @@ export function App() {
         col: 0,
         text: "NxNpm",
       });
+    } else if (format === "pptx") {
+      // Keys with nothing selected are ignored, so edit the title explicitly.
+      await v.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 0, text: "NxNpm" });
     } else {
-      // docx / pptx: type a marker via editorKey (printable path)
+      // docx: type a marker via editorKey (printable path)
       const el = v.element;
       el?.focus?.();
       await el?.document?.editorKey?.(

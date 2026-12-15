@@ -68,8 +68,8 @@ one `<script type="module">` — no bundler or build step required:
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.5.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.5.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -140,6 +140,8 @@ export default defineConfig({ worker: { format: "es" } });
 
 
 `onChange` reports saved bytes, not each keystroke. Mount a new editor for a new document and disable save while it loads. See [release limits and known losses](docs/releases/0.1.0.md).
+
+Building an app on nitro-xml (or asking an agent to)? Follow [docs/fast-loading.md](docs/fast-loading.md) so documents open instantly: when to start the engine, which events to wait for, server headers and prefetching.
 
 ## Rust crates (crates.io)
 

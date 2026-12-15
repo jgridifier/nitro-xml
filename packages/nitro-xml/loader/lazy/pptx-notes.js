@@ -198,6 +198,18 @@ export function attachNotes(o) {
       if (open) guard(refresh());
     },
     toggle,
+    /** Find: show this slide's notes with the code points `[start, end)` selected (the keyboard stays where it was). */
+    async reveal(start, end) {
+      if (!open) toggle(true);
+      await refresh();
+      const points = [...box.value];
+      if (end > points.length || start > end) throw fail("NITRO_NOTES_RANGE", `nitro-xml: the notes hold ${points.length} characters, not ${end}`);
+      box.setSelectionRange(points.slice(0, start).join("").length, points.slice(0, end).join("").length);
+    },
+    /** Like `refresh`, but a failure rejects (Replace reports it in the dialog). */
+    refreshNow: () => refresh(),
+    /** Send any typed notes now, so a search sees them. */
+    flush,
     /** Something other than the pane changed the deck (undo from the ribbon, a new file). */
     refresh: () => guard(refresh()),
     get open() {

@@ -13,14 +13,24 @@ pub mod chart;
 pub mod chart_refs;
 pub mod defined_names;
 pub mod dv;
+pub mod error_fix;
 pub mod fill;
+mod fill_pattern;
+mod fill_series;
 pub mod filter;
 pub mod format_cells;
 mod format_lines;
 pub use format_lines::is_whole_line_range;
 pub mod host;
+pub mod hyperlink_edit;
 pub mod merge;
+pub mod merge3;
+pub mod move_cells;
+pub mod move_cells_cfdv;
+pub mod notes;
+pub mod page_layout_ops;
 pub mod painter;
+pub mod paste_cells;
 pub mod replace;
 pub mod sheet_refs;
 pub mod shift;
@@ -30,7 +40,9 @@ pub mod sort;
 pub mod structure;
 pub mod style_check;
 pub mod style_patch;
+pub mod table_filter;
 pub mod tables;
+pub mod wrap_metrics;
 
 pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
@@ -38,11 +50,19 @@ pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
 pub use defined_names::register_name_commands;
 pub use dv::register_dv_commands;
-pub use fill::{fill_area, register_fill_commands};
+pub use error_fix::register_error_fix_commands;
+pub use fill::{
+    double_click_extent, fill_area, register_fill_commands, series_area, FillExtent, FillMode,
+};
 pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
+pub use hyperlink_edit::register_link_commands;
 pub use merge::register_merge_commands;
+pub use move_cells::register_move_cells_commands;
+pub use notes::register_note_commands;
+pub use page_layout_ops::register_page_layout_commands;
 pub use painter::register_painter_commands;
+pub use paste_cells::register_paste_cells_commands;
 pub use replace::register_replace_commands;
 pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
@@ -166,11 +186,16 @@ fn open_xlsx_edit(
     register_structure_commands(&mut registry);
     register_shift_commands(&mut registry);
     register_shift_cells_commands(&mut registry);
+    register_move_cells_commands(&mut registry);
+    register_note_commands(&mut registry);
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);
+    register_paste_cells_commands(&mut registry);
     register_name_commands(&mut registry);
+    register_page_layout_commands(&mut registry);
     register_table_commands(&mut registry);
+    register_error_fix_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 
@@ -271,6 +296,7 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         sheet: step.change.sheet,
         ranges: step.change.ranges.clone(),
         hint: None,
+        values_unchanged: step.change.values_unchanged,
     }
 }
 

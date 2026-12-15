@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { NUMBER_FORMATS, QAT, SHAPE_GALLERY, tabsFor } from "../lazy/ribbon/commands.js";
+import { NUMBER_FORMATS, QAT, tabsFor } from "../lazy/ribbon/commands.js";
 import { ICONS } from "../lazy/ribbon/icons.js";
 import { ICONS as EMBEDDED_ICONS } from "../lazy/embedded/icons.js";
 import { MANIFEST } from "../lazy/embedded/manifest.js";
@@ -46,7 +46,7 @@ describe("icon set and typography consistency (#770)", () => {
         }
       }
     }
-    for (const item of [...QAT, ...NUMBER_FORMATS, ...SHAPE_GALLERY]) {
+    for (const item of [...QAT, ...NUMBER_FORMATS]) {
       assert.ok(item.i && ICONS[item.i], `item "${item.c || item.l}" missing icon "${item.i}"`);
     }
 
@@ -65,10 +65,6 @@ describe("icon set and typography consistency (#770)", () => {
     const fontSize = wordFont.find((x) => x.c === "home.font-size");
     const growFont = wordFont.find((x) => x.c === "home.grow-font");
     assert.notEqual(fontSize.i, growFont.i, "home.font-size must not reuse home.grow-font's icon");
-
-    // Shape gallery entries must use distinct shape icons.
-    const shapeIcons = SHAPE_GALLERY.map((x) => x.i);
-    assert.equal(new Set(shapeIcons).size, shapeIcons.length, `SHAPE_GALLERY icons duplicate: ${shapeIcons.join(", ")}`);
   });
 
   it("enforces consistent icon stroke, non-scaling-stroke, type scale, and --nx-* tokens", () => {

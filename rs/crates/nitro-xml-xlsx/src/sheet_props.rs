@@ -409,7 +409,7 @@ fn known_operator(f: &CustomFilter) -> bool {
     )
 }
 
-fn read_sort_state(el: &Element) -> Option<SortState> {
+pub(crate) fn read_sort_state(el: &Element) -> Option<SortState> {
     let range = att(Some(el), "ref").and_then(parse_range)?;
     let plain = el.attrs.iter().all(|a| matches!(a.local.as_str(), "ref"))
         && el.children.iter().all(|c| match c {

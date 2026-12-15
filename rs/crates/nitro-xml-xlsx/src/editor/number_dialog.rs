@@ -31,6 +31,32 @@ pub(super) fn active_cell(host: &XlsxHost, target: &SelectionTarget) -> (CellVal
     (value, code)
 }
 
+thread_local! {
+    /// Category by format code: [`classify`] tries every choice a category offers, so a code is classified once.
+    static CATEGORY_OF_CODE: std::cell::RefCell<std::collections::HashMap<String, &'static str>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// A workbook uses far fewer distinct codes than this; past it the memo restarts rather than grows.
+const CATEGORY_MEMO_LIMIT: usize = 512;
+
+/// The Number Format box of Home: the Number tab category of the active cell's format (General, Currency, Date ...).
+pub fn number_format_category(host: &XlsxHost, target: &SelectionTarget) -> &'static str {
+    let (_, code) = active_cell(host, target);
+    CATEGORY_OF_CODE.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(name) = memo.get(&code) {
+            return *name;
+        }
+        let name = classify(&code).category.name();
+        if memo.len() >= CATEGORY_MEMO_LIMIT {
+            memo.clear();
+        }
+        memo.insert(code, name);
+        name
+    })
+}
+
 fn choice_json(c: &Choice) -> Value {
     json!({
         "category": c.category.name(),

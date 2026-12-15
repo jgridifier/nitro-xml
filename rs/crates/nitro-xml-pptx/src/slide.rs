@@ -165,6 +165,9 @@ pub struct DumpElement {
     /// Per-paragraph BiDi + runs for painters (not in JSON dump).
     #[serde(skip)]
     pub text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
+    /// The empty bulleted paragraphs after the last content, painted only while the text is edited (not in JSON dump).
+    #[serde(skip)]
+    pub text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     /// Strict kinsoku CSS when the deck defines `p:defaultTextStyle/@eaLnBrk` (paint only).
     #[serde(skip)]
     pub presentation_kinsoku: bool,
@@ -186,6 +189,13 @@ pub struct DumpElement {
     /// Authored runs, bullets and autofit for the edit host (not in the issue-24 dump).
     #[serde(skip)]
     pub editor_text: Option<crate::edit::text::EditorText>,
+    /// The list marker (`none` / `bullet` / `numbered`) a paragraph without its own gets at each level 0..=8, from the
+    /// list style chain. For the edit host's Bullets / Numbering buttons (not in the dump).
+    #[serde(skip)]
+    pub inherited_level_bullets: Vec<&'static str>,
+    /// The full marker behind each of `inherited_level_bullets`, so the edit host can rebuild the `text` summary.
+    #[serde(skip)]
+    pub inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_r_id: Option<String>,
     /// Chart part XML. Not part of the issue-24 dump.
@@ -311,6 +321,10 @@ pub struct DumpElement {
     /// The layout placeholder's own prompt text (`p:ph/@hasCustomPrompt`), when it defines one.
     #[serde(skip)]
     pub custom_prompt: Option<String>,
+    /// `noChangeAspect` of the shape's locks (`a:spLocks`, `a:picLocks`, `a:cxnSpLocks`, `a:graphicFrameLocks`): `Some`
+    /// when the file states it, `None` when it does not (editor model only, never part of a dump).
+    #[serde(skip)]
+    pub lock_aspect: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -444,6 +458,7 @@ enum SpTreeParseOutcome {
     Other(String),
 }
 
+#[derive(Clone)]
 pub struct ParsedSpTree {
     pub elements: Vec<DumpElement>,
     pub other_kinds: Vec<String>,
@@ -619,7 +634,7 @@ fn parse_sp_tree_child<'a>(
         .entry(local.to_owned())
         .or_insert_with(|| children_local(sp_tree, local, ns::P));
     let node = nodes.get(entry.index_in_type)?;
-    match local {
+    let outcome = match local {
         "sp" => {
             if options.skip_placeholders {
                 let ph = child_path(node, &[("nvSpPr", ns::P), ("nvPr", ns::P), ("ph", ns::P)]);
@@ -687,7 +702,15 @@ fn parse_sp_tree_child<'a>(
         )
         .map(SpTreeParseOutcome::Element),
         _ => None,
-    }
+    };
+    // The aspect lock is read off the node whatever kind of shape it is.
+    Some(match outcome? {
+        SpTreeParseOutcome::Element(mut el) => {
+            el.lock_aspect = aspect_lock_of(node);
+            SpTreeParseOutcome::Element(el)
+        }
+        other => other,
+    })
 }
 
 fn picture_is_media(pic: &Element) -> bool {
@@ -2107,6 +2130,9 @@ fn build_dump(
         text_stroke_color: extras.text_stroke_color,
         text_body_layout: extras.text_body_layout,
         text_paint_paragraphs: extras.text_paint_paragraphs,
+        text_paint_edit_tail: extras.text_paint_edit_tail,
+        inherited_level_bullets: extras.inherited_level_bullets,
+        inherited_level_bullet_info: extras.inherited_level_bullet_info,
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
         auto_fit_mode: extras.auto_fit_mode,
@@ -2159,7 +2185,26 @@ fn build_dump(
         fill_image_rot_with_shape: extras.fill_image_rot_with_shape,
         empty_placeholder: false,
         custom_prompt: None,
+        lock_aspect: None,
     })
+}
+
+/// The `noChangeAspect` a top-level shape node states on its locks element (`p:nvSpPr/p:cNvSpPr/a:spLocks` and the
+/// picture, connector and graphic frame equivalents). `None` when the file does not say.
+pub(crate) fn aspect_lock_of(node: &Element) -> Option<bool> {
+    let (nv, c_nv, locks) = match node.local.as_str() {
+        "sp" => ("nvSpPr", "cNvSpPr", "spLocks"),
+        "pic" => ("nvPicPr", "cNvPicPr", "picLocks"),
+        "cxnSp" => ("nvCxnSpPr", "cNvCxnSpPr", "cxnSpLocks"),
+        "graphicFrame" => ("nvGraphicFramePr", "cNvGraphicFramePr", "graphicFrameLocks"),
+        _ => return None,
+    };
+    let locks = child_path(node, &[(nv, ns::P), (c_nv, ns::P), (locks, ns::A)])?;
+    match attr(locks, "noChangeAspect")? {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
 }
 
 type XfrmBox = (
@@ -2470,6 +2515,9 @@ struct PaintExtras {
     text_stroke_color: Option<String>,
     text_body_layout: Option<crate::text_layout::TextBodyLayout>,
     text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
+    text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
+    inherited_level_bullets: Vec<&'static str>,
+    inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
     auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
@@ -2904,8 +2952,9 @@ fn shape_paint_extras(
             inherited_field_type,
             placeholder_type: ph_info.and_then(|ph| ph.type_.clone()),
         };
-        let mut paragraphs =
-            crate::text_layout::parse_text_paint_paragraphs_with_list_styles(tx, Some(&list_ctx));
+        let body = crate::text_layout::parse_text_paint_body(tx, Some(&list_ctx));
+        let mut paragraphs = body.paragraphs;
+        let mut edit_tail = body.edit_tail;
         // Shape colour (first run, then `p:style/fontRef`) outranks the presentation-wide
         // `defaultTextStyle` colour on non-placeholders (upstream seeds fontRef above it).
         let presentation_levels_only = ph_info.is_none() && lst_levels.is_empty();
@@ -2923,17 +2972,31 @@ fn shape_paint_extras(
                     para.level_text_color = level_style_text_color(style, theme);
                 }
             }
-            for para in &mut paragraphs {
-                if para.bullet_text_color.is_some() {
-                    continue;
-                }
-                if let Some(style) = level_style_for(levels, para.list_level) {
-                    para.bullet_text_color =
-                        crate::level_style::level_style_bullet_color(style, &theme);
-                }
+        }
+        // A marker colour that names a theme colour (the paragraph's own `a:buClr`, or its list level's) takes the slide's theme.
+        for para in paragraphs.iter_mut().chain(edit_tail.iter_mut()) {
+            if let Some(color) = para.bullet_drawing_color.take() {
+                para.bullet_text_color =
+                    nitro_xml_opc::drawingml::resolve_drawing_color(&color, Some(&theme), None)
+                        .map(|resolved| resolved.hex);
             }
         }
         extras.text_paint_paragraphs = Some(paragraphs);
+        extras.text_paint_edit_tail = Some(edit_tail).filter(|tail| !tail.is_empty());
+        extras.inherited_level_bullets = crate::text::inherited_level_bullet_kinds(
+            own_tx,
+            inherited_tx,
+            is_body_ph,
+            effective_levels.as_ref(),
+            ctx.presentation_level_styles,
+        );
+        extras.inherited_level_bullet_info = crate::text::inherited_level_bullet_info(
+            own_tx,
+            inherited_tx,
+            is_body_ph,
+            effective_levels.as_ref(),
+            ctx.presentation_level_styles,
+        );
         extras.presentation_kinsoku =
             presentation_default_ea_line_break(ctx.presentation_level_styles);
         extras.compat_line_spacing = compat_line_spacing;
@@ -3416,7 +3479,13 @@ fn apply_norm_autofit_to_extras(
         }
     };
     extras.font_size_px = Some(scale_px(sz));
-    if let Some(paras) = &mut extras.text_paint_paragraphs {
+    for paras in [
+        &mut extras.text_paint_paragraphs,
+        &mut extras.text_paint_edit_tail,
+    ] {
+        let Some(paras) = paras else {
+            continue;
+        };
         for para in paras.iter_mut() {
             if let Some(level_sz) = para.level_font_size_px {
                 para.level_font_size_px = Some(scale_px(level_sz));

@@ -29,6 +29,7 @@ export function lightMutResult(result) {
       t: o.t ?? null,
       p: o.p ?? o.pendingHyperlink ?? null,
       pe: o.pe ?? null,
+      tab: o.tab, // pptx Tab / Shift+Tab: the shape selected now, `{ id, name }`
       removedControlChars: o.removedControlChars,
     });
   } catch {
@@ -183,18 +184,42 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   );
   // Paint first so embed waitFirstPaint excludes soft-share; then unlock + signal
   // edit-ready so timed edits never race ensure_edit materialise.
-  if (pendingChrome || erOwed) {
-    workerSelf._pendingEditorChrome = 0;
-    workerSelf._erOwed = 0;
+  if ((pendingChrome || erOwed) && !workerSelf._editWarm) {
     await new Promise((r) => setTimeout(r, 0));
-    // When another op unlocked the chrome first the session already exists; `er` is still owed.
-    if (pendingChrome) {
-      handle.setReadOnly(false);
-      handle.loadEditorChrome();
+    // A long deck turns editing on in slices so the first slide stays live (#1399). The flags stay set meanwhile,
+    // so an edit that arrives first still turns editing on through the worker's own path.
+    if (handle.__wbg_ptr !== 0 && warmStep(handle, 0) !== -1) {
+      (await import("./edit-warm.js")).startEditWarm(handle, workerSelf, () => unlockEdit(handle, workerSelf));
+      return;
     }
-    workerSelf.postMessage({ type: "er" });
-    if (typeof handle.documentFormat === "function" && handle.documentFormat() === "xlsx") {
-      (await import("./calc-warm.js")).startCalcWarm(handle, workerSelf);
-    }
+    await unlockEdit(handle, workerSelf);
+  }
+
+}
+
+/** Turns editing on (unless an edit did already) and tells the page it is edit-ready. */
+async function unlockEdit(handle, workerSelf) {
+  const pendingChrome = workerSelf._pendingEditorChrome === 1;
+  if (!pendingChrome && workerSelf._erOwed !== 1) return;
+  workerSelf._pendingEditorChrome = 0;
+  workerSelf._erOwed = 0;
+  // When another op unlocked the chrome first the session already exists; `er` is still owed.
+  if (pendingChrome) {
+    handle.setReadOnly(false);
+    handle.loadEditorChrome();
+  }
+  workerSelf.postMessage({ type: "er" });
+  if (typeof handle.documentFormat === "function" && handle.documentFormat() === "xlsx") {
+    (await import("./calc-warm.js")).startCalcWarm(handle, workerSelf);
+  }
+}
+
+/** One slice of turning editing on: percent parsed, or -1 when there is nothing (left) to warm. */
+export function warmStep(handle, ms) {
+  try {
+    const p = Number(handle.shellAction("warm-edit", String(ms)));
+    return Number.isInteger(p) ? p : -1;
+  } catch {
+    return -1;
   }
 }

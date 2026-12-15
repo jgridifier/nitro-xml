@@ -493,6 +493,14 @@ pub struct Presentation<'a> {
     layout_placeholder_levels: HashMap<String, PlaceholderDefaultsCache>,
     master_placeholder_levels: HashMap<String, PlaceholderDefaultsCache>,
     table_style_map: TableStyleMap,
+    /// Layout path to its decorative shapes (layout plus master). They do not depend on the slide,
+    /// so they are built once per layout rather than once per slide (#1351).
+    layout_decor: HashMap<String, ParsedSpTree>,
+    /// Picture or media part path to its data URL. A logo shared by every slide is inflated and
+    /// encoded once, not once per slide (#1351).
+    media_urls: HashMap<String, Option<String>>,
+    /// Raw XML of each slide master and layout, kept from the first read for the shape parse.
+    template_raw: HashMap<String, String>,
 }
 
 impl<'a> Presentation<'a> {
@@ -536,6 +544,9 @@ impl<'a> Presentation<'a> {
             layout_placeholder_levels: HashMap::new(),
             master_placeholder_levels: HashMap::new(),
             table_style_map: TableStyleMap::new(),
+            layout_decor: HashMap::new(),
+            media_urls: HashMap::new(),
+            template_raw: HashMap::new(),
         };
 
         pres.presentation_level_styles = Self::load_presentation_default_text_style(&pres_doc.root);
@@ -580,6 +591,39 @@ impl<'a> Presentation<'a> {
             })
             .collect(),
         )
+    }
+
+    /// The theme's Headings (major) and Body (minor) Latin faces, the pair PowerPoint lists first in the font box.
+    /// Either is `None` when the theme names none.
+    pub fn theme_latin_faces(&self) -> (Option<String>, Option<String>) {
+        let face =
+            |pick: fn(&crate::theme::ThemeFontScheme) -> Option<&crate::theme::ThemeFonts>| {
+                self.theme
+                    .as_ref()
+                    .and_then(|t| t.font_scheme.as_ref())
+                    .and_then(pick)
+                    .and_then(|f| f.latin.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+        (
+            face(|s| s.major_font.as_ref()),
+            face(|s| s.minor_font.as_ref()),
+        )
+    }
+
+    /// The theme's face for a theme font reference (`+mj-lt`, `+mn-lt`, `+mj-ea`, ...), the face PowerPoint shows in
+    /// the font box for a run that stores the reference (#1245). `None` for a face name, or a reference the theme
+    /// leaves empty.
+    pub fn theme_reference_face(&self, typeface: &str) -> Option<String> {
+        let t = typeface.trim();
+        if !t.starts_with('+') {
+            return None;
+        }
+        let scheme = self.theme.as_ref().and_then(|t| t.font_scheme.as_ref());
+        crate::theme::resolve_theme_typeface(t, scheme, crate::theme::ThemeTypefaceScript::Latin)
+            .filter(|f| !f.trim().is_empty())
     }
 
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.
@@ -800,6 +844,7 @@ impl<'a> Presentation<'a> {
                 continue;
             };
             let doc = parse_xml_str(&xml)?;
+            self.template_raw.insert(path.clone(), xml);
             self.master_xml.insert(path.clone(), doc.clone());
             let sld_master =
                 part_root(&doc.root, "sldMaster").ok_or_else(|| missing_part("p:sldMaster"))?;
@@ -855,6 +900,7 @@ impl<'a> Presentation<'a> {
         };
         let doc = parse_xml_str(&xml)?;
         nitro_xml_opc::opc::repair::note_invalid_enums(layout_path, &doc.root);
+        self.template_raw.insert(layout_path.to_owned(), xml);
         self.layout_xml.insert(layout_path.to_owned(), doc.clone());
         let sld_layout =
             part_root(&doc.root, "sldLayout").ok_or_else(|| missing_part("p:sldLayout"))?;
@@ -1173,7 +1219,7 @@ impl<'a> Presentation<'a> {
         let parsed = if show_master_shapes == Some(false) {
             slide_parsed
         } else if let Some(ref lp) = layout_path {
-            let mut layout_parsed = self.decorative_elements_for_layout(lp)?;
+            let mut layout_parsed = self.layout_decor_cached(lp)?;
             concat_parsed(&mut layout_parsed, slide_parsed);
             layout_parsed
         } else {
@@ -1501,12 +1547,36 @@ impl<'a> Presentation<'a> {
         }
     }
 
+    /// The data URL `build` makes for the part behind `owner`'s `rel_id`, built once per part path.
+    fn data_url_once(
+        &mut self,
+        owner: &str,
+        rel_id: &str,
+        build: fn(&mut Self, &str, &str) -> Option<String>,
+    ) -> Option<String> {
+        let Ok(Some(path)) = self.resolve_rel_target(owner, rel_id) else {
+            return build(self, owner, rel_id);
+        };
+        if let Some(url) = self.media_urls.get(&path) {
+            return url.clone();
+        }
+        let url = build(self, owner, rel_id);
+        self.media_urls.insert(path, url.clone());
+        url
+    }
+
     fn media_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
-        let (path, bytes) = self.rel_bytes(owner, rel_id, "media")?;
-        media_data_url(&bytes, &path)
+        self.data_url_once(owner, rel_id, |this, owner, rel_id| {
+            let (path, bytes) = this.rel_bytes(owner, rel_id, "media")?;
+            media_data_url(&bytes, &path)
+        })
     }
 
     fn image_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
+        self.data_url_once(owner, rel_id, Self::image_data_url_uncached)
+    }
+
+    fn image_data_url_uncached(&mut self, owner: &str, rel_id: &str) -> Option<String> {
         let (path, bytes) = self.rel_bytes(owner, rel_id, "picture")?;
         if let Some(url) = image_data_url(&bytes, &path) {
             return Some(url);
@@ -1638,10 +1708,7 @@ impl<'a> Presentation<'a> {
         master_path: &str,
         color_map: &ThemeColorMap,
     ) -> Result<ParsedSpTree, Error> {
-        let master_raw = self
-            .package
-            .take_text(master_path)?
-            .ok_or_else(|| missing_part(master_path))?;
+        let master_raw = self.template_text(master_path)?;
         let sp_tree = {
             let doc = self
                 .master_xml
@@ -1682,16 +1749,36 @@ impl<'a> Presentation<'a> {
         Ok(parsed)
     }
 
+    /// Raw XML of a slide master or layout: the copy kept when it was first parsed, else a read.
+    fn template_text(&mut self, path: &str) -> Result<String, Error> {
+        if let Some(xml) = self.template_raw.get(path) {
+            return Ok(xml.clone());
+        }
+        self.package
+            .take_text(path)?
+            .ok_or_else(|| missing_part(path))
+    }
+
+    /// [`Self::decorative_elements_for_layout`], built once per layout. Rebuilding it per slide
+    /// re-inflated the layout and master (and their pictures) for every slide, which ran big decks
+    /// out of the package's inflate budget (#1351).
+    fn layout_decor_cached(&mut self, layout_path: &str) -> Result<ParsedSpTree, Error> {
+        if let Some(parsed) = self.layout_decor.get(layout_path) {
+            return Ok(parsed.clone());
+        }
+        let parsed = self.decorative_elements_for_layout(layout_path)?;
+        self.layout_decor
+            .insert(layout_path.to_owned(), parsed.clone());
+        Ok(parsed)
+    }
+
     fn decorative_elements_for_layout(&mut self, layout_path: &str) -> Result<ParsedSpTree, Error> {
         let doc = self
             .layout_xml
             .get(layout_path)
             .cloned()
             .ok_or_else(|| missing_part(layout_path))?;
-        let layout_raw = self
-            .package
-            .take_text(layout_path)?
-            .ok_or_else(|| missing_part(layout_path))?;
+        let layout_raw = self.template_text(layout_path)?;
         let sld_layout =
             part_root(&doc.root, "sldLayout").ok_or_else(|| missing_part("p:sldLayout"))?;
         let show_master = Self::layout_show_master_shapes(sld_layout);
@@ -2555,10 +2642,12 @@ mod tests {
                 viewport_h: 600,
                 selected_ids: Vec::new(),
                 live: Vec::new(),
+                copy: false,
                 guides: Vec::new(),
                 marquee: None,
                 handles: false,
                 text_edit: false,
+                text_caret_id: None,
                 prompts: false,
                 margin: 0.0,
             },
@@ -2713,10 +2802,12 @@ mod tests {
                 viewport_h: 540,
                 selected_ids: Vec::new(),
                 live: Vec::new(),
+                copy: false,
                 guides: Vec::new(),
                 marquee: None,
                 handles: false,
                 text_edit: false,
+                text_caret_id: None,
                 prompts: false,
                 margin: 0.0,
             },
@@ -2875,10 +2966,12 @@ mod tests {
                 viewport_h: 540,
                 selected_ids: Vec::new(),
                 live: Vec::new(),
+                copy: false,
                 guides: Vec::new(),
                 marquee: None,
                 handles: false,
                 text_edit: false,
+                text_caret_id: None,
                 prompts: false,
                 margin: 0.0,
             },

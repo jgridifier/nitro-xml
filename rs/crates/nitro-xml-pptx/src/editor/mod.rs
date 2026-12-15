@@ -3,14 +3,17 @@
 
 pub mod align;
 mod commands;
+pub mod format;
 pub mod guides;
 mod ribbon;
 mod selection;
 mod shortcuts;
 
 pub use commands::{
-    pressed_commands, shape_font_state, step_shape_font_px, CommandMeta, PptxCommandSurface,
-    MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
+    command_applies, hidden_slide_indexes, pressed_commands, pressed_commands_for,
+    pressed_commands_many, shape_char_spacing_state, shape_font_state, shape_line_spacing_state,
+    step_shape_font_px, CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
+    SELECTION_COMMANDS,
 };
 pub use ribbon::{ribbon_html, slide_nav_html};
 pub use selection::SelectionState;
@@ -156,6 +159,35 @@ impl PptxEditor {
         Ok(())
     }
 
+    /// One history step: copy each shape of `placements` (id, new left, new top) on the active slide, leaving the
+    /// originals where they are, and select the copies (Ctrl+drag). Returns the copies' ids.
+    pub fn duplicate_shapes_at(
+        &mut self,
+        placements: &[(String, f64, f64)],
+    ) -> Result<Vec<String>, EditError> {
+        if self.read_only || !self.commands.registry.is_enabled("duplicateShape") {
+            return Err(EditError::unsupported("home.duplicate"));
+        }
+        if placements.is_empty() {
+            return Err(EditError::Other {
+                message: "duplicateShapesAt needs at least one shape".into(),
+            });
+        }
+        let slide = self.selection.slide_index;
+        let sources: Vec<(String, Option<(f64, f64)>)> = placements
+            .iter()
+            .map(|(id, x, y)| (id.clone(), Some((*x, *y))))
+            .collect();
+        let (copies, _) = self.session.run(
+            "home.duplicate",
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| commands::duplicate_into(host, slide, &sources),
+        )?;
+        self.selection.select(copies.clone());
+        Ok(copies)
+    }
+
     /// Remove `id` when it is an empty text box (nothing typed into a fresh Insert > Text Box).
     /// A box whose insert is the newest history step is undone and dropped from redo, so the
     /// insert leaves no trace; otherwise the removal is its own undo step. Returns whether it went.
@@ -220,6 +252,16 @@ impl PptxEditor {
         }
         self.commands
             .dispatch(id, args, &mut self.selection, &mut self.session)
+    }
+
+    /// `specs` (command id, args) applied as one undo step; any failure rolls the whole step back.
+    pub fn dispatch_batch(
+        &mut self,
+        label: &str,
+        specs: &[(String, Value)],
+    ) -> Result<(), EditError> {
+        self.commands
+            .dispatch_batch(label, specs, &self.selection, &mut self.session)
     }
 
     /// Find & Replace's write over every slide's shape text (or only the match at `only`): one
@@ -385,12 +427,14 @@ mod tests {
                 }],
                 source_slide_id: None,
                 layout_target: None,
+                hidden: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
             notes_dirty: Default::default(),
             structure_dirty: false,
             catalog: Default::default(),
+            slide_px: (960.0, 540.0),
         };
         PptxEditor::from_host(host)
     }
@@ -505,21 +549,20 @@ mod tests {
         editor
             .dispatch_command("home.caps", &Value::Null)
             .expect("all caps");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.all_caps, Some(true));
-        assert_eq!(style.small_caps, Some(false));
+        let runs = |editor: &PptxEditor| -> Vec<(bool, bool)> {
+            editor.session.host.slides[0].elements[0]
+                .text_segments
+                .iter()
+                .filter(|s| !s.text.is_empty() && !s.is_paragraph_break)
+                .map(|s| (s.all_caps, s.small_caps))
+                .collect()
+        };
+        assert!(!runs(&editor).is_empty());
+        assert!(runs(&editor).iter().all(|r| *r == (true, false)));
         editor
             .dispatch_command("home.small-caps", &Value::Null)
             .expect("small caps again");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.small_caps, Some(true));
-        assert_eq!(style.all_caps, Some(false));
+        assert!(runs(&editor).iter().all(|r| *r == (false, true)));
     }
 
     fn open_first_shape() -> PptxEditor {
@@ -843,21 +886,20 @@ mod tests {
         editor
             .dispatch_command("home.double-strike", &Value::Null)
             .expect("double strike");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.double_strike, Some(true));
-        assert_eq!(style.strike, Some(false));
+        let runs = |editor: &PptxEditor| -> Vec<(bool, bool)> {
+            editor.session.host.slides[0].elements[0]
+                .text_segments
+                .iter()
+                .filter(|s| !s.text.is_empty() && !s.is_paragraph_break)
+                .map(|s| (s.strike, s.double_strike))
+                .collect()
+        };
+        assert!(!runs(&editor).is_empty());
+        assert!(runs(&editor).iter().all(|r| *r == (false, true)));
         editor
             .dispatch_command("home.strikethrough", &Value::Null)
             .expect("strike again");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.strike, Some(true));
-        assert_eq!(style.double_strike, Some(false));
+        assert!(runs(&editor).iter().all(|r| *r == (true, false)));
     }
 
     #[test]
@@ -908,5 +950,178 @@ mod tests {
             .expect_err("unknown preset must fail");
         assert!(err.to_string().contains("notAShape"), "{err}");
         assert_eq!(editor.session.host.slides[0].elements.len(), before);
+    }
+
+    #[test]
+    fn catches_gallery_shape_the_insert_command_refuses_or_saves_as_another_preset() {
+        // Catches: a Shapes gallery entry (any category) that insert.shape refuses, or that is saved under a
+        // different a:prstGeom preset than the one the icon showed.
+        use crate::edit::shape_gallery::{entry_ends, gallery_presets};
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        let entries: Vec<(&str, &str)> = gallery_presets().collect();
+        let presets: Vec<&str> = entries.iter().map(|(_, preset)| *preset).collect();
+        let before = editor.session.host.slides[0].elements.len();
+        for (id, preset) in &entries {
+            let mut spec = json!({ "shapeType": preset });
+            let (head, tail) = entry_ends(id);
+            for (key, end) in [("headEnd", head), ("tailEnd", tail)] {
+                if let Some(end) = end {
+                    spec[key] = serde_json::to_value(end).expect("json");
+                }
+            }
+            editor
+                .dispatch_command("insert.shape", &spec)
+                .expect(preset);
+        }
+        let saved = editor.save().expect("save");
+        let reopened = crate::edit::host::PptxHost::open(&saved).expect("reopen");
+        let types: Vec<Option<&str>> = reopened.slides[0]
+            .elements
+            .iter()
+            .map(|el| el.shape_type.as_deref())
+            .collect();
+        assert_eq!(types.len(), before + presets.len());
+        for (got, want) in types[before..].iter().zip(&presets) {
+            assert_eq!(*got, Some(*want));
+        }
+    }
+
+    /// The saved `p:sp` of every straight connector on the first slide.
+    fn saved_connectors(editor: &mut PptxEditor) -> Vec<String> {
+        editor
+            .dispatch_command("file.save", &Value::Null)
+            .expect("save");
+        let mut pkg = nitro_xml_opc::opc::Package::open(editor.original_bytes()).expect("reopen");
+        let xml = pkg
+            .text("ppt/slides/slide1.xml")
+            .expect("part")
+            .expect("slide1");
+        xml.split("<p:sp>")
+            .filter(|sp| sp.contains("prst=\"straightConnector1\""))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// What the gallery sends for its Arrow entry (a triangle at the end).
+    fn arrow_spec() -> Value {
+        json!({
+            "shapeType": "straightConnector1",
+            "x": 100.0, "y": 100.0, "width": 200.0, "height": 80.0,
+            "tailEnd": { "type": "triangle", "w": "med", "len": "med" },
+        })
+    }
+
+    #[test]
+    fn catches_arrow_saved_without_its_arrowheads_or_with_the_head_on_the_wrong_end() {
+        // Catches: Insert > Arrow saving a plain line (no a:tailEnd), a head written at the start (a:headEnd) of a
+        // single Arrow, a Double Arrow missing one end, the a:ln children out of schema order (a:headEnd before the
+        // outline colour), or the arrowheads lost when the saved deck is opened again (so they no longer paint).
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("insert.shape", &arrow_spec())
+            .expect("arrow");
+        let mut both = arrow_spec();
+        both["headEnd"] = json!({ "type": "triangle", "w": "med", "len": "med" });
+        editor
+            .dispatch_command("insert.shape", &both)
+            .expect("double arrow");
+        let saved = saved_connectors(&mut editor);
+        assert_eq!(saved.len(), 2);
+        let (arrow, double) = (&saved[0], &saved[1]);
+        assert!(
+            arrow.contains(r#"<a:tailEnd type="triangle" w="med" len="med"/>"#),
+            "{arrow}"
+        );
+        assert!(!arrow.contains("headEnd"), "{arrow}");
+        let fill_at = arrow.find("<a:solidFill>").expect("outline colour");
+        assert!(
+            fill_at < arrow.find("<a:tailEnd").expect("tail end"),
+            "{arrow}"
+        );
+        assert!(
+            double.contains(r#"<a:headEnd type="triangle" w="med" len="med"/><a:tailEnd type="triangle" w="med" len="med"/>"#),
+            "{double}"
+        );
+        let saved = editor.original_bytes().to_vec();
+        let mut pres = crate::Presentation::open(&saved).expect("reopen as a viewer");
+        let slide = pres.slide(0).expect("slide");
+        let mut ends: Vec<(Option<&str>, Option<&str>)> = slide
+            .elements
+            .iter()
+            .filter(|e| e.shape_type.as_deref() == Some("straightConnector1"))
+            .map(|e| {
+                (
+                    e.connector_start_arrow.as_deref(),
+                    e.connector_end_arrow.as_deref(),
+                )
+            })
+            .collect();
+        ends.sort();
+        assert_eq!(
+            ends,
+            [
+                (None, Some("triangle")),
+                (Some("triangle"), Some("triangle"))
+            ]
+        );
+    }
+
+    #[test]
+    fn catches_arrowhead_change_that_takes_two_undos_or_drops_the_authored_size() {
+        // Catches: Shape Outline > Arrows being more than one undo step (a head and a tail change applied as two
+        // edits), an end change that replaces the whole a:tailEnd so the size the arrow was inserted with is lost,
+        // and Arrows accepted on a rectangle, which has no line ends.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("insert.shape", &arrow_spec())
+            .expect("arrow");
+        let undo_depth =
+            |editor: &PptxEditor| editor.session.history.undo_label().map(str::to_owned);
+        editor
+            .dispatch_command(
+                "home.shape-outline",
+                &json!({ "arrows": {
+                    "head": { "type": "oval" },
+                    "tail": { "type": "stealth" },
+                } }),
+            )
+            .expect("arrows");
+        assert_eq!(undo_depth(&editor).as_deref(), Some("setShapeLine"));
+        let saved = saved_connectors(&mut editor);
+        let sp = &saved[0];
+        assert!(sp.contains(r#"<a:headEnd type="oval"/>"#), "{sp}");
+        assert!(
+            sp.contains(r#"<a:tailEnd type="stealth" w="med" len="med"/>"#),
+            "{sp}"
+        );
+        // One undo returns to the Arrow as inserted.
+        editor.session.undo().expect("undo");
+        let after_undo = editor.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.shape_type.as_deref() == Some("straightConnector1"))
+            .expect("arrow")
+            .clone();
+        assert_eq!(after_undo.head_end, None);
+        assert_eq!(
+            after_undo
+                .tail_end
+                .as_ref()
+                .and_then(|e| e.type_.as_deref()),
+            Some("triangle")
+        );
+        // A rectangle has no line ends: refused, nothing changes.
+        let mut editor = open_first_shape();
+        let err = editor
+            .dispatch_command(
+                "home.shape-outline",
+                &json!({ "arrows": { "tail": { "type": "triangle" } } }),
+            )
+            .expect_err("a rectangle has no arrowheads");
+        assert!(err.to_string().contains("not one"), "{err}");
+        assert!(!editor.can_undo());
     }
 }

@@ -10,10 +10,13 @@ mod chart_vm;
 mod chart_vm_axis_format_tests;
 #[cfg(test)]
 mod chart_vm_axis_options_tests;
+#[cfg(test)]
+mod chart_vm_bar_order_tests;
 mod comments;
 mod compound_line;
 mod connector;
 mod connector_geometry;
+pub use connector_geometry::{is_open_line_preset, is_straight_line_preset};
 mod connector_markers;
 mod content_part;
 mod context;
@@ -64,7 +67,8 @@ pub use field_substitution::FieldSubstitutionContext;
 pub use print::print_slide_html;
 pub use raster_export::export_slide_png;
 pub use selection::{
-    contains_id, copy_text, handle_centers, hit_top_level, rotate_about, shape_paragraph_run_lens,
+    constrain_to_45_degrees, contains_id, copy_text, handle_centers, hit_top_level,
+    line_box_from_end_points, line_end_points, rotate_about, shape_paragraph_run_lens,
     top_level_ids, Guide, SelectionBox, HANDLE_PX, RESIZE_HANDLES, ROTATE_STEM_PX,
 };
 pub use smartart3d::paint as paint_smartart3d;
@@ -77,8 +81,8 @@ use nitro_xml_render::{CommandBuffer, LayoutReadBatch};
 
 use crate::presentation::Presentation;
 
-pub use shape_autofit_resize::SpAutofitPaintState;
 use shape_autofit_resize::SpAutofitPaintState as SpAutofitState;
+pub use shape_autofit_resize::{SpAutofitPaintState, TextExtents};
 
 pub struct SlidePaintViewport {
     pub slide_index: usize,
@@ -89,6 +93,8 @@ pub struct SlidePaintViewport {
     pub selected_ids: Vec<String>,
     /// Geometry overrides for shapes mid-drag; the outline follows, the shape repaints on commit.
     pub live: Vec<SelectionBox>,
+    /// `live` is where copies are going (Ctrl+drag): the shapes stay where they are and a copy follows the pointer.
+    pub copy: bool,
     /// Smart guides for the shape drag in progress.
     pub guides: Vec<Guide>,
     /// Rubber band of a marquee drag: `(x, y, width, height)` in slide pixels.
@@ -97,6 +103,8 @@ pub struct SlidePaintViewport {
     pub handles: bool,
     /// The selected shape's text is being edited: its outline is dashed (`data-mode=edit`), else solid (`select`).
     pub text_edit: bool,
+    /// The id the text caret is in while `text_edit`: a shape's id, or `<table id>#<row>,<col>` for a table cell.
+    pub text_caret_id: Option<String>,
     /// Mark empty placeholders with their prompt (editable deck in Normal view; never Slide Show or a viewer).
     pub prompts: bool,
     /// Desk margin in CSS px kept clear on every side of the slide at fit (0 for Slide Show).
@@ -112,10 +120,12 @@ impl Default for SlidePaintViewport {
             viewport_h: 600,
             selected_ids: Vec::new(),
             live: Vec::new(),
+            copy: false,
             guides: Vec::new(),
             marquee: None,
             handles: false,
             text_edit: false,
+            text_caret_id: None,
             prompts: false,
             margin: 0.0,
         }
@@ -138,9 +148,24 @@ pub fn fit_slide_scale_in(
     if viewport_w <= 0 || viewport_h <= 0 {
         return 1.0;
     }
+    fit_slide_scale_up_in(canvas_w, canvas_h, viewport_w, viewport_h, margin).min(1.0)
+}
+
+/// [`fit_slide_scale_in`] without the 100% cap: a small slide scales up to fill the desk (PowerPoint's Fit).
+/// The capped form stays the painter's own rule (`scale` 0), so the read-only viewer and the parity gates keep it.
+pub fn fit_slide_scale_up_in(
+    canvas_w: f64,
+    canvas_h: f64,
+    viewport_w: i32,
+    viewport_h: i32,
+    margin: f64,
+) -> f64 {
+    if viewport_w <= 0 || viewport_h <= 0 {
+        return 1.0;
+    }
     let sx = (f64::from(viewport_w) - 2.0 * margin).max(1.0) / canvas_w.max(1.0);
     let sy = (f64::from(viewport_h) - 2.0 * margin).max(1.0) / canvas_h.max(1.0);
-    sx.min(sy).min(1.0)
+    sx.min(sy)
 }
 
 /// Paint one slide into `buffer` and return view-IR nodes for the active slide.
@@ -202,11 +227,16 @@ pub fn paint_slide_frame<I: StringIntern>(
         );
         ctx.view_margin = viewport.margin;
         ctx.slide_count = slide_count;
+        ctx.text_caret_id = viewport
+            .text_edit
+            .then(|| viewport.text_caret_id.clone())
+            .flatten();
         stage::paint_slide_stage(
             &mut ctx,
             slide,
             &viewport.selected_ids,
             &viewport.live,
+            viewport.copy,
             selection::Chrome {
                 handles: viewport.handles,
                 text_edit: viewport.text_edit,
@@ -304,6 +334,9 @@ mod tests {
             text_stroke_color: None,
             text_body_layout: None,
             text_paint_paragraphs: None,
+            text_paint_edit_tail: None,
+            inherited_level_bullets: Vec::new(),
+            inherited_level_bullet_info: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,
@@ -356,6 +389,7 @@ mod tests {
             fill_image_rot_with_shape: None,
             empty_placeholder: false,
             custom_prompt: None,
+            lock_aspect: None,
         };
         let mut c = ViewIrCollector::default();
         c.push_painted("element", &el, None);

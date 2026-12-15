@@ -18,7 +18,8 @@ use crate::styles::style_at;
 use super::cells::{arg_u32, ensure_cell, get_cell, host_mut, prune_cell, set_style_id, sheet_err};
 use super::format_lines::{is_whole_line, Sides};
 use super::host::XlsxHost;
-use super::style_patch::intern_style;
+use super::style_check::check_color;
+use super::style_patch::{color_from_json, intern_style};
 
 /// The preset ids behind the Borders menu (`home.border-<id>`).
 pub const BORDER_PRESETS: &[&str] = &[
@@ -55,16 +56,23 @@ struct Writes {
     clear_diagonals: bool,
 }
 
-fn edge(pen: Pen, color: &Color) -> Option<BorderEdge> {
+/// What the Borders menu draws with: the Line Color and, when Line Style was picked, the style that replaces the plain
+/// (thin) line. The presets that name their own weight (Thick, Double) keep it, as in Excel.
+pub struct Ink {
+    color: Color,
+    line_style: Option<String>,
+}
+
+fn edge(pen: Pen, ink: &Ink) -> Option<BorderEdge> {
     let style = match pen {
         Pen::Clear => return None,
-        Pen::Thin => "thin",
+        Pen::Thin => ink.line_style.as_deref().unwrap_or("thin"),
         Pen::Thick => "thick",
         Pen::Double => "double",
     };
     Some(BorderEdge {
         style: style.to_owned(),
-        color: Some(color.clone()),
+        color: Some(ink.color.clone()),
     })
 }
 
@@ -113,19 +121,19 @@ fn preset_writes(preset: &str, s: Sides) -> Writes {
 }
 
 /// `base` with `w` drawn; `None` when nothing changes.
-fn with_writes(base: &Border, w: Writes, color: &Color) -> Option<Border> {
+fn with_writes(base: &Border, w: Writes, ink: &Ink) -> Option<Border> {
     let mut b = base.clone();
     if let Some(p) = w.top {
-        b.top = edge(p, color);
+        b.top = edge(p, ink);
     }
     if let Some(p) = w.bottom {
-        b.bottom = edge(p, color);
+        b.bottom = edge(p, ink);
     }
     if let Some(p) = w.left {
-        b.left = edge(p, color);
+        b.left = edge(p, ink);
     }
     if let Some(p) = w.right {
-        b.right = edge(p, color);
+        b.right = edge(p, ink);
     }
     if w.clear_diagonals {
         b.diagonal = None;
@@ -136,29 +144,59 @@ fn with_writes(base: &Border, w: Writes, color: &Color) -> Option<Border> {
 }
 
 /// `base` with `preset` drawn for a cell whose perimeter sides are `s`; `None` when nothing changes.
-pub(super) fn with_preset(base: &Border, preset: &str, s: Sides, color: &Color) -> Option<Border> {
-    with_writes(base, preset_writes(preset, s), color)
+pub(super) fn with_preset(base: &Border, preset: &str, s: Sides, ink: &Ink) -> Option<Border> {
+    with_writes(base, preset_writes(preset, s), ink)
 }
 
-fn pen_color(color: Option<&str>) -> Result<Color, EditError> {
-    let rgb = match color {
-        None => None,
-        Some(c) if c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            Some(format!("FF{}", c.to_ascii_uppercase()))
+impl Ink {
+    /// `color`: `None` is automatic, a string is `RRGGBB`, an object is `{rgb}` / `{theme, tint?}`.
+    /// `line_style`: one of [`LINE_STYLES`]. Anything else is refused.
+    pub fn new(color: Option<&Value>, line_style: Option<&str>) -> Result<Ink, EditError> {
+        let color = match color {
+            None | Some(Value::Null) => Color {
+                auto: Some(true),
+                rgb: None,
+                theme: None,
+                tint: None,
+                indexed: None,
+            },
+            Some(Value::String(c)) if c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Color {
+                    auto: None,
+                    rgb: Some(format!("FF{}", c.to_ascii_uppercase())),
+                    theme: None,
+                    tint: None,
+                    indexed: None,
+                }
+            }
+            Some(Value::String(c)) => {
+                return Err(EditError::Other {
+                    message: format!("bad border colour {c}: expected RRGGBB"),
+                })
+            }
+            Some(obj @ Value::Object(_)) => {
+                check_color("border colour", obj)
+                    .map_err(|message| EditError::Other { message })?;
+                color_from_json(obj).map_err(|message| EditError::Other { message })?
+            }
+            Some(_) => {
+                return Err(EditError::Other {
+                    message: "border colour must be RRGGBB or a colour object".into(),
+                })
+            }
+        };
+        if let Some(style) = line_style {
+            if !super::border_spec::LINE_STYLES.contains(&style) {
+                return Err(EditError::Other {
+                    message: format!("unknown border line style {style}"),
+                });
+            }
         }
-        Some(c) => {
-            return Err(EditError::Other {
-                message: format!("bad border colour {c}: expected RRGGBB"),
-            })
-        }
-    };
-    Ok(Color {
-        auto: rgb.is_none().then_some(true),
-        rgb,
-        theme: None,
-        tint: None,
-        indexed: None,
-    })
+        Ok(Ink {
+            color,
+            line_style: line_style.map(str::to_owned),
+        })
+    }
 }
 
 /// Restyle one cell with `w`, interning through `memo` ((old style, writes) -> new style).
@@ -167,7 +205,7 @@ fn restyle(
     sheet_index: u32,
     (row, col): (u32, u32),
     w: Writes,
-    color: &Color,
+    ink: &Ink,
     memo: &mut HashMap<(u32, Writes), u32>,
 ) -> Result<(), EditError> {
     let old = {
@@ -179,7 +217,7 @@ fn restyle(
         Some(&n) => n,
         None => {
             let base = style_at(&host.workbook.styles, old).clone();
-            let n = match with_writes(&base.border, w, color) {
+            let n = match with_writes(&base.border, w, ink) {
                 Some(border) => {
                     let mut style = base;
                     style.border = border;
@@ -214,6 +252,24 @@ pub fn apply_border_preset(
     preset: &str,
     color: Option<&str>,
 ) -> Result<(), EditError> {
+    let color = color.map(|c| Value::String(c.to_owned()));
+    draw_borders(
+        host,
+        sheet_index,
+        ranges,
+        preset,
+        &Ink::new(color.as_ref(), None)?,
+    )
+}
+
+/// [`apply_border_preset`] with the full pen: a theme or `RRGGBB` colour and a line style.
+pub fn draw_borders(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    ranges: &[CellRange],
+    preset: &str,
+    ink: &Ink,
+) -> Result<(), EditError> {
     if !BORDER_PRESETS.contains(&preset) {
         return Err(EditError::Other {
             message: format!("unknown border preset {preset}"),
@@ -224,7 +280,6 @@ pub fn apply_border_preset(
             message: "applyBorders needs at least one range".into(),
         });
     }
-    let color = pen_color(color)?;
     // A block is drawn cell by cell, so one past the cap is refused before anything is written;
     // whole rows and columns are drawn through their row and column styles.
     let normal = |r: &CellRange| CellRange {
@@ -247,7 +302,7 @@ pub fn apply_border_preset(
     for range in ranges {
         let whole = normal(range);
         if is_whole_line(&whole) {
-            super::border_lines::apply_border_lines(host, sheet_index, &whole, preset, &color)?;
+            super::border_lines::apply_border_lines(host, sheet_index, &whole, preset, ink)?;
             continue;
         }
         let (r0, r1) = (
@@ -267,7 +322,7 @@ pub fn apply_border_preset(
                     right: col == c1,
                 };
                 let w = preset_writes(preset, sides);
-                restyle(host, sheet_index, (row, col), w, &color, &mut memo)?;
+                restyle(host, sheet_index, (row, col), w, ink, &mut memo)?;
             }
         }
     }
@@ -276,7 +331,7 @@ pub fn apply_border_preset(
     Ok(())
 }
 
-/// Register `applyBorders`: `{ sheet, ranges | range, preset, color? }`, one undo step per call.
+/// Register `applyBorders`: `{ sheet, ranges | range, preset, color?, style? }`, one undo step per call.
 pub fn register_border_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("applyBorders", "applyBorders").with_runner(|host, args| {
@@ -308,7 +363,8 @@ pub fn register_border_commands(registry: &mut CommandRegistry) {
             let preset = text("preset").ok_or_else(|| EditError::Other {
                 message: "applyBorders missing preset".into(),
             })?;
-            apply_border_preset(h, sheet, &ranges, preset, text("color"))?;
+            let ink = Ink::new(args.get("color"), text("style"))?;
+            draw_borders(h, sheet, &ranges, preset, &ink)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyBorders").with_sheet(sheet))
         }),
     );

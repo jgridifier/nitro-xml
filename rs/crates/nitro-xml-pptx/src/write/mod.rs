@@ -2,11 +2,13 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+mod cell_format_xml;
 pub(crate) mod clones;
 mod notes;
 mod pictures;
 pub(crate) mod slide_xml;
 mod structure;
+mod table_cells;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -242,7 +244,7 @@ fn save_impl(
 /// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
-    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image_png.is_some()) {
+    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image.is_some()) {
         return false;
     }
     let own = slide.origin_part();
@@ -881,7 +883,7 @@ mod tests {
         let mut host = PptxHost::open(bytes.as_slice()).expect("open");
         host.add_table(0, "table-0", 80.0, 80.0, 360.0, 120.0)
             .expect("table");
-        host.insert_slide_row(0, Some("table-0"), None, 1, "below")
+        host.insert_slide_row(0, Some("table-0"), None, 1, "below", false)
             .expect("row");
         host.insert_slide_column(0, Some("table-0"), None, 1, "right")
             .expect("col");
@@ -975,7 +977,7 @@ mod tests {
         let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
         let mut host = PptxHost::open(bytes.as_slice()).expect("open");
         let before = host.slides[0].elements.len();
-        host.add_picture(0, "picture-test", INSERTED_PNG)
+        host.add_picture(0, "picture-test", INSERTED_PNG, None)
             .expect("picture");
         let saved = save_pptx(&host, bytes.as_slice()).expect("save");
         assert_ne!(saved.as_slice(), bytes.as_slice());
@@ -990,11 +992,60 @@ mod tests {
         let mut pkg = Package::open(&saved).expect("pkg");
         let media = pkg
             .part_names()
-            .find(|n| n.starts_with("ppt/media/nitro-") && n.ends_with(".png"))
+            .find(|n| n.starts_with("ppt/media/image") && n.ends_with(".png"))
             .expect("media part")
             .to_owned();
         let png = pkg.read(&media).expect("read").expect("bytes");
         assert_eq!(png, INSERTED_PNG);
+    }
+
+    #[test]
+    fn catches_picture_media_without_a_content_type_default_or_slide_relationship() {
+        // Catches: a saved picture whose extension has no content type (PowerPoint reports a repair), an Override added per image
+        // instead of the extension Default, or a slide that does not relate to its media part.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0x00, 0x64, 0x00, 0xC8, 1, 1, 0x11, 0, 0xFF,
+            0xD9,
+        ];
+        host.add_picture(0, "jpeg-test", &jpeg, None).expect("jpeg");
+        host.add_picture(0, "png-test", crate::edit::picture::INSERTED_PNG, None)
+            .expect("png");
+        let slide_path = host.slides[0].path.clone();
+        let saved = save_pptx(&host, bytes.as_slice()).expect("save");
+        let mut pkg = Package::open(&saved).expect("pkg");
+        let names: Vec<String> = pkg.part_names().map(str::to_owned).collect();
+        assert!(
+            names.iter().any(|n| n == "ppt/media/image1.jpeg"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "ppt/media/image2.png"),
+            "{names:?}"
+        );
+        let types = pkg
+            .text("[Content_Types].xml")
+            .expect("types")
+            .expect("present")
+            .to_owned();
+        assert!(
+            types.contains(r#"Extension="jpeg" ContentType="image/jpeg""#),
+            "{types}"
+        );
+        assert!(
+            !types.contains("/ppt/media/image"),
+            "an Override per image: {types}"
+        );
+        let rels_path = nitro_xml_opc::opc::relationships_part_for(&slide_path);
+        let rels = pkg
+            .text(&rels_path)
+            .expect("rels")
+            .expect("present")
+            .to_owned();
+        assert!(rels.contains(r#"Target="../media/image1.jpeg""#), "{rels}");
+        assert!(rels.contains(r#"Target="../media/image2.png""#), "{rels}");
+        assert!(rels.contains("relationships/image\""), "{rels}");
     }
 
     // Catches: shape fill and outline staying off the saved slide, or a second click
@@ -1306,6 +1357,10 @@ mod tests {
                 width: 160.0,
                 height: 80.0,
                 id: Some("rect-b"),
+                flip_horizontal: false,
+                flip_vertical: false,
+                head_end: None,
+                tail_end: None,
             },
         )
         .expect("shape");
@@ -2495,6 +2550,44 @@ mod paste_tests {
     }
 
     #[test]
+    fn insert_table_makes_the_grid_asked_for_and_refuses_a_bad_size() {
+        // Catches: the grid picker's N x M being ignored (always 2 x 2), or a zero, huge or half-given size being clamped
+        // into some other table instead of refused.
+        let (mut ed, bytes) = open();
+        ed.dispatch_command("insert.table", &json!({ "rows": 3, "cols": 5 }))
+            .expect("3 x 5");
+        let sized = ed.session.host.slides[0]
+            .elements
+            .last()
+            .and_then(|e| e.table.as_ref())
+            .map(|t| (t.rows.len(), t.rows[0].cells.len(), t.column_widths.len()))
+            .expect("table");
+        assert_eq!(sized, (3, 5, 5));
+        let done = ed.session.history.done().len();
+        let xml = slide_xml(&ed, &bytes);
+        for bad in [
+            json!({ "rows": 0, "cols": 2 }),
+            json!({ "rows": 2, "cols": 76 }),
+            json!({ "rows": 2 }),
+            json!({ "rows": "2", "cols": 2 }),
+            json!({ "rows": 2.5, "cols": 2 }),
+        ] {
+            match ed.dispatch_command("insert.table", &bad) {
+                Err(nitro_xml_opc::edit::EditError::Refused { code, .. }) => {
+                    assert_eq!(code, "table_size_invalid", "{bad}");
+                }
+                other => panic!("{bad}: expected a refusal, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            ed.session.history.done().len(),
+            done,
+            "a refusal added an undo step"
+        );
+        assert_eq!(slide_xml(&ed, &bytes), xml, "a refusal changed the slide");
+    }
+
+    #[test]
     fn every_bad_paste_is_refused_with_a_code_and_changes_nothing() {
         // Catches: a malformed paste being clamped or defaulted (offset past the end pasted at the end, a missing target using the selection) or leaving a half-applied edit and an undo step.
         let (mut ed, bytes) = open();
@@ -2618,5 +2711,135 @@ mod paste_tests {
                 "{what} changed the slide"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod line_save_tests {
+    use super::*;
+    use crate::edit::host::{GeometryPatch, NewShape, PptxHost};
+
+    const LINES_DECK: &[u8] =
+        include_bytes!("../../../../../fixtures/real/pptx/python-pptx-test_slides.pptx");
+
+    fn slide_part(bytes: &[u8], path: &str) -> String {
+        let mut pkg = Package::open(bytes).expect("package");
+        pkg.text(path)
+            .expect("read")
+            .expect("slide part")
+            .to_owned()
+    }
+
+    fn connectors(xml: &str) -> Vec<&str> {
+        xml.match_indices("<p:cxnSp>")
+            .map(|(at, _)| {
+                let end = xml[at..].find("</p:cxnSp>").expect("cxnSp end");
+                &xml[at..at + end + "</p:cxnSp>".len()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn catches_untouched_deck_line_rewritten_when_a_neighbour_is_edited() {
+        // Catches: saving a slide re-deriving a connector's xfrm (rot, flipH, flipV) from the editor model, so a
+        // line nobody touched changes bytes (or loses its flip) when another shape on the slide is moved.
+        // Slide 1 of this deck ends in a horizontal straightConnector1 (cy = 0) at the top level.
+        let mut host = PptxHost::open(LINES_DECK).expect("open");
+        let path = host.slides[0].path.clone();
+        let before = slide_part(LINES_DECK, &path);
+        let originals = connectors(&before);
+        assert_eq!(originals.len(), 1, "fixture lost its connector");
+        let neighbour = host.slides[0]
+            .elements
+            .iter()
+            .find(|el| el.type_ == "shape" || el.type_ == "text")
+            .expect("a neighbouring shape")
+            .id
+            .clone();
+        host.patch_geometry(
+            0,
+            Some(&neighbour),
+            None,
+            GeometryPatch {
+                x: Some(40.0),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("move neighbour");
+        let saved = save_pptx(&host, LINES_DECK).expect("save");
+        let after = slide_part(&saved, &path);
+        assert_ne!(after, before, "the neighbour's move was not saved");
+        assert_eq!(
+            connectors(&after),
+            originals,
+            "the untouched line changed on save"
+        );
+    }
+
+    #[test]
+    fn catches_line_flips_dropped_or_stuck_on_save() {
+        // Catches: an end-point drag that turns a line onto the other diagonal saving the new frame without its
+        // flips (the line reopens on the old diagonal), and a flip that can never be switched back off.
+        let mut host = PptxHost::open(LINES_DECK).expect("open");
+        let path = host.slides[0].path.clone();
+        host.add_shape(
+            0,
+            NewShape {
+                shape_type: "line",
+                x: 100.0,
+                y: 60.0,
+                width: 200.0,
+                height: 0.0,
+                id: Some("drawn-line"),
+                flip_horizontal: true,
+                flip_vertical: false,
+                head_end: None,
+                tail_end: None,
+            },
+        )
+        .expect("add line");
+        let saved = save_pptx(&host, LINES_DECK).expect("save");
+        let xml = slide_part(&saved, &path);
+        let drawn = xml
+            .split("<p:sp>")
+            .find(|sp| sp.contains("prst=\"line\""))
+            .expect("the drawn line");
+        assert!(drawn.contains("flipH=\"1\""), "{drawn}");
+        assert!(!drawn.contains("flipV"), "{drawn}");
+        let fill_at = drawn.find("<a:noFill/>").expect("a line has no fill");
+        assert!(
+            fill_at < drawn.find("<a:ln").expect("an outline"),
+            "{drawn}"
+        );
+        assert!(drawn.contains("w=\"12700\""), "{drawn}");
+        let reopened = PptxHost::open(&saved).expect("reopen");
+        let line = reopened.slides[0]
+            .elements
+            .iter()
+            .find(|el| el.shape_type.as_deref() == Some("line"))
+            .expect("line");
+        assert!(line.flip_horizontal && !line.flip_vertical);
+        // Turn it onto the other diagonal and then upright again: the flips follow each save.
+        host.patch_geometry(
+            0,
+            Some("drawn-line"),
+            None,
+            GeometryPatch {
+                height: Some(80.0),
+                flip_horizontal: Some(false),
+                flip_vertical: Some(true),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("turn");
+        let xml = slide_part(&save_pptx(&host, LINES_DECK).expect("save"), &path);
+        let turned = xml
+            .split("<p:sp>")
+            .find(|sp| sp.contains("prst=\"line\""))
+            .expect("the turned line");
+        assert!(
+            turned.contains("flipV=\"1\"") && !turned.contains("flipH"),
+            "{turned}"
+        );
     }
 }

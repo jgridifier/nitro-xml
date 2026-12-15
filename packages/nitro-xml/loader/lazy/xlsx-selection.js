@@ -33,6 +33,9 @@ const STYLE = `
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
 .nx-sel-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.14));pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
+.nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
+@keyframes nx-ants{50%{border-color:#fff}}
+@media (prefers-reduced-motion:reduce){.nx-sel-cut{animation:none}}
 .nx-sel-active{position:absolute;box-sizing:border-box;border:1px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-handle{position:absolute;box-sizing:border-box;width:7px;height:7px;background:var(--xve-selection-border,#217346);border:1px solid #fff;pointer-events:none}
 .nx-sel-tip{position:absolute;z-index:12;pointer-events:none;background:rgba(32,32,32,.88);color:#fff;font:600 11px/1.2 system-ui,sans-serif;padding:3px 7px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.22)}
@@ -274,7 +277,7 @@ export function attach(el) {
         }
         // A press or key made after this one was sent already chose the selection; the engine's answer predates it.
         if (res && res.handled && res.selection && gen === state.localGen) {
-          adoptSingleOrMultiRef(res.selection);
+          adoptSingleOrMultiRef(res.selection, res.active);
           schedulePaint();
         }
         return res;
@@ -496,12 +499,18 @@ export function attach(el) {
     return state.ranges.map(rangeRef).join(",");
   }
 
-  function adoptSingleOrMultiRef(str) {
+  /**
+   * Take the engine's selection. `activeRef` is the engine's active cell (Enter and Tab walk it through a range, so it is
+   * not always the range's top-left corner); without one, or outside the last range, the corner is the active cell.
+   */
+  function adoptSingleOrMultiRef(str, activeRef) {
     const parsed = parseSelectionString(str);
     if (!parsed.length) return;
     state.ranges = parsed;
     const last = parsed[parsed.length - 1];
-    state.active = { row: last.r0, col: last.c0 };
+    const at = activeRef ? parseAddr(activeRef) : null;
+    const inside = at && at.row >= last.r0 && at.row <= last.r1 && at.col >= last.c0 && at.col <= last.c1;
+    state.active = inside ? { row: at.row, col: at.col } : { row: last.r0, col: last.c0 };
     state.anchor = { row: last.r0, col: last.c0 };
     state.anchors = parsed.map((r) => ({ row: r.r0, col: r.c0 }));
   }
@@ -524,9 +533,15 @@ export function attach(el) {
     // While the Name Box is being typed into it is the person's text, not the selection's address.
     if (!nb || sr.activeElement === nb) return;
     const txt = selectionText();
-    // Rust renders the defined name the selection exactly is (data-name, for the range in data-addr); any other
-    // selection shows its address. data-sel is the address the stats read, whatever the box displays.
-    const shown = nb.dataset.name && nb.dataset.addr === txt ? nb.dataset.name : txt;
+    // Rust renders the defined name the selection exactly is (data-name, for the range in data-addr). Any other
+    // selection shows its active cell, as Excel does, and its size while the pointer is still dragging it out ("3R x 2C").
+    // data-sel is the range the stats read, whatever the box displays.
+    let own = formatAddr(state.active.row, state.active.col);
+    if (state.dragging) {
+      const rg = state.ranges[state.ranges.length - 1];
+      own = `${rg.r1 - rg.r0 + 1}R x ${rg.c1 - rg.c0 + 1}C`;
+    }
+    const shown = nb.dataset.name && nb.dataset.addr === txt ? nb.dataset.name : own;
     if (nb.value === shown && nb.dataset.sel === txt) return;
     nb.value = shown;
     nb.dataset.sel = txt;
@@ -665,6 +680,17 @@ export function attach(el) {
 
         if (editable && singleRange && rg.kind === "cell" && b.x1 >= 0 && b.x1 <= q.w + 4 && b.y1 >= 0 && b.y1 <= q.h + 4) {
           addBox(qEl, "nx-sel-handle", b.x1 - 4, b.y1 - 4, 7, 7);
+        }
+      }
+
+      // The cells a Cut marked: a dashed outline until they are pasted, or the cut is cancelled (Escape, an edit).
+      const cut = el._nxCut;
+      if (cut && cut.sheet === state.sheet) {
+        const b = boxInQuad(cut.rg, q);
+        if (!(b.x1 <= -4 || b.x0 >= q.w + 4 || b.y1 <= -4 || b.y0 >= q.h + 4)) {
+          hasContent = true;
+          const cl = Math.max(-4, b.x0 - 1), ct = Math.max(-4, b.y0 - 1);
+          addBox(qEl, "nx-sel-cut", cl, ct, Math.min(q.w + 4, b.x1) - cl, Math.min(q.h + 4, b.y1) - ct);
         }
       }
 
@@ -853,7 +879,9 @@ export function attach(el) {
     const keys = state.keysChained;
     state.localGen++;
     const last = state.ranges[state.ranges.length - 1];
-    const ref = rangeRef(last);
+    // The engine types into its active cell: tell it which cell of the range that is (a Shift+Up selection has it at the bottom).
+    const { row: ar, col: ac } = state.active;
+    const ref = rangeRef(last) + (ar >= last.r0 && ar <= last.r1 && ac >= last.c0 && ac <= last.c1 && (ar !== last.r0 || ac !== last.c0) ? `|${formatAddr(ar, ac)}` : "");
     const run = async () => {
       // A newer press may supersede this one, unless a key was sent after it: that key must find this selection in the worker.
       if (seq !== state.syncSeq && keys === state.keysChained) return;
@@ -1132,6 +1160,15 @@ export function attach(el) {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End")) {
       setTimeout(() => void adoptEngineSelection(true).then(() => { state.awaitFrame = true; origElTick(); }).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error)), 0);
     }
+    // A selected chart (#1262) takes the arrow keys: each press nudges it one pixel (one undo step) and the cell cursor stays.
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && el._readonly === false
+      && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")
+      && sr.querySelector(".xg-chart.xg-obj-sel")) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.shellAction("cmd", `chart.nudge-${e.key.slice(5).toLowerCase()}`).catch((error) => el._emitError(error));
+      return;
+    }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown")) {
       e.preventDefault();
       e.stopPropagation();
@@ -1168,15 +1205,12 @@ export function attach(el) {
         altKey: false,
       });
       doc._events && doc._events.flushNow && doc._events.flushNow();
-      void doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" })).then((msg) => {
-        try {
-          const r = JSON.parse(msg.result || "{}");
-          if (r.ui && r.ui.selection) {
-            adoptSingleOrMultiRef(r.ui.selection);
-            schedulePaint();
-          }
-        } catch (error) { console.error("[nitro-xlsx] Failed to parse select-all response:", error); }
-      });
+      void engineUi().then((r) => {
+        if (r.ui && r.ui.selection) {
+          adoptSingleOrMultiRef(r.ui.selection, r.ui.active);
+          schedulePaint();
+        }
+      }).catch((error) => console.error("[nitro-xlsx] Failed to read the select-all response:", error));
     }
   }, true);
   sr.addEventListener("keydown", clearSuppress, false);
@@ -1200,6 +1234,9 @@ export function attach(el) {
   }
 
   el.shellAction = async (op, arg = "") => {
+    // A click into the formula bar begins the edit in the engine. Keys typed right after it are links of the same chain, so they
+    // must come after the begin (they were sent first and the begin then reset the bar to the cell's content, losing them).
+    if (op === "formula-focus") return ctrlObj.chain(() => origShell(op, arg));
     await state.syncPending;
     if (op === "cmd" && arg === "home.clear-contents") {
       await clearRanges(state.ranges);
@@ -1239,7 +1276,7 @@ export function attach(el) {
         return { ui: null };
       }
       // Borders apply to every range in ONE command (one undo step): the ranges ride on the id after "@".
-      if (/^home\.borders?(?!-color)(-|$)/.test(arg)) {
+      if (/^home\.borders?(?!-color|-line-style)(-|$)/.test(arg)) {
         const res = await origShell("cmd", arg + "@" + state.ranges.map(rangeRef).join(","));
         if (el.document) el.document._nxPainted = 0;
         origElTick();
@@ -1271,7 +1308,7 @@ export function attach(el) {
     if (op === "sheet" || op === "zoom-in" || op === "zoom-out" || op === "zoom-set") {
       state.colMap.clear();
       state.rowMap.clear();
-      if (op === "sheet" && res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      if (op === "sheet" && res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection, res.ui.active);
       schedulePaint();
     }
     updateNameBox();
@@ -1296,6 +1333,18 @@ export function attach(el) {
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection
   // without this overlay's state: take the engine's answer, or the Name Box would be rewritten with the old cell (#729).
+  /**
+   * The engine's UI snapshot. The engine takes the chrome it owes the page (the formula bar of the cell the selection moved
+   * to) when it answers, and sends it once: a reply read for its selection alone dropped the bar's update for good. Every
+   * snapshot read goes through here so its chrome reaches the page.
+   */
+  async function engineUi() {
+    const doc = el.document;
+    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
+    const reply = JSON.parse(msg.result || "{}");
+    if (el._ch && (reply.h != null || reply.hf != null)) applyChromePatch(el._ch, reply);
+    return reply;
+  }
   let engineSyncs = 0;
   let forcedSync = 0; // the newest forced read: a plain read started later (and likely bailing on `live`) must not cancel it
   async function adoptEngineSelection(force) {
@@ -1306,13 +1355,15 @@ export function attach(el) {
     const gen = state.localGen;
     await state.syncPending;
     if (doc._events && doc._events.flushNow) doc._events.flushNow();
-    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
+    const reply = await engineUi();
     if ((force ? mine !== forcedSync : mine !== engineSyncs) || gen !== state.localGen || (state.live && !force) || state.dragging || gridEditorMounted()) return;
-    const ref = (JSON.parse(msg.result || "{}").ui || {}).selection;
+    const { selection: ref, active } = reply.ui || {};
     const next = parseSelectionString(ref);
-    const same = next.length === state.ranges.length && next.every((r, i) => ["r0", "c0", "r1", "c1"].every((k) => r[k] === state.ranges[i][k]));
+    const at = active ? parseAddr(active) : null;
+    const same = next.length === state.ranges.length && next.every((r, i) => ["r0", "c0", "r1", "c1"].every((k) => r[k] === state.ranges[i][k]))
+      && (!at || (at.row === state.active.row && at.col === state.active.col));
     if (next.length && !same) {
-      adoptSingleOrMultiRef(ref);
+      adoptSingleOrMultiRef(ref, active);
       schedulePaint(true);
     }
     updateNameBox();
@@ -1418,7 +1469,7 @@ export function attach(el) {
       state.localGen++;
       state.colMap.clear();
       state.rowMap.clear();
-      if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection, res.ui.active);
       // Go To Special names the active cell (the first match), which is not the last range's corner.
       const first = res && res.active ? parseSingleRange(res.active) : null;
       if (first) {
@@ -1452,6 +1503,60 @@ export function attach(el) {
     },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
+    /**
+     * Runs `fn` as the next link of the input chain, once every earlier press, key and sync has reached the engine. Every key
+     * and shell action made after this call waits for `fn` to finish, so a Name Box go-to (whose engine call may be slow)
+     * is heard by the engine before the input typed or clicked after it. `fn` must not wait on the chain itself.
+     */
+    chain: (fn) => {
+      const link = state.syncPending.then(fn);
+      state.syncPending = link.then(() => {}, () => {});
+      return link;
+    },
+    /** The cell under a client point as `{ row, col }` (clamped into the grid), or null off the cells. */
+    cellAt: (clientX, clientY) => {
+      if (!readGridMetrics()) return null;
+      const h = hitTestClient(clientX, clientY);
+      return h && h.area === "cell" ? { row: h.row, col: h.col } : null;
+    },
+    /** Client box `{ left, top, right, bottom }` of a range of cells as drawn now, or null before the grid is up. */
+    rangeBox: (rg) => {
+      if (!readGridMetrics()) return null;
+      const root = el._r && el._r.querySelector(".xg-root");
+      if (!root) return null;
+      const gr = root.getBoundingClientRect();
+      const { headerW: hw, headerH: hh, frozenW: fw, frozenH: fh, scrollX: sx, scrollY: sy } = state;
+      const c0 = colRect(rg.c0), c1 = colRect(rg.c1), r0 = rowRect(rg.r0), r1 = rowRect(rg.r1);
+      return {
+        left: gr.left + hw + c0.left - (c0.left < fw ? 0 : sx),
+        top: gr.top + hh + r0.top - (r0.top < fh ? 0 : sy),
+        right: gr.left + hw + c1.left + c1.width - (c1.left < fw ? 0 : sx),
+        bottom: gr.top + hh + r1.top + r1.height - (r1.top < fh ? 0 : sy),
+      };
+    },
+    /**
+     * The selected range when a client point lies on its border (3px either side), where Excel shows the move cursor
+     * and a drag moves the cells; null for any other point, the fill handle, a multiple or whole-line selection.
+     */
+    borderAt: (clientX, clientY) => {
+      if (el._readonly !== false || state.ranges.length !== 1 || state.ranges[0].kind !== "cell") return null;
+      if (!readGridMetrics()) return null;
+      const h = hitTestClient(clientX, clientY);
+      if (!h || h.area !== "cell" || hitsFillHandle(h.vx, h.vy)) return null;
+      const rg = state.ranges[0];
+      const edge = 3;
+      for (const q of quadrants()) {
+        if (h.vx < q.x || h.vx > q.x + q.w || h.vy < q.y || h.vy > q.y + q.h) continue;
+        const b = boxInQuad(rg, q);
+        const x0 = q.x + b.x0, y0 = q.y + b.y0, x1 = q.x + b.x1, y1 = q.y + b.y1;
+        const outer = h.vx >= x0 - edge && h.vx <= x1 + edge && h.vy >= y0 - edge && h.vy <= y1 + edge;
+        const inner = h.vx > x0 + edge && h.vx < x1 - edge && h.vy > y0 + edge && h.vy < y1 - edge;
+        if (outer && !inner) return { ...rg };
+      }
+      return null;
+    },
+    /** Repaints the overlay (the cut outline, `el._nxCut`, changed). */
+    repaint: () => schedulePaint(true),
     onDocAttach: () => {
       if (el.document && el.document !== state.lastDoc) {
         state.lastDoc = el.document;

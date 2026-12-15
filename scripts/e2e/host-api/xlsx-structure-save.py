@@ -65,7 +65,9 @@ def main():
             assert values(original)['C5'] == '15', f"baseline C5={values(original).get('C5')}"
             # Set the WASM selection to C5 so Insert columns inserts before column C.
             select_cell(page, 'C5')
-            page.get_by_role('button', name='Insert sheet columns left of the selection', exact=True).click()
+            # Home > Cells > Insert dropdown > Insert Sheet Columns.
+            page.get_by_test_id('ribbon-command-insert-options').locator('visible=true').click()
+            page.locator('.dm:not([hidden])').get_by_test_id('ribbon-command-cells.insert-columns').click()
             edit_ready(page)
             saved = page.evaluate("async () => Array.from(await window.viewer.save())")
             cells = values(saved)

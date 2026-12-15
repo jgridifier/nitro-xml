@@ -7,7 +7,7 @@ margins (page width must equal the surface width minus 2 x 24 px), a resize not
 re-fitting a sticky fit, and a landscape section being laid out at portrait size.
 
 Fixture is built in memory (portrait section, then landscape section) so no sample
-bytes change. Run at 1280x800 and 1440x900. Optional positional port (default 4561);
+bytes change. Run at 1280x800 and 1440x900. Optional positional port (default: OS-assigned);
 set DOCX_PAGES_SHOTS=<dir> to also write screenshots there (PR evidence).
 """
 import functools
@@ -20,6 +20,7 @@ import zipfile
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from common import bind, port_arg
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
 SIZES = [(1280, 800), (1440, 900)]
@@ -201,8 +202,7 @@ def check_ribbon(browser, port, size):
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4561
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    with bind(handler, port_arg()) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

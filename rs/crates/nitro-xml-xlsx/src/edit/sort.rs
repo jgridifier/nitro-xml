@@ -458,7 +458,7 @@ fn move_rows(
                 }
             }
         }
-        for a in &mut sheet.comment_addresses {
+        for a in &mut sheet.notes {
             if in_cols(a.col) {
                 if let Some(&dst) = row_map.get(&a.row) {
                     a.row = dst;

@@ -325,7 +325,7 @@ pub(crate) fn tag_at(s: &str, at: usize) -> Option<(&str, bool, usize)> {
 }
 
 /// Spans `(start, end)` of the text of every `f` element (`<c:f>…</c:f>`) in a chart part.
-fn formula_spans(xml: &str) -> Result<Vec<(usize, usize)>, EditError> {
+pub(crate) fn formula_spans(xml: &str) -> Result<Vec<(usize, usize)>, EditError> {
     let mut spans = Vec::new();
     let mut at = 0;
     while let Some(i) = xml[at..].find('<') {
@@ -363,6 +363,36 @@ pub fn shift_chart_xml(
             unsupported_formula(raw, "has an escape this editor cannot read", shift)
         })?;
         if let Some(next) = shift_chart_formula(&text, spec, shift, band, area)? {
+            out.push_str(&xml[copied..start]);
+            out.push_str(&escape_text(&next));
+            copied = end;
+        }
+    }
+    if copied == 0 {
+        return Ok(None);
+    }
+    out.push_str(&xml[copied..]);
+    Ok(Some(out))
+}
+
+/// A chart part's `c:f` formulas through `rewrite`; `Ok(None)` when none of them change (a cut-paste follows the
+/// cells with it, see `move_cells`).
+pub(crate) fn rewrite_chart_xml(
+    xml: &str,
+    rewrite: &dyn Fn(&str) -> String,
+) -> Result<Option<String>, EditError> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (start, end) in formula_spans(xml)? {
+        let raw = &xml[start..end];
+        let text = xml_unescape(raw).ok_or_else(|| {
+            EditError::refused(
+                SHIFT_REF_UNSUPPORTED,
+                format!("A chart formula (`{raw}`) has an escape this editor cannot read."),
+            )
+        })?;
+        let next = rewrite(&text);
+        if next != text {
             out.push_str(&xml[copied..start]);
             out.push_str(&escape_text(&next));
             copied = end;
@@ -475,6 +505,41 @@ pub fn plan_shift(
             continue;
         }
         let next = chart.shifted(shift, banded.band)?;
+        if next != *chart {
+            plan.session.push((ci, next));
+        }
+    }
+    Ok(plan)
+}
+
+/// What a block move does to every chart: the series formulas of loaded charts through `rewrite`, and the charts
+/// made this session through `session`. Worked out before anything changes.
+pub(crate) fn plan_move(
+    host: &XlsxHost,
+    rewrite: &dyn Fn(&str) -> String,
+    session: &dyn Fn(&InsertedChart) -> Result<InsertedChart, EditError>,
+) -> Result<ChartShiftPlan, EditError> {
+    let mut plan = ChartShiftPlan::default();
+    for (si, sheet) in host.sheets.iter().enumerate() {
+        for (di, drawing) in sheet.drawings.iter().enumerate() {
+            let DrawingObject::Chart {
+                part_name,
+                chart_xml,
+                ..
+            } = drawing
+            else {
+                continue;
+            };
+            if is_session(part_name) {
+                continue;
+            }
+            if let Some(xml) = rewrite_chart_xml(chart_xml, rewrite)? {
+                plan.loaded.push((si, di, Some(xml), None));
+            }
+        }
+    }
+    for (ci, chart) in host.charts.iter().enumerate() {
+        let next = session(chart)?;
         if next != *chart {
             plan.session.push((ci, next));
         }
@@ -1226,6 +1291,7 @@ mod tests {
         let shifts = [BandedShift {
             shift: rows(0, 1),
             band: None,
+            rect: None,
         }];
         assert!(shift_drawing_xml(&chunk(" editAs=\"sideways\""), &shifts).is_err());
         let moved = shift_drawing_xml(&chunk(""), &shifts).expect("absent editAs is twoCell");

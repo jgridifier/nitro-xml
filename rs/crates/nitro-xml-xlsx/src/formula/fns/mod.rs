@@ -34,7 +34,8 @@ pub use host::{CallCtx, EvalHost};
 pub use spec::{param_kind, FuncKind, FunctionSpec, ParamKind};
 pub use value::{Area, ErrorCode, LambdaValue, Matrix, RefValue, Scalar, Value};
 
-/// Wall-clock serial the function harness and the calc engine share (2026-10-03 12:00).
+/// Wall-clock serial of the function harness (2026-10-03 12:00), which `GridHost` reads and
+/// `clock::pin_harness_clock` pins. The calc engine reads the live clock (`clock::now_serial`).
 pub(crate) fn pinned_now_serial(date1904: bool) -> f64 {
     text_num::ymd_to_serial(2026, 10, 3, date1904).unwrap_or(0.0) + 0.5
 }

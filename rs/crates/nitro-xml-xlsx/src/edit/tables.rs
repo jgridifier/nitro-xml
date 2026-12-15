@@ -394,6 +394,9 @@ pub fn create_table(
         show_first_column: false,
         show_last_column: false,
         auto_filter: true,
+        filter_columns: Vec::new(),
+        sort_state: None,
+        part_edited: false,
         part_name: None,
         removed: false,
     };
@@ -560,4 +563,5 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
             Ok(ChangeSet::new(ChangeKind::Sheets, "convertTableToRange").with_sheet(sheet))
         }),
     );
+    super::table_filter::register(registry);
 }

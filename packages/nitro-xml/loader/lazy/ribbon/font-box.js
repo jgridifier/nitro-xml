@@ -8,7 +8,8 @@ const COMMANDS = { font: "home.font-name", size: "home.font-size" };
 
 /**
  * @param {{ root: HTMLElement, act: (op: string, arg?: string) => Promise<unknown>, ch: () => Element | null,
- *   refocus: () => void, fail: (e: unknown) => void, sync: () => void }} o
+ *   refocus: () => void, fail: (e: unknown) => void, sync: () => void,
+ *   onApplied?: (box: string, value: string) => void }} o  `onApplied`: the engine took a value from the box or its list.
  */
 export function attachFontBoxes(o) {
   const inputs = () => [...o.root.querySelectorAll("input.fbi")];
@@ -20,14 +21,17 @@ export function attachFontBoxes(o) {
   const revert = (input) => {
     if (!input.dataset.pending) input.value = stateOf(input.dataset.box);
   };
-  const apply = (input) => {
+  // `sendAs`: what the engine stores in place of the shown value (a Theme Fonts pick shows the face and sends
+  // `+mj-lt` / `+mn-lt`, #1245).
+  const apply = (input, sendAs) => {
     const raw = input.value.trim();
     if (!raw) return revert(input);
     // Keep what was typed on screen until the engine has answered; a refusal puts the old value back.
     input.dataset.pending = "1";
-    Promise.resolve(o.act("cmd", `${COMMANDS[input.dataset.box]}=${raw}`)).then(
+    Promise.resolve(o.act("cmd", `${COMMANDS[input.dataset.box]}=${sendAs || raw}`)).then(
       () => {
         delete input.dataset.pending;
+        o.onApplied && o.onApplied(input.dataset.box, raw);
         o.sync();
       },
       (e) => {
@@ -68,6 +72,13 @@ export function attachFontBoxes(o) {
     /** Show the selection's values (not while the user is typing in the box). */
     sync() {
       for (const input of inputs()) if (!typing(input)) revert(input);
+    },
+    /** Put the selection's value back in a box (Escape in a list that is open over the box). */
+    revert,
+    /** Apply a value picked from a list as if it had been typed and entered; `sendAs` is stored in its place. */
+    apply(input, value, sendAs) {
+      input.value = value;
+      apply(input, sendAs);
     },
     destroy: () => watcher.disconnect(),
   };

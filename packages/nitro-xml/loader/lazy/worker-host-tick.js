@@ -46,7 +46,7 @@ export async function tickBody(doc) {
     doc._canvas && doc._canvas.getContext ? doc._canvas.getContext("2d") : null;
   const resolve = (id) => (strings && strings[id]) || "";
   if (doc._chromeEl && (frame.h || frame.hf)) {
-    applyChromePatch(doc._chromeEl, { h: frame.h, hf: frame.hf });
+    applyChromePatch(doc._chromeEl, { h: frame.h, hf: frame.hf, answerOrder: frame.answerOrder });
   } else if (frame.h && doc.onChrome) doc.onChrome(frame.h);
   // An empty frame means "layout not ready yet" (e.g. right after an edit reopens the view), so keep
   // the last good frame instead of clearing the page; the re-tick below paints the real one.

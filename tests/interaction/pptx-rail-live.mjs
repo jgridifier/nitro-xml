@@ -181,7 +181,8 @@ try {
 	}, id);
 	const at0 = await thumbShape(sel.id);
 	await page.evaluate(() => window.__r.watch(0));
-	for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowRight');
+	// Plain arrows nudge the selected shape; Shift+Arrow now resizes it (left/top stay put), so it is not a move.
+	for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight');
 	await step('the thumbnail follows the move', page.waitForFunction(([i, b]) => {
 		const root = window.__r.th(0).shadowRoot;
 		const n = root && [...root.querySelectorAll('[data-element-id]')].find((e) => e.getAttribute('data-element-id') === i);
@@ -285,7 +286,7 @@ try {
 	const rows = () => page.evaluate(() => [...document.querySelectorAll('.nx-cx [role=menuitem]')].map((r) => ({ name: r.textContent, key: r.dataset.k || '', off: r.getAttribute('aria-disabled') === 'true' })));
 	await menu(1);
 	const listed = await rows();
-	check(JSON.stringify(listed.map((r) => [r.name, r.key])) === JSON.stringify([['New Slide', 'Ctrl+M'], ['Duplicate Slide', 'Ctrl+D'], ['Delete Slide', 'Del']]), `menu rows: ${JSON.stringify(listed)}`);
+	check(JSON.stringify(listed.map((r) => [r.name, r.key])) === JSON.stringify([['New Slide', 'Ctrl+M'], ['Duplicate Slide', 'Ctrl+D'], ['Delete Slide', 'Del'], ['Layout', '']]), `menu rows: ${JSON.stringify(listed)}`);
 	check(listed.every((r) => !r.off), 'a menu row is disabled on a four-slide-plus deck');
 	await shot('rail-menu.png');
 	await page.getByRole('menuitem', { name: 'New Slide' }).click();

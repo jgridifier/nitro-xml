@@ -127,6 +127,18 @@ impl DocxState {
                 .map_err(edit_err)?;
             return Ok(OfficeEffect::Applied);
         }
+        // The Font box and its list: `home.font-name=<name>` sets that font on the caret's run.
+        if let Some(name) = id.strip_prefix("home.font-name=") {
+            let name = font_name_arg(name)?;
+            let args = serde_json::json!({ "fontFamily": name });
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            edit.dispatch_command("font-name", &args)
+                .map_err(edit_err)?;
+            return Ok(OfficeEffect::Applied);
+        }
         if let Some(op) = id.strip_prefix("tablelayout.") {
             return self.table_layout_command(op);
         }
@@ -307,6 +319,44 @@ impl DocxState {
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         self.apply_edit_spec(spec)
+    }
+
+    /// [`Self::apply_raw_edit`] and the view refresh after it, as one step. When the edited
+    /// document cannot be written (a paragraph holding content the writer does not model, such
+    /// as a hyperlink), the edit is taken back whole and refused, so later edits on the handle
+    /// work as on a fresh one (#1343).
+    pub fn apply_raw_edit_and_refresh(
+        &mut self,
+        spec: &str,
+        original: &[u8],
+    ) -> Result<OfficeEffect, String> {
+        let before = self.history_position();
+        let effect = self.apply_raw_edit(spec)?;
+        if matches!(effect, OfficeEffect::Save) {
+            return Ok(effect);
+        }
+        if let Err(err) = self.refresh_view(original) {
+            if self.history_position() != before {
+                self.take_back_last_step();
+                // The view was never replaced by the failed refresh; this only re-syncs it.
+                let _ = self.refresh_view(original);
+            }
+            return Err(err);
+        }
+        Ok(effect)
+    }
+
+    fn history_position(&self) -> Option<u64> {
+        self.edit.as_ref().map(|e| e.session.history.position())
+    }
+
+    /// Undo the newest step and forget it, so Redo cannot bring the refused edit back.
+    fn take_back_last_step(&mut self) {
+        if let Some(edit) = self.edit.as_mut() {
+            if edit.session.undo().is_ok_and(|label| label.is_some()) {
+                edit.session.history.drop_last_undone();
+            }
+        }
     }
 
     fn apply_edit_spec(&mut self, spec: &str) -> Result<OfficeEffect, String> {
@@ -1058,12 +1108,20 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
-        let key = match canonical_command(cmd) {
-            "bold" => "bold",
-            "italic" => "italic",
-            "underline" => "underline",
-            "strike" => "strike",
-            _ => return None,
+        // A named font (`home.font-name=<name>`) is set on the selection, not toggled.
+        let font = match cmd.strip_prefix("home.font-name=") {
+            Some(name) => Some(font_name_arg(name).ok()?),
+            None => None,
+        };
+        let key = match font {
+            Some(_) => "fontFamily",
+            None => match canonical_command(cmd) {
+                "bold" => "bold",
+                "italic" => "italic",
+                "underline" => "underline",
+                "strike" => "strike",
+                _ => return None,
+            },
         };
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
@@ -1081,44 +1139,121 @@ impl DocxState {
             return None; // a selection ending in a table cell: not modelled
         }
         edit.session
-            .batch(format!("toggle {key}"), |host: &mut DocxHost| {
-                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
-                let mut slices = Vec::new();
-                let last = if bi_from == bi_to {
-                    bi_to
-                } else {
-                    bi_to.min(host.blocks.len().saturating_sub(1))
-                };
-                for bi in bi_from..=last {
-                    let Some(block) = host.block_at(bi) else {
-                        continue;
+            .batch(
+                match &font {
+                    Some(name) => format!("font {name}"),
+                    None => format!("toggle {key}"),
+                },
+                |host: &mut DocxHost| {
+                    // Slice of each paragraph inside the selection (non-paragraphs are skipped).
+                    let mut slices = Vec::new();
+                    let last = if bi_from == bi_to {
+                        bi_to
+                    } else {
+                        bi_to.min(host.blocks.len().saturating_sub(1))
                     };
-                    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
-                        continue;
+                    for bi in bi_from..=last {
+                        let Some(block) = host.block_at(bi) else {
+                            continue;
+                        };
+                        if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+                            continue;
+                        }
+                        let len = paragraph_text(block).len();
+                        let a = if bi == bi_from { off_from.min(len) } else { 0 };
+                        let b = if bi == bi_to { off_to.min(len) } else { len };
+                        if a < b {
+                            slices.push((bi, a, b));
+                        }
                     }
-                    let len = paragraph_text(block).len();
-                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
-                    let b = if bi == bi_to { off_to.min(len) } else { len };
-                    if a < b {
-                        slices.push((bi, a, b));
+                    let mut patch = serde_json::Map::new();
+                    if let Some(name) = &font {
+                        patch.insert(key.into(), serde_json::json!(name));
+                    } else {
+                        // Word: if the whole selection already has it, turn it off; otherwise on.
+                        let on = !slices
+                            .iter()
+                            .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
+                        patch.insert(key.into(), serde_json::json!(on));
                     }
-                }
-                // Word: if the whole selection already has it, turn it off; otherwise on.
-                let on = !slices
-                    .iter()
-                    .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
-                let mut patch = serde_json::Map::new();
-                patch.insert(key.into(), serde_json::json!(on));
-                if key == "underline" {
-                    patch.insert("underlineStyle".into(), serde_json::json!(""));
-                }
-                for (bi, a, b) in slices {
-                    format_text_range(host, bi, a, b, &patch)?;
-                }
-                Ok(())
-            })
+                    if key == "underline" {
+                        patch.insert("underlineStyle".into(), serde_json::json!(""));
+                    }
+                    for (bi, a, b) in slices {
+                        format_text_range(host, bi, a, b, &patch)?;
+                    }
+                    Ok(())
+                },
+            )
             .ok()?;
         self.caret_json()
+    }
+
+    /// Apply a paragraph style to every paragraph the selection touches, as one undo step (#928).
+    /// `cmd` is `home.style-apply=<styleId>` or one of the fixed `home.style-*` buttons. Returns the
+    /// caret JSON; `Ok(None)` when `cmd` is not a style command or the selection is not modelled;
+    /// `Err` for a style the document does not define.
+    pub fn style_range(
+        &mut self,
+        cmd: &str,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+    ) -> Result<Option<serde_json::Value>, String> {
+        let style_id = match cmd.strip_prefix("home.style-apply=") {
+            Some(id) => id,
+            None => match canonical_command(cmd) {
+                "style-normal" => "Normal",
+                "style-title" => "Title",
+                "style-heading-1" => "Heading1",
+                "style-heading-2" => "Heading2",
+                "style-heading-3" => "Heading3",
+                _ => return Ok(None),
+            },
+        };
+        let Some((bi1, _)) = self.view_to_block(start.0, start.1, start.2) else {
+            return Ok(None);
+        };
+        let Some((bi2, _)) = self.view_to_block(end.0, end.1, end.2) else {
+            return Ok(None);
+        };
+        let (bi_from, bi_to) = (bi1.min(bi2), bi1.max(bi2));
+        self.typing = None;
+        let Some(edit) = self.edit.as_mut() else {
+            return Ok(None);
+        };
+        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
+            return Ok(None); // a selection ending in a table cell: not modelled
+        }
+        // The gallery checks its own id; the fixed buttons predate the check and keep their behaviour.
+        if cmd.starts_with("home.style-apply=")
+            && !nitro_xml_docx::paragraph_style_defined(
+                edit.session.host.paragraph_styles.as_ref(),
+                style_id,
+            )
+        {
+            return Err(format!(
+                "paragraph style \"{style_id}\" is not defined in this document"
+            ));
+        }
+        let targets: Vec<usize> = (bi_from..=bi_to)
+            .filter(|&bi| {
+                edit.session.host.block_at(bi).is_some_and(|b| {
+                    b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
+                        && b.get("style").and_then(|v| v.as_str()) != Some(style_id)
+                })
+            })
+            .collect();
+        if !targets.is_empty() {
+            edit.session
+                .batch(format!("style {style_id}"), |host: &mut DocxHost| {
+                    for &bi in &targets {
+                        nitro_xml_docx::edit::format::set_paragraph_style(host, bi, style_id)?;
+                    }
+                    Ok(())
+                })
+                .map_err(edit_err)?;
+        }
+        Ok(self.caret_json())
     }
 
     /// Delete the selected range and insert `key`, atomically as a single undo step (#561).
@@ -1760,11 +1895,26 @@ impl DocxState {
         );
         // The caret paragraph's style rides the same chrome refresh as the toggles above; the
         // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
+        // The Font box shows the caret run's font from here (`data-pfont`, as PowerPoint and Excel do).
         format!(
-            "{strip}<span hidden data-pstyle=\"{}\"></span>",
-            esc(&edit.caret_style_id())
+            "{strip}<span hidden data-pstyle=\"{}\" data-pfont=\"{}\"></span>",
+            esc(&edit.caret_style_id()),
+            esc(&edit.caret_font_family())
         )
     }
+}
+
+/// The font name after `home.font-name=`: trimmed, not empty, at most 64 characters, and with
+/// no control characters (Word's own box takes any name the user types).
+fn font_name_arg(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("font_name_empty: name a font, for example home.font-name=Arial".into());
+    }
+    if name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(format!("font_name_invalid: \"{name}\" is not a font name"));
+    }
+    Ok(name.to_string())
 }
 
 /// Chrome and shortcut ids (`home.bold`) share the xlsx table. The docx editor
@@ -2222,6 +2372,51 @@ mod tests {
     }
 
     #[test]
+    fn a_font_picked_by_name_goes_on_the_selection_and_saves() {
+        // Catches: Word's Font command ignoring the name it was given (it only switched between
+        // Georgia and Calibri), so a font picked from the box or the list never reached the text.
+        let (bytes, mut state) = paged_state();
+        let bid = state.edit.as_ref().unwrap().session.host.blocks[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let n = para_texts(&state)[0].chars().count();
+        assert!(n > 4, "the first paragraph has text");
+        let (a, b) = ((bid.as_str(), 0, n), (bid.as_str(), 4, n));
+        assert!(state
+            .format_range("home.font-name=Courier New", a, b)
+            .is_some());
+        assert_eq!(done_len(&state), 1, "one undo step");
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        let runs = runs.as_array().unwrap();
+        assert_eq!(runs[0]["fontFamily"], "Courier New", "{runs:?}");
+        assert_eq!(runs[0]["text"].as_str().unwrap().chars().count(), 4);
+        assert!(
+            runs[1..].iter().all(|r| r["fontFamily"] != "Courier New"),
+            "only the selection changes: {runs:?}"
+        );
+        // The caret's run (no selection) takes a name too, and the Font box reports it.
+        state.set_caret(0, 0);
+        state
+            .dispatch_chrome("home.font-name=Segoe UI")
+            .expect("named font on the caret run");
+        let html = state.ribbon_html();
+        assert!(html.contains("data-pfont=\"Segoe UI\""), "{html}");
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(
+            xml.contains("w:ascii=\"Segoe UI\""),
+            "the name is saved: {xml}"
+        );
+        // An empty name is refused and changes nothing.
+        let before = done_len(&state);
+        assert!(state.dispatch_chrome("home.font-name=  ").is_err());
+        assert!(state.format_range("home.font-name=", a, b).is_none());
+        assert_eq!(done_len(&state), before);
+    }
+
+    #[test]
     fn catches_paste_across_enter_splitting_undo_into_three_steps() {
         // Catches: pasting `hello\nworld` into a docx recording 3 undo steps (insert
         // "hello", splitParagraph, insert "world") instead of one, so one Ctrl+Z
@@ -2301,6 +2496,70 @@ mod tests {
         assert_eq!(style_attr(&state), "Heading1");
         state.set_caret(1, 0);
         assert_eq!(style_attr(&state), "Normal");
+    }
+
+    #[test]
+    fn catches_style_apply_changing_only_the_caret_paragraph_of_a_multi_paragraph_selection() {
+        // Catches: #928 — picking a style with several paragraphs selected restyled only the caret's
+        // paragraph (Word restyles every paragraph the selection touches), or took more than one undo step.
+        let (bytes, mut state) = paged_state();
+        let host = &state.edit.as_ref().unwrap().session.host;
+        let paras: Vec<usize> = (0..host.blocks.len())
+            .filter(|&i| host.blocks[i]["type"] == "paragraph")
+            .take(3)
+            .collect();
+        assert_eq!(paras.len(), 3, "paged.docx has three paragraphs");
+        let id = |i: usize| host.blocks[i]["id"].as_str().unwrap().to_owned();
+        let len = |i: usize| paragraph_text(&host.blocks[i]).chars().count();
+        let (first, third) = (paras[0], paras[2]);
+        let (id0, n0, id2, n2) = (id(first), len(first), id(third), len(third));
+        let style = |state: &DocxState, i: usize| {
+            state.edit.as_ref().unwrap().session.host.blocks[i]["style"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        };
+        // Selection from inside the first paragraph to the start of the third.
+        let (a, b) = ((id0.as_str(), n0.min(2), n0), (id2.as_str(), 0, n2));
+        let err = state
+            .style_range("home.style-apply=NoSuchStyle", a, b)
+            .unwrap_err();
+        assert!(err.contains("NoSuchStyle"), "{err}");
+        assert_eq!(done_len(&state), 0);
+
+        assert!(state
+            .style_range("home.style-apply=Quote", a, b)
+            .expect("apply")
+            .is_some());
+        for &i in &paras {
+            assert_eq!(style(&state, i), "Quote", "paragraph {i}");
+        }
+        assert_eq!(done_len(&state), 1, "one undo step");
+        // A fixed button takes the same path.
+        assert!(state
+            .style_range("home.style-heading-2", b, a)
+            .expect("heading 2")
+            .is_some());
+        for &i in &paras {
+            assert_eq!(style(&state, i), "Heading2", "paragraph {i}");
+        }
+        // Not a style command: left to the caret path.
+        assert!(state
+            .style_range("home.bold", a, b)
+            .expect("bold")
+            .is_none());
+
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut reopened = DocxState::open(&saved).expect("reopen");
+        reopened.ensure_edit(&saved).expect("ensure_edit");
+        for &i in &paras {
+            assert_eq!(style(&reopened, i), "Heading2", "saved paragraph {i}");
+        }
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        for &i in &paras {
+            assert_ne!(style(&state, i), "Quote", "undone paragraph {i}");
+        }
     }
 
     fn paged_state() -> (Vec<u8>, DocxState) {
@@ -2692,5 +2951,107 @@ mod tests {
             "{xml}"
         );
         assert!(!xml.contains('\u{B}') && !xml.contains('\0'));
+    }
+}
+
+#[cfg(test)]
+mod comment_save_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_comment_keeps_the_other_paragraphs_as_they_were() {
+        // Catches: addComment or deleteComment on a just-opened document changing the runs before
+        // the writer's snapshot of the original model, so the save rebuilt every paragraph from
+        // scratch and refused any paragraph holding a hyperlink ("a link that is not in the file").
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/python-docx.docx");
+        let bytes = std::fs::read(&path).expect("python-docx.docx fixture");
+        for second in [None, Some(r#"{"command":"deleteComment","id":"0"}"#)] {
+            let mut state = DocxState::open(&bytes).expect("open");
+            state.ensure_edit(&bytes).expect("ensure_edit");
+            let add = r#"{"command":"addComment","blockIndex":1,"author":"A","text":"Tighten this","id":"0"}"#;
+            state
+                .apply_raw_edit_and_refresh(add, &bytes)
+                .expect("a comment on p1 saves though p2 holds a link");
+            if let Some(del) = second {
+                state
+                    .apply_raw_edit_and_refresh(del, &bytes)
+                    .expect("deleting it saves too");
+            }
+            let saved = state.save_bytes(&bytes).expect("save");
+            let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+            let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+            assert!(
+                xml.contains(r#"<w:hyperlink r:id="rId9">"#),
+                "p2's link is the file's own: {xml}"
+            );
+            assert_eq!(xml.contains("commentRangeStart"), second.is_none(), "{xml}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod refused_edit_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The fixture with paragraph 2's hyperlink swapped for a smart tag, which the writer still
+    /// cannot rewrite.
+    fn fixture_with_smart_tag() -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/python-docx.docx");
+        let bytes = std::fs::read(&path).expect("python-docx.docx fixture");
+        let mut ar = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for i in 0..ar.len() {
+            let mut e = ar.by_index(i).expect("entry");
+            let name = e.name().expect("name").into_owned();
+            let mut b = Vec::new();
+            e.read_to_end(&mut b).expect("read");
+            if name == "word/document.xml" {
+                let xml = String::from_utf8(b).expect("utf8");
+                let swapped = xml
+                    .replace(
+                        r#"<w:hyperlink r:id="rId9">"#,
+                        r#"<w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="place">"#,
+                    )
+                    .replace("</w:hyperlink>", "</w:smartTag>");
+                assert_ne!(xml, swapped, "the fixture's hyperlink was found");
+                b = swapped.into_bytes();
+            }
+            out.start_file(&name, opts).expect("start");
+            out.write_all(&b).expect("write");
+        }
+        out.finish().expect("finish").into_inner()
+    }
+
+    #[test]
+    fn a_refused_paragraph_edit_does_not_poison_later_edits() {
+        // Catches: one refused setParagraphText (a paragraph holding a smart tag) leaving its change in the model, so every later edit on the handle failed naming that paragraph (#1343).
+        let bytes = fixture_with_smart_tag();
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let p2 = r#"{"command":"setParagraphText","blockIndex":2,"text":"X"}"#;
+        let p3 = r#"{"command":"setParagraphText","blockIndex":3,"text":"X"}"#;
+        let refused = state.apply_raw_edit_and_refresh(p2, &bytes);
+        assert!(
+            refused.is_err(),
+            "p2 holds a smart tag and cannot be rewritten"
+        );
+        let edit = state.edit.as_ref().expect("edit");
+        assert!(
+            !edit.session.can_undo() && !edit.session.can_redo(),
+            "nothing left in history"
+        );
+        state
+            .apply_raw_edit_and_refresh(p3, &bytes)
+            .expect("p3 is plain and saves");
+        state
+            .save_bytes(&bytes)
+            .expect("the saved file keeps p2 as it was");
     }
 }

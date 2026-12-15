@@ -4,6 +4,7 @@ SpanRect: 1,
 ScrollHeight: 2,
 ComputedStyle: 3,
 NaturalWidth: 4,
+ContentRect: 5,
 });
 export const LAYOUT_RESULT_LANES = 4;
 /** Natural content height at `el`'s width (upstream `measureAutoFitContentHeightPx`). */
@@ -84,6 +85,28 @@ case LayoutReadKind.NaturalWidth: {
 const img =  (el);
 out[base] = img.naturalWidth || 0;
 out[base + 1] = img.naturalHeight || 0;
+break;
+}
+case LayoutReadKind.ContentRect: {
+const r0 = el.getBoundingClientRect();
+const k = r0.width / (el.offsetWidth || 1);
+let l = 0, t = 0, r = el.offsetWidth, b = el.offsetHeight;
+for (const p of el.querySelectorAll(".pptxv-para")) {
+const pr = p.getBoundingClientRect();
+t = Math.min(t, (pr.top - r0.top) / k);
+b = Math.max(b, (pr.bottom - r0.top) / k);
+const g = document.createRange();
+g.selectNodeContents(p);
+const gr = g.getBoundingClientRect();
+if (gr.width) {
+l = Math.min(l, (gr.left - r0.left) / k);
+r = Math.max(r, (gr.right - r0.left) / k);
+}
+}
+out[base] = l;
+out[base + 1] = t;
+out[base + 2] = r;
+out[base + 3] = b;
 break;
 }
 default:

@@ -14,7 +14,8 @@ use crate::pptx::PptxState;
 /// 0.1in in slide px: how far each paste of the same clip moves, like PowerPoint.
 const PASTE_STEP_PX: f64 = 9.6;
 
-const SHAPE_COMMANDS: &[&str] = &[
+/// Text formatting commands: a table cell's text is flat in the model, so they are refused on a selected table.
+const TABLE_TEXT_COMMANDS: &[&str] = &[
     "home.bold",
     "home.italic",
     "home.underline",
@@ -32,31 +33,16 @@ const SHAPE_COMMANDS: &[&str] = &[
     "home.grow-font",
     "home.shrink-font",
     "home.font-color",
+    "home.font-name",
     "home.indent",
     "home.outdent",
     "home.line-spacing",
     "home.subscript",
     "home.superscript",
-    "home.font-name",
-    "home.shape-fill",
-    "home.shape-outline",
-    "home.shape-dash",
-    "home.duplicate",
-    "home.delete",
-    "home.bring-forward",
-    "home.send-backward",
-    "home.bring-to-front",
-    "home.send-to-back",
-    "home.group",
-    "home.ungroup",
-    "arrange.align-left",
-    "arrange.align-center",
-    "arrange.align-right",
-    "arrange.align-top",
-    "arrange.align-middle",
-    "arrange.align-bottom",
-    "arrange.distribute-horizontal",
-    "arrange.distribute-vertical",
+    "home.highlight",
+    "home.char-spacing",
+    "home.change-case",
+    "home.clear-format",
 ];
 
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
@@ -69,6 +55,78 @@ pub(crate) struct PptxTyping {
     done_len: usize,
 }
 
+/// The caret before and after one table cell edit, and the undo-list length once the edit was in it.
+/// Undo puts the caret back where it was before the edit (the cell and the offset), Redo where it went.
+pub(crate) struct CellMark {
+    done_len: usize,
+    before: crate::pptx::PptxTextCaret,
+    after: crate::pptx::PptxTextCaret,
+}
+
+/// A table cell as the caret and the text edits name it: `<table element id>#<row>,<column>`.
+pub(crate) fn cell_id(table: &str, row: usize, col: usize) -> String {
+    format!("{table}#{row},{col}")
+}
+
+/// The table id, row and column of a cell id; `None` for the id of a shape.
+pub(crate) fn split_cell_id(id: &str) -> Option<(&str, usize, usize)> {
+    let (table, at) = id.rsplit_once('#')?;
+    let (row, col) = at.split_once(',')?;
+    Some((table, row.parse().ok()?, col.parse().ok()?))
+}
+
+/// Refusal codes of table cell edits (`code: message` in the error text).
+const CELL_REFUSAL_CODES: &[&str] = &[
+    "table_cell_merged",
+    "table_cell_rich",
+    "table_cell_range",
+    "table_cell_format",
+    "table_row_range",
+    "table_not_table",
+    "table_merge_single",
+    "table_merge_shape",
+    "table_merge_partial",
+    "table_split_size",
+    "table_split_unsupported",
+];
+
+/// A table cell refusal (possibly wrapped by the history's `rolled back ...: `) as `(code, message)`.
+/// It is an answer, not a failure: it travels in the result (`pe`) so the viewer can say why.
+pub(crate) fn cell_refusal(e: &str) -> Option<(String, String)> {
+    CELL_REFUSAL_CODES.iter().find_map(|code| {
+        let at = e.find(&format!("{code}: "))?;
+        Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
+    })
+}
+
+/// Where the caret or selection a Format Painter command acts on is, inside one shape's (or table cell's) text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PainterPlace {
+    /// `(from, to)` code points as the loader sent them; collapsed for a caret.
+    sel: (usize, usize),
+    /// The word under a collapsed caret.
+    word: Option<(usize, usize)>,
+    /// `(row, column)` of the table cell the text is in.
+    cell: Option<(u32, u32)>,
+}
+
+/// `tablelayout.split=<columns>x<rows>` (the Split Cells dialog's answer) as the command and its arguments. A size that
+/// is not two whole numbers goes to the engine as it was, which refuses it.
+fn split_args(id: &str) -> Option<(&'static str, Value)> {
+    let size = id.strip_prefix("tablelayout.split=")?;
+    let number = |n: Option<&str>| n.and_then(|n| n.trim().parse::<u64>().ok());
+    let mut parts = size.split('x');
+    let (cols, rows) = (number(parts.next()), number(parts.next()));
+    let extra = parts.next().is_some();
+    Some((
+        "tablelayout.split",
+        serde_json::json!({
+            "cols": if extra { None } else { cols },
+            "rows": if extra { None } else { rows },
+        }),
+    ))
+}
+
 /// `home.font-color=<v>`, `home.shape-fill=<v>`, `home.shape-outline=<v>` and `home.shape-dash=<preset>` carry their
 /// choice in the id. `<v>` is `none`, `scheme:<name>[:<lumMod>[:<lumOff>]]`, `weight:<points>`, `dash:<preset>` or a
 /// hex colour. Anything unparseable goes to the engine as the argument it was, so the engine refuses it.
@@ -77,6 +135,7 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
         "home.font-color",
+        "home.highlight",
         "home.shape-fill",
         "home.shape-outline",
         "home.shape-dash",
@@ -112,10 +171,46 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
         json!({ "weight": num(w) })
     } else if let Some(d) = value.strip_prefix("dash:") {
         json!({ "dash": d })
+    } else if let Some(spec) = value.strip_prefix("arrows:") {
+        // `arrows:head.type=triangle+tail.type=none`: each `<end>.<field>=<value>` joined by `+`. A piece that does not
+        // read this way is sent on as a field the engine does not know, so it is refused there.
+        let mut ends = serde_json::Map::new();
+        for piece in spec.split('+') {
+            let (end, field, val) = piece
+                .split_once('=')
+                .and_then(|(path, val)| path.split_once('.').map(|(e, f)| (e, f, val)))
+                .unwrap_or((piece, "", ""));
+            ends.entry(end.to_owned())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("an object")
+                .insert(field.to_owned(), json!(val));
+        }
+        json!({ "arrows": ends })
     } else {
         json!({ "color": value })
     };
     Some((base, args))
+}
+
+/// `home.char-spacing=<points>` (Character Spacing: -3, -1.5, 0, 3, 6 or a typed value) and `home.change-case=<mode>`
+/// (`sentence`, `lower`, `upper`, `each-word`, `toggle`). A spacing that is no number goes to the engine as the text it
+/// is, which refuses it, like the mode it does not know.
+fn char_format_args(id: &str) -> Option<(&'static str, Value)> {
+    if let Some(value) = id.strip_prefix("home.char-spacing=") {
+        let points = match value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+        {
+            Some(n) => Value::Number(n),
+            None => Value::from(value),
+        };
+        return Some(("home.char-spacing", serde_json::json!({ "points": points })));
+    }
+    let mode = id.strip_prefix("home.change-case=")?;
+    Some(("home.change-case", serde_json::json!({ "mode": mode })))
 }
 
 /// `insert.slide=<v>` and `home.layout=<v>` name a layout: a whole number is its index in the deck's layout list, anything
@@ -132,7 +227,84 @@ fn layout_args(id: &str) -> Option<(&'static str, Value)> {
     Some((base, serde_json::json!({ "layout": layout })))
 }
 
+/// `home.line-spacing=<v>`: the Line Spacing menu's pick, `v` lines (1.5 is one and a half). A value that is no number
+/// goes to the engine as the text it is, which refuses it.
+fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
+    let value = id.strip_prefix("home.line-spacing=")?;
+    let spacing = match value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+    {
+        Some(n) => Value::Number(n),
+        None => Value::from(value),
+    };
+    Some((
+        "home.line-spacing",
+        serde_json::json!({ "spacing": spacing }),
+    ))
+}
+
+/// `format.height=<text>`, `format.width=<text>`, `format.rotation=<text>`: the Shape Format size boxes carry what was
+/// typed in the id (`2 in`, `5 cm`, `45`), and `format.height-step=<inches>` / `format.width-step=<inches>` a signed step.
+/// The engine reads and refuses the text; nothing is guessed here.
+fn format_args(id: &str) -> Option<(&'static str, Value)> {
+    let (base, value) = id.split_once('=')?;
+    let base = [
+        "format.height",
+        "format.width",
+        "format.height-step",
+        "format.width-step",
+        "format.rotation",
+    ]
+    .into_iter()
+    .find(|b| *b == base)?;
+    Some((base, serde_json::json!({ "value": value })))
+}
+
 impl PptxState {
+    /// Parse the slides that turning on editing needs, a few at a time, so that `ensure_edit` finds them parsed
+    /// and does not stop a long deck for seconds right after its first paint (#1399). The active slide and its
+    /// neighbours go first, then the rest in order. `over` says when this slice's time is up; at least one slide
+    /// is parsed per call. Returns the percent of slides parsed, or -1 when there is nothing left to do (all
+    /// parsed, the editor already exists, or a slide failed to parse: `ensure_edit` reports that one itself).
+    pub fn warm_edit(&mut self, mut over: impl FnMut() -> bool) -> i32 {
+        let n = self.pres.slide_count();
+        if self.edit.is_some() || n == 0 {
+            return -1;
+        }
+        let a = self.active.min(n - 1);
+        let near = [Some(a), a.checked_add(1), a.checked_sub(1)];
+        let mut todo = near.into_iter().flatten().filter(|&i| i < n);
+        loop {
+            let next = todo
+                .find(|&i| self.pres.slide_if_loaded(i).is_none())
+                .or_else(|| {
+                    while self.warm_cursor < n
+                        && self.pres.slide_if_loaded(self.warm_cursor).is_some()
+                    {
+                        self.warm_cursor += 1;
+                    }
+                    (self.warm_cursor < n).then_some(self.warm_cursor)
+                });
+            let Some(i) = next else { return -1 };
+            if self.pres.slide(i).is_err() {
+                return -1;
+            }
+            if over() {
+                let parsed = (0..n)
+                    .filter(|&i| self.pres.slide_if_loaded(i).is_some())
+                    .count();
+                return if parsed == n {
+                    -1
+                } else {
+                    (parsed * 100 / n) as i32
+                };
+            }
+        }
+    }
+
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
             self.sync_editor_selection();
@@ -159,8 +331,7 @@ impl PptxState {
     }
 
     /// Point the editor at the viewer's active slide and selection.
-    /// A shape command with nothing selected targets the first shape on that slide
-    /// so Bold/Italic from the ribbon changes saved bytes without a prior click.
+    /// A shape command with nothing selected is refused by the editor (no first-shape fallback).
     pub fn sync_editor_selection(&mut self) {
         let slide = self.active as u32;
         let selected = self.editor_ids(slide as usize, &self.selected_ids.clone(), true);
@@ -168,8 +339,7 @@ impl PptxState {
             return;
         };
         let _ = edit.set_slide(slide);
-        // An empty viewer selection leaves the editor's own (a shape just typed into, or the
-        // first-shape target); a click on empty slide clears both, see `pointer_down`.
+        // An empty viewer selection leaves the editor's own (a shape just typed into); a click on empty slide clears both, see `pointer_down`.
         if !selected.is_empty() {
             edit.select_elements(selected);
         }
@@ -180,6 +350,13 @@ impl PptxState {
     /// insert) gets a session id, while the painted deck re-reads it from the saved XML. Both lists
     /// follow the same z-order, so the position carries a selection across.
     fn id_spaces(&mut self, slide: usize) -> Option<(Vec<String>, Vec<String>)> {
+        // Parse the slide first: the read-only form below only sees slides that are already loaded.
+        self.pres.slide(slide).ok()?;
+        self.id_spaces_loaded(slide)
+    }
+
+    /// `id_spaces` for a slide the painted deck has already parsed (the active slide always is).
+    fn id_spaces_loaded(&self, slide: usize) -> Option<(Vec<String>, Vec<String>)> {
         let host: Vec<String> = self
             .edit
             .as_ref()?
@@ -193,8 +370,7 @@ impl PptxState {
             .collect();
         let painted: Vec<String> = self
             .pres
-            .slide(slide)
-            .ok()?
+            .slide_if_loaded(slide)?
             .elements
             .iter()
             .map(|e| e.id.clone())
@@ -202,9 +378,30 @@ impl PptxState {
         (host.len() == painted.len()).then_some((host, painted))
     }
 
+    /// The viewer's selection as the edit session names it, for the ribbon (which only borrows `self`). A shape
+    /// added in the session (an inserted table) has a session id the painted deck does not share, so reading
+    /// `selected_ids` raw would leave it unselected as far as the ribbon is concerned.
+    fn selected_session_ids(&self) -> Vec<String> {
+        self.editor_ids_loaded(self.active, &self.selected_ids, true)
+    }
+
     /// Translate ids between the painted deck (`to_host == true` maps painted to session ids) and the session.
     fn editor_ids(&mut self, slide: usize, ids: &[String], to_host: bool) -> Vec<String> {
-        let Some((host, painted)) = self.id_spaces(slide) else {
+        let spaces = self.id_spaces(slide);
+        Self::translate_ids(spaces, ids, to_host)
+    }
+
+    /// `editor_ids` for the active slide from `&self` (the ribbon state is read without touching the deck).
+    fn editor_ids_loaded(&self, slide: usize, ids: &[String], to_host: bool) -> Vec<String> {
+        Self::translate_ids(self.id_spaces_loaded(slide), ids, to_host)
+    }
+
+    fn translate_ids(
+        spaces: Option<(Vec<String>, Vec<String>)>,
+        ids: &[String],
+        to_host: bool,
+    ) -> Vec<String> {
+        let Some((host, painted)) = spaces else {
             return ids.to_vec();
         };
         let (from, to) = if to_host {
@@ -212,10 +409,14 @@ impl PptxState {
         } else {
             (&host, &painted)
         };
+        let map = |id: &str| match from.iter().position(|f| f == id) {
+            Some(i) => to[i].clone(),
+            None => id.to_owned(),
+        };
         ids.iter()
-            .map(|id| match from.iter().position(|f| f == id) {
-                Some(i) => to[i].clone(),
-                None => id.clone(),
+            .map(|id| match split_cell_id(id) {
+                Some((table, row, col)) => cell_id(&map(table), row, col),
+                None => map(id),
             })
             .collect()
     }
@@ -249,27 +450,6 @@ impl PptxState {
             self.painted_shape_id(slide, &shape_id),
             offset
         ]))
-    }
-
-    fn ensure_shape_target(&mut self) {
-        self.sync_editor_selection();
-        let Some(edit) = self.edit.as_mut() else {
-            return;
-        };
-        if edit.selection.primary_id().is_some() {
-            return;
-        }
-        let slide = edit.selection.slide_index as usize;
-        let id = edit
-            .session
-            .host
-            .slides
-            .get(slide)
-            .and_then(|s| s.elements.first())
-            .map(|el| el.id.clone());
-        if let Some(id) = id {
-            edit.select_elements(std::iter::once(id));
-        }
     }
 
     fn pull_editor_selection(&mut self) {
@@ -313,6 +493,12 @@ impl PptxState {
             Some(base) => (base, true),
             None => (id, false),
         };
+        // `home.indent@at:<from>:<to>`: the text being edited has its caret or selection at those code-point
+        // offsets of the shape's flat text, so only the paragraphs they touch change level.
+        let (id, at) = match id.split_once("@at:") {
+            Some((base, at)) => (base, Some(at)),
+            None => (id, None),
+        };
         // The font boxes carry their choice in the id: `home.font-name=<typeface>`, `home.font-size=<points>`.
         // Anything unparseable still goes to the engine as the argument, so it is refused there, not guessed at.
         let font_args = if let Some(face) = id.strip_prefix("home.font-name=") {
@@ -333,37 +519,343 @@ impl PptxState {
         // So do the layout galleries: `insert.slide=<index or name>` adds a slide with that layout, `home.layout=<...>`
         // applies it to the current slide. Empty or unknown values go to the engine, which refuses them.
         let font_args = font_args.or_else(|| layout_args(id));
-        let (id, font_args) = match font_args {
+        // And Line Spacing: `home.line-spacing=1.15`.
+        let font_args = font_args.or_else(|| line_spacing_args(id));
+        // Character Spacing and Change Case: `home.char-spacing=-1.5`, `home.change-case=upper`.
+        let font_args = font_args.or_else(|| char_format_args(id));
+        // The Shape Format size boxes: `format.height=2 in`.
+        let font_args = font_args.or_else(|| format_args(id));
+        // And Split Cells: `tablelayout.split=<columns>x<rows>`.
+        let font_args = font_args.or_else(|| split_args(id));
+        let (id, mut font_args) = match font_args {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
         };
-        if matches!(id, "home.format-painter" | "home.format-copy") {
-            return self.copy_format(text_mode);
+        if matches!(
+            id,
+            "home.format-painter" | "home.format-copy" | "home.format-paste"
+        ) {
+            // While text is edited the loader says where the caret or selection is (`@at:<from>:<to>`).
+            let place = if text_mode {
+                self.painter_place(at)?
+            } else {
+                None
+            };
+            return if id == "home.format-paste" {
+                self.paste_format(place)
+            } else {
+                self.copy_format(text_mode, place)
+            };
         }
-        if id == "home.format-paste" {
-            return self.paste_format();
+        self.sync_editor_selection();
+        // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
+        // selected as a whole and no cell picked there is no text to format: refuse out loud rather than failing on a
+        // missing text body (before any text range is looked up).
+        let mut in_cell = None;
+        if TABLE_TEXT_COMMANDS.contains(&id) && self.selected_table().is_some() {
+            in_cell = at.and_then(|_| self.caret_cell_of_selected_table());
+            if in_cell.is_none() {
+                return Ok(OfficeEffect::Refused {
+                    code: "table_cell_format".to_owned(),
+                    message: "Formatting table text needs the caret in a cell: click in a cell, or press Tab to select a cell's text.".to_owned(),
+                });
+            }
         }
-        self.ensure_shape_if_needed(id);
+        // While text is edited and the loader did not say where (`@at`), a paragraph command goes to the paragraph
+        // with the caret; with a shape selected it goes to all of them.
+        if at.is_none() && id == "home.line-spacing" && font_args.get("spacing").is_some() {
+            if let Some((from, to)) = self.touched_paragraphs() {
+                font_args["fromParagraph"] = Value::from(from);
+                font_args["toParagraph"] = Value::from(to);
+            }
+        }
+        // Table Layout acts on the cell the caret is in; with none (the table selected as a whole) the engine takes the
+        // whole table.
+        let mut layout_cell = if id.starts_with("tablelayout.") {
+            self.caret_cell_of_selected_table()
+        } else {
+            None
+        };
+        // Merge Cells and the cell alignments act on the cells selected as a range, when there is one.
+        let ranged = matches!(
+            id,
+            "tablelayout.merge"
+                | "tablelayout.anchor-top"
+                | "tablelayout.anchor-middle"
+                | "tablelayout.anchor-bottom"
+        );
+        let range = if ranged {
+            self.selected_cell_range().cloned()
+        } else {
+            None
+        };
+        if let Some(range) = &range {
+            let (r0, c0, r1, c1) = range.bounds();
+            font_args =
+                serde_json::json!({ "fromRow": r0, "fromCol": c0, "toRow": r1, "toCol": c1 });
+            layout_cell = u32::try_from(r0).ok().zip(u32::try_from(c0).ok());
+        } else if let Some((row, col)) = layout_cell {
+            let mut args = match font_args.take() {
+                Value::Object(args) => args,
+                _ => serde_json::Map::new(),
+            };
+            args.insert("cellRow".to_owned(), Value::from(row));
+            args.insert("cellCol".to_owned(), Value::from(col));
+            font_args = Value::Object(args);
+        }
+        let caret_before = self.text_caret.clone();
+        if let Some(at) = at {
+            self.remember_ribbon_selection(id, at)?;
+        }
+        let font_args = match at {
+            Some(at) => {
+                let mut range = self.text_range_args(id, at, in_cell)?;
+                // The font boxes and colour pickers carry their choice next to the range.
+                if let (Some(range), Some(choice)) = (range.as_object_mut(), font_args.as_object())
+                {
+                    range.extend(choice.clone());
+                }
+                // The cell the offsets are in.
+                if let (Some(range), Some((row, col))) = (range.as_object_mut(), in_cell) {
+                    range.insert("cellRow".to_owned(), Value::from(row));
+                    range.insert("cellCol".to_owned(), Value::from(col));
+                }
+                range
+            }
+            None => font_args,
+        };
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
         }
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
             return self.clipboard_command(id, text_mode);
         }
+        let history_move = matches!(id, "edit.undo" | "edit.redo");
+        if !history_move {
+            self.cell_redo.clear();
+        }
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &font_args)
-            .map_err(|e| e.to_string())?;
+        if let Err(e) = edit.dispatch_command(id, &font_args) {
+            let message = e.to_string();
+            // A refusal (a cell with line breaks, a format with no cell picked) is an answer for the viewer, not a failure.
+            return match cell_refusal(&message) {
+                Some((code, message)) => Ok(OfficeEffect::Refused { code, message }),
+                None => Err(message),
+            };
+        }
+        if history_move {
+            self.restore_cell_caret();
+        }
+        // An edit ends a cell range, which names cells as they were; the alignments leave the cells selected.
+        if !id.starts_with("tablelayout.anchor-") {
+            self.cell_range = None;
+        }
+        if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
+            self.follow_table_layout(id, (row, col), before);
+        }
         self.pull_editor_selection();
         self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
     }
 
+    /// After a Table Layout command the caret stays in the cell it was in, which an insert above or to the left moved
+    /// down or right. A deleted row or column leaves it in the cell that took its place (the last one when it was the
+    /// last), and a deleted table leaves no caret. Undo and Redo bring the caret back as they do for any cell edit.
+    fn follow_table_layout(
+        &mut self,
+        id: &str,
+        (row, col): (u32, u32),
+        before: crate::pptx::PptxTextCaret,
+    ) {
+        let Some(slide) = self.edit.as_ref().map(|e| e.selection.slide_index) else {
+            return;
+        };
+        let Some((table, ..)) =
+            split_cell_id(&before.shape_id).map(|(t, r, c)| (t.to_owned(), r, c))
+        else {
+            return;
+        };
+        let (row, col) = (row as usize, col as usize);
+        let candidates: Vec<(usize, usize)> = match id {
+            "tablelayout.row-above" => vec![(row + 1, col)],
+            "tablelayout.col-left" => vec![(row, col + 1)],
+            "tablelayout.delete-row" => vec![(row, col), (row.saturating_sub(1), col)],
+            "tablelayout.delete-column" => vec![(row, col), (row, col.saturating_sub(1))],
+            _ => vec![(row, col)],
+        };
+        let deleted = id.starts_with("tablelayout.delete");
+        // A merged cell takes the caret, at the end of the text the merge gathered into it.
+        let merged = id == "tablelayout.merge";
+        let landed = candidates.into_iter().find_map(|(r, c)| {
+            let cell = cell_id(&table, r, c);
+            let len = self.shape_text_on_slide(slide, &cell)?.chars().count();
+            Some((cell, len))
+        });
+        let Some((cell, len)) = landed else {
+            self.text_caret = None;
+            self.typing = None;
+            return;
+        };
+        let after = crate::pptx::PptxTextCaret {
+            shape_id: cell,
+            offset: if deleted {
+                0
+            } else if merged {
+                len
+            } else {
+                before.offset.min(len)
+            },
+        };
+        self.mark_cell_edit(before, after.clone(), false);
+        self.text_caret = Some(after);
+    }
+
+    /// A command named by `home.indent@at:<from>:<to>` acts on a text range of the caret's shape: the ribbon's
+    /// paragraph state follows that range until the caret moves off its ends.
+    fn remember_ribbon_selection(&mut self, id: &str, at: &str) -> Result<(), String> {
+        let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let (from, to): (usize, usize) = (
+            from.parse().map_err(|_| bad())?,
+            to.parse().map_err(|_| bad())?,
+        );
+        let shape_id = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.selection.primary_id())
+            .map(str::to_owned);
+        self.ribbon_selection =
+            shape_id.map(|shape_id| crate::pptx::PptxRibbonSelection { shape_id, from, to });
+        Ok(())
+    }
+
+    /// The range a command named by `home.indent@at:<from>:<to>` acts on (offsets into the selected shape's flat text,
+    /// paragraphs joined by `\n`): the paragraphs they touch for a paragraph command, the characters themselves for a
+    /// character format. A character format with only a caret acts on the word the caret is inside, else on the next
+    /// typed text (`caretAt`). A malformed or out-of-range pair is refused.
+    fn text_range_args(
+        &self,
+        id: &str,
+        at: &str,
+        in_cell: Option<(u32, u32)>,
+    ) -> Result<Value, String> {
+        let characters = matches!(
+            id,
+            "home.bold"
+                | "home.italic"
+                | "home.underline"
+                | "home.strikethrough"
+                | "home.double-strike"
+                | "home.small-caps"
+                | "home.caps"
+                | "home.subscript"
+                | "home.superscript"
+                | "home.font-name"
+                | "home.font-size"
+                | "home.font-color"
+                | "home.grow-font"
+                | "home.shrink-font"
+                | "home.highlight"
+                | "home.char-spacing"
+                | "home.change-case"
+                | "home.clear-format"
+        );
+        if !characters
+            && !matches!(
+                id,
+                "home.indent"
+                    | "home.outdent"
+                    | "home.align-left"
+                    | "home.align-center"
+                    | "home.align-right"
+                    | "home.align-justify"
+                    | "home.bullets"
+                    | "home.numbering"
+                    | "home.line-spacing"
+            )
+        {
+            return Err(format!("{id} does not take a text range"));
+        }
+        let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let from: usize = from.parse().map_err(|_| bad())?;
+        let to: usize = to.parse().map_err(|_| bad())?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let element_id = edit
+            .selection
+            .primary_id()
+            .ok_or_else(|| format!("{id} needs a selected shape"))?;
+        let el = edit
+            .session
+            .host
+            .slide(edit.selection.slide_index)?
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("{id}: shape {element_id} is not on the slide"))?;
+        // A table's offsets are those of the text of the cell the caret is in.
+        let flat: Vec<char> = match in_cell {
+            Some((row, col)) => nitro_xml_pptx::edit::cell_format::cell_ref(el, row, col)
+                .ok_or_else(|| format!("table_cell_range: the table has no cell {row},{col}"))?
+                .text
+                .chars()
+                .collect(),
+            None => shape_plain(el).chars().collect(),
+        };
+        if from > to || to > flat.len() {
+            return Err(format!(
+                "{id}@at:{at}: the text has {} code points",
+                flat.len()
+            ));
+        }
+        if characters && from == to {
+            let flat: String = flat.iter().collect();
+            return Ok(match crate::word_nav::word_around_caret(&flat, from) {
+                Some((start, end)) => serde_json::json!({ "rangeFrom": start, "rangeTo": end }),
+                None => serde_json::json!({ "caretAt": from }),
+            });
+        }
+        if characters {
+            return Ok(serde_json::json!({ "rangeFrom": from, "rangeTo": to }));
+        }
+        let para = |offset: usize| flat[..offset].iter().filter(|c| **c == '\n').count();
+        Ok(serde_json::json!({ "fromParagraph": para(from), "toParagraph": para(to) }))
+    }
+
     /// Format Painter: remember the selected shape's formatting (`text_mode`: its first run only).
     /// Changes nothing in the deck.
-    fn copy_format(&mut self, text_mode: bool) -> Result<OfficeEffect, String> {
+    fn copy_format(
+        &mut self,
+        text_mode: bool,
+        place: Option<PainterPlace>,
+    ) -> Result<OfficeEffect, String> {
+        // The caret or selection is in a table cell: its character and paragraph formats are the cell's.
+        if let Some(PainterPlace {
+            sel,
+            cell: Some(cell),
+            ..
+        }) = place
+        {
+            let table = self.selected_table().ok_or_else(|| {
+                "painter_no_selection: Select a table cell to copy formatting from.".to_owned()
+            })?;
+            let clip = nitro_xml_pptx::edit::painter::capture_cell(table, cell, Some(sel))
+                .map_err(|e| e.to_string())?;
+            self.format_clip = Some(clip);
+            return Ok(OfficeEffect::Clipboard {
+                text: String::new(),
+                changed: false,
+            });
+        }
+        use nitro_xml_pptx::edit::painter::CaptureScope;
+        let scope = match (text_mode, place) {
+            (_, Some(place)) => CaptureScope::Text(Some(place.sel)),
+            (true, None) => CaptureScope::Text(None),
+            (false, None) => CaptureScope::Shape,
+        };
         let id = self
             .selected_ids
             .first()
@@ -379,15 +871,73 @@ impl PptxState {
                 format!("painter_no_selection: shape `{id}` is not on this slide.")
             })?;
         self.format_clip =
-            Some(nitro_xml_pptx::edit::painter::capture(el, text_mode).map_err(|e| e.to_string())?);
+            Some(nitro_xml_pptx::edit::painter::capture(el, scope).map_err(|e| e.to_string())?);
         Ok(OfficeEffect::Clipboard {
             text: String::new(),
             changed: false,
         })
     }
 
-    /// Format Painter: paint the remembered formatting onto the selected shapes, one undo step.
-    fn paste_format(&mut self) -> Result<OfficeEffect, String> {
+    /// Where the caret or selection a Format Painter command acts on is (`@at:<from>:<to>`): code points of the
+    /// shape's flat text, or of the cell's when the caret is in a table cell.
+    fn painter_place(&mut self, at: Option<&str>) -> Result<Option<PainterPlace>, String> {
+        let Some(at) = at else { return Ok(None) };
+        let bad = || {
+            format!(
+                "painter_bad_argument: expected `<from>:<to>` offsets into the shape's text, got `{at}`"
+            )
+        };
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let (from, to): (usize, usize) = (
+            from.parse().map_err(|_| bad())?,
+            to.parse().map_err(|_| bad())?,
+        );
+        self.sync_editor_selection();
+        let cell = self.caret_cell_of_selected_table();
+        let flat: String = {
+            let edit = self.edit.as_ref().ok_or("no edit session")?;
+            let id = edit.selection.primary_id().ok_or_else(|| {
+                "painter_no_selection: Select a shape or some text first.".to_owned()
+            })?;
+            let el = edit
+                .session
+                .host
+                .slide(edit.selection.slide_index)?
+                .elements
+                .iter()
+                .find(|e| e.id == id)
+                .ok_or_else(|| {
+                    format!("painter_no_selection: shape `{id}` is not on this slide.")
+                })?;
+            match cell {
+                Some((row, col)) => nitro_xml_pptx::edit::cell_format::cell_ref(el, row, col)
+                    .ok_or_else(|| {
+                        format!("painter_no_selection: the table has no cell {row},{col}.")
+                    })?
+                    .text
+                    .clone(),
+                None => shape_plain(el),
+            }
+        };
+        let total = flat.chars().count();
+        if from > to || to > total {
+            return Err(format!(
+                "painter_bad_argument: the text has {total} code points, not {from}..{to}"
+            ));
+        }
+        let word = (from == to)
+            .then(|| crate::word_nav::word_under_click(&flat, from))
+            .flatten();
+        Ok(Some(PainterPlace {
+            sel: (from, to),
+            word,
+            cell,
+        }))
+    }
+
+    /// Format Painter: paint the remembered formatting onto the selected shapes, one undo step. With `place` (text
+    /// being edited) the paint goes onto the selection, or the word under a collapsed caret.
+    fn paste_format(&mut self, place: Option<PainterPlace>) -> Result<OfficeEffect, String> {
         let clip = self.format_clip.clone().ok_or_else(|| {
             "painter_nothing_copied: Copy formatting first: select a shape, then click Format Painter."
                 .to_owned()
@@ -398,11 +948,27 @@ impl PptxState {
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         let ids = edit.selection.element_ids.clone();
-        let args = serde_json::json!({
+        let mut args = serde_json::json!({
             "slideIndex": edit.selection.slide_index,
             "elementIds": ids,
             "clip": clip.to_json(),
         });
+        if let Some(place) = place {
+            let ((from, to), word) = match (place.sel, place.word) {
+                ((from, to), None) if from != to => ((from, to), false),
+                (_, Some(word)) => (word, true),
+                _ => {
+                    return Err(
+                        "painter_no_text: Put the caret in a word, or select some text, to paint the formatting."
+                            .to_owned(),
+                    )
+                }
+            };
+            args["range"] = serde_json::json!({ "from": from, "to": to, "word": word });
+            if let Some((row, col)) = place.cell {
+                args["cell"] = serde_json::json!({ "row": row, "col": col });
+            }
+        }
         edit.dispatch_command("paintShapeFormat", &args)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
@@ -417,7 +983,7 @@ impl PptxState {
         if !text_mode {
             return self.shape_clipboard_command(id);
         }
-        self.ensure_shape_target();
+        self.sync_editor_selection();
         let (slide, element_id, text) = self.shape_plain_target()?;
         match id {
             "home.copy" => {
@@ -458,6 +1024,106 @@ impl PptxState {
         }
     }
 
+    /// The paragraphs `(from, to)` the caret or the text selection touches, while the selected shape's text is being
+    /// edited: the count of paragraph breaks before each end of the range in the shape's flat text. The selection is
+    /// the range the loader last reported (`pptx-sel-state`, or the `@at` of the last format command) while the caret
+    /// is still at one of its ends, else just the caret. `None` when no text is being edited in the selected shape
+    /// (the shape itself is selected: every paragraph).
+    pub(crate) fn touched_paragraphs(&self) -> Option<(u32, u32)> {
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let edit = self.edit.as_ref()?;
+        if edit.selection.primary_id() != Some(caret.shape_id.as_str()) {
+            return None;
+        }
+        let text = self.shape_text_on_slide(edit.selection.slide_index, &caret.shape_id)?;
+        let (from, to) = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let paragraph = |offset: usize| {
+            let breaks = text.chars().take(offset).filter(|c| *c == '\n').count();
+            u32::try_from(breaks).ok()
+        };
+        Some((paragraph(from)?, paragraph(to)?))
+    }
+
+    /// While text is edited in a shape: the caret, or the selected text, as offsets into the shape's text.
+    fn touched_text_range(&self) -> Option<(usize, usize)> {
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let edit = self.edit.as_ref()?;
+        if edit.selection.primary_id() != Some(caret.shape_id.as_str()) {
+            return None;
+        }
+        Some(match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        })
+    }
+
+    /// While text is edited in a table cell: whether every paragraph of the cell the caret or selection touches shows
+    /// bullets, and whether every one shows numbering (what the Bullets and Numbering buttons read as pressed). `None`
+    /// outside a cell. This only paints the ribbon; a range the cell does not have reads as nothing pressed, and the
+    /// commands themselves refuse it.
+    fn cell_list_state(&self) -> Option<(bool, bool)> {
+        use nitro_xml_pptx::edit::cell_format::{cell_ref, touched_kinds, ListKind};
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let (table, row, col) = split_cell_id(&caret.shape_id)?;
+        let edit = self.edit.as_ref()?;
+        let el = edit
+            .session
+            .host
+            .slide(self.active as u32)
+            .ok()?
+            .elements
+            .iter()
+            .find(|e| e.id == table)?;
+        let cell = cell_ref(el, u32::try_from(row).ok()?, u32::try_from(col).ok()?)?;
+        let (from, to) = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let paragraph = |offset: usize| {
+            let breaks = cell
+                .text
+                .chars()
+                .take(offset)
+                .filter(|c| *c == '\n')
+                .count();
+            u32::try_from(breaks).ok()
+        };
+        let kinds = touched_kinds(cell, paragraph(from)?, paragraph(to)?).ok();
+        let all = |want: ListKind| {
+            kinds
+                .as_ref()
+                .is_some_and(|k| !k.is_empty() && k.iter().all(|k| *k == want))
+        };
+        Some((all(ListKind::Bullet), all(ListKind::Numbered)))
+    }
+
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
     fn note_fresh_box(&mut self, command: &str) {
         if command == "insert.text-box" {
@@ -471,9 +1137,6 @@ impl PptxState {
         self.sync_editor_selection();
         match id {
             "home.copy" | "home.cut" => {
-                if id == "home.copy" {
-                    self.ensure_shape_target();
-                }
                 let (text, clip) = self.selection_clip()?;
                 if clip.is_empty() {
                     return Err("no shape selected".to_string());
@@ -599,11 +1262,125 @@ impl PptxState {
         Ok(())
     }
 
+    /// `spec` with its `elementId` (a painted-deck id) as the edit session names that shape.
+    fn geometry_spec_for_session(&mut self, spec: &str) -> Result<String, String> {
+        let mut value: serde_json::Value =
+            serde_json::from_str(spec).map_err(|e| format!("geometry edit is not JSON: {e}"))?;
+        let slide = value
+            .get("slideIndex")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "geometry edit has no slideIndex".to_string())?;
+        let painted = value
+            .get("elementId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if let Some(painted) = painted {
+            value["elementId"] = self.host_shape_id(slide as usize, &painted).into();
+        }
+        Ok(value.to_string())
+    }
+
+    /// The `patchShapeGeometry` specs of one gesture (a drag or an arrow press over several selected
+    /// shapes) as ONE undo step. A single spec is just [`Self::apply_raw_edit`].
+    pub fn apply_geometry_batch(&mut self, specs: &[String]) -> Result<OfficeEffect, String> {
+        // A Ctrl+drag is one `duplicateShapesAt` spec, which names its shapes itself.
+        if let [only] = specs {
+            if crate::pptx_drag::is_duplicate_spec(only) {
+                return self.apply_raw_edit(only);
+            }
+        }
+        // A drag or nudge names shapes as the painted deck does; the session names one added this session otherwise.
+        let specs = specs
+            .iter()
+            .map(|spec| self.geometry_spec_for_session(spec))
+            .collect::<Result<Vec<String>, String>>()?;
+        if let [only] = specs.as_slice() {
+            return self.apply_raw_edit(only);
+        }
+        self.typing = None;
+        self.cell_redo.clear();
+        let mut parsed = Vec::with_capacity(specs.len());
+        for spec in &specs {
+            let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
+            if command != "patchShapeGeometry" {
+                return Err(format!(
+                    "apply_geometry_batch: expected patchShapeGeometry, got {command}"
+                ));
+            }
+            parsed.push((command, args));
+        }
+        if parsed.is_empty() {
+            return Err("apply_geometry_batch: no edits".to_string());
+        }
+        self.sync_editor_selection();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.dispatch_batch("patchShapeGeometry", &parsed)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(OfficeEffect::Applied)
+    }
+
+    /// `duplicateShapesAt` `{slideIndex, shapes: [{elementId, x, y}]}`: a Ctrl+drag's copies, each placed with its
+    /// top-left at `(x, y)`, as one undo step; the copies become the selection. The ids are the painted deck's.
+    fn duplicate_shapes_at(&mut self, args: &serde_json::Value) -> Result<OfficeEffect, String> {
+        let slide = args
+            .get("slideIndex")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("duplicateShapesAt: slideIndex must be a number")?;
+        if slide as usize != self.active {
+            return Err(format!(
+                "duplicateShapesAt: slide {slide} is not the shown slide {}",
+                self.active
+            ));
+        }
+        let shapes = args
+            .get("shapes")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("duplicateShapesAt: shapes must be a list")?;
+        let mut placements = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            let id = shape
+                .get("elementId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("duplicateShapesAt: a shape needs an elementId")?;
+            let coord = |key: &str| {
+                shape
+                    .get(key)
+                    .and_then(serde_json::Value::as_f64)
+                    .ok_or_else(|| format!("duplicateShapesAt: a shape needs a numeric {key}"))
+            };
+            placements.push((
+                self.host_shape_id(slide as usize, id),
+                coord("x")?,
+                coord("y")?,
+            ));
+        }
+        self.sync_editor_selection();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.duplicate_shapes_at(&placements)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(OfficeEffect::Applied)
+    }
+
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        // A new edit ends the redo list: the cells' carets that went with it go too.
+        self.cell_redo.clear();
         let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
+        }
+        if command == "duplicateShapesAt" {
+            return self.duplicate_shapes_at(&args);
         }
         // `merge: true` on `setNotesText` (notes-pane typing burst) folds the edit into the
         // previous notes edit on the same slide. It is a host hint, not a command argument.
@@ -617,7 +1394,7 @@ impl PptxState {
             .get("slideIndex")
             .and_then(|v| v.as_u64())
             .map(|v| v as u32);
-        self.ensure_shape_if_needed(&command);
+        self.sync_editor_selection();
         self.text_edited |= command == "setShapeText";
         let before = self.done_len();
         let edit = self
@@ -706,14 +1483,6 @@ impl PptxState {
             .map_err(|e| e.to_string())
     }
 
-    fn ensure_shape_if_needed(&mut self, id: &str) {
-        if SHAPE_COMMANDS.contains(&id) {
-            self.ensure_shape_target();
-        } else {
-            self.sync_editor_selection();
-        }
-    }
-
     /// Bring the painted deck up to the edit session: what a save would reopen to, keeping the
     /// edit session. Rebuilds only the slides the edit changed when it can prove that is the same
     /// view (see `pptx_incr`), else [`PptxState::refresh_view_full`].
@@ -776,7 +1545,11 @@ impl PptxState {
         }
         let selected = self.selected_ids.clone();
         let text_caret = self.text_caret.take();
+        // The same view, rebuilt: a text edit in progress goes on (as in the full refresh below), so the caret's
+        // paragraph still drives the Line Spacing check.
+        let text_edit = self.text_edit;
         self.reset_transient_view_state();
+        self.text_edit = text_edit && text_caret.is_some();
         self.settle_after_refresh(self.active, selected, text_caret, texts_before);
         Ok(true)
     }
@@ -1000,8 +1773,27 @@ impl PptxState {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<bool, String> {
-        if !meta && !alt && key.starts_with("Arrow") {
+        if !meta && key.starts_with("Arrow") {
+            // Plain arrows nudge, Shift+Arrow resizes, Alt+Left / Alt+Right rotate; any other mix is not ours.
+            // Resize and rotate act on the selected shapes only (no slide turning) and never while text is edited,
+            // where Shift+Arrow extends the text selection.
+            #[derive(Clone, Copy, PartialEq)]
+            enum Mode {
+                Nudge,
+                Resize,
+                Rotate,
+            }
+            let mode = match (shift, alt) {
+                (false, false) => Mode::Nudge,
+                (true, false) => Mode::Resize,
+                (false, true) if !ctrl => Mode::Rotate,
+                _ => return Ok(false),
+            };
+            if mode != Mode::Nudge && self.text_edit {
+                return Ok(false);
+            }
             // `ArrowRight*3`: the loader folds arrow presses that piled up behind a slow commit into one key.
             // Each press is still its own edit (own undo step), exactly as if the keys had arrived one by one.
             let (key, reps) = match key.split_once('*') {
@@ -1011,16 +1803,26 @@ impl PptxState {
                     _ => return Ok(false),
                 },
             };
+            let aimed = |this: &mut Self, presses: usize| match mode {
+                Mode::Nudge => this.nudge_by(key, ctrl, presses),
+                Mode::Resize => this.resize_by(key, ctrl, presses),
+                Mode::Rotate => this.rotate_by(key, presses),
+            };
             if reps > 1 {
-                // The view is not rebuilt between presses, so press `i` is aimed `i` nudges from where it stands.
+                // The view is not rebuilt between presses, so press `i` is aimed `i` steps from where it stands.
                 for i in 1..=reps {
-                    let Some(specs) = self.nudge_by(key, ctrl, i) else {
+                    let Some(specs) = aimed(self, i) else {
                         return Ok(false);
                     };
-                    for spec in &specs {
-                        self.apply_raw_edit(spec)?;
-                    }
+                    self.apply_geometry_batch(&specs)?;
                 }
+                return Ok(true);
+            }
+            if mode != Mode::Nudge {
+                let Some(specs) = aimed(self, 1) else {
+                    return Ok(false);
+                };
+                self.apply_geometry_batch(&specs)?;
                 return Ok(true);
             }
             let Some(specs) = self.nudge(key, ctrl) else {
@@ -1036,9 +1838,7 @@ impl PptxState {
                 }
                 return Ok(true);
             };
-            for spec in &specs {
-                self.apply_raw_edit(spec)?;
-            }
+            self.apply_geometry_batch(&specs)?;
             return Ok(true);
         }
         // Enter inserts a paragraph break (`\n` in the flat shape text, #527): the caret
@@ -1050,31 +1850,53 @@ impl PptxState {
         // after the last of them.
         let run = key
             .strip_prefix("text:")
-            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control() || c == '\t'));
         if ctrl || meta || alt || (!is_text_key(key) && !is_enter && run.is_none()) {
             return Ok(false);
         }
-        self.ensure_shape_target();
+        // Keys only ever edit the shape that is selected: with nothing selected they do nothing, as in PowerPoint
+        // (the first shape of the slide, usually its title, must never take them).
+        self.sync_editor_selection();
         let (slide, id, text) = {
             let edit = self
                 .edit
                 .as_ref()
                 .ok_or_else(|| "no edit session".to_string())?;
             let slide = edit.selection.slide_index;
-            let id = edit
-                .selection
-                .primary_id()
-                .ok_or_else(|| "no shape to type into".to_string())?
-                .to_owned();
-            let text = edit
+            let Some(id) = edit.selection.primary_id().map(str::to_owned) else {
+                return Ok(false);
+            };
+            let target = edit
                 .session
                 .host
                 .slide(slide)
                 .ok()
-                .and_then(|s| s.elements.iter().find(|e| e.id == id))
-                .map(shape_plain)
-                .unwrap_or_default();
-            (slide, id, text)
+                .and_then(|s| s.elements.iter().find(|e| e.id == id));
+            if target.is_some_and(|e| e.type_ == "table") {
+                // A table takes the key in the cell the caret is in (clicked, or Tab moved to). With the table selected
+                // as a whole there is no such cell, and the key does nothing: it is never an edit of a cell nobody picked.
+                let Some(cell) = self
+                    .text_caret
+                    .as_ref()
+                    .map(|tc| tc.shape_id.as_str())
+                    .filter(|c| split_cell_id(c).is_some_and(|(t, ..)| t == id))
+                    .map(str::to_owned)
+                else {
+                    return Ok(false);
+                };
+                let text = self
+                    .shape_text_on_slide(slide, &cell)
+                    .ok_or_else(|| format!("table_cell_range: the table has no cell {cell}"))?;
+                (slide, cell, text)
+            } else {
+                // A picture, chart or group has no text body: typing is not an edit there, so the
+                // key goes unhandled and the selection stays (no `text_body_missing` rollback).
+                if target.is_some_and(|e| !e.text_body) {
+                    return Ok(false);
+                }
+                let text = target.map(shape_plain).unwrap_or_default();
+                (slide, id, text)
+            }
         };
         // Use text_caret position for this shape; fall back to end of text (#561 insertion fix).
         let caret_cp = self
@@ -1088,9 +1910,19 @@ impl PptxState {
             .nth(caret_cp)
             .map(|(i, _)| i)
             .unwrap_or(text.len());
-        let (kind, next) = if is_enter || run.is_some() {
+        let (kind, next) = if is_enter {
+            // The text the key leaves behind is not used: Enter goes through the paste command, which keeps the
+            // properties (list level, bullet, alignment) of the paragraph being split on both halves.
+            // A table cell holds flat text, so there the break goes into the text itself.
+            let mut s = String::new();
+            if split_cell_id(&id).is_some() {
+                s = text.clone();
+                s.insert(byte_off, '\n');
+            }
+            ("ins", s)
+        } else if let Some(typed) = run {
             let mut s = text.clone();
-            s.insert_str(byte_off, run.unwrap_or("\n"));
+            s.insert_str(byte_off, typed);
             ("ins", s)
         } else {
             let Some(next) = edit_plain(&text, byte_off, key) else {
@@ -1120,18 +1952,43 @@ impl PptxState {
                 && Some(t.done_len) == self.done_len()
         });
         let id_for_caret = id.clone();
-        let spec = serde_json::json!({
-            "command": "setShapeText",
-            "slideIndex": slide,
-            "elementId": id,
-            "text": next,
-        });
-        self.apply_raw_edit(&spec.to_string())?;
+        if is_enter && split_cell_id(&id).is_none() {
+            // Shift+Enter is a manual line break (`a:br`) inside the paragraph, not a new paragraph.
+            let editing = self.text_edit;
+            self.split_paragraph(slide, &id, caret_cp, if shift { "\u{b}" } else { "\n" })?;
+            if shift {
+                // The break leaves the text in edit (the caret is set below): the empty line after it is painted
+                // only while the text is edited.
+                self.text_edit = editing;
+            }
+        } else {
+            self.write_text(slide, &id, &next)?;
+        }
         if continues {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
         }
+        let in_cell = split_cell_id(&id).is_some();
+        if in_cell {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: id_for_caret.clone(),
+                offset: caret_cp,
+            };
+            let after = crate::pptx::PptxTextCaret {
+                shape_id: id_for_caret.clone(),
+                offset: new_cp,
+            };
+            self.mark_cell_edit(before, after, continues);
+        }
+        // A character format held for the caret (Ctrl+B at a word edge) goes on the text just typed, in the same undo
+        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there.
+        if kind == "ins" && !is_enter {
+            self.format_typed_text(slide, &id_for_caret, caret_cp, new_cp)?;
+        } else if let Some(edit) = self.edit.as_mut() {
+            edit.commands.caret_moved_to(&id_for_caret, new_cp);
+        }
+        self.ribbon_selection = None;
         self.text_caret = Some(crate::pptx::PptxTextCaret {
             shape_id: id_for_caret,
             offset: new_cp,
@@ -1143,6 +2000,74 @@ impl PptxState {
             done_len: self.done_len().unwrap_or(0),
         });
         Ok(true)
+    }
+
+    /// Text was typed at `from..to` of shape `id`: when a character format is held for that caret (Ctrl+B with no
+    /// word under the caret), the typed text takes it, folded into the typing's own undo step (one Ctrl+Z takes both),
+    /// and the held format moves on with the caret so the next character takes it too. A caret that is somewhere else
+    /// drops the held format.
+    fn format_typed_text(
+        &mut self,
+        slide: u32,
+        id: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<(), String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let Some(style) = edit.commands.pending_style_at(id, from).cloned() else {
+            edit.commands.caret_moved_to(id, to);
+            return Ok(());
+        };
+        let mut args = Value::Object(style);
+        args["slideIndex"] = serde_json::json!(slide);
+        args["from"] = serde_json::json!(from);
+        args["to"] = serde_json::json!(to);
+        // A table cell takes it through its own command: the cell is named by table, row and column.
+        let command = match split_cell_id(id) {
+            Some((table, row, col)) => {
+                args["elementId"] = serde_json::json!(table);
+                args["row"] = serde_json::json!(row);
+                args["col"] = serde_json::json!(col);
+                "setCellRangeStyle"
+            }
+            None => {
+                args["elementId"] = serde_json::json!(id);
+                "setShapeRangeStyle"
+            }
+        };
+        edit.dispatch_command(command, &args)
+            .map_err(|e| e.to_string())?;
+        edit.session.history.merge_last_into_previous();
+        edit.commands.pending_follows_typing(to);
+        Ok(())
+    }
+
+    /// Enter at code point `at` of a shape's text: a paragraph break (`brk` is `\n`), or with Shift a manual line
+    /// break (`\u{b}`, an `a:br`). The paste command does the splitting, so both halves keep the `a:pPr` (list level,
+    /// bullet, alignment) of the paragraph that was split.
+    fn split_paragraph(
+        &mut self,
+        slide: u32,
+        id: &str,
+        at: usize,
+        brk: &str,
+    ) -> Result<(), String> {
+        self.typing = None;
+        self.text_edited = true;
+        let args = serde_json::json!({
+            "slideIndex": slide, "elementId": id, "offset": at, "text": brk,
+        });
+        self.edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?
+            .dispatch_command("pasteText", &args)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(())
     }
 
     fn done_len(&self) -> Option<usize> {
@@ -1190,18 +2115,20 @@ impl PptxState {
             .chain(insert.chars())
             .chain(cps[to..].iter().copied())
             .collect();
-        let spec = serde_json::json!({
-            "command": "setShapeText",
-            "slideIndex": slide,
-            "elementId": shape_id,
-            "text": new_text,
-        });
-        self.apply_raw_edit(&spec.to_string())?;
+        self.write_text(slide, shape_id, &new_text)?;
         let new_offset = from + insert.chars().count();
-        self.text_caret = Some(crate::pptx::PptxTextCaret {
+        let after = crate::pptx::PptxTextCaret {
             shape_id: shape_id.to_owned(),
             offset: new_offset,
-        });
+        };
+        if split_cell_id(shape_id).is_some() {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: shape_id.to_owned(),
+                offset: off1.min(off2).min(cps.len()),
+            };
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
         Ok(serde_json::json!([painted, new_offset]))
     }
 
@@ -1217,6 +2144,7 @@ impl PptxState {
     ) -> Result<(serde_json::Value, usize), String> {
         let pasted = nitro_xml_pptx::edit::paste::paste_lines(text).map_err(|e| e.to_string())?;
         self.typing = None;
+        self.cell_redo.clear();
         self.sync_editor_selection();
         let slide = self
             .edit
@@ -1237,9 +2165,15 @@ impl PptxState {
             }
         };
         let host = self.host_shape_id(slide as usize, &painted);
-        let mut args = serde_json::json!({
-            "slideIndex": slide, "elementId": host, "offset": from, "text": text,
-        });
+        let mut args = match split_cell_id(&host) {
+            Some((table, row, col)) => serde_json::json!({
+                "slideIndex": slide, "elementId": table, "row": row, "col": col,
+                "offset": from, "text": text,
+            }),
+            None => serde_json::json!({
+                "slideIndex": slide, "elementId": host, "offset": from, "text": text,
+            }),
+        };
         if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
             obj.insert("endOffset".into(), to.into());
         }
@@ -1254,15 +2188,30 @@ impl PptxState {
                     code: Some(_),
                     ..
                 } => cause,
-                e => e.to_string(),
+                e => {
+                    let e = e.to_string();
+                    // A merged cell is a refused paste target; the viewer reports `paste_*` codes without failing.
+                    match cell_refusal(&e) {
+                        Some((_, message)) => format!("paste_bad_target: {message}"),
+                        None => e,
+                    }
+                }
             })?;
         self.notes_run = None;
         self.pull_editor_selection();
         let offset = from.min(to.unwrap_or(from)) + pasted.char_count();
-        self.text_caret = Some(crate::pptx::PptxTextCaret {
+        let after = crate::pptx::PptxTextCaret {
             shape_id: host,
             offset,
-        });
+        };
+        if split_cell_id(&after.shape_id).is_some() {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: after.shape_id.clone(),
+                offset: from.min(to.unwrap_or(from)),
+            };
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
         Ok((serde_json::json!([painted, offset]), pasted.removed))
     }
 
@@ -1271,369 +2220,579 @@ impl PptxState {
             return String::new();
         };
         // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
-        let pressed = nitro_xml_pptx::editor::pressed_commands(
+        // The list buttons read the paragraphs the caret or selection touches (every paragraph of a selected shape).
+        let paragraphs = self.touched_paragraphs();
+        // The engine names a shape inserted in this session (a picture, a table) differently from the painted deck:
+        // read the ribbon state from the session's own ids (#1287).
+        let host_ids = self.selected_session_ids();
+        let selected: Vec<&str> = host_ids.iter().map(String::as_str).collect();
+        let mut pressed = nitro_xml_pptx::editor::pressed_commands_many(
             &edit.session,
             self.active as u32,
-            self.selected_ids.first().map(String::as_str),
+            &selected,
+            paragraphs,
         );
+        // In a table cell the list buttons read the cell's paragraphs the caret or selection touches.
+        if let Some((bullets, numbering)) = self.cell_list_state() {
+            pressed.retain(|id| !matches!(*id, "home.bullets" | "home.numbering"));
+            if bullets {
+                pressed.push("home.bullets");
+            }
+            if numbering {
+                pressed.push("home.numbering");
+            }
+        }
         let to_slide = edit.commands.align_to_slide();
         let mut toggles: Vec<(&str, bool)> = PRESSABLE
             .iter()
             .map(|id| (*id, pressed.contains(id)))
             .collect();
+        // The list buttons read as pressed when every selected paragraph shows that kind of marker, inherited or not.
+        for id in ["home.bullets", "home.numbering"] {
+            toggles.push((id, pressed.contains(&id)));
+        }
+        // A character format held for the next typed text reads as pressed (and, held off over bold text, as released).
+        if let Some(held) = edit.commands.pending_run_format() {
+            for (id, on) in &mut toggles {
+                if let Some(held_on) = held.pressed(id) {
+                    *on = held_on;
+                }
+            }
+        }
         toggles.push(("arrange.align-to-slide", to_slide));
         toggles.push(("arrange.align-to-selection", !to_slide));
-        let strip = command_ribbon_pressed(
-            "Presentation",
-            &[
-                RibbonItem {
-                    id: "file.save",
-                    label: "Save",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "edit.undo",
-                    label: "Undo",
-                    enabled: edit.can_undo(),
-                },
-                RibbonItem {
-                    id: "edit.redo",
-                    label: "Redo",
-                    enabled: edit.can_redo(),
-                },
-                RibbonItem {
-                    id: "home.cut",
-                    label: "Cut",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.copy",
-                    label: "Copy",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.paste",
-                    label: "Paste",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.format-painter",
-                    label: "Format Painter",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bold",
-                    label: "Bold",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.italic",
-                    label: "Italic",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.underline",
-                    label: "Underline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.strikethrough",
-                    label: "Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.double-strike",
-                    label: "Double Strikethrough",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.small-caps",
-                    label: "Small Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.caps",
-                    label: "All Caps",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-left",
-                    label: "Align Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-center",
-                    label: "Center",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-right",
-                    label: "Align Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.align-justify",
-                    label: "Justify",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bullets",
-                    label: "Bullets",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.numbering",
-                    label: "Numbering",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-size",
-                    label: "Font Size",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.grow-font",
-                    label: "Grow Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shrink-font",
-                    label: "Shrink Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-color",
-                    label: "Font Color",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.font-name",
-                    label: "Font",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.subscript",
-                    label: "Subscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.superscript",
-                    label: "Superscript",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.indent",
-                    label: "Increase Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.outdent",
-                    label: "Decrease Indent",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.line-spacing",
-                    label: "Line Spacing",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shape-fill",
-                    label: "Fill",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shape-outline",
-                    label: "Outline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.shape-dash",
-                    label: "Dashed Outline",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.layout",
-                    label: "Layout",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.shape",
-                    label: "Shape",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.text-box",
-                    label: "Text Box",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.select-all",
-                    label: "Select All",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.duplicate",
-                    label: "Duplicate",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.delete",
-                    label: "Delete",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bring-forward",
-                    label: "Bring Forward",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.send-backward",
-                    label: "Send Backward",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.bring-to-front",
-                    label: "Bring to Front",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.send-to-back",
-                    label: "Send to Back",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.group",
-                    label: "Group",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.ungroup",
-                    label: "Ungroup",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-left",
-                    label: "Align Left",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-center",
-                    label: "Align Center",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-right",
-                    label: "Align Right",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-top",
-                    label: "Align Top",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-middle",
-                    label: "Align Middle",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-bottom",
-                    label: "Align Bottom",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.distribute-horizontal",
-                    label: "Distribute Horizontally",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.distribute-vertical",
-                    label: "Distribute Vertically",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-to-slide",
-                    label: "Align to Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "arrange.align-to-selection",
-                    label: "Align Selected Objects",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.table",
-                    label: "Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.picture",
-                    label: "Picture",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-row",
-                    label: "Insert Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-row",
-                    label: "Delete Row",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.insert-column",
-                    label: "Insert Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete-column",
-                    label: "Delete Column",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.cell-text",
-                    label: "Cell Text",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "table.delete",
-                    label: "Delete Table",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.slide",
-                    label: "New Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.duplicate-slide",
-                    label: "Duplicate Slide",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.move-slide-up",
-                    label: "Move Slide Up",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "insert.move-slide-down",
-                    label: "Move Slide Down",
-                    enabled: true,
-                },
-                RibbonItem {
-                    id: "home.delete-slide",
-                    label: "Delete Slide",
-                    enabled: true,
-                },
-            ],
-            &toggles,
+        let hidden = nitro_xml_pptx::editor::hidden_slide_indexes(&edit.session);
+        toggles.push(("home.hide-slide", hidden.contains(&self.active)));
+        // Merge Cells needs a range of more than one cell; Split Cells needs the caret in a merged cell.
+        let merge_enabled = self.selected_cell_range().is_some_and(|r| r.is_multi());
+        let split_span = self.caret_merge_span();
+        // Shape Format > Size: the selected shapes' shared height, width and rotation, and whether all are locked.
+        let size = nitro_xml_pptx::editor::format::size_state(
+            &edit.session,
+            self.active as u32,
+            &selected,
         );
+        toggles.push(("format.lock-aspect", size.locked));
+        let mut items = vec![
+            RibbonItem {
+                id: "file.save",
+                label: "Save",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "edit.undo",
+                label: "Undo",
+                enabled: edit.can_undo(),
+            },
+            RibbonItem {
+                id: "edit.redo",
+                label: "Redo",
+                enabled: edit.can_redo(),
+            },
+            RibbonItem {
+                id: "home.cut",
+                label: "Cut",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.copy",
+                label: "Copy",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.paste",
+                label: "Paste",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.format-painter",
+                label: "Format Painter",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bold",
+                label: "Bold",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.italic",
+                label: "Italic",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.underline",
+                label: "Underline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.strikethrough",
+                label: "Strikethrough",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.double-strike",
+                label: "Double Strikethrough",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.small-caps",
+                label: "Small Caps",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.caps",
+                label: "All Caps",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-left",
+                label: "Align Left",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-center",
+                label: "Center",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-right",
+                label: "Align Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.align-justify",
+                label: "Justify",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bullets",
+                label: "Bullets",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.numbering",
+                label: "Numbering",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.font-size",
+                label: "Font Size",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.grow-font",
+                label: "Grow Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shrink-font",
+                label: "Shrink Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.font-color",
+                label: "Font Color",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.font-name",
+                label: "Font",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.highlight",
+                label: "Text Highlight Color",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.char-spacing",
+                label: "Character Spacing",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.change-case",
+                label: "Change Case",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.clear-format",
+                label: "Clear All Formatting",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.subscript",
+                label: "Subscript",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.superscript",
+                label: "Superscript",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.indent",
+                label: "Increase Indent",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.outdent",
+                label: "Decrease Indent",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.line-spacing",
+                label: "Line Spacing",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shape-fill",
+                label: "Fill",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shape-outline",
+                label: "Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.shape-dash",
+                label: "Dashed Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.layout",
+                label: "Layout",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.shape",
+                label: "Shape",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.text-box",
+                label: "Text Box",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.select-all",
+                label: "Select All",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.duplicate",
+                label: "Duplicate",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.delete",
+                label: "Delete",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bring-forward",
+                label: "Bring Forward",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.send-backward",
+                label: "Send Backward",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.bring-to-front",
+                label: "Bring to Front",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.send-to-back",
+                label: "Send to Back",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.group",
+                label: "Group",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.ungroup",
+                label: "Ungroup",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-left",
+                label: "Align Left",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-center",
+                label: "Align Center",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-right",
+                label: "Align Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-top",
+                label: "Align Top",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-middle",
+                label: "Align Middle",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-bottom",
+                label: "Align Bottom",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.distribute-horizontal",
+                label: "Distribute Horizontally",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.distribute-vertical",
+                label: "Distribute Vertically",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.rotate-right",
+                label: "Rotate Right 90°",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.rotate-left",
+                label: "Rotate Left 90°",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.flip-vertical",
+                label: "Flip Vertical",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.flip-horizontal",
+                label: "Flip Horizontal",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.height",
+                label: "Shape Height",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.width",
+                label: "Shape Width",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.rotation",
+                label: "Shape Rotation",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.lock-aspect",
+                label: "Lock Aspect Ratio",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-to-slide",
+                label: "Align to Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "arrange.align-to-selection",
+                label: "Align Selected Objects",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.table",
+                label: "Table",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.picture",
+                label: "Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.insert-row",
+                label: "Insert Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.delete-row",
+                label: "Delete Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.insert-column",
+                label: "Insert Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.delete-column",
+                label: "Delete Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "table.delete",
+                label: "Delete Table",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.row-above",
+                label: "Insert Above",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.row-below",
+                label: "Insert Below",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.col-left",
+                label: "Insert Left",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.col-right",
+                label: "Insert Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.delete-row",
+                label: "Delete Rows",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.delete-column",
+                label: "Delete Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.merge",
+                label: "Merge Cells",
+                enabled: merge_enabled,
+            },
+            RibbonItem {
+                id: "tablelayout.split",
+                label: "Split Cells",
+                enabled: split_span.is_some(),
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-top",
+                label: "Align Top",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-middle",
+                label: "Center Vertically",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.anchor-bottom",
+                label: "Align Bottom",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.slide",
+                label: "New Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.duplicate-slide",
+                label: "Duplicate Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.move-slide-up",
+                label: "Move Slide Up",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.move-slide-down",
+                label: "Move Slide Down",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.delete-slide",
+                label: "Delete Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.hide-slide",
+                label: "Hide Slide",
+                enabled: true,
+            },
+        ];
+        // A shape command needs a selected shape that can take it: with nothing selected, or only shapes
+        // that cannot (a picture has no text), its button is disabled, the same rule the editor refuses by.
+        let ids = selected.clone();
+        for item in &mut items {
+            if nitro_xml_pptx::editor::SELECTION_COMMANDS.contains(&item.id) {
+                item.enabled = nitro_xml_pptx::editor::command_applies(
+                    &edit.session,
+                    self.active as u32,
+                    &ids,
+                    item.id,
+                );
+            }
+        }
+        // Table Layout > Alignment: the button for where the caret's cell sits its text is pressed.
+        {
+            use nitro_xml_pptx::edit::table::CellAnchor;
+            let anchor = self.caret_cell_anchor();
+            toggles.push(("tablelayout.anchor-top", anchor == Some(CellAnchor::Top)));
+            toggles.push((
+                "tablelayout.anchor-middle",
+                anchor == Some(CellAnchor::Middle),
+            ));
+            toggles.push((
+                "tablelayout.anchor-bottom",
+                anchor == Some(CellAnchor::Bottom),
+            ));
+        }
+        let strip = command_ribbon_pressed("Presentation", &items, &toggles);
         // The selected shapes' shared font name and size (points) ride the same chrome refresh as the
         // toggles; the ribbon's boxes read them. Absent for no text, an inherited value or a mixed selection.
-        let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
         let (face, pt) =
             nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
+        // A theme font reference (`+mj-lt`, `+mn-lt`) shows as the theme's face, as PowerPoint's box does; the
+        // reference rides along (`data-pfontref`) so the Font list marks its Theme Fonts entry (#1245).
+        let (face, face_ref) = match face {
+            Some(f) if f.trim().starts_with('+') => (
+                self.pres.theme_reference_face(&f),
+                Some(f.trim().to_ascii_lowercase()),
+            ),
+            other => (other, None),
+        };
+        // The Line Spacing menu's check: the paragraphs the caret or selection touches while text is edited, else the
+        // whole shape.
+        let spacing = nitro_xml_pptx::editor::shape_line_spacing_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            paragraphs,
+        );
+        // The Character Spacing menu's check (points, 0 is Normal): the caret's run or the selected text while text is
+        // edited, else the whole shape. Blank when the runs differ or there is no text.
+        let char_spacing = nitro_xml_pptx::editor::shape_char_spacing_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            self.touched_text_range(),
+        );
+        // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
+        let hidden_list = hidden
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         // The deck's theme colours for the colour grid, as ten `RRGGBB` values (Background 1 .. Accent 6).
         let theme = self
             .pres
@@ -1645,14 +2804,48 @@ impl PptxState {
         let names: Vec<&str> = host.layouts().iter().map(|l| l.name.as_str()).collect();
         let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let current = host.layout_index_of(self.active as u32);
+        // A table (or a cell of one) is selected: the ribbon offers its Table Layout tab.
+        let table = if host_ids.first().is_some_and(|id| {
+            host.slide(self.active as u32)
+                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ == "table"))
+        }) {
+            "1"
+        } else {
+            ""
+        };
+        // Something other than a table is selected: the ribbon offers its Shape Format tab (a table has Table Layout).
+        let shape_format = if host_ids.iter().any(|id| {
+            host.slide(self.active as u32)
+                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ != "table"))
+        }) {
+            "1"
+        } else {
+            ""
+        };
+        let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
+        let fmt_deg = |v: Option<f64>| {
+            v.map(|n| ((n * 100.0).round() / 100.0).to_string())
+                .unwrap_or_default()
+        };
+        // The columns and rows of the merged cell the caret is in (`<columns>x<rows>`), where Split Cells starts from.
+        let span = split_span
+            .map(|(cols, rows)| format!("{cols}x{rows}"))
+            .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
+            spacing.map(|s| s.to_string()).unwrap_or_default(),
+            char_spacing.map(|s| s.to_string()).unwrap_or_default(),
+            hidden_list,
             esc(&theme),
             current.map(|i| i.to_string()).unwrap_or_default(),
             esc(current.map(|i| names[i]).unwrap_or("")),
-            esc(&layouts)
+            esc(&layouts),
+            fmt_in(size.height_in),
+            fmt_in(size.width_in),
+            fmt_deg(size.rotation),
+            esc(face_ref.as_deref().unwrap_or(""))
         )
     }
 }
@@ -1664,7 +2857,9 @@ const LINE_BREAK: char = '\u{b}';
 /// same way. A field is one `U+FFFC` whatever its cached or painted text, so a caret never lands
 /// inside it. Text already edited carries its `U+000B` and is returned as it is.
 fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
-    if el.text_segments.iter().any(|s| s.field.is_some()) {
+    // The caret's text: what the painted spans hold. The shape's stored `text` also spells out the bullet markers the
+    // list style draws ("• " in front of each line), which the caret never counts, so it is not the caret's text.
+    if !el.text_segments.is_empty() {
         return nitro_xml_pptx::edit::shapes::flat_text_of(&el.text_segments);
     }
     if let Some(text) = el.text.as_deref() {
@@ -1702,16 +2897,335 @@ fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
 impl PptxState {
     /// Return the flat text of a shape on the current active slide.
     pub(crate) fn shape_text_on_slide(&self, slide: u32, shape_id: &str) -> Option<String> {
-        self.edit
+        let slide = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slide(slide).ok())?;
+        if let Some((table, row, col)) = split_cell_id(shape_id) {
+            return slide
+                .elements
+                .iter()
+                .find(|e| e.id == table)?
+                .table
+                .as_ref()?
+                .rows
+                .get(row)?
+                .cells
+                .get(col)
+                .map(|c| c.text.clone());
+        }
+        slide
+            .elements
+            .iter()
+            .find(|e| e.id == shape_id)
+            .map(shape_plain)
+    }
+
+    /// Text editing ended: a caret in a table cell goes, so the table is selected as a whole and no key reaches a cell.
+    pub(crate) fn drop_cell_caret(&mut self) {
+        if self
+            .text_caret
+            .as_ref()
+            .is_some_and(|tc| split_cell_id(&tc.shape_id).is_some())
+        {
+            self.text_caret = None;
+            self.typing = None;
+        }
+    }
+
+    /// The `(row, column)` of the cell the text caret is in, when the selected element is a table and the caret is in one
+    /// of its cells.
+    fn caret_cell_of_selected_table(&self) -> Option<(u32, u32)> {
+        let table = self.selected_table()?;
+        let caret = self.text_caret.as_ref()?;
+        let (t, row, col) = split_cell_id(&caret.shape_id)?;
+        if t != table.id {
+            return None;
+        }
+        Some((u32::try_from(row).ok()?, u32::try_from(col).ok()?))
+    }
+
+    /// The cell range, while it is in the table that is selected (a range in another table, or with no table selected, is
+    /// stale and names nothing).
+    fn selected_cell_range(&self) -> Option<&crate::pptx::PptxCellRange> {
+        let table = self.selected_table()?;
+        self.cell_range.as_ref().filter(|r| r.table == table.id)
+    }
+
+    /// The loader's cell range (`<table id>:<row>:<col>:<row>:<col>`, painted ids and 0-based), or none for an empty
+    /// argument. A range outside the table is refused.
+    pub(crate) fn set_cell_range(&mut self, arg: &str) -> Result<(), String> {
+        if arg.is_empty() {
+            self.cell_range = None;
+            return Ok(());
+        }
+        let bad =
+            || format!("pptx-cell-range: expected <table>:<row>:<col>:<row>:<col>, got {arg}");
+        let mut parts = arg.rsplitn(5, ':');
+        let mut next = || -> Result<usize, String> {
+            parts
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+                .ok_or_else(bad)
+        };
+        let (c1, r1, c0, r0) = (next()?, next()?, next()?, next()?);
+        let painted = parts.next().ok_or_else(bad)?;
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index as usize)
+            .unwrap_or(self.active);
+        let table = self.host_shape_id(slide, painted);
+        let (rows, cols) = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slide(slide as u32).ok())
+            .and_then(|s| {
+                s.elements
+                    .iter()
+                    .find(|e| e.id == table && e.type_ == "table")
+            })
+            .and_then(|e| e.table.as_ref())
+            .map(|t| (t.rows.len(), t.column_widths.len()))
+            .ok_or_else(|| format!("table_not_table: {painted} is not a table of the slide"))?;
+        if r0.max(r1) >= rows || c0.max(c1) >= cols {
+            return Err(format!(
+                "table_cell_range: the table has no cell at row {}, column {}",
+                r0.max(r1) + 1,
+                c0.max(c1) + 1
+            ));
+        }
+        self.cell_range = Some(crate::pptx::PptxCellRange {
+            table,
+            from: (r0, c0),
+            to: (r1, c1),
+        });
+        Ok(())
+    }
+
+    /// The selected table's cell the caret is in, with the number of columns and rows a merge makes it span, when the
+    /// cell is the one a merge is anchored in. What the Split Cells button needs and the dialog starts from.
+    fn caret_merge_span(&self) -> Option<(u32, u32)> {
+        let table = self.selected_table()?;
+        let (row, col) = self.caret_cell_of_selected_table()?;
+        let cell = nitro_xml_pptx::edit::cell_format::cell_ref(table, row, col)?;
+        (!cell.is_covered() && (cell.grid_span > 1 || cell.row_span > 1))
+            .then(|| (cell.grid_span.max(1), cell.row_span.max(1)))
+    }
+
+    /// Where the text of the cell the caret is in sits (the top when the file names none), for the alignment buttons.
+    fn caret_cell_anchor(&self) -> Option<nitro_xml_pptx::edit::table::CellAnchor> {
+        let table = self.selected_table()?;
+        let (row, col) = self.caret_cell_of_selected_table()?;
+        let cell = nitro_xml_pptx::edit::cell_format::cell_ref(table, row, col)?;
+        Some(
+            cell.anchor
+                .unwrap_or(nitro_xml_pptx::edit::table::CellAnchor::Top),
+        )
+    }
+
+    /// The selected element when it is a table.
+    fn selected_table(&self) -> Option<&nitro_xml_pptx::edit::host::EditableElement> {
+        let edit = self.edit.as_ref()?;
+        // The pointer press selects the table before the editor's own selection follows, so the viewer's selection leads.
+        // A table inserted this session has a session id that differs from the painted one (#1287).
+        let id = self.selected_session_ids().into_iter().next()?;
+        edit.session
+            .host
+            .slide(self.active as u32)
+            .ok()?
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.type_ == "table")
+    }
+
+    /// Tab (`back` false) or Shift+Tab in a table: the caret goes to the next (previous) cell in reading order,
+    /// skipping the cells a merge covers, and Tab past the last cell adds a row after it, copying the last row's cell
+    /// properties and height, as one undo step. Shift+Tab in the first cell stays there. Returns `[cell id, length of
+    /// its text]` with the cell id as the viewer names it, so the viewer selects the whole text of the cell.
+    pub(crate) fn move_cell(&mut self, back: bool) -> Result<serde_json::Value, String> {
+        self.typing = None;
+        self.sync_editor_selection();
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index)
+            .ok_or_else(|| "no edit session".to_string())?;
+        let in_cell = self
+            .text_caret
+            .as_ref()
+            .and_then(|tc| split_cell_id(&tc.shape_id).map(|(t, r, c)| (t.to_owned(), r, c)));
+        let (table_id, here) = match in_cell {
+            Some((table, row, col)) => (table, Some((row, col))),
+            None => {
+                let selected = self
+                    .edit
+                    .as_ref()
+                    .and_then(|e| e.selection.primary_id())
+                    .map(str::to_owned)
+                    .ok_or_else(|| "table_not_table: no table is selected".to_string())?;
+                (selected, None)
+            }
+        };
+        // Which cells exist and which a merge covers (they are not stops).
+        let covered: Vec<Vec<bool>> = self
+            .edit
             .as_ref()
             .and_then(|e| e.session.host.slide(slide).ok())
-            .and_then(|s| s.elements.iter().find(|e| e.id == shape_id))
-            .map(shape_plain)
+            .and_then(|s| {
+                s.elements
+                    .iter()
+                    .find(|e| e.id == table_id && e.type_ == "table")
+            })
+            .and_then(|e| e.table.as_ref())
+            .map(|t| {
+                t.rows
+                    .iter()
+                    .map(|r| r.cells.iter().map(|c| c.h_merge || c.v_merge).collect())
+                    .collect()
+            })
+            .ok_or_else(|| "table_not_table: the selection is not a table".to_string())?;
+        let stops: Vec<(usize, usize)> = covered
+            .iter()
+            .enumerate()
+            .flat_map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, covered)| !**covered)
+                    .map(move |(c, _)| (r, c))
+            })
+            .collect();
+        let first = stops
+            .first()
+            .copied()
+            .ok_or_else(|| "table_cell_range: the table has no cells".to_string())?;
+        let at = here.and_then(|h| stops.iter().position(|s| *s == h));
+        let (target, added) = match (at, back) {
+            (None, _) => (first, false),
+            (Some(i), true) => (stops[i.saturating_sub(1)], false),
+            (Some(i), false) => match stops.get(i + 1) {
+                Some(next) => (*next, false),
+                None => ((covered.len(), 0), true),
+            },
+        };
+        let before = here.map_or(
+            crate::pptx::PptxTextCaret {
+                shape_id: cell_id(&table_id, first.0, first.1),
+                offset: 0,
+            },
+            |(r, c)| crate::pptx::PptxTextCaret {
+                shape_id: cell_id(&table_id, r, c),
+                offset: self.text_caret.as_ref().map_or(0, |tc| tc.offset),
+            },
+        );
+        if added {
+            let spec = serde_json::json!({
+                "command": "insertSlideTableRow",
+                "slideIndex": slide,
+                "elementId": table_id,
+                "row": covered.len() - 1,
+                "position": "below",
+                "copyRow": true,
+            });
+            self.apply_raw_edit(&spec.to_string())?;
+        }
+        let cell = cell_id(&table_id, target.0, target.1);
+        let len = self
+            .shape_text_on_slide(slide, &cell)
+            .ok_or_else(|| format!("table_cell_range: the table has no cell {cell}"))?
+            .chars()
+            .count();
+        let after = crate::pptx::PptxTextCaret {
+            shape_id: cell.clone(),
+            offset: len,
+        };
+        if added {
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
+        Ok(serde_json::json!([
+            self.painted_shape_id(slide as usize, &cell),
+            len
+        ]))
+    }
+
+    /// Replace the whole text of a shape, or of a table cell (`<table>#<row>,<col>`), as one edit.
+    fn write_text(&mut self, slide: u32, id: &str, text: &str) -> Result<(), String> {
+        let spec = match split_cell_id(id) {
+            Some((table, row, col)) => serde_json::json!({
+                "command": "setSlideCellText",
+                "slideIndex": slide,
+                "elementId": table,
+                "row": row,
+                "col": col,
+                "text": text,
+            }),
+            None => serde_json::json!({
+                "command": "setShapeText",
+                "slideIndex": slide,
+                "elementId": id,
+                "text": text,
+            }),
+        };
+        self.apply_raw_edit(&spec.to_string())?;
+        Ok(())
+    }
+
+    /// Record the caret of a table cell edit that just landed (`before` it, `after` it) for Undo and Redo. An edit
+    /// that folded into the previous undo step moves that step's `after` instead.
+    fn mark_cell_edit(
+        &mut self,
+        before: crate::pptx::PptxTextCaret,
+        after: crate::pptx::PptxTextCaret,
+        folded: bool,
+    ) {
+        let done_len = self.done_len().unwrap_or(0);
+        self.cell_redo.clear();
+        self.cell_marks.retain(|m| m.done_len <= done_len);
+        match self.cell_marks.last_mut() {
+            Some(last) if folded && last.done_len == done_len => last.after = after,
+            _ => self.cell_marks.push(CellMark {
+                done_len,
+                before,
+                after,
+            }),
+        }
+    }
+
+    /// After Undo or Redo: the caret goes where it was before the undone cell edit, or where the redone one left it.
+    fn restore_cell_caret(&mut self) {
+        let now = self.done_len().unwrap_or(0);
+        let mut caret = None;
+        while self.cell_marks.last().is_some_and(|m| m.done_len > now) {
+            if let Some(m) = self.cell_marks.pop() {
+                caret = Some(m.before.clone());
+                self.cell_redo.push(m);
+            }
+        }
+        while self.cell_redo.last().is_some_and(|m| m.done_len <= now) {
+            if let Some(m) = self.cell_redo.pop() {
+                caret = Some(m.after.clone());
+                self.cell_marks.push(m);
+            }
+        }
+        if let Some(caret) = caret {
+            self.text_caret = Some(caret);
+        }
     }
 
     /// Set or update the pptx text caret, clamped to the shape text length.
     /// Returns `[shape_id, clamped_offset]` as a JSON value.
     pub(crate) fn set_text_caret(&mut self, shape_id: &str, offset: usize) -> serde_json::Value {
+        self.set_text_caret_reporting(shape_id, offset).0
+    }
+
+    /// [`Self::set_text_caret`], and whether the move dropped a character format held for the next typed text (the
+    /// ribbon's Bold must then let go, so the caller sends the chrome again).
+    pub(crate) fn set_text_caret_reporting(
+        &mut self,
+        shape_id: &str,
+        offset: usize,
+    ) -> (serde_json::Value, bool) {
         let slide = self
             .edit
             .as_ref()
@@ -1722,11 +3236,23 @@ impl PptxState {
         let host = self.host_shape_id(slide as usize, shape_id);
         let text = self.shape_text_on_slide(slide, &host).unwrap_or_default();
         let clamped = offset.min(text.chars().count());
+        let dropped = self
+            .edit
+            .as_mut()
+            .is_some_and(|e| e.commands.caret_moved_to(&host, clamped));
+        // A selection the loader reported stays valid only while the caret is at one of its ends.
+        if self
+            .ribbon_selection
+            .as_ref()
+            .is_some_and(|s| s.shape_id != host || (s.from != clamped && s.to != clamped))
+        {
+            self.ribbon_selection = None;
+        }
         self.text_caret = Some(crate::pptx::PptxTextCaret {
             shape_id: host,
             offset: clamped,
         });
-        serde_json::json!([shape_id, clamped])
+        (serde_json::json!([shape_id, clamped]), dropped)
     }
 
     /// Delete the character range `[from, to)` within a shape's text.
@@ -1752,17 +3278,19 @@ impl PptxState {
         let from = off1.min(off2).min(cps.len());
         let to = off1.max(off2).min(cps.len());
         let new_text: String = cps[..from].iter().chain(&cps[to..]).collect();
-        let spec = serde_json::json!({
-            "command": "setShapeText",
-            "slideIndex": slide,
-            "elementId": shape_id,
-            "text": new_text,
-        });
-        self.apply_raw_edit(&spec.to_string())?;
-        self.text_caret = Some(crate::pptx::PptxTextCaret {
+        self.write_text(slide, shape_id, &new_text)?;
+        let after = crate::pptx::PptxTextCaret {
             shape_id: shape_id.to_owned(),
             offset: from,
-        });
+        };
+        if split_cell_id(shape_id).is_some() {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: shape_id.to_owned(),
+                offset: to,
+            };
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
         Ok(serde_json::json!([painted, from]))
     }
 }
@@ -1801,6 +3329,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn catches_turning_on_editing_parsing_the_whole_deck_at_once() {
+        // Catches: ensure_edit parsing every slide of a long deck in one go right after the first paint, which
+        // stopped the worker for seconds (#1399). warm_edit parses it in slices, the open slide's neighbours
+        // first, and the editor it leads to is the same as the one built in one go.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_50.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("viewer open");
+        let n = state.pres.slide_count();
+        assert!(n > 10, "need a deck longer than a slice");
+        state.active = 20;
+        // One slide per slice: the active slide, then the one after, then the one before.
+        assert!(state.warm_edit(|| true) >= 0);
+        for (i, want) in [(20, true), (21, false), (19, false)] {
+            assert_eq!(state.pres.slide_if_loaded(i).is_some(), want, "slide {i}");
+        }
+        assert!(state.warm_edit(|| true) >= 0);
+        assert!(state.warm_edit(|| true) >= 0);
+        assert!(
+            state.pres.slide_if_loaded(21).is_some() && state.pres.slide_if_loaded(19).is_some()
+        );
+        let mut slices = 3;
+        while state.warm_edit(|| true) != -1 {
+            slices += 1;
+            assert!(slices <= n + 1, "warm_edit never finished");
+        }
+        assert!(state.pres.all_slides_loaded());
+        state.ensure_edit(bytes.as_ref()).expect("ensure_edit");
+        let mut whole = PptxState::open(Arc::clone(&bytes)).expect("viewer open");
+        whole.ensure_edit(bytes.as_ref()).expect("ensure_edit");
+        let (a, b) = (state.edit.as_ref().unwrap(), whole.edit.as_ref().unwrap());
+        assert_eq!(a.slide_count(), b.slide_count());
+        for i in 0..n as u32 {
+            assert_eq!(
+                format!("{:?}", a.session.host.slide(i).expect("slide").elements),
+                format!("{:?}", b.session.host.slide(i).expect("slide").elements),
+                "slide {i} differs from the one-go editor"
+            );
+        }
+        assert_eq!(
+            state.warm_edit(|| false),
+            -1,
+            "nothing left once editing is on"
+        );
+    }
+
     fn deck_state() -> (PptxState, &'static str) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
         let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
@@ -1816,7 +3391,7 @@ mod tests {
     fn type_str(state: &mut PptxState, keys: &[&str]) {
         for k in keys {
             assert!(
-                state.type_key(k, false, false, false).expect("type"),
+                state.type_key(k, false, false, false, false).expect("type"),
                 "key {k} handled"
             );
         }
@@ -1856,6 +3431,66 @@ mod tests {
             "the caret must be on the title, not on {}",
             caret.shape_id
         );
+    }
+
+    #[test]
+    fn catches_bullet_marker_counted_in_the_caret_text_after_toggling_bullets() {
+        // Catches: the flat text the caret and typing use spelling out the list marker the Bullets toggle drew ("• "),
+        // so Home / End / word nav / find land one or two code points off in a bulleted shape and typed text is spliced
+        // inside the marker; the offsets must be the ones range.rs counts (a marker is zero width).
+        let (mut state, shape_id) = deck_state();
+        type_str(
+            &mut state,
+            &[
+                "Enter", "S", "e", "c", "o", "n", "d", " ", "w", "o", "r", "d",
+            ],
+        );
+        state.dispatch_chrome("home.bullets").expect("bullets");
+        let el = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            let slide = edit.session.host.slide(0).expect("slide");
+            slide
+                .elements
+                .iter()
+                .find(|e| e.id == shape_id)
+                .expect("shape")
+                .clone()
+        };
+        let markers = el(&state)
+            .text_segments
+            .iter()
+            .filter(|s| s.is_list_marker)
+            .count();
+        assert_eq!(markers, 2, "one marker segment per paragraph");
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        assert_eq!(
+            text, "Nitro XML\nSecond word",
+            "no marker in the caret text"
+        );
+        assert_eq!(
+            text.chars().count(),
+            nitro_xml_pptx::edit::range::text_len(&el(&state)),
+            "the caret text and range.rs count the same code points"
+        );
+        // Home in the second paragraph is offset 10; a character typed there is the paragraph's first.
+        let t = type_at(&mut state, shape_id, 10, &["X"]);
+        assert_eq!(t, "Nitro XML\nXSecond word");
+        let el = el(&state);
+        assert_eq!(
+            el.text_segments.iter().filter(|s| s.is_list_marker).count(),
+            2,
+            "typing keeps the list markers"
+        );
+        // Find reports the match in the caret's offsets.
+        let q = nitro_xml_pptx::edit::find::TextQuery {
+            query: "Second".into(),
+            match_case: true,
+            whole_word: false,
+        };
+        let edit = state.edit.as_ref().expect("edit");
+        let hits = nitro_xml_pptx::edit::find::find_text(&edit.session.host, &q);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].start, hits[0].end), (11, 17));
     }
 
     #[test]
@@ -2151,7 +3786,9 @@ mod tests {
         );
         assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(14));
         assert_eq!(done_len(&state), 1);
-        assert!(!state.type_key("Home", false, false, false).expect("Home"));
+        assert!(!state
+            .type_key("Home", false, false, false, false)
+            .expect("Home"));
     }
 
     #[test]
@@ -2168,12 +3805,12 @@ mod tests {
         };
         let x0 = x_of(&mut folded);
         assert!(folded
-            .type_key("ArrowRight*3", false, false, false)
+            .type_key("ArrowRight*3", false, false, false, false)
             .expect("folded"));
         folded.refresh_view(&bytes).expect("refresh");
         for _ in 0..3 {
             assert!(single
-                .type_key("ArrowRight", false, false, false)
+                .type_key("ArrowRight", false, false, false, false)
                 .expect("single"));
             single.refresh_view(&bytes).expect("refresh");
         }
@@ -2181,6 +3818,117 @@ mod tests {
         assert_eq!(a, b);
         assert!((a - (x0 + 24.0)).abs() < 0.01, "moved {} px", a - x0);
         assert_eq!(done_len(&folded), done_len(&single));
+    }
+
+    /// `(x, y, width, height, rotation)` of the deck's first shape as the painted view has it.
+    fn frame_of(state: &mut PptxState, id: &str) -> (f64, f64, f64, f64, f64) {
+        let slide = state.pres.slide(0).expect("slide");
+        let e = slide.elements.iter().find(|e| e.id == id).expect("shape");
+        (e.x, e.y, e.width, e.height, e.rotation.unwrap_or(0.0))
+    }
+
+    #[test]
+    fn catches_shift_arrow_resize_moving_the_corner_or_costing_more_than_one_undo_per_press() {
+        // Catches: Shift+Arrow resizing from the centre (top-left drifting), the step ignoring Ctrl, a folded
+        // `ArrowRight*3` aiming every press from the same view, a press taking more than one undo step, or the
+        // resize firing while text is edited (where Shift+Arrow extends the text selection).
+        let bytes: Arc<[u8]> = Arc::from(
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+            )
+            .expect("deck.pptx"),
+        );
+        let (mut state, id) = deck_state();
+        let (x, y, w, h, _) = frame_of(&mut state, id);
+        assert!(state
+            .type_key("ArrowRight", false, false, false, true)
+            .expect("grow"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id), (x, y, w + 8.0, h, 0.0));
+        assert_eq!(done_len(&state), 1);
+        assert!(state
+            .type_key("ArrowDown", true, false, false, true)
+            .expect("grow 1px"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id), (x, y, w + 8.0, h + 1.0, 0.0));
+        assert!(state
+            .type_key("ArrowLeft*3", false, false, false, true)
+            .expect("shrink x3"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(
+            frame_of(&mut state, id),
+            (x, y, w + 8.0 - 24.0, h + 1.0, 0.0)
+        );
+        assert_eq!(done_len(&state), 5, "one undo step per press");
+        let before = done_len(&state);
+        state.text_edit = true;
+        assert!(!state
+            .type_key("ArrowRight", false, false, false, true)
+            .expect("text edit"));
+        assert!(!state
+            .type_key("ArrowRight", false, false, true, false)
+            .expect("text edit"));
+        assert_eq!(done_len(&state), before);
+    }
+
+    #[test]
+    fn catches_alt_arrow_rotate_turning_the_wrong_way_or_taking_extra_undo_steps() {
+        // Catches: Alt+Right turning counter-clockwise (or Alt+Left clockwise), the angle not wrapping into
+        // 0..360, a press costing more than one undo step, or Alt with Up/Down rotating.
+        let bytes: Arc<[u8]> = Arc::from(
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+            )
+            .expect("deck.pptx"),
+        );
+        let (mut state, id) = deck_state();
+        assert!(state
+            .type_key("ArrowRight", false, false, true, false)
+            .expect("cw"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id).4, 15.0);
+        assert!(state
+            .type_key("ArrowLeft*2", false, false, true, false)
+            .expect("ccw x2"));
+        state.refresh_view(&bytes).expect("refresh");
+        assert_eq!(frame_of(&mut state, id).4, 345.0);
+        assert_eq!(done_len(&state), 3);
+        assert!(!state
+            .type_key("ArrowUp", false, false, true, false)
+            .expect("alt up"));
+        assert_eq!(done_len(&state), 3);
+    }
+
+    #[test]
+    fn catches_shape_commands_with_nothing_selected_acting_on_the_first_shape_or_staying_enabled() {
+        // Catches: Bold / Fill / Rotate with no selection silently landing on the slide's first shape (the old
+        // fallback), or their ribbon buttons staying enabled so the click does nothing visible.
+        let (mut state, _) = deck_state();
+        state.selected_ids.clear();
+        state
+            .edit
+            .as_mut()
+            .expect("edit")
+            .select_elements(Vec::<String>::new());
+        for id in [
+            "home.bold",
+            "home.shape-fill",
+            "arrange.rotate-right",
+            "home.bring-to-front",
+        ] {
+            let err = state.dispatch_chrome(id).expect_err(id);
+            assert!(err.contains("no_selection"), "{id}: {err}");
+        }
+        assert_eq!(done_len(&state), 0);
+        let strip = state.ribbon_html();
+        for id in ["home.bold", "arrange.flip-horizontal"] {
+            let at = strip.find(&format!("data-g=\"{id}\"")).expect(id);
+            let tag_end = strip[at..].find('>').expect("tag end");
+            assert!(
+                strip[at..at + tag_end].contains("disabled"),
+                "{id} enabled: {strip}"
+            );
+        }
     }
 
     #[test]
@@ -2203,7 +3951,7 @@ mod tests {
         );
         assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(1));
         assert!(state
-            .type_key("Backspace", false, false, false)
+            .type_key("Backspace", false, false, false, false)
             .expect("bs"));
         state.refresh_view(&bytes).expect("refresh_view 2");
         assert_eq!(
@@ -2500,5 +4248,617 @@ mod tests {
             "the line break survives: {body}"
         );
         assert!(body.contains("<a:t>Q XML</a:t>") && body.contains("<a:t>Nitro</a:t>"));
+    }
+
+    fn table_rows(state: &PptxState, table: &str) -> usize {
+        let host = &state.edit.as_ref().expect("edit").session.host;
+        host.slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.id == table)
+            .and_then(|e| e.table.as_ref())
+            .expect("table")
+            .rows
+            .len()
+    }
+
+    #[test]
+    fn catches_undo_of_a_cell_edit_or_tab_row_losing_the_selected_cell() {
+        // Catches: Undo restoring a table cell's text or removing Tab's new row but leaving the caret on a cell that
+        // is gone (or on none), so the next key lands in the wrong cell or nowhere; and Redo not returning it.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let last = cell_id(&table, 1, 1);
+        state.set_text_caret(&last, 2);
+        type_str(&mut state, &["7"]);
+        assert_eq!(state.shape_text_on_slide(0, &last).as_deref(), Some("427"));
+        // Tab in the last cell: one more row, the caret in its first cell.
+        state.move_cell(false).expect("tab");
+        assert_eq!(table_rows(&state, &table), 3);
+        let new_cell = cell_id(&table, 2, 0);
+        assert_eq!(
+            state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
+            Some(new_cell.as_str())
+        );
+        state.dispatch_chrome("edit.undo").expect("undo row");
+        assert_eq!(table_rows(&state, &table), 2, "Undo leaves Tab's row");
+        let caret = state.text_caret.as_ref().expect("caret after undo");
+        assert_eq!(
+            (caret.shape_id.as_str(), caret.offset),
+            (last.as_str(), 3),
+            "Undo of the row did not put the caret back in the last cell"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo text");
+        assert_eq!(state.shape_text_on_slide(0, &last).as_deref(), Some("42"));
+        let caret = state.text_caret.as_ref().expect("caret after undo");
+        assert_eq!((caret.shape_id.as_str(), caret.offset), (last.as_str(), 2));
+        state.dispatch_chrome("edit.redo").expect("redo text");
+        assert_eq!(state.shape_text_on_slide(0, &last).as_deref(), Some("427"));
+        assert_eq!(
+            state.text_caret.as_ref().map(|c| c.offset),
+            Some(3),
+            "Redo did not return the caret"
+        );
+        state.dispatch_chrome("edit.redo").expect("redo row");
+        assert_eq!(table_rows(&state, &table), 3);
+        assert_eq!(
+            state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
+            Some(new_cell.as_str())
+        );
+    }
+
+    #[test]
+    fn catches_a_format_held_in_a_table_cell_missing_the_typed_text_or_taking_two_undo_steps() {
+        // Catches: Italic at the end of a cell's text being dropped because the cell's text path held no format (the typed
+        // text plain), reaching the "42" already there, or leaving two undo steps (the typing, then the format).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let cell = cell_id(&table, 1, 1);
+        state.set_text_caret(&cell, 2);
+        let before = done_len(&state);
+        state
+            .dispatch_chrome("home.italic@at:2:2")
+            .expect("italic at the end of 42");
+        assert_eq!(done_len(&state), before, "holding a format is no edit");
+        type_str(&mut state, &["7", "8"]);
+        assert_eq!(state.shape_text_on_slide(0, &cell).as_deref(), Some("4278"));
+        let formats = || {
+            state
+                .edit
+                .as_ref()
+                .expect("edit")
+                .session
+                .host
+                .slide(0)
+                .expect("slide")
+                .elements
+                .iter()
+                .find(|e| e.id == table)
+                .and_then(|e| e.table.as_ref())
+                .expect("table")
+                .rows[1]
+                .cells[1]
+                .formats
+                .iter()
+                .filter(|f| !f.opened)
+                .map(|f| (f.from, f.to, f.style.get("italic").and_then(Value::as_bool)))
+                .collect::<Vec<_>>()
+        };
+        let held = formats();
+        assert!(
+            !held.is_empty()
+                && held
+                    .iter()
+                    .all(|f| f.2 == Some(true) && f.0 >= 2 && f.1 <= 4),
+            "the held Italic is not exactly on the typed text: {held:?}"
+        );
+        assert_eq!(
+            done_len(&state),
+            before + 1,
+            "the typing and its format are not one undo step"
+        );
+    }
+
+    #[test]
+    fn catches_typing_on_a_table_with_no_cell_picked_editing_the_first_cell() {
+        // Catches: a key on a table selected as a whole (no cell clicked, or the cell left with Esc) silently editing
+        // cell (0,0), a cell the user never picked.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let first = cell_id(&table, 0, 0);
+        let before = state.shape_text_on_slide(0, &first);
+        for key in ["x", "Enter", "Backspace"] {
+            assert!(
+                !state
+                    .type_key(key, false, false, false, false)
+                    .expect("type"),
+                "key {key} was taken by a table with no cell picked"
+            );
+        }
+        assert_eq!(
+            state.shape_text_on_slide(0, &first),
+            before,
+            "keys on a table with no cell picked edited cell (0,0)"
+        );
+        // A cell caret that editing left (Esc) must not keep taking keys either.
+        let cell = cell_id(&table, 1, 0);
+        state.set_text_caret(&cell, 5);
+        state.drop_cell_caret();
+        assert!(!state
+            .type_key("y", false, false, false, false)
+            .expect("type"));
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha"),
+            "a key after the cell was left edited it"
+        );
+    }
+
+    #[test]
+    fn catches_enter_in_a_table_cell_replacing_the_cell_text_with_nothing() {
+        // Catches: Enter in a table cell writing the (unused, empty) text of the shape Enter path, so the cell is
+        // emptied instead of split into two paragraphs at the caret, and typing then lands in the wrong place.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let cell = cell_id(&table, 1, 0);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha")
+        );
+        state.set_text_caret(&cell, 2);
+        type_str(&mut state, &["Enter"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Al\npha"),
+            "Enter did not split the cell at the caret"
+        );
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(3));
+        type_str(&mut state, &["x"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Al\nxpha"),
+            "typing after Enter did not go into the second paragraph"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha"),
+            "one Undo did not restore the cell text"
+        );
+    }
+
+    /// poi-60810 slide 1: shape 1 is the body, with level-1 paragraphs (`<a:pPr lvl="1"/>`) and `buNone` ones.
+    fn bullets_state() -> (PptxState, Vec<u8>, &'static str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/real/pptx/poi-60810.pptx");
+        let original = std::fs::read(&path).expect("poi-60810.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let shape_id = "ppt/slides/slide1.xml-shape-1";
+        state.selected_ids = vec![shape_id.to_owned()];
+        (state, original, shape_id)
+    }
+
+    /// The body's `p:txBody` XML after a save.
+    fn saved_body(state: &PptxState, original: &[u8]) -> String {
+        let saved = state.save_bytes(original).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        let from = xml.find("Content Placeholder").expect("body shape");
+        let body = &xml[from..];
+        body[..body.find("</p:txBody>").expect("end")].to_owned()
+    }
+
+    /// The code-point offset where `needle` ends in the shape's text.
+    fn end_of(state: &PptxState, shape_id: &str, needle: &str) -> usize {
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        let at = text.find(needle).expect("needle");
+        text[..at + needle.len()].chars().count()
+    }
+
+    #[test]
+    fn catches_enter_in_a_level_one_line_making_a_level_zero_paragraph() {
+        // Catches: Enter inside or at the end of an indented line (#1223) creating the new paragraph at level 0 with
+        // no pPr, or shifting every later paragraph's pPr down one place.
+        let (mut state, original, shape_id) = bullets_state();
+        let before = saved_body(&state, &original);
+        assert_eq!(before.matches("lvl=\"1\"").count(), 3);
+        // End of "What we do and why we do it", then a second Enter in the middle of "Each stage".
+        let at = end_of(&state, shape_id, "What we do and why we do it");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter", "N", "e", "w"]);
+        let at = end_of(&state, shape_id, "Each ");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter"]);
+        let body = saved_body(&state, &original);
+        assert_eq!(
+            body.matches("lvl=\"1\"").count(),
+            5,
+            "both new paragraphs keep level 1: {body}"
+        );
+        assert!(
+            body.contains("<a:pPr lvl=\"1\"/><a:r>") && body.contains("<a:t>New</a:t>"),
+            "{body}"
+        );
+        assert_eq!(
+            body.matches("<a:buNone/>").count(),
+            before.matches("<a:buNone/>").count(),
+            "later paragraphs keep their own pPr: {body}"
+        );
+        // Enter after a bulletless `buNone` line copies that pPr too.
+        let at = end_of(&state, shape_id, "Purpose: ");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter"]);
+        let body = saved_body(&state, &original);
+        assert_eq!(
+            body.matches("<a:buNone/>").count(),
+            before.matches("<a:buNone/>").count() + 1,
+            "{body}"
+        );
+        assert_eq!(body.matches("lvl=\"1\"").count(), 5, "{body}");
+    }
+
+    #[test]
+    fn catches_shift_enter_splitting_the_paragraph_instead_of_inserting_a_line_break() {
+        // Catches: Shift+Enter (#1113) acting as Enter: a new paragraph (new bullet, spacing) instead of an `a:br`
+        // in the same paragraph, with the caret after the break so typing lands on the line it opens.
+        let (mut state, original, shape_id) = bullets_state();
+        let before = saved_body(&state, &original);
+        let at = end_of(&state, shape_id, "What we do and why we do it");
+        let flat_before = state.shape_text_on_slide(0, shape_id).expect("text");
+        state.set_text_caret(shape_id, at);
+        assert!(state
+            .type_key("Enter", false, false, false, true)
+            .expect("shift+enter"));
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(at + 1));
+        type_str(&mut state, &["Z"]);
+        let flat = state.shape_text_on_slide(0, shape_id).expect("text");
+        assert_eq!(
+            flat.chars().count(),
+            flat_before.chars().count() + 2,
+            "one break and one letter were added: {flat:?}"
+        );
+        assert_eq!(
+            flat.matches('\n').count(),
+            flat_before.matches('\n').count()
+        );
+        assert!(
+            flat.contains("What we do and why we do it\u{b}Z"),
+            "{flat:?}"
+        );
+        let body = saved_body(&state, &original);
+        assert_eq!(
+            body.matches("<a:br").count(),
+            before.matches("<a:br").count() + 1
+        );
+        assert_eq!(
+            body.matches("<a:p>").count() + body.matches("<a:p ").count(),
+            before.matches("<a:p>").count() + before.matches("<a:p ").count()
+        );
+    }
+
+    #[test]
+    fn catches_paste_of_several_lines_into_a_level_one_line_dropping_the_level() {
+        // Catches: a multi-line paste into an indented line (#1223) starting its later paragraphs at level 0.
+        let (mut state, original, shape_id) = bullets_state();
+        let at = end_of(&state, shape_id, "Each stage of the process");
+        state
+            .paste_text(Some((shape_id, at, None)), "one\ntwo\nthree")
+            .expect("paste");
+        let body = saved_body(&state, &original);
+        assert_eq!(body.matches("lvl=\"1\"").count(), 5, "{body}");
+    }
+
+    #[test]
+    fn catches_keys_with_nothing_selected_editing_the_first_shape() {
+        // Catches: typing, Enter and Delete with no shape selected (#1213 item 3, #1047) landing in the slide's first
+        // shape (its title) because the engine selected "the first shape" for them.
+        let (mut state, original, shape_id) = bullets_state();
+        state.selected_ids.clear();
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        let title = "ppt/slides/slide1.xml-shape-0";
+        let title_text = state.shape_text_on_slide(0, title).expect("title");
+        for key in ["End", "Enter", "x", "Backspace", "Delete"] {
+            assert!(
+                !state
+                    .type_key(key, false, false, false, false)
+                    .expect("key"),
+                "{key} must be left unhandled with nothing selected"
+            );
+        }
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some(text.as_str())
+        );
+        assert_eq!(
+            state.shape_text_on_slide(0, title).as_deref(),
+            Some(title_text.as_str())
+        );
+        assert_eq!(done_len(&state), 0);
+        assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    /// The title's text with a `b` under each bold letter and a `-` under each plain one (spaces stay spaces).
+    fn title_bold_mask(state: &PptxState) -> String {
+        title_mask(state, 'b', |s| s.bold)
+    }
+
+    /// The same for italics, `i` under each italic letter.
+    fn title_italic_mask(state: &PptxState) -> String {
+        title_mask(state, 'i', |s| s.italic)
+    }
+
+    fn title_mask(
+        state: &PptxState,
+        mark: char,
+        on: fn(&nitro_xml_pptx::edit::shapes::TextSegmentSnap) -> bool,
+    ) -> String {
+        let edit = state.edit.as_ref().expect("edit");
+        edit.session.host.slide(0).expect("slide").elements[0]
+            .text_segments
+            .iter()
+            .flat_map(|s| {
+                s.text
+                    .chars()
+                    .map(|c| match (c, on(s)) {
+                        (' ', _) => ' ',
+                        (_, true) => mark,
+                        (_, false) => '-',
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The deck's title is bold throughout; unbold "XML" so the next steps have a plain word at the end.
+    fn plain_title(state: &mut PptxState, shape_id: &str) {
+        assert_eq!(title_bold_mask(state), "bbbbb bbb", "the deck's title");
+        state.set_text_caret(shape_id, 7);
+        state.dispatch_chrome("home.bold@at:7:7").expect("unbold");
+        assert_eq!(title_bold_mask(state), "bbbbb ---");
+    }
+
+    fn italic_pressed(state: &PptxState) -> bool {
+        state
+            .ribbon_html()
+            .contains("data-g=\"home.italic\" aria-label=\"Italic\" aria-pressed=\"true\"")
+    }
+
+    #[test]
+    fn catches_format_painter_with_a_caret_painting_the_whole_shape_or_taking_two_undo_steps() {
+        // Catches: Ctrl+Shift+V with only a caret in a word (the loader sends `@at:7:7@text`) restyling the whole shape
+        // instead of the word, a copy from the caret reading another run, and the word paint needing more than one Ctrl+Z.
+        let (mut state, shape_id) = deck_state();
+        plain_title(&mut state, shape_id);
+        state.set_text_caret(shape_id, 2);
+        state
+            .dispatch_chrome("home.format-copy@at:2:2@text")
+            .expect("copy from the bold word");
+        let before = done_len(&state);
+        state.set_text_caret(shape_id, 7);
+        state
+            .dispatch_chrome("home.format-paste@at:7:7@text")
+            .expect("paint the word");
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb bbb",
+            "the plain word turned bold"
+        );
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+    }
+
+    #[test]
+    fn catches_ctrl_b_with_the_caret_inside_a_word_formatting_the_whole_shape() {
+        // Catches: Ctrl+B with only a caret (the loader sends `@at:3:3`) bolding the whole shape, or none of it, instead of
+        // the word the caret is in; the caret and the next toggle being lost with it.
+        let (mut state, shape_id) = deck_state();
+        let before = done_len(&state);
+        state.set_text_caret(shape_id, 7);
+        state.dispatch_chrome("home.bold@at:7:7").expect("unbold");
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb ---",
+            "only the word under the caret, which was bold, turns plain"
+        );
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        state.set_text_caret(shape_id, 3);
+        state.dispatch_chrome("home.bold@at:3:3").expect("unbold");
+        assert_eq!(title_bold_mask(&state), "----- ---");
+        state.dispatch_chrome("home.bold@at:7:7").expect("bold");
+        assert_eq!(title_bold_mask(&state), "----- bbb");
+        // It reaches the file.
+        let original = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+        )
+        .expect("deck.pptx");
+        let saved = state.save_bytes(&original).expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let mut state_again = deck_state().0;
+        state_again.edit = Some(again);
+        assert_eq!(title_bold_mask(&state_again), "----- bbb");
+    }
+
+    #[test]
+    fn catches_ctrl_b_at_a_word_edge_not_bolding_the_typed_text_or_taking_two_undo_steps() {
+        // Catches: Ctrl+B at the end of a word (no word to format) doing nothing for the text typed next, bolding the
+        // text already there, adding an undo step of its own, or typing with it needing two Ctrl+Z; and the ribbon's Bold not
+        // reading the held format.
+        let (mut state, shape_id) = deck_state();
+        plain_title(&mut state, shape_id);
+        state.set_text_caret(shape_id, 9);
+        let edits = done_len(&state);
+        state.dispatch_chrome("home.bold@at:9:9").expect("bold");
+        assert_eq!(done_len(&state), edits, "a held format is no edit");
+        assert_eq!(title_bold_mask(&state), "bbbbb ---");
+        type_str(&mut state, &["a", "b"]);
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb ---bb",
+            "only the typed text is bold"
+        );
+        assert_eq!(
+            done_len(&state),
+            edits + 1,
+            "the typing and its format are one undo step"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(title_bold_mask(&state), "bbbbb ---");
+        // Held format "off" over bold text types plain text.
+        state.set_text_caret(shape_id, 5);
+        state
+            .dispatch_chrome("home.bold@at:5:5")
+            .expect("hold plain");
+        type_str(&mut state, &["z"]);
+        assert_eq!(
+            title_bold_mask(&state),
+            "bbbbb- ---",
+            "typed text at the end of a bold word follows the held format, not the word"
+        );
+    }
+
+    #[test]
+    fn catches_text_typed_with_a_held_format_reaching_the_file_plain() {
+        // Catches: the held bold of Ctrl+B at the end of a paragraph being on the typed run in the edit model but not in
+        // the saved `a:rPr`, so the file (and a reopened deck) shows the typed text plain.
+        let (mut state, original, shape_id) = bullets_state();
+        let end = end_of(&state, shape_id, "process for HRBPs");
+        state.set_text_caret(shape_id, end);
+        state
+            .dispatch_chrome(&format!("home.bold@at:{end}:{end}"))
+            .expect("hold bold");
+        type_str(&mut state, &["X", "Y"]);
+        let model: Vec<(String, bool)> = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements[1]
+            .text_segments
+            .iter()
+            .filter(|s| s.text == "X" || s.text == "Y")
+            .map(|s| (s.text.clone(), s.bold))
+            .collect();
+        assert_eq!(
+            model,
+            [("X".to_owned(), true), ("Y".to_owned(), true)],
+            "model"
+        );
+        let body = saved_body(&state, &original);
+        let typed = body.find("<a:t>X</a:t>").expect("typed X is saved");
+        let run_start = body[..typed].rfind("<a:r>").expect("its run");
+        assert!(
+            body[run_start..typed].contains(" b=\"1\""),
+            "typed X is bold in the file: {}",
+            &body[run_start..typed]
+        );
+        let typed = body.find("<a:t>Y</a:t>").expect("typed Y is saved");
+        let run_start = body[..typed].rfind("<a:r>").expect("its run");
+        assert!(
+            body[run_start..typed].contains(" b=\"1\""),
+            "typed Y is bold in the file"
+        );
+    }
+
+    #[test]
+    fn catches_a_held_format_surviving_a_caret_move() {
+        // Catches: the format held for the next typed text still applying (and Italic still pressed) after the caret moved
+        // away and back, instead of being dropped as PowerPoint drops it.
+        let (mut state, shape_id) = deck_state();
+        state.set_text_caret(shape_id, 9);
+        state.dispatch_chrome("home.italic@at:9:9").expect("italic");
+        assert!(italic_pressed(&state), "Italic reads the held format");
+        let (_, released) = state.set_text_caret_reporting(shape_id, 9);
+        assert!(
+            !released,
+            "the same caret position (a re-sync) keeps what is held"
+        );
+        assert!(italic_pressed(&state));
+        let (_, released) = state.set_text_caret_reporting(shape_id, 8);
+        assert!(released, "the move reports that it dropped the format");
+        assert!(!italic_pressed(&state), "Italic lets go");
+        state.set_text_caret(shape_id, 9);
+        type_str(&mut state, &["q"]);
+        assert_eq!(
+            title_italic_mask(&state),
+            "----- ----",
+            "text typed after the caret came back is plain"
+        );
     }
 }

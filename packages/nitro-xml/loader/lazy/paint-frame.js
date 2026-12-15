@@ -42,7 +42,7 @@ export async function paintFrame(doc, frame) {
       doc._canvas && doc._canvas.getContext ? doc._canvas.getContext("2d") : null;
     const resolve = (id) => (strings && strings[id]) || "";
     if (doc._chromeEl && (frame.h || frame.hf)) {
-      applyChromePatch(doc._chromeEl, { h: frame.h, hf: frame.hf });
+      applyChromePatch(doc._chromeEl, { h: frame.h, hf: frame.hf, answerOrder: frame.answerOrder });
     } else if (frame.h && doc.onChrome) doc.onChrome(frame.h);
     // Empty commands mean the layout is not ready (measures still in flight). Wiping the
     // root here blanks the page and hides the caret; keep the last good frame.

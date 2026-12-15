@@ -61,7 +61,7 @@ export async function attach(el) {
       el._eA = null;
       await el._dT.rebase(true);
       await el._dirtyFrame?.(true, el._nxRepairNeedsSave);
-      el._dy = false;
+      el._dy = el._dT.dirty;
       if (el._nxRepairNeedsSave) el._dT.force();
     }
     return;
@@ -81,7 +81,7 @@ export async function attach(el) {
   for (const e of ["keydown", "paste", "cut"]) el.addEventListener(e, (ev) => armEdit(el, ev), true);
   el._dirtyDoc = el.document;
   await el._dT.rebase(true);
-  el._dy = false;
+  el._dy = el._dT.dirty;
   // A repaired file is changed: saving writes the repaired package (see lazy/repair-event.js).
   if (el._nxRepairNeedsSave) el._dT.force();
 }

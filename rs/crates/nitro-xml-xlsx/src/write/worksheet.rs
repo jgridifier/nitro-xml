@@ -13,6 +13,7 @@ use crate::edit::shift::{
 };
 use crate::model::ActiveWorksheet;
 
+use super::cross_markup::SheetMarkup;
 use super::fragments::direct_child_xml;
 use super::shared_strings::SharedStringTable;
 use super::sheet_data::sheet_data_xml;
@@ -87,6 +88,10 @@ pub struct SheetWriteExtra<'a> {
     pub dynamic_used: &'a mut bool,
     /// Relationship id of a drawing part the writer just created for this sheet (Insert Chart).
     pub new_drawing_rid: Option<&'a str>,
+    /// Relationship id of the VML drawing a sheet got with its first note: it gets a `<legacyDrawing>`.
+    pub legacy_drawing_rid: Option<&'a str>,
+    /// The sheet's last note went and its VML drawing with it: the carried `<legacyDrawing>` is dropped.
+    pub drop_legacy_drawing: bool,
     /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
     pub cf_ops: &'a [CfOp],
     pub cf_first_dxf: usize,
@@ -96,15 +101,22 @@ pub struct SheetWriteExtra<'a> {
     pub tab_color: Option<Option<&'a str>>,
     /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
     pub renames: &'a [(String, String)],
+    /// Conditional formats and hyperlinks after the cut-pastes to another sheet: they replace the carried ones.
+    pub moved_markup: Option<&'a SheetMarkup>,
     /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
     /// relationship ids. `None` keeps the carried element.
     pub table_parts: Option<&'a [String]>,
+    /// Ignore Error edited this sheet's list this session: `<ignoredErrors>` is regenerated from it (and left out when
+    /// it is empty). `None` keeps the carried element, which follows row and column shifts.
+    pub ignored_errors: Option<&'a [crate::error_check::IgnoredError]>,
+    /// The Page Layout tab edited this sheet's print setup: its elements replace the carried ones. `None` keeps them.
+    pub page_layout: Option<&'a crate::page_layout::PageLayout>,
 }
 
 pub fn worksheet_xml(
     sheet: &ActiveWorksheet,
     tab_selected: bool,
-    style_count: usize,
+    xf_of: &[u32],
     strings: &mut SharedStringTable,
     source_xml: Option<&str>,
     extra: SheetWriteExtra<'_>,
@@ -118,16 +130,10 @@ pub fn worksheet_xml(
         .find(|(name, _)| name == "sheetFormatPr")
         .map(|(_, xml)| xml.as_str());
     generated.insert("sheetFormatPr", sheet_format_xml(sheet, source_format));
-    generated.insert("cols", cols_xml(sheet, style_count));
+    generated.insert("cols", cols_xml(sheet, xf_of));
     generated.insert(
         "sheetData",
-        sheet_data_xml(
-            strings,
-            style_count,
-            extra.dynamic_cm,
-            extra.dynamic_used,
-            sheet,
-        ),
+        sheet_data_xml(strings, xf_of, extra.dynamic_cm, extra.dynamic_used, sheet),
     );
     generated.insert("autoFilter", auto_filter_xml(sheet));
     generated.insert("mergeCells", merge_cells_xml(sheet));
@@ -151,12 +157,41 @@ pub fn worksheet_xml(
             grouped.insert("sheetPr".to_owned(), vec![xml]);
         }
     }
+    if let Some(layout) = extra.page_layout {
+        layout.rewrite(&mut grouped);
+    }
     if !extra.renames.is_empty() {
         if let Some(chunks) = grouped.get_mut("hyperlinks") {
             for chunk in chunks {
                 if let Some(next) = crate::edit::sheet_refs::rename_in_xml(chunk, extra.renames) {
                     *chunk = next;
                 }
+            }
+        }
+    }
+    if extra.drop_legacy_drawing {
+        grouped.remove("legacyDrawing");
+    }
+    let moves: Vec<_> = extra.shifts.iter().filter_map(|b| b.rect).collect();
+    if !moves.is_empty() {
+        if let Some(chunks) = grouped.get_mut("hyperlinks") {
+            for chunk in chunks {
+                *chunk = crate::edit::move_cells::rewrite_hyperlink_refs(chunk, &moves);
+            }
+        }
+    }
+    // The simulation of the moves already applied every shift to these, so they skip the shifts below.
+    let mut final_names: Vec<&str> = Vec::new();
+    if let Some(markup) = extra.moved_markup {
+        if let Some(cf) = &markup.conditional_formats {
+            grouped.insert("conditionalFormatting".to_owned(), cf.clone());
+            final_names.push("conditionalFormatting");
+        }
+        if let Some(links) = &markup.hyperlinks {
+            if links.is_empty() {
+                grouped.remove("hyperlinks");
+            } else {
+                grouped.insert("hyperlinks".to_owned(), vec![links.clone()]);
             }
         }
     }
@@ -172,12 +207,22 @@ pub fn worksheet_xml(
             if let Some(rid) = extra.new_drawing_rid {
                 body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }
+        } else if *name == "legacyDrawing" && !grouped.contains_key("legacyDrawing") {
+            if let Some(rid) = extra.legacy_drawing_rid {
+                body.push_str(&format!("<legacyDrawing r:id=\"{rid}\"/>"));
+            }
         } else if let (true, Some(rids)) = (*name == "tableParts", extra.table_parts) {
             body.push_str(&super::table_parts::table_parts_xml(rids));
         } else if let (true, Some(rules)) = (*name == "dataValidations", extra.validations) {
             body.push_str(&crate::edit::dv::validations_xml(rules));
+        } else if let (true, Some(list)) = (*name == "ignoredErrors", extra.ignored_errors) {
+            body.push_str(&crate::error_check::ignored_errors_xml(list));
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
+                if final_names.contains(name) {
+                    body.push_str(chunk);
+                    continue;
+                }
                 let kept = if extra.shifts.is_empty() || !chunk.contains("sqref") {
                     Some(chunk.clone())
                 } else {
@@ -210,14 +255,21 @@ pub fn worksheet_xml(
             }
         }
     }
-    Ok(format!(
-        "{XML_HEADER}<worksheet xmlns=\"{}\" xmlns:r=\"{}\" xmlns:mc=\"{}\" mc:Ignorable=\"x14ac xr xr2 xr3\" xmlns:x14ac=\"{}\" xmlns:xr=\"{}\" xmlns:xr2=\"{NS_XR2}\" xmlns:xr3=\"{NS_XR3}\">{body}</worksheet>",
-        ns::X,
-        ns::R,
-        ns::MC,
-        ns::X14AC,
-        ns::XR,
-    ))
+    // Carried children keep their source prefixes (`<x:pageMargins>` from a prefixed part).
+    let attrs = super::fragments::root_namespaces(
+        source_xml,
+        &[
+            ("", ns::X),
+            ("r", ns::R),
+            ("mc", ns::MC),
+            ("x14ac", ns::X14AC),
+            ("xr", ns::XR),
+            ("xr2", NS_XR2),
+            ("xr3", NS_XR3),
+        ],
+        &["x14ac", "xr", "xr2", "xr3"],
+    );
+    Ok(format!("{XML_HEADER}<worksheet{attrs}>{body}</worksheet>"))
 }
 
 /// `sheetPr` with its `tabColor` replaced (or dropped for `None`); other children stay as carried.

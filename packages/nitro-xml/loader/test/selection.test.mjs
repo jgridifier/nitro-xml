@@ -105,4 +105,11 @@ describe("getSelection() shape mapping", () => {
     // Catches: silently falling back to run 0 for out-of-range pptx offsets (#615).
     assert.throws(() => shapeOffsetToParaRunPos(10, [[9]], false), /out of range/);
   });
+
+  it("an offset in an empty paragraph maps to its start, and a mapping failure is a typed NitroError", () => {
+    // Catches: getSelection() throwing a bare Error once typing (Enter twice) made empty paragraphs the caret can sit in (#1254).
+    assert.deepEqual(shapeOffsetToParaRunPos(36, [[33], [1], [], []], true), { paragraph: 2, run: 0, offset: 0 });
+    assert.deepEqual(shapeOffsetToParaRunPos(37, [[33], [1], [], []], false), { paragraph: 3, run: 0, offset: 0 });
+    assert.throws(() => shapeOffsetToParaRunPos(99, [[9]], false), (e) => e.name === "NitroError" && e.code === "selection_unmapped");
+  });
 });

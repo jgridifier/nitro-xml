@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never published; 0.4.0 is the first release with these changes.
+The Breaking entries below shipped in **0.4.0** (0.3.0 was tagged but never published). Later entries ship in **0.5.0**; the root `CHANGELOG.md` lists what 0.5.0 adds.
 
 ### Breaking
 
@@ -24,6 +24,33 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
   release.
 
 ### Changed
+
+- **Excel Home > Conditional Formatting** (#1262). The flat list is Excel's menu: Highlight Cells Rules (Greater Than, Less
+  Than, Between, Equal To, Text that Contains, Duplicate Values, Unique Values), Top/Bottom Rules, Data Bars, Color Scales and
+  Icon Sets (galleries of preview tiles, drawn from the engine, with Icon Sets grouped Directional, Shapes, Indicators and
+  Ratings), then New Rule, Clear Rules (from Selected Cells, from Entire Sheet) and Manage Rules. Every submenu ends in More
+  Rules, which opens the New Formatting Rule dialog. Arrow keys, Right / Enter / Left / Esc and a hover delay with a diagonal
+  allowance drive it; a submenu that would leave the window opens to the left or higher up. The test ids of the presets are
+  unchanged (`ribbon-command-home.cf-bar-blue`, `cf-gt`, ...); the presets are now found inside their submenu. All twenty
+  icon sets can be applied (twelve new `home.cf-icons-*` ids). Left out because the engine cannot do them: A Date Occurring,
+  Solid Fill data bars, and Clear Rules from this Table or PivotTable. A rule the engine refuses from the New Rule dialog now
+  reaches `nitro-error` (it was dropped).
+  Shortcut: Alt+F1 inserts the embedded clustered column chart of the current region (`insert.chart-column`). F11 (a chart on
+  a new chart sheet) is not bound: the editor cannot add a chart sheet.
+
+- **Excel Home > Cells** (#1262). Format is a dropdown (Row Height, AutoFit Row Height, Column Width, AutoFit Column Width,
+  Default Width, Hide & Unhide, Rename Sheet, Move or Copy Sheet, Tab Color, Format Cells); Insert and Delete are split
+  buttons (the face acts on the selection, the menu lists Insert/Delete Cells, Sheet Rows, Sheet Columns and Sheet); Merge &
+  Center is a split button (Merge Across, Merge Cells, Unmerge Cells). The Sheets group is gone: Insert Sheet and Delete Sheet
+  live in those menus, so the ribbon test ids `ribbon-command-cells.insert-rows`, `cells.delete-rows`, `cells.insert-columns`,
+  `cells.delete-columns`, `sheet.insert` and `sheet.delete` now exist only while their menu is open (the buttons are
+  `ribbon-command-cells.insert`, `cells.delete`, `insert-options`, `delete-options`, `cells.format` and `merge-menu`). New chrome
+  ids `home.format-long-date`, `home.format-fraction`, `home.format-text`, `format.cells-font`; `format.hide-rows`,
+  `format.hide-columns`, `format.unhide-rows`, `format.unhide-columns` and `sheet.hide` now act, and the `format.row-height:<pt>`,
+  `format.column-width:<chars>`, `format.default-width:<chars>` answers size the selection. `applyEdit` gains `setHidden` and
+  `setDefaultColumnWidth`. Number formats with `*x` (Accounting) fill the cell, so the currency symbol sits at the left edge.
+  Shortcuts: Ctrl+9, Ctrl+Shift+9, Ctrl+0, Ctrl+Shift+0, Ctrl+Shift+&, Ctrl+Shift+_, Ctrl+Shift+F, Ctrl+Shift+P, Ctrl+Shift+U.
+  Firefox keeps Ctrl+Shift+P for a private window, which a page cannot cancel.
 
 - **Format Cells Border and Protection tabs** (#1059). `format.apply:` and `applyEdit` `formatCells` accept
   `border` (edges `top`, `bottom`, `left`, `right`, `insideHorizontal`, `insideVertical`, `diagonalUp`,

@@ -319,7 +319,7 @@ fn disjoint(ranges: Vec<CellRange>) -> Vec<CellRange> {
 }
 
 /// The sheet's rules with `cover` taken out of every one of them; a rule left with no cells goes.
-fn without(
+pub(super) fn without(
     rules: &[DataValidation],
     cover: &[CellRange],
 ) -> Result<Vec<DataValidation>, EditError> {
@@ -355,12 +355,32 @@ fn without(
     Ok(out)
 }
 
-fn commit(h: &mut XlsxHost, sheet: u32, rules: Vec<DataValidation>) -> Result<(), EditError> {
+pub(super) fn commit(
+    h: &mut XlsxHost,
+    sheet: u32,
+    rules: Vec<DataValidation>,
+) -> Result<(), EditError> {
     let id = h.sheet(sheet).map_err(refuse)?.sheet_id;
     h.sheet_mut(sheet).map_err(refuse)?.data_validations = rules;
     h.dv_authored.insert(id);
     h.dirty_sheets.insert(sheet);
     Ok(())
+}
+
+/// A paste: the cells of `dest` get exactly the rules in `copies` (ranges already placed on the sheet), and none
+/// of the rules that covered them before.
+pub(super) fn replace_validations(
+    h: &mut XlsxHost,
+    sheet: u32,
+    dest: &CellRange,
+    copies: Vec<DataValidation>,
+) -> Result<(), EditError> {
+    let mut rules = without(
+        &h.sheet(sheet).map_err(refuse)?.data_validations,
+        std::slice::from_ref(dest),
+    )?;
+    rules.extend(copies);
+    commit(h, sheet, rules)
 }
 
 /// `setDataValidation`: the cells of `sqref` get exactly `spec`.

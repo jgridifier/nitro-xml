@@ -2,10 +2,11 @@
 //! Find and Replace over a deck's shape text. Matching is on the flat text of each top-level shape
 //! (paragraphs joined by `\n`, the same offsets the text caret uses). A replacement edits the run
 //! segments in place: the new text takes the formatting of the first run the match touched, and the
-//! text around it keeps its own runs. Notes, tables and grouped shapes are not searched yet.
+//! text around it keeps its own runs. A slide's speaker notes are searched after its shapes (a hit whose shape id is
+//! [`NOTES_TARGET`]). Tables and grouped shapes are not searched yet.
 
 use super::host::{EditableElement, PptxHost};
-use super::shapes::{flat_text_of, remap_text_to_segments, stored_text_of, TextSegmentSnap};
+use super::shapes::{flat_text_of, remap_text_to_segments, summary_text_of, TextSegmentSnap};
 
 #[derive(Debug, Clone)]
 pub struct TextQuery {
@@ -29,6 +30,9 @@ pub struct TextHit {
 
 /// Where one replacement goes: a slide, a shape and the start offset of the match inside it.
 pub type MatchAt<'a> = (u32, &'a str, usize);
+
+/// The `shape_id` of a hit in a slide's speaker notes (no shape id starts with `#`).
+pub const NOTES_TARGET: &str = "#notes";
 
 fn fold(c: char, match_case: bool) -> char {
     if match_case {
@@ -69,14 +73,14 @@ pub fn find_in_text(text: &str, q: &TextQuery) -> Vec<(usize, usize)> {
     out
 }
 
+/// The text Find searches: the caret's flat text. The shape's stored `text` also spells out the list markers the
+/// list style draws ("• " before each line), which the caret never counts, so a match found in it would be selected
+/// one or two code points off; the segments hold what is painted as typed text (a list marker takes none).
 fn flat_text(el: &EditableElement) -> String {
-    if el.text_segments.iter().any(|s| s.field.is_some()) {
+    if !el.text_segments.is_empty() {
         return flat_text_of(&el.text_segments);
     }
-    match el.text.as_deref() {
-        Some(t) => t.to_owned(),
-        None => el.text_segments.iter().map(|s| s.text.as_str()).collect(),
-    }
+    el.text.clone().unwrap_or_default()
 }
 
 /// Every match in the deck, in document order (slide, shape, offset).
@@ -86,31 +90,46 @@ pub fn find_text(host: &PptxHost, q: &TextQuery) -> Vec<TextHit> {
         for (ei, el) in slide.elements.iter().enumerate() {
             let text = flat_text(el);
             for (start, end) in find_in_text(&text, q) {
-                let paragraph_start = text
-                    .chars()
-                    .take(start)
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .rposition(|c| *c == '\n')
-                    .map_or(0, |p| p + 1);
-                let context: String = text
-                    .chars()
-                    .skip(paragraph_start)
-                    .take_while(|c| *c != '\n')
-                    .take(160)
-                    .collect();
                 out.push(TextHit {
                     slide: si as u32,
                     element: ei as u32,
                     shape_id: el.id.clone(),
                     start,
                     end,
-                    context,
+                    context: paragraph_around(&text, start),
                 });
             }
         }
+        // The slide's speaker notes come after its shapes, as PowerPoint's Find walks a slide.
+        let notes = slide.notes.as_deref().unwrap_or_default();
+        for (start, end) in find_in_text(notes, q) {
+            out.push(TextHit {
+                slide: si as u32,
+                element: slide.elements.len() as u32,
+                shape_id: NOTES_TARGET.to_owned(),
+                start,
+                end,
+                context: paragraph_around(notes, start),
+            });
+        }
     }
     out
+}
+
+/// The paragraph of `text` holding code point `start`, for a result list.
+fn paragraph_around(text: &str, start: usize) -> String {
+    let paragraph_start = text
+        .chars()
+        .take(start)
+        .collect::<Vec<_>>()
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |p| p + 1);
+    text.chars()
+        .skip(paragraph_start)
+        .take_while(|c| *c != '\n')
+        .take(160)
+        .collect()
 }
 
 /// Replace `[s, e)` (code points of the flat text) by `with`, in the first run the range touches.
@@ -149,12 +168,13 @@ fn splice_segments(segs: &mut Vec<TextSegmentSnap>, s: usize, e: usize, with: &s
         j += 1;
     }
     segs[i0].text = format!("{head}{with}{tail}");
-    let keep = i0;
+    // Only the runs the match emptied go; an empty paragraph elsewhere keeps its one segment and with it its
+    // paragraph properties (a `a:buNone`), so the shape's summary still reads it as the file does (#1382).
     let mut idx = 0;
     segs.retain(|seg| {
         let k = idx;
         idx += 1;
-        k == keep || !seg.text.is_empty() || seg.is_paragraph_break
+        k <= i0 || k >= j || !seg.text.is_empty() || seg.is_paragraph_break
     });
     true
 }
@@ -208,16 +228,32 @@ pub fn replace_text(
             } else {
                 remap_text_to_segments(&next, &el.text_segments, el.text_style.as_ref())
             };
-            el.text = Some(if has_field {
-                stored_text_of(&el.text_segments)
-            } else {
-                next
-            });
+            el.text = Some(summary_text_of(&el.text_segments, &el.level_bullet_info));
             total += ranges.len();
             changed = true;
         }
         if changed {
             host.touch(si as u32)?;
+        }
+        if only.is_none_or(|(s, id, _)| s as usize == si && id == NOTES_TARGET) {
+            let notes = host.slides[si].notes.clone().unwrap_or_default();
+            let mut ranges = find_in_text(&notes, q);
+            if let Some((_, _, start)) = only {
+                ranges.retain(|r| r.0 == start);
+            }
+            if !ranges.is_empty() {
+                let chars: Vec<char> = notes.chars().collect();
+                let mut next = String::new();
+                let mut from = 0;
+                for &(s, e) in &ranges {
+                    next.extend(&chars[from..s]);
+                    next.push_str(with);
+                    from = e;
+                }
+                next.extend(&chars[from..]);
+                host.set_notes_text(si as u32, &next)?;
+                total += ranges.len();
+            }
         }
     }
     Ok(total)
@@ -260,5 +296,30 @@ mod tests {
         assert!(splice_segments(&mut s, 1, 3, "X"));
         let got: Vec<(&str, bool)> = s.iter().map(|x| (x.text.as_str(), x.bold)).collect();
         assert_eq!(got, [("aX", true), ("d", false)]);
+    }
+
+    #[test]
+    fn find_offsets_ignore_the_list_markers_the_stored_text_spells_out() {
+        // Catches: Find searching the shape's stored text, which spells out the drawn list markers ("• "), so the
+        // match range it selects is one or two code points to the right of the word.
+        let seg = |t: &str, marker: bool| TextSegmentSnap {
+            text: t.into(),
+            is_list_marker: marker,
+            ..TextSegmentSnap::default()
+        };
+        let mut el = EditableElement::blank("b", "shape");
+        el.text = Some("• one\n• two".into());
+        el.text_segments = vec![
+            seg("• ", true),
+            seg("one", false),
+            seg("\n", false),
+            seg("• ", true),
+            seg("two", false),
+        ];
+        assert_eq!(flat_text(&el), "one\ntwo");
+        assert_eq!(
+            find_in_text(&flat_text(&el), &q("two", true, true)),
+            [(4, 7)]
+        );
     }
 }

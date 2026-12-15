@@ -4,7 +4,7 @@
 //! is required and typed: a missing, extra or wrong-typed field is refused with `bad_argument`, never
 //! defaulted. Replace is one undo step.
 
-use nitro_xml_pptx::edit::find::{find_text, MatchAt, TextQuery};
+use nitro_xml_pptx::edit::find::{find_text, MatchAt, TextQuery, NOTES_TARGET};
 use nitro_xml_xlsx::editor::SelectionTarget;
 use nitro_xml_xlsx::find::{find_cells, step_from, FindHit, FindScope, FindSpec, LookIn};
 use nitro_xml_xlsx::format_address;
@@ -393,6 +393,7 @@ impl Handle {
                     json!({
                         "slide": h.slide, "element": h.element, "shape": h.shape_id,
                         "start": h.start, "end": h.end, "text": h.context,
+                        "notes": h.shape_id == NOTES_TARGET,
                     })
                 })
                 .collect();

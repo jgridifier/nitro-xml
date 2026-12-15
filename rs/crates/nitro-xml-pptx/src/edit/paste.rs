@@ -95,6 +95,9 @@ fn bad_target(msg: impl Into<String>) -> EditError {
 /// One paragraph of a text body: its segments and the separator segment that ends it.
 #[derive(Debug, Clone)]
 struct Para {
+    /// The list marker the Bullets / Numbering toggle put in front of the paragraph. It is drawn, not typed: it takes
+    /// no code point of the flat text, so it is kept out of `segs` and written back in front of them.
+    marker: Option<TextSegmentSnap>,
     segs: Vec<TextSegmentSnap>,
     sep: Option<TextSegmentSnap>,
 }
@@ -123,6 +126,7 @@ fn is_separator(seg: &TextSegmentSnap) -> bool {
 fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
     let mut paras: Vec<Para> = Vec::new();
     let mut cur = Para {
+        marker: None,
         segs: Vec::new(),
         sep: None,
     };
@@ -138,6 +142,7 @@ fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
                 ..seg.copy_run_style()
             });
             paras.push(Para {
+                marker: None,
                 segs: vec![seg],
                 sep,
             });
@@ -150,10 +155,13 @@ fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
             paras.push(std::mem::replace(
                 &mut cur,
                 Para {
+                    marker: None,
                     segs: Vec::new(),
                     sep: None,
                 },
             ));
+        } else if seg.is_list_marker {
+            cur.marker = Some(seg.clone());
         } else {
             let mut seg = seg.clone();
             seg.src.get_or_insert((paras.len(), cur.segs.len()));
@@ -204,6 +212,7 @@ fn split_segs(
             tail.align = None;
             tail.bullet_info = None;
             tail.indent_left_emu = None;
+            tail.level = None;
             tail.line_spacing_pct = None;
             pre.push(head);
             post.push(tail);
@@ -233,6 +242,7 @@ struct ParaProps {
     align: Option<String>,
     bullet_info: Option<super::shapes::BulletInfoSnap>,
     indent_left_emu: Option<i64>,
+    level: Option<u8>,
     line_spacing_pct: Option<i32>,
 }
 
@@ -242,6 +252,7 @@ impl ParaProps {
             align: s.align.clone(),
             bullet_info: s.bullet_info.clone(),
             indent_left_emu: s.indent_left_emu,
+            level: s.level,
             line_spacing_pct: s.line_spacing_pct,
         })
     }
@@ -250,25 +261,9 @@ impl ParaProps {
         seg.align = self.align.clone();
         seg.bullet_info = self.bullet_info.clone();
         seg.indent_left_emu = self.indent_left_emu;
+        seg.level = self.level;
         seg.line_spacing_pct = self.line_spacing_pct;
     }
-}
-
-fn text_of(paras: &[Para]) -> String {
-    let mut out = String::new();
-    for p in paras {
-        for s in &p.segs {
-            if s.is_line_break {
-                out.push('\u{B}');
-            } else {
-                out.push_str(&s.text);
-            }
-        }
-        if let Some(sep) = &p.sep {
-            out.push_str(&sep.text);
-        }
-    }
-    out
 }
 
 /// Replace code points `from..to` of the body with `lines`, in `paras`. The text takes the run
@@ -323,6 +318,7 @@ fn splice(
         }
         if li < last {
             region.push(Para {
+                marker: None,
                 segs: std::mem::take(&mut cur),
                 sep: Some(TextSegmentSnap {
                     text: "\n".to_owned(),
@@ -334,10 +330,13 @@ fn splice(
     }
     cur.extend(suffix);
     region.push(Para {
+        marker: None,
         segs: cur,
         sep: paras[p2].sep.clone(),
     });
     for para in &mut region {
+        // Every paragraph the paste starts keeps the list marker of the one it starts in.
+        para.marker = paras[p1].marker.clone();
         if para.segs.is_empty() {
             para.segs.push(donor.clone());
         }
@@ -439,12 +438,24 @@ fn paste_into_body(
     let (p1, p2, added) = splice(&mut paras, from, to, &pasted.lines, &fallback)?;
     let inherited = para_src[p1];
     para_src.splice(p1..=p2, std::iter::repeat_n(inherited, added));
-    el.text = Some(text_of(&paras));
     el.text_segments = paras
         .into_iter()
-        .flat_map(|p| p.segs.into_iter().chain(p.sep))
+        .flat_map(|p| p.marker.into_iter().chain(p.segs).chain(p.sep))
         .collect();
+    el.text = Some(super::shapes::summary_text_of(
+        &el.text_segments,
+        &el.level_bullet_info,
+    ));
     el.para_src = para_src;
+    // A paragraph the paste added copied a numbered marker: its number follows from its place in the list.
+    if el.text_segments.iter().any(|s| {
+        s.is_list_marker
+            && s.bullet_info
+                .as_ref()
+                .is_some_and(|b| b.auto_num_type.is_some())
+    }) {
+        super::text::renumber_list_markers(el);
+    }
     Ok(())
 }
 
@@ -456,10 +467,8 @@ fn paste_into_cell(
     to: usize,
     pasted: &PastedText,
 ) -> Result<(), EditError> {
-    if el.type_ != "table" || !el.table_authored {
-        return Err(bad_target(
-            "only a table inserted in this session takes pasted text in a cell",
-        ));
+    if el.type_ != "table" {
+        return Err(bad_target("only a table takes pasted text in a cell"));
     }
     let cell = el
         .table
@@ -467,6 +476,9 @@ fn paste_into_cell(
         .and_then(|t| t.rows.get_mut(row))
         .and_then(|r| r.cells.get_mut(col))
         .ok_or_else(|| bad_range(format!("table has no cell at row {row}, column {col}")))?;
+    if let Some((code, message)) = cell.edit_refusal() {
+        return Err(EditError::refused(code, message));
+    }
     let chars: Vec<char> = cell.text.chars().collect();
     if to > chars.len() {
         return Err(bad_range("end offset is past the end of the cell text"));
@@ -479,6 +491,7 @@ fn paste_into_cell(
         .chain(insert.chars())
         .chain(chars[to..].iter().copied())
         .collect();
+    el.table_authored = true;
     Ok(())
 }
 

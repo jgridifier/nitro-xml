@@ -18,12 +18,12 @@ use nitro_xml_opc::xml::parse_xml_str;
 use crate::address::{parse_address, parse_range, MAX_COL, MAX_ROW};
 use crate::cells::CellStore;
 use crate::cf::read_conditional_formats;
-use crate::comments::load_comment_addresses;
 use crate::drawing::load_sheet_drawings;
 use crate::hyperlinks::read_hyperlinks;
 use crate::model::{
     ActiveWorksheet, CellAddress, CellRange, DifferentialStyle, RowInfo, SheetState,
 };
+use crate::notes::load_notes;
 use crate::sheet_data::{read_sheet_data_xml, store_to_dump_cells_with_sst, CellContext};
 use crate::sheet_props::{
     read_auto_filter, read_columns, read_data_validations, read_row_info, read_sheet_format,
@@ -266,7 +266,7 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         cells: Vec::new(),
         cell_pos: Default::default(),
         data_validations: Vec::new(),
-        comment_addresses: Vec::new(),
+        notes: Vec::new(),
         hyperlinks: Vec::new(),
         ext_lst: Vec::new(),
         sparkline_groups: Vec::new(),
@@ -276,6 +276,8 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         pivot_tables: Vec::new(),
         tables: Vec::new(),
         dimension: Some(grid_extent(None, 0, 0, false)),
+        ignored_errors: Vec::new(),
+        page_layout: Default::default(),
     }
 }
 
@@ -444,7 +446,7 @@ fn worksheet_from_shell(
         .get("extLst")
         .map(|e| read_sparkline_groups_from_ext(e))
         .unwrap_or_default();
-    let comment_addresses = load_comment_addresses(pkg, req.part_name);
+    let notes = load_notes(pkg, req.part_name);
     let hyperlinks = read_hyperlinks(pkg, req.part_name, by_name.get("hyperlinks").copied());
     let mut warn = |m: String| {
         if !_warnings.iter().any(|w| w == &m) {
@@ -481,7 +483,7 @@ fn worksheet_from_shell(
         cells: Vec::new(),
         cell_pos: Default::default(),
         data_validations,
-        comment_addresses,
+        notes,
         hyperlinks,
         ext_lst,
         sparkline_groups,
@@ -491,6 +493,10 @@ fn worksheet_from_shell(
         pivot_tables,
         tables,
         dimension: None,
+        ignored_errors: crate::error_check::read_ignored_errors(
+            by_name.get("ignoredErrors").copied(),
+        ),
+        page_layout: crate::page_layout::PageLayout::read(shell_xml),
     }
 }
 

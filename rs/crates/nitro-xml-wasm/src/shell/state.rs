@@ -97,6 +97,9 @@ pub struct ShellState {
     pub hidden_tabs: Vec<(u32, String)>,
     /// `#RRGGBB` tab colours by tab index (xlsx `sheetPr/tabColor`).
     pub tab_colors: std::collections::HashMap<u32, String>,
+    /// pptx: the package part of each slide tab (`data-sk`), empty for the other formats. Moving a slide keeps the
+    /// labels ("Slide N") and the count, so this is what shows the order changed.
+    pub tab_keys: Vec<String>,
     /// xlsx View > Show: `(gridlines hidden, headings hidden)` for the active sheet. Only the
     /// hidden state reaches the chrome HTML, so the default (both shown) leaves it unchanged.
     pub view_hidden: (bool, bool),
@@ -104,8 +107,12 @@ pub struct ShellState {
     pub view_extra: (bool, Option<u32>),
     /// xlsx View > Window: the active sheet has frozen panes (the menu then offers Unfreeze Panes).
     pub view_frozen: bool,
+    /// xlsx Page Layout: the active sheet's print setup as the JSON the tab's controls read (`data-pl`); empty without an editor.
+    pub page_layout: String,
     /// Selection anchor for copy (xlsx A1-style; empty = A1).
     pub selection_ref: String,
+    /// xlsx: the active cell inside `selection_ref` (a range's active cell is not always its top-left corner).
+    pub active_cell: Option<String>,
     pub pending_hyperlink: Option<PendingHyperlink>,
     /// Last TSV produced by copy (for tests / parity dumps).
     pub last_copy: String,
@@ -131,10 +138,13 @@ impl Default for ShellState {
             tabs: Vec::new(),
             hidden_tabs: Vec::new(),
             tab_colors: std::collections::HashMap::new(),
+            tab_keys: Vec::new(),
             view_hidden: (false, false),
             view_extra: (false, None),
             view_frozen: false,
+            page_layout: String::new(),
             selection_ref: "A1".into(),
+            active_cell: None,
             pending_hyperlink: None,
             last_copy: String::new(),
             dirty_ui: true,
@@ -323,9 +333,24 @@ impl ShellState {
         }
     }
 
+    pub fn set_page_layout(&mut self, state: String) {
+        if self.page_layout != state {
+            self.page_layout = state;
+            self.touch_chrome_rest();
+        }
+    }
+
     pub fn set_view_frozen(&mut self, frozen: bool) {
         if self.view_frozen != frozen {
             self.view_frozen = frozen;
+            self.touch_chrome_rest();
+        }
+    }
+
+    /// Identity of each tab's slide (its package part), so the host can tell a reorder from an unchanged list.
+    pub fn set_tab_keys(&mut self, keys: Vec<String>) {
+        if self.tab_keys != keys {
+            self.tab_keys = keys;
             self.touch_chrome_rest();
         }
     }

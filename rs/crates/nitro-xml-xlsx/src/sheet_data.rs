@@ -139,8 +139,15 @@ fn read_sheet_data_xml_dom(
 ) {
     // Lazy viewport rows keep `x14ac:dyDescent` (and similar) without the outer worksheet
     // xmlns declarations, so the wrapper must re-declare x14ac/mc or parsing drops cells.
+    // A part written with a prefix (`<x:row>`, as the Open XML SDK can write it) needs that prefix
+    // declared too, or the whole block fails to parse.
+    let prefix = main_prefix(sheet_data_inner)
+        .map(|p| {
+            format!(" xmlns:{p}=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"")
+        })
+        .unwrap_or_default();
     let wrapped = format!(
-        r#"<sheetData xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{}</sheetData>"#,
+        r#"<sheetData xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"{prefix}>{}</sheetData>"#,
         sheet_data_inner
     );
     let doc = match parse_xml_str(&wrapped) {
@@ -154,6 +161,19 @@ fn read_sheet_data_xml_dom(
         }
     };
     read_sheet_data_element_with_state(ctx, &doc.root, store, row_info, state);
+}
+
+/// The prefix on the first `<p:row>` of `sheetData` inner XML (`None` when rows are unprefixed).
+fn main_prefix(inner: &str) -> Option<&str> {
+    let at = inner.find(":row")?;
+    let lt = inner[..at].rfind('<')?;
+    let prefix = &inner[lt + 1..at];
+    (!prefix.is_empty()
+        && !matches!(prefix, "x14ac" | "mc")
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'))
+    .then_some(prefix)
 }
 
 /// Pull-parse `sheetData` inner XML. Returns `false` when the caller should use the DOM path.
@@ -835,8 +855,8 @@ fn apply_stream_formula(
         };
         let translated = translate_formula(
             &master.formula,
-            (row - master.row) as i32,
-            (col - master.col) as i32,
+            row as i32 - master.row as i32,
+            col as i32 - master.col as i32,
         );
         if let Some(idx) = cell_idx {
             store.set_formula(idx, translated);
@@ -1108,8 +1128,8 @@ fn read_formula(
         let master = master.unwrap();
         let translated = translate_formula(
             &master.formula,
-            (row - master.row) as i32,
-            (col - master.col) as i32,
+            row as i32 - master.row as i32,
+            col as i32 - master.col as i32,
         );
         if let Some(idx) = cell_idx {
             store.set_formula(idx, translated);

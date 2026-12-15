@@ -2,12 +2,63 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/parse-warnings.ts and parse.ts warning
 // assembly; changes listed in PROVENANCE.md.
 
-use nitro_xml_opc::xml::Document;
+use std::collections::HashSet;
+
+use nitro_xml_opc::xml::{ns, Document, Element, Node};
 
 use crate::breaks::{has_special_break, is_modeled_break};
-use crate::xml_util::{by_name_w, children_w, get_w, text_content};
+use crate::xml_util::{children_w, get_w, text_content};
+
+/// One pass over the document tree: which `w:` element names occur, plus the
+/// few elements the warnings inspect. Each separate whole-tree search used to
+/// walk the document again, which was a fifth of the time on long documents.
+pub struct WordScan<'a> {
+    names: HashSet<&'a str>,
+    instr_text: Vec<&'a Element>,
+    br: Vec<&'a Element>,
+    cr: Vec<&'a Element>,
+}
+
+impl<'a> WordScan<'a> {
+    pub fn of(root: &'a Element) -> Self {
+        let mut scan = WordScan {
+            names: HashSet::new(),
+            instr_text: Vec::new(),
+            br: Vec::new(),
+            cr: Vec::new(),
+        };
+        let mut stack = vec![root];
+        while let Some(el) = stack.pop() {
+            if el.ns.as_deref() == Some(ns::W) {
+                let local = el.local.as_str();
+                match local {
+                    "instrText" => scan.instr_text.push(el),
+                    "br" => scan.br.push(el),
+                    "cr" => scan.cr.push(el),
+                    _ => {}
+                }
+                scan.names.insert(local);
+            }
+            // Push in reverse so elements are visited in document order.
+            for node in el.children.iter().rev() {
+                if let Node::Element(child) = node {
+                    stack.push(child);
+                }
+            }
+        }
+        scan
+    }
+
+    pub fn has(&self, local: &str) -> bool {
+        self.names.contains(local)
+    }
+}
 
 pub fn warnings_for(document: &Document) -> Vec<String> {
+    warnings_from(&WordScan::of(&document.root))
+}
+
+pub fn warnings_from(scan: &WordScan<'_>) -> Vec<String> {
     let mut warnings = Vec::new();
     let features: [(&[&str], &str); 7] = [
         (
@@ -40,14 +91,11 @@ pub fn warnings_for(document: &Document) -> Vec<String> {
         ),
     ];
     for (names, message) in features {
-        if names
-            .iter()
-            .any(|name| !by_name_w(&document.root, name).is_empty())
-        {
+        if names.iter().any(|name| scan.has(name)) {
             warnings.push(message.to_string());
         }
     }
-    for el in by_name_w(&document.root, "instrText") {
+    for el in scan.instr_text.iter().copied() {
         if text_content(el).to_uppercase().contains("HYPERLINK") {
             warnings.push(
                 "Complex HYPERLINK field codes (w:fldChar/w:instrText) are preserved but not parsed as links; their result text edits as plain text.".to_string(),
@@ -55,12 +103,11 @@ pub fn warnings_for(document: &Document) -> Vec<String> {
             break;
         }
     }
-    let special_break = by_name_w(&document.root, "br")
+    let special_break = scan
+        .br
         .iter()
         .any(|br| has_special_break(br) && !is_modeled_break(br))
-        || by_name_w(&document.root, "cr")
-            .iter()
-            .any(|cr| !cr.attrs.is_empty());
+        || scan.cr.iter().any(|cr| !cr.attrs.is_empty());
     if special_break {
         warnings.push(
             "Some non-line breaks other than page and column breaks are not distinguished from line breaks in the document model; edits to paragraphs containing them are rejected to preserve the original XML.".to_string(),
@@ -193,4 +240,62 @@ pub fn paragraph_bookmark_names(node: &nitro_xml_opc::xml::Element) -> Vec<Strin
         .iter()
         .filter_map(|el| get_w(Some(el), "name"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    // Catches: the one-pass scan missing w: elements nested under other namespaces, or listing breaks and field codes in a different order than a full-tree search.
+    use super::*;
+    use crate::xml_util::by_name_w;
+    use nitro_xml_opc::xml::parse_xml_str;
+
+    #[test]
+    fn one_pass_scan_matches_whole_tree_searches() {
+        let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:other"><w:body>
+<w:p><w:r><w:br/><w:t>a</w:t></w:r><w:r><w:instrText>PAGE</w:instrText></w:r></w:p>
+<mc:AlternateContent><mc:Choice><w:p><w:r><w:br w:type="textWrapping" w:clear="all"/><w:cr/></w:r></w:p></mc:Choice></mc:AlternateContent>
+<x:wrap><w:tbl><w:tr><w:trPr><w:trPrChange/></w:trPr><w:tc><w:p><w:pPr><w:numPr/></w:pPr><w:r><w:instrText> HYPERLINK "x" </w:instrText><w:cr x:k="1"/></w:r></w:p></w:tc></w:tr></w:tbl></x:wrap>
+<x:br/><x:numPr/>
+</w:body></w:document>"#;
+        let doc = parse_xml_str(xml).expect("parse");
+        let scan = WordScan::of(&doc.root);
+        for name in [
+            "body",
+            "p",
+            "r",
+            "t",
+            "br",
+            "cr",
+            "instrText",
+            "trPrChange",
+            "numPr",
+            "tbl",
+            "tc",
+            "object",
+            "altChunk",
+            "moveFrom",
+            "rPrChange",
+            "fldSimple",
+        ] {
+            assert_eq!(
+                scan.has(name),
+                !by_name_w(&doc.root, name).is_empty(),
+                "presence of w:{name}"
+            );
+        }
+        let same = |a: &[&Element], b: Vec<&Element>| {
+            a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| std::ptr::eq(*x, *y))
+        };
+        assert!(same(&scan.br, by_name_w(&doc.root, "br")), "br order");
+        assert!(same(&scan.cr, by_name_w(&doc.root, "cr")), "cr order");
+        assert!(
+            same(&scan.instr_text, by_name_w(&doc.root, "instrText")),
+            "instrText order"
+        );
+        assert_eq!(scan.br.len(), 2, "x:br must not count as w:br");
+        assert_eq!(warnings_for(&doc), warnings_from(&scan));
+        let all = warnings_for(&doc);
+        assert!(all.iter().any(|w| w.contains("HYPERLINK")));
+        assert!(all.iter().any(|w| w.contains("Table-structure")));
+    }
 }

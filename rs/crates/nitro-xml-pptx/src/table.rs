@@ -47,6 +47,8 @@ pub(crate) struct TableCell {
     pub rich: crate::table_cell_text::CellRich,
     pub h_merge: bool,
     pub v_merge: bool,
+    /// The cell holds an `a:br` or an `a:fld`, which the flat cell text cannot carry back.
+    pub has_break_or_field: bool,
 }
 
 pub fn table_row_count(table: &Element) -> usize {
@@ -205,7 +207,18 @@ fn parse_cell(
         }),
         h_merge: on_off(attr(cell, "hMerge")),
         v_merge: on_off(attr(cell, "vMerge")),
+        has_break_or_field: has_break_or_field(cell),
     }
+}
+
+fn has_break_or_field(el: &Element) -> bool {
+    el.children.iter().any(|n| match n {
+        Node::Element(c) => {
+            (c.ns.as_deref() == Some(ns::A) && matches!(c.local.as_str(), "br" | "fld"))
+                || has_break_or_field(c)
+        }
+        Node::Text(_) => false,
+    })
 }
 
 struct BandFlags {
@@ -326,7 +339,7 @@ fn table_style_id(tbl_pr: Option<&Element>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn cell_text(cell: &Element) -> String {
+pub(crate) fn cell_text(cell: &Element) -> String {
     let Some(body) = child_local(cell, "txBody", ns::A) else {
         return concat_t(cell);
     };

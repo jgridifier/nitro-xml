@@ -489,11 +489,27 @@ fn flush_paragraph_line(
     }
     let line_index = lines.len();
     let mut rendered: Vec<PlacedToken> = placed.clone();
+    let mut trailing_hidden = 0usize;
     while rendered
         .last()
         .is_some_and(|p| matches!(p.token, BreakToken::Space { .. }))
     {
-        rendered.pop();
+        if let Some(PlacedToken {
+            token: BreakToken::Space {
+                text, run_index, ..
+            },
+            ..
+        }) = rendered.pop()
+        {
+            let synthetic = paragraph
+                .runs
+                .get(run_index)
+                .and_then(|r| r.synthetic)
+                .unwrap_or(false);
+            if !synthetic {
+                trailing_hidden += text.chars().count();
+            }
+        }
     }
     let mut fragments = build_fragments(&rendered, paragraph);
     let start = placed.first().map(|p| global_offset(&p.token)).unwrap_or(0);
@@ -541,6 +557,7 @@ fn flush_paragraph_line(
         fragments,
         source_start: start,
         source_end: end,
+        trailing_hidden: (trailing_hidden > 0).then_some(trailing_hidden),
         next_token: Some(token_cursor),
         first_token: Some(first_token),
         gap_before_px: if gap_before_px > 0.0 {
@@ -602,4 +619,80 @@ fn segment_after(
         following_px += widths.get(next).copied().unwrap_or(0.0);
     }
     (following_px, before_decimal_px.unwrap_or(following_px))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::layout::input::{LayoutDocumentInput, LayoutPageGeometry, LayoutSectionSerde};
+    use crate::layout::layout::layout_document;
+    use crate::layout::measure::create_fake_measurer;
+    use serde_json::{json, Value};
+
+    fn lines_of(v: &Value, out: &mut Vec<Value>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(Value::Array(lines)) = m.get("lines") {
+                    out.extend(lines.iter().cloned());
+                }
+                m.values().for_each(|x| lines_of(x, out));
+            }
+            Value::Array(a) => a.iter().for_each(|x| lines_of(x, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn wrapped_line_reports_the_space_it_breaks_at() {
+        // Catches: the space a wrap breaks at is dropped from the painted line with nothing to say so, so the
+        // Word caret counted one character too few per wrap and Home/End typed one character early (#1044).
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho \
+                    sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta end.";
+        let input = LayoutDocumentInput {
+            sections: vec![LayoutSectionSerde {
+                page: LayoutPageGeometry {
+                    width_px: 400.0,
+                    height_px: 792.0,
+                    margin_top_px: 72.0,
+                    margin_right_px: 72.0,
+                    margin_bottom_px: 72.0,
+                    margin_left_px: 72.0,
+                },
+                columns: None,
+                blocks: vec![
+                    json!({ "kind": "paragraph", "id": "p0", "runs": [{ "text": text }] }),
+                ],
+                section_break: None,
+                vertical_align: None,
+            }],
+        };
+        let result = layout_document(&input, &create_fake_measurer());
+        let mut lines = Vec::new();
+        lines_of(&serde_json::to_value(&result).unwrap(), &mut lines);
+        assert!(
+            lines.len() >= 3,
+            "the paragraph must wrap: {} lines",
+            lines.len()
+        );
+        let n = text.chars().count();
+        let mut counted = 0usize;
+        for (i, line) in lines.iter().enumerate() {
+            let painted: usize = line["fragments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["text"].as_str().unwrap_or("").chars().count())
+                .sum();
+            let hidden = line["trailingHidden"].as_u64().unwrap_or(0) as usize;
+            if i + 1 < lines.len() {
+                assert_eq!(hidden, 1, "line {i} wraps at one space");
+            } else {
+                assert_eq!(hidden, 0, "the last line ends in text");
+            }
+            counted += painted + hidden;
+        }
+        assert_eq!(
+            counted, n,
+            "painted plus hidden characters cover the paragraph"
+        );
+    }
 }

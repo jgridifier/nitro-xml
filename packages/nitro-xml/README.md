@@ -53,6 +53,10 @@ defineNitroPptx();
 - WASM bytes load only when `initCore` / `WorkerDocument.open` run — not at
   module evaluate time.
 - Advanced: `"nitro-xml/wasm"` is the raw wasm-bindgen glue; `"nitro-xml/nitro_xml_wasm_bg.wasm"` is the binary URL for bundlers.
+- Using only the `<nitro-*>` elements? Skip `initCore()` and call `preload()` at app start instead: the elements
+  open in a worker, so a main-thread engine is extra work. The full setup for documents that open instantly
+  (preload, events to wait for, server headers, prefetching), with a checklist for coding agents:
+  [docs/fast-loading.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/fast-loading.md).
 
 ### Use without a framework
 
@@ -64,8 +68,8 @@ with `<script type="importmap">` and no build step (see
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.5.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.5.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -161,6 +165,22 @@ Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some diff
 `unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
 `applyEdit: spec is not valid JSON: ...`.
 
+### Agents: `nitro-xml/agent`
+
+`createAgentKit(el)` turns these commands into MCP-style tools for an LLM, resolves addresses such as
+`Data!C2` or a paragraph's `blockId` to indexes, and previews a plan on a scratch copy (`kit.preview(calls)`
+returns the changed cells, blocks or shapes) before `kit.apply(calls)` touches the live document. It also
+works on a wasm `Handle` in Node. See [docs/agent-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/agent-api.md).
+
+```js
+import { createAgentKit } from "nitro-xml/agent";
+const kit = createAgentKit(viewer);
+const preview = await kit.preview([{ name: "set_cell_input", arguments: { cell: "Data!C10", text: "=SUM(C2:C9)" } }]);
+```
+
+To let Claude or another MCP client edit files in a folder directly, run the bundled MCP server:
+`npx -p nitro-xml nitro-xml-mcp ./reports` (setup for Claude Desktop and Claude Code is in the same doc).
+
 ## Styling
 
 `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>` style themselves inside an
@@ -195,8 +215,11 @@ import "nitro-xml/xlsx-grid.css"; // document stylesheet; does not pierce the sh
 
 ### Theming
 
-Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
-token object. That sets `data-theme` and the `--nx-*` variables on the element
+Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`,
+`"auto"` (follows the OS light or dark setting), or a token object. For your own
+brand, `createTheme({ accent: "#0b6e4f" })` from `nitro-xml/theme` builds a full
+theme with readable contrast; try it in the
+[theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html). That sets `data-theme` and the `--nx-*` variables on the element
 (lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
 **chrome only** — the painted document stays document-faithful.
 
@@ -236,6 +259,16 @@ paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
 - Shell chrome (when it is rendered): `toolbar`, `zoom`, `find`, `find-status`,
   `tabs`, `diagnostics`
 - Excel formula bar: `formula-bar`, `name-box`, `formula-input`
+- Excel ribbon: `ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`
+- Dialogs and menus: `dialog` (every modal dialog), `find-replace` (also a
+  `dialog`), `context-menu`, `popup` and `filter-menu` (the AutoFilter drop-down)
+- Notices: `limit-notice`, `repair-notice`, `repair-details`
+
+```css
+nitro-xlsx::part(ribbon) { border-bottom: 2px solid var(--nx-accent); }
+nitro-xlsx::part(dialog) { border-radius: 12px; }
+nitro-docx::part(context-menu) { font-size: 14px; }
+```
 
 ## Host API
 
@@ -307,6 +340,19 @@ selection, navigation or `reload()`. The payload carries no cell values or text.
 Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst began with a keyboard
 undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
 order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
+
+### Shared storage: `versionTag`, `saveVersion`, `mergeRemote`, `nitro-conflict` (#698)
+
+For a file in OneDrive, SharePoint or any store with version tags. Open with
+`loadBuffer(bytes, name, { versionTag })` (`loadUrl` reads the `ETag` header itself). Save with
+`el.saveVersion(put)`, where `put(bytes, { versionTag })` is your own storage call with `If-Match`.
+A refused save fires `nitro-conflict` and rejects with `save_conflict`; fetch the newer copy and call
+`el.mergeRemote(theirs, { versionTag })` (Excel only), then save again. The copy in storage wins a
+cell both sides changed unless `el.conflictPrefer = "mine"`. Sign-in, retries and locks stay in your
+app. Word paragraphs carry a stable `paraId` in `getContent()` that survives saves and other
+people's edits; `applyEdit` takes it in place of `blockIndex`, and `el.getEditList()` lists what
+changed since open (inserts, text, formatting, moves, deletes) by those ids. The full loop is in
+[`docs/co-editing.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/co-editing.md).
 
 ### Position, reload, and live readonly
 
@@ -638,6 +684,15 @@ per-sheet `showGridLines` / `showRowColHeaders` flags and goes through Undo. In 
 sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed colour, `null` for
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
+
+### Right-click menus
+
+Right-click (or Shift+F10 / the Menu key) opens Nitro's own Office-style menu: cells, row and
+column headings, charts and sheet tabs in Excel; shapes, text and the slide thumbnails in PowerPoint;
+spelling suggestions and host `registerContextItem` rows in Word. A host that wants the browser's
+own menu instead sets `contextmenu="browser"` on the element (React and the other wrappers:
+`contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
+are left to the browser. Removing the attribute brings them back; it is read at each right-click.
 
 ### Excel PivotTables (read-only)
 

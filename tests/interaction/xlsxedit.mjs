@@ -170,7 +170,53 @@ const shot = async (page, name) => {
 	await page.screenshot({ path: join(SHOTS, name) });
 	return true;
 };
-const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
+/**
+ * An entry of Home > Cells > Insert or Delete (`menu` "insert" | "delete"): the dropdown arrow, then the item, as a person does
+ * now that the four sheet row / column buttons live in those menus. A folded group opens its chip first.
+ */
+const cellsMenuItem = (page, menu, id) => ({
+	click: async () => {
+		const arrow = page.getByTestId(`ribbon-command-${menu}-options`).locator('visible=true');
+		if (!(await arrow.count())) {
+			const chip = page.locator('.ox .rbn .rg').filter({ has: page.getByTestId(`ribbon-command-${menu}-options`) }).locator('.rgc');
+			await chip.first().click();
+		}
+		await arrow.click({ timeout: 15_000 });
+		await page.locator('.dm:not([hidden])').getByTestId(`ribbon-command-${id}`).click({ timeout: 15_000 });
+	},
+});
+/** A ribbon button by accessible name. When its group is folded into a dropdown chip (narrow window) the click opens the chip first, as a person would. */
+const ribbon = (page, name) => {
+	const target = page.getByRole('button', { name, exact: true }).first();
+	const chip = page.locator('.ox .rbn .rg').filter({ has: page.getByRole('button', { name, exact: true, includeHidden: true }) }).locator('.rgc');
+	return {
+		click: async () => {
+			try {
+				if (!(await target.isVisible()) && (await chip.first().isVisible())) await chip.first().click();
+				await target.click({ timeout: 15_000 });
+			} catch (e) {
+				// Diagnostics only: say where every Home group sits and what the target looked like, so a CI-only failure explains itself.
+				const state = await page.evaluate((label) => {
+					const box = (el) => {
+						const r = el.getBoundingClientRect();
+						return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+					};
+					const btn = [...document.querySelectorAll('.ox button')].find((b) => b.getAttribute('aria-label') === label);
+					const g = btn?.closest('.rg');
+					const body = document.querySelector('.ox .rbn');
+					const at = btn && document.elementFromPoint(btn.getBoundingClientRect().x + 3, btn.getBoundingClientRect().y + 3);
+					return {
+						viewport: [innerWidth, innerHeight],
+						rbn: body && { clientWidth: body.clientWidth, scrollWidth: body.scrollWidth },
+						groups: [...document.querySelectorAll('.ox .rbn .rg')].map((x) => ({ name: x.getAttribute('aria-label'), lvl: x.dataset.lvl || '0', open: x.hasAttribute('data-open'), chipVisible: !!x.querySelector('.rgc')?.offsetParent, hidden: x.hidden })),
+						target: btn && { box: box(btn), visible: !!btn.offsetParent, disabled: btn.disabled, hiddenAttr: btn.hidden, group: g?.getAttribute('aria-label'), hitTest: at ? `${at.localName}.${at.className}` : null },
+					};
+				}, name).catch((x) => ({ evaluateFailed: String(x) }));
+				throw new Error(`ribbon click "${name}" failed: ${String(e.message).split('\n')[0]}; state ${JSON.stringify(state)}`);
+			}
+		},
+	};
+};
 
 const CHECKS = [
 	{
@@ -252,6 +298,9 @@ const CHECKS = [
 			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
 			await click(1, 6);
 			await page.keyboard.press('Alt+=');
+				// Excel opens the formula for editing and Enter commits it (xlsx-formula-entry.mjs covers the editing state).
+				await page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit'), null, { timeout: 15_000, polling: 'raf' });
+				await page.keyboard.press('Enter');
 			const sum = at(g, 1, 6);
 			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank); ${await column()}`;
 			await page.keyboard.press('Control+z');
@@ -259,6 +308,8 @@ const CHECKS = [
 			await click(1, 6);
 			await ribbon(page, 'AutoSum').click();
 			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
+				await page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit'), null, { timeout: 15_000, polling: 'raf' });
+				await page.keyboard.press('Enter');
 			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
 			return null;
 		},
@@ -319,10 +370,10 @@ const CHECKS = [
 			await page.mouse.move(a4.x, a4.y, { steps: 4 });
 			await page.mouse.up();
 			await sleep(page, 200);
-			await ribbon(page, 'Insert sheet rows above the selection').click();
+			await cellsMenuItem(page, 'insert', 'cells.insert-rows').click();
 			if (!(await until(page, async () => (await text(page, a5)) === t3))) return `after Insert rows A5="${await text(page, a5)}", want "${t3}"`;
 			if (await text(page, a3)) return `A3 not blank after inserting two rows: "${await text(page, a3)}"`;
-			await ribbon(page, 'Delete the selected sheet rows').click();
+			await cellsMenuItem(page, 'delete', 'cells.delete-rows').click();
 			if (!(await until(page, async () => (await text(page, a3)) === t3))) return `after Delete rows A3="${await text(page, a3)}", want "${t3}"`;
 			// Columns: select C3:D3, insert two columns, old C3 lands in E3.
 			const e3 = at(g, 4, 2);
@@ -332,9 +383,9 @@ const CHECKS = [
 			await page.mouse.move(d3.x, d3.y, { steps: 4 });
 			await page.mouse.up();
 			await sleep(page, 200);
-			await ribbon(page, 'Insert sheet columns left of the selection').click();
+			await cellsMenuItem(page, 'insert', 'cells.insert-columns').click();
 			if (!(await until(page, async () => (await text(page, e3)) === tc))) return `after Insert columns E3="${await text(page, e3)}", want "${tc}"`;
-			await ribbon(page, 'Delete the selected sheet columns').click();
+			await cellsMenuItem(page, 'delete', 'cells.delete-columns').click();
 			if (!(await until(page, async () => (await text(page, c3)) === tc && (await text(page, d3)) === td))) return `after Delete columns C3="${await text(page, c3)}" D3="${await text(page, d3)}", want "${tc}" "${td}"`;
 			return null;
 		},
@@ -346,8 +397,11 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const count = (sel) => inEl(page, 'xlsx', (el, sr, s) => sr.querySelectorAll(s).length, sel);
+			// The menu is Excel's: each preset sits under its submenu (Data Bars, Icon Sets, Clear Rules).
+			const sub = { 'Data Bar: Blue': 'Data Bars', 'Icon Set: 3 Arrows': 'Icon Sets', 'Clear Rules from Entire Sheet': 'Clear Rules' };
 			const pick = async (name) => {
 				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				if (sub[name]) await page.getByRole('menuitem', { name: sub[name], exact: true }).click();
 				await page.getByRole('menuitem', { name, exact: true }).click();
 			};
 			// Select a block of numbers (columns B..C, rows 3..9).
@@ -382,8 +436,10 @@ const CHECKS = [
 			// Light Red Fill (FFC7CE) painted on grid cells.
 			const hot = () =>
 				inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-c')].filter((c) => getComputedStyle(c).backgroundColor === 'rgb(255, 199, 206)').length);
+			const sub = { 'Greater Than…': 'Highlight Cells Rules', 'Between…': 'Highlight Cells Rules', 'Clear Rules from Entire Sheet': 'Clear Rules' };
 			const pick = async (name) => {
 				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				if (sub[name]) await page.getByRole('menuitem', { name: sub[name], exact: true }).click();
 				await page.getByRole('menuitem', { name, exact: true }).click();
 			};
 			const dialog = page.getByTestId('cf-dialog');
@@ -472,7 +528,7 @@ const CHECKS = [
 	},
 	{
 		id: 'xlsx.clipboard-cut-paste',
-		// Catches: Ctrl+X not removing the source, Ctrl+V / ribbon Paste doing nothing or pasting a block cell by cell (several undo steps), ribbon Cut/Paste missing.
+		// Catches: the source still there after Ctrl+X + Ctrl+V (cut-paste is a move), Ctrl+V / ribbon Paste doing nothing or pasting a block cell by cell (several undo steps), ribbon Cut/Paste missing.
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const drag = async (a, b) => {
@@ -502,20 +558,21 @@ const CHECKS = [
 			// Keyboard cut + paste moves the block.
 			await drag(a2, b3);
 			await page.keyboard.press('Control+x');
-			if (!(await until(page, async () => !(await text(page, a2)) && !(await text(page, b3))))) return `Ctrl+X left the source: ${await text(page, a2)}`;
+			// Excel: the cut cells stay where they are until the paste moves them.
 			await page.mouse.click(d10.x, d10.y);
 			await sleep(page, 200);
 			await page.keyboard.press('Control+v');
 			if (!(await until(page, async () => (await dest()).join() === src.join()))) return `cut+paste dest=${JSON.stringify(await dest())}, want ${JSON.stringify(src)}`;
+			if (!(await until(page, async () => !(await text(page, a2)) && !(await text(page, b3))))) return `Ctrl+X then Ctrl+V left the source: ${await text(page, a2)}`;
 			// Ribbon: Cut and Paste buttons.
 			await drag(d10, e11);
 			await ribbon(page, 'Cut').click();
-			if (!(await until(page, async () => !(await text(page, d10)) && !(await text(page, e11))))) return 'ribbon Cut left the source';
 			const f14 = at(g, 5, 13), g15 = at(g, 6, 14);
 			await page.mouse.click(f14.x, f14.y);
 			await sleep(page, 200);
 			await ribbon(page, 'Paste').click();
 			if (!(await until(page, async () => (await text(page, f14)) === src[0] && (await text(page, g15)) === src[3]))) return `ribbon Paste F14="${await text(page, f14)}" G15="${await text(page, g15)}"`;
+			if (!(await until(page, async () => !(await text(page, d10)) && !(await text(page, e11))))) return 'ribbon Cut + Paste left the source';
 			return null;
 		},
 	},
@@ -605,7 +662,7 @@ const CHECKS = [
 			const cells = [at(g, 1, 1), at(g, 2, 1), at(g, 1, 2), at(g, 2, 2)];
 			// A structural edit first: it re-materialises the viewer's sheets from the edit host.
 			await page.mouse.click(at(g, 0, 9).x, at(g, 0, 9).y);
-			await ribbon(page, 'Insert sheet rows above the selection').click();
+			await cellsMenuItem(page, 'insert', 'cells.insert-rows').click();
 			await sleep(page, 300);
 			for (const c of cells) if (!(await style(c)) || bold(await style(c))) return `fixture cell ${JSON.stringify(c)} empty or already bold`;
 			await dragSelect(page, g, [1, 1], [2, 2]);
@@ -1117,7 +1174,8 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(b.x, b.y, { steps: 3 });
 			// Still held: the live selection must already follow the pointer.
-			if (!(await until(page, async () => (await nameBox(page)) === 'B12:E19', 1500))) return `mid-drag name box=${await nameBox(page)}, want B12:E19`;
+			// The Name Box shows the dragged size while the button is down, like Excel (#1260): B12:E19 is 8 rows by 4 columns.
+			if (!(await until(page, async () => (await nameBox(page)) === '8R x 4C', 1500))) return `mid-drag name box=${await nameBox(page)}, want 8R x 4C`;
 			await page.mouse.up();
 			if (!(await until(page, async () => (await selection(page)) === 'B12:E19'))) return `after release selection=${await selection(page)}, want B12:E19`;
 			// Ctrl+click adds a second range instead of replacing.

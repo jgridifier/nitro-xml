@@ -122,7 +122,7 @@ mod tests {
             }],
             cell_pos: Default::default(),
             data_validations: vec![],
-            comment_addresses: vec![],
+            notes: vec![],
             hyperlinks: vec![],
             ext_lst: vec![],
             sparkline_groups: vec![],
@@ -132,6 +132,8 @@ mod tests {
             pivot_tables: Vec::new(),
             tables: Vec::new(),
             dimension: None,
+            ignored_errors: Vec::new(),
+            page_layout: Default::default(),
         };
         let index = CellIndex::build(&sheet);
         // cols: 0=26, 1=103, 2=47, 3=0 (hidden), 4+=default

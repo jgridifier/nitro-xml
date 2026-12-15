@@ -47,8 +47,18 @@ describe("Office ribbon manifests", () => {
       "arrange.align-bottom",
       "arrange.distribute-horizontal",
       "arrange.distribute-vertical",
+      // Rotate and Flip write a:xfrm rot / flipH / flipV on every selected shape.
+      "arrange.rotate-right",
+      "arrange.rotate-left",
+      "arrange.flip-vertical",
+      "arrange.flip-horizontal",
       "arrange.align-to-slide",
       "arrange.align-to-selection",
+      // Shape Format > Size: Height, Width and Rotation write a:xfrm ext / rot, Lock Aspect Ratio writes noChangeAspect.
+      "format.height",
+      "format.width",
+      "format.rotation",
+      "format.lock-aspect",
       "file.save",
       "edit.undo",
       "edit.redo",
@@ -78,6 +88,10 @@ describe("Office ribbon manifests", () => {
       "home.indent",
       "home.outdent",
       "home.line-spacing",
+      "home.highlight",
+      "home.char-spacing",
+      "home.change-case",
+      "home.clear-format",
       "home.subscript",
       "home.superscript",
       "home.shape-fill",
@@ -98,11 +112,19 @@ describe("Office ribbon manifests", () => {
       // Home > Editing > Select > Select All selects every shape on the slide (Ctrl+A); the engine maps it.
       "home.select-all",
       "insert.table",
-      "table.insert-row",
-      "table.delete-row",
-      "table.insert-column",
-      "table.delete-column",
-      "table.cell-text",
+      // Table Layout tab (contextual): the row and column commands live there, not on Insert.
+      "tablelayout.row-above",
+      "tablelayout.row-below",
+      "tablelayout.col-left",
+      "tablelayout.col-right",
+      "tablelayout.delete-row",
+      "tablelayout.delete-column",
+      // Merge and Alignment groups: Merge / Split Cells rewrite the cells' spans, the alignments a:tcPr@anchor.
+      "tablelayout.merge",
+      "tablelayout.split",
+      "tablelayout.anchor-top",
+      "tablelayout.anchor-middle",
+      "tablelayout.anchor-bottom",
       "table.delete",
       "insert.slide",
       "insert.duplicate-slide",
@@ -126,8 +148,17 @@ describe("Office ribbon manifests", () => {
       "home.send-to-back",
       "insert.picture",
       "insert.table",
-      "table.insert-row",
-      "table.cell-text",
+      "tablelayout.row-above",
+      "tablelayout.row-below",
+      "tablelayout.col-left",
+      "tablelayout.col-right",
+      "tablelayout.delete-row",
+      "tablelayout.delete-column",
+      "tablelayout.merge",
+      "tablelayout.split",
+      "tablelayout.anchor-top",
+      "tablelayout.anchor-middle",
+      "tablelayout.anchor-bottom",
       "table.delete",
       "home.cut",
       "home.copy",
@@ -169,7 +200,7 @@ describe("Office ribbon manifests", () => {
     assert.ok(arrange, "Arrange dropdown missing from Drawing");
     assert.deepEqual(
       arrange.m.map((x) => x.c).filter((c) => c.startsWith("arrange.")),
-      ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.align-to-slide", "arrange.align-to-selection"],
+      ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal", "arrange.align-to-slide", "arrange.align-to-selection"],
     );
   });
 
@@ -464,8 +495,13 @@ describe("Office ribbon manifests", () => {
     assert.ok(insertCmds.has("insert.picture"), "Picture must stay on Insert");
     assert.ok(insertCmds.has("insert.shape"), "Shape must stay on Insert");
     assert.ok(insertCmds.has("insert.text-box"), "Text Box must stay on Insert");
-    const pictures = tabs.Insert.find((g) => g.g === "Pictures");
-    assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Pictures");
+    // PowerPoint's Insert groups, in its order, for the controls the editor has.
+    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Text"]);
+    const pictures = tabs.Insert.find((g) => g.g === "Images");
+    assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
+    assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
+    assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
+    assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Alignment"]);
     assert.ok(!homeOps.has("nav-prev"), "nav-prev must not be on PowerPoint Home");
     assert.ok(viewOps.has("nav-prev"), "nav-prev must be on PowerPoint View");
     assert.ok(!tabs.Layout, "PowerPoint must not have a Word Layout tab");

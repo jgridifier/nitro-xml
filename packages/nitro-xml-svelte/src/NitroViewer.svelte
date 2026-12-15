@@ -14,6 +14,8 @@
     spellchecker,
     gridlines,
     headings,
+    // "browser" keeps the browser's own right-click menu; none of Nitro's right-click menus open.
+    contextMenu,
     // Extension API: declarative lists, diffed by `id`; registration errors reach `onError`.
     commands,
     contextItems,
@@ -211,6 +213,12 @@
     if (h === "show" || h === "hide") element.setAttribute("headings", h);
     else element.removeAttribute("headings");
   });
+  $effect(() => {
+    const c = contextMenu;
+    if (!element) return;
+    if (c === "browser") element.setAttribute("contextmenu", "browser");
+    else element.removeAttribute("contextmenu");
+  });
   // Extension API: the shared registrar is a lazy chunk, fetched only once a list is used.
   let sync = null;
   let syncEl = null;
@@ -304,6 +312,7 @@
       if (spellchecker) el.spellchecker = spellchecker;
       if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
       if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
+      if (contextMenu === "browser") el.setAttribute("contextmenu", "browser");
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";

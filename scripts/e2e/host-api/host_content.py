@@ -104,6 +104,33 @@ def docx(browser, base):
     page.close()
 
 
+PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+
+def picture_in_content(page):
+    """#1220: a picture inserted in the session is listed by getContent() (kind, frame, z-order top), and follows undo/redo."""
+    shapes = lambda: page.evaluate('window.viewer.getContent()')['slides'][0]['shapes']
+    before = shapes()
+    page.evaluate(
+        """data => window.viewer.document.applyEdit(JSON.stringify({ command: 'insert.picture', data, x: 300, y: 200 }))""",
+        PNG_1X1,
+    )
+    listed = shapes()
+    expect(len(listed), len(before) + 1, 'inserted picture missing from getContent().slides[0].shapes')
+    pic = listed[-1]
+    expect(pic['type'], 'picture', 'inserted picture kind')
+    assert '-pic-' in pic['id'] and pic['name'], pic
+    expect(pic['text'], '', 'inserted picture text')
+    frame = pic['frame']
+    assert frame['width'] > 0 and frame['height'] > 0, frame
+    assert abs(frame['x'] + frame['width'] / 2 - 300) < 1 and abs(frame['y'] + frame['height'] / 2 - 200) < 1, frame
+    expect(page.evaluate('window.viewer.getSelection()')['shapeId'], pic['id'], 'getContent id differs from the selected picture')
+    page.evaluate("window.viewer.shellAction('cmd', 'edit.undo')")
+    expect(shapes(), before, 'undo left the inserted picture in getContent')
+    page.evaluate("window.viewer.shellAction('cmd', 'edit.redo')")
+    expect(shapes(), listed, 'redo did not restore the inserted picture in getContent')
+
+
 def pptx(browser, base):
     page = open_page(browser, base, 'pptx')
     c = page.evaluate('window.viewer.getContent()')
@@ -117,8 +144,9 @@ def pptx(browser, base):
     texts = [s['text'] for s in edited['slides'][0]['shapes']]
     assert any('HOSTEDIT shape' in t for t in texts), (shape, texts)
     check_read_only(page, 'pptx', 'getContent')
+    picture_in_content(page)
     expect(page.evaluate('window.__errors'), [], 'page errors')
-    print('  PASS pptx: schema 1 slides/shapes; read-only; unsupported getRange; edit-then-read', flush=True)
+    print('  PASS pptx: schema 1 slides/shapes; read-only; unsupported getRange; edit-then-read; inserted picture listed, gone on undo, back on redo', flush=True)
     page.close()
 
 

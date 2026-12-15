@@ -25,7 +25,8 @@
 //! | Wheel | 3 | `f32 x, y, dx, dy` |
 //! | Keyboard | 4 | `u32 key_id` `u32 code_id` `u8 type` `u8 mods` `u16 _` — header `flags` OR'd into mods |
 //!
-//! Header `flags` (pointer and keyboard): bit0 Shift, bit1 Ctrl, bit2 Alt, bit3 Meta.
+//! Header `flags` (pointer and keyboard): bit0 Shift, bit1 Ctrl, bit2 Alt, bit3 Meta; pointer events also carry bit4
+//! when the platform is macOS.
 //! Older batches leave `flags` at 0; keyboard mods still come from the payload byte.
 //! | Composition | 5 | `u8 type` `u8 _` `u16 _` `u32 text_id` |
 //! | Resize | 6 | `f32 width, height, dpr` |
@@ -39,6 +40,9 @@ pub const MOD_SHIFT: u8 = 1;
 pub const MOD_CTRL: u8 = 2;
 pub const MOD_ALT: u8 = 4;
 pub const MOD_META: u8 = 8;
+/// Set on pointer events by the loader when the page runs on macOS (Option duplicates and resizes from the centre there,
+/// Command turns snapping off); it is not a key.
+pub const MOD_MAC: u8 = 16;
 
 /// Fixed key vocabulary interned by [`crate::handle::Handle`] at ids 1.. (id 0 is `""`).
 /// The loader `KeyId` map must stay in this order.

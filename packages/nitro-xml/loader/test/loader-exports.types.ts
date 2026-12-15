@@ -91,7 +91,11 @@ void (async () => {
   const out: Uint8Array = merged.bytes;
   const changed: number = merged.report.applied.blocksChanged;
   const id: string | null | undefined = merged.report.conflicts[0]?.paraId;
-  void out; void changed; void id;
+  const notes: number = merged.report.applied.notes + merged.report.applied.headers;
+  const c = merged.report.conflicts[0];
+  if (c?.kind === "footerChangedBothSides") { const part: string = c.part; void part; }
+  if (c?.kind === "noteChangedBothSides") { const note: "footnote" | "endnote" = c.note; void note; }
+  void out; void changed; void id; void notes;
   // @ts-expect-error prefer is "theirs" or "mine"
   await mergeDocx(new Uint8Array(), new Uint8Array(), new Uint8Array(), { prefer: "newest" });
 })();

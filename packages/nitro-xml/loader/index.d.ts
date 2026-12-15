@@ -392,6 +392,8 @@ export interface NitroDocxNoteConflict {
   note: "footnote" | "endnote";
   /** Note id (`w:id`) in the stored copy. */
   id: string;
+  /** Not set: a note conflict is keyed by `note` and `id`. */
+  paraId?: undefined;
   kept: "mine" | "theirs";
 }
 /** A header or footer part both sides changed. */
@@ -399,6 +401,8 @@ export interface NitroDocxPartConflict {
   kind: "headerChangedBothSides" | "footerChangedBothSides";
   /** Part name, for example `word/footer2.xml`. */
   part: string;
+  /** Not set: a header or footer conflict is keyed by `part`. */
+  paraId?: undefined;
   /** Short text of the part on each side. */
   base: string | null;
   mine: string | null;

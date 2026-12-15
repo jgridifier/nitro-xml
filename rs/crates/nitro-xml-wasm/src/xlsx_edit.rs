@@ -391,8 +391,20 @@ impl XlsxState {
             // Soft-share reloads every sheet via parse_worksheet (full part + merges/CF).
             // Skip ensure_sheet_complete SeekTail — it re-streams sheetData only to be discarded.
             self.clear_pending_tail_complete();
+            // What the person selected while the document was read-only (a click made while a big sheet was still
+            // being read for editing): the sheets editing reads come from the file and hold the file's selection.
+            let selections: Vec<_> = self
+                .sheets
+                .iter()
+                .map(|sheet| sheet.as_ref().and_then(|s| s.view.selection.clone()))
+                .collect();
             let lazy = self.lazy_first_view_mut().expect("lazy first view");
-            let (workbook, sheets) = lazy.materialize_worksheets_for_edit()?;
+            let (workbook, mut sheets) = lazy.materialize_worksheets_for_edit()?;
+            for (sheet, selection) in sheets.iter_mut().zip(selections) {
+                if selection.is_some() {
+                    sheet.view.selection = selection;
+                }
+            }
             let host = XlsxHost::from_parts(workbook, sheets)?;
             self.edit = Some(EditorSession::from_host_clock_later(host));
             self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
@@ -2328,6 +2340,34 @@ mod tests {
             DumpCellValue::String(s) => assert_eq!(&**s, "sync-probe"),
             other => panic!("expected string at A1, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn catches_a_cell_selected_before_editing_turns_on_losing_the_typing() {
+        // Catches: a click on a cell while a big sheet was still being read for editing (#1399) being forgotten when
+        // editing came on, so the text typed next went into the file's own active cell (A1) instead.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.set_read_only(true);
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        assert!(!xlsx.grid_in_host, "precondition: still the read-only view");
+        xlsx.apply_selection_ref("C5").expect("C5");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        assert!(
+            xlsx.grid_in_host,
+            "precondition: editing reads the sheet again"
+        );
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("C5"));
+        xlsx.editor_key("7", false, false, false, false, false)
+            .expect("type");
+        xlsx.editor_key("Enter", false, false, false, false, false)
+            .expect("enter");
+        assert_eq!(h.cell_text(0, "C5").expect("C5"), "7");
     }
 
     #[test]

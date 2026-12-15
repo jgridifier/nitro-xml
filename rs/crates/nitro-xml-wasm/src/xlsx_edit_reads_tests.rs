@@ -143,9 +143,10 @@ fn chart_cell_load_does_not_reparse_the_file_over_the_edits() {
         r#"{"command":"insertRows","sheet":0,"at":60,"count":1}"#,
     );
     let x = h.xlsx.as_mut().expect("xlsx");
+    // A structure edit keeps the grid in the host (it used to copy every cell into the viewer).
     assert!(
-        x.lazy_is_some_for_test() && !x.grid_in_host,
-        "precondition: the lazy view is alive and a structure edit synced the viewer's copy"
+        x.lazy_is_some_for_test() && x.grid_in_host,
+        "precondition: the lazy view is alive and the painter reads the edit host"
     );
     // The user goes to the sheet that carries the charts.
     x.active = 1;

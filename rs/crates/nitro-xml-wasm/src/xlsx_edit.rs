@@ -3,7 +3,7 @@
 
 use nitro_xml_xlsx::address::{format_address, MAX_COL, MAX_ROW};
 use nitro_xml_xlsx::edit::XlsxHost;
-use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, SelectionTarget};
+use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, RestoredScope, SelectionTarget};
 use nitro_xml_xlsx::model::{CellAddress, CellRange, SheetSelection};
 use nitro_xml_xlsx::render::{select_cell, selection_ref};
 use nitro_xml_xlsx::validation::{AlertStyle, Verdict, Violation};
@@ -423,6 +423,24 @@ impl XlsxState {
     /// Full host→viewer copy. Required after structure edits and on first `ensure_edit` from bytes (non-lazy).
     /// Cell typing must not use this: cloning every DumpCell on cells_100k/1m is ~150 ms/edit.
     pub fn sync_model_from_edit(&mut self) {
+        if self.grid_in_host {
+            // The painter already reads the host's sheets: refresh the workbook settings and the sheet list,
+            // never copy the grid (an undo or an inserted row copied every cell, and from then on every edit
+            // worked on a copy).
+            let Some(edit) = self.edit.as_mut() else {
+                return;
+            };
+            for sh in edit.host_mut().sheets.iter_mut() {
+                sh.ensure_cell_pos();
+            }
+            self.workbook = edit.host().workbook.clone();
+            self.sheets = vec![None; self.workbook.sheets.len()];
+            let active_sheet = self.workbook.active_sheet as usize;
+            if self.active >= self.sheets.len() {
+                self.active = active_sheet.min(self.sheets.len().saturating_sub(1));
+            }
+            return;
+        }
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
@@ -703,6 +721,35 @@ impl XlsxState {
             }
             _ => self.sync_model_from_edit(),
         }
+    }
+
+    /// Copy one sheet's column widths, row heights, hidden lines and default sizes host → viewer, plus every
+    /// formula value (hiding rows changes what SUBTOTAL returns), without copying the grid.
+    fn sync_layout_from_edit(&mut self, sheet: u32) {
+        if !self.grid_in_host {
+            let Some(edit) = self.edit.as_ref() else {
+                return;
+            };
+            let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+                self.sync_model_from_edit();
+                return;
+            };
+            let (columns, row_info) = (host_sh.columns.clone(), host_sh.row_info.clone());
+            let (row_h, col_w) = (host_sh.default_row_height, host_sh.default_col_width);
+            match self.sheets.get_mut(sheet as usize) {
+                Some(Some(sh)) => {
+                    sh.columns = columns;
+                    sh.row_info = row_info;
+                    sh.default_row_height = row_h;
+                    sh.default_col_width = col_w;
+                }
+                _ => {
+                    self.sync_model_from_edit();
+                    return;
+                }
+            }
+        }
+        self.sync_cells_from_edit(sheet, &[]);
     }
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
@@ -1107,6 +1154,30 @@ impl XlsxState {
                         sheet.view.selection = Some(sel);
                     }
                 }
+            } else if matches!(id, "edit.undo" | "edit.redo") {
+                // An undo or redo that put back only a sheet's view settings (gridlines, headings, freeze
+                // panes, zoom), its sizes, or a few cells: re-read just that, never the whole grid.
+                let restored = self.edit.as_ref().and_then(|e| e.restored_scope().cloned());
+                match restored {
+                    Some(RestoredScope::Settings { sheet }) => {
+                        self.sync_view_flags_from_edit(sheet)
+                    }
+                    Some(RestoredScope::Layout { sheet, .. }) => self.sync_layout_from_edit(sheet),
+                    Some(RestoredScope::Cells { sheet, ranges }) => {
+                        let coords: Option<Vec<(u32, u32)>> = ranges
+                            .iter()
+                            .map(|r| coords_for_style_range(r))
+                            .collect::<Option<Vec<_>>>()
+                            .map(|v| v.concat());
+                        match coords {
+                            Some(coords) if coords.len() <= BORDER_CELL_CAP as usize => {
+                                self.sync_cells_from_edit(sheet, &coords)
+                            }
+                            _ => self.sync_model_from_edit(),
+                        }
+                    }
+                    None => self.sync_model_from_edit(),
+                }
             } else if id.starts_with("data.") {
                 // Sort and filter rewrite rows and row visibility; with the grid in the host the
                 // painter already reads them.
@@ -1148,8 +1219,9 @@ impl XlsxState {
                 // AutoFit Row Height sets the height of every row of the selection that holds a cell.
                 self.sync_model_from_edit();
             } else if is_sheet_layout_command(id) {
-                // Row heights, column widths and hidden lines are the sheet's layout, not cells: re-read it whole.
-                self.sync_model_from_edit();
+                // Row heights, column widths and hidden lines are the sheet's layout, not cells: re-read the
+                // layout (and formula values, which SUBTOTAL over hidden rows can change), never the grid.
+                self.sync_layout_from_edit(target.sheet);
             } else if id == nitro_xml_xlsx::editor::FORMAT_PASTE_ID {
                 // Format Painter paints the copied block's extent, which a single-cell click grows past
                 // the selection, and whole rows or columns carry their sizes: re-read what it wrote.

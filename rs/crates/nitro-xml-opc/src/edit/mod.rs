@@ -12,7 +12,7 @@ pub mod replay;
 pub mod script;
 pub mod transaction;
 
-pub use change_set::{ChangeKind, ChangeSet, EditScope};
+pub use change_set::{ChangeKind, ChangeSet, EditScope, ShiftChange};
 pub use commands::{Command, CommandRegistry};
 pub use error::EditError;
 pub use history::{

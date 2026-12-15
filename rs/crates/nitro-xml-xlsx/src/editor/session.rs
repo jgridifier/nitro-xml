@@ -74,6 +74,19 @@ pub enum ChromeEffect {
     Unmapped,
 }
 
+/// What an undo or redo put back, so a viewer re-reads just that (see [`EditorSession::restored_scope`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoredScope {
+    /// A sheet's view or page settings: gridlines, headings, formulas, freeze panes, zoom, page setup.
+    Settings { sheet: u32 },
+    /// A sheet's column widths, row heights, hidden rows and columns and default sizes. Hiding rows can change
+    /// what SUBTOTAL and AGGREGATE return, so formula values may have changed unless `values_unchanged`.
+    Layout { sheet: u32, values_unchanged: bool },
+    /// Cells of one sheet in `ranges`, and the sizes an entry changed; recalculation may have changed
+    /// formula values on any sheet.
+    Cells { sheet: u32, ranges: Vec<String> },
+}
+
 /// Open workbook plus the formula-bar buffer.
 pub struct EditorSession {
     session: EditSession<XlsxHost, EditHistory>,
@@ -99,6 +112,8 @@ pub struct EditorSession {
     /// The last command F4 (Repeat) can run again on a new selection: a format, an insert or delete of
     /// rows or columns, or a Format Painter paste.
     last_repeat: Option<String>,
+    /// What the last undo or redo put back, when the viewer can re-read just that (see [`Self::restored_scope`]).
+    restored: Option<RestoredScope>,
 }
 
 /// Command id of Excel's Repeat (F4 outside editing; inside a formula F4 cycles a reference instead).
@@ -215,6 +230,7 @@ impl EditorSession {
             format_clip: None,
             last_paint: None,
             last_repeat: None,
+            restored: None,
         }
     }
 
@@ -523,6 +539,12 @@ impl EditorSession {
         match map_chrome_command(id, target, &self.session.host) {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
+                let restored = self
+                    .session
+                    .history
+                    .done()
+                    .last()
+                    .and_then(restored_scope_of);
                 let step = self
                     .session
                     .history
@@ -538,12 +560,27 @@ impl EditorSession {
                         StepMode::Undo,
                     );
                 }
-                self.session.host.restale_after_restore();
                 self.cell.cancel();
-                self.session.host.refresh_charts();
-                Ok(ChromeEffect::Applied { structure: true })
+                let structure = restored.is_none();
+                if !matches!(
+                    restored,
+                    Some(RestoredScope::Settings { .. } | RestoredScope::Layout { .. })
+                ) {
+                    // Gridlines, headings, freeze panes, zoom, page setup or sizes change no cell, chart or
+                    // formula; anything else may have.
+                    self.session.host.restale_after_restore();
+                    self.session.host.refresh_charts();
+                }
+                self.restored = restored;
+                Ok(ChromeEffect::Applied { structure })
             }
             MappedCommand::Redo => {
+                let restored = self
+                    .session
+                    .history
+                    .undone()
+                    .last()
+                    .and_then(restored_scope_of);
                 let step = self
                     .session
                     .history
@@ -559,10 +596,19 @@ impl EditorSession {
                         StepMode::Redo,
                     );
                 }
-                self.session.host.restale_after_restore();
                 self.cell.cancel();
-                self.session.host.refresh_charts();
-                Ok(ChromeEffect::Applied { structure: true })
+                let structure = restored.is_none();
+                if !matches!(
+                    restored,
+                    Some(RestoredScope::Settings { .. } | RestoredScope::Layout { .. })
+                ) {
+                    // Gridlines, headings, freeze panes, zoom, page setup or sizes change no cell, chart or
+                    // formula; anything else may have.
+                    self.session.host.restale_after_restore();
+                    self.session.host.refresh_charts();
+                }
+                self.restored = restored;
+                Ok(ChromeEffect::Applied { structure })
             }
             MappedCommand::Refused(e) => Err(e),
             MappedCommand::Unmapped => Ok(ChromeEffect::Unmapped),
@@ -618,6 +664,13 @@ impl EditorSession {
         self.apply_op("paintFormat", args, "Format Painter", false)?;
         self.last_paint = Some(extent);
         Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// What the last `edit.undo` or `edit.redo` put back, when it was only a sheet's settings, its sizes or some
+    /// of its cells; `None` when the viewer must re-read the workbook (the command then reports `structure`).
+    /// The viewer re-reads just that instead of copying the grid.
+    pub fn restored_scope(&self) -> Option<&RestoredScope> {
+        self.restored.as_ref()
     }
 
     /// The cells the last Format Painter paint wrote.
@@ -1227,12 +1280,14 @@ impl EditorSession {
         let rewrites_formulas = !matches!(
             kind,
             ChangeKind::Cells | ChangeKind::Format | ChangeKind::Meta
-        ) && !changes_no_values(id, &args);
+        ) && !changes_no_values(id, &args)
+            && id != "setHidden";
         // An engine the idle ticks are still building is not waited for: the edit lands in the
         // host (and paints) now, and what depends on it is calculated when the build is done.
         let defer = self.driven
             && existed
             && !rewrites_formulas
+            && id != "setHidden"
             && calc.get_mut().expect("calculator lock").is_warming();
         // Cells are only ever appended while a build is under way; a removal would shift the ones
         // the build has yet to copy, so an edit that removes cells is calculated in full instead.
@@ -1253,6 +1308,7 @@ impl EditorSession {
             self.session.host.finish_stale_table();
             Vec::new()
         };
+        let current_before = !defer && calc.get_mut().expect("calculator lock").results_current();
         let registry = &self.registry;
         let ran = self.session.run(label, kind, scopes, |host| {
             registry.run(id, host.as_any(), &args)?;
@@ -1276,6 +1332,9 @@ impl EditorSession {
             self.session.host.reset_stale_table();
         }
         ran?;
+        if current_before {
+            self.session.history.mark_last_calculated_before();
+        }
         if changes_no_values(id, &args) {
             self.session.history.mark_last_values_unchanged();
         }
@@ -1312,6 +1371,40 @@ impl EditorSession {
     }
 }
 
+/// What `step` can have changed, when the viewer can re-read just that: a sheet's view or page settings, its
+/// column and row records, or cells of one sheet (with the sizes an entry may have changed).
+fn restored_scope_of(step: &nitro_xml_opc::edit::HistoryStep) -> Option<RestoredScope> {
+    use crate::edit::autosize::{ROW_PART_PREFIX, SIZES_PART};
+    use crate::edit::host::{LAYOUT_PART, SETTINGS_PART};
+    let change = &step.change;
+    let sheet = change.sheet?;
+    let only = |name: &str| !change.parts.is_empty() && change.parts.iter().all(|p| p == name);
+    if change.ranges.is_empty() && change.values_unchanged && only(SETTINGS_PART) {
+        return Some(RestoredScope::Settings { sheet });
+    }
+    if change.ranges.is_empty() && only(LAYOUT_PART) {
+        return Some(RestoredScope::Layout {
+            sheet,
+            values_unchanged: change.values_unchanged,
+        });
+    }
+    let sizes_only = change
+        .parts
+        .iter()
+        .all(|p| p == SIZES_PART || p.starts_with(ROW_PART_PREFIX));
+    if !step.structural
+        && !change.ranges.is_empty()
+        && sizes_only
+        && matches!(change.kind, ChangeKind::Cells | ChangeKind::Format)
+    {
+        return Some(RestoredScope::Cells {
+            sheet,
+            ranges: change.ranges.clone(),
+        });
+    }
+    None
+}
+
 /// Commands that change no cell value and nothing a formula reads: formats, borders, sizes, the view, page
 /// setup, notes, validation, conditional formats and charts. Their steps skip recalculation when applied,
 /// undone or redone (Excel does not recalculate for them either). `formatCells` merges, and a merge clears
@@ -1319,6 +1412,8 @@ impl EditorSession {
 fn changes_no_values(id: &str, args: &Value) -> bool {
     match id {
         "formatCells" => args.get("merge").is_none_or(Value::is_null),
+        // SUBTOTAL and AGGREGATE skip hidden rows, never hidden columns.
+        "setHidden" => args.get("axis").and_then(Value::as_str) == Some("col"),
         "applyStyle"
         | "applyCellStyle"
         | "applyBorders"
@@ -1434,6 +1529,34 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
+    // Inserted or deleted lines: the snapshot is the workbook, and the shift tells the recalculation where to look.
+    if let (
+        "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns",
+        Some(at),
+        Some(count),
+    ) = (
+        id,
+        args.get("at").and_then(Value::as_u64),
+        args.get("count").and_then(Value::as_u64),
+    ) {
+        let count = i32::try_from(count).unwrap_or(i32::MAX);
+        return (
+            ChangeKind::Sheets,
+            vec![
+                EditScope::Workbook,
+                EditScope::Shift {
+                    sheet,
+                    axis: if id.ends_with("Rows") { "row" } else { "col" }.to_owned(),
+                    at: at as u32,
+                    count: if id.starts_with("insert") {
+                        count
+                    } else {
+                        -count
+                    },
+                },
+            ],
+        );
+    }
     if structure
         || matches!(
             id,
@@ -1448,7 +1571,8 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
-    // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
+    // Column/row size edits change one sheet's column and row records only: the snapshot is those records
+    // (a whole-workbook copy took most of a second on 100,000 formulas).
     if matches!(
         id,
         "setColumnWidth"
@@ -1457,7 +1581,13 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             | "setHidden"
             | "setDefaultColumnWidth"
     ) {
-        return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+        return (
+            ChangeKind::Structure,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::LAYOUT_PART.to_owned()],
+            }],
+        );
     }
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.
     if matches!(
@@ -1612,17 +1742,20 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 .unwrap_or(0);
             if h == 0 || w == 0 {
                 Vec::new()
-            } else if h * w > 4_096 {
-                // Too many cells for per-cell absences: fall back to the whole-workbook snapshot.
-                return (kind, vec![EditScope::Workbook]);
             } else {
                 let (r0, c0) = (num("row") as u32, num("col") as u32);
-                let a = CellAddress { row: r0, col: c0 };
-                let b = CellAddress {
-                    row: r0 + h as u32 - 1,
-                    col: c0 + w as u32 - 1,
+                let block = crate::model::CellRange {
+                    start: CellAddress { row: r0, col: c0 },
+                    end: CellAddress {
+                        row: r0.saturating_add(h as u32 - 1),
+                        col: c0.saturating_add(w as u32 - 1),
+                    },
                 };
-                vec![format!("{}:{}", format_address(&a), format_address(&b))]
+                match crate::edit::paste_cells::banded_ranges(&block) {
+                    Some(ranges) => ranges,
+                    // Too many cells for per-cell absences: fall back to the whole-workbook snapshot.
+                    None => return (kind, vec![EditScope::Workbook]),
+                }
             }
         }
         _ => Vec::new(),
@@ -2694,6 +2827,10 @@ mod tests {
                 serde_json::json!({"sheet": 0, "cols": [1], "width": 20}),
             ),
             ("setSheetView", serde_json::json!({"sheet": 0, "zoom": 120})),
+            (
+                "setHidden",
+                serde_json::json!({"sheet": 0, "axis": "col", "indices": [3], "hidden": true}),
+            ),
         ] {
             session.apply_raw(id, args).expect(id);
             assert_eq!(rand(&session), before, "{id} must not recalculate");
@@ -2710,6 +2847,263 @@ mod tests {
             )
             .expect("value");
         assert_ne!(rand(&session), before, "a value edit recalculates RAND");
+    }
+
+    #[test]
+    fn row_and_column_shifts_and_their_undo_keep_every_result_right() {
+        // Catches: an inserted or deleted row or column (or its undo) keeping a stored result it changed: a
+        // range that grew or lost its last row, ROW() of a moved cell, a reference deleted to #REF!, or a
+        // formula on another sheet that reads the moved cells.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let set = |session: &mut EditorSession, sheet: u32, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": sheet, "row": row, "col": col, "text": text}),
+                )
+                .expect(text);
+        };
+        for row in 0..30u32 {
+            set(&mut session, 0, row, 50, &(row + 1).to_string());
+        }
+        session
+            .apply_raw("addSheet", serde_json::json!({"at": 1}))
+            .expect("sheet");
+        let name = session.host().sheets[0].name.clone();
+        let formulas = [
+            "=SUM(AY1:AY30)",
+            "=ROW()",
+            "=ROW(AY10)",
+            "=AY15*2",
+            "=COUNTA(AY5:AY12)",
+            "=ROWS(AY1:AY30)",
+            "=SUM(AY20:AY25)",
+            "=AY25",
+            "=MATCH(7,AY1:AY30,0)",
+            "=INDEX(AY1:AY30,5)",
+            "=AVERAGE(AY10:AY12)",
+            "=COUNTBLANK(AY1:AY40)",
+            "=COLUMN(AY1)",
+            "=SUM(AY21:AY22)",
+            "=BA1+1",
+            "=RAND()",
+        ];
+        for (row, formula) in formulas.iter().enumerate() {
+            set(&mut session, 0, row as u32, 52, formula);
+        }
+        set(&mut session, 1, 0, 0, &format!("='{name}'!AY10*3"));
+        set(&mut session, 1, 1, 0, &format!("=SUM('{name}'!AY1:AY30)"));
+        set(&mut session, 1, 2, 0, &format!("=ROW('{name}'!AY10)"));
+        let check = |session: &EditorSession, what: &str| {
+            let number = |value: &crate::model::DumpCellValue| match value {
+                crate::model::DumpCellValue::NumberRaw(raw) => raw
+                    .parse::<f64>()
+                    .map(crate::model::DumpCellValue::Number)
+                    .unwrap_or_else(|_| value.clone()),
+                other => other.clone(),
+            };
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let cell = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .expect("formula cell");
+                if cell.formula.as_deref().is_some_and(|f| f.contains("RAND")) {
+                    continue;
+                }
+                assert_eq!(
+                    number(&cell.value),
+                    number(&want),
+                    "{what}: {:?} at sheet {sheet} R{row}C{col}",
+                    cell.formula
+                );
+            }
+        };
+        check(&session, "typed");
+        let undo = SelectionTarget::cell(0, 0, 0);
+        let steps = [
+            ("insertRows", 5, 2),
+            ("deleteRows", 20, 3),
+            ("insertColumns", 51, 1),
+            ("deleteRows", 0, 1),
+            ("deleteColumns", 50, 1),
+            ("insertRows", 40, 1),
+        ];
+        for (id, at, count) in steps {
+            session
+                .apply_raw(
+                    id,
+                    serde_json::json!({"sheet": 0, "at": at, "count": count}),
+                )
+                .expect(id);
+            check(&session, id);
+        }
+        for (id, ..) in steps.iter().rev() {
+            session.dispatch_chrome("edit.undo", &undo).expect("undo");
+            check(&session, &format!("undo of {id}"));
+        }
+        for (id, ..) in steps {
+            session.dispatch_chrome("edit.redo", &undo).expect("redo");
+            check(&session, &format!("redo of {id}"));
+        }
+    }
+
+    #[test]
+    fn a_paste_past_4096_cells_snapshots_and_recalculates_its_cells() {
+        // Catches: a 5,000-cell paste copying the whole workbook for undo and recalculating every formula, or
+        // the banded cell snapshot leaving pasted cells behind on undo or a formula reading them stale.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        for (row, text) in ["=SUM(BI1:BI5000)", "=BI4999*2", "=COUNT(BI:BI)"]
+            .iter()
+            .enumerate()
+        {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": 62, "text": text}),
+                )
+                .expect(text);
+        }
+        let value = |session: &EditorSession, row: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == row && cell.col == 62)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .unwrap_or(f64::NAN)
+        };
+        let pasted = |session: &EditorSession| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .filter(|cell| cell.col == 60)
+                .count()
+        };
+        let block: Vec<Value> = (1..=5000).map(|i| json!([i.to_string()])).collect();
+        session
+            .apply_raw(
+                "setCellBlock",
+                json!({"sheet": 0, "row": 0, "col": 60, "rows": block}),
+            )
+            .expect("paste");
+        let step = session.session.history.done().last().expect("step");
+        assert!(!step.structural, "a paste is not a whole-workbook step");
+        assert_eq!(step.change.ranges.len(), 2, "two bands of rows");
+        let full = (value(&session, 0), value(&session, 1), value(&session, 2));
+        assert_eq!(full, (12_502_500.0, 9998.0, 5000.0));
+        let undo = SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &undo).expect("undo");
+        assert!(
+            matches!(session.restored_scope(), Some(RestoredScope::Cells { .. })),
+            "undo puts back only the pasted cells"
+        );
+        assert_eq!(pasted(&session), 0, "undo removes every pasted cell");
+        assert_eq!(
+            (value(&session, 0), value(&session, 1), value(&session, 2)),
+            (0.0, 0.0, 0.0)
+        );
+        session.dispatch_chrome("edit.redo", &undo).expect("redo");
+        assert_eq!(pasted(&session), 5000);
+        assert_eq!(
+            (value(&session, 0), value(&session, 1), value(&session, 2)),
+            full
+        );
+    }
+
+    #[test]
+    fn size_and_hide_undo_restore_only_the_sheet_layout() {
+        // Catches: undoing a column width, row height or hidden row copying the whole workbook back (and the
+        // viewer re-reading every cell), or the sheet-sized snapshot losing a height, a hidden flag or SUBTOTAL's
+        // answer over hidden rows.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        for row in 0..5u32 {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": 30, "text": "1"}),
+                )
+                .expect("number");
+        }
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 6, "col": 30, "text": "=SUBTOTAL(109,AE1:AE5)"}),
+            )
+            .expect("subtotal");
+        let total = |session: &EditorSession| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == 6 && cell.col == 30)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("AE7 holds a number")
+        };
+        let layout = |session: &EditorSession| {
+            let sh = &session.host().sheets[0];
+            serde_json::json!({
+                "columns": sh.columns.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+                "rows": sh.row_info.iter().map(|(r, i)| (r, i.to_json())).collect::<Vec<_>>(),
+                "default": sh.default_col_width,
+            })
+        };
+        assert_eq!(total(&session), 5.0);
+        let undo = SelectionTarget::cell(0, 0, 0);
+        for (id, args, hidden_total) in [
+            (
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1, 2], "width": 31}),
+                5.0,
+            ),
+            (
+                "setRowHeight",
+                serde_json::json!({"sheet": 0, "rows": [3], "height": 40}),
+                5.0,
+            ),
+            (
+                "setHidden",
+                serde_json::json!({"sheet": 0, "axis": "row", "indices": [1, 2], "hidden": true}),
+                3.0,
+            ),
+            (
+                "setDefaultColumnWidth",
+                serde_json::json!({"sheet": 0, "width": 12}),
+                5.0,
+            ),
+        ] {
+            let before = layout(&session);
+            session.apply_raw(id, args).expect(id);
+            let after = layout(&session);
+            assert_ne!(before, after, "{id} changes the layout");
+            assert_eq!(total(&session), hidden_total, "{id}");
+            session.dispatch_chrome("edit.undo", &undo).expect("undo");
+            assert!(
+                matches!(
+                    session.restored_scope(),
+                    Some(RestoredScope::Layout { sheet: 0, .. })
+                ),
+                "undo of {id} restores only the layout, got {:?}",
+                session.restored_scope()
+            );
+            assert_eq!(layout(&session), before, "undo of {id}");
+            assert_eq!(total(&session), 5.0, "undo of {id}");
+            session.dispatch_chrome("edit.redo", &undo).expect("redo");
+            assert_eq!(layout(&session), after, "redo of {id}");
+            assert_eq!(total(&session), hidden_total, "redo of {id}");
+            session
+                .dispatch_chrome("edit.undo", &undo)
+                .expect("undo again");
+            assert_eq!(layout(&session), before, "second undo of {id}");
+        }
     }
 
     #[test]

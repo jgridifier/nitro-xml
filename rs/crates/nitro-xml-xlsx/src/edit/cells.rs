@@ -262,6 +262,43 @@ pub fn write_input(
     Ok(())
 }
 
+/// The cells of a `setCellBlock`: `rows` of input texts from (`row`, `col`); formulas copied from `origin` move by the offset.
+fn write_block(
+    h: &mut XlsxHost,
+    sheet: u32,
+    row: u32,
+    col: u32,
+    rows: &[serde_json::Value],
+    origin: Option<(u64, u64)>,
+) -> Result<(), EditError> {
+    for (dr, line) in rows.iter().enumerate() {
+        let cells = line.as_array().ok_or_else(|| EditError::Other {
+            message: "setCellBlock rows must be arrays".into(),
+        })?;
+        for (dc, cell) in cells.iter().enumerate() {
+            let text = cell.as_str().ok_or_else(|| EditError::Other {
+                message: "setCellBlock cells must be strings".into(),
+            })?;
+            let (r, c) = (row + dr as u32, col + dc as u32);
+            if r > MAX_ROW || c > MAX_COL {
+                continue;
+            }
+            match origin {
+                Some((from_r, from_c)) if text.starts_with('=') => {
+                    let moved = translate_formula(
+                        text,
+                        r as i32 - (from_r as i32 + dr as i32),
+                        c as i32 - (from_c as i32 + dc as i32),
+                    );
+                    write_input(h, sheet, r, c, &moved)?;
+                }
+                _ => write_input(h, sheet, r, c, text)?,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Writes a value into a cell (no parsing) without opening an undo step.
 pub fn write_value(
     host: &mut XlsxHost,
@@ -532,31 +569,11 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                 }
                 _ => None,
             };
-            for (dr, line) in rows.iter().enumerate() {
-                let cells = line.as_array().ok_or_else(|| EditError::Other {
-                    message: "setCellBlock rows must be arrays".into(),
-                })?;
-                for (dc, cell) in cells.iter().enumerate() {
-                    let text = cell.as_str().ok_or_else(|| EditError::Other {
-                        message: "setCellBlock cells must be strings".into(),
-                    })?;
-                    let (r, c) = (row + dr as u32, col + dc as u32);
-                    if r > MAX_ROW || c > MAX_COL {
-                        continue;
-                    }
-                    match origin {
-                        Some((from_r, from_c)) if text.starts_with('=') => {
-                            let moved = translate_formula(
-                                text,
-                                r as i32 - (from_r as i32 + dr as i32),
-                                c as i32 - (from_c as i32 + dc as i32),
-                            );
-                            write_input(h, sheet, r, c, &moved)?;
-                        }
-                        _ => write_input(h, sheet, r, c, text)?,
-                    }
-                }
-            }
+            // The formulas that read the block are marked once, after the last cell.
+            h.begin_value_batch();
+            let written = write_block(h, sheet, row, col, rows, origin);
+            h.end_value_batch();
+            written?;
             if let Some(copies) = note_copies {
                 super::notes::apply_paste(h, sheet, (row, col), block_h, block_w, copies)?;
             }

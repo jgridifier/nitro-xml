@@ -44,6 +44,17 @@ pub enum EditScope {
     Workbook,
 }
 
+/// Rows or columns inserted or deleted by one step (see [`ChangeSet::shift`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShiftChange {
+    pub sheet: u32,
+    /// `row` or `col`.
+    pub axis: String,
+    pub at: u32,
+    pub count: i32,
+}
+
 /// Stable dirty summary after a successful commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +71,18 @@ pub struct ChangeSet {
     /// applying, undoing or redoing it needs no recalculation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub values_unchanged: bool,
+    /// The parts a step's `EditScope::Parts` named (a sheet's view settings, its column and row sizes, ...):
+    /// with `ranges`, what the step can have changed, so a viewer can re-read just that after undo or redo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+    /// The rows or columns the step inserted (`count` > 0) or deleted (`count` < 0), from its
+    /// `EditScope::Shift`: what a recalculation must look at once the cells have moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<ShiftChange>,
+    /// Every formula value was current when the step began, so its `before` snapshot holds results a
+    /// recalculation can keep (set by the host's session after the commit).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub calculated_before: bool,
     /// OPC part names that must be rewritten on save (#65); empty until writers land.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirty_parts: Vec<String>,
@@ -74,6 +97,9 @@ impl ChangeSet {
             ranges: Vec::new(),
             structural: false,
             values_unchanged: false,
+            parts: Vec::new(),
+            shift: None,
+            calculated_before: false,
             dirty_parts: Vec::new(),
         }
     }

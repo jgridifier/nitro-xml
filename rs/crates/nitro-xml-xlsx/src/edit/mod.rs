@@ -295,8 +295,25 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         structural: step.structural,
         sheet: step.change.sheet,
         ranges: step.change.ranges.clone(),
-        hint: None,
+        hint: step.change.shift.as_ref().map(|shift| CalcHint::Shift {
+            sheet: shift.sheet,
+            axis: if shift.axis == "col" {
+                ShiftAxis::Col
+            } else {
+                ShiftAxis::Row
+            },
+            at: shift.at,
+            count: shift.count,
+        }),
+        calculated_before: step.change.calculated_before,
         values_unchanged: step.change.values_unchanged,
+        layout_only: step.change.ranges.is_empty()
+            && !step.change.parts.is_empty()
+            && step
+                .change
+                .parts
+                .iter()
+                .all(|part| part == crate::edit::host::LAYOUT_PART),
     }
 }
 

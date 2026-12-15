@@ -34,6 +34,7 @@ use regex::Regex;
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 /// Shown once when a recalculation finds a circular reference.
@@ -271,6 +272,9 @@ struct Frame<'a> {
     scope: &'a HashMap<String, FnValue>,
 }
 
+/// A block read by `(sheet, start row, start col, rows, cols)`.
+type BlockKey = (u32, u32, u32, usize, usize);
+
 /// Workbook-bound calc engine (prepare, recalculate, circular cells).
 pub struct CalcEngine {
     sheet_names: Vec<String>,
@@ -319,6 +323,11 @@ pub struct CalcEngine {
     work_limit: u64,
     /// The run hit its budget: remaining formulas keep their stored values.
     budget_hit: bool,
+    /// Blocks of plain values read during one run, by `(sheet, start row, start col, rows, cols)`: `None` for a
+    /// block that holds a formula or a spill, which is read cell by cell. See [`Self::cached_block`].
+    block_cache: HashMap<BlockKey, Option<Arc<FnMatrix>>>,
+    /// Cells held in `block_cache`, so it stays bounded.
+    block_cells: usize,
 }
 
 impl CalcEngine {
@@ -440,6 +449,8 @@ impl CalcEngine {
             work: 0,
             work_limit: u64::MAX,
             budget_hit: false,
+            block_cache: HashMap::new(),
+            block_cells: 0,
         }
     }
 
@@ -1142,7 +1153,9 @@ impl CalcEngine {
         self.work = 0;
         self.budget_hit = false;
         self.work_limit = nitro_xml_opc::opc::limits::current().max_calc_work;
+        self.forget_blocks();
         self.run_rounds(seeds, everything);
+        self.forget_blocks();
         if self.budget_hit {
             nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
                 "recalculation",
@@ -1628,6 +1641,8 @@ impl CalcEngine {
     }
 
     fn fill_array(&mut self, sheet: u32, range: &CellRange, matrix: &Matrix) {
+        // A spill writes cells a kept block may hold.
+        self.forget_blocks();
         for row in range.start.row..=range.end.row {
             for col in range.start.col..=range.end.col {
                 let value = clean(pick(matrix, row - range.start.row, col - range.start.col));
@@ -1641,6 +1656,8 @@ impl CalcEngine {
     }
 
     fn release_spills(&mut self) {
+        // A spill writes cells a kept block may hold.
+        self.forget_blocks();
         for sheet in &mut self.sheets {
             let keys: Vec<(u32, u32)> = sheet
                 .iter()
@@ -1676,6 +1693,89 @@ impl CalcEngine {
             .get(sheet as usize)
             .and_then(|grid| grid.get(row, col))
             .and_then(|cell| cell.array_range().cloned())
+    }
+
+    fn forget_blocks(&mut self) {
+        if !self.block_cache.is_empty() {
+            self.block_cache.clear();
+        }
+        self.block_cells = 0;
+    }
+
+    /// A block of plain values read once per run and shared by every formula that reads it: 25,000 `SUMIFS`
+    /// over one 400-row range read 20 million cells, now 800. Only a block with no formula and no spill or
+    /// array in it is kept, so evaluation never writes into one (a spill that lands in one drops them all);
+    /// any other block is read cell by cell as before.
+    fn cached_block(
+        &mut self,
+        sheet: u32,
+        start_row: u32,
+        start_col: u32,
+        rows: usize,
+        cols: usize,
+    ) -> Option<Arc<FnMatrix>> {
+        const MIN_CELLS: usize = 32;
+        const MAX_CELLS: usize = 1 << 21;
+        let cells = rows.checked_mul(cols)?;
+        if !self.eval_active || self.dynamic_hit || !(MIN_CELLS..=MAX_CELLS).contains(&cells) {
+            return None;
+        }
+        let key = (sheet, start_row, start_col, rows, cols);
+        if let Some(found) = self.block_cache.get(&key) {
+            return found.clone();
+        }
+        let end_row = start_row.checked_add(u32::try_from(rows - 1).ok()?)?;
+        let end_col = start_col.checked_add(u32::try_from(cols - 1).ok()?)?;
+        let range = CellRange {
+            start: CellAddress {
+                row: start_row,
+                col: start_col,
+            },
+            end: CellAddress {
+                row: end_row,
+                col: end_col,
+            },
+        };
+        let mut plain = {
+            let mut ids = Vec::new();
+            self.columns.nodes_in(
+                &Area {
+                    sheet,
+                    range: range.clone(),
+                },
+                &mut ids,
+            );
+            let mut anchors = InsSet::default();
+            self.footprints.dependents_into(sheet, &range, &mut anchors);
+            ids.is_empty() && anchors.order.is_empty()
+        };
+        let grid = self.sheets.get(sheet as usize)?;
+        let block = if plain {
+            FnMatrix::build(rows, cols, |r, c| {
+                let cell = grid.get(start_row + r as u32, start_col + c as u32);
+                if cell
+                    .is_some_and(|cell| cell.formula().is_some() || cell.spill_anchor().is_some())
+                {
+                    plain = false;
+                }
+                Ok(scalar_to_fns(
+                    cell.map_or(Scalar::Empty, |cell| cell.value.to_scalar()),
+                ))
+            })
+            .ok()
+            .filter(|_| plain)
+            .map(Arc::new)
+        } else {
+            None
+        };
+        if self.block_cells + cells > MAX_CELLS {
+            self.forget_blocks();
+        }
+        if block.is_some() {
+            self.block_cells += cells;
+        }
+        self.block_cache.insert(key, block.clone());
+        block
     }
 
     fn cell_scalar(&self, sheet: u32, row: u32, col: u32) -> Scalar {
@@ -1882,6 +1982,8 @@ impl CalcEngine {
     }
 
     fn clear_footprint(&mut self, sheet: u32, footprint: &CellRange, row: u32, col: u32) {
+        // A spill writes cells a kept block may hold.
+        self.forget_blocks();
         for r in footprint.start.row..=footprint.end.row {
             for c in footprint.start.col..=footprint.end.col {
                 if r == row && c == col {
@@ -1905,6 +2007,8 @@ impl CalcEngine {
     }
 
     fn write_footprint(&mut self, sheet: u32, footprint: &CellRange, matrix: &Matrix) {
+        // A spill writes cells a kept block may hold.
+        self.forget_blocks();
         let origin_row = footprint.start.row;
         let origin_col = footprint.start.col;
         for row in footprint.start.row..=footprint.end.row {
@@ -2607,6 +2711,21 @@ struct EngineHost {
 }
 
 impl EvalHost for EngineHost {
+    fn read_block(
+        &self,
+        sheet: usize,
+        start_row: i32,
+        start_col: i32,
+        rows: usize,
+        cols: usize,
+    ) -> Option<Arc<FnMatrix>> {
+        let start_row = u32::try_from(start_row).ok()?;
+        let start_col = u32::try_from(start_col).ok()?;
+        // SAFETY: as in `read_cell`; no reference is held across the call.
+        let engine = unsafe { &mut *self.engine };
+        engine.cached_block(u32::try_from(sheet).ok()?, start_row, start_col, rows, cols)
+    }
+
     fn read_cell(&self, sheet: usize, row: i32, col: i32) -> FnScalar {
         if row < 0 || col < 0 {
             return FnScalar::Blank;

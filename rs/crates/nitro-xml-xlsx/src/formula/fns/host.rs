@@ -31,6 +31,19 @@ pub trait EvalHost {
     }
     fn row_hidden(&self, sheet: usize, row: i32) -> bool;
     fn occupied(&self, sheet: usize, row: i32, col: i32) -> bool;
+    /// The `rows` x `cols` block at (`start_row`, `start_col`), cell for cell what [`Self::read_cell`] gives,
+    /// when the host keeps it ready: a host that recalculates thousands of `SUMIFS` or lookups over the same
+    /// range reads it once. `None` means read the cells.
+    fn read_block(
+        &self,
+        _sheet: usize,
+        _start_row: i32,
+        _start_col: i32,
+        _rows: usize,
+        _cols: usize,
+    ) -> Option<std::sync::Arc<Matrix>> {
+        None
+    }
 }
 
 type EvalFn<'b> = dyn Fn(&FormulaAst) -> Value + 'b;
@@ -133,13 +146,22 @@ pub fn area_to_matrix(host: &dyn EvalHost, area: Area) -> Fx<Matrix> {
     }
     let block_rows_us = usize::try_from(block_rows).unwrap_or(0);
     let block_cols_us = usize::try_from(block_cols).unwrap_or(0);
-    let block = Matrix::build(block_rows_us, block_cols_us, |r, c| {
-        Ok(host.read_cell(
-            area.sheet,
-            area.start_row + r as i32,
-            area.start_col + c as i32,
-        ))
-    })?;
+    let block = match host.read_block(
+        area.sheet,
+        area.start_row,
+        area.start_col,
+        block_rows_us,
+        block_cols_us,
+    ) {
+        Some(block) => std::sync::Arc::unwrap_or_clone(block),
+        None => Matrix::build(block_rows_us, block_cols_us, |r, c| {
+            Ok(host.read_cell(
+                area.sheet,
+                area.start_row + r as i32,
+                area.start_col + c as i32,
+            ))
+        })?,
+    };
     if rows * cols > MAX_ARRAY_CELLS as i64 {
         return Ok(block);
     }

@@ -129,7 +129,7 @@ function warmChunks(el) {
   } else if (el._ok("a.docx")) {
     all.push(import("./docx-pages.js"));
     if (ed) all.push(import("./docx-caret.js"), import("./spell.js"));
-  } else if (el._ok("a.xlsx")) all.push(import("./xlsx-grid-style.js"));
+  } else if (el._ok("a.xlsx")) all.push(import("./xlsx-grid-style.js"), import("./xlsx-grid-css.js"), import("./gridlines.js"));
   for (const p of all) p.catch(later);
   if (el._ch) import("./ha.js").then((m) => m.chunks(el)).catch(later);
 }
@@ -178,6 +178,7 @@ export async function loadFile(el, f, n, opts = {}) {
     n = n || f.name || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
+    warmChunks(el);
     await el.loadBuffer(await f.arrayBuffer(), n, opts);
   } catch (e) { throw bail(el, signal, e); }
   finally { el._rt = () => el.loadFile(f, n, opts); }
@@ -191,6 +192,8 @@ export async function loadUrl(el, u, opts = {}) {
     const n = u.split("?")[0].split("#")[0].split("/").pop() || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
+    // Fetch the interface pieces while the file downloads, not after: a big file took longer than the engine (#1399).
+    warmChunks(el);
     const r = await makeRequest(opts)(u, { signal });
     if (!r.ok) throw Object.assign(new Error("fetch failed: " + r.status), { code: "fetch_failed", status: r.status });
     const total = Number(r.headers.get("content-length")) || 0;

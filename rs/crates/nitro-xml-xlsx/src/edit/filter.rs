@@ -463,8 +463,7 @@ pub fn toggle_auto_filter(
         for r in rows {
             set_row_hidden(sheet, r, false);
         }
-        host.dirty_sheets.insert(sheet_idx);
-        host.all_formulas_stale = true;
+        host.mark_filter_readers_stale(sheet_idx);
         return Ok(());
     }
     let range = {
@@ -510,8 +509,7 @@ fn run_plan(
         .map_err(|message| EditError::refused("filter_refused", message))?
     };
     commit_plan(host.sheet_mut(sheet_idx).map_err(sheet_err)?, plan);
-    host.dirty_sheets.insert(sheet_idx);
-    host.all_formulas_stale = true;
+    host.mark_filter_readers_stale(sheet_idx);
     Ok(())
 }
 
@@ -607,8 +605,7 @@ pub fn clear_auto_filter(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), Edit
     for r in rows {
         set_row_hidden(sheet, r, false);
     }
-    host.dirty_sheets.insert(sheet_idx);
-    host.all_formulas_stale = true;
+    host.mark_filter_readers_stale(sheet_idx);
     Ok(())
 }
 

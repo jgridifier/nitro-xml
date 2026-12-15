@@ -719,7 +719,15 @@ impl CalcEngine {
                 },
             };
             self.reverse.dependents(sheet, &rows, &mut found);
-            seeds.extend(found.order);
+            // Only SUBTOTAL and AGGREGATE see whether a row is shown; every other reader gets the same
+            // values (a filter over 25,000 rows recalculated all 100,000 formulas that read them). What
+            // reads a SUBTOTAL is recalculated after it.
+            seeds.extend(
+                found
+                    .order
+                    .into_iter()
+                    .filter(|id| reads_row_visibility(&self.nodes[*id as usize].formula)),
+            );
         }
         for id in &self.volatile_ids {
             if self.nodes[*id as usize].alive {
@@ -4263,6 +4271,17 @@ pub(crate) fn lone_formula_value(
     Some(scalar_to_dump(
         &engine.cell_scalar(sheet, cell.row, cell.col),
     ))
+}
+
+/// True when `formula` calls a function whose result depends on which rows are hidden.
+fn reads_row_visibility(formula: &str) -> bool {
+    const NAMES: [&[u8]; 2] = [b"SUBTOTAL(", b"AGGREGATE("];
+    let bytes = formula.as_bytes();
+    NAMES.iter().any(|name| {
+        bytes
+            .windows(name.len())
+            .any(|window| window.eq_ignore_ascii_case(name))
+    })
 }
 
 #[cfg(test)]

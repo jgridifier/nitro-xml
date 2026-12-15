@@ -6,7 +6,8 @@
 //! Builds a sheet of `rows` rows: a number in A and four formulas per row (B = A*2, C = a SUMIFS over
 //! A1:A400, D = B+1, E = a running SUM), so 100,000 formulas at the default size. After the calculation
 //! engine is built, times one of each edit (median of `repeats`): a typed number, bold on a few cells,
-//! bold on a whole column, a column width, zoom, a 5,000-cell paste, an inserted row, and undo of each.
+//! bold on a whole column, a column width, zoom, a 5,000-cell paste, an inserted row, a sort, a filter, and undo
+//! of each.
 
 use std::env;
 use std::time::{Duration, Instant};
@@ -148,6 +149,16 @@ fn main() {
             "hide rows 200 to 210",
             "setHidden",
             json!({"sheet": 0, "axis": "row", "indices": (199..210).collect::<Vec<u32>>(), "hidden": true}),
+        ),
+        (
+            "sort A20001:A25000 Z to A",
+            "sortRange",
+            json!({"sheet": 0, "row": 20000, "col": 0, "range": "A20001:A25000", "header": false, "ascending": false}),
+        ),
+        (
+            "filter A1:E25000 by the value in A20001",
+            "filterByCellValue",
+            json!({"sheet": 0, "row": 20000, "col": 0, "range": "A1:E25000"}),
         ),
         (
             "hide column B",

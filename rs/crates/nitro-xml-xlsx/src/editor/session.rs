@@ -2983,7 +2983,9 @@ mod tests {
     #[test]
     fn a_filter_recalculates_the_subtotals_and_its_undo_shows_the_rows_again() {
         // Catches: a filter that leaves SUBTOTAL or AGGREGATE counting the rows it hid (or, undone, not
-        // counting the rows it shows again); filters now recalculate only what reads hidden rows.
+        // counting the rows it shows again); filters now recalculate only what reads hidden rows. Also
+        // SUBTOTAL(9) counting rows a filter hid (Excel skips them for every function number) while still
+        // counting a row hidden by hand.
         let mut session = EditorSession::open(&cells_1k()).expect("open");
         let set = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
             session
@@ -3025,16 +3027,20 @@ mod tests {
                 );
             }
         };
-        let total = |session: &EditorSession| {
+        let at = |session: &EditorSession, row: u32| {
             session.host().sheets[0]
                 .cells
                 .iter()
-                .find(|c| c.row == 1 && c.col == 56)
+                .find(|c| c.row == row && c.col == 56)
                 .map(|c| format!("{:?}", c.value))
                 .unwrap_or_default()
         };
+        // SUBTOTAL(109, ...).
+        let total = |session: &EditorSession| at(session, 1);
         check(&session, "typed");
         let all = total(&session);
+        let all_nine = at(&session, 0);
+        assert_eq!(all_nine, "Number(210.0)");
         session
             .apply_raw(
                 "toggleAutoFilter",
@@ -3054,6 +3060,31 @@ mod tests {
         );
         check(&session, "filtered");
         assert_ne!(total(&session), all, "SUBTOTAL leaves out the hidden rows");
+        // Only the even rows 2..20 hold "a": 110.
+        assert_eq!(
+            at(&session, 0),
+            "Number(110.0)",
+            "SUBTOTAL(9) leaves out rows a filter hid"
+        );
+        assert_eq!(
+            at(&session, 2),
+            "Number(10.0)",
+            "SUBTOTAL(3) counts shown rows"
+        );
+        // The same file saved and calculated from its bytes knows which rows the filter hid.
+        let saved = session.save(&cells_1k()).expect("save");
+        let mut reopened = crate::formula::load_calc_engine(&saved).expect("load");
+        reopened.recalculate_all();
+        let reloaded = reopened
+            .export_calculated()
+            .into_iter()
+            .find(|cell| cell.sheet == 0 && cell.row == 0 && cell.col == 56)
+            .map(|cell| format!("{:?}", cell.value));
+        assert_eq!(
+            reloaded.as_deref(),
+            Some("Number(110.0)"),
+            "SUBTOTAL(9) after reopening"
+        );
         let undo = SelectionTarget::cell(0, 0, 0);
         session.dispatch_chrome("edit.undo", &undo).expect("undo");
         check(&session, "undone");
@@ -3069,6 +3100,21 @@ mod tests {
         assert!(!session.host().all_formulas_stale);
         set(&mut session, 2, 51, "100");
         check(&session, "typed after filter");
+        // A row hidden by hand, with no filter: SUBTOTAL(9) still counts it, SUBTOTAL(109) does not.
+        let nine = at(&session, 0);
+        session
+            .apply_raw(
+                "setHidden",
+                serde_json::json!({"sheet": 0, "axis": "row", "indices": [2], "hidden": true}),
+            )
+            .expect("hide");
+        check(&session, "hidden by hand");
+        assert_eq!(
+            at(&session, 0),
+            nine,
+            "SUBTOTAL(9) counts a row hidden by hand"
+        );
+        assert_ne!(total(&session), nine, "SUBTOTAL(109) skips it");
     }
 
     #[test]
@@ -3386,6 +3432,124 @@ mod tests {
             774.0 + 1.0 + 20.0,
             "Z1 sees X1 and the formula that reads it"
         );
+    }
+
+    #[test]
+    fn repeated_criteria_share_one_match_and_still_follow_edits() {
+        // Catches: SUMIFS, COUNTIFS and AVERAGEIFS that repeat a criterion over one range sharing a match
+        // the run kept, and so showing a total from before an edit, an undo, or a formula inside the range
+        // that changed in the same recalculation.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let rows: Vec<serde_json::Value> = (1..=40)
+            .map(|i| serde_json::json!([format!("{i}"), format!("{i}")]))
+            .collect();
+        // W1:W40 and X1:X40 hold 1 to 40.
+        session
+            .apply_raw(
+                "setCellBlock",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 22, "rows": rows}),
+            )
+            .expect("block");
+        let input = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect("input");
+        };
+        // W5 reads X1, so W1:W40 holds a formula.
+        input(&mut session, 4, 22, "=X1*3");
+        let limit = |i: u32| (i % 3) * 10;
+        for i in 0..30 {
+            let k = limit(i);
+            input(
+                &mut session,
+                i,
+                26,
+                &format!("=SUMIFS($X$1:$X$40,$X$1:$X$40,\">\"&{k})"),
+            );
+            input(
+                &mut session,
+                i,
+                27,
+                &format!("=COUNTIFS($X$1:$X$40,\">\"&{k})"),
+            );
+            input(
+                &mut session,
+                i,
+                28,
+                &format!("=AVERAGEIFS($X$1:$X$40,$X$1:$X$40,\">\"&{k})"),
+            );
+            input(
+                &mut session,
+                i,
+                29,
+                &format!("=SUMIFS($W$1:$W$40,$W$1:$W$40,\">\"&{k})"),
+            );
+        }
+        let value = |session: &EditorSession, row: u32, col: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == row && cell.col == col)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("a number")
+        };
+        // What every formula should show when X holds `xs` and W holds `ws`.
+        let check = |session: &EditorSession, xs: &[f64], ws: &[f64], when: &str| {
+            for i in 0..30 {
+                let k = f64::from(limit(i));
+                let over: Vec<f64> = xs.iter().copied().filter(|x| *x > k).collect();
+                let sum: f64 = over.iter().sum();
+                let w_sum: f64 = ws.iter().filter(|w| **w > k).sum();
+                assert_eq!(value(session, i, 26), sum, "SUMIFS row {i} {when}");
+                assert_eq!(
+                    value(session, i, 27),
+                    over.len() as f64,
+                    "COUNTIFS row {i} {when}"
+                );
+                assert_eq!(
+                    value(session, i, 28),
+                    sum / over.len() as f64,
+                    "AVERAGEIFS row {i} {when}"
+                );
+                assert_eq!(value(session, i, 29), w_sum, "W SUMIFS row {i} {when}");
+            }
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let got = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .map(|cell| cell.value.clone());
+                assert_eq!(got, Some(want), "{row},{col} {when}");
+            }
+        };
+        let xs: Vec<f64> = (1..=40).map(f64::from).collect();
+        let ws_of = |xs: &[f64]| -> Vec<f64> {
+            let mut ws: Vec<f64> = (1..=40).map(f64::from).collect();
+            ws[4] = xs[0] * 3.0;
+            ws
+        };
+        check(&session, &xs, &ws_of(&xs), "at first");
+        input(&mut session, 0, 23, "100");
+        let mut edited = xs.clone();
+        edited[0] = 100.0;
+        check(&session, &edited, &ws_of(&edited), "after X1 = 100");
+        session
+            .dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 23))
+            .expect("undo");
+        check(&session, &xs, &ws_of(&xs), "after undo");
+        input(&mut session, 9, 23, "-5");
+        let mut edited = xs.clone();
+        edited[9] = -5.0;
+        check(&session, &edited, &ws_of(&edited), "after X10 = -5");
     }
 
     #[test]

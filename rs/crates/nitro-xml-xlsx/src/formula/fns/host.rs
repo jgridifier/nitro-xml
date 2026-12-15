@@ -30,6 +30,10 @@ pub trait EvalHost {
         0.0
     }
     fn row_hidden(&self, sheet: usize, row: i32) -> bool;
+    /// A hidden row that an AutoFilter hid: SUBTOTAL skips it whatever its function number.
+    fn row_filtered(&self, _sheet: usize, _row: i32) -> bool {
+        false
+    }
     fn occupied(&self, sheet: usize, row: i32, col: i32) -> bool;
     /// The `rows` x `cols` block at (`start_row`, `start_col`), cell for cell what [`Self::read_cell`] gives,
     /// when the host keeps it ready: a host that recalculates thousands of `SUMIFS` or lookups over the same
@@ -43,6 +47,21 @@ pub trait EvalHost {
         _cols: usize,
     ) -> Option<std::sync::Arc<Matrix>> {
         None
+    }
+    /// A criteria match this run already made under `key` (see `criteria::matching_cells`), which only
+    /// names ranges [`Self::read_block`] gave: a host that keeps no blocks keeps no matches.
+    fn kept_matches(
+        &self,
+        _key: &super::criteria::MatchKey,
+    ) -> Option<std::sync::Arc<super::criteria::Matches>> {
+        None
+    }
+    /// Keep a criteria match for the rest of the run, for as long as the blocks it read are kept.
+    fn keep_matches(
+        &self,
+        _key: super::criteria::MatchKey,
+        _found: std::sync::Arc<super::criteria::Matches>,
+    ) {
     }
 }
 

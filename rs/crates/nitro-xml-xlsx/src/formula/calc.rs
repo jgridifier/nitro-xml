@@ -13,8 +13,8 @@ use crate::formula::ast::{
 };
 use crate::formula::fns::{
     call_function, get_function, param_kind, Area as FnArea, CallCtx, ErrorCode, EvalHost,
-    FuncKind, LambdaValue, Matrix as FnMatrix, ParamKind, RefValue, Scalar as FnScalar,
-    Value as FnValue,
+    FuncKind, LambdaValue, MatchKey, Matches as CriteriaMatches, Matrix as FnMatrix, ParamKind,
+    RefValue, Scalar as FnScalar, Value as FnValue,
 };
 use crate::formula::graph::{
     analyze, bounding_box, cell_range, formula_order, prefix_sheets, range_has, ranges_intersect,
@@ -26,6 +26,7 @@ use crate::formula::parser::parse_formula;
 use crate::model::{CellAddress, CellRange, DumpCellValue};
 use crate::number_format::js_number_string;
 use crate::sheet_data_source::split_sheet_data;
+use crate::view::sheets_ref::AllSheetsRef;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 use crate::xml_util::{att, num_attr, rel_attr, x_children, x_first};
 use nitro_xml_opc::opc::{relationship_types, Package, Relationship};
@@ -77,6 +78,8 @@ pub struct CalcSheetSeed {
     pub cells: Vec<CalcCellSeed>,
     /// Rows with `rowInfo.hidden`.
     pub hidden_rows: Vec<u32>,
+    /// The hidden rows an AutoFilter hid (see [`crate::edit::filter::filtered_rows`]).
+    pub filtered_rows: Vec<u32>,
 }
 
 /// Workbook grid the editor installs after a structural edit the graph cannot follow.
@@ -328,7 +331,21 @@ pub struct CalcEngine {
     block_cache: HashMap<BlockKey, Option<Arc<FnMatrix>>>,
     /// Cells held in `block_cache`, so it stays bounded.
     block_cells: usize,
+    /// Criteria matches over blocks in `block_cache`, by function inputs and criteria: thousands of `SUMIFS`
+    /// that repeat a criterion match once. Dropped with the blocks.
+    criteria_memo: FastMap<MatchKey, Arc<CriteriaMatches>>,
+    /// Trees of formulas computed lately, by text. A node keeps only its text (every tree was a quarter of
+    /// the engine's memory), so a formula repeated down a column, like 25,000 `SUMIFS` with 400 criteria,
+    /// parses 400 times instead of every time it recalculates. Bounded by [`AST_CACHE_CAP`].
+    ast_cache: HashMap<String, Arc<FormulaAst>>,
+    /// Hashes of the formula texts this run computed once: a text joins `ast_cache` the second time one run
+    /// computes it, so a column of formulas that each differ (`=A1*2`, `=A2*2`, ...) keeps none, even when
+    /// an edit and its undo compute it twice.
+    ast_seen: FastSet<u64>,
 }
+
+/// Formula trees [`CalcEngine::ast_cache`] holds before it starts over.
+const AST_CACHE_CAP: usize = 4096;
 
 impl CalcEngine {
     /// Load every worksheet of `bytes` into a calc engine. Nodes are built on [`prepare`].
@@ -371,6 +388,12 @@ impl CalcEngine {
                 hidden,
             );
             if let Some(worksheet) = worksheet {
+                grid.filtered = crate::edit::filter::filtered_rows(
+                    &workbook,
+                    worksheet,
+                    index,
+                    Some(AllSheetsRef::Sparse(&parsed)),
+                );
                 for cell in &worksheet.cells {
                     let host = host_cell_of(cell);
                     if host.formula().is_some() {
@@ -450,6 +473,9 @@ impl CalcEngine {
             work_limit: u64::MAX,
             budget_hit: false,
             block_cache: HashMap::new(),
+            criteria_memo: FastMap::default(),
+            ast_cache: HashMap::new(),
+            ast_seen: FastSet::default(),
             block_cells: 0,
         }
     }
@@ -673,15 +699,29 @@ impl CalcEngine {
         self.run(seeds.into_iter().collect(), false);
     }
 
-    /// Rows of `sheet` were hidden or shown (Hide & Unhide, not a filter's rebuild): take the new set and
-    /// recalculate only the formulas that read a row whose visibility changed (SUBTOTAL and AGGREGATE skip
-    /// hidden rows), plus every volatile formula. No formula changed, so the graph is kept.
-    pub fn recalculate_hidden_rows(&mut self, sheet: u32, hidden: BTreeSet<u32>) {
+    /// Rows of `sheet` were hidden or shown, by hand or by a filter: take the new sets (`filtered` is the
+    /// hidden rows a filter hid) and recalculate only the formulas that read a row whose visibility changed
+    /// (SUBTOTAL and AGGREGATE skip hidden rows), plus every volatile formula. No formula changed, so the
+    /// graph is kept.
+    pub fn recalculate_hidden_rows(
+        &mut self,
+        sheet: u32,
+        hidden: BTreeSet<u32>,
+        filtered: BTreeSet<u32>,
+    ) {
         let Some(grid) = self.sheets.get_mut(sheet as usize) else {
             return;
         };
-        let flipped: Vec<u32> = grid.hidden.symmetric_difference(&hidden).copied().collect();
+        let flipped: Vec<u32> = grid
+            .hidden
+            .symmetric_difference(&hidden)
+            .chain(grid.filtered.symmetric_difference(&filtered))
+            .copied()
+            .collect::<BTreeSet<u32>>()
+            .into_iter()
+            .collect();
         grid.hidden = hidden;
+        grid.filtered = filtered;
         if flipped.is_empty() {
             return;
         }
@@ -909,6 +949,7 @@ impl CalcEngine {
                 Vec::new(),
                 sheet.hidden_rows.into_iter().collect(),
             );
+            grid.filtered = sheet.filtered_rows.into_iter().collect();
             for cell in sheet.cells {
                 let empty = matches!(cell.value, DumpCellValue::Null)
                     && cell.formula.is_none()
@@ -1254,6 +1295,9 @@ impl CalcEngine {
         self.budget_hit = false;
         self.work_limit = nitro_xml_opc::opc::limits::current().max_calc_work;
         self.forget_blocks();
+        if !self.ast_seen.is_empty() {
+            self.ast_seen.clear();
+        }
         self.run_rounds(seeds, everything);
         self.forget_blocks();
         if self.budget_hit {
@@ -1531,7 +1575,7 @@ impl CalcEngine {
         let col = self.nodes[id as usize].col;
         let legacy = self.nodes[id as usize].legacy;
         let ast = if self.nodes[id as usize].parsed {
-            parse_formula(&formula).ok()
+            self.recent_ast(&formula)
         } else {
             None
         };
@@ -1799,6 +1843,9 @@ impl CalcEngine {
         if !self.block_cache.is_empty() {
             self.block_cache.clear();
         }
+        if !self.criteria_memo.is_empty() {
+            self.criteria_memo.clear();
+        }
         self.block_cells = 0;
     }
 
@@ -1907,6 +1954,31 @@ impl CalcEngine {
                 HostCell::new(HostValue::from_scalar(value), None, None, false, None),
             );
         }
+    }
+
+    /// The tree of a node's formula, parsed at most once while it stays in [`Self::ast_cache`].
+    fn recent_ast(&mut self, formula: &str) -> Option<Arc<FormulaAst>> {
+        if let Some(found) = self.ast_cache.get(formula) {
+            return Some(found.clone());
+        }
+        let ast = Arc::new(parse_formula(formula).ok()?);
+        let seen = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = crate::fast_hash::FastHasher::default();
+            formula.hash(&mut hasher);
+            hasher.finish()
+        };
+        if self.ast_seen.len() >= AST_CACHE_CAP * 16 {
+            self.ast_seen.clear();
+        }
+        if self.ast_seen.insert(seen) {
+            return Some(ast);
+        }
+        if self.ast_cache.len() >= AST_CACHE_CAP {
+            self.ast_cache.clear();
+        }
+        self.ast_cache.insert(formula.to_owned(), ast.clone());
+        Some(ast)
     }
 
     fn parse_cached(&mut self, formula: &str) -> Result<FormulaAst, FormulaError> {
@@ -2826,6 +2898,23 @@ impl EvalHost for EngineHost {
         engine.cached_block(u32::try_from(sheet).ok()?, start_row, start_col, rows, cols)
     }
 
+    fn kept_matches(&self, key: &MatchKey) -> Option<Arc<CriteriaMatches>> {
+        // SAFETY: as in `read_cell`; no reference is held across the call.
+        let engine = unsafe { &*self.engine };
+        engine.criteria_memo.get(key).cloned()
+    }
+
+    fn keep_matches(&self, key: MatchKey, found: Arc<CriteriaMatches>) {
+        // Bounded like the blocks: a run of more distinct matches than this starts over.
+        const MAX_KEPT: usize = 1 << 16;
+        // SAFETY: as in `read_cell`; no reference is held across the call.
+        let engine = unsafe { &mut *self.engine };
+        if engine.criteria_memo.len() >= MAX_KEPT {
+            engine.criteria_memo.clear();
+        }
+        engine.criteria_memo.insert(key, found);
+    }
+
     fn read_cell(&self, sheet: usize, row: i32, col: i32) -> FnScalar {
         if row < 0 || col < 0 {
             return FnScalar::Blank;
@@ -2939,6 +3028,17 @@ impl EvalHost for EngineHost {
             .sheets
             .get(sheet)
             .is_some_and(|grid| grid.hidden.contains(&(row as u32)))
+    }
+
+    fn row_filtered(&self, sheet: usize, row: i32) -> bool {
+        if row < 0 {
+            return false;
+        }
+        let engine = unsafe { &*self.engine };
+        engine
+            .sheets
+            .get(sheet)
+            .is_some_and(|grid| grid.filtered.contains(&(row as u32)))
     }
 
     fn occupied(&self, sheet: usize, row: i32, col: i32) -> bool {
@@ -3649,6 +3749,11 @@ fn number_to_text(value: f64) -> String {
     }
     if !value.is_finite() {
         return "#NUM!".to_owned();
+    }
+    // A whole number under 15 digits is already its own 15-digit rounding: `">"&400` in thousands of
+    // `SUMIFS` spent most of its time rounding through text.
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        return (value as i64).to_string();
     }
     let rounded = round15(value);
     let negative = rounded < 0.0;

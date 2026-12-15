@@ -56,6 +56,10 @@ pub struct ChangeSet {
     pub ranges: Vec<String>,
     #[serde(default)]
     pub structural: bool,
+    /// The step changed no cell value and nothing a formula reads (a format, a column width, the zoom), so
+    /// applying, undoing or redoing it needs no recalculation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub values_unchanged: bool,
     /// OPC part names that must be rewritten on save (#65); empty until writers land.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirty_parts: Vec<String>,
@@ -69,6 +73,7 @@ impl ChangeSet {
             sheet: None,
             ranges: Vec::new(),
             structural: false,
+            values_unchanged: false,
             dirty_parts: Vec::new(),
         }
     }

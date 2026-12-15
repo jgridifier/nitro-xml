@@ -1215,7 +1215,7 @@ impl EditorSession {
         let rewrites_formulas = !matches!(
             kind,
             ChangeKind::Cells | ChangeKind::Format | ChangeKind::Meta
-        );
+        ) && !changes_no_values(id, &args);
         // An engine the idle ticks are still building is not waited for: the edit lands in the
         // host (and paints) now, and what depends on it is calculated when the build is done.
         let defer = self.driven
@@ -1264,6 +1264,9 @@ impl EditorSession {
             self.session.host.reset_stale_table();
         }
         ran?;
+        if changes_no_values(id, &args) {
+            self.session.history.mark_last_values_unchanged();
+        }
         if let Some(step) = self.session.history.done().last() {
             let step = crate::edit::editor_step_from_history(step);
             let calc = calc.get_mut().expect("calculator lock");
@@ -1294,6 +1297,48 @@ impl EditorSession {
         // Chart caches follow the cells, including values the calculator just recomputed.
         self.session.host.refresh_charts();
         Ok(())
+    }
+}
+
+/// Commands that change no cell value and nothing a formula reads: formats, borders, sizes, the view, page
+/// setup, notes, validation, conditional formats and charts. Their steps skip recalculation when applied,
+/// undone or redone (Excel does not recalculate for them either). `formatCells` merges, and a merge clears
+/// cells, so it counts only without `merge`.
+fn changes_no_values(id: &str, args: &Value) -> bool {
+    match id {
+        "formatCells" => args.get("merge").is_none_or(Value::is_null),
+        "applyStyle"
+        | "applyCellStyle"
+        | "applyBorders"
+        | "paintFormat"
+        | "setColumnWidth"
+        | "setRowHeight"
+        | "autoFitRowHeight"
+        | "setDefaultColumnWidth"
+        | "setSheetView"
+        | "setPageLayout"
+        | "setTabColor"
+        | "setDataValidation"
+        | "clearDataValidation"
+        | "setNote"
+        | "deleteNote"
+        | "showNote"
+        | "showAllNotes"
+        | "updateCfRule"
+        | "deleteCfRule"
+        | "moveCfRule"
+        | "setCfRuleRange"
+        | "applyCfChanges"
+        | "addConditionalFormat"
+        | "clearConditionalFormats"
+        | "insertChart"
+        | "setChartBox"
+        | "nudgeChart"
+        | "deleteChart"
+        | "setChartType"
+        | "setChartRange"
+        | "setChartTitle" => true,
+        _ => false,
     }
 }
 
@@ -2586,5 +2631,123 @@ mod tests {
         assert!(session.cell().is_editing());
         assert_eq!(session.cell().text(), "7");
         assert_eq!(session.input_text(0, 3000, 40), "");
+    }
+
+    #[test]
+    fn format_size_and_view_edits_do_not_recalculate() {
+        // Catches: bold on a whole column, a column width or the zoom rebuilding and recalculating the whole
+        // workbook (seconds on 100,000 formulas). A recalculation would give RAND a new value.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 20, "text": "=RAND()"}),
+            )
+            .expect("formula");
+        let rand = |session: &EditorSession| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == 0 && cell.col == 20)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("U1 holds a number")
+        };
+        let before = rand(&session);
+        let undo = SelectionTarget::cell(0, 0, 0);
+        for (id, args) in [
+            (
+                "applyStyle",
+                serde_json::json!({"sheet": 0, "range": "B:B", "patch": {"font": {"bold": true}}}),
+            ),
+            (
+                "applyStyle",
+                serde_json::json!({"sheet": 0, "range": "B2:C9", "patch": {"numFmt": "0.00"}}),
+            ),
+            (
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1], "width": 20}),
+            ),
+            ("setSheetView", serde_json::json!({"sheet": 0, "zoom": 120})),
+        ] {
+            session.apply_raw(id, args).expect(id);
+            assert_eq!(rand(&session), before, "{id} must not recalculate");
+            session.dispatch_chrome("edit.undo", &undo).expect("undo");
+            assert_eq!(rand(&session), before, "undo of {id} must not recalculate");
+            session.dispatch_chrome("edit.redo", &undo).expect("redo");
+            assert_eq!(rand(&session), before, "redo of {id} must not recalculate");
+        }
+        // A value edit still recalculates the volatile formula.
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 21, "text": "5"}),
+            )
+            .expect("value");
+        assert_ne!(rand(&session), before, "a value edit recalculates RAND");
+    }
+
+    #[test]
+    fn criteria_sums_follow_edits_to_the_blocks_they_read() {
+        // Catches: SUMIFS reusing a block of numbers it read before an edit, an undo or a formula inside
+        // the block changed, and so showing a stale total.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let rows: Vec<serde_json::Value> = (1..=40)
+            .map(|i| serde_json::json!([format!("{i}")]))
+            .collect();
+        session
+            .apply_raw(
+                "setCellBlock",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 23, "rows": rows}),
+            )
+            .expect("block");
+        let input = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect("input");
+        };
+        // Y1 reads a block of plain numbers; Z1 reads one that holds a formula (X40 = X1*10).
+        input(&mut session, 0, 24, "=SUMIFS(X1:X39,X1:X39,\">0\")");
+        input(&mut session, 39, 23, "=X1*10");
+        input(&mut session, 0, 25, "=SUMIFS(X1:X40,X1:X40,\">0\")");
+        let value = |session: &EditorSession, col: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == 0 && cell.col == col)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("a number")
+        };
+        assert_eq!(value(&session, 24), 780.0);
+        assert_eq!(value(&session, 25), 790.0);
+        input(&mut session, 4, 23, "100");
+        assert_eq!(value(&session, 24), 875.0, "Y1 sees the new X5");
+        let undo = SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &undo).expect("undo");
+        assert_eq!(value(&session, 24), 780.0, "Y1 after undo");
+        input(&mut session, 5, 23, "0");
+        assert_eq!(
+            value(&session, 24),
+            774.0,
+            "Y1 after an edit that follows an undo"
+        );
+        input(&mut session, 0, 23, "2");
+        assert_eq!(
+            value(&session, 25),
+            774.0 + 1.0 + 20.0,
+            "Z1 sees X1 and the formula that reads it"
+        );
     }
 }

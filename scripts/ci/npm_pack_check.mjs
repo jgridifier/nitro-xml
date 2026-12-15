@@ -64,9 +64,9 @@ for (const entry of manifest.npm) {
   if (entry.kind === 'core') {
     for (const file of ['NOTICE', 'LICENSE-THIRD-PARTY', 'pkg/nitro_xml_wasm_bg.wasm']) assert.ok(files.has(file), file);
     // Sanity bound on the whole tarball (wasm plus loader), not the shipped-size budget, which
-    // bundle_budget.sh gates on brotli bytes. Raised from 15 MiB when main reached 15.6 MB with the
-    // Word and PowerPoint merges (#698); a jump of several MB past this still means a stray file.
-    assert.ok(pack.unpackedSize < 16 * 1024 * 1024, `Unexpected package growth (pack sanity check, not loader budget): ${pack.unpackedSize} B`);
+    // bundle_budget.sh gates on brotli bytes. 20 MiB (Jared, Dec 14): main reached 15.6 MB with the Word and
+    // PowerPoint merges (#698), and the table styles add more; a jump of several MB past this still means a stray file.
+    assert.ok(pack.unpackedSize < 20 * 1024 * 1024, `Unexpected package growth (pack sanity check, not loader budget): ${pack.unpackedSize} B`);
   } else {
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies'])
       for (const [dep, range] of Object.entries(pkg[field] || {}))

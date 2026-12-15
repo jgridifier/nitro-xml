@@ -229,8 +229,8 @@ const CHECKS = [
 			if (shape.tiles !== 60) return `the gallery has ${shape.tiles} tiles`;
 			if (shape.sections.join() !== 'Light,Medium,Dark' || shape.counts.join() !== '21,28,11') return `sections ${shape.sections} hold ${shape.counts}`;
 			if (shape.columns !== 7) return `the grid is ${shape.columns} across`;
-			// The engine's styles Medium 16-21 and Dark 8-11 are drawn like Medium 2-7 and Dark 1-4 (the #1198 definitions), so 50 differ.
-			if (shape.distinct < 50) return `only ${shape.distinct} different thumbnails`;
+			// Every built-in style follows its ECMA-376 definition (#1243), so all 60 thumbnails differ.
+			if (shape.distinct < 60) return `only ${shape.distinct} different thumbnails`;
 			await shot(page, 'style-gallery');
 			// The Medium 2 thumbnail's header is the colour the sheet paints the Medium 2 header.
 			const medium2 = page.locator(tid('ribbon-command-home.format-as-table-medium-2'));

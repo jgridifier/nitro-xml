@@ -1205,6 +1205,16 @@ impl EditorSession {
                 }
             }
         }
+        // A view or page setup setting changes nothing a formula or a chart reads: no calculation
+        // engine is built, finished or run for it.
+        if matches!(id, "setSheetView" | "setPageLayout") && sizing.is_none() && wrap_cell.is_none()
+        {
+            let registry = &self.registry;
+            self.session.run(label, kind, scopes, |host| {
+                registry.run(id, host.as_any(), &args).map(|_| ())
+            })?;
+            return Ok(());
+        }
         // No engine at open: allocate only when a command first needs calculation.
         let existed = self.calculator.is_some();
         let calc = self.calculator.get_or_insert_with(|| {
@@ -1473,11 +1483,20 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
+    // A view setting (gridlines, headings, formulas, zoom, freeze panes) or a page setup setting
+    // (Page Layout tab) changes one sheet's settings: the undo snapshot is those settings, not the
+    // workbook (a whole-workbook copy took seconds per click on a large file).
+    if matches!(id, "setSheetView" | "setPageLayout") {
+        return (
+            ChangeKind::Meta,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::SETTINGS_PART.to_owned()],
+            }],
+        );
+    }
     // Defining a name changes the workbook part and what the calculator resolves: the whole-workbook snapshot.
-    if matches!(
-        id,
-        "setSheetView" | "defineName" | "setPageLayout" | "setPrintArea" | "setPrintTitles"
-    ) {
+    if matches!(id, "defineName" | "setPrintArea" | "setPrintTitles") {
         return (ChangeKind::Meta, vec![EditScope::Workbook]);
     }
     if id == "fillRange" {
@@ -2586,5 +2605,67 @@ mod tests {
         assert!(session.cell().is_editing());
         assert_eq!(session.cell().text(), "7");
         assert_eq!(session.input_text(0, 3000, 40), "");
+    }
+
+    #[test]
+    fn view_toggles_snapshot_only_the_sheet_view() {
+        // Catches: Gridlines / Headings / Freeze Panes / zoom / Print Gridlines copying the whole workbook
+        // into the undo history (twice) and building the calculation engine, which took 15-30 s a click
+        // on a 2-million-cell workbook, while undo and redo still put the settings back.
+        let mut s = EditorSession::open(&cells_1k()).expect("open");
+        let engine_before = s.calculator.is_some();
+        let target = SelectionTarget::cell(0, 4, 2);
+        for id in [
+            "view.gridlines",
+            "view.headings",
+            "view.formulas",
+            "view.freeze-panes",
+        ] {
+            let r = s.dispatch_chrome(id, &target).expect(id);
+            assert!(matches!(r, ChromeEffect::Applied { .. }), "{id}: {r:?}");
+            let step = s.session.history.done().last().expect("an undo step");
+            for e in &step.entries {
+                let (before, after) = (e.before.0.len(), e.after.0.len());
+                assert!(
+                    before < 2_048 && after < 2_048,
+                    "{id}: snapshot {before} / {after} bytes, not just the view"
+                );
+            }
+        }
+        s.apply_raw("setSheetView", json!({ "sheet": 0, "zoom": 150 }))
+            .expect("zoom");
+        // Page Layout > Gridlines > Print is the same kind of setting.
+        let print_before = s.host().sheets[0].page_layout.clone();
+        let r = s
+            .dispatch_chrome("page.gridlines-print", &target)
+            .expect("print gridlines");
+        assert!(matches!(r, ChromeEffect::Applied { .. }), "{r:?}");
+        let step = s.session.history.done().last().expect("an undo step");
+        assert!(step
+            .entries
+            .iter()
+            .all(|e| e.before.0.len() < 2_048 && e.after.0.len() < 2_048));
+        assert_ne!(s.host().sheets[0].page_layout, print_before);
+        assert_eq!(s.calculator.is_some(), engine_before, "no engine built");
+        let view = &s.host().sheets[0].view;
+        assert!(!view.show_grid_lines && !view.show_headers && view.freeze.is_some());
+        assert_eq!(view.zoom, 150.0);
+        assert_eq!(s.host().dirty_sheets.len(), 1);
+
+        for _ in 0..6 {
+            s.dispatch_chrome("edit.undo", &target).expect("undo");
+        }
+        assert_eq!(s.host().sheets[0].page_layout, print_before);
+        let view = &s.host().sheets[0].view;
+        assert!(view.show_grid_lines && view.show_headers && view.freeze.is_none());
+        assert_eq!(view.show_formulas, None);
+        assert_ne!(view.zoom, 150.0);
+        assert!(
+            s.host().dirty_sheets.is_empty(),
+            "undo clears the dirty sheet"
+        );
+        s.dispatch_chrome("edit.redo", &target).expect("redo");
+        assert!(!s.host().sheets[0].view.show_grid_lines);
+        assert_eq!(s.host().dirty_sheets.len(), 1);
     }
 }

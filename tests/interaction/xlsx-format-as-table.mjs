@@ -96,8 +96,9 @@ async function waitState(page, label, ok) {
 	}
 }
 const NONE = 'rgba(0, 0, 0, 0)';
-// Medium 2 tints every body row and darkens every other one: A2 and A4 share a fill, A3 differs, the header is its own colour.
-const banded = (s) => s.A2 !== NONE && s.A2 === s.A4 && s.A3 !== s.A2 && s.A3 !== NONE && s.A1 !== NONE && s.A1 !== s.A2;
+// Medium 2 (ECMA-376 presetTableStyles TableStyleMedium2, as Excel draws it) fills the header in the accent colour and
+// tints the first row stripe only: A2 and A4 share the tint, A3 has no fill of its own (white in Excel), the header differs.
+const banded = (s) => s.A2 !== NONE && s.A2 === s.A4 && s.A3 !== s.A2 && s.A1 !== NONE && s.A1 !== s.A2;
 const savedEntries = async (page) => zipEntries(Buffer.from(await el(page, async (e) => Array.from(await e.save()))));
 
 const CHECKS = [

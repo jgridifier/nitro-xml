@@ -109,13 +109,27 @@ fn write_paragraph_content(
     // broken field or a lost footnote reference.
     let opaque: Vec<usize> = (0..slots.len()).filter(|j| slots[*j].opaque).collect();
     let mut next_opaque = 0;
+    // Later runs of a wrapper already written with its first run.
+    let mut covered = 0usize;
     for (i, run) in runs.iter().enumerate() {
+        if covered > 0 {
+            covered -= 1;
+            continue;
+        }
         if let Some(&j) = opaque.get(next_opaque) {
-            if base_runs.and_then(|b| b.get(j)) == Some(run) {
+            // A wrapper (content control, smart tag) goes back whole only when every run it
+            // stands for is unchanged and still together.
+            let n = slots[j].group_len.max(1);
+            let same = (0..n).all(|k| {
+                base_runs.and_then(|b| b.get(j + k)).is_some()
+                    && base_runs.and_then(|b| b.get(j + k)) == runs.get(i + k)
+            });
+            if same {
                 if let Some(el) = slots[j].element.clone() {
                     new_runs.push(el);
                     link_slots.push(None);
-                    next_opaque += 1;
+                    next_opaque += n;
+                    covered = n - 1;
                     continue;
                 }
             }

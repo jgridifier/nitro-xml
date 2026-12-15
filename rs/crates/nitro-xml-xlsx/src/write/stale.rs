@@ -130,6 +130,9 @@ struct TableFormula {
     alive: bool,
 }
 
+/// A cell `(sheet, row, col)` and the formula it holds after an undo or redo, if any.
+pub type RestoredFormula = ((u32, u32, u32), Option<String>);
+
 /// What every formula reads, flat, so the formulas that read one edited cell are found with a
 /// pass over compact records rather than a regex scan of every formula's text. It is only as
 /// current as the last [`Self::push`] / [`Self::replace`]: whatever changes formulas without
@@ -258,6 +261,31 @@ impl StaleTable {
             self.push(cache, names, at, formula);
         }
         // Dead records pile up one per formula edit; drop them once they outnumber the live.
+        let dead = self.formulas.iter().filter(|f| !f.alive).count();
+        if dead > 1024 && dead * 2 > self.formulas.len() {
+            self.compact();
+        }
+    }
+
+    /// [`Self::replace`] for many cells in one pass over the table (an undo restores a block of cells at once).
+    pub fn replace_many(
+        &mut self,
+        cache: &mut RefCache,
+        names: &[&str],
+        cells: &[RestoredFormula],
+    ) {
+        let at: std::collections::HashSet<(u32, u32, u32)> =
+            cells.iter().map(|(at, _)| *at).collect();
+        for old in &mut self.formulas {
+            if old.alive && at.contains(&old.at) {
+                old.alive = false;
+            }
+        }
+        for (at, formula) in cells {
+            if let Some(formula) = formula {
+                self.push(cache, names, *at, formula);
+            }
+        }
         let dead = self.formulas.iter().filter(|f| !f.alive).count();
         if dead > 1024 && dead * 2 > self.formulas.len() {
             self.compact();

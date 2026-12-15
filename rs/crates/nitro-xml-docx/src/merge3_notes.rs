@@ -21,7 +21,7 @@
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
-use nitro_xml_opc::opc::rel_types::{COMMENTS, NUMBERING};
+use nitro_xml_opc::opc::rel_types::{COMMENTS, ENDNOTES, FOOTNOTES, NUMBERING};
 use nitro_xml_opc::opc::{Package, RelMode};
 use nitro_xml_opc::xml::ns;
 use serde_json::{json, Value};
@@ -45,9 +45,9 @@ const REL_EXTENSIBLE: &str =
 pub(crate) struct XmlPart {
     pub name: String,
     pub xml: String,
-    rel_type: &'static str,
-    rel_target: String,
-    content_type: Option<String>,
+    pub rel_type: &'static str,
+    pub rel_target: String,
+    pub content_type: Option<String>,
 }
 
 /// The comment and list parts of one copy.
@@ -58,6 +58,8 @@ pub(crate) struct NoteParts {
     ids: Option<XmlPart>,
     extensible: Option<XmlPart>,
     pub numbering: Option<XmlPart>,
+    pub footnotes: Option<XmlPart>,
+    pub endnotes: Option<XmlPart>,
 }
 
 impl NoteParts {
@@ -68,6 +70,8 @@ impl NoteParts {
             ids: load(pkg, REL_IDS)?,
             extensible: load(pkg, REL_EXTENSIBLE)?,
             numbering: load(pkg, NUMBERING)?,
+            footnotes: load(pkg, FOOTNOTES)?,
+            endnotes: load(pkg, ENDNOTES)?,
         })
     }
 
@@ -79,6 +83,8 @@ impl NoteParts {
             &self.ids,
             &self.extensible,
             &self.numbering,
+            &self.footnotes,
+            &self.endnotes,
         ]
         .into_iter()
         .flatten()
@@ -120,17 +126,17 @@ pub(crate) struct PartOut {
 
 /// A part being patched: the stored copy's text, or this side's with its entries removed when
 /// the stored copy has none.
-struct Work {
-    name: String,
-    xml: String,
-    edits: Vec<(usize, usize, String)>,
-    adds: String,
-    ns: Vec<(String, String)>,
-    create: Option<(String, String, Option<String>)>,
+pub(crate) struct Work {
+    pub name: String,
+    pub xml: String,
+    pub edits: Vec<(usize, usize, String)>,
+    pub adds: String,
+    pub ns: Vec<(String, String)>,
+    pub create: Option<(String, String, Option<String>)>,
 }
 
 impl Work {
-    fn from(
+    pub fn from(
         theirs: Option<&XmlPart>,
         mine: Option<&XmlPart>,
         strip: &[(&str, &str)],
@@ -175,7 +181,7 @@ impl Work {
         !self.edits.is_empty() || !self.adds.is_empty() || self.create.is_some()
     }
 
-    fn finish(mut self) -> Option<PartOut> {
+    pub fn finish(mut self) -> Option<PartOut> {
         if !self.touched() {
             return None;
         }
@@ -196,7 +202,7 @@ impl Work {
         })
     }
 
-    fn need(&mut self, decls: Vec<(String, String)>) {
+    pub fn need(&mut self, decls: Vec<(String, String)>) {
         for d in decls {
             if !self.ns.contains(&d) {
                 self.ns.push(d);
@@ -207,7 +213,7 @@ impl Work {
 
 // ---------------------------------------------------------------- text helpers
 
-fn open_tag(span: &str) -> &str {
+pub(crate) fn open_tag(span: &str) -> &str {
     match tag_end(span, 0) {
         Some(e) => &span[..=e],
         None => span,
@@ -271,7 +277,7 @@ fn tag_prefixes(frag: &str) -> Vec<String> {
 
 /// Declarations `dst` needs to hold `frag` copied from `src`. Every prefix the fragment uses must
 /// mean the same in both. A relationship prefix is refused: its ids name `src`'s relationships.
-fn needed_ns(frag: &str, src: &str, dst: &str) -> Result<Vec<(String, String)>, ()> {
+pub(crate) fn needed_ns(frag: &str, src: &str, dst: &str) -> Result<Vec<(String, String)>, ()> {
     let mut out = Vec::new();
     for p in tag_prefixes(frag) {
         if p == "xml" || p == "xmlns" {
@@ -311,7 +317,7 @@ fn quoted_values(span: &str, qname: &str) -> Vec<String> {
 }
 
 /// Replace the first `qname="old"` in the span's opening tag.
-fn set_open_attr(span: &str, qname: &str, old: &str, new: &str) -> String {
+pub(crate) fn set_open_attr(span: &str, qname: &str, old: &str, new: &str) -> String {
     let tag = open_tag(span);
     let from = format!(" {qname}=\"{old}\"");
     match tag.find(&from) {

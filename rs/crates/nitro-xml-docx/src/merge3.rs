@@ -15,29 +15,34 @@
 //!   rows and cells still line up, the merge goes cell by cell;
 //! - section properties (page size, margins, columns) changed here;
 //! - hyperlinks and pictures in carried paragraphs (their relationships and image parts are added
-//!   to the stored copy), and paragraph styles this side added.
+//!   to the stored copy), and paragraph styles this side added;
+//! - footnotes and endnotes added here (under a fresh id when the stored copy took the same one)
+//!   or edited here;
+//! - headers and footers edited here, and new ones added with a section (under a fresh part name
+//!   when the stored copy has a part of the same name).
 //!
 //! A block both sides changed differently is a conflict: [`Prefer`] picks the side that wins
 //! (the stored copy by default) and the report lists every conflict with each side's text. A
-//! carried block that refers to something the stored copy does not have in the same form (a
-//! comment, a footnote, a list definition, a chart) stays as the stored copy has it and is listed
-//! under `unmerged`, as are changes outside the body (headers, footers, comments, settings) and
-//! paragraphs moved here. Nothing is dropped silently.
+//! note or header both sides edited is a conflict too. A carried block that refers to something
+//! the stored copy cannot take in the same form (a comment that is gone there, a chart) stays as
+//! the stored copy has it and is listed under `unmerged`, as are other changes outside the body
+//! (settings, changed list definitions) and paragraphs moved here. Nothing is dropped silently.
 
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use nitro_xml_opc::opc::rel_types::{
-    COMMENTS, ENDNOTES, FOOTNOTES, HYPERLINK, IMAGE, NUMBERING, STYLES,
+    COMMENTS, ENDNOTES, FOOTER, FOOTNOTES, HEADER, HYPERLINK, IMAGE, NUMBERING, STYLES,
 };
 use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
 use nitro_xml_opc::xml::{ns, parse_xml_str, Element, Node};
 use serde_json::{json, Value};
 
+use crate::merge3_fnotes::{merge_note_part, NoteInputs, NoteKind, NotePlanner};
 use crate::merge3_notes::{
     merge_comments, reply_parents, CommentCanon, CommentPlanner, ListPlanner, NoteParts, NotesOut,
-    PartOut,
+    PartOut, XmlPart,
 };
 use crate::para_ids::{format_para_id, parse_para_id, W14};
 use crate::write::apply::mark_w14_ignorable;
@@ -146,6 +151,7 @@ pub fn merge3(
     let base_refs: Vec<&Element> = base_body.iter().collect();
     let mut merged = ctx.merge_seq(&base_refs, mine_body, theirs_body);
     ctx.merge_styles(&b);
+    ctx.merge_headers(&mut b)?;
     let parts = ctx.merge_notes(&mut merged, &b);
     if !ctx.dirty && parts.is_empty() {
         return Ok(ctx.report.finish(theirs.to_vec(), "merged"));
@@ -306,9 +312,10 @@ fn numbering_by_id(pkg: &mut Package<'_>) -> Result<HashMap<String, String>, Str
     Ok(out)
 }
 
-/// Parts this side changed that the merge does not carry: headers, footers, footnotes, settings,
-/// and any part added or removed. The body, its relationships, styles, comments and lists (merged
-/// separately), pictures (carried with their paragraphs) and document properties are left out.
+/// Parts this side changed that the merge does not carry: settings, themes, and any other part
+/// added or removed. The body, its relationships, styles, comments, notes, lists, headers and
+/// footers (merged separately), pictures (carried with their paragraphs) and document properties
+/// are left out.
 fn other_part_changes(
     b: &mut Side<'_>,
     m: &mut Side<'_>,
@@ -330,6 +337,7 @@ fn other_part_changes(
             || name.starts_with("docProps/")
             || name.starts_with("word/media/")
             || Some(&name) == b.styles_part.as_ref()
+            || matches!(part_kind(&name).as_str(), "header" | "footer")
             || skip_parts.contains(&name);
         if skip {
             continue;
@@ -357,6 +365,28 @@ fn same_xml(a: &[u8], b: &[u8]) -> bool {
         (Ok(x), Ok(y)) => canon(&x.root) == canon(&y.root),
         _ => false,
     }
+}
+
+fn split_ext(part: &str) -> (&str, &str) {
+    match part.rfind('.') {
+        Some(dot) if dot > part.rfind('/').unwrap_or(0) => (&part[..dot], &part[dot..]),
+        _ => (part, ""),
+    }
+}
+
+fn same_part(a: &Option<Vec<u8>>, b: &Option<Vec<u8>>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => x == y || same_xml(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Short text of a header or footer, for the report.
+fn part_text(bytes: &Option<Vec<u8>>) -> Option<String> {
+    let xml = std::str::from_utf8(bytes.as_ref()?).ok()?;
+    let doc = parse_xml_str(xml).ok()?;
+    Some(excerpt(&doc.root))
 }
 
 /// `word/header2.xml` → `header`.
@@ -701,6 +731,10 @@ struct Ctx<'a> {
     lists: ListPlanner,
     /// Comment ids this side's body marks; a new comment it does not mark is a reply.
     mine_marked: HashSet<String>,
+    base_footnotes: HashSet<String>,
+    base_endnotes: HashSet<String>,
+    footnotes: NotePlanner,
+    endnotes: NotePlanner,
 }
 
 /// What a carried block refers to outside itself.
@@ -772,6 +806,8 @@ fn rewrite_note_ids(
     el: &mut Element,
     comments: &IndexMap<String, String>,
     nums: &IndexMap<String, String>,
+    footnotes: &IndexMap<String, String>,
+    endnotes: &IndexMap<String, String>,
 ) {
     let mut stack = vec![el];
     while let Some(e) = stack.pop() {
@@ -779,6 +815,8 @@ fn rewrite_note_ids(
             let (map, key) = match e.local.as_str() {
                 "commentReference" | "commentRangeStart" | "commentRangeEnd" => (comments, "id"),
                 "numId" => (nums, "val"),
+                "footnoteReference" => (footnotes, "id"),
+                "endnoteReference" => (endnotes, "id"),
                 _ => (comments, ""),
             };
             if !key.is_empty() {
@@ -910,6 +948,20 @@ impl<'a> Ctx<'a> {
             base_nums: b.nums.keys().cloned().collect(),
             comments: CommentPlanner::new(&notes.m, &notes.t),
             lists: ListPlanner::new(&notes.m, &notes.t),
+            base_footnotes: b.footnotes.keys().cloned().collect(),
+            base_endnotes: b.endnotes.keys().cloned().collect(),
+            footnotes: NotePlanner::new(
+                NoteKind::Foot,
+                notes.b.footnotes.as_ref(),
+                notes.t.footnotes.as_ref(),
+                notes.m.footnotes.as_ref(),
+            ),
+            endnotes: NotePlanner::new(
+                NoteKind::End,
+                notes.b.endnotes.as_ref(),
+                notes.t.endnotes.as_ref(),
+                notes.m.endnotes.as_ref(),
+            ),
             notes,
             mine_marked: HashSet::new(),
         }
@@ -1151,9 +1203,6 @@ impl<'a> Ctx<'a> {
     fn carry(&mut self, el: &mut Element) -> Result<(), String> {
         let mut refs = Refs::default();
         collect_refs(el, &mut refs);
-        let same = |a: &HashMap<String, String>, b: &HashMap<String, String>, id: &String| {
-            a.get(id).is_some() && a.get(id) == b.get(id)
-        };
         // Comments: one both started with must still be in the stored copy (edits to its text
         // merge with the comment parts); one added here must copy over as it is.
         let mut new_comments: Vec<String> = Vec::new();
@@ -1169,19 +1218,39 @@ impl<'a> Ctx<'a> {
                 new_comments.push(id.clone());
             }
         }
-        if !refs
-            .footnotes
-            .iter()
-            .all(|id| same(&self.m.footnotes, &self.t.footnotes, id))
-        {
-            return Err("footnote".into());
-        }
-        if !refs
-            .endnotes
-            .iter()
-            .all(|id| same(&self.m.endnotes, &self.t.endnotes, id))
-        {
-            return Err("endnote".into());
+        // Notes: one both started with must still be in the stored copy (edits to its text merge
+        // with the notes part); one added here must copy over as it is.
+        let mut new_notes: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+        for (k, ids) in [&refs.footnotes, &refs.endnotes].into_iter().enumerate() {
+            let (base, theirs, planner, mp, tp) = if k == 0 {
+                (
+                    &self.base_footnotes,
+                    &self.t.footnotes,
+                    &self.footnotes,
+                    self.notes.m.footnotes.as_ref(),
+                    self.notes.t.footnotes.as_ref(),
+                )
+            } else {
+                (
+                    &self.base_endnotes,
+                    &self.t.endnotes,
+                    &self.endnotes,
+                    self.notes.m.endnotes.as_ref(),
+                    self.notes.t.endnotes.as_ref(),
+                )
+            };
+            for id in ids {
+                if base.contains(id) {
+                    if !theirs.contains_key(id) {
+                        return Err(planner.kind.local().into());
+                    }
+                } else if !planner.map.contains_key(id) && !new_notes[k].contains(id) {
+                    if !planner.check(mp, tp, id) {
+                        return Err(planner.kind.local().into());
+                    }
+                    new_notes[k].push(id.clone());
+                }
+            }
         }
         let mut new_nums: Vec<String> = Vec::new();
         for id in &refs.nums {
@@ -1226,7 +1295,20 @@ impl<'a> Ctx<'a> {
         for id in new_nums {
             self.lists.assign(&self.notes.m, &self.notes.t, &id);
         }
-        rewrite_note_ids(el, &self.comments.map, &self.lists.map);
+        let [new_foot, new_end] = new_notes;
+        for id in new_foot {
+            self.footnotes.assign(&id);
+        }
+        for id in new_end {
+            self.endnotes.assign(&id);
+        }
+        rewrite_note_ids(
+            el,
+            &self.comments.map,
+            &self.lists.map,
+            &self.footnotes.map,
+            &self.endnotes.map,
+        );
         Ok(())
     }
 
@@ -1312,6 +1394,45 @@ impl<'a> Ctx<'a> {
             &mut out,
         );
         self.lists.write(&self.notes.m, &self.notes.t, &mut out);
+        let mut refs = Refs::default();
+        for el in body.iter() {
+            collect_refs(el, &mut refs);
+        }
+        for kind in [NoteKind::Foot, NoteKind::End] {
+            let (ids, planner) = match kind {
+                NoteKind::Foot => (&refs.footnotes, &self.footnotes),
+                NoteKind::End => (&refs.endnotes, &self.endnotes),
+            };
+            let referenced: HashSet<String> = ids.iter().cloned().collect();
+            fn pick(p: &NoteParts, kind: NoteKind) -> Option<&XmlPart> {
+                match kind {
+                    NoteKind::Foot => p.footnotes.as_ref(),
+                    NoteKind::End => p.endnotes.as_ref(),
+                }
+            }
+            let inp = NoteInputs {
+                b: pick(&self.notes.b, kind),
+                m: pick(&self.notes.m, kind),
+                t: pick(&self.notes.t, kind),
+                bc: match kind {
+                    NoteKind::Foot => &b.footnotes,
+                    NoteKind::End => &b.endnotes,
+                },
+                mc: match kind {
+                    NoteKind::Foot => &self.m.footnotes,
+                    NoteKind::End => &self.m.endnotes,
+                },
+                tc: match kind {
+                    NoteKind::Foot => &self.t.footnotes,
+                    NoteKind::End => &self.t.endnotes,
+                },
+            };
+            let done = merge_note_part(&inp, planner, &referenced, self.prefer == Prefer::Mine);
+            out.conflicts.extend(done.conflicts);
+            out.unmerged.extend(done.unmerged);
+            self.report.notes += done.added + done.changed + done.deleted;
+            out.parts.extend(done.part);
+        }
         for c in std::mem::take(&mut out.conflicts) {
             self.report.conflict(c);
         }
@@ -1436,6 +1557,43 @@ impl<'a> Ctx<'a> {
             });
             return Ok(nid);
         }
+        if mr.type_ == HEADER || mr.type_ == FOOTER {
+            // A header or footer added here (a section this side gave one): copied whole, under a
+            // name the stored copy does not use.
+            let src = self
+                .m
+                .pkg
+                .target(DOCUMENT, &mr)
+                .ok_or(format!("relationship:{short}"))?;
+            let (stem, ext) = split_ext(&src);
+            let root = stem
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .to_owned();
+            let mut name = src.clone();
+            let mut n = 1;
+            while self.t.pkg.has(&name)
+                || self
+                    .new_parts
+                    .iter()
+                    .chain(plan_parts.iter())
+                    .any(|(p, _, _)| *p == name)
+            {
+                name = format!("{root}{n}{ext}");
+                n += 1;
+            }
+            self.copy_part(&src, &name, plan_parts)?;
+            let target = name
+                .strip_prefix("word/")
+                .ok_or(format!("relationship:{short}"))?
+                .to_owned();
+            let nid = self.fresh_rel();
+            plan_rels.push(Relationship {
+                id: nid.clone(),
+                target,
+                ..mr
+            });
+            return Ok(nid);
+        }
         if mr.type_ != IMAGE {
             return Err(format!("relationship:{short}"));
         }
@@ -1444,23 +1602,50 @@ impl<'a> Ctx<'a> {
             .pkg
             .target(DOCUMENT, &mr)
             .ok_or("relationship:image")?;
+        let name = self.place_media(&part, plan_parts)?;
+        let target = name
+            .strip_prefix("word/")
+            .ok_or("relationship:image")?
+            .to_owned();
+        if let Some(r) = self
+            .new_rels
+            .iter()
+            .chain(plan_rels.iter())
+            .find(|r| r.type_ == IMAGE && r.target == target)
+        {
+            return Ok(r.id.clone());
+        }
+        let nid = self.fresh_rel();
+        plan_rels.push(Relationship {
+            id: nid.clone(),
+            type_: IMAGE.to_owned(),
+            target,
+            mode: RelMode::Internal,
+        });
+        Ok(nid)
+    }
+
+    /// This side's picture `part` in the merged copy: its name there (renamed when the stored
+    /// copy holds other bytes under it), planned for writing when the stored copy lacks it.
+    fn place_media(
+        &mut self,
+        part: &str,
+        plan_parts: &mut Vec<(String, Vec<u8>, String)>,
+    ) -> Result<String, String> {
         let bytes = self
             .m
             .pkg
-            .read(&part)
+            .read(part)
             .map_err(|e| e.to_string())?
             .ok_or("relationship:image")?;
         let ct = self
             .m
             .pkg
-            .content_type(&part)
+            .content_type(part)
             .ok_or("relationship:image")?
             .to_owned();
-        let (stem, ext) = match part.rfind('.') {
-            Some(dot) if dot > part.rfind('/').unwrap_or(0) => (&part[..dot], &part[dot..]),
-            _ => (part.as_str(), ""),
-        };
-        let mut name = part.clone();
+        let (stem, ext) = split_ext(part);
+        let mut name = part.to_owned();
         let mut n = 1;
         loop {
             let planned = self
@@ -1485,26 +1670,126 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let target = name
-            .strip_prefix("word/")
-            .ok_or("relationship:image")?
+        Ok(name)
+    }
+
+    /// Copy this side's header or footer `src` to `dst` in the merged copy, with its own
+    /// relationships: pictures (copied) and web links. Anything else refuses the copy.
+    fn copy_part(
+        &mut self,
+        src: &str,
+        dst: &str,
+        plan_parts: &mut Vec<(String, Vec<u8>, String)>,
+    ) -> Result<(), String> {
+        let bytes = self
+            .m
+            .pkg
+            .read(src)
+            .map_err(|e| e.to_string())?
+            .ok_or("missing")?;
+        let ct = self
+            .m
+            .pkg
+            .content_type(src)
+            .ok_or("content type")?
             .to_owned();
-        if let Some(r) = self
-            .new_rels
-            .iter()
-            .chain(plan_rels.iter())
-            .find(|r| r.type_ == IMAGE && r.target == target)
-        {
-            return Ok(r.id.clone());
+        let rels = self.m.pkg.rels(src).map_err(|e| e.to_string())?.clone();
+        let dir = dst.rfind('/').map_or("", |i| &dst[..=i]).to_owned();
+        let mut out: IndexMap<String, Relationship> = IndexMap::new();
+        for (id, r) in rels {
+            let short = r.type_.rsplit('/').next().unwrap_or("").to_owned();
+            if r.mode == RelMode::External {
+                if r.type_ != HYPERLINK {
+                    return Err(format!("relationship:{short}"));
+                }
+                out.insert(id, r);
+                continue;
+            }
+            if r.type_ != IMAGE {
+                return Err(format!("relationship:{short}"));
+            }
+            let media = self.m.pkg.target(src, &r).ok_or("relationship:image")?;
+            let name = self.place_media(&media, plan_parts)?;
+            let target = name
+                .strip_prefix(&dir)
+                .ok_or("relationship:image")?
+                .to_owned();
+            out.insert(id, Relationship { target, ..r });
         }
-        let nid = self.fresh_rel();
-        plan_rels.push(Relationship {
-            id: nid.clone(),
-            type_: IMAGE.to_owned(),
-            target,
-            mode: RelMode::Internal,
-        });
-        Ok(nid)
+        plan_parts.push((dst.to_owned(), bytes, ct));
+        let rels_name = relationships_part_for(dst);
+        if !out.is_empty() || self.t.pkg.has(&rels_name) {
+            plan_parts.push((rels_name, rels_xml(&out).into_bytes(), CT_RELS.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Headers and footers both copies started with: one changed only here is taken whole; one
+    /// both sides changed is a conflict the preferred side wins. New ones arrive with the
+    /// section that points at them (`resolve_rel`).
+    fn merge_headers(&mut self, b: &mut Side<'_>) -> Result<(), String> {
+        let mut parts: Vec<String> = Vec::new();
+        let rels: Vec<Relationship> = b.rels.values().cloned().collect();
+        for r in rels {
+            if (r.type_ == HEADER || r.type_ == FOOTER) && r.mode == RelMode::Internal {
+                if let Some(p) = b.pkg.target(DOCUMENT, &r) {
+                    if !parts.contains(&p) {
+                        parts.push(p);
+                    }
+                }
+            }
+        }
+        for part in parts {
+            let rels_name = relationships_part_for(&part);
+            let read = |pkg: &mut Package<'_>, n: &str| pkg.read(n).map_err(|e| e.to_string());
+            let (bb, br) = (read(&mut b.pkg, &part)?, read(&mut b.pkg, &rels_name)?);
+            let (mb, mr) = (
+                read(&mut self.m.pkg, &part)?,
+                read(&mut self.m.pkg, &rels_name)?,
+            );
+            let (tb, tr) = (
+                read(&mut self.t.pkg, &part)?,
+                read(&mut self.t.pkg, &rels_name)?,
+            );
+            if mb.is_none() || (same_part(&bb, &mb) && br == mr) {
+                continue;
+            }
+            let kind = part_kind(&part);
+            if tb.is_none() {
+                self.report.unmerged(json!({
+                    "what": kind, "part": part, "change": "edited",
+                    "reason": "deleted in the stored copy",
+                }));
+                continue;
+            }
+            if !(same_part(&bb, &tb) && br == tr) {
+                if same_part(&mb, &tb) && mr == tr {
+                    continue;
+                }
+                self.report.conflict(json!({
+                    "kind": format!("{kind}ChangedBothSides"),
+                    "part": part,
+                    "base": part_text(&bb),
+                    "mine": part_text(&mb),
+                    "theirs": part_text(&tb),
+                    "kept": self.prefer.label(),
+                }));
+                if self.prefer == Prefer::Theirs {
+                    continue;
+                }
+            }
+            let mut plan = Vec::new();
+            match self.copy_part(&part, &part, &mut plan) {
+                Ok(()) => {
+                    self.new_parts.extend(plan);
+                    self.dirty = true;
+                }
+                Err(why) => self.report.unmerged(json!({
+                    "what": kind, "part": part, "change": "edited", "reason": why,
+                })),
+            }
+        }
+        Ok(())
     }
 
     fn fresh_rel(&mut self) -> String {
@@ -1613,11 +1898,21 @@ impl<'a> Ctx<'a> {
             }
         }
         for (name, bytes, ct) in &self.new_parts {
-            writer.add(
-                name.as_str(),
-                PartWrite::bytes(bytes.clone()).with_content_type(ct.as_str()),
-            );
-            self.report.media += 1;
+            if self.t.pkg.has(name) {
+                writer.replace(name, bytes.clone());
+            } else {
+                writer.add(
+                    name.as_str(),
+                    PartWrite::bytes(bytes.clone()).with_content_type(ct.as_str()),
+                );
+            }
+            if name.contains("/media/") {
+                self.report.media += 1;
+            } else if !name.ends_with(".rels")
+                && matches!(part_kind(name).as_str(), "header" | "footer")
+            {
+                self.report.headers += 1;
+            }
         }
         if !self.added_styles.is_empty() {
             self.write_styles(&mut writer)?;
@@ -1691,6 +1986,8 @@ struct Report {
     comments_changed: usize,
     comments_deleted: usize,
     lists: usize,
+    notes: usize,
+    headers: usize,
 }
 
 impl Report {
@@ -1712,6 +2009,8 @@ impl Report {
             comments_changed: 0,
             comments_deleted: 0,
             lists: 0,
+            notes: 0,
+            headers: 0,
         }
     }
 
@@ -1750,6 +2049,8 @@ impl Report {
                 "commentsChanged": self.comments_changed,
                 "commentsDeleted": self.comments_deleted,
                 "lists": self.lists,
+                "notes": self.notes,
+                "headers": self.headers,
             },
             "conflictCount": self.conflict_count,
             "conflicts": self.conflicts,

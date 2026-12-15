@@ -30,8 +30,9 @@ def merge_docx(base, mine, theirs, prefer="theirs"):
     Same arguments and result as :func:`merge_xlsx`. Paragraphs are matched by their Word
     paragraph id, so edits to different paragraphs both survive; a paragraph both sides changed
     is a conflict (``prefer`` picks the side kept), and table cells merge one by one. Changes the
-    merge cannot carry over yet (footnotes, headers, changed list definitions) are listed in
-    ``unmerged``; new comments, replies and lists are carried.
+    merge cannot carry over yet (changed list definitions, settings, moves) are listed in
+    ``unmerged``; new comments, replies, lists, footnotes and endnotes are carried, and so are
+    header and footer edits.
     """
     data, report = _merge_docx(bytes(base), bytes(mine), bytes(theirs), prefer)
     return data, _json.loads(report)

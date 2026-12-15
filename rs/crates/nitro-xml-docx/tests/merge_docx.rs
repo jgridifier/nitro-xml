@@ -752,3 +752,267 @@ fn corpus_merge_keeps_both_sides_on_real_word_files() {
         "too few files exercised: {exercised:?}"
     );
 }
+
+// ---------------------------------------------------------------- footnotes, headers, footers
+
+const FOOTNOTES: &str = "word/footnotes.xml";
+
+/// Add footnote `id` with `text` after the first `<w:t>` holding `anchor`, as Word saves it.
+fn add_footnote(bytes: &[u8], anchor: &str, id: u32, text: &str) -> Vec<u8> {
+    let anchor = anchor.to_owned();
+    let text = text.to_owned();
+    rewrite(
+        bytes,
+        &move |part, xml| {
+            if part == FOOTNOTES {
+                xml.replace(
+                    "</w:footnotes>",
+                    &format!(
+                        "<w:footnote w:id=\"{id}\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote></w:footnotes>"
+                    ),
+                )
+            } else {
+                let at = xml.find(&format!(">{anchor}</w:t>")).unwrap();
+                let end = at + xml[at..].find("</w:r>").unwrap() + "</w:r>".len();
+                format!(
+                    "{}<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"{id}\"/></w:r>{}",
+                    &xml[..end],
+                    &xml[end..]
+                )
+            }
+        },
+        &["word/document.xml", FOOTNOTES],
+    )
+}
+
+/// Footnote text by id.
+fn footnotes(bytes: &[u8]) -> Vec<(String, String)> {
+    let xml = part_text(bytes, FOOTNOTES);
+    let mut out = Vec::new();
+    for chunk in xml.split("<w:footnote ").skip(1) {
+        let id = chunk
+            .split("w:id=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let text: String = chunk
+            .split("<w:t")
+            .skip(1)
+            .filter_map(|t| {
+                t.split_once('>')
+                    .map(|(_, r)| r.split('<').next().unwrap_or(""))
+            })
+            .collect();
+        out.push((id.to_owned(), text));
+    }
+    out
+}
+
+/// Id of the footnote the paragraph holding `anchor` points at.
+fn footnote_of(bytes: &[u8], anchor: &str) -> String {
+    let xml = part_text(bytes, "word/document.xml");
+    let at = xml.find(&format!(">{anchor}</w:t>")).unwrap();
+    let rest = &xml[at..];
+    let end = rest.find("</w:p>").unwrap();
+    let r = rest[..end].find("<w:footnoteReference w:id=\"").unwrap() + 27;
+    rest[r..].split('"').next().unwrap().to_owned()
+}
+
+fn set_body_text(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let (from, to) = (from.to_owned(), to.to_owned());
+    rewrite(
+        bytes,
+        &move |_, xml| xml.replacen(&format!(">{from}<"), &format!(">{to}<"), 1),
+        &["word/document.xml"],
+    )
+}
+
+#[test]
+fn footnotes_added_on_both_sides_keep_distinct_ids() {
+    // Catches: a footnote added here dropped by the merge, or landing on the stored copy's own
+    // new footnote because both sides picked the same id.
+    let base = fixture("real/docx/poi-form_footnotes.docx");
+    let mine = add_footnote(&base, "SAN FRANCISCO", 3, "Mine note");
+    let theirs = add_footnote(&base, "Protocol number", 3, "Theirs note");
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["notes"], 1, "{report}");
+    let notes = footnotes(&bytes);
+    let mine_id = footnote_of(&bytes, "SAN FRANCISCO");
+    let theirs_id = footnote_of(&bytes, "Protocol number");
+    assert_eq!(theirs_id, "3");
+    assert_ne!(mine_id, theirs_id);
+    let text = |id: &str| notes.iter().find(|(i, _)| i == id).map(|(_, t)| t.clone());
+    assert_eq!(text(&mine_id).as_deref(), Some("Mine note"), "{notes:?}");
+    assert_eq!(text("3").as_deref(), Some("Theirs note"), "{notes:?}");
+    assert_eq!(
+        text("2").as_deref().map(|t| t.ends_with("test phrase")),
+        Some(true)
+    );
+    DocxEditor::open(&bytes).unwrap();
+}
+
+#[test]
+fn a_footnote_edited_here_is_carried_and_one_edited_on_both_sides_is_a_conflict() {
+    // Catches: an edit to a footnote's text lost (footnotes were reported, not merged), or both
+    // sides' edits to one footnote merged silently.
+    let base = fixture("real/docx/poi-form_footnotes.docx");
+    let note = |bytes: &[u8], to: &str| {
+        let to = to.to_owned();
+        rewrite(
+            bytes,
+            &move |_, xml| xml.replace(">test phrase<", &format!(">{to}<")),
+            &[FOOTNOTES],
+        )
+    };
+    let mine = note(&base, "mine phrase");
+    let theirs = set_body_text(&base, "Visa number", "Visa number (theirs)");
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert!(part_text(&bytes, FOOTNOTES).contains(">mine phrase<"));
+    assert!(part_text(&bytes, "word/document.xml").contains(">Visa number (theirs)<"));
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+
+    let theirs = note(&base, "their phrase");
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(
+        report["conflicts"][0]["kind"], "noteChangedBothSides",
+        "{report}"
+    );
+    assert_eq!(report["conflicts"][0]["id"], "2");
+    assert!(part_text(&bytes, FOOTNOTES).contains(">their phrase<"));
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    assert!(part_text(&bytes, FOOTNOTES).contains(">mine phrase<"));
+}
+
+const HDR: &str = "real/docx/python-docx-hdr-header-footer.docx";
+
+fn set_footer(bytes: &[u8], to: &str) -> Vec<u8> {
+    let to = to.to_owned();
+    rewrite(
+        bytes,
+        &move |_, xml| xml.replace(">Footer for section </w:t>", &format!(">{to} </w:t>")),
+        &["word/footer2.xml"],
+    )
+}
+
+#[test]
+fn a_footer_edited_here_is_carried_and_one_edited_on_both_sides_is_a_conflict() {
+    // Catches: header and footer edits lost (they were reported, not merged), or a footer both
+    // sides changed merged silently.
+    let base = fixture(HDR);
+    let mine = set_footer(&base, "Footer from the agent");
+    let theirs = set_body_text(
+        &base,
+        "section without header of its own.",
+        "section edited in Word.",
+    );
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert_eq!(report["applied"]["headers"], 1, "{report}");
+    assert!(part_text(&bytes, "word/footer2.xml").contains(">Footer from the agent <"));
+    assert!(part_text(&bytes, "word/document.xml").contains(">section edited in Word.<"));
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+
+    let theirs = set_footer(&theirs, "Footer from OneDrive");
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(
+        report["conflicts"][0]["kind"], "footerChangedBothSides",
+        "{report}"
+    );
+    assert_eq!(report["conflicts"][0]["part"], "word/footer2.xml");
+    assert!(part_text(&bytes, "word/footer2.xml").contains(">Footer from OneDrive <"));
+    let (bytes, _) = merge(&base, &mine, &theirs, Prefer::Mine);
+    assert!(part_text(&bytes, "word/footer2.xml").contains(">Footer from the agent <"));
+    assert!(part_text(&bytes, "word/document.xml").contains(">section edited in Word.<"));
+}
+
+#[test]
+fn a_header_added_here_arrives_with_its_section_under_a_free_name() {
+    // Catches: a header added to a section here lost, or written over a part of the same name
+    // the stored copy added for itself.
+    let base = fixture(HDR);
+    let ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+    let hdr = |text: &str| {
+        let src = part_text(&base, "word/header1.xml");
+        let at = src.find("<w:p ").unwrap();
+        format!(
+            "{}<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>",
+            &src[..at]
+        )
+    };
+    let mine = {
+        let doc = part_text(&base, "word/document.xml");
+        let last = doc.rfind("<w:sectPr ").unwrap();
+        let gt = last + doc[last..].find('>').unwrap() + 1;
+        let doc = format!(
+            "{}<w:headerReference w:type=\"default\" r:id=\"rId90\"/>{}",
+            &doc[..gt],
+            &doc[gt..]
+        );
+        let rels_name = relationships_part_for("word/document.xml");
+        let rels = part_text(&base, &rels_name).replace(
+            "</Relationships>",
+            "<Relationship Id=\"rId90\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header4.xml\"/></Relationships>",
+        );
+        let mut w = PackageWriter::open(&base).unwrap();
+        w.replace("word/document.xml", doc.into_bytes());
+        w.replace(&rels_name, rels.into_bytes());
+        w.add_text("word/header4.xml", hdr("New header here"), Some(ct));
+        w.finish().unwrap()
+    };
+    let theirs = {
+        let edited = set_body_text(
+            &base,
+            "section without header of its own.",
+            "section edited in Word.",
+        );
+        let mut w = PackageWriter::open(&edited).unwrap();
+        w.add_text("word/header4.xml", hdr("Their unrelated part"), Some(ct));
+        w.finish().unwrap()
+    };
+    let (bytes, report) = merge(&base, &mine, &theirs, Prefer::Theirs);
+    assert_eq!(report["conflictCount"], 0, "{report}");
+    assert!(
+        report["unmerged"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    let doc = part_text(&bytes, "word/document.xml");
+    assert!(doc.contains(">section edited in Word.<"));
+    let last = &doc[doc.rfind("<w:sectPr ").unwrap()..];
+    let rid = last
+        .split("<w:headerReference ")
+        .nth(1)
+        .expect("the last section has mine's header")
+        .split("r:id=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let rel = pkg.rels("word/document.xml").unwrap()[&rid].clone();
+    let part = pkg.target("word/document.xml", &rel).unwrap();
+    assert_ne!(part, "word/header4.xml");
+    assert!(pkg
+        .text(&part)
+        .unwrap()
+        .unwrap()
+        .contains(">New header here<"));
+    assert!(pkg
+        .text("word/header4.xml")
+        .unwrap()
+        .unwrap()
+        .contains(">Their unrelated part<"));
+    assert!(pkg.content_type(&part).is_some());
+    DocxEditor::open(&bytes).unwrap();
+}

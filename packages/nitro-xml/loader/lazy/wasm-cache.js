@@ -14,6 +14,19 @@ return source;
 }
 if (cachedModule) return cachedModule;
 let mod;
+if (typeof ReadableStream !== "undefined" && source instanceof ReadableStream) {
+// The engine bytes the page started downloading before this worker had loaded (bootstrap.js prewarmWorker, #1399).
+// Load the glue beside them, so initCore finds it ready once the module is compiled.
+import(new URL("../../pkg/nitro_xml_wasm.js", import.meta.url).href).catch(() => {/* initCore imports it and reports */});
+try {
+const res = new Response(source, { headers: { "content-type": "application/wasm" } });
+mod = typeof WebAssembly.compileStreaming === "function" ? await WebAssembly.compileStreaming(res) : await WebAssembly.compile(await res.arrayBuffer());
+} catch {
+// A failed or cut-off download: initCore fetches the engine itself and reports a real failure.
+return cachedModule;
+}
+return mod;
+}
 if (typeof Response !== "undefined" && source instanceof Response) {
 if (typeof WebAssembly.compileStreaming === "function") {
 mod = await WebAssembly.compileStreaming(source.clone());

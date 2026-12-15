@@ -119,7 +119,18 @@ const later = () => {/* see above */};
 /** Fetch, while the worker opens the file, the chunks that the first paint and the shell wiring need. They used
  * to be fetched one after another once the file was open, a network round trip each before anything showed. */
 function warmChunks(el) {
-  for (const p of [import("./worker-host-tick.js"), import("./wp.js"), import("./paint-frame.js")]) p.catch(later);
+  const ed = el._readonly === false;
+  const all = [import("./worker-host-tick.js"), import("./wp.js"), import("./paint-frame.js"), import("./dh.js")];
+  // Each element's own pieces (its `_ao`): imported one after another once the file was open, after the engine
+  // had downloaded, so every one of them added a round trip to the first paint (#1399).
+  if (el._ok("a.pptx")) {
+    all.push(import("./pptx-slideshow.js"), import("./pptx-show-builds.js"), import("./pptx-show-transition.js"));
+    if (ed) all.push(import("./pptx-caret.js"), import("./pptx-live.js"), import("./pptx-picture.js"), import("./spell.js"));
+  } else if (el._ok("a.docx")) {
+    all.push(import("./docx-pages.js"));
+    if (ed) all.push(import("./docx-caret.js"), import("./spell.js"));
+  } else if (el._ok("a.xlsx")) all.push(import("./xlsx-grid-style.js"));
+  for (const p of all) p.catch(later);
   if (el._ch) import("./ha.js").then((m) => m.chunks(el)).catch(later);
 }
 // One load's event channel travels from loadUrl/loadFile into loadBuffer without widening the public options.

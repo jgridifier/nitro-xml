@@ -673,6 +673,98 @@ impl CalcEngine {
         self.run(seeds.into_iter().collect(), false);
     }
 
+    /// Rows of `sheet` were hidden or shown (Hide & Unhide, not a filter's rebuild): take the new set and
+    /// recalculate only the formulas that read a row whose visibility changed (SUBTOTAL and AGGREGATE skip
+    /// hidden rows), plus every volatile formula. No formula changed, so the graph is kept.
+    pub fn recalculate_hidden_rows(&mut self, sheet: u32, hidden: BTreeSet<u32>) {
+        let Some(grid) = self.sheets.get_mut(sheet as usize) else {
+            return;
+        };
+        let flipped: Vec<u32> = grid.hidden.symmetric_difference(&hidden).copied().collect();
+        grid.hidden = hidden;
+        if flipped.is_empty() {
+            return;
+        }
+        let mut missing = Vec::new();
+        if self.fresh && !self.needs_full {
+            self.fresh = false;
+            if !self.built {
+                let _ = self.prepare(None);
+            }
+            if !self.trusts_stored(&[], &mut missing) {
+                self.recalculate_all();
+                return;
+            }
+        } else if !self.built || self.needs_full {
+            self.recalculate_all();
+            return;
+        }
+        let mut seeds: HashSet<u32> = missing.into_iter().collect();
+        // Runs of consecutive rows, each read as whole rows.
+        let mut at = 0;
+        while at < flipped.len() {
+            let first = flipped[at];
+            let mut last = first;
+            while at + 1 < flipped.len() && flipped[at + 1] == last + 1 {
+                at += 1;
+                last += 1;
+            }
+            at += 1;
+            let mut found = InsSet::default();
+            let rows = CellRange {
+                start: CellAddress { row: first, col: 0 },
+                end: CellAddress {
+                    row: last,
+                    col: MAX_COL,
+                },
+            };
+            self.reverse.dependents(sheet, &rows, &mut found);
+            seeds.extend(found.order);
+        }
+        for id in &self.volatile_ids {
+            if self.nodes[*id as usize].alive {
+                seeds.insert(*id);
+            }
+        }
+        self.run(seeds.into_iter().collect(), false);
+    }
+
+    /// After [`Self::replace_book`] with a workbook whose stored values were all current apart from what one
+    /// change can have touched (an undo that put back a whole workbook, an inserted or deleted row or column):
+    /// rebuild the graph, keep every stored value, and evaluate only the formulas that read `areas`, those whose
+    /// text `touched` picks out, those with no stored value, every volatile formula and what reads them.
+    /// Returns false, having recalculated everything, when stored values cannot be kept (a dynamic reference
+    /// such as INDIRECT decides what a formula reads only once it is evaluated).
+    pub fn recalculate_reloaded(
+        &mut self,
+        areas: &[(u32, CellRange)],
+        touched: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        self.fresh = false;
+        self.release_spills();
+        self.rebuild();
+        self.cycles = InsSet::default();
+        self.ranked = false;
+        let mut missing = Vec::new();
+        if !self.trusts_stored(&[], &mut missing) {
+            self.recalculate_all();
+            return false;
+        }
+        let mut seeds: HashSet<u32> = missing.into_iter().collect();
+        for (sheet, range) in areas {
+            let mut found = InsSet::default();
+            self.reverse.dependents(*sheet, range, &mut found);
+            seeds.extend(found.order);
+        }
+        for (id, node) in self.nodes.iter().enumerate() {
+            if node.alive && (node.volatile || touched(&node.formula)) {
+                seeds.insert(id as u32);
+            }
+        }
+        self.run(seeds.into_iter().collect(), false);
+        true
+    }
+
     /// Forget the graph. The next recalculation rebuilds it.
     pub fn invalidate(&mut self) {
         self.release_spills();

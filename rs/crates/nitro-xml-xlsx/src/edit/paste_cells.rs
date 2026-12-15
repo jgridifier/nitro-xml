@@ -67,7 +67,40 @@ const CF_TILE_CAP: u64 = 256;
 /// Most cells one copy snapshots (the same cap as the text clipboard of a copy).
 pub const CLIP_CELL_CAP: u64 = 100_000;
 /// Pastes up to this many cells snapshot just those cells for undo; larger ones snapshot the sheet.
-const CELL_SCOPE_CAP: u64 = 4_096;
+const CELL_SCOPE_CAP: u64 = 65_536;
+
+/// Most cells of one band of [`banded_ranges`]: the most a cell snapshot records empty cells for, and the most
+/// a recalculation takes cell by cell from one range.
+const BAND_CELLS: u32 = 4_096;
+
+/// `range` as bands of whole rows of at most 4,096 cells, so its undo snapshot and its recalculation go cell by
+/// cell (a 5,000-cell paste copied the whole workbook and recalculated every formula); `None` past
+/// [`CELL_SCOPE_CAP`] cells or 4,096 columns.
+pub(crate) fn banded_ranges(range: &CellRange) -> Option<Vec<String>> {
+    let rows = range.end.row.checked_sub(range.start.row)? + 1;
+    let cols = range.end.col.checked_sub(range.start.col)? + 1;
+    if u64::from(rows) * u64::from(cols) > CELL_SCOPE_CAP || cols > BAND_CELLS {
+        return None;
+    }
+    let band = (BAND_CELLS / cols).max(1);
+    let mut out = Vec::new();
+    let mut top = range.start.row;
+    while top <= range.end.row {
+        let bottom = top.saturating_add(band - 1).min(range.end.row);
+        out.push(format_range(&CellRange {
+            start: CellAddress {
+                row: top,
+                col: range.start.col,
+            },
+            end: CellAddress {
+                row: bottom,
+                col: range.end.col,
+            },
+        }));
+        top = bottom + 1;
+    }
+    Some(out)
+}
 
 fn refuse(code: &'static str, message: impl AsRef<str>) -> EditError {
     EditError::refused(code, message.as_ref())
@@ -476,12 +509,13 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
             return Ok((kind, vec![EditScope::Workbook]));
         }
     }
-    if merged || area > CELL_SCOPE_CAP {
-        return Ok((kind, vec![EditScope::Sheet { sheet: plan.sheet }]));
-    }
+    let ranges = match banded_ranges(&range_of(dest)) {
+        Some(ranges) if !merged && area <= CELL_SCOPE_CAP => ranges,
+        _ => return Ok((kind, vec![EditScope::Sheet { sheet: plan.sheet }])),
+    };
     let mut scopes = vec![EditScope::Cells {
         sheet: plan.sheet,
-        ranges: vec![format_range(&range_of(dest))],
+        ranges,
     }];
     if plan.mode == PasteMode::All
         && (!plan.clip.validations.is_empty()

@@ -62,6 +62,12 @@ fn main() {
     // Only the edits whose name contains this text.
     let only = args.get(3).cloned().unwrap_or_default();
     let bytes = workbook(rows);
+    // NITRO_BENCH_WRITE=<path> saves the generated workbook for the viewer-side benches.
+    if let Ok(path) = env::var("NITRO_BENCH_WRITE") {
+        std::fs::write(&path, &bytes).expect("write workbook");
+        println!("wrote {path}");
+        return;
+    }
     let mut session = EditorSession::open(&bytes).expect("open");
     let t = Instant::now();
     while matches!(
@@ -127,6 +133,26 @@ fn main() {
             "insert a row at 100",
             "insertRows",
             json!({"sheet": 0, "at": 99, "count": 1}),
+        ),
+        (
+            "delete a row at 100",
+            "deleteRows",
+            json!({"sheet": 0, "at": 99, "count": 1}),
+        ),
+        (
+            "insert a column at C",
+            "insertColumns",
+            json!({"sheet": 0, "at": 2, "count": 1}),
+        ),
+        (
+            "hide rows 200 to 210",
+            "setHidden",
+            json!({"sheet": 0, "axis": "row", "indices": (199..210).collect::<Vec<u32>>(), "hidden": true}),
+        ),
+        (
+            "hide column B",
+            "setHidden",
+            json!({"sheet": 0, "axis": "col", "indices": [1], "hidden": true}),
         ),
     ];
     println!("{:<44} {:>10} {:>10}", "edit", "apply_ms", "undo_ms");

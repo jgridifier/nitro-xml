@@ -2,7 +2,7 @@
 //! Mutable xlsx edit host: workbook slice + parsed worksheets (#66).
 
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
@@ -78,6 +78,9 @@ pub struct XlsxHost {
     defer_stale: bool,
     /// Value edits were taken while stale marking was deferred and not yet marked.
     stale_deferred: bool,
+    /// While set, value edits are collected here and their readers marked in one pass when the
+    /// batch ends ([`Self::end_value_batch`]): a pasted block, rather than one table pass per cell.
+    value_batch: Option<Vec<(u32, u32, u32)>>,
     /// Stale marking was deferred at some point, so history snapshots taken since may lack marks.
     deferred_marks_ever: bool,
     /// Value edits. Formula cells that read these addresses are stale.
@@ -136,6 +139,9 @@ pub struct XlsxHost {
     /// session recorded, so every formula and spill cell is a save candidate. The patch skips the
     /// ones whose part already holds the value, so untouched parts stay byte for byte.
     pub recalc_all: bool,
+    /// The last snapshot restored was the whole workbook (not cells, settings or charts): after an undo every
+    /// cell is as it was when that step began.
+    pub restored_whole: bool,
     /// Sheet ids whose Ignore Error list changed this session: save regenerates their `<ignoredErrors>` from the model.
     /// Not an undo step (Excel's is not either), so no snapshot restores or clears it.
     pub ignored_authored: BTreeSet<u32>,
@@ -216,6 +222,7 @@ impl XlsxHost {
             all_formulas_stale: false,
             defer_stale: false,
             stale_deferred: false,
+            value_batch: None,
             deferred_marks_ever: false,
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
@@ -239,6 +246,7 @@ impl XlsxHost {
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
             recalc_all: false,
+            restored_whole: false,
             ignored_authored: BTreeSet::new(),
         })
     }
@@ -264,6 +272,7 @@ impl XlsxHost {
             all_formulas_stale: false,
             defer_stale: false,
             stale_deferred: false,
+            value_batch: None,
             deferred_marks_ever: false,
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
@@ -287,6 +296,7 @@ impl XlsxHost {
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
             recalc_all: false,
+            restored_whole: false,
             ignored_authored: BTreeSet::new(),
         })
     }
@@ -355,10 +365,68 @@ impl XlsxHost {
             self.deferred_marks_ever = true;
             return;
         }
+        if let Some(batch) = &mut self.value_batch {
+            batch.push((sheet, row, col));
+            return;
+        }
         if self.all_formulas_stale || !self.stale_table.is_complete() {
             self.recompute_stale();
         } else {
             self.mark_readers_stale((sheet, row, col));
+        }
+    }
+
+    /// Collect value edits until [`Self::end_value_batch`], which marks the formulas that read
+    /// them in one pass. Marks come out the same as one [`Self::note_value_edit`] per cell.
+    pub fn begin_value_batch(&mut self) {
+        if self.value_batch.is_none() {
+            self.value_batch = Some(Vec::new());
+        }
+    }
+
+    /// Mark the readers of the cells edited since [`Self::begin_value_batch`].
+    pub fn end_value_batch(&mut self) {
+        let Some(edited) = self.value_batch.take() else {
+            return;
+        };
+        if edited.is_empty() {
+            return;
+        }
+        if self.all_formulas_stale || !self.stale_table.is_complete() {
+            self.recompute_stale();
+            return;
+        }
+        let edited: BTreeSet<(u32, u32, u32)> = edited.into_iter().collect();
+        // Every edited cell first, so no formula that was itself edited is read by its old text.
+        let mut restored = Vec::with_capacity(edited.len());
+        for &(sheet, row, col) in &edited {
+            let formula = self.sheets.get_mut(sheet as usize).and_then(|grid| {
+                grid.ensure_cell_pos();
+                let found = grid.find_cell_pos(row, col)?;
+                grid.cells[found].formula.clone()
+            });
+            match formula {
+                Some(_) => {
+                    self.stale.entry(sheet).or_default().insert((row, col));
+                }
+                None => {
+                    if let Some(set) = self.stale.get_mut(&sheet) {
+                        set.remove(&(row, col));
+                        if set.is_empty() {
+                            self.stale.remove(&sheet);
+                        }
+                    }
+                }
+            }
+            restored.push(((sheet, row, col), formula));
+        }
+        let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
+        self.stale_table
+            .replace_many(&mut self.ref_cache, &names, &restored);
+        let mut readers = Vec::new();
+        self.stale_table.readers_of_many(&edited, &mut readers);
+        for (sheet, row, col) in readers {
+            self.stale.entry(sheet).or_default().insert((row, col));
         }
     }
 
@@ -1074,8 +1142,31 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // Widths, heights, hidden lines and default sizes: every column and row record of the sheet.
+        let layout_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == LAYOUT_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "columns": sh.columns.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+                            "rowInfo": sh.row_info.iter().map(|(r, i)| {
+                                let mut m = i.to_json().as_object().cloned().unwrap_or_default();
+                                m.insert("row".into(), json!(r));
+                                Value::Object(m)
+                            }).collect::<Vec<_>>(),
+                            "defaultRowHeight": sh.default_row_height,
+                            "defaultColWidth": sh.default_col_width,
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         json!({
             "kind": "cells",
+            "layoutMeta": layout_meta,
             "sheetMeta": sheet_meta,
             "sizeMeta": size_meta,
             "dvMeta": dv_meta,
@@ -1217,6 +1308,38 @@ impl XlsxHost {
             }
             size_metas.push((sheet, columns, rows));
         }
+        // Absent from snapshots taken before layout edits had their own scope.
+        let mut layout_metas = Vec::new();
+        for meta in v
+            .get("layoutMeta")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("layoutMeta sheet {sheet} out of range"));
+            }
+            let columns = req_array(meta, "columns")?
+                .iter()
+                .map(column_info_from_json)
+                .collect::<Result<Vec<_>, _>>()?;
+            let rows = req_array(meta, "rowInfo")?
+                .iter()
+                .map(row_info_from_json)
+                .collect::<Result<Vec<_>, _>>()?;
+            let default_row_height = req(meta, "defaultRowHeight")?
+                .as_f64()
+                .ok_or("layoutMeta defaultRowHeight is not a number")?;
+            let default_col_width = match req(meta, "defaultColWidth")? {
+                w if w.is_null() => None,
+                w => Some(
+                    w.as_f64()
+                        .ok_or("layoutMeta defaultColWidth is not a number")?,
+                ),
+            };
+            layout_metas.push((sheet, columns, rows, default_row_height, default_col_width));
+        }
         let book = parse_book_state(v)?;
         let cf_plan = self.plan_cf_ops(v)?;
         self.workbook.styles = styles;
@@ -1232,13 +1355,34 @@ impl XlsxHost {
                 )
             })
             .collect();
+        // Cells to remove are gathered and taken out in one pass per sheet: one at a time, each removal
+        // shifts the sheet's cell list, which cost an undo of a 5,000-cell paste seconds.
+        let mut removals: BTreeMap<usize, HashSet<(u32, u32)>> = BTreeMap::new();
         for (sheet, row, col, cell) in patches {
-            let ws = &mut self.sheets[sheet];
             match cell {
                 None => {
+                    removals.entry(sheet).or_default().insert((row, col));
+                }
+                Some(cell) => {
+                    if let Some(set) = removals.get_mut(&sheet) {
+                        set.remove(&(row, col));
+                    }
+                    self.sheets[sheet].upsert_dump_cell(cell);
+                }
+            }
+        }
+        for (sheet, gone) in removals {
+            let ws = &mut self.sheets[sheet];
+            if gone.len() <= 16 {
+                for (row, col) in gone {
                     ws.remove_cell_at_coord(row, col);
                 }
-                Some(cell) => ws.upsert_dump_cell(cell),
+            } else {
+                let kept: Vec<DumpCell> = std::mem::take(&mut ws.cells)
+                    .into_iter()
+                    .filter(|c| !gone.contains(&(c.row, c.col)))
+                    .collect();
+                ws.replace_cells(kept);
             }
         }
         for (sheet, rows, auto_filter) in metas {
@@ -1259,6 +1403,13 @@ impl XlsxHost {
                     }
                 }
             }
+        }
+        for (sheet, columns, rows, default_row_height, default_col_width) in layout_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.columns = columns;
+            ws.row_info = rows.into_iter().collect();
+            ws.default_row_height = default_row_height;
+            ws.default_col_width = default_col_width;
         }
         for (sheet, rules, authored) in dv_metas {
             let ws = &mut self.sheets[sheet];
@@ -1979,6 +2130,7 @@ impl EditHost for XlsxHost {
         }
         let v = serde_json::from_slice::<Value>(&snap.0)
             .map_err(|e| refuse("workbook", e.to_string()))?;
+        self.restored_whole = false;
         match v.get("kind").and_then(|k| k.as_str()) {
             Some("charts") => self.apply_charts_json(&v).map_err(|e| refuse("chart", e)),
             Some("settings") => self
@@ -1991,6 +2143,7 @@ impl EditHost for XlsxHost {
                 self.apply_state_json(&v).map_err(|e| refuse("state", e))?;
                 // Only after a successful whole-workbook restore (#1078).
                 self.recalc_all = true;
+                self.restored_whole = true;
                 Ok(())
             }
         }
@@ -2031,7 +2184,7 @@ fn scopes_are_settings_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART || p == LAYOUT_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -2053,6 +2206,11 @@ pub struct CfCheckpoint {
 }
 
 pub const FILTER_PART: &str = "autoFilter";
+
+/// `EditScope::Parts` tag for an edit of one sheet's column widths, row heights, hidden rows and columns and
+/// default sizes (and, beside a whole row or column `Cells` scope, its row and column styles): the undo snapshot
+/// is that sheet's column and row records, not the whole workbook.
+pub const LAYOUT_PART: &str = "layout";
 
 /// `EditScope::Parts` tag for an edit of one sheet's data validations only.
 pub const DV_PART: &str = "dataValidations";

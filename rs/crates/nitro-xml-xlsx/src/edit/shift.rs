@@ -935,23 +935,19 @@ fn inherit_formats(sheet: &mut ActiveWorksheet, axis: Axis, at: u32, count: u32)
         }
         return;
     }
-    let rows: Vec<u32> = {
-        let mut rows: Vec<u32> = sheet.cells.iter().map(|c| c.row).collect();
-        rows.sort_unstable();
-        rows.dedup();
-        rows
-    };
-    let left: Vec<(u32, u32)> = rows
-        .into_iter()
-        .filter_map(|row| {
-            sheet
-                .cells
-                .iter()
-                .find(|c| c.row == row && c.col == at - 1)
-                .and_then(|c| c.style_id.filter(|id| *id != 0))
-                .map(|style_id| (row, style_id))
-        })
-        .collect();
+    // The styled cells of the column to the left, by row, in one pass over the cells (a lookup per
+    // row cost seconds on a sheet of a hundred thousand cells).
+    let mut left: Vec<(u32, u32)> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    for c in sheet.cells.iter().filter(|c| c.col == at - 1) {
+        // The first stored cell at a position wins, as a lookup would find it.
+        if seen.insert(c.row) {
+            if let Some(style_id) = c.style_id.filter(|id| *id != 0) {
+                left.push((c.row, style_id));
+            }
+        }
+    }
+    left.sort_unstable_by_key(|&(row, _)| row);
     for &(row, style_id) in &left {
         for col in at..at + count {
             if occupied.contains(&(row, col)) {

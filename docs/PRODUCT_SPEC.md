@@ -31,12 +31,13 @@
 - **Non-goals:**
   - macro execution (never); VBA and unknown parts are preserved byte for byte
   - Visio, Teams and MCP
-  - framework bindings beyond the web component and vanilla
+  - framework bindings beyond the web component, vanilla, React, Vue, Angular and Svelte (all published in 0.4.0) and the headless Node API
 - **ASK:**
   - **IN alongside .docx/.xlsx/.pptx (2026-10-11):** macro-enabled, template and macro-enabled template variants .xlsm/.docm/.pptm, .xltx/.dotx/.potx and .xltm/.dotm/.potm (same package format; macros never run; vbaProject.bin preserved byte for byte). R0 (#33) was signed off by Head of Product on 2026-10-11; #23 and #27 additionally wait on the post-apply read-back spec and the emf-converter/mtx-decompressor Rust replacements.
   - **OUT (Jared, 2026-10-11: Word, Excel and PowerPoint only for now):** legacy .doc/.xls/.ppt, encrypted files, CSV and every other upstream format or extra. These show an "unsupported format" message.
   - **IN (2026-12-09, phased):** reviewing changes from people and agents. This means: a change log with author and time on every edit; "Apply and show", where an agent's edits land at once and each is listed with a jump to it and a revert; suggestions the user accepts or rejects; and Compare, including a file an agent regenerated from scratch, matched slide by slide, shape by shape and row by row, with the user's own edits kept. Phases: stable ids, change log, Apply and show, Compare, suggestions, conflicts and merge. Tracked in #1093.
   - **OUT:** real-time co-editing (several people typing into one live document at once, presence and live cursors).
+  - **IN (Jared, 2026-12-12, #698):** co-editing through shared storage. An app, an agent and a colleague (for example on OneDrive) can edit the same file; on save the package three-way merges the changes (Excel, Word, PowerPoint), the remote side wins a conflict by default, and the app keeps auth, ETags, retries and locks. See `docs/co-editing.md`.
   - **IN (2026-12-07):** PDF export, print-accurate; headless PDF conversion via @nitro-xml/node. Image export stays OUT.
 
 ## 2. Scope and milestones (Excel → Word → PowerPoint in both)

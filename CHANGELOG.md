@@ -144,6 +144,7 @@ Added since the `v0.3.0` tag (merged PR titles, grouped):
   Typing or paste replaces the selection; Backspace/Delete removes it; Undo restores.
   Visible highlight overlay uses `Range.getClientRects()` with no simulated selection.
   The caret-only / clicked-shape-only restriction from v0.2.0 is lifted.
+
 ## 0.2.0 — 2026-11-20
 
 - **docx repaint after edit**: typed text now appears in the rendered page of a
@@ -173,7 +174,7 @@ Added since the `v0.3.0` tag (merged PR titles, grouped):
 
 - In Word and PowerPoint, `getSelection()` returns the caret or the clicked shape
   only, with `collapsed: true` and no selected text range. Text-range selection
-  is tracked in #561.
+  is tracked in #561 (lifted in 0.4.0, which carries the 0.3.0 text-range selection).
 - ~~In multi-page Word documents, typed text is saved but does not repaint~~ — fixed (#593).
 - The host-API browser checks (`scripts/ci/host_api_e2e.sh`) do not run in CI yet;
   the `ci.yml` job is pending. For this release they were run once on the

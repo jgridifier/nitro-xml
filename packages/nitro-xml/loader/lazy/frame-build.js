@@ -189,7 +189,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     // A long deck turns editing on in slices so the first slide stays live (#1399). The flags stay set meanwhile,
     // so an edit that arrives first still turns editing on through the worker's own path.
     if (handle.__wbg_ptr !== 0 && warmStep(handle, 0) !== -1) {
-      (await import("./edit-warm.js")).startEditWarm(handle, workerSelf, () => unlockEdit(handle, workerSelf));
+      (await import("./edit-warm.js")).startEditWarm(handle, workerSelf, (calc) => unlockEdit(handle, workerSelf, calc));
       return;
     }
     await unlockEdit(handle, workerSelf);
@@ -197,8 +197,11 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
 
 }
 
-/** Turns editing on (unless an edit did already) and tells the page it is edit-ready. */
-async function unlockEdit(handle, workerSelf) {
+/**
+ * Turns editing on (unless an edit did already) and tells the page it is edit-ready. `calc`, from an edit that is
+ * waiting, is the calculation warm-up already loaded: everything here then runs before that edit is handled.
+ */
+async function unlockEdit(handle, workerSelf, calc) {
   const pendingChrome = workerSelf._pendingEditorChrome === 1;
   if (!pendingChrome && workerSelf._erOwed !== 1) return;
   workerSelf._pendingEditorChrome = 0;
@@ -210,7 +213,7 @@ async function unlockEdit(handle, workerSelf) {
   }
   workerSelf.postMessage({ type: "er" });
   if (typeof handle.documentFormat === "function" && handle.documentFormat() === "xlsx") {
-    (await import("./calc-warm.js")).startCalcWarm(handle, workerSelf);
+    (calc || (await import("./calc-warm.js")).startCalcWarm)(handle, workerSelf, !!calc);
   }
 }
 

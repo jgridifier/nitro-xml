@@ -14,7 +14,7 @@ has finished looking at it. Tracking issue: #1399.
 | 2. Worker reads the file | your loading state | `nitro-loadstart`, `nitro-progress` |
 | 3. First slide / page / sheet is painted | the document | `nitro-ready` |
 | 4. Ribbon and menus attach, the rest loads | full UI | `nitro-load` |
-| 5. Editing is ready (a long deck finishes parsing in the background) | typing, dragging, ribbon edits all work | `nitro-parse-complete` |
+| 5. Editing is ready (a long deck or a big sheet finishes reading in the background) | typing, dragging, ribbon edits all work | `nitro-parse-complete` |
 
 Steps 1 and 2 are the only ones the person waits through. Everything in the setup below is about starting them
 earlier and running them side by side.

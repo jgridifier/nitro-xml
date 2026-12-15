@@ -89,6 +89,56 @@ describe("turning editing on for a long deck", () => {
     }
   });
 
+  it("starts a workbook's calculation build before an edit made during the warm-up is handled", async () => {
+    // Catches: a cell typed while a big workbook was still warming up being committed before the calculation build
+    // had started, so the commit built the whole engine in one stop (seconds) instead of landing at once.
+    for (const msg of [{ type: "mut-frame", op: "k", key: "7" }, { type: "events", bytes: pointer(0) }]) {
+      const log = [];
+      const book = deck(1000, log);
+      book.documentFormat = () => "xlsx";
+      book.shellOpEdits = () => false;
+      book.warmCalc = (ms) => {
+        log.push(`calc ${ms}`);
+        return 50;
+      };
+      const w = worker([]);
+      w.onmessage = (ev) => log.push(`handled ${ev.data.type}`);
+      try {
+        await buildAndPostFrame(book, w, { type: "frame" });
+        w.onmessage({ data: msg });
+        const at = (s) => log.indexOf(s);
+        assert.ok(at("editing on") >= 0 && at("calc 0") > at("editing on"), `${msg.type}: ${log.join(", ")}`);
+        assert.ok(at(`handled ${msg.type}`) > at("calc 0"), `${msg.type}: the build starts before the edit is handled`);
+        assert.equal(typeof w._calcWarmCommit, "function", "a commit is noted by the build");
+      } finally {
+        // Ends the background build loop and any slices left.
+        w._calcWarmRun = null;
+        book.__wbg_ptr = 0;
+      }
+    }
+  });
+
+  it("starts a workbook's calculation build in the same step that turns editing on", async () => {
+    // Catches: a warm-up that ended by itself leaving the calculation build to a later task, so a commit made right
+    // after editing came on built the whole engine in one stop (seconds) instead of landing at once.
+    const log = [];
+    const book = deck(2, log);
+    book.documentFormat = () => "xlsx";
+    book.warmCalc = (ms) => {
+      log.push(`calc ${ms}`);
+      return 50;
+    };
+    const w = worker([]);
+    try {
+      await buildAndPostFrame(book, w, { type: "frame" });
+      for (let i = 0; i < 50 && !log.includes("chrome"); i++) await settle(5);
+      assert.equal(log[log.indexOf("chrome") + 1], "calc 0", log.join(", "));
+    } finally {
+      w._calcWarmRun = null;
+      book.__wbg_ptr = 0;
+    }
+  });
+
   it("stops without turning editing on when another file opens", async () => {
     const log = [];
     const w = worker([]);

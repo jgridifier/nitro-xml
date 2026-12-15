@@ -258,6 +258,11 @@ impl XlsxState {
         if !self.pending_tail_complete {
             return false;
         }
+        // Editing is being turned on: that read takes the whole part, merges and formats included,
+        // so a second read of the sheet's tail would only hold the worker up (#1399).
+        if self.edit.is_none() && self.lazy.as_ref().is_some_and(|l| l.edit_warm_started()) {
+            return false;
+        }
         self.pending_tail_complete = false;
         match self.ensure_merges_ready() {
             Ok(()) => true,

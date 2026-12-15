@@ -12,16 +12,20 @@
  *
  *   node perf/stages/run.mjs [--latency 0,40] [--runs 5] [--fixtures pptx-S,docx-S,xlsx-S] [--ro]
  *                            [--preload] [--chrome path] [--json out.json] [--md out.md]
- *                            [--waterfall out.md]
+ *                            [--waterfall out.md] [--compress]
+ *
+ * `--compress`: serve scripts and the engine compressed (brotli, or gzip when the browser does not ask for brotli),
+ * as a deployed app should (docs/fast-loading.md). Without it every file goes out raw, which shows the round trips
+ * clearly but makes the engine download several times longer than a user's.
  *
  * `--waterfall`: for the last run of each loader, fixture and latency above 0, every request (page and worker)
  * that started before the first paint, with when it started and finished. Rows that start only after the one
  * before them finished are the round trips in a row that make up the wait.
  */
 import { chromium } from "playwright-core";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { startServer, REPO } from "../server.mjs";
+import { startServer, precompress, REPO } from "../server.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (k, d) => { const i = argv.indexOf("--" + k); return i < 0 ? d : argv[i + 1]; };
@@ -37,7 +41,15 @@ const want = String(arg("fixtures", "pptx-S,pptx-M,docx-S,docx-M,xlsx-S,xlsx-M")
 const fixtures = corpus.filter((f) => want.includes(f.id) && existsSync(join(REPO, f.path)));
 const STAGES = ["loaderReady", "defined", "loadstart", "firstPaint", "chrome", "allLoaded", "editable"];
 
-const server = await startServer({ cache: "no-store" });
+const compress = flag("compress");
+if (compress) {
+  // The engine at brotli's highest quality takes tens of seconds: compress everything before the first timed open.
+  const t = performance.now();
+  const dirs = ["pkg", ...loaders].map((d) => join(REPO, "packages/nitro-xml", d)).filter(existsSync);
+  precompress(dirs.flatMap((d) => readdirSync(d, { recursive: true }).map((n) => join(d, n))));
+  console.log(`stages: compressed the engine and loader in ${Math.round(performance.now() - t)} ms`);
+}
+const server = await startServer({ cache: "no-store", compress });
 const browser = await chromium.launch({
   headless: true,
   ...(arg("chrome") ? { executablePath: arg("chrome") } : { channel: "chromium" }),
@@ -107,8 +119,9 @@ const md = [
   `|---|---|--:|--:|--:|--:|--:|--:|--:|--:|`,
   ...out.map((r) => `| ${r.loader} | ${r.fixture}${r.error ? " (error)" : ""} | ${r.latency} | ${f0(r.loaderReady)} | ${f0(r.defined)} | **${f0(r.firstPaint)}** | ${f0(r.chrome)} | ${f0(r.allLoaded)} | ${f0(r.editable)} | ${f0(r.jsBeforePaint)} / ${f0(r.jsTotal)} |`),
 ].join("\n");
-console.log("\nms since navigation, median of " + runs + (ro ? " (read-only)" : " (editable)") + (preload ? ", preload()" : "") + "\n" + md);
+const encodings = Object.entries(server.served).map(([k, v]) => `${k} ${v}`).join(", ");
+console.log("\nms since navigation, median of " + runs + (ro ? " (read-only)" : " (editable)") + (preload ? ", preload()" : "") + (compress ? `, compressed (responses: ${encodings})` : "") + "\n" + md);
 if (arg("json")) writeFileSync(arg("json"), JSON.stringify(out, null, 2) + "\n");
-if (arg("md")) writeFileSync(arg("md"), md + "\n");
+if (arg("md")) writeFileSync(arg("md"), (compress ? `Responses by encoding: ${encodings}\n\n` : "") + md + "\n");
 if (arg("waterfall")) writeFileSync(arg("waterfall"), falls.join("\n\n") + "\n");
 process.exit(0);

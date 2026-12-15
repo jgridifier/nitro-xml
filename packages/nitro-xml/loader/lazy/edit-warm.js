@@ -49,15 +49,10 @@ function filter(w) {
 /** Warm `handle` in slices; `unlock()` runs once, when the deck is ready or the person acts first. */
 export function startEditWarm(handle, w, unlock) {
   let done = false;
-  // Slices yield through a message port: a chain of setTimeout(0) is held back about 4 ms a step, which added a
-  // third to the warm-up's length for nothing.
-  const ch = typeof MessageChannel === "function" ? new MessageChannel() : null;
-  const next = ch ? () => ch.port2.postMessage(0) : () => setTimeout(slice, 0);
   const stop = () => {
     done = true;
     w._editWarm = 0;
     w._editWarmSee = null;
-    if (ch) ch.port1.close();
   };
   const finish = () => {
     if (done) return;
@@ -83,8 +78,7 @@ export function startEditWarm(handle, w, unlock) {
     if (handle.__wbg_ptr === 0) return stop();
     // A failure here comes back from turning editing on, where it is reported.
     if (warmStep(handle, SLICE_MS) === -1) finish();
-    else next();
+    else setTimeout(slice, 0);
   };
-  if (ch) ch.port1.onmessage = slice;
-  next();
+  setTimeout(slice, 0);
 }

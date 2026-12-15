@@ -48,12 +48,12 @@ export function startCalcWarm(handle, worker, now) {
     }
     if (shown) worker.postMessage({ type: "calc", p: -1, r: run.applied ? 1 : 0 });
   };
-  if (now) {
-    try {
-      slice(0);
-    } catch {
-      // The loop below tries again and reports.
-    }
+  // Start the build before anything else is handled, so a commit that follows is taken without waiting for it.
+  // `now` (an edit is waiting) then goes on at the eager pace.
+  try {
+    slice(0);
+  } catch {
+    // The loop below tries again and reports.
   }
   (async () => {
     await turn();
@@ -73,7 +73,9 @@ export function startCalcWarm(handle, worker, now) {
       run.done = true;
       console.error("nitro-xml: building the calculation engine in the background failed", err);
     }
-    // Clear the status, and repaint when edits taken during the build were just calculated.
-    if (shown || run.applied) worker.postMessage({ type: "calc", p: -1, r: run.applied ? 1 : 0 });
+    // Clear the status, and repaint when edits were taken during the build: they were just calculated, or (taken
+    // once the engine itself was built) calculated at once, when the grid only repainted the cell typed in.
+    const repaint = run.applied || !!run.committedAt;
+    if (shown || repaint) worker.postMessage({ type: "calc", p: -1, r: repaint ? 1 : 0 });
   })();
 }

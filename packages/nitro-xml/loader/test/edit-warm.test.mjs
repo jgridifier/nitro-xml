@@ -118,6 +118,27 @@ describe("turning editing on for a long deck", () => {
     }
   });
 
+  it("starts a workbook's calculation build in the same step that turns editing on", async () => {
+    // Catches: a warm-up that ended by itself leaving the calculation build to a later task, so a commit made right
+    // after editing came on built the whole engine in one stop (seconds) instead of landing at once.
+    const log = [];
+    const book = deck(2, log);
+    book.documentFormat = () => "xlsx";
+    book.warmCalc = (ms) => {
+      log.push(`calc ${ms}`);
+      return 50;
+    };
+    const w = worker([]);
+    try {
+      await buildAndPostFrame(book, w, { type: "frame" });
+      for (let i = 0; i < 50 && !log.includes("chrome"); i++) await settle(5);
+      assert.equal(log[log.indexOf("chrome") + 1], "calc 0", log.join(", "));
+    } finally {
+      w._calcWarmRun = null;
+      book.__wbg_ptr = 0;
+    }
+  });
+
   it("stops without turning editing on when another file opens", async () => {
     const log = [];
     const w = worker([]);

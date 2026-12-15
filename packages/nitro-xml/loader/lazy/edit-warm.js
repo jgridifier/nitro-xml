@@ -66,9 +66,10 @@ export function startEditWarm(handle, w, unlock) {
     w._editWarm = 0;
     w._editWarmSee = null;
   };
-  // `edit`: an edit is waiting. Editing goes on now, before the edit is handled, and a workbook starts building its
-  // calculation engine first, so a commit lands at once and what depends on it follows from the build (as it does
-  // when the warm-up is over before the edit), instead of the commit building the whole engine in one stop.
+  // Editing goes on now, before any edit is handled, and a workbook starts building its calculation engine in the
+  // same step (the module is already loaded), so a commit lands at once and what depends on it follows from the
+  // build, instead of the commit building the whole engine in one stop. `edit`: an edit is waiting, so the build
+  // goes at the eager pace.
   const finish = (edit) => {
     if (done) return;
     stop();
@@ -77,7 +78,7 @@ export function startEditWarm(handle, w, unlock) {
     // Reported like any other worker failure.
     const report = (e) => w.postMessage({ type: "error", code: e && e.code, message: (e && e.message) || String(e) });
     try {
-      Promise.resolve(unlock(edit ? startCalcWarm : null)).catch(report);
+      Promise.resolve(unlock(startCalcWarm, edit)).catch(report);
     } catch (e) {
       report(e);
     }

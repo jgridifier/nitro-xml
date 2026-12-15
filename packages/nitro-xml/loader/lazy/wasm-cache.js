@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Compiled-module cache (Cache API); loaded on first compile, not at registration.
 const CACHE_NAME = "nitro-xml-wasm-v1";
+// In the document worker this is the first lazy chunk, loaded while the engine downloads: fetch the chunks the
+// open and the first frame need now, not one after another once the engine is ready (#1399). A failed fetch is
+// reported where the chunk is used.
+if (typeof document === "undefined" && typeof WorkerGlobalScope !== "undefined") {
+for (const p of [import("./load-fonts.js"), import("./frame-build.js"), import("./worker-extra.js"), import("./save.js"), import("./worker-results.js"), import("./worker-chrome.js"), import("./edit-warm.js"), import("./calc-warm.js")]) p.catch(() => {/* reported where used */});
+}
 export async function compile(source, cachedModule) {
 if (source instanceof WebAssembly.Module) {
 cachedModule = source;

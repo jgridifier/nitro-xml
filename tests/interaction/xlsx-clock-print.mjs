@@ -118,7 +118,12 @@ const openViewerOnly = async (page, base, bytes) => {
 	await page.evaluate(() => {
 		const el = document.querySelector('nitro-xlsx');
 		window.__atLoad = null;
-		el.addEventListener('nitro-load', () => { window.__atLoad = el.shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? ''; });
+		// The page's own sample can still be loading (the first paint comes before its load report): only the load of
+		// the document opened after this point is the file this test opens.
+		const sample = el.document;
+		el.addEventListener('nitro-load', () => {
+			if (el.document !== sample) window.__atLoad = el.shadowRoot.querySelector('[data-testid=cell-A1]')?.textContent.trim() ?? '';
+		});
 	});
 	await page.locator('input[type=file]').setInputFiles({ name: 'stored.xlsx', mimeType: 'application/octet-stream', buffer: bytes });
 	await step('the grid is painted', pollUntil(page, () => {

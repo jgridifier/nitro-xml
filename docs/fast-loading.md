@@ -57,6 +57,9 @@ state in `onReady`, which fires on first paint.
 
 1. **Start the engine at app start, not when a file opens.** `preload()` downloads and compiles the WebAssembly
    engine and hands it to the waiting worker. Done early, step 1 costs nothing when the person clicks a file.
+   Without `preload()`, the engine download starts when you register the elements (`define*()`): the page fetches it and
+   streams it into the worker while the worker is still loading its own scripts. `preload()` also compiles it
+   ahead of time, so it still wins.
 2. **Don't call `initCore()` if you only use the elements.** It builds a second copy of the engine on the main
    thread, which the elements never use: double the compile work and memory. Use `setDefaultFontSource()` for the
    font setting instead. Call `initCore()` only when your own code uses the `Handle` API directly.

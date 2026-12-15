@@ -156,6 +156,14 @@ pub struct XlsxState {
     pub(crate) recent_goto: Vec<String>,
 }
 
+/// What `getRange()` reads besides values (#630).
+#[derive(Clone, Copy, Default)]
+pub struct RangeReads {
+    pub formulas: bool,
+    pub formats: bool,
+    pub styles: bool,
+}
+
 impl XlsxState {
     /// Open via the shared package `Arc` so [`FirstView`] does not retain a second copy.
     pub fn open(bytes: Arc<[u8]>) -> Result<(Self, Vec<String>), String> {
@@ -2212,8 +2220,7 @@ impl XlsxState {
         &mut self,
         bytes: &[u8],
         address: &str,
-        formulas: bool,
-        formats: bool,
+        reads: RangeReads,
         cap: usize,
     ) -> Result<Value, String> {
         let (name, range) = split_sheet_address(address);
@@ -2224,15 +2231,7 @@ impl XlsxState {
                 .sheets
                 .get(sheet_index)
                 .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
-            return Self::finish_range(
-                &self.workbook,
-                sheet,
-                sheet_index,
-                range,
-                cap,
-                formulas,
-                formats,
-            );
+            return Self::finish_range(&self.workbook, sheet, sheet_index, range, cap, reads);
         }
         let (rows, cols) = clipped_dims(&r, cap);
         if self.lazy.is_some() {
@@ -2249,15 +2248,7 @@ impl XlsxState {
         let sheet = self.sheets[sheet_index]
             .as_ref()
             .ok_or("sheet not parsed")?;
-        Self::finish_range(
-            &self.workbook,
-            sheet,
-            sheet_index,
-            range,
-            cap,
-            formulas,
-            formats,
-        )
+        Self::finish_range(&self.workbook, sheet, sheet_index, range, cap, reads)
     }
 
     fn finish_range(
@@ -2266,10 +2257,14 @@ impl XlsxState {
         sheet_index: usize,
         range: &str,
         cap: usize,
-        formulas: bool,
-        formats: bool,
+        reads: RangeReads,
     ) -> Result<Value, String> {
-        let mut v = cell_range_json(workbook, sheet, range, cap, formulas, formats)?;
+        let RangeReads {
+            formulas,
+            formats,
+            styles,
+        } = reads;
+        let mut v = cell_range_json(workbook, sheet, range, cap, formulas, formats, styles)?;
         v["sheet"] = serde_json::json!(workbook.sheets[sheet_index].name);
         v["sheetIndex"] = serde_json::json!(sheet_index);
         Ok(v)

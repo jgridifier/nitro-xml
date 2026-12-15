@@ -19,6 +19,7 @@ use wasm_bindgen::prelude::*;
 mod bench;
 mod chart_notice_tests;
 mod chrome;
+mod doc_theme;
 mod docx;
 mod docx_comments;
 mod docx_edit;

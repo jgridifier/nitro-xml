@@ -788,6 +788,9 @@ impl PptxCommandSurface {
         let mut registry = CommandRegistry::new();
         register_shape_commands(&mut registry);
         crate::edit::register_notes_command(&mut registry);
+        // The schema's slide-list ops (addSlide, deleteSlide, duplicateSlide, reorderSlide), so host and agent
+        // `applyEdit` calls work on a live editor, not only in script replay.
+        crate::edit::register_slide_commands(&mut registry);
         register_text_commands(&mut registry);
         crate::edit::register_paste_commands(&mut registry);
         crate::edit::register_range_commands(&mut registry);
@@ -1943,6 +1946,15 @@ impl PptxCommandSurface {
                     },
                 )?;
                 selection.set_slide(to);
+                Ok(())
+            }
+            // Schema slide-list ops: the slide index stays on a slide that still exists.
+            "addSlide" | "deleteSlide" | "duplicateSlide" | "reorderSlide" => {
+                self.run_shape_op(id, args, session)?;
+                let last = (session.host.slides.len() as u32).saturating_sub(1);
+                if selection.slide_index > last {
+                    selection.set_slide(last);
+                }
                 Ok(())
             }
             // Direct API / script op ids (addShape, deleteShape, …).
@@ -3406,7 +3418,9 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "paintShapeFormat" => ChangeKind::Format,
         "addShape" | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward"
         | "bringToFront" | "sendToBack" | "groupShapes" | "ungroupShapes"
-        | "patchShapeGeometry" => ChangeKind::Structure,
+        | "patchShapeGeometry" | "addSlide" | "deleteSlide" | "duplicateSlide" | "reorderSlide" => {
+            ChangeKind::Structure
+        }
         _ => ChangeKind::Other,
     }
 }
@@ -3760,6 +3774,61 @@ mod tests {
         assert_eq!(step_shape_font_px(Some(24.0), true), 20.0 * (96.0 / 72.0));
         assert_eq!(step_shape_font_px(None, true), 20.0 * (96.0 / 72.0));
         assert_eq!(step_shape_font_px(Some(24.0), false), 16.0 * (96.0 / 72.0));
+    }
+
+    #[test]
+    fn schema_slide_ops_run_on_the_live_editor() {
+        // Catches: applyEdit addSlide/deleteSlide/duplicateSlide/reorderSlide refused as "unsupported edit op" on an open deck, though edits/schema.json lists them.
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = stub_session();
+        let mut selection = SelectionState::new(0);
+        let run = |s: &mut PptxCommandSurface,
+                   sel: &mut SelectionState,
+                   sess: &mut EditSession<PptxHost, EditHistory>,
+                   id: &str,
+                   a: Value| {
+            s.dispatch(id, &a, sel, sess)
+                .unwrap_or_else(|e| panic!("{id}: {e}"))
+        };
+        run(
+            &mut surface,
+            &mut selection,
+            &mut session,
+            "duplicateSlide",
+            json!({ "index": 0 }),
+        );
+        run(
+            &mut surface,
+            &mut selection,
+            &mut session,
+            "duplicateSlide",
+            json!({ "index": 0 }),
+        );
+        assert_eq!(session.host.slides.len(), 3);
+        session.host.slides[2].elements.clear();
+        run(
+            &mut surface,
+            &mut selection,
+            &mut session,
+            "reorderSlide",
+            json!({ "from": 2, "to": 0 }),
+        );
+        assert!(session.host.slides[0].elements.is_empty());
+        selection.set_slide(2);
+        run(
+            &mut surface,
+            &mut selection,
+            &mut session,
+            "deleteSlide",
+            json!({ "index": 2 }),
+        );
+        assert_eq!(session.host.slides.len(), 2);
+        assert_eq!(
+            selection.slide_index, 1,
+            "selection left on a slide that is gone"
+        );
+        session.undo().expect("undo");
+        assert_eq!(session.host.slides.len(), 3);
     }
 
     #[test]

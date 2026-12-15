@@ -12,6 +12,8 @@ import { _fd } from "../font-source.js";
  */
 function normEntry(entry) {
   if (!entry || typeof entry !== "object") return null;
+  // A face already resolved (a name mapping's copy, or a web font read from a stylesheet) passes as it is.
+  if (entry.family && entry.src) return { family: entry.family, src: entry.src, weight: entry.weight || "normal", style: entry.style || "normal", ...(entry.unicodeRange ? { unicodeRange: entry.unicodeRange } : {}) };
   const { family, url, weight, style } = entry;
   if (!family || !url) return null;
   const s = String(url);
@@ -43,10 +45,7 @@ export async function lfm(fonts) {
       continue;
     }
     try {
-      const face = new FontFace(norm.family, norm.src, {
-        weight: norm.weight,
-        style: norm.style,
-      });
+      const face = new FontFace(norm.family, norm.src, desc(norm));
       await face.load();
       if (typeof document !== "undefined" && document.fonts) document.fonts.add(face);
       descriptors.push(norm);
@@ -79,10 +78,10 @@ function _loadStylesheet(href) {
 export async function lfw(fonts) {
   if (!fonts || !fonts.length || typeof FontFace === "undefined" || !self.fonts) return;
   for (const entry of fonts) {
-    const f = entry && typeof entry === "object" ? (entry.src ? entry : normEntry(entry)) : null;
+    const f = normEntry(entry);
     if (!f) continue;
     try {
-      const face = new FontFace(f.family, f.src, { weight: f.weight || "normal", style: f.style || "normal" });
+      const face = new FontFace(f.family, f.src, desc(f));
       await face.load();
       self.fonts.add(face);
     } catch (e) {
@@ -93,9 +92,93 @@ export async function lfw(fonts) {
   }
 }
 
+/** FontFace descriptors for a normalised entry. */
+const desc = (n) => ({ weight: n.weight || "normal", style: n.style || "normal", ...(n.unicodeRange ? { unicodeRange: n.unicodeRange } : {}) });
+
+const GOOGLE_CSS2 = "https://fonts.googleapis.com/css2";
+const AXES = "ital,wght@0,400;0,700;1,400;1,700";
+/** The CSS2 base a name mapping may read a web font from: only a `fontSource` the host set to a URL (a mirror or Google's own). */
+export const remoteBase = (fontSource) => (typeof fontSource === "string" && /^(https?:)?\/\//i.test(fontSource) ? fontSource : null);
+/** The CSS2 stylesheet URL for one family, as the engine builds it (spaces stay %20). */
+export const css2Href = (base, family) => `${base}?family=${encodeURIComponent(`${family}:${AXES}`)}&display=swap`;
+
+/**
+ * The faces in a CSS2 stylesheet: one `{ src, weight, style, unicodeRange? }` per `@font-face` block with a `url(...)`
+ * source. Anything else in the sheet is ignored.
+ */
+export function parseFontFaces(css) {
+  const out = [];
+  for (const m of String(css || "").matchAll(/@font-face\s*\{([^}]*)\}/gi)) {
+    const get = (p) => {
+      const r = new RegExp(`(?:^|;)\\s*${p}\\s*:\\s*([^;]+)`, "i").exec(m[1]);
+      return r ? r[1].trim() : "";
+    };
+    const src = get("src");
+    if (!/url\(/i.test(src)) continue;
+    const range = get("unicode-range");
+    out.push({ src, weight: get("font-weight") || "normal", style: get("font-style") || "normal", ...(range ? { unicodeRange: range } : {}) });
+  }
+  return out;
+}
+
+const sheets = new Map(); // CSS2 URL → Promise of its faces, so a family is read once per page
+function webFaces(base, family) {
+  const href = css2Href(base, family);
+  if (!sheets.has(href)) {
+    sheets.set(
+      href,
+      typeof fetch !== "function"
+        ? Promise.resolve([])
+        : fetch(href)
+            .then((r) => (r.ok ? r.text() : ""))
+            .then(parseFontFaces, (e) => {
+              // The next name in `use` (or the device's font) is used; the host sees why in the console.
+              if (typeof console !== "undefined") console.warn("[nitro-xml] font mapping:", family, e);
+              return [];
+            }),
+    );
+  }
+  return sheets.get(href);
+}
+
+/** A family name as a CSS `local()` argument (quotes and backslashes cannot end the string early). */
+const localSrc = (name) => `local("${String(name).replace(/["\\]/g, "")}")`;
+const same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+
+/**
+ * Turn name mappings (`{ family, use }`) into faces, and keep every other entry as it is. `use` is a family or a list of
+ * them, tried in order: another entry of this list with that family (its files, every weight); a web font read from
+ * `fontSource` when the host set it to a CSS2 URL; else the fonts installed on the device (`local()`).
+ * Text the document sets in `family` is then drawn and measured in that font, in every format.
+ */
+export async function expandFonts(fonts, fontSource) {
+  if (!fonts || !fonts.some((e) => e && typeof e === "object" && e.use)) return fonts;
+  const out = fonts.filter((e) => !(e && typeof e === "object" && e.use));
+  const base = remoteBase(fontSource);
+  for (const a of fonts) {
+    if (!(a && typeof a === "object" && a.use && a.family)) continue;
+    const names = (Array.isArray(a.use) ? a.use : [a.use]).map(String).filter((n) => n.trim());
+    let faces = [];
+    for (const n of names) {
+      faces = out.filter((e) => e && typeof e === "object" && (e.url || e.src) && !e.use && same(e.family, n)).map((e) => ({ ...e, family: a.family }));
+      if (faces.length) break;
+    }
+    if (!faces.length && base) {
+      for (const n of names) {
+        faces = (await webFaces(base, n)).map((f) => ({ ...f, family: a.family }));
+        if (faces.length) break;
+      }
+    }
+    if (!faces.length && names.length) faces = [{ family: a.family, src: names.map(localSrc).join(", ") }];
+    out.push(...faces);
+  }
+  return out;
+}
+
 /** Prepare fonts + serializable fontSource for WorkerDocument._openBytes (main thread). */
 export async function prep(fonts, fontSource) {
-  const f = fonts ?? _fd.f;
+  // Name mappings resolve here, once, so the worker gets plain faces (and the `{limits}` entry) to load.
+  const f = await expandFonts(fonts ?? _fd.f, fontSource);
   const s = typeof fontSource == "function" || fontSource == "page" ? "off" : fontSource;
   if (f?.length) await lfm(f);
   return [f, s];

@@ -15,10 +15,25 @@ export function extensionOf(name: string): string;
 export function isSupportedExtension(name: string): boolean;
 export function viewerOpenErrorMessage(err: unknown): string;
 
-/** An explicit font entry: a font file/source URL with family metadata, or a stylesheet URL string. */
+/** An explicit font entry: a font file/source URL with family metadata, a stylesheet URL string, or a name mapping. */
 export type FontEntry =
   | { family: string; url: string; weight?: string; style?: string }
+  | FontMapping
   | string;
+
+/**
+ * Draw the font a document names (`family`, e.g. "Calibri") with another font (`use`). `use` is a family or a list
+ * tried in order: another entry of the same `fonts` list with that family (all its weights), a web font from
+ * `fontSource` when it is set to a CSS2 URL (Google's `https://fonts.googleapis.com/css2` or a mirror), else a font
+ * installed on the device. Applies to drawing and measuring in Word, Excel and PowerPoint, from the next load.
+ */
+export interface FontMapping {
+  family: string;
+  use: string | string[];
+}
+
+/** The names the font pickers list: an array replaces the list; a function gets the default list and returns one. */
+export type FontNames = string[] | ((defaults: string[]) => string[]);
 
 /** Initialized WASM core; hosts usually only await readiness. */
 export interface NitroCore {
@@ -553,16 +568,37 @@ export class WorkerDocument {
   whenEditReady(): Promise<void>;
 }
 
-/** `getContent()` options: page the docx blocks / pptx slides. */
-export type NitroContentOptions = { offset?: number; limit?: number };
+/** `getDocumentTheme()`: the file's Office theme colours (`#RRGGBB`) and Latin fonts. */
+export interface NitroDocumentTheme {
+  name: string | null;
+  colors: Partial<Record<"dk1" | "lt1" | "dk2" | "lt2" | "accent1" | "accent2" | "accent3" | "accent4" | "accent5" | "accent6" | "hlink" | "folHlink", string>>;
+  fonts: { heading: string | null; body: string | null };
+}
+/** `getContent()` options: page the docx blocks / pptx slides; `formatting` adds runs with their formatting (docx, pptx). */
+export type NitroContentOptions = { offset?: number; limit?: number; formatting?: boolean };
+/** A text run as `getContent({ formatting: true })` reports it. docx gives the run's own (direct) formatting;
+ *  pptx gives it as painted, with inherited values resolved and `fontSize` in points. */
+export type NitroTextRun = {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean | string;
+  strike?: boolean;
+  fontSize?: number;
+  color?: string;
+  highlight?: string;
+  fontFamily?: string;
+  verticalAlign?: string;
+};
 /** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
 export type NitroDocxBlock =
   | {
-      type: "paragraph"; id: string; text: string; style?: string; listLevel?: number;
+      type: "paragraph"; id: string; /** The `blockIndex` applyEdit takes for this paragraph. */ index: number; text: string; style?: string; listLevel?: number;
       /** Stable id (Word's `w14:paraId`, 8 hex digits): the same paragraph keeps it across saves, reloads and other people's edits, and `applyEdit` takes it in place of `blockIndex` (#698). */
       paraId?: string;
+      /** With `{ formatting: true }`. */ align?: string; /** With `{ formatting: true }`. */ runs?: NitroTextRun[];
     }
-  | { type: "table"; id: string; rows: string[][] }
+  | { type: "table"; id: string; /** The `blockIndex` applyEdit takes for this table. */ index: number; rows: string[][] }
   | { type: "image"; id: string; paragraphId: string; alt: string };
 export type NitroDocxContent = {
   schema: 1;
@@ -630,6 +666,12 @@ export type NitroPptxContent = {
       frame: { x: number; y: number; width: number; height: number };
       title: boolean;
       text: string;
+      /** With `{ formatting: true }`: the shape's own fill as `#RRGGBB`, `null` for no fill; absent when inherited. */
+      fill?: string | null;
+      /** With `{ formatting: true }`: the outline colour and width in px. */
+      line?: { color: string; width: number | null };
+      /** With `{ formatting: true }`: text by paragraph, as painted. */
+      paragraphs?: { align?: string; runs: NitroTextRun[] }[];
     }[];
     notes: string | null;
   }[];
@@ -643,7 +685,17 @@ export type NitroXlsxContent = {
   sheets: { name: string; index: number; hidden: boolean; usedRange: string | null }[];
 };
 export type NitroContent = NitroDocxContent | NitroPptxContent | NitroXlsxContent;
-export type NitroRangeOptions = { formulas?: boolean; formats?: boolean };
+export type NitroRangeOptions = { formulas?: boolean; formats?: boolean; styles?: boolean };
+/** A cell style as `getRange({ styles: true })` reports it; the same shape `applyStyle` takes as its `patch`. */
+export type NitroCellStyle = {
+  font?: { bold?: boolean; italic?: boolean; underline?: string; strike?: boolean; size?: number; name?: string; color?: { rgb?: string; theme?: number; tint?: number } };
+  fill?: { type?: string; pattern?: string; fgColor?: { rgb?: string; theme?: number; tint?: number }; [k: string]: unknown };
+  border?: Record<string, unknown>;
+  numFmt?: string;
+  alignment?: Record<string, unknown>;
+  protection?: Record<string, unknown>;
+  [k: string]: unknown;
+};
 export type NitroRange = {
   sheet: string;
   sheetIndex: number;
@@ -656,6 +708,10 @@ export type NitroRange = {
   formulas?: (string | null)[][];
   /** With `{ formats: true }`: number-format code per cell. */
   formats?: string[][];
+  /** With `{ styles: true }`: per cell, an index into `styleTable`. */
+  styles?: number[][];
+  /** With `{ styles: true }`: each distinct style in the range once; entry 0 is the workbook's default style. */
+  styleTable?: NitroCellStyle[];
   truncated: boolean;
   /** Unread remainder when `truncated`; pass it to `getRange` for the next chunk. */
   nextRange?: string;
@@ -746,7 +802,6 @@ export class ViewerElement extends HTMLElement {
   mode: string;
   readonly: boolean;
 }
-/** Chrome theme: a built-in name, or `--nx-*` tokens (`"--nx-accent"` or short `accent`). See docs/theme.md. */
 /** Host spelling service for the Word editor (#685). Replaces the built-in en-US dictionary. */
 export interface NitroSpellchecker {
   /** Candidate words (skip rules applied: no ALL-CAPS, digits or URLs) and the proofing language; return the misspelled ones. */
@@ -759,7 +814,8 @@ export interface NitroSpellchecker {
 /** `nitro-spell-add`: the user chose Add to Dictionary. The core keeps it for the session only; persist it host-side. */
 export interface NitroSpellAddDetail { word: string; words: string[]; }
 export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
-export type NitroTheme = "office" | "quiet" | "dark" | Record<string, string>;
+/** Chrome theme: a built-in name, `"auto"`, or `--nx-*` tokens (`"--nx-accent"`, `accent` or `fontSans`). See docs/theme.md. */
+export type NitroTheme = import("../theme/index.js").NitroTheme;
 
 /**
  * All built-in command ids registered in CHROME_COMMANDS (commands.rs) and the office editors.
@@ -1140,6 +1196,12 @@ export class ShellViewerElement extends ViewerElement {
    * `offset` / `limit`, `open_failed` when the document cannot be read.
    */
   getContent(opts?: NitroContentOptions): Promise<NitroContent>;
+  /**
+   * The file's own Office theme: `#RRGGBB` colour slots (dk1, lt1, dk2, lt2, accent1..6, hlink,
+   * folHlink) and the heading/body fonts, or `null` when the file has no theme. Pass it to
+   * `themeFromDocument()` from `nitro-xml/theme` for chrome that matches the document. Read-only.
+   */
+  getDocumentTheme(): Promise<NitroDocumentTheme | null>;
   /** Last painted position, synchronously. Before open: zero scroll offsets. */
   getPosition(): NitroPosition;
   /** Navigate without focus/change events. Bounds clamp; unknown sheet names reject. */
@@ -1155,6 +1217,9 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** The names the font pickers list (Word and Excel's Font box, PowerPoint's All Fonts, Excel's Format Cells);
+   * overrides setDefaultFontNames() from "nitro-xml/theme". Unset: the default list plus every family in `fonts`. Read as a list opens. */
+  fontNames: FontNames | null;
   /** Safety limits for opening untrusted files; unset keys keep the documented defaults
    * (docs/security/hostile-files.md). Set before loadBuffer / loadFile / loadUrl. An unknown key rejects the load
    * with code `invalid_limits`. Example: `{ maxParts: 5000, maxCfBlocks: 10000 }`. */

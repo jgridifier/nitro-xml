@@ -249,10 +249,10 @@ async function getContent(el, opts) {
       throw nitroError("bad_argument", `getContent: ${k} must be a non-negative integer`);
     }
   }
-  return hostRead(el, "host-content", JSON.stringify({ offset: o.offset, limit: o.limit }));
+  return hostRead(el, "host-content", JSON.stringify(o.formatting ? { offset: o.offset, limit: o.limit, formatting: true } : { offset: o.offset, limit: o.limit }));
 }
 
-/** Values (and optionally formulas and number formats) of any xlsx range, `Sheet!A1:F200` (#630).
+/** Values (and optionally formulas, number formats and cell styles) of any xlsx range, `Sheet!A1:F200` (#630).
  *  Rejects with NitroError `unsupported`, `no_document` or `bad_range` (empty address, unknown
  *  sheet, malformed range). */
 async function getRange(el, address, opts) {
@@ -260,7 +260,7 @@ async function getRange(el, address, opts) {
   if (!el.document) throw nitroError("no_document", "getRange() needs a loaded document");
   if (typeof address !== "string" || !address.trim()) throw nitroError("bad_range", "getRange: address must be a non-empty string");
   const o = opts || {};
-  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats }));
+  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats, styles: !!o.styles }));
 }
 
 /** Word edits since the document was opened, each naming its paragraph by stable `paraId` (#698).
@@ -271,11 +271,18 @@ async function getEditList(el) {
   return hostRead(el, "host-edits", "");
 }
 
+/** The file's Office theme (colours and fonts), or null when it has none. */
+async function getDocumentTheme(el) {
+  if (!el.document) throw nitroError("no_document", "getDocumentTheme() needs a loaded document");
+  return hostRead(el, "host-doc-theme", "");
+}
+
 export async function attach(el) {
   el.getSelection = () => getSel(el);
   el.getContent = (opts) => getContent(el, opts);
   el.getEditList = () => getEditList(el);
   el.getRange = (address, opts) => getRange(el, address, opts);
+  el.getDocumentTheme = () => getDocumentTheme(el);
   // Tracked changes (#628): docx only; the logic is the lazy docx-review chunk. Other formats reject.
   const docx = el.localName === "nitro-docx";
   const rv = () => import("./docx-review.js");

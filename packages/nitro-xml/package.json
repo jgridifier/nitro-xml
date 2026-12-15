@@ -47,7 +47,23 @@
       "types": "./styles/xlsx-grid-css.d.ts",
       "import": "./styles/xlsx-grid-css.js"
     },
+    "./agent": {
+      "types": "./agent/index.d.ts",
+      "import": "./agent/index.js"
+    },
+    "./agent/mcp": {
+      "types": "./agent/mcp.d.ts",
+      "import": "./agent/mcp.js"
+    },
+    "./agent/tools.json": "./agent/tools.json",
+    "./theme": {
+      "types": "./theme/index.d.ts",
+      "import": "./theme/index.js"
+    },
     "./package.json": "./package.json"
+  },
+  "bin": {
+    "nitro-xml-mcp": "./agent/mcp.js"
   },
   "files": [
     "index.js",
@@ -60,6 +76,14 @@
     "loader/lazy/dict/*",
     "loader/**/*.d.ts",
     "loader/README.md",
+    "agent/index.js",
+    "agent/index.d.ts",
+    "agent/tools.js",
+    "agent/tools.json",
+    "agent/mcp.js",
+    "agent/mcp.d.ts",
+    "theme/index.js",
+    "theme/index.d.ts",
     "styles/xlsx-grid.css",
     "styles/xlsx-grid-css.js",
     "styles/xlsx-grid-css.d.ts",

@@ -284,7 +284,7 @@ function fontPanel(m, redraw) {
   const f = m.f;
   const name = el("input", { type: "text", spellcheck: false, testid: "fmt-font-name" });
   name.setAttribute("list", "nx-fc-fonts");
-  const list = el("datalist", { id: "nx-fc-fonts" }, ...FONTS.map((n) => el("option", { value: n })));
+  const list = el("datalist", { id: "nx-fc-fonts" }, ...(m.fontNames || FONTS).map((n) => el("option", { value: n })));
   const style = el("select", { size: 4, testid: "fmt-font-style" });
   const size = el("input", { type: "number", min: 1, max: 409, step: 0.5, testid: "fmt-font-size" });
   const under = el("select", { testid: "fmt-underline" });

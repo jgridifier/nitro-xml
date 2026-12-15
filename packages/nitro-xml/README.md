@@ -165,6 +165,22 @@ Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some diff
 `unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
 `applyEdit: spec is not valid JSON: ...`.
 
+### Agents: `nitro-xml/agent`
+
+`createAgentKit(el)` turns these commands into MCP-style tools for an LLM, resolves addresses such as
+`Data!C2` or a paragraph's `blockId` to indexes, and previews a plan on a scratch copy (`kit.preview(calls)`
+returns the changed cells, blocks or shapes) before `kit.apply(calls)` touches the live document. It also
+works on a wasm `Handle` in Node. See [docs/agent-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/agent-api.md).
+
+```js
+import { createAgentKit } from "nitro-xml/agent";
+const kit = createAgentKit(viewer);
+const preview = await kit.preview([{ name: "set_cell_input", arguments: { cell: "Data!C10", text: "=SUM(C2:C9)" } }]);
+```
+
+To let Claude or another MCP client edit files in a folder directly, run the bundled MCP server:
+`npx -p nitro-xml nitro-xml-mcp ./reports` (setup for Claude Desktop and Claude Code is in the same doc).
+
 ## Styling
 
 `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>` style themselves inside an
@@ -199,8 +215,11 @@ import "nitro-xml/xlsx-grid.css"; // document stylesheet; does not pierce the sh
 
 ### Theming
 
-Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
-token object. That sets `data-theme` and the `--nx-*` variables on the element
+Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`,
+`"auto"` (follows the OS light or dark setting), or a token object. For your own
+brand, `createTheme({ accent: "#0b6e4f" })` from `nitro-xml/theme` builds a full
+theme with readable contrast; try it in the
+[theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html). That sets `data-theme` and the `--nx-*` variables on the element
 (lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
 **chrome only** — the painted document stays document-faithful.
 
@@ -240,6 +259,16 @@ paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
 - Shell chrome (when it is rendered): `toolbar`, `zoom`, `find`, `find-status`,
   `tabs`, `diagnostics`
 - Excel formula bar: `formula-bar`, `name-box`, `formula-input`
+- Excel ribbon: `ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`
+- Dialogs and menus: `dialog` (every modal dialog), `find-replace` (also a
+  `dialog`), `context-menu`, `popup` and `filter-menu` (the AutoFilter drop-down)
+- Notices: `limit-notice`, `repair-notice`, `repair-details`
+
+```css
+nitro-xlsx::part(ribbon) { border-bottom: 2px solid var(--nx-accent); }
+nitro-xlsx::part(dialog) { border-radius: 12px; }
+nitro-docx::part(context-menu) { font-size: 14px; }
+```
 
 ## Host API
 

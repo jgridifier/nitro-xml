@@ -49,6 +49,7 @@
         "ribbon-command-home.copy",
         "ribbon-command-home.paste",
         "ribbon-command-home.font-name",
+        "ribbon-command-home.font-name-options",
         "ribbon-command-home.font-size",
         "ribbon-command-home.grow-font",
         "ribbon-command-home.shrink-font",

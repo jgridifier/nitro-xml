@@ -232,7 +232,8 @@ export function attach(el) {
     // Ctrl+Shift+F and Ctrl+Shift+P (`format.cells-font`) open it on the Font tab.
     if (op === "cmd" && (arg === "format.cells" || arg === "format.cells-font") && !editing()) {
       const { formatCells } = await import("./xlsx-format-cells.js");
-      await formatCells({ inner, modal, refocus, confirmMerge, tab: arg === "format.cells" ? 0 : 2 });
+      const fontNames = (await import("./font-names.js")).fontNamesFor(el);
+      await formatCells({ inner, modal, refocus, confirmMerge, tab: arg === "format.cells" ? 0 : 2, fontNames });
       return { ui: null };
     }
     const m = op === "cmd" && /^cells\.(insert|delete)(?:-rows|-columns)?$/.exec(arg);

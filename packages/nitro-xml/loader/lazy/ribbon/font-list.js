@@ -11,6 +11,7 @@
 // marks the Theme Fonts entry as current.
 
 import { hostRead } from "../s.js";
+import { fontNamesFor } from "../font-names.js";
 
 /** Common Office faces, offered whether or not the deck uses them. */
 export const OFFICE_FONTS = [
@@ -65,13 +66,14 @@ const byName = (a, b) => a.localeCompare(b, "en", { sensitivity: "base" }) || (a
  * @param {string[]} recentFaces
  * @param {string} [query] filter: entries whose face contains it, case-insensitively
  */
-export function fontSections(r, recentFaces, query = "") {
+/** `names`: the faces All Fonts offers beside the deck's own (the host's `fontNames`, else OFFICE_FONTS). */
+export function fontSections(r, recentFaces, query = "", names = OFFICE_FONTS) {
   const theme = [];
   if (r.major) theme.push({ face: r.major, label: `${r.major} (Headings)`, ref: "+mj-lt" });
   if (r.minor) theme.push({ face: r.minor, label: `${r.minor} (Body)`, ref: "+mn-lt" });
   const all = new Map();
   // The deck's own spelling wins over the curated one.
-  for (const face of [...r.used, ...OFFICE_FONTS, ...theme.map((t) => t.face)]) {
+  for (const face of [...r.used, ...names, ...theme.map((t) => t.face)]) {
     const key = face.toLowerCase();
     if (!all.has(key)) all.set(key, face);
   }
@@ -158,7 +160,7 @@ export function attachFontList(o) {
     return g;
   }
   function render(query) {
-    sections = fontSections(read, recent, query);
+    sections = fontSections(read, recent, query, fontNamesFor(o.el, OFFICE_FONTS));
     const parts = [
       group("Theme Fonts", sections.theme.map((t) => entry(t.face, t.label, "theme", t.ref))),
       group("Recently Used Fonts", sections.recent.map((f) => entry(f, f, "recent"))),

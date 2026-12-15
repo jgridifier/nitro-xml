@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Oracle input fix for docx (#1390): unwrap the inline wrappers Word displays as plain text.
+"""Oracle input fix for docx (#1390): unwrap the wrappers whose content Word displays in place.
 
 Word shows the runs inside an inline content control (w:sdt in a paragraph, ECMA-376 Part 1
 §17.5.2.31 sdtContent), a smart tag (§17.5.1.9 smartTag) and an inline custom XML element
 (§17.5.1.3 customXml). The upstream TS reference drops them, so it is not a fair oracle for these
 files. This script writes a copy of the package with those wrappers removed and their runs left
 in place, which is what the Rust reader models, so every other part of the comparison still runs
-exactly. Only wrappers that sit directly in a w:p (or inside another such wrapper) are touched,
-matching `inline_wrapper_content` in rs/crates/nitro-xml-docx/src/revisions.rs.
+exactly. Inline wrappers that sit directly in a w:p (or inside another such wrapper) are touched,
+matching `inline_wrapper_content` in rs/crates/nitro-xml-docx/src/revisions.rs; so are block-level
+content controls and custom XML around paragraphs and tables in a body, header, footer or note
+(§17.5.2.30, §17.5.1.6), matching rs/crates/nitro-xml-docx/src/body_blocks.rs.
 
 Usage: office_visible_docx.py IN OUT. Prints "changed" (OUT written) or "unchanged".
        office_visible_docx.py --xml < part.xml   (unwraps one XML part, for tests)
@@ -23,6 +25,10 @@ TOKEN = re.compile(r"<!--.*?-->|<\?.*?\?>|<!\[CDATA\[.*?\]\]>|<[^>]+>", re.S)
 NAME = re.compile(r"</?\s*([^\s/>]+)")
 WRAPPERS = {"smartTag", "customXml", "sdt"}
 PROPS = {"smartTagPr", "customXmlPr", "sdtPr", "sdtEndPr"}
+# Stories whose children are blocks: a w:sdt or w:customXml here wraps paragraphs and tables
+# (§17.5.2.30, §17.5.1.6), which Word draws in place (#1390 part 2). Matches
+# rs/crates/nitro-xml-docx/src/body_blocks.rs (table cells are not unwrapped there either).
+BLOCK_PARENTS = {"body", "hdr", "ftr", "footnote", "endnote"}
 
 
 def w_prefix(xml: str):
@@ -67,7 +73,16 @@ def unwrap(xml: str) -> str:
         in_runs = (parent_local == "p" and parent_mode == "keep") or (
             parent_mode == "unwrap" and parent_local in ("smartTag", "customXml", "sdtContent")
         )
+        in_blocks = (parent_local in BLOCK_PARENTS and parent_mode == "keep") or (
+            parent_mode == "unwrap-blocks" and parent_local in ("customXml", "sdtContent")
+        )
         if dropping:
+            mode = "drop"
+        elif local in ("sdt", "customXml") and in_blocks:
+            mode = "unwrap-blocks"
+        elif parent_mode == "unwrap-blocks" and parent_local == "sdt":
+            mode = "unwrap-blocks" if local == "sdtContent" else "drop"
+        elif parent_mode == "unwrap-blocks" and local in PROPS:
             mode = "drop"
         elif local in WRAPPERS and in_runs:
             mode = "unwrap"

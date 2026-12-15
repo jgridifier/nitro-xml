@@ -799,10 +799,14 @@ impl Handle {
                 .unwrap_or(0.0)
                 .clamp(0.0, 1000.0);
             let deadline = now_ms() + budget;
-            let p = self
-                .pptx
-                .as_mut()
-                .map_or(-1, |pptx| pptx.warm_edit(|| now_ms() >= deadline));
+            let over = || now_ms() >= deadline;
+            let p = if let Some(pptx) = self.pptx.as_mut() {
+                pptx.warm_edit(over)
+            } else if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.warm_edit(over)
+            } else {
+                -1
+            };
             return Ok(p.to_string());
         }
         if op == "nav-headings" {

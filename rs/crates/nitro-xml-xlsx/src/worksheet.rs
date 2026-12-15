@@ -16,8 +16,11 @@ use crate::hyperlinks::read_hyperlinks;
 use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::{ActiveWorksheet, DifferentialStyle, SharedString};
 use crate::notes::load_notes;
-use crate::sheet_data::{read_sheet_data_element, read_sheet_data_xml, CellContext};
-use crate::sheet_data_source::sheet_data_bounds;
+use crate::sheet_data::{
+    read_sheet_data_element, read_sheet_data_xml, read_sheet_data_xml_with_state, CellContext,
+    SheetDataState,
+};
+use crate::sheet_data_source::{sheet_data_bounds, SheetDataBounds};
 use crate::sheet_props::{
     read_auto_filter, read_columns, read_data_validations, read_sheet_format, read_sheet_view,
     read_x14_data_validations,
@@ -43,11 +46,199 @@ pub fn parse_worksheet(
     sheet_id: u32,
     state: crate::model::SheetState,
 ) -> ActiveWorksheet {
-    // Take ownership (no text_cache retain). Keep one full-part buffer and borrow
-    // sheetData from it — avoid cloning the cell XML alongside the cache + shell.
-    let xml_owned = nitro_xml_opc::opc::repair::ok_or_note(part_name, pkg.take_text(part_name));
+    parse_worksheet_prepared(ctx, pkg, part_name, name, sheet_id, state, None)
+}
+
+/// Rows of one worksheet's `<sheetData>` read a slice at a time (#1399), so a 1,000,000-cell sheet
+/// does not stop the worker for the whole read. [`Self::begin`] reads the part, [`Self::step`]
+/// reads rows until the caller is out of time, and [`parse_worksheet_prepared`] finishes the sheet
+/// from what was read: the same worksheet [`parse_worksheet`] returns.
+pub struct SheetDataJob {
+    xml: Option<String>,
+    bounds: Option<SheetDataBounds>,
+    /// `</row>`, or `</x:row>` when the part's rows carry a prefix.
+    row_close: String,
+    /// Next unread byte of `sheetData`.
+    pos: usize,
+    store: CellStore,
+    row_info: HashMap<u32, crate::model::RowInfo>,
+    state: SheetDataState,
+}
+
+/// Bytes of rows read between two looks at the clock (about 12,000 plain cells).
+const ROWS_SLICE_BYTES: usize = 256 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests read in tiny slices so a small sheet crosses many slice ends.
+    pub(crate) static TEST_SLICE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(ROWS_SLICE_BYTES) };
+}
+
+#[cfg(not(test))]
+fn slice_bytes() -> usize {
+    ROWS_SLICE_BYTES
+}
+
+#[cfg(test)]
+fn slice_bytes() -> usize {
+    TEST_SLICE_BYTES.with(std::cell::Cell::get)
+}
+
+impl SheetDataJob {
+    /// Read (inflate and check) the part. Its rows are read by [`Self::step`].
+    pub fn begin(pkg: &mut Package, part_name: &str) -> Self {
+        let xml = nitro_xml_opc::opc::repair::ok_or_note(part_name, pkg.take_text(part_name));
+        let bounds = xml.as_deref().and_then(sheet_data_bounds);
+        let mut store = CellStore::new();
+        let mut row_close = String::from("</row>");
+        let mut pos = 0;
+        if let (Some(xml), Some(b)) = (xml.as_deref(), bounds.as_ref()) {
+            let prefix = b.sheet_data_tag.strip_suffix("sheetData").unwrap_or("");
+            row_close = format!("</{prefix}row>");
+            pos = b.inner_start;
+            if let Some(cells) = claimed_cells(&xml[..b.inner_start], prefix, xml.len()) {
+                store.reserve(cells);
+            }
+        }
+        Self {
+            xml,
+            bounds,
+            row_close,
+            pos,
+            store,
+            row_info: HashMap::new(),
+            state: SheetDataState::deferring_spills(),
+        }
+    }
+
+    /// Every row read (or nothing to read here: a part without a plain `sheetData` is read whole
+    /// when the sheet is finished).
+    pub fn is_done(&self) -> bool {
+        self.bounds.as_ref().is_none_or(|b| self.pos >= b.inner_end)
+    }
+
+    /// Percent of the rows read.
+    pub fn percent(&self) -> u32 {
+        match &self.bounds {
+            Some(b) if b.inner_end > b.inner_start => {
+                let done = self.pos.saturating_sub(b.inner_start) as u64;
+                let all = (b.inner_end - b.inner_start) as u64;
+                (done * 100 / all).min(100) as u32
+            }
+            _ => 100,
+        }
+    }
+
+    /// Read rows until `out_of_time()` (asked after each slice of rows) or the last row.
+    pub fn step(
+        &mut self,
+        ctx: &mut WorksheetContext,
+        part_name: &str,
+        mut out_of_time: impl FnMut() -> bool,
+    ) {
+        let (Some(xml), Some(b)) = (self.xml.as_deref(), self.bounds.as_ref()) else {
+            return;
+        };
+        nitro_xml_opc::opc::repair::set_context(part_name);
+        let mut cell_ctx = CellContext {
+            shared_strings: &ctx.shared_strings,
+            xf_map: &ctx.xf_map,
+            date1904: ctx.date1904,
+            palette: ctx.palette.as_deref(),
+            dynamic_cells: &ctx.dynamic_cells,
+            warnings: &mut ctx.warnings,
+        };
+        while self.pos < b.inner_end {
+            let end = row_boundary(xml, self.pos + slice_bytes(), b.inner_end, &self.row_close);
+            read_sheet_data_xml_with_state(
+                &mut cell_ctx,
+                &xml[self.pos..end],
+                &mut self.store,
+                &mut self.row_info,
+                &mut self.state,
+            );
+            self.pos = end;
+            if out_of_time() {
+                break;
+            }
+        }
+    }
+}
+
+/// The end of the first row that closes at or after `from` and is followed by a row with its own
+/// `r` (or by nothing): a block that starts there numbers its rows as the whole part would.
+fn row_boundary(xml: &str, from: usize, end: usize, row_close: &str) -> usize {
+    let hay = &xml.as_bytes()[..end];
+    let mut at = from;
+    while at < end {
+        let Some(i) = memchr::memmem::find(&hay[at..], row_close.as_bytes()) else {
+            return end;
+        };
+        let cut = at + i + row_close.len();
+        let next = &hay[cut..];
+        let next = &next[next.iter().take_while(|b| b.is_ascii_whitespace()).count()..];
+        let tag_end = memchr::memchr(b'>', next).unwrap_or(next.len());
+        let tag = &next[..tag_end];
+        let row_open = &row_close.as_bytes()[2..row_close.len() - 1];
+        let is_row = tag.first() == Some(&b'<')
+            && tag[1..].starts_with(row_open)
+            && tag
+                .get(1 + row_open.len())
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'/');
+        let has_r = tag
+            .windows(3)
+            .any(|w| w[0].is_ascii_whitespace() && w[1] == b'r' && w[2] == b'=');
+        if !is_row || has_r {
+            return cut;
+        }
+        at = cut;
+    }
+    end
+}
+
+/// Cells `<dimension>` claims, bounded by the part's length as [`parse_worksheet`] bounds it.
+fn claimed_cells(head: &str, prefix: &str, part_len: usize) -> Option<usize> {
+    let open = format!("<{prefix}dimension");
+    let at = memchr::memmem::find(head.as_bytes(), open.as_bytes())?;
+    let tag = &head[at..];
+    let tag = &tag[..tag.find('>')?];
+    let r = tag.find("ref=")? + 4;
+    let quote = tag[r..].chars().next()?;
+    let value = &tag[r + 1..];
+    let dim = parse_range(&value[..value.find(quote)?])?;
+    let rows = dim.end.row.saturating_sub(dim.start.row) + 1;
+    let cols = dim.end.col.saturating_sub(dim.start.col) + 1;
+    Some((u64::from(rows) * u64::from(cols)).min((part_len / 8) as u64) as usize)
+}
+
+/// [`parse_worksheet`], with the rows of `<sheetData>` already read (or partly read) by `job`.
+pub fn parse_worksheet_prepared(
+    ctx: &mut WorksheetContext,
+    pkg: &mut Package,
+    part_name: &str,
+    name: &str,
+    sheet_id: u32,
+    state: crate::model::SheetState,
+    job: Option<SheetDataJob>,
+) -> ActiveWorksheet {
     let mut store = CellStore::new();
     let mut row_info: HashMap<u32, crate::model::RowInfo> = HashMap::new();
+    let mut read_rows: Option<SheetDataBounds> = None;
+    // Take ownership (no text_cache retain). Keep one full-part buffer and borrow
+    // sheetData from it — avoid cloning the cell XML alongside the cache + shell.
+    let xml_owned = match job {
+        Some(mut job) => {
+            job.step(ctx, part_name, || false);
+            if job.bounds.is_some() {
+                job.state.mark_spills(&mut job.store);
+                store = job.store;
+                row_info = job.row_info;
+                read_rows = job.bounds;
+            }
+            job.xml
+        }
+        None => nitro_xml_opc::opc::repair::ok_or_note(part_name, pkg.take_text(part_name)),
+    };
 
     if xml_owned.is_none() {
         nitro_xml_opc::opc::repair::note(
@@ -69,7 +260,8 @@ pub fn parse_worksheet(
         );
     }
     let xml = xml_owned.unwrap();
-    let bounds = sheet_data_bounds(&xml);
+    let rows_read = read_rows.is_some();
+    let bounds = read_rows.or_else(|| sheet_data_bounds(&xml));
     let shell = match &bounds {
         Some(b) => b.shell_xml.as_str(),
         None => xml.as_str(),
@@ -83,13 +275,14 @@ pub fn parse_worksheet(
                 nitro_xml_opc::opc::repair::What::Dropped,
                 format!("sheet \"{name}\" could not be parsed ({e}); it was loaded empty"),
             );
+            // Loaded empty, also when a job already read its rows.
             return empty_worksheet(
                 name,
                 sheet_id,
                 state,
                 Some(part_name.to_owned()),
-                store,
-                row_info,
+                CellStore::new(),
+                HashMap::new(),
             );
         }
     };
@@ -116,6 +309,7 @@ pub fn parse_worksheet(
 
     if let Some(dim) = by_name
         .get("dimension")
+        .filter(|_| !rows_read)
         .and_then(|n| att(Some(n), "ref"))
         .and_then(parse_range)
     {
@@ -136,7 +330,9 @@ pub fn parse_worksheet(
         dynamic_cells: &ctx.dynamic_cells,
         warnings: &mut ctx.warnings,
     };
-    if let Some(b) = &bounds {
+    if rows_read {
+        // Read by the job, a slice at a time.
+    } else if let Some(b) = &bounds {
         read_sheet_data_xml(
             &mut cell_ctx,
             &xml[b.inner_start..b.inner_end],

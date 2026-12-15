@@ -60,9 +60,20 @@ impl<'a> CellContext<'a> {
 pub struct SheetDataState {
     masters: HashMap<String, SharedMaster>,
     anchors: Vec<DynamicAnchor>,
+    /// Leave spill marking to the caller ([`Self::mark_spills`] once the last block is read): a
+    /// caller that reads one growing store in many slices would otherwise mark it after each slice.
+    defer_spills: bool,
 }
 
 impl SheetDataState {
+    /// A state for reading one store in many slices; call [`Self::mark_spills`] after the last.
+    pub fn deferring_spills() -> Self {
+        Self {
+            defer_spills: true,
+            ..Self::default()
+        }
+    }
+
     /// Marks cells of `store` that fall inside a dynamic-array anchor's range seen so far.
     pub fn mark_spills(&self, store: &mut CellStore) {
         mark_spills(store, &self.anchors);
@@ -199,7 +210,11 @@ fn read_sheet_data_xml_stream(
     let mut reader = Reader::from_str(sheet_data_inner);
     reader.config_mut().trim_text(false);
 
-    let SheetDataState { masters, anchors } = state;
+    let SheetDataState {
+        masters,
+        anchors,
+        defer_spills,
+    } = state;
     let mut row_index: i64 = -1;
     let mut col_index: i64 = -1;
     let mut in_row = false;
@@ -425,14 +440,18 @@ fn read_sheet_data_xml_stream(
                     }
                     b"row" => in_row = false,
                     b"sheetData" => {
-                        mark_spills(store, anchors);
+                        if !*defer_spills {
+                            mark_spills(store, anchors);
+                        }
                         return true;
                     }
                     _ => {}
                 }
             }
             Event::Eof => {
-                mark_spills(store, anchors);
+                if !*defer_spills {
+                    mark_spills(store, anchors);
+                }
                 return true;
             }
             _ => {}
@@ -910,7 +929,11 @@ fn read_sheet_data_element_with_state(
     row_info: &mut HashMap<u32, RowInfo>,
     state: &mut SheetDataState,
 ) {
-    let SheetDataState { masters, anchors } = state;
+    let SheetDataState {
+        masters,
+        anchors,
+        defer_spills,
+    } = state;
     let mut row_index: i64 = -1;
     for row_el in x_children(sheet_data, "row") {
         let r = num_attr(Some(row_el), "r");
@@ -967,7 +990,9 @@ fn read_sheet_data_element_with_state(
             }
         }
     }
-    mark_spills(store, anchors);
+    if !*defer_spills {
+        mark_spills(store, anchors);
+    }
 }
 
 fn read_value(

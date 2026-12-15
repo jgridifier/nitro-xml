@@ -373,6 +373,16 @@ impl XlsxState {
         }
     }
 
+    /// Read the sheets the editor needs until `out_of_time()` (#1399): the percent read, or -1
+    /// when there is nothing (left) to read before [`Self::ensure_edit`].
+    pub fn warm_edit(&mut self, out_of_time: impl FnMut() -> bool) -> i32 {
+        if self.edit.is_some() {
+            return -1;
+        }
+        self.lazy_first_view_mut()
+            .map_or(-1, |lazy| lazy.warm_edit(out_of_time))
+    }
+
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
             return Ok(());

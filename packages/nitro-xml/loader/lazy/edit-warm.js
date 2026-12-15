@@ -2,7 +2,8 @@
 // Turns on editing for a long deck without stopping it (#1399). Turning on editing used to parse every slide in
 // one go right after the first paint, seconds for a few thousand slides, while the worker answered nothing: the
 // person could not change slides or scroll. Now the worker parses the deck in short slices (the slide on screen
-// and its neighbours first) between its other messages, and turns editing on when the deck is ready.
+// and its neighbours first) between its other messages, and turns editing on when the deck is ready. A big
+// workbook does the same: the second, full read of its sheets that editing needs goes in slices of rows.
 //
 // The person never waits longer than before: a press on the page, typing or any edit that arrives before the
 // warm-up is done finishes it at once (what used to happen anyway) and is then handled with editing on. Scrolling,
@@ -48,10 +49,15 @@ function filter(w) {
 /** Warm `handle` in slices; `unlock()` runs once, when the deck is ready or the person acts first. */
 export function startEditWarm(handle, w, unlock) {
   let done = false;
+  // Slices yield through a message port: a chain of setTimeout(0) is held back about 4 ms a step, which added a
+  // third to the warm-up's length for nothing.
+  const ch = typeof MessageChannel === "function" ? new MessageChannel() : null;
+  const next = ch ? () => ch.port2.postMessage(0) : () => setTimeout(slice, 0);
   const stop = () => {
     done = true;
     w._editWarm = 0;
     w._editWarmSee = null;
+    if (ch) ch.port1.close();
   };
   const finish = () => {
     if (done) return;
@@ -77,7 +83,8 @@ export function startEditWarm(handle, w, unlock) {
     if (handle.__wbg_ptr === 0) return stop();
     // A failure here comes back from turning editing on, where it is reported.
     if (warmStep(handle, SLICE_MS) === -1) finish();
-    else setTimeout(slice, 0);
+    else next();
   };
-  setTimeout(slice, 0);
+  if (ch) ch.port1.onmessage = slice;
+  next();
 }

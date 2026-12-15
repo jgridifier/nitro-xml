@@ -296,6 +296,7 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         sheet: step.change.sheet,
         ranges: step.change.ranges.clone(),
         hint: None,
+        values_unchanged: step.change.values_unchanged,
     }
 }
 

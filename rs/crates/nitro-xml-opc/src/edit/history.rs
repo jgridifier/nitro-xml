@@ -119,6 +119,14 @@ impl EditHistory {
         &self.undone
     }
 
+    /// Record that the newest step changed no cell value and nothing a formula reads (see
+    /// [`ChangeSet::values_unchanged`]); undo and redo carry the mark with the step.
+    pub fn mark_last_values_unchanged(&mut self) {
+        if let Some(step) = self.done.last_mut() {
+            step.change.values_unchanged = true;
+        }
+    }
+
     /// Alias used by replay reports (`committed.len()`).
     pub fn committed(&self) -> &[HistoryStep] {
         &self.done
@@ -171,7 +179,10 @@ impl EditHistory {
         let last = self.done.pop().expect("len checked");
         let prev = self.done.last_mut().expect("len checked");
         prev.entries[0].after = last.entries[0].after.clone();
+        // The merged step changed no value only when neither half did.
+        let values_unchanged = prev.change.values_unchanged && last.change.values_unchanged;
         prev.change = last.change;
+        prev.change.values_unchanged = values_unchanged;
         self.done_ids.pop();
         let merged = self.fresh_id();
         *self.done_ids.last_mut().expect("len checked") = merged;

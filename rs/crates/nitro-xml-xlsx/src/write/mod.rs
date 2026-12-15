@@ -41,7 +41,7 @@ use self::workbook_part::{patch_active_tab, patch_calc_pr, workbook_xml, SheetRe
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
-pub(crate) use stale::{stale_formula_cells, RefCache, StaleTable};
+pub(crate) use stale::{stale_formula_cells, RefCache, RestoredFormula, StaleTable};
 
 const CT_WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";

@@ -56,6 +56,9 @@ pub struct EditorStep {
     pub sheet: Option<u32>,
     pub ranges: Vec<String>,
     pub hint: Option<CalcHint>,
+    /// The step changed no cell value and nothing a formula reads (a format, a size, the view): it needs
+    /// no recalculation, however many cells it covers.
+    pub values_unchanged: bool,
 }
 
 /// Recalculates the workbook after edit steps and copies formula values back.
@@ -373,6 +376,11 @@ impl SessionCalculator {
         self.settle(host);
         if !self.enabled {
             self.engine.discard_preparation();
+            return;
+        }
+        // Excel does not recalculate for a format, a column width or the zoom either. Bold on a whole column
+        // used to rebuild and recalculate the whole workbook: seconds on a large one.
+        if step.values_unchanged {
             return;
         }
         let structural = step.structural;
@@ -935,6 +943,7 @@ mod tests {
                 sheet: Some(0),
                 ranges: vec!["R0C2".to_owned()],
                 hint: None,
+                values_unchanged: false,
             },
             StepMode::Apply,
         );

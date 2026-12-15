@@ -1221,6 +1221,17 @@ impl XlsxHost {
         let cf_plan = self.plan_cf_ops(v)?;
         self.workbook.styles = styles;
         self.workbook.active_sheet = active_sheet;
+        // Only these cells change: the table of what each formula reads is updated for them rather than
+        // thrown away (its rebuild cost the next edit after every undo tens of milliseconds a 100,000 formulas).
+        let restored: Vec<crate::write::RestoredFormula> = patches
+            .iter()
+            .map(|(sheet, row, col, cell)| {
+                (
+                    (*sheet as u32, *row, *col),
+                    cell.as_ref().and_then(|cell| cell.formula.clone()),
+                )
+            })
+            .collect();
         for (sheet, row, col, cell) in patches {
             let ws = &mut self.sheets[sheet];
             match cell {
@@ -1271,6 +1282,7 @@ impl XlsxHost {
             self.sheets[sheet].notes = notes;
         }
         self.apply_book_state(book);
+        self.restore_stale_table(&restored);
         self.apply_cf_ops(cf_plan);
         Ok(())
     }
@@ -1562,6 +1574,8 @@ impl XlsxHost {
                 page_setup: None,
             })
             .collect();
+        // The whole workbook was replaced: what each formula reads is rebuilt from scratch.
+        self.stale_table.reset();
         self.apply_book_state(book);
         self.apply_loaded_charts(loaded_charts);
         self.apply_charts(charts);
@@ -1903,10 +1917,21 @@ fn parse_book_state(v: &Value) -> Result<BookState, String> {
 }
 
 impl XlsxHost {
+    /// After a restore of the cells in `restored`: a complete table takes their formulas, anything else
+    /// (a build still under way counts cells by position) starts over.
+    fn restore_stale_table(&mut self, restored: &[crate::write::RestoredFormula]) {
+        if !self.stale_table.is_complete() {
+            self.stale_table.reset();
+            return;
+        }
+        let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
+        self.stale_table
+            .replace_many(&mut self.ref_cache, &names, restored);
+    }
+
     fn apply_book_state(&mut self, book: BookState) {
         self.touched = book.touched;
         self.style_cache.clear();
-        self.stale_table.reset();
         self.dirty_sheets = book.dirty_sheets;
         self.styles_dirty = book.styles_dirty;
         self.workbook_dirty = book.workbook_dirty;

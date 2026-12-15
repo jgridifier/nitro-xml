@@ -74,6 +74,8 @@ pub struct XlsxHost {
     pub workbook_dirty: bool,
     /// Every formula cell is stale after a structure edit.
     pub all_formulas_stale: bool,
+    /// A filter changed which rows are shown: SUBTOTAL and AGGREGATE formulas stay stale.
+    filter_readers_stale: bool,
     /// See [`Self::set_defer_stale`].
     defer_stale: bool,
     /// Value edits were taken while stale marking was deferred and not yet marked.
@@ -220,6 +222,7 @@ impl XlsxHost {
             styles_dirty: false,
             workbook_dirty: false,
             all_formulas_stale: false,
+            filter_readers_stale: false,
             defer_stale: false,
             stale_deferred: false,
             value_batch: None,
@@ -270,6 +273,7 @@ impl XlsxHost {
             styles_dirty: false,
             workbook_dirty: false,
             all_formulas_stale: false,
+            filter_readers_stale: false,
             defer_stale: false,
             stale_deferred: false,
             value_batch: None,
@@ -538,6 +542,34 @@ impl XlsxHost {
         }
     }
 
+    /// Rows of `sheet` were filtered in or out: only SUBTOTAL and AGGREGATE skip filtered rows, so only
+    /// they are stale. Marking every formula stale instead made each later typed value rescan them all.
+    pub fn mark_filter_readers_stale(&mut self, sheet: u32) {
+        self.dirty_sheets.insert(sheet);
+        self.filter_readers_stale = true;
+        self.mark_filter_readers();
+    }
+
+    fn mark_filter_readers(&mut self) {
+        if self.all_formulas_stale {
+            return;
+        }
+        for (index, sh) in self.sheets.iter().enumerate() {
+            for cell in &sh.cells {
+                let Some(formula) = cell.formula.as_deref() else {
+                    continue;
+                };
+                let upper = formula.to_ascii_uppercase();
+                if upper.contains("SUBTOTAL(") || upper.contains("AGGREGATE(") {
+                    self.stale
+                        .entry(index as u32)
+                        .or_default()
+                        .insert((cell.row, cell.col));
+                }
+            }
+        }
+    }
+
     /// Sheet add, delete, move, or rename: the workbook part is dirty and every formula is stale.
     pub fn mark_structure_dirty(&mut self) {
         self.stale_table.reset();
@@ -665,6 +697,9 @@ impl XlsxHost {
         self.stale.clear();
         for (sheet, row, col) in stale {
             self.stale.entry(sheet).or_default().insert((row, col));
+        }
+        if self.filter_readers_stale {
+            self.mark_filter_readers();
         }
     }
 
@@ -1438,7 +1473,15 @@ impl XlsxHost {
         Ok(())
     }
 
+    #[cfg(test)]
     fn state_json(&self) -> Value {
+        self.state_json_with(true)
+    }
+
+    /// [`Self::state_json`], with each sheet's `cells` left null when `inline_cells` is false: an undo
+    /// snapshot keeps them as a [`SharedCells`] copy instead (written out as JSON they took most of the
+    /// 0.35 s each side of a row insert on 100,000 formulas).
+    fn state_json_with(&self, inline_cells: bool) -> Value {
         let mut stale_map = Map::new();
         for (sheet, cells) in &self.stale {
             stale_map.insert(
@@ -1464,7 +1507,11 @@ impl XlsxHost {
                     "partName": sh.part_name,
                     "defaultRowHeight": sh.default_row_height,
                     "defaultColWidth": sh.default_col_width,
-                    "cells": sh.cells.iter().map(dump_cell_to_snap).collect::<Vec<_>>(),
+                    "cells": if inline_cells {
+                        Value::Array(sh.cells.iter().map(dump_cell_to_snap).collect())
+                    } else {
+                        Value::Null
+                    },
                     "columns": sh.columns.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
                     "rowInfo": sh.row_info.iter().map(|(r, info)| {
                         let mut m = info.to_json().as_object().cloned().unwrap_or_default();
@@ -1506,7 +1553,7 @@ impl XlsxHost {
         })
     }
 
-    fn apply_state_json(&mut self, v: &Value) -> Result<(), String> {
+    fn apply_state_json(&mut self, v: &Value, shared: Option<&SharedCells>) -> Result<(), String> {
         let styles = v
             .get("styles")
             .and_then(|x| x.as_array())
@@ -1591,17 +1638,33 @@ impl XlsxHost {
                 Some("veryHidden") => crate::model::SheetState::VeryHidden,
                 _ => return Err(format!("snapshot sheet {i} has an unknown state")),
             };
-            let cells = obj
-                .get("cells")
-                .and_then(|x| x.as_array())
-                .ok_or_else(|| format!("snapshot sheet {i} missing cells"))?;
-            let known = self
-                .sheets
-                .iter()
-                .chain(self.removed_sheets.get(&sheet_id))
-                .find(|s| s.sheet_id == sheet_id);
+            let cells = match (obj.get("cells"), shared) {
+                (Some(Value::Array(cells)), _) => cells
+                    .iter()
+                    .map(dump_cell_from_snap)
+                    .collect::<Result<Vec<_>, _>>()?,
+                (Some(Value::Null), Some(shared)) => shared
+                    .0
+                    .get(i)
+                    .cloned()
+                    .ok_or_else(|| format!("snapshot sheet {i} missing cells"))?,
+                _ => return Err(format!("snapshot sheet {i} missing cells")),
+            };
+            // A live sheet is copied without its cells, which the snapshot replaces.
+            let live = self.sheets.iter().position(|s| s.sheet_id == sheet_id);
+            let known = if let Some(at) = live {
+                let sheet = &mut self.sheets[at];
+                let cells = std::mem::take(&mut sheet.cells);
+                let pos = std::mem::take(&mut sheet.cell_pos);
+                let copy = sheet.clone();
+                sheet.cells = cells;
+                sheet.cell_pos = pos;
+                Some(copy)
+            } else {
+                self.removed_sheets.get(&sheet_id).cloned()
+            };
             let mut ws = if let Some(existing) = known {
-                let mut clone = existing.clone();
+                let mut clone = existing;
                 clone.name = name;
                 clone.sheet_id = sheet_id;
                 clone.state = state;
@@ -1653,12 +1716,7 @@ impl XlsxHost {
                     format!("snapshot sheet {i} defaultColWidth is not a number")
                 })?),
             };
-            ws.replace_cells(
-                cells
-                    .iter()
-                    .map(dump_cell_from_snap)
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
+            ws.replace_cells(cells);
             ws.columns = req_array(sheet_v, "columns")?
                 .iter()
                 .map(column_info_from_json)
@@ -2106,7 +2164,16 @@ impl EditHost for XlsxHost {
         } else if scopes_are_cell_local(scopes) {
             self.cells_scope_json(scopes)
         } else {
-            self.state_json()
+            let cells = SharedCells(self.sheets.iter().map(|s| s.cells.clone()).collect());
+            let json = self.state_json_with(false);
+            return serde_json::to_vec(&json)
+                .map(|bytes| HostSnapshot(bytes, Some(std::sync::Arc::new(cells))))
+                .map_err(|e| {
+                    EditError::refused(
+                        "snapshot_failed",
+                        format!("workbook snapshot not taken: {e}"),
+                    )
+                });
         };
         serde_json::to_vec(&json)
             .map(HostSnapshot::bytes)
@@ -2140,7 +2207,11 @@ impl EditHost for XlsxHost {
                 .apply_cells_scope_json(&v)
                 .map_err(|e| refuse("cell", e)),
             _ => {
-                self.apply_state_json(&v).map_err(|e| refuse("state", e))?;
+                let shared = snap
+                    .shared_value()
+                    .and_then(|value| value.downcast_ref::<SharedCells>());
+                self.apply_state_json(&v, shared)
+                    .map_err(|e| refuse("state", e))?;
                 // Only after a successful whole-workbook restore (#1078).
                 self.recalc_all = true;
                 self.restored_whole = true;
@@ -2254,6 +2325,9 @@ fn dump_value_for_edit_snap(value: &DumpCellValue) -> Value {
         other => other.to_json(),
     }
 }
+
+/// Every sheet's cells, in sheet order, held beside a whole-workbook undo snapshot.
+struct SharedCells(Vec<Vec<DumpCell>>);
 
 fn dump_cell_to_snap(cell: &DumpCell) -> Value {
     cell.to_json()

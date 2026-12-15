@@ -77,9 +77,14 @@ const BAND_CELLS: u32 = 4_096;
 /// cell (a 5,000-cell paste copied the whole workbook and recalculated every formula); `None` past
 /// [`CELL_SCOPE_CAP`] cells or 4,096 columns.
 pub(crate) fn banded_ranges(range: &CellRange) -> Option<Vec<String>> {
+    banded_ranges_up_to(range, CELL_SCOPE_CAP)
+}
+
+/// [`banded_ranges`] with another cap on the cells.
+pub(crate) fn banded_ranges_up_to(range: &CellRange, cap: u64) -> Option<Vec<String>> {
     let rows = range.end.row.checked_sub(range.start.row)? + 1;
     let cols = range.end.col.checked_sub(range.start.col)? + 1;
-    if u64::from(rows) * u64::from(cols) > CELL_SCOPE_CAP || cols > BAND_CELLS {
+    if u64::from(rows) * u64::from(cols) > cap || cols > BAND_CELLS {
         return None;
     }
     let band = (BAND_CELLS / cols).max(1);

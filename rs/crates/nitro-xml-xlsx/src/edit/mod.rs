@@ -309,11 +309,9 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         values_unchanged: step.change.values_unchanged,
         layout_only: step.change.ranges.is_empty()
             && !step.change.parts.is_empty()
-            && step
-                .change
-                .parts
-                .iter()
-                .all(|part| part == crate::edit::host::LAYOUT_PART),
+            && step.change.parts.iter().all(|part| {
+                part == crate::edit::host::LAYOUT_PART || part == crate::edit::host::FILTER_PART
+            }),
     }
 }
 

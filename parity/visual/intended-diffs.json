@@ -155,6 +155,23 @@
 			}
 		},
 		{
+			"case": "pptx-real-pptx-poi-with_japanese",
+			"issue": 1113,
+			"reason": "A paragraph that ends in a line break (a:br) has an empty line after it, as PowerPoint draws it, so the paragraphs below sit one line lower. The reference renderer paints a bare trailing <br>, which HTML draws as no line.",
+			"matches": "ECMA-376 Part 1 §21.1.2.2.1 br (a vertical line break; the text after it, even none, starts a new line); PowerPoint shows and places the caret on the empty line after a trailing break",
+			"measured": "1.4101/42.5 0.8091/27.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1407 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0161,
+					"tile": 0.525
+				},
+				"2": {
+					"mismatch": 0.0101,
+					"tile": 0.37
+				}
+			}
+		},
+		{
 			"case": "pptx-real-pptx-python-pptx-shp-common-props",
 			"issue": 1102,
 			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it. The reference renderer adds the insets outside the shape width, so its lines wrap later and spill past the shape.",

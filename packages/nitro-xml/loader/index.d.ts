@@ -386,6 +386,29 @@ export interface NitroDocxCommentConflict {
   theirs?: boolean | null;
   kept: "mine" | "theirs";
 }
+/** A footnote or endnote both sides touched. */
+export interface NitroDocxNoteConflict {
+  kind: "noteChangedBothSides" | "noteDeletedHereChangedThere" | "noteDeletedThereChangedHere";
+  note: "footnote" | "endnote";
+  /** Note id (`w:id`) in the stored copy. */
+  id: string;
+  /** Not set: a note conflict is keyed by `note` and `id`. */
+  paraId?: undefined;
+  kept: "mine" | "theirs";
+}
+/** A header or footer part both sides changed. */
+export interface NitroDocxPartConflict {
+  kind: "headerChangedBothSides" | "footerChangedBothSides";
+  /** Part name, for example `word/footer2.xml`. */
+  part: string;
+  /** Not set: a header or footer conflict is keyed by `part`. */
+  paraId?: undefined;
+  /** Short text of the part on each side. */
+  base: string | null;
+  mine: string | null;
+  theirs: string | null;
+  kept: "mine" | "theirs";
+}
 /** Report of {@link mergeDocx}, and of `mergeRemote` on a Word document. */
 export interface NitroDocxMergeReport {
   /** `"theirs"` or `"mine"` when one side had no changes and is returned as is; else `"merged"`. */
@@ -409,15 +432,25 @@ export interface NitroDocxMergeReport {
     commentsDeleted: number;
     /** Numbered and bulleted list definitions added here, with fresh ids where taken. */
     lists: number;
+    /** Footnotes and endnotes added or edited here. */
+    notes: number;
+    /** Header and footer parts edited or added here. */
+    headers: number;
   };
   conflictCount: number;
   /** Capped at 500; `conflictCount` is the full count. */
-  conflicts: (NitroDocxMergeConflict | NitroDocxCommentConflict)[];
+  conflicts: (
+    | NitroDocxMergeConflict
+    | NitroDocxCommentConflict
+    | NitroDocxNoteConflict
+    | NitroDocxPartConflict
+  )[];
   /**
    * Changes made on this side that the merge does not carry over yet, so the host can tell the
-   * person: a block with a new `footnote` or `endnote`, a `comment` (by id, with `change`) or list
-   * (`numbering`, by `numId`) that could not be carried, a `move`, a changed `style`, or another
-   * part (`header`, `footer`, `settings`, ...) named by `part`.
+   * person: a block whose `footnote`, `endnote` or `comment` could not be carried, a note or
+   * comment (by `id` or `comment`, with `change`) or list (`numbering`, by `numId`) that could not
+   * be placed, a `move`, a changed `style`, or another part (`header`, `footer`, `settings`, ...)
+   * named by `part`, with a `reason` where there is one.
    */
   unmerged: {
     what: string;
@@ -429,6 +462,8 @@ export interface NitroDocxMergeReport {
     comment?: string;
     change?: "added" | "edited" | "deleted";
     numId?: string;
+    id?: string;
+    reason?: string;
   }[];
   warnings: string[];
 }

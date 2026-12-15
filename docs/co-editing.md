@@ -115,10 +115,18 @@ Word documents the same way, paragraph by paragraph:
   wins.
 - Numbered and bulleted lists you started arrive with their list definitions, under a fresh list
   id when the other side started one with the same id, so neither list takes the other's numbers.
-- Paragraphs with a new footnote or endnote, a list definition you changed, moved paragraphs, and
-  changes to headers, footers, settings or existing styles are listed under `report.unmerged`
-  (with the paragraph id and a short text), not carried over yet. So is a comment or list the
-  merge could not place (for example a comment whose paragraph lost a conflict).
+- Footnotes and endnotes you added arrive with their paragraph, under a fresh id when the other
+  side added one with the same id. A note you edited arrives too. A note both sides edited is a
+  conflict (`noteChangedBothSides`, `noteDeletedHereChangedThere`, `noteDeletedThereChangedHere`,
+  with `note` and `id`) that the `prefer` side wins.
+- Headers and footers you edited arrive whole, with their pictures and links. A header or footer
+  you added to a section arrives with it, under a fresh part name when the other side has a part
+  of the same name. One both sides edited is a conflict (`headerChangedBothSides`,
+  `footerChangedBothSides`, with `part` and each side's text) that the `prefer` side wins.
+- A list definition you changed, moved paragraphs, and changes to settings or existing styles are
+  listed under `report.unmerged` (with the paragraph id and a short text), not carried over yet.
+  So is a comment, note or list the merge could not place (for example a comment whose paragraph
+  lost a conflict, or a header edited here that the other side deleted).
 
 ### PowerPoint decks
 

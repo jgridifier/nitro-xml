@@ -2,13 +2,12 @@
 //! Built-in table styles (`TableStyleLight1..21`, `TableStyleMedium1..28`, `TableStyleDark1..11`)
 //! as a per-cell look, and the gallery list Format as Table offers.
 //!
-//! Upstream ooxml has no table-style painting and the ECMA-376 preset definitions are not in the
-//! repo, so the families are modelled from how Excel draws them (as [`crate::pivot_style`] does for
-//! PivotTable styles): which parts of a table (whole table, header row, totals row, first and last
-//! column, row and column stripes) take which fill, bold, text colour and lines, in the style's
-//! colour (`dk1`, or `accent1..6` by the number's position in its group of seven), taken from the
-//! workbook theme so a recoloured theme recolours the table. The layers stack in Excel's order;
-//! a cell's own formatting wins over the style ([`under_cell_style`]).
+//! Upstream ooxml has no table-style painting. The looks come from the ECMA-376 preset definitions
+//! (`presetTableStyles.xml`, transcribed into [`table_style_presets`](self) by
+//! `scripts/gen/table_style_presets.py`): which parts of a table (whole table, header row, totals row,
+//! first and last column, first and second row and column stripes) take which fill, bold, text colour
+//! and lines, as theme colours so a recoloured theme recolours the table. The layers stack in Excel's
+//! order; a cell's own formatting wins over the style ([`under_cell_style`]).
 //!
 //! Not painted: custom table styles from `styles.xml` and the table's own header/data `dxf`s
 //! (`headerRowDxfId`, `dataDxfId`); a table with such a style name or none paints as plain cells.
@@ -17,6 +16,9 @@ use crate::model::{
     ActiveWorksheet, Border, BorderEdge, CellStyle, Color, DifferentialStyle, Fill, Font,
 };
 use crate::table::{table_at, Table};
+
+#[path = "table_style_presets.rs"]
+mod table_style_presets;
 
 /// One gallery entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,29 +100,27 @@ impl ThemeColor {
     }
 }
 
-const WHITE: ThemeColor = ThemeColor {
-    theme: 0,
-    tint: 0.0,
-};
+const fn tc(theme: u8, tint: f64) -> ThemeColor {
+    ThemeColor { theme, tint }
+}
+
+/// A border line's weight, as the preset definitions name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pen(&'static str);
+
+const THIN: Pen = Pen("thin");
+const MEDIUM: Pen = Pen("medium");
+const THICK: Pen = Pen("thick");
+const DOUBLE: Pen = Pen("double");
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Edge {
     color: ThemeColor,
-    medium: bool,
+    pen: Pen,
 }
 
-fn thin(color: ThemeColor) -> Option<Edge> {
-    Some(Edge {
-        color,
-        medium: false,
-    })
-}
-
-fn medium(color: ThemeColor) -> Option<Edge> {
-    Some(Edge {
-        color,
-        medium: true,
-    })
+const fn edge(pen: Pen, color: ThemeColor) -> Option<Edge> {
+    Some(Edge { color, pen })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -137,6 +137,18 @@ struct Layer {
     inner_v: Option<Edge>,
 }
 
+const NONE: Layer = Layer {
+    bold: false,
+    text: None,
+    fill: None,
+    top: None,
+    bottom: None,
+    left: None,
+    right: None,
+    inner_h: None,
+    inner_v: None,
+};
+
 /// The resolved look of one built-in table style.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableLook {
@@ -145,344 +157,16 @@ pub struct TableLook {
     total: Layer,
     first_col: Layer,
     last_col: Layer,
+    /// Odd data rows (the first, third, ...) and even ones; Light 8-14 line every row this way.
     row_stripe: Layer,
+    row_stripe2: Layer,
     col_stripe: Layer,
+    col_stripe2: Layer,
 }
 
-/// The colour ramp of a style: `dk1` for the first of each group of seven, else `accent1..6`.
-struct Ramp {
-    solid: ThemeColor,
-    pale: ThemeColor,
-    mid: ThemeColor,
-    faint: ThemeColor,
-    dark: ThemeColor,
-    darker: ThemeColor,
-    stripe_dark: ThemeColor,
-    neutral: bool,
-}
-
-fn ramp(k: u32) -> Ramp {
-    let neutral = k == 0;
-    let theme = if neutral { 1 } else { 3 + k as u8 };
-    let at = |tint: f64| ThemeColor { theme, tint };
-    if neutral {
-        Ramp {
-            solid: at(0.0),
-            pale: at(0.85),
-            mid: at(0.65),
-            faint: at(0.95),
-            dark: at(0.25),
-            darker: at(0.0),
-            stripe_dark: at(0.15),
-            neutral,
-        }
-    } else {
-        Ramp {
-            solid: at(0.0),
-            pale: at(0.7999816888943144),
-            mid: at(0.5999938962981048),
-            faint: at(0.8999908444471572),
-            dark: at(-0.249977111117893),
-            darker: at(-0.499984740745262),
-            stripe_dark: at(-0.3999755851924192),
-            neutral,
-        }
-    }
-}
-
-/// The look of a built-in style.
+/// The look of a built-in style, as ECMA-376 defines it.
 pub fn look_for(info: TableStyleInfo) -> TableLook {
-    let n = info.index;
-    let none = Layer::default();
-    let bold = Layer { bold: true, ..none };
-    match info.family {
-        Family::Light => {
-            let group = (n - 1) / 7;
-            let r = ramp((n - 1) % 7);
-            let s = r.solid;
-            match group {
-                0 => TableLook {
-                    whole: Layer {
-                        top: thin(s),
-                        bottom: thin(s),
-                        ..none
-                    },
-                    header: Layer {
-                        bottom: thin(s),
-                        ..bold
-                    },
-                    total: Layer {
-                        top: thin(s),
-                        ..bold
-                    },
-                    first_col: bold,
-                    last_col: bold,
-                    row_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                },
-                1 => TableLook {
-                    whole: Layer {
-                        top: thin(s),
-                        bottom: thin(s),
-                        left: thin(s),
-                        right: thin(s),
-                        ..none
-                    },
-                    header: Layer {
-                        fill: Some(s),
-                        text: Some(WHITE),
-                        ..bold
-                    },
-                    total: Layer {
-                        top: medium(s),
-                        ..bold
-                    },
-                    first_col: bold,
-                    last_col: bold,
-                    row_stripe: Layer {
-                        top: thin(s),
-                        bottom: thin(s),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        left: thin(s),
-                        right: thin(s),
-                        ..none
-                    },
-                },
-                _ => TableLook {
-                    whole: Layer {
-                        top: thin(s),
-                        bottom: thin(s),
-                        left: thin(s),
-                        right: thin(s),
-                        inner_h: thin(s),
-                        inner_v: thin(s),
-                        ..none
-                    },
-                    header: Layer {
-                        bottom: medium(s),
-                        ..bold
-                    },
-                    total: Layer {
-                        top: medium(s),
-                        ..bold
-                    },
-                    first_col: bold,
-                    last_col: bold,
-                    row_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                },
-            }
-        }
-        Family::Medium => {
-            let group = (n - 1) / 7;
-            let r = ramp((n - 1) % 7);
-            let s = r.solid;
-            let accent_col = if r.neutral {
-                bold
-            } else {
-                Layer {
-                    fill: Some(s),
-                    text: Some(WHITE),
-                    ..bold
-                }
-            };
-            match group {
-                0 => TableLook {
-                    whole: if r.neutral {
-                        Layer {
-                            top: thin(s),
-                            bottom: thin(s),
-                            left: thin(s),
-                            right: thin(s),
-                            inner_h: thin(r.mid),
-                            ..none
-                        }
-                    } else {
-                        Layer {
-                            fill: Some(r.faint),
-                            top: thin(WHITE),
-                            bottom: thin(WHITE),
-                            left: thin(WHITE),
-                            right: thin(WHITE),
-                            inner_h: thin(WHITE),
-                            inner_v: thin(WHITE),
-                            ..none
-                        }
-                    },
-                    header: Layer {
-                        fill: Some(s),
-                        text: Some(WHITE),
-                        ..bold
-                    },
-                    total: Layer {
-                        top: medium(if r.neutral { s } else { WHITE }),
-                        ..bold
-                    },
-                    first_col: accent_col,
-                    last_col: accent_col,
-                    row_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                },
-                1 => TableLook {
-                    whole: Layer {
-                        top: thin(s),
-                        bottom: thin(s),
-                        left: thin(s),
-                        right: thin(s),
-                        inner_h: thin(s),
-                        ..none
-                    },
-                    header: Layer {
-                        fill: Some(s),
-                        text: Some(WHITE),
-                        ..bold
-                    },
-                    total: Layer {
-                        top: medium(s),
-                        ..bold
-                    },
-                    first_col: bold,
-                    last_col: bold,
-                    row_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                },
-                2 => TableLook {
-                    whole: Layer {
-                        fill: Some(r.faint),
-                        top: thin(WHITE),
-                        bottom: thin(WHITE),
-                        left: thin(WHITE),
-                        right: thin(WHITE),
-                        inner_h: thin(WHITE),
-                        inner_v: thin(WHITE),
-                        ..none
-                    },
-                    header: Layer {
-                        fill: Some(s),
-                        text: Some(WHITE),
-                        ..bold
-                    },
-                    total: Layer {
-                        fill: Some(r.mid),
-                        top: medium(WHITE),
-                        ..bold
-                    },
-                    first_col: Layer {
-                        fill: Some(r.mid),
-                        ..bold
-                    },
-                    last_col: Layer {
-                        fill: Some(r.mid),
-                        ..bold
-                    },
-                    row_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        fill: Some(r.pale),
-                        ..none
-                    },
-                },
-                _ => TableLook {
-                    whole: Layer {
-                        top: thin(s),
-                        bottom: thin(s),
-                        left: thin(s),
-                        right: thin(s),
-                        inner_h: thin(s),
-                        inner_v: thin(s),
-                        ..none
-                    },
-                    header: Layer {
-                        fill: Some(r.pale),
-                        bottom: medium(s),
-                        ..bold
-                    },
-                    total: Layer {
-                        top: medium(s),
-                        ..bold
-                    },
-                    first_col: bold,
-                    last_col: bold,
-                    row_stripe: Layer {
-                        fill: Some(r.faint),
-                        ..none
-                    },
-                    col_stripe: Layer {
-                        fill: Some(r.faint),
-                        ..none
-                    },
-                },
-            }
-        }
-        Family::Dark => {
-            // Dark 1-7 take dk1 then accent1..6; Dark 8-11 start over at dk1.
-            let k = if n <= 7 { n - 1 } else { n - 8 };
-            let r = ramp(k);
-            TableLook {
-                whole: Layer {
-                    fill: Some(r.dark),
-                    text: Some(WHITE),
-                    ..none
-                },
-                header: Layer {
-                    fill: Some(r.darker),
-                    text: Some(WHITE),
-                    bottom: medium(WHITE),
-                    ..bold
-                },
-                total: Layer {
-                    fill: Some(r.darker),
-                    text: Some(WHITE),
-                    top: medium(WHITE),
-                    ..bold
-                },
-                first_col: Layer {
-                    fill: Some(r.darker),
-                    ..bold
-                },
-                last_col: Layer {
-                    fill: Some(r.darker),
-                    ..bold
-                },
-                row_stripe: Layer {
-                    fill: Some(r.stripe_dark),
-                    ..none
-                },
-                col_stripe: Layer {
-                    fill: Some(r.stripe_dark),
-                    ..none
-                },
-            }
-        }
-    }
+    table_style_presets::preset(info.family, info.index)
 }
 
 /// The look of `table`'s style; `None` when the table has no style or a style that is not built in.
@@ -504,11 +188,19 @@ impl TableLook {
         let is_data = !is_header && !is_total;
         let col_index = col - r.start.col;
         let mut layers: Vec<&Layer> = vec![&self.whole];
-        if is_data && table.show_column_stripes && col_index.is_multiple_of(2) {
-            layers.push(&self.col_stripe);
+        if is_data && table.show_column_stripes {
+            layers.push(if col_index.is_multiple_of(2) {
+                &self.col_stripe
+            } else {
+                &self.col_stripe2
+            });
         }
-        if is_data && table.show_row_stripes && (row - table.first_data_row()).is_multiple_of(2) {
-            layers.push(&self.row_stripe);
+        if is_data && table.show_row_stripes {
+            layers.push(if (row - table.first_data_row()).is_multiple_of(2) {
+                &self.row_stripe
+            } else {
+                &self.row_stripe2
+            });
         }
         if table.show_last_column && col == r.end.col {
             layers.push(&self.last_col);
@@ -560,7 +252,7 @@ impl TableLook {
         }
         let edge = |e: Option<Edge>| {
             e.map(|e| BorderEdge {
-                style: if e.medium { "medium" } else { "thin" }.into(),
+                style: e.pen.0.into(),
                 color: Some(e.color.color()),
             })
         };
@@ -609,7 +301,7 @@ const SAMPLE_COLS: u32 = 3;
 /// The 60 built-in styles for the Format as Table gallery, in gallery order, each as the look of a small
 /// sample table (header row, banded rows) read from the real style definitions and resolved against the
 /// workbook theme: `[{name, family, index, cells: [[{fill?, text?, bold?, top?, bottom?, left?, right?}]]}]`.
-/// A cell holds only what its style sets; an edge is `{color, medium}`.
+/// A cell holds only what its style sets; an edge is `{color, medium}` (`medium` for any line heavier than thin).
 pub fn gallery_json(theme: &crate::model::ThemePalette) -> serde_json::Value {
     use crate::view::colors::resolve_color;
     use serde_json::{json, Map, Value};
@@ -618,7 +310,7 @@ pub fn gallery_json(theme: &crate::model::ThemePalette) -> serde_json::Value {
     let edge = |e: &Option<BorderEdge>| -> Option<Value> {
         let e = e.as_ref()?;
         let color = hex(e.color.as_ref())?;
-        Some(json!({ "color": color, "medium": e.style == "medium" }))
+        Some(json!({ "color": color, "medium": e.style != "thin" }))
     };
     let sample = |info: TableStyleInfo| Table {
         id: 0,
@@ -806,26 +498,72 @@ mod tests {
         assert!(parse_style_name("MyCustomStyle").is_none());
     }
 
+    fn fill_tint(look: &TableLook, t: &Table, row: u32, col: u32) -> Option<(u8, f64)> {
+        look.style_at(t, row, col)
+            .and_then(|d| d.fill)
+            .map(|f| match f {
+                Fill::Pattern { fg_color, .. } => {
+                    let c = fg_color.unwrap();
+                    (c.theme.unwrap() as u8, c.tint.unwrap_or(0.0))
+                }
+                Fill::Gradient { .. } => panic!("gradient"),
+            })
+    }
+
     #[test]
     fn stripes_start_on_the_first_data_row_and_the_header_is_not_striped() {
         // Catches: banding starting on the header row, or hitting the first data row's neighbour.
         let t = table("TableStyleMedium2", "A1:C6");
         let look = look_for_table(&t).unwrap();
-        let fill = |row| {
-            look.style_at(&t, row, 1)
-                .and_then(|d| d.fill)
-                .map(|f| match f {
-                    Fill::Pattern { fg_color, .. } => fg_color.unwrap().tint.unwrap_or(0.0),
-                    Fill::Gradient { .. } => panic!("gradient"),
-                })
-        };
-        // Header: solid accent (no tint). First data row: stripe tint; second: the whole-table tint.
-        assert_eq!(fill(0), Some(0.0));
-        let stripe = fill(1).unwrap();
-        let plain = fill(2).unwrap();
-        assert!((stripe - 0.7999816888943144).abs() < 1e-9, "{stripe}");
-        assert!((plain - 0.8999908444471572).abs() < 1e-9, "{plain}");
-        assert_eq!(fill(3), Some(stripe));
+        // ECMA-376 Medium 2: accent1 header, accent1 80% on the first stripe, no fill on the second.
+        assert_eq!(fill_tint(&look, &t, 0, 1), Some((4, 0.0)));
+        assert_eq!(fill_tint(&look, &t, 1, 1), Some((4, 0.7999816888943144)));
+        assert_eq!(fill_tint(&look, &t, 2, 1), None);
+        assert_eq!(fill_tint(&look, &t, 3, 1), Some((4, 0.7999816888943144)));
+    }
+
+    #[test]
+    fn medium_16_and_dark_9_follow_their_ecma_definitions() {
+        // Catches: Medium 16-21 and Dark 8-11 drawn with the looks of Medium 2-7 and Dark 1-4 (#1243).
+        let t = table("TableStyleMedium16", "A1:C5");
+        let look = look_for_table(&t).unwrap();
+        // Header accent1 with white bold text and a medium dk1 line under it; grey (lt1 -15%) stripes.
+        let header = look.style_at(&t, 0, 1).unwrap();
+        assert_eq!(fill_tint(&look, &t, 0, 1), Some((4, 0.0)));
+        let font = header.font.unwrap();
+        assert_eq!(
+            (font.bold, font.color.unwrap().theme),
+            (Some(true), Some(0.0))
+        );
+        let under = header.border.unwrap().bottom.unwrap();
+        assert_eq!(
+            (under.style.as_str(), under.color.unwrap().theme),
+            ("medium", Some(1.0))
+        );
+        assert_eq!(fill_tint(&look, &t, 1, 1), Some((0, -0.1499984740745262)));
+        // The table's outer top and bottom are medium dk1, with no side lines.
+        let last = look.style_at(&t, 4, 0).unwrap().border.unwrap();
+        assert_eq!(last.bottom.unwrap().style, "medium");
+        assert!(last.left.is_none());
+
+        let t = table("TableStyleDark9", "A1:C5");
+        let look = look_for_table(&t).unwrap();
+        // Header accent2, body accent1 80%, stripes accent1 60%.
+        assert_eq!(fill_tint(&look, &t, 0, 0), Some((5, 0.0)));
+        assert_eq!(fill_tint(&look, &t, 1, 0), Some((4, 0.5999938962981048)));
+        assert_eq!(fill_tint(&look, &t, 2, 0), Some((4, 0.7999816888943144)));
+    }
+
+    #[test]
+    fn every_gallery_thumbnail_is_different() {
+        // Catches: built-in styles that share a look, so the Format as Table gallery shows duplicates (#1243).
+        let theme = crate::workbook::default_theme();
+        let gallery = gallery_json(&theme);
+        let styles = gallery["styles"].as_array().unwrap();
+        assert_eq!(styles.len(), 60);
+        let distinct: std::collections::HashSet<String> =
+            styles.iter().map(|s| s["cells"].to_string()).collect();
+        assert_eq!(distinct.len(), 60);
     }
 
     #[test]

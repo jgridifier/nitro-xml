@@ -12,6 +12,11 @@
  *
  *   node perf/stages/run.mjs [--latency 0,40] [--runs 5] [--fixtures pptx-S,docx-S,xlsx-S] [--ro]
  *                            [--preload] [--chrome path] [--json out.json] [--md out.md]
+ *                            [--waterfall out.md]
+ *
+ * `--waterfall`: for the last run of each loader, fixture and latency above 0, every request (page and worker)
+ * that started before the first paint, with when it started and finished. Rows that start only after the one
+ * before them finished are the round trips in a row that make up the wait.
  */
 import { chromium } from "playwright-core";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
@@ -38,8 +43,10 @@ const browser = await chromium.launch({
   ...(arg("chrome") ? { executablePath: arg("chrome") } : { channel: "chromium" }),
   args: ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
 });
+const f0 = (x) => (x == null ? "-" : Math.round(x));
 const med = (a) => { const s = a.filter((x) => typeof x === "number").sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
 const out = [];
+const falls = [];
 for (const loader of loaders) {
 for (const lat of latencies) {
   for (const f of fixtures) {
@@ -47,6 +54,9 @@ for (const lat of latencies) {
     for (let r = 0; r < runs; r++) {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, serviceWorkers: "block" });
       const page = await ctx.newPage();
+      const reqs = [];
+      const fall = arg("waterfall") && lat > 0 && r === runs - 1;
+      if (fall) ctx.on("requestfinished", (q) => reqs.push(q));
       const cdp = await ctx.newCDPSession(page);
       await cdp.send("Network.enable");
       await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
@@ -67,6 +77,20 @@ for (const lat of latencies) {
         return m;
       });
       samples.push(res);
+      if (fall) {
+        const origin = await page.evaluate(() => performance.timeOrigin);
+        const rows = [];
+        for (const q of reqs) {
+          const t = q.timing();
+          const start = t.startTime - origin;
+          if (res.firstPaint != null && start > res.firstPaint) continue;
+          const size = await q.sizes().then((z) => z.responseBodySize).catch(() => null);
+          rows.push({ start, end: start + (t.responseEnd > 0 ? t.responseEnd : 0), path: new URL(q.url()).pathname.replace(/^\/packages\/nitro-xml\//, ""), size });
+        }
+        rows.sort((a, b) => a.start - b.start);
+        falls.push(`#### ${loader} · ${f.id} · ${lat} ms RTT · first paint ${f0(res.firstPaint)} ms\n\n| start | end | file | bytes |\n|--:|--:|---|--:|\n` +
+          rows.map((x) => `| ${f0(x.start)} | ${f0(x.end)} | ${x.path} | ${x.size ?? "-"} |`).join("\n"));
+      }
       await ctx.close();
     }
     const row = { loader, fixture: f.id, latency: lat, readonly: ro, preload, runs, error: samples.find((s) => s.error)?.error || null };
@@ -78,7 +102,6 @@ for (const lat of latencies) {
 }
 await browser.close();
 await server.close();
-const f0 = (x) => (x == null ? "-" : Math.round(x));
 const md = [
   `| loader | fixture | RTT ms | loader JS | defined | first paint | chrome | all loaded | editable | JS files before paint / total |`,
   `|---|---|--:|--:|--:|--:|--:|--:|--:|--:|`,
@@ -87,4 +110,5 @@ const md = [
 console.log("\nms since navigation, median of " + runs + (ro ? " (read-only)" : " (editable)") + (preload ? ", preload()" : "") + "\n" + md);
 if (arg("json")) writeFileSync(arg("json"), JSON.stringify(out, null, 2) + "\n");
 if (arg("md")) writeFileSync(arg("md"), md + "\n");
+if (arg("waterfall")) writeFileSync(arg("waterfall"), falls.join("\n\n") + "\n");
 process.exit(0);

@@ -92,6 +92,143 @@ pub struct CalcBookSeed {
     pub sheets: Vec<CalcSheetSeed>,
 }
 
+/// Lines inserted into or deleted from one sheet: `count` lines at `at` (0-based) were inserted when it is
+/// positive, `-count` lines starting at `at` were deleted when it is negative. Every reference follows the
+/// cells it pointed at, the way Excel rewrites formulas, so the engine can move a formula's precedents
+/// along instead of parsing its new text (see [`CalcEngine::replace_book_shifted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineShift {
+    pub sheet: u32,
+    /// Rows when true, columns when false.
+    pub rows: bool,
+    pub at: u32,
+    pub count: i32,
+    /// The inserted lines are ones an undone delete brings back. The delete cut short every reference that
+    /// ran into them, and the undo restores those references whole, so a reference that ends just above the
+    /// lines or starts just below them is grown over them (one that did not run into them only reads a few
+    /// more blank cells).
+    pub restored: bool,
+}
+
+impl LineShift {
+    fn max(&self) -> u32 {
+        if self.rows {
+            MAX_ROW
+        } else {
+            MAX_COL
+        }
+    }
+
+    /// Where line `v` is after the shift; `None` when it was deleted or pushed off the sheet.
+    fn line(&self, v: u32) -> Option<u32> {
+        if v < self.at {
+            return Some(v);
+        }
+        if self.count >= 0 {
+            let moved = v as u64 + self.count as u64;
+            return (moved <= self.max() as u64).then_some(moved as u32);
+        }
+        let gone = self.count.unsigned_abs();
+        if v < self.at.saturating_add(gone) {
+            None
+        } else {
+            Some(v - gone)
+        }
+    }
+
+    /// The lines `lo..=hi` cover after the shift, as one span; `None` when all of them were deleted. A span
+    /// that runs to the sheet's edge (a whole column or row) still does.
+    fn span(&self, lo: u32, hi: u32) -> Option<(u32, u32)> {
+        let max = self.max();
+        if self.count >= 0 {
+            let mut first = self.line(lo).unwrap_or(max);
+            let mut last = if hi >= max {
+                max
+            } else {
+                self.line(hi).unwrap_or(max)
+            };
+            if self.restored && self.count > 0 {
+                if lo == self.at {
+                    first = self.at;
+                }
+                if hi.checked_add(1) == Some(self.at) {
+                    last = (self.at as u64 + self.count as u64 - 1).min(max as u64) as u32;
+                }
+            }
+            return Some((first, last));
+        }
+        let gone = self.count.unsigned_abs();
+        let after = self.at.saturating_add(gone);
+        if lo >= self.at && hi < after {
+            return None;
+        }
+        let first = if lo < self.at {
+            lo
+        } else if lo >= after {
+            lo - gone
+        } else {
+            self.at
+        };
+        let last = if hi >= max {
+            max
+        } else if hi >= after {
+            hi - gone
+        } else if hi >= self.at {
+            self.at - 1
+        } else {
+            hi
+        };
+        Some((first, last))
+    }
+
+    /// `area` after the shift: the same cells, grown over lines inserted inside it.
+    fn area(&self, area: &Area) -> Option<Area> {
+        if area.sheet != self.sheet {
+            return Some(area.clone());
+        }
+        let range = &area.range;
+        let mut moved = range.clone();
+        if self.rows {
+            let (lo, hi) = self.span(range.start.row, range.end.row)?;
+            moved.start.row = lo;
+            moved.end.row = hi;
+        } else {
+            let (lo, hi) = self.span(range.start.col, range.end.col)?;
+            moved.start.col = lo;
+            moved.end.col = hi;
+        }
+        Some(Area {
+            sheet: area.sheet,
+            range: moved,
+        })
+    }
+
+    /// Where the formula cell at `(sheet, row, col)` is after the shift.
+    fn cell(&self, sheet: u32, row: u32, col: u32) -> Option<(u32, u32, u32)> {
+        if sheet != self.sheet {
+            return Some((sheet, row, col));
+        }
+        if self.rows {
+            Some((sheet, self.line(row)?, col))
+        } else {
+            Some((sheet, row, self.line(col)?))
+        }
+    }
+}
+
+/// What [`analyze`] found for a formula before a [`LineShift`], with its precedents moved along.
+#[derive(Debug)]
+struct CarriedNode {
+    /// The text before the shift: the new text must differ only in its references' letters and numbers.
+    formula: String,
+    deps: Vec<Area>,
+    dynamic_deps: Vec<Area>,
+    volatile: bool,
+    clock: bool,
+    unsupported: bool,
+    has_call: bool,
+}
+
 /// A formula or spill cell after recalculation, ready to copy back onto the host.
 #[derive(Debug, Clone)]
 pub struct CalculatedCell {
@@ -342,6 +479,9 @@ pub struct CalcEngine {
     /// computes it, so a column of formulas that each differ (`=A1*2`, `=A2*2`, ...) keeps none, even when
     /// an edit and its undo compute it twice.
     ast_seen: FastSet<u64>,
+    /// The formulas' precedents from before an inserted or deleted line, by where each formula is now
+    /// (see [`Self::replace_book_shifted`]); the next build takes them instead of parsing every formula.
+    carried: FastMap<(u32, u32, u32), CarriedNode>,
 }
 
 /// Formula trees [`CalcEngine::ast_cache`] holds before it starts over.
@@ -476,6 +616,7 @@ impl CalcEngine {
             criteria_memo: FastMap::default(),
             ast_cache: HashMap::new(),
             ast_seen: FastSet::default(),
+            carried: FastMap::default(),
             block_cells: 0,
         }
     }
@@ -815,6 +956,7 @@ impl CalcEngine {
 
     /// Forget the graph. The next recalculation rebuilds it.
     pub fn invalidate(&mut self) {
+        self.carried = FastMap::default();
         self.release_spills();
         self.reset_graph();
         self.built = false;
@@ -981,8 +1123,46 @@ impl CalcEngine {
         self.fresh = false;
     }
 
+    /// [`Self::replace_book`] after lines were inserted into or deleted from a sheet. The formulas that read
+    /// no defined name or table keep what the graph found for them, moved along with their cells, so the
+    /// next build parses only the rest: an inserted row parsed every formula in the workbook again. Excel
+    /// rewrites every reference to follow its cells, so the moved precedents are the ones the new text has
+    /// (or more, where a deleted line made a reference `#REF!`).
+    pub fn replace_book_shifted(&mut self, seed: CalcBookSeed, shift: LineShift) {
+        let complete = self.built && !self.needs_full && self.prep_at == self.formula_locs.len();
+        let mut carried = FastMap::default();
+        if complete {
+            for node in std::mem::take(&mut self.nodes) {
+                if !node.alive || !node.parsed || node.named || node.parse_error.is_some() {
+                    continue;
+                }
+                let Some(at) = shift.cell(node.sheet, node.row, node.col) else {
+                    continue;
+                };
+                let moved = |areas: Vec<Area>| -> Vec<Area> {
+                    areas.iter().filter_map(|area| shift.area(area)).collect()
+                };
+                carried.insert(
+                    at,
+                    CarriedNode {
+                        formula: node.formula,
+                        deps: moved(node.deps),
+                        dynamic_deps: moved(node.dynamic_deps),
+                        volatile: node.volatile,
+                        clock: node.clock,
+                        unsupported: node.unsupported,
+                        has_call: node.has_call,
+                    },
+                );
+            }
+        }
+        self.replace_book(seed);
+        self.carried = carried;
+    }
+
     /// Copy one edited cell into the grid before [`Self::recalculate_from`].
     pub fn sync_input(&mut self, sheet: u32, input: CalcCellSeed) {
+        self.carried = FastMap::default();
         let Some(grid) = self.sheets.get_mut(sheet as usize) else {
             return;
         };
@@ -1208,6 +1388,7 @@ impl CalcEngine {
             }
         }
         let _ = self.prepare(None);
+        self.carried = FastMap::default();
     }
 
     fn create_node(&mut self, sheet: u32, row: u32, col: u32, initial: bool) -> Option<u32> {
@@ -1215,11 +1396,24 @@ impl CalcEngine {
         let legacy = self.cell_legacy(sheet, row, col);
         let array_range = self.cell_array_range(sheet, row, col);
         let value_empty = self.cell_scalar(sheet, row, col).is_empty();
+        let mut node = FormulaNode::blank(sheet, row, col, formula);
+        let carried = self
+            .carried
+            .remove(&(sheet, row, col))
+            .filter(|carried| same_shape(&carried.formula, &node.formula));
+        if let Some(carried) = carried {
+            node.parsed = true;
+            node.deps = carried.deps;
+            node.dynamic_deps = carried.dynamic_deps;
+            node.volatile = carried.volatile;
+            node.clock = carried.clock;
+            node.unsupported = carried.unsupported;
+            node.has_call = carried.has_call;
+            return Some(self.add_node(node, array_range, legacy, initial, value_empty));
+        }
         // Not through the cache: a node keeps its own tree, and a second copy of every formula's
         // tree and text was a quarter of the engine's memory.
-        let parsed = parse_formula(&formula);
-        let mut node = FormulaNode::blank(sheet, row, col, formula);
-        match parsed {
+        match parse_formula(&node.formula) {
             Ok(ast) => {
                 let info = analyze(&ast, self, sheet, row, col);
                 node.parsed = true;
@@ -1229,6 +1423,7 @@ impl CalcEngine {
                 node.clock = info.clock;
                 node.unsupported = info.unsupported;
                 node.has_call = info.has_call;
+                node.named = info.named;
             }
             Err(err) => {
                 if let Some(code) = err.code {
@@ -1236,6 +1431,19 @@ impl CalcEngine {
                 }
             }
         }
+        Some(self.add_node(node, array_range, legacy, initial, value_empty))
+    }
+
+    /// Index a node [`Self::create_node`] filled in.
+    fn add_node(
+        &mut self,
+        mut node: FormulaNode,
+        array_range: Option<CellRange>,
+        legacy: bool,
+        initial: bool,
+        value_empty: bool,
+    ) -> u32 {
+        let (sheet, row, col) = (node.sheet, node.row, node.col);
         if let Some(range) = array_range.clone() {
             node.array_range = Some(range);
         } else if legacy {
@@ -1265,7 +1473,7 @@ impl CalcEngine {
         if unvalued {
             self.unvalued_ids.push(id);
         }
-        Some(id)
+        id
     }
 
     fn remove_node(&mut self, id: u32) {
@@ -3216,6 +3424,13 @@ fn host_cell_of(cell: &crate::model::DumpCell) -> HostCell {
 }
 
 /// The range a node claims on its sheet: its spill, else the one that was blocked, else its array.
+/// The two texts are the same formula but for the letters, digits and `$` of their references, which is
+/// all an inserted or deleted line changes (a reference a deletion made `#REF!` does not count).
+fn same_shape(before: &str, after: &str) -> bool {
+    let kept = |b: &u8| !b.is_ascii_alphanumeric() && *b != b'$';
+    before.bytes().filter(kept).eq(after.bytes().filter(kept))
+}
+
 fn footprint_of(node: &FormulaNode) -> Option<CellRange> {
     node.spill
         .clone()

@@ -3553,6 +3553,103 @@ mod tests {
     }
 
     #[test]
+    fn inserted_and_deleted_rows_keep_every_formula_following_its_cells() {
+        // Catches: a row insert, row delete, column insert, or the undo of one, moving the formulas'
+        // precedents along instead of reading every formula again, and losing a reference the move grew or a
+        // delete cut short, so a later edit to a cell next to the change leaves a total stale.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let rows: Vec<serde_json::Value> = (1..=20)
+            .map(|i| serde_json::json!([format!("{i}")]))
+            .collect();
+        // X1:X20 hold 1 to 20.
+        session
+            .apply_raw(
+                "setCellBlock",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 23, "rows": rows}),
+            )
+            .expect("block");
+        let input = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect("input");
+        };
+        for i in 0..20 {
+            input(&mut session, i, 24, &format!("=X{}*2", i + 1));
+        }
+        for (row, formula) in [
+            "=SUM(X1:X20)",
+            "=SUM($X$5:$X$8)",
+            "=X10+X11",
+            "=SUM(X1:X6)",
+            "=SUM(X9:X20)",
+            "=ROW(X12)",
+            "=SUM(X:X)",
+            "=SUMIFS(X1:X20,X1:X20,\">5\")",
+            "=SUM(Y7:Y9)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            input(&mut session, row as u32, 26, formula);
+        }
+        let check = |session: &EditorSession, when: &str| {
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let got = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .map(|cell| cell.value.clone());
+                assert_eq!(got, Some(want), "{row},{col} {when}");
+            }
+        };
+        let undo = |session: &mut EditorSession| {
+            session
+                .dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
+                .expect("undo");
+        };
+        // Every edit next to or inside the lines a step moved, typed after the step and after its undo.
+        let probe = |session: &mut EditorSession, when: &str| {
+            for row in [4, 5, 6, 7, 8, 9, 10, 11] {
+                input(session, row, 23, "1000");
+                check(session, &format!("{when}, X{} = 1000", row + 1));
+                undo(session);
+                check(session, &format!("{when}, X{} undone", row + 1));
+            }
+        };
+        check(&session, "at first");
+        for (op, args) in [
+            (
+                "insertRows",
+                serde_json::json!({"sheet": 0, "at": 6, "count": 2}),
+            ),
+            (
+                "deleteRows",
+                serde_json::json!({"sheet": 0, "at": 5, "count": 3}),
+            ),
+            (
+                "deleteRows",
+                serde_json::json!({"sheet": 0, "at": 0, "count": 1}),
+            ),
+            (
+                "insertColumns",
+                serde_json::json!({"sheet": 0, "at": 23, "count": 1}),
+            ),
+        ] {
+            session.apply_raw(op, args.clone()).expect(op);
+            check(&session, &format!("after {op} {args}"));
+            probe(&mut session, &format!("after {op} {args}"));
+            undo(&mut session);
+            check(&session, &format!("after undoing {op} {args}"));
+            probe(&mut session, &format!("after undoing {op} {args}"));
+        }
+    }
+
+    #[test]
     fn view_toggles_snapshot_only_the_sheet_view() {
         // Catches: Gridlines / Headings / Freeze Panes / zoom / Print Gridlines copying the whole workbook
         // into the undo history (twice) and building the calculation engine, which took 15-30 s a click

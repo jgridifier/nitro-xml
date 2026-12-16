@@ -19,6 +19,7 @@ pub mod shapes;
 pub mod slides;
 pub mod table;
 pub mod text;
+pub mod transition;
 
 pub use host::PptxHost;
 pub use painter::register_painter_commands;

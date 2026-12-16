@@ -93,6 +93,7 @@ fn rewrite_document(
 ) -> Result<(), String> {
     apply_slide_show_flag(&mut doc.root, slide.hidden);
     apply_background(&mut doc.root, slide);
+    apply_transition(&mut doc.root, slide);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
@@ -264,6 +265,148 @@ fn apply_background(root: &mut Element, slide: &EditableSlide) {
         bg.children.push(Node::Element(bg_pr));
         c_sld.children.insert(0, Node::Element(bg));
     }
+}
+
+const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+
+/// Whether `node` is the slide's transition: `p:transition`, or the `mc:AlternateContent` that holds one.
+fn is_transition_node(node: &Node) -> bool {
+    let Node::Element(e) = node else {
+        return false;
+    };
+    if e.local == "transition" && e.ns.as_deref() == Some(ns::P) {
+        return true;
+    }
+    e.local == "AlternateContent"
+        && e.ns.as_deref() == Some(ns::MC)
+        && e.children.iter().any(|b| match b {
+            Node::Element(b) => b.children.iter().any(
+                |t| matches!(t, Node::Element(t) if t.local == "transition" && t.ns.as_deref() == Some(ns::P)),
+            ),
+            Node::Text(_) => false,
+        })
+}
+
+/// The effect element (first child that is not a sound or extension) of the old transition in `branch`
+/// (`Choice`, `Fallback`, or `None` for a bare `p:transition`).
+fn old_effect(old: &[Element], branch: Option<&str>) -> Option<Element> {
+    old.iter().find_map(|node| {
+        let t = if node.local == "transition" {
+            branch.is_none().then_some(node)?
+        } else {
+            let b = node.children.iter().find_map(|c| match c {
+                Node::Element(b) if Some(b.local.as_str()) == branch => Some(b),
+                _ => None,
+            })?;
+            b.children.iter().find_map(|c| match c {
+                Node::Element(t) if t.local == "transition" => Some(t),
+                _ => None,
+            })?
+        };
+        t.children.iter().find_map(|c| match c {
+            Node::Element(fx) if !matches!(fx.local.as_str(), "sndAc" | "extLst") => {
+                Some(fx.clone())
+            }
+            _ => None,
+        })
+    })
+}
+
+/// Transitions tab (#1431): rewrite the slide's transition from the model when it was edited. PowerPoint's form is
+/// written: `mc:AlternateContent` with a `p14:dur` transition for PowerPoint 2010 and later and a plain fallback. An
+/// effect the tab offers is written fresh; one it does not (a `p14` effect read from the file) keeps its elements.
+fn apply_transition(root: &mut Element, slide: &EditableSlide) {
+    if root.local != "sld" || !slide.transition_dirty {
+        return;
+    }
+    let at = root.children.iter().position(is_transition_node);
+    let old: Vec<Element> = root
+        .children
+        .iter()
+        .filter(|c| is_transition_node(c))
+        .filter_map(|c| match c {
+            Node::Element(e) => Some(e.clone()),
+            Node::Text(_) => None,
+        })
+        .collect();
+    root.children.retain(|c| !is_transition_node(c));
+    let Some(t) = slide.transition.as_ref() else {
+        return;
+    };
+    if t.effect == "none" && t.on_click && t.after_ms.is_none() {
+        return;
+    }
+    let offered = crate::edit::transition::EFFECTS
+        .iter()
+        .any(|(e, _)| *e == t.effect);
+    let fresh = || {
+        let mut fx = elem(ns::P, &t.effect);
+        if let Some(d) = &t.dir {
+            set_attr(&mut fx, "dir", d);
+        }
+        if let Some(o) = &t.orient {
+            set_attr(&mut fx, "orient", o);
+        }
+        fx
+    };
+    let (choice_fx, fallback_fx) = if t.effect == "none" {
+        (None, None)
+    } else if offered {
+        (Some(fresh()), Some(fresh()))
+    } else {
+        let choice = old_effect(&old, Some("Choice")).or_else(|| old_effect(&old, None));
+        let fallback = old_effect(&old, Some("Fallback"))
+            .or_else(|| old_effect(&old, None))
+            .filter(|fx| fx.ns.as_deref() == Some(ns::P))
+            .unwrap_or_else(|| elem(ns::P, "fade"));
+        (choice, Some(fallback))
+    };
+    let spd = match t.duration_ms {
+        0..=500 => "fast",
+        501..=750 => "med",
+        _ => "slow",
+    };
+    let transition = |p14: bool, fx: Option<Element>| {
+        let mut tr = elem(ns::P, "transition");
+        set_attr(&mut tr, "spd", spd);
+        if p14 {
+            tr.attrs.push(Attr {
+                ns: Some(P14.into()),
+                local: "dur".into(),
+                value: t.duration_ms.to_string(),
+            });
+        }
+        if !t.on_click {
+            set_attr(&mut tr, "advClick", "0");
+        }
+        if let Some(ms) = t.after_ms {
+            set_attr(&mut tr, "advTm", &ms.to_string());
+        }
+        if let Some(fx) = fx {
+            tr.children.push(Node::Element(fx));
+        }
+        tr
+    };
+    let mut choice = elem(ns::MC, "Choice");
+    set_attr(&mut choice, "Requires", "p14");
+    choice
+        .children
+        .push(Node::Element(transition(true, choice_fx)));
+    let mut fallback = elem(ns::MC, "Fallback");
+    fallback
+        .children
+        .push(Node::Element(transition(false, fallback_fx)));
+    let mut alt = elem(ns::MC, "AlternateContent");
+    alt.children.push(Node::Element(choice));
+    alt.children.push(Node::Element(fallback));
+    // Schema order: cSld, clrMapOvr, transition, timing, extLst.
+    let at = at.unwrap_or_else(|| {
+        root.children
+            .iter()
+            .position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::P) && matches!(e.local.as_str(), "timing" | "extLst")))
+            .unwrap_or(root.children.len())
+    });
+    root.children.insert(at, Node::Element(alt));
 }
 
 /// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
@@ -3142,6 +3285,8 @@ mod tests {
             hidden: false,
             background: None,
             hide_master_shapes: None,
+            transition: None,
+            transition_dirty: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())

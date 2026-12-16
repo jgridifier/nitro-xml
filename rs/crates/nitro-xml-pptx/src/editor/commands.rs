@@ -1087,6 +1087,13 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("format.change-shape", "Change Shape", None, true),
+    pptx_cmd!("transitions.effect", "Transition to This Slide", None, true),
+    pptx_cmd!("transitions.options", "Effect Options", None, true),
+    pptx_cmd!("transitions.duration", "Transition Duration", None, true),
+    pptx_cmd!("transitions.on-click", "Advance on Mouse Click", None, true),
+    pptx_cmd!("transitions.after", "Advance After", None, true),
+    pptx_cmd!("transitions.apply-all", "Apply To All", None, true),
+    pptx_cmd!("transitions.set", "Set Transition", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
@@ -2299,6 +2306,13 @@ impl PptxCommandSurface {
             "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
             "design.background" => dispatch_background(id, args, selection, session),
             "format.change-shape" => dispatch_change_shape(id, args, selection, session),
+            "transitions.effect"
+            | "transitions.options"
+            | "transitions.duration"
+            | "transitions.on-click"
+            | "transitions.after"
+            | "transitions.apply-all"
+            | "transitions.set" => dispatch_transition(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -3935,6 +3949,192 @@ fn dispatch_header_footer(
     Ok(())
 }
 
+/// Transitions tab (#1431): change the current slide's transition, or copy it to every slide (`apply-all`), as one
+/// undo step. Each command takes `value`:
+///
+/// - `transitions.effect`: an effect of [`crate::edit::transition::EFFECTS`] by its element name or PowerPoint's name
+///   (`fade`, `Uncover`); a new effect starts with its own default direction and duration.
+/// - `transitions.options`: a direction the effect takes (`l`, `r`, `u`, `d`, the corners for Cover and Uncover,
+///   `horz`/`vert`, `in`/`out`; Split takes `horz`/`vert` as its orientation).
+/// - `transitions.duration`: seconds, above 0 and below 60.
+/// - `transitions.on-click`: `on`/`off` (`true`/`false`, `1`/`0`); without one it flips.
+/// - `transitions.after`: seconds to advance by itself, or `off`.
+///
+/// `transitions.set` takes `effect`, `dir`, `orient`, `duration` (seconds), `onClick`, `after` (seconds, or null or
+/// `off`) and `applyTo` (`slide` or `all`) together. Refusals: `transition_effect`, `transition_option`,
+/// `transition_duration`, `transition_after`, `transition_value`.
+fn dispatch_transition(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::transition::{default_duration_ms, directions, SlideTransition, EFFECTS};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.trim().to_owned()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    let slide = selection.slide_index;
+    let mut t = session
+        .host
+        .transition_state(slide)
+        .map_err(|message| EditError::Other { message })?;
+    let set_effect = |t: &mut SlideTransition, v: &str| -> Result<(), EditError> {
+        let name = EFFECTS
+            .iter()
+            .find(|(e, label)| e.eq_ignore_ascii_case(v) || label.eq_ignore_ascii_case(v))
+            .map(|(e, _)| *e)
+            .ok_or_else(|| {
+                refuse(
+                    "transition_effect",
+                    format!("{id}: `{v}` is not a transition the gallery offers"),
+                )
+            })?;
+        if t.effect != name {
+            t.effect = name.to_owned();
+            t.dir = directions(name).map(|(_, d)| d.to_owned());
+            t.orient = (name == "split").then(|| "horz".to_owned());
+            t.duration_ms = default_duration_ms(name);
+        }
+        Ok(())
+    };
+    let set_option = |t: &mut SlideTransition, v: &str| -> Result<(), EditError> {
+        if t.effect == "split" && matches!(v, "horz" | "vert") {
+            t.orient = Some(v.to_owned());
+            return Ok(());
+        }
+        match directions(&t.effect) {
+            Some((dirs, _)) if dirs.contains(&v) => {
+                t.dir = Some(v.to_owned());
+                Ok(())
+            }
+            _ => Err(refuse(
+                "transition_option",
+                format!("{id}: {} has no option `{v}`", t.effect),
+            )),
+        }
+    };
+    let seconds = |v: &Value, code: &'static str, max: f64| -> Result<u32, EditError> {
+        let n = match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().trim_end_matches('s').trim().parse::<f64>().ok(),
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.0 && *n < max)
+        .ok_or_else(|| refuse(code, format!("{id}: give seconds from 0 to below {max}")))?;
+        Ok((n * 1000.0).round() as u32)
+    };
+    let flag = |v: &Value, current: bool| -> Result<bool, EditError> {
+        match v {
+            Value::Null => Ok(!current),
+            Value::Bool(b) => Ok(*b),
+            _ => match text(v).as_deref() {
+                Some("on" | "true" | "1") => Ok(true),
+                Some("off" | "false" | "0") => Ok(false),
+                _ => Err(refuse(
+                    "transition_value",
+                    format!("{id}: value is on or off"),
+                )),
+            },
+        }
+    };
+    let after = |v: &Value| -> Result<Option<u32>, EditError> {
+        match v {
+            Value::Null | Value::Bool(false) => Ok(None),
+            Value::String(s) if matches!(s.trim(), "off" | "none" | "") => Ok(None),
+            v => seconds(v, "transition_after", 86_400.0).map(Some),
+        }
+    };
+    let value = args.get("value").cloned().unwrap_or(Value::Null);
+    let mut all = id == "transitions.apply-all";
+    match id {
+        "transitions.effect" => set_effect(&mut t, &text(&value).unwrap_or_default())?,
+        "transitions.options" => set_option(&mut t, &text(&value).unwrap_or_default())?,
+        "transitions.duration" => {
+            let ms = seconds(&value, "transition_duration", 60.0)?;
+            if ms == 0 {
+                return Err(refuse(
+                    "transition_duration",
+                    format!("{id}: the duration must be above 0"),
+                ));
+            }
+            t.duration_ms = ms;
+        }
+        "transitions.on-click" => t.on_click = flag(&value, t.on_click)?,
+        "transitions.after" => t.after_ms = after(&value)?,
+        "transitions.set" => {
+            let obj = args.as_object().cloned().unwrap_or_default();
+            for key in obj.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "effect" | "dir" | "orient" | "duration" | "onClick" | "after" | "applyTo"
+                ) {
+                    return Err(refuse(
+                        "transition_value",
+                        format!("{id}: argument `{key}` is not accepted"),
+                    ));
+                }
+            }
+            if let Some(v) = obj.get("effect") {
+                set_effect(&mut t, &text(v).unwrap_or_default())?;
+            }
+            for key in ["orient", "dir"] {
+                if let Some(v) = obj.get(key).and_then(text) {
+                    set_option(&mut t, &v)?;
+                }
+            }
+            if let Some(v) = obj.get("duration") {
+                let ms = seconds(v, "transition_duration", 60.0)?;
+                if ms == 0 {
+                    return Err(refuse(
+                        "transition_duration",
+                        format!("{id}: the duration must be above 0"),
+                    ));
+                }
+                t.duration_ms = ms;
+            }
+            if let Some(v) = obj.get("onClick") {
+                t.on_click = flag(v, t.on_click)?;
+            }
+            if let Some(v) = obj.get("after") {
+                t.after_ms = after(v)?;
+            }
+            all = match obj.get("applyTo").and_then(Value::as_str) {
+                None | Some("slide") => false,
+                Some("all") => true,
+                Some(other) => {
+                    return Err(refuse(
+                        "transition_value",
+                        format!("{id}: `applyTo` is slide or all, not {other}"),
+                    ))
+                }
+            };
+        }
+        _ => {}
+    }
+    let slides: Vec<u32> = if all {
+        (0..session.host.slides.len() as u32).collect()
+    } else {
+        vec![slide]
+    };
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            for s in &slides {
+                host.set_transition(*s, t.clone())
+                    .map_err(|message| EditError::Other { message })?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// Change Shape (#1430): every selected shape takes the preset in `value` (or `shapeType`), keeping its text, fill,
 /// outline and frame, as one undo step. Refused with `shape_not_selected` when no shape is selected, and
 /// `shape_type_unknown` for a preset with no geometry or a line (a shape cannot become a line).
@@ -4901,6 +5101,8 @@ mod tests {
                 hidden: false,
                 background: None,
                 hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

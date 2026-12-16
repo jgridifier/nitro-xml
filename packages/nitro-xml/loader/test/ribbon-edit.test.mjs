@@ -120,6 +120,13 @@ describe("Office ribbon manifests", () => {
       "design.background",
       // Shape Format > Change Shape (#1430): the shapes gallery sends format.change-shape=<preset>.
       "format.change-shape",
+      // Transitions tab (#1431).
+      "transitions.effect",
+      "transitions.options",
+      "transitions.duration",
+      "transitions.on-click",
+      "transitions.after",
+      "transitions.apply-all",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

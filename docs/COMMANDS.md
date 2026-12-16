@@ -130,6 +130,13 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | tablelayout.row-above | Insert Above | — | no |
 | tablelayout.row-below | Insert Below | — | no |
 | tablelayout.split | Split Cells | — | no |
+| transitions.after | Advance After | — | no |
+| transitions.apply-all | Apply To All | — | no |
+| transitions.duration | Transition Duration | — | no |
+| transitions.effect | Transition to This Slide | — | no |
+| transitions.on-click | Advance on Mouse Click | — | no |
+| transitions.options | Effect Options | — | no |
+| transitions.set | Set Transition | — | no |
 
 ## Word (docx)
 

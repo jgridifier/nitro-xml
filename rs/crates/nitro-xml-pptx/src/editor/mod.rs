@@ -430,6 +430,8 @@ mod tests {
                 hidden: false,
                 background: None,
                 hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

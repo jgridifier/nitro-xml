@@ -203,6 +203,12 @@ pub struct EditableSlide {
     /// `None` leaves the part as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_master_shapes: Option<bool>,
+    /// Transitions tab (#1431): the slide's transition (as opened, or as edited). `None` when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<super::transition::SlideTransition>,
+    /// The transition was edited: the writer rewrites the slide's `p:transition`. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transition_dirty: bool,
 }
 
 /// A slide background set from Format Background (#1429).
@@ -641,6 +647,12 @@ impl PptxHost {
                 hidden: slide.hidden,
                 background: None,
                 hide_master_shapes: None,
+                transition: slide
+                    .show
+                    .transition
+                    .as_ref()
+                    .map(super::transition::SlideTransition::from),
+                transition_dirty: false,
             });
         }
         Ok(Self {
@@ -1774,6 +1786,8 @@ impl PptxHost {
                 hidden: false,
                 background: None,
                 hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
             },
         );
         self.structure_dirty = true;

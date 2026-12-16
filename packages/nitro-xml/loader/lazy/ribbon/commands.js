@@ -1090,6 +1090,62 @@ const PPTX_TABLE_DESIGN = [
 ];
 
 /**
+ * PowerPoint's Transitions tab (#1431): the gallery sets this slide's transition (`transitions.effect`), Effect Options
+ * its direction, and Timing its duration, how it advances (on a click and/or after a time) and Apply To All. The checks
+ * follow the slide's transition from the chrome (`data-ptr…`). The engine refuses an option the effect does not take.
+ */
+const TRANSITION_EFFECTS = [
+  ["none", "None"],
+  ["cut", "Cut"],
+  ["fade", "Fade"],
+  ["push", "Push"],
+  ["wipe", "Wipe"],
+  ["split", "Split"],
+  ["pull", "Uncover"],
+  ["cover", "Cover"],
+  ["randomBar", "Random Bars"],
+  ["circle", "Shape"],
+  ["zoom", "Zoom"],
+  ["dissolve", "Dissolve"],
+];
+const TRANSITION_OPTIONS = [
+  ["l", "From Right"],
+  ["r", "From Left"],
+  ["u", "From Bottom"],
+  ["d", "From Top"],
+  ["lu", "From Bottom-Right"],
+  ["ru", "From Bottom-Left"],
+  ["ld", "From Top-Right"],
+  ["rd", "From Top-Left"],
+  ["horz", "Horizontal"],
+  ["vert", "Vertical"],
+  ["in", "In"],
+  ["out", "Out"],
+];
+const PPTX_TRANSITIONS = [
+  {
+    g: "Transition to This Slide",
+    big: [
+      { ...menu("transition", "Transitions", TRANSITION_EFFECTS.map(([v, l]) => it(`transitions.effect=${v}`, "transition", l, `Transition: ${l}`, { chk: "ptreffect", v }))), tid: "transitions.gallery" },
+      { ...menu("effectOptions", "Effect Options", TRANSITION_OPTIONS.map(([v, l]) => it(`transitions.options=${v}`, "effectOptions", l, `Effect option: ${l}`, { chk: "ptrdir", v }))), tid: "transitions.effect-options" },
+    ],
+  },
+  {
+    g: "Timing",
+    rows: [
+      [
+        { ...menu("timer", "Duration", ["0.5", "0.75", "1", "1.5", "2", "3"].map((v) => it(`transitions.duration=${v}`, "timer", `${v} s`, `Duration: ${v} seconds`, { chk: "ptrdur", v }))), tid: "transitions.duration" },
+        it("transitions.apply-all", "duplicate", "Apply To All", "Use this slide's transition and timing on every slide"),
+      ],
+      [
+        it("transitions.on-click", "accept", "On Mouse Click", "Advance to the next slide on a click", { cb: 1, pck: "ptrclick" }),
+        { ...menu("timer", "After", [it("transitions.after=off", "timer", "Off", "Do not advance by itself"), ...["1", "2", "3", "5", "10"].map((v) => it(`transitions.after=${v}`, "timer", `${v} s`, `Advance after ${v} seconds`, { chk: "ptrafter", v }))]), tid: "transitions.after" },
+      ],
+    ],
+  },
+];
+
+/**
  * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`),
  * Delete, Merge (Merge Cells on the cells selected as a range, Split Cells from the cell with the caret, which opens a
  * small dialog: `spl`) and Alignment (where the text of the selected cells sits in them). Cell Size, Table Size, Arrange and
@@ -1407,6 +1463,7 @@ export function tabsFor(format, unit, edit) {
         big: [{ c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" }],
       },
     ];
+  if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;
   if (format === "pptx") tabs["Slide Show"] = slideShow;
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).

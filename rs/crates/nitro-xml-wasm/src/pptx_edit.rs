@@ -271,6 +271,11 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "home.numbering",
         "tabledesign.style",
         "format.change-shape",
+        "transitions.effect",
+        "transitions.options",
+        "transitions.duration",
+        "transitions.on-click",
+        "transitions.after",
         "tabledesign.header-row",
         "tabledesign.total-row",
         "tabledesign.banded-rows",
@@ -320,9 +325,13 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
 /// the engine as `value`, which refuses it.
 fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
-    let base = ["insert.header-footer", "design.background"]
-        .into_iter()
-        .find(|b| *b == base)?;
+    let base = [
+        "insert.header-footer",
+        "design.background",
+        "transitions.set",
+    ]
+    .into_iter()
+    .find(|b| *b == base)?;
     let args = match serde_json::from_str::<Value>(value) {
         Ok(v @ Value::Object(_)) => v,
         _ => serde_json::json!({ "value": value }),
@@ -2837,6 +2846,41 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "transitions.effect",
+                label: "Transition to This Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.options",
+                label: "Effect Options",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.duration",
+                label: "Transition Duration",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.on-click",
+                label: "Advance on Mouse Click",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.after",
+                label: "Advance After",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.apply-all",
+                label: "Apply To All",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.set",
+                label: "Set Transition",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -3076,6 +3120,23 @@ impl PptxState {
                 ""
             }
         );
+        // Transitions tab (#1431): the slide's transition, its option, duration and advance, for the gallery checks and
+        // the Timing group.
+        let transition = {
+            let t = host
+                .transition_state(self.active as u32)
+                .unwrap_or_default();
+            let secs = |ms: u32| ((ms as f64 / 10.0).round() / 100.0).to_string();
+            format!(
+                " data-ptreffect=\"{}\" data-ptrdir=\"{}\" data-ptrorient=\"{}\" data-ptrdur=\"{}\" data-ptrclick=\"{}\" data-ptrafter=\"{}\"",
+                esc(&t.effect),
+                esc(t.dir.as_deref().unwrap_or("")),
+                esc(t.orient.as_deref().unwrap_or("")),
+                secs(t.duration_ms),
+                if t.on_click { "1" } else { "0" },
+                t.after_ms.map(secs).unwrap_or_default()
+            )
+        };
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -3086,7 +3147,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}{header_footer}{background}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}{header_footer}{background}{transition}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3691,6 +3752,21 @@ mod tests {
             .expect("format background");
         state.refresh_view(&original).expect("refresh");
         assert!(state.ribbon_html().contains(r#"data-pbghide="1""#));
+        state
+            .dispatch_chrome("transitions.effect=Fade")
+            .expect("fade");
+        state
+            .dispatch_chrome("transitions.duration=1.25")
+            .expect("duration");
+        state
+            .dispatch_chrome(r#"transitions.set={"after":2,"onClick":false}"#)
+            .expect("timing");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-ptreffect="fade" data-ptrdir="" data-ptrorient="" data-ptrdur="1.25" data-ptrclick="0" data-ptrafter="2""#),
+            "{html}"
+        );
     }
 
     #[test]

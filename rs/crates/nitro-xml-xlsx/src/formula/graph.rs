@@ -8,6 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::fast_hash::{SpreadMap, SpreadSet};
+
 use crate::formula::ast::{
     BinaryOp, FormulaAst, FormulaError, RefSpec, SheetPrefix, StructuredRef,
 };
@@ -537,6 +539,8 @@ pub(crate) struct DepInfo {
     pub clock: bool,
     pub unsupported: bool,
     pub has_call: bool,
+    /// Reads a defined name or a table: its precedents come from the name or table, not only its text.
+    pub named: bool,
 }
 
 /// A formula cell in the calc graph.
@@ -557,6 +561,8 @@ pub(crate) struct FormulaNode {
     pub unsupported: bool,
     pub keep_cached: bool,
     pub has_call: bool,
+    /// See [`DepInfo::named`].
+    pub named: bool,
     pub array_range: Option<CellRange>,
     pub legacy: bool,
     pub spill: Option<CellRange>,
@@ -586,6 +592,7 @@ impl FormulaNode {
             unsupported: false,
             keep_cached: false,
             has_call: false,
+            named: false,
             array_range: None,
             legacy: false,
             spill: None,
@@ -625,6 +632,7 @@ struct DepCtx {
     clock: bool,
     unsupported: bool,
     has_call: bool,
+    named: bool,
     depth: u32,
 }
 
@@ -766,6 +774,7 @@ fn visit(node: &FormulaAst, ctx: &mut DepCtx, host: &mut dyn DepHost) {
             }
         }
         FormulaAst::Name { prefix, name } => {
+            ctx.named = true;
             let mut sheet = ctx.sheet;
             if prefix.is_some() {
                 let Some(sheets) = prefix_sheets(host.sheet_names(), prefix, ctx.sheet) else {
@@ -799,6 +808,7 @@ fn visit(node: &FormulaAst, ctx: &mut DepCtx, host: &mut dyn DepHost) {
             }
         }
         FormulaAst::Structured { reference, .. } => {
+            ctx.named = true;
             for area in host.structured_areas(reference, ctx.sheet, ctx.row, ctx.col) {
                 push(ctx, area);
             }
@@ -820,11 +830,12 @@ fn visit(node: &FormulaAst, ctx: &mut DepCtx, host: &mut dyn DepHost) {
                     ctx.clock = true;
                 }
             }
-            if spec.is_none()
-                && !is_xlpm(raw_name)
-                && host.defined_formula(raw_name, ctx.sheet, false).is_none()
-            {
-                ctx.unsupported = true;
+            if spec.is_none() && !is_xlpm(raw_name) {
+                if host.defined_formula(raw_name, ctx.sheet, false).is_none() {
+                    ctx.unsupported = true;
+                } else {
+                    ctx.named = true;
+                }
             }
             let reference = spec.is_some() && reference_argument(name);
             for (i, arg) in args.iter().enumerate() {
@@ -918,6 +929,7 @@ pub(crate) fn analyze(
         clock: false,
         unsupported: false,
         has_call: false,
+        named: false,
         depth: 0,
     };
     visit(ast, &mut ctx, host);
@@ -928,6 +940,7 @@ pub(crate) fn analyze(
         clock: ctx.clock,
         unsupported: ctx.unsupported,
         has_call: ctx.has_call,
+        named: ctx.named,
     }
 }
 
@@ -1107,7 +1120,7 @@ struct IxEntry {
 
 struct InsMap<K, V> {
     order: Vec<K>,
-    map: HashMap<K, V>,
+    map: SpreadMap<K, V>,
 }
 
 impl<K, V> Default for InsMap<K, V>
@@ -1126,7 +1139,7 @@ where
     fn new() -> Self {
         Self {
             order: Vec::new(),
-            map: HashMap::new(),
+            map: SpreadMap::default(),
         }
     }
 
@@ -1159,11 +1172,13 @@ where
     where
         V: Default,
     {
-        if !self.map.contains_key(&key) {
-            self.order.push(key);
-            self.map.insert(key, V::default());
+        match self.map.entry(key) {
+            std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                self.order.push(key);
+                slot.insert(V::default())
+            }
         }
-        self.map.get_mut(&key).expect("just inserted")
     }
 }
 
@@ -1188,7 +1203,7 @@ where
 /// Insertion-ordered unique node ids (JavaScript `Set` iteration).
 #[derive(Default)]
 pub(crate) struct InsSet {
-    seen: HashSet<u32>,
+    seen: SpreadSet<u32>,
     pub order: Vec<u32>,
 }
 
@@ -1431,7 +1446,7 @@ fn push_hits(list: Option<&Vec<IxEntry>>, range: &CellRange, out: &mut InsSet) {
 
 struct ColSheet {
     order: Vec<u32>,
-    cols: HashMap<u32, Vec<(u32, u32)>>,
+    cols: SpreadMap<u32, Vec<(u32, u32)>>,
 }
 
 /// Formula nodes by sheet and column, rows sorted.
@@ -1450,7 +1465,7 @@ impl ColumnIndex {
     pub(crate) fn insert(&mut self, sheet: u32, row: u32, col: u32, id: u32) {
         let sheet = self.sheets.entry(sheet).or_insert_with(|| ColSheet {
             order: Vec::new(),
-            cols: HashMap::new(),
+            cols: SpreadMap::default(),
         });
         let list = match sheet.cols.entry(col) {
             std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),

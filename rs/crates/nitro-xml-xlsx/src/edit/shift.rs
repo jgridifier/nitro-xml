@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 
 use crate::address::{format_range, parse_range, MAX_COL, MAX_ROW};
-use crate::formula::{rewrite_ref, same_spec, tokenize, RefKind, RefSpec, Token, TokenKind};
+use crate::formula::{push_rewritten_ref, same_spec, tokenize, RefKind, RefSpec, Token, TokenKind};
 use crate::model::{
     ActiveWorksheet, CellAddress, CellRange, ColumnInfo, DumpCell, DumpCellValue, FreezePane,
     RowInfo, SheetSelection, SheetView,
@@ -287,6 +287,11 @@ fn ref_in_band(reference: &RefSpec, axis: Axis, band: (i32, i32)) -> bool {
 /// Joins `A1 : A5` (spaces around the colon) into one area, the way Excel reads it
 /// when rows or columns shift.
 pub(super) fn merge_spaced_areas(tokens: Vec<Token>) -> Vec<Token> {
+    // Only an area written with spaces around its colon is merged: most formulas have no spaces at all (the
+    // first token is the leading `=`), and copying every token of every formula was a fifth of a row insert.
+    if !tokens.iter().skip(1).any(|t| t.kind == TokenKind::Ws) {
+        return tokens;
+    }
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -345,8 +350,7 @@ pub(crate) fn shift_formula_in(
     let Ok(raw) = tokenize(formula) else {
         return formula.to_owned();
     };
-    let sheet = spec.sheet.to_lowercase();
-    let own = formula_sheet.to_lowercase() == sheet;
+    let own = same_lowercase(formula_sheet, &spec.sheet);
     let mut out = String::with_capacity(formula.len());
     for token in merge_spaced_areas(raw) {
         if token.kind != TokenKind::Ref {
@@ -354,7 +358,7 @@ pub(crate) fn shift_formula_in(
             continue;
         }
         let applies = match &token.prefix {
-            Some(prefix) if prefix.book.is_none() => prefix.sheet.to_lowercase() == sheet,
+            Some(prefix) if prefix.book.is_none() => same_lowercase(&prefix.sheet, &spec.sheet),
             Some(_) => false,
             None => own,
         };
@@ -371,11 +375,20 @@ pub(crate) fn shift_formula_in(
             Some(next) if same_spec(&next, &reference) => out.push_str(&token.text),
             other => {
                 let prefix = token.prefix.as_ref().map(|p| p.text.as_str()).unwrap_or("");
-                out.push_str(&rewrite_ref(prefix, token.spill, other.as_ref()));
+                push_rewritten_ref(&mut out, prefix, token.spill, other.as_ref());
             }
         }
     }
     out
+}
+
+/// `a.to_lowercase() == b.to_lowercase()` without the two copies (asked once per formula and reference).
+fn same_lowercase(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
 }
 
 /// Shifts a one-dimensional inclusive span. A span deleted entirely returns `None`.

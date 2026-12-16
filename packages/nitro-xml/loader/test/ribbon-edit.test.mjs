@@ -118,6 +118,8 @@ describe("Office ribbon manifests", () => {
       "insert.header-footer",
       // Design > Format Background (#1429): the dialog sends design.background=<json>.
       "design.background",
+      // Shape Format > Change Shape (#1430): the shapes gallery sends format.change-shape=<preset>.
+      "format.change-shape",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

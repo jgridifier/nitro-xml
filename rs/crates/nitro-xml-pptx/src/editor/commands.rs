@@ -1086,6 +1086,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.picture", "Picture", None, true),
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
+    pptx_cmd!("format.change-shape", "Change Shape", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
@@ -2297,6 +2298,7 @@ impl PptxCommandSurface {
             }
             "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
             "design.background" => dispatch_background(id, args, selection, session),
+            "format.change-shape" => dispatch_change_shape(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -3928,6 +3930,45 @@ fn dispatch_header_footer(
                     .map_err(|message| EditError::Other { message })?;
             }
             Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Change Shape (#1430): every selected shape takes the preset in `value` (or `shapeType`), keeping its text, fill,
+/// outline and frame, as one undo step. Refused with `shape_not_selected` when no shape is selected, and
+/// `shape_type_unknown` for a preset with no geometry or a line (a shape cannot become a line).
+fn dispatch_change_shape(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let asked = args
+        .get("value")
+        .or_else(|| args.get("shapeType"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let prst = crate::render::canonical_preset(asked)
+        .filter(|p| !crate::render::is_open_line_preset(Some(p)))
+        .ok_or_else(|| {
+            EditError::refused(
+                "shape_type_unknown",
+                format!("{id}: `{asked}` is not a shape PowerPoint can change to"),
+            )
+        })?;
+    let targets = command_targets(session, selection, id, Needs::Fill).map_err(|_| {
+        EditError::refused("shape_not_selected", format!("{id}: select a shape first"))
+    })?;
+    let slide = selection.slide_index;
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_shape_types(slide, &targets, prst)
+                .map_err(|message| EditError::Other { message })
         },
     )?;
     Ok(())

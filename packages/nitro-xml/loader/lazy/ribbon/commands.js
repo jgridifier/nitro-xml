@@ -1184,6 +1184,11 @@ const PICTURE_GROUP = {
  */
 const PPTX_SHAPE_FORMAT = [
   {
+    // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
+    g: "Insert Shapes",
+    big: [{ ...menu("shape", "Change Shape", [], "Change Shape: give the selected shapes another shape, keeping their text and formatting"), c: "format.change-shape", shg: 1, chg: 1, tid: "change-shape" }],
+  },
+  {
     g: "Arrange",
     big: [
       it("home.bring-forward", "forward", "Bring Forward"),

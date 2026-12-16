@@ -394,6 +394,10 @@ pub struct EditableElement {
     /// `crop` as parsed from the package. Save rewrites `a:srcRect` only when `crop` differs from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_crop: Option<[f64; 4]>,
+    /// `shape_type` as parsed from the package. Change Shape (#1430) rewrites `a:prstGeom` only when `shape_type`
+    /// differs from it; `None` for shapes added in the session (their XML is built from `shape_type`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_shape_type: Option<String>,
     /// Alt Text (`p:cNvPr/@descr`) as edited; `Some("")` removes it. Save writes it only when it differs from
     /// `orig_alt_text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -499,6 +503,7 @@ impl EditableElement {
             orig_body: TextBodyProps::default(),
             crop: None,
             orig_crop: None,
+            orig_shape_type: None,
             alt_text: None,
             orig_alt_text: None,
             table_look: None,
@@ -843,6 +848,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_body: editor.map(|e| e.body.clone()).unwrap_or_default(),
         crop: picture_crop(el),
         orig_crop: picture_crop(el),
+        orig_shape_type: el.shape_type.clone(),
         alt_text: el.alt_text.clone(),
         orig_alt_text: el.alt_text.clone(),
         table_look: el.table_data.as_ref().map(|t| t.look.clone()),

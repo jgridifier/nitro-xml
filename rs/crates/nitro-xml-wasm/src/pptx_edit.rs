@@ -270,6 +270,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "home.bullets",
         "home.numbering",
         "tabledesign.style",
+        "format.change-shape",
         "tabledesign.header-row",
         "tabledesign.total-row",
         "tabledesign.banded-rows",
@@ -2828,6 +2829,11 @@ impl PptxState {
             RibbonItem {
                 id: "design.background",
                 label: "Format Background",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.change-shape",
+                label: "Change Shape",
                 enabled: true,
             },
             RibbonItem {

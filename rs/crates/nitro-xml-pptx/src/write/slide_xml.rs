@@ -528,6 +528,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_paragraph_aligns(shape, el)?;
     apply_body_props(shape, el)?;
     apply_crop(shape, el);
+    apply_shape_geometry(shape, el);
     apply_alt_text(shape, el);
     apply_table(shape, el)?;
     apply_table_look(shape, el);
@@ -541,6 +542,37 @@ fn crop_units(v: f64) -> i64 {
 
 /// A picture's crop (#1424) as `p:blipFill/a:srcRect`, written only when an edit changed it. A side with no crop has no
 /// attribute; no crop at all leaves an empty `a:srcRect`, as PowerPoint writes it.
+/// Change Shape (#1430): a loaded `p:sp` whose preset changed gets `a:prstGeom prst=` the new preset with an empty
+/// `a:avLst` (the old shape's adjustments do not fit the new one), in place of its `a:prstGeom` or `a:custGeom`.
+/// Text, fill, outline and the frame stay as they are.
+fn apply_shape_geometry(shape: &mut Element, el: &EditableElement) {
+    let (Some(orig), Some(prst)) = (el.orig_shape_type.as_deref(), el.shape_type.as_deref()) else {
+        return;
+    };
+    if orig == prst || prst.is_empty() || shape.local != "sp" {
+        return;
+    }
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    let at = sp_pr.children.iter().position(|c| {
+        matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && matches!(e.local.as_str(), "prstGeom" | "custGeom"))
+    });
+    let mut geom = elem(ns::A, "prstGeom");
+    set_attr(&mut geom, "prst", prst);
+    geom.children.push(Node::Element(elem(ns::A, "avLst")));
+    match at {
+        Some(i) => sp_pr.children[i] = Node::Element(geom),
+        None => {
+            // After a:xfrm, before any fill or line (schema order).
+            let after = sp_pr
+                .children
+                .iter()
+                .position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && e.local == "xfrm"))
+                .map_or(0, |i| i + 1);
+            sp_pr.children.insert(after, Node::Element(geom));
+        }
+    }
+}
+
 fn apply_crop(shape: &mut Element, el: &EditableElement) {
     let units = |c: Option<[f64; 4]>| c.unwrap_or_default().map(crop_units);
     if units(el.crop) == units(el.orig_crop) || shape.local != "pic" {

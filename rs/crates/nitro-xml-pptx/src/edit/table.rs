@@ -1029,6 +1029,33 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Change Shape (#1430): give each shape in `ids` the preset `prst`. Only shapes (not pictures, tables or lines)
+    /// change; anything else is an error and changes nothing.
+    pub fn set_shape_types(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        prst: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let ok = slide.elements.iter().any(|e| {
+                    e.id == *id
+                        && matches!(e.type_.as_str(), "shape" | "text")
+                        && !crate::render::is_open_line_preset(e.shape_type.as_deref())
+                });
+                if !ok {
+                    return Err(format!("element {id} is not a shape on this slide"));
+                }
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.shape_type = Some(prst.to_owned());
+            }
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_slide_cell_text(
         &mut self,
         slide_index: u32,

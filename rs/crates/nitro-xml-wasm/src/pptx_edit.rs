@@ -3107,6 +3107,30 @@ impl PptxState {
                 if host.is_title_slide(self.active as u32) { "1" } else { "" }
             )
         };
+        // The Paragraph dialog's starting values (#1426): before/after/exact in points, a line multiple, indentation
+        // and first-line indent in points (negative hangs). Blank where the paragraphs differ or inherit.
+        let paragraph = {
+            let p = nitro_xml_pptx::editor::shape_paragraph_state(
+                &edit.session,
+                self.active as u32,
+                &ids,
+                paragraphs,
+            )
+            .unwrap_or_default();
+            let n = |v: Option<f64>| {
+                v.map(|n| ((n * 100.0).round() / 100.0).to_string())
+                    .unwrap_or_default()
+            };
+            format!(
+                " data-ppb=\"{}\" data-ppa=\"{}\" data-ppx=\"{}\" data-ppm=\"{}\" data-ppi=\"{}\" data-ppf=\"{}\"",
+                n(p.before_pt),
+                n(p.after_pt),
+                n(p.line_exact_pt),
+                n(p.line_multiple),
+                n(p.indent_pt),
+                n(p.first_line_pt)
+            )
+        };
         // Format Background (#1429): whether this slide hides the layout's and master's background graphics.
         let background = format!(
             " data-pbghide=\"{}\"",
@@ -3147,7 +3171,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}{header_footer}{background}{transition}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{transition}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

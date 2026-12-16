@@ -436,6 +436,27 @@ pub fn shape_line_spacing_state(
     seen
 }
 
+/// What the Paragraph dialog opens with (#1426): the settings the selected shapes' paragraphs agree on (the paragraphs
+/// the caret or selection touches while text is edited). `None` for a selection with no text.
+pub fn shape_paragraph_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    paragraphs: Option<(u32, u32)>,
+) -> Option<crate::edit::text::ParagraphShown> {
+    let s = session.host.slide(slide).ok()?;
+    let mut seen: Option<crate::edit::text::ParagraphShown> = None;
+    for id in ids {
+        let el = s.elements.iter().find(|e| e.id == *id)?;
+        let value = crate::edit::text::shared_paragraph(el, paragraphs)?;
+        seen = Some(match seen {
+            Some(v) => v.agree(value),
+            None => value,
+        });
+    }
+    seen
+}
+
 /// The character spacing (points; 0 is Normal) the selected shapes' text agrees on, for the Character Spacing menu's
 /// check. `range` is the caret or selection inside the one shape being edited (offsets into its text). `None` for a
 /// mix, for no text, and for a selection with no shape.

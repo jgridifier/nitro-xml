@@ -136,3 +136,47 @@ fn catches_a_paragraph_value_powerpoint_would_not_take_changing_anything() {
     }
     assert_eq!(ed.session.host.slides[0].elements[1].text_segments, before);
 }
+
+#[test]
+fn catches_paragraph_dialog_opening_blank_or_with_a_mixed_value() {
+    // Catches: the dialog opening empty after the text was given spacing (so OK with no change resets nothing but the
+    // user cannot see the current values), or showing one paragraph's value when the paragraphs differ.
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    content(&mut ed);
+    let id = ed.session.host.slides[0].elements[1].id.clone();
+    let shown = |ed: &PptxEditor, range| {
+        nitro_xml_pptx::editor::shape_paragraph_state(&ed.session, 0, &[id.as_str()], range)
+            .expect("text")
+    };
+    assert_eq!(
+        shown(&ed, None).before_pt,
+        None,
+        "inherited spacing stays blank"
+    );
+    run(
+        &mut ed,
+        "home.paragraph",
+        json!({ "spaceBefore": 6, "spaceAfter": 12, "lineExact": 18, "indentBefore": 36, "firstLine": -18 }),
+    )
+    .expect("all paragraphs");
+    let all = shown(&ed, None);
+    assert_eq!(all.before_pt, Some(6.0));
+    assert_eq!(all.after_pt, Some(12.0));
+    assert_eq!(all.line_exact_pt, Some(18.0));
+    assert_eq!(all.line_multiple, None);
+    assert_eq!(all.indent_pt, Some(36.0));
+    assert_eq!(all.first_line_pt, Some(-18.0));
+    run(
+        &mut ed,
+        "home.paragraph",
+        json!({ "spaceBefore": 24, "lineMultiple": 1.5, "fromParagraph": 0, "toParagraph": 0 }),
+    )
+    .expect("first paragraph");
+    let mixed = shown(&ed, None);
+    assert_eq!(mixed.before_pt, None, "the paragraphs differ");
+    assert_eq!(mixed.line_exact_pt, None);
+    assert_eq!(mixed.after_pt, Some(12.0), "what they share still shows");
+    let first = shown(&ed, Some((0, 0)));
+    assert_eq!(first.before_pt, Some(24.0));
+    assert_eq!(first.line_multiple, Some(1.5));
+}

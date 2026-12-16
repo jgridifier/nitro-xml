@@ -1432,6 +1432,76 @@ pub fn paragraph_spaces(segments: &[TextSegmentSnap]) -> Vec<crate::edit::shapes
         .collect()
 }
 
+/// What the Paragraph dialog opens with (#1426): each setting the paragraphs agree on and author themselves; `None`
+/// where they differ or inherit (the box stays blank and the setting is left as it is). Points, except
+/// `line_multiple`, a multiple of single spacing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParagraphShown {
+    pub before_pt: Option<f64>,
+    pub after_pt: Option<f64>,
+    pub line_exact_pt: Option<f64>,
+    pub line_multiple: Option<f64>,
+    pub indent_pt: Option<f64>,
+    pub first_line_pt: Option<f64>,
+}
+
+impl ParagraphShown {
+    /// Keep only what `other` agrees on (for several selected shapes).
+    pub fn agree(self, other: Self) -> Self {
+        let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) if (a - b).abs() < 1e-9 => Some(a),
+            _ => None,
+        };
+        Self {
+            before_pt: same(self.before_pt, other.before_pt),
+            after_pt: same(self.after_pt, other.after_pt),
+            line_exact_pt: same(self.line_exact_pt, other.line_exact_pt),
+            line_multiple: same(self.line_multiple, other.line_multiple),
+            indent_pt: same(self.indent_pt, other.indent_pt),
+            first_line_pt: same(self.first_line_pt, other.first_line_pt),
+        }
+    }
+}
+
+/// The Paragraph dialog's starting values for `el`: paragraphs `from..=to` when `paragraphs` is given (the ones the
+/// caret or selection touches), else every paragraph. `None` when the range is not in the text.
+pub fn shared_paragraph(
+    el: &EditableElement,
+    paragraphs: Option<(u32, u32)>,
+) -> Option<ParagraphShown> {
+    let segments = &el.text_segments;
+    let runs = content_runs(segments);
+    let (lo, hi) = match paragraphs {
+        Some((from, to)) => (from as usize, to as usize),
+        None => (0, runs.len().checked_sub(1)?),
+    };
+    let carriers: Vec<Option<&TextSegmentSnap>> = runs
+        .get(lo..=hi)?
+        .iter()
+        .map(|para| paragraph_carrier(segments, para).map(|i| &segments[i]))
+        .collect();
+    let agreed = |f: &dyn Fn(&TextSegmentSnap) -> Option<f64>| {
+        let first = f(carriers.first()?.as_ref()?)?;
+        carriers
+            .iter()
+            .all(|c| c.and_then(f).is_some_and(|v| (v - first).abs() < 1e-9))
+            .then_some(first)
+    };
+    let pt = |v: i32| f64::from(v) / 100.0;
+    let emu_pt = |v: i64| v as f64 / 12_700.0;
+    Some(ParagraphShown {
+        before_pt: agreed(&|s| s.para_space.before.map(pt)),
+        after_pt: agreed(&|s| s.para_space.after.map(pt)),
+        line_exact_pt: agreed(&|s| s.para_space.line_exact.map(pt)),
+        line_multiple: agreed(&|s| {
+            s.line_spacing_pct
+                .map(|v| f64::from(v) / f64::from(LINE_SINGLE_PCT))
+        }),
+        indent_pt: agreed(&|s| s.indent_left_emu.map(emu_pt)),
+        first_line_pt: agreed(&|s| s.para_space.first_line.map(emu_pt)),
+    })
+}
+
 /// The Paragraph dialog (#1426): what to change; `None` leaves that setting as it is.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ParagraphChange {

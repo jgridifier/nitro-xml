@@ -2,12 +2,47 @@
 // PowerPoint's Paragraph dialog (Line Spacing > Line Spacing Options…, #1426): spacing before and after in points,
 // line spacing as a multiple or exactly in points, and indentation before text with a first-line or hanging indent in
 // inches. A blank box leaves that setting as it is. It only builds `home.paragraph=<key>:<value>;…`; the engine
-// validates the values and owns the refusal text, which stays in the dialog.
+// validates the values and owns the refusal text, which stays in the dialog. It opens with the values the paragraphs
+// share (the chrome's data-ppb/ppa/ppx/ppm/ppi/ppf, in points) and sends only what was changed.
 
 const row = (label, html) => `<label>${label}${html}</label>`;
 const num = (k, step, min) => `<input type="number" step="${step}"${min == null ? "" : ` min="${min}"`} data-k="${k}" data-testid="paragraph-${k}" autocomplete="off">`;
 
-export function openParagraphDialog(root, apply, opener) {
+/** Set the boxes from the chrome's paragraph values (points; blank where the paragraphs differ or inherit). */
+function prefill(el, ch) {
+  const d = ch?.querySelector("[data-ppb]")?.dataset;
+  if (!d) return;
+  const set = (k, val) => {
+    if (val !== "" && val != null) el.querySelector(`[data-k="${k}"]`).value = val;
+  };
+  const inch = (pt) => String(Math.round((Number(pt) / 72) * 100) / 100);
+  set("before", d.ppb);
+  set("after", d.ppa);
+  if (d.ppx) {
+    set("line", "exact");
+    set("at", d.ppx);
+  } else if (d.ppm) {
+    if (["1", "1.5", "2"].includes(d.ppm)) set("line", d.ppm);
+    else {
+      set("line", "multiple");
+      set("at", d.ppm);
+    }
+  }
+  if (d.ppi) set("indent", inch(d.ppi));
+  if (d.ppf) {
+    const f = Number(d.ppf);
+    if (f === 0) set("special", "none");
+    else {
+      set("special", f < 0 ? "hanging" : "first");
+      set("by", inch(Math.abs(f)));
+    }
+  }
+}
+
+/**
+ * @param {Element} [ch] the chrome element whose data-pp* attributes hold the paragraphs' current values
+ */
+export function openParagraphDialog(root, apply, opener, ch) {
   root.querySelector(".cfd")?.remove();
   const el = document.createElement("div");
   el.className = "cfd";
@@ -28,6 +63,10 @@ export function openParagraphDialog(root, apply, opener) {
   <div class="cfd-a"><button type="button" data-a="ok" data-testid="paragraph-ok">OK</button><button type="button" data-a="cancel" data-testid="paragraph-cancel">Cancel</button></div></div>`;
   root.appendChild(el);
   const v = (k) => el.querySelector(`[data-k="${k}"]`).value.trim();
+  prefill(el, ch);
+  const start = {};
+  for (const k of ["before", "after", "line", "at", "indent", "special", "by"]) start[k] = v(k);
+  const changed = (...ks) => ks.some((k) => v(k) !== start[k]);
   const err = el.querySelector("[data-e]");
   const close = () => {
     el.remove();
@@ -36,17 +75,21 @@ export function openParagraphDialog(root, apply, opener) {
   /** The command id for what was filled in; `null` when nothing was. Inches become points (72 to the inch). */
   const build = () => {
     const parts = [];
-    if (v("before")) parts.push("before:" + v("before"));
-    if (v("after")) parts.push("after:" + v("after"));
+    if (v("before") && changed("before")) parts.push("before:" + v("before"));
+    if (v("after") && changed("after")) parts.push("after:" + v("after"));
     const line = v("line");
-    if (line === "exact") parts.push("exact:" + v("at"));
-    else if (line === "multiple") parts.push("multiple:" + v("at"));
-    else if (line) parts.push("multiple:" + line);
+    if (changed("line", "at")) {
+      if (line === "exact") parts.push("exact:" + v("at"));
+      else if (line === "multiple") parts.push("multiple:" + v("at"));
+      else if (line) parts.push("multiple:" + line);
+    }
     const pt = (inch) => String(Math.round(Number(inch) * 72 * 100) / 100);
-    if (v("indent")) parts.push("indent:" + pt(v("indent")));
+    if (v("indent") && changed("indent")) parts.push("indent:" + pt(v("indent")));
     const special = v("special");
-    if (special === "none") parts.push("first:0");
-    else if (special && v("by")) parts.push("first:" + (special === "hanging" ? "-" : "") + pt(v("by")));
+    if (changed("special", "by")) {
+      if (special === "none") parts.push("first:0");
+      else if (special && v("by")) parts.push("first:" + (special === "hanging" ? "-" : "") + pt(v("by")));
+    }
     return parts.length ? "home.paragraph=" + parts.join(";") : null;
   };
   const ok = async () => {

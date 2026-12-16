@@ -1816,6 +1816,10 @@ mod tests {
             xml.contains("<mc:Fallback>"),
             "the fallback transition must stay: {xml}"
         );
+        // Catches: `Requires="p14"` written with no `xmlns:p14` in scope (PowerPoint reports the slide as corrupt).
+        let choice = &xml[xml.find("<mc:Choice").expect("choice")..];
+        let tag = &choice[..choice.find('>').expect("tag end")];
+        assert!(tag.contains("xmlns:p14="), "{tag}");
     }
 
     #[test]

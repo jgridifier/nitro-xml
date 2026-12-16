@@ -2945,6 +2945,20 @@ fn write_el(el: &Element, out: &mut String, is_root: bool, scope: &mut Vec<Strin
         .iter()
         .map(|attr| prefix(attr.ns.as_deref(), scope, &mut decls))
         .collect();
+    // Markup compatibility names namespaces by prefix inside attribute values (`mc:Choice Requires="p14"`,
+    // `mc:Ignorable="p14 v"`): each must be declared where it is named, or PowerPoint reports the part as corrupt.
+    for attr in &el.attrs {
+        let named =
+            (el.ns.as_deref() == Some(ns::MC) && attr.local == "Requires" && attr.ns.is_none())
+                || (attr.ns.as_deref() == Some(ns::MC) && attr.local == "Ignorable");
+        if named {
+            for p in attr.value.split_whitespace() {
+                if let Some(uri) = known_prefix_uri(p) {
+                    prefix(Some(uri), scope, &mut decls);
+                }
+            }
+        }
+    }
     out.push_str(&decls);
     for (attr, apfx) in el.attrs.iter().zip(&attr_prefixes) {
         if attr.local.starts_with("xmlns") {
@@ -3023,6 +3037,23 @@ fn prefix(uri: Option<&str>, scope: &mut Vec<String>, decls: &mut String) -> Str
         scope.push(name.clone());
     }
     format!("{name}:")
+}
+
+/// The namespace `prefix` stands for in [`prefix`]'s table, for the prefixes markup compatibility names by value.
+fn known_prefix_uri(prefix: &str) -> Option<&'static str> {
+    Some(match prefix {
+        "a16" => "http://schemas.microsoft.com/office/drawing/2014/main",
+        "a14" => "http://schemas.microsoft.com/office/drawing/2010/main",
+        "a15" => "http://schemas.microsoft.com/office/drawing/2012/main",
+        "p14" => "http://schemas.microsoft.com/office/powerpoint/2010/main",
+        "p15" => "http://schemas.microsoft.com/office/powerpoint/2012/main",
+        "p153" => "http://schemas.microsoft.com/office/powerpoint/2015/main",
+        "p1710" => "http://schemas.microsoft.com/office/powerpoint/2017/10/main",
+        "ask" => "http://schemas.microsoft.com/office/drawing/2018/sketchyshapes",
+        "v" => "urn:schemas-microsoft-com:vml",
+        "o" => "urn:schemas-microsoft-com:office:office",
+        _ => return None,
+    })
 }
 
 fn push_escaped(text: &str, out: &mut String, attr: bool) {

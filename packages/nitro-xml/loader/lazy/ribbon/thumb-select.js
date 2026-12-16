@@ -11,6 +11,8 @@ const MULTI = {
   "home.delete-slide": "home.delete-slides",
   "insert.duplicate-slide": "insert.duplicate-slides",
   "home.hide-slide": "home.hide-slides",
+  "home.cut-slide": "home.cut-slides",
+  "home.copy-slide": "home.copy-slides",
 };
 
 /**
@@ -126,7 +128,8 @@ export function attachThumbSelect({ pl, run }) {
       const multi = MULTI[id];
       if (!multi || !slides.length) return null;
       const first = slides[0];
-      if (id === "home.delete-slide") return run(multi, slides, {}, first, null);
+      if (id === "home.delete-slide" || id === "home.cut-slide") return run(multi, slides, {}, Math.min(first, buttons().length - slides.length - 1), null);
+      if (id === "home.copy-slide") return run(multi, slides, {}, currentSlide(), slides);
       if (id === "insert.duplicate-slide") {
         const copies = slides.map((s, j) => s + j + 1);
         return run(multi, slides, {}, copies[0], copies);

@@ -286,8 +286,9 @@ try {
 	const rows = () => page.evaluate(() => [...document.querySelectorAll('.nx-cx [role=menuitem]')].map((r) => ({ name: r.textContent, key: r.dataset.k || '', off: r.getAttribute('aria-disabled') === 'true' })));
 	await menu(1);
 	const listed = await rows();
-	check(JSON.stringify(listed.map((r) => [r.name, r.key])) === JSON.stringify([['New Slide', 'Ctrl+M'], ['Duplicate Slide', 'Ctrl+D'], ['Delete Slide', 'Del'], ['Layout', '']]), `menu rows: ${JSON.stringify(listed)}`);
-	check(listed.every((r) => !r.off), 'a menu row is disabled on a four-slide-plus deck');
+	check(JSON.stringify(listed.map((r) => [r.name, r.key])) === JSON.stringify([['Cut', 'Ctrl+X'], ['Copy', 'Ctrl+C'], ['Paste', 'Ctrl+V'], ['New Slide', 'Ctrl+M'], ['Duplicate Slide', 'Ctrl+D'], ['Delete Slide', 'Del'], ['Layout', '']]), `menu rows: ${JSON.stringify(listed)}`);
+	// Paste stays off until a slide is copied (as in PowerPoint); every other row works on a four-slide-plus deck.
+	check(listed.every((r) => r.off === (r.name === 'Paste')), `a menu row is disabled on a four-slide-plus deck, or Paste is on with nothing copied: ${JSON.stringify(listed)}`);
 	await shot('rail-menu.png');
 	await page.getByRole('menuitem', { name: 'New Slide' }).click();
 	await step('New Slide row', page.waitForFunction((n) => window.__r.n() === n + 1, n0, WAIT));

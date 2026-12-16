@@ -731,6 +731,13 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.move-slides-to", "Move Slides To", None, true),
     pptx_cmd!("home.delete-slides", "Delete Slides", None, true),
     pptx_cmd!("home.hide-slides", "Hide Slides", None, true),
+    // The slide clipboard (#1422): Copy keeps the slides as they are now, Cut also removes them (one undo step), Paste
+    // inserts the kept copies after the current slide (or at `at`) as one undo step, as often as asked.
+    pptx_cmd!("home.copy-slide", "Copy Slide", None, false),
+    pptx_cmd!("home.copy-slides", "Copy Slides", None, false),
+    pptx_cmd!("home.cut-slide", "Cut Slide", None, true),
+    pptx_cmd!("home.cut-slides", "Cut Slides", None, true),
+    pptx_cmd!("home.paste-slides", "Paste Slides", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -744,6 +751,8 @@ pub struct PptxCommandSurface {
     align_to_slide: bool,
     /// The character format a caret with no word under it holds for the next typed text.
     pending_run_format: Option<PendingRunFormat>,
+    /// Slides kept by Copy Slide / Cut Slide for Paste Slides (#1422), in deck order.
+    slide_clip: Vec<crate::edit::host::EditableSlide>,
 }
 
 impl PptxCommandSurface {
@@ -808,6 +817,7 @@ impl PptxCommandSurface {
             canvas: None,
             align_to_slide: false,
             pending_run_format: None,
+            slide_clip: Vec::new(),
         };
         if read_only {
             surface.set_read_only(true);
@@ -825,6 +835,11 @@ impl PptxCommandSurface {
 
     pub fn align_to_slide(&self) -> bool {
         self.align_to_slide
+    }
+
+    /// How many slides Copy Slide / Cut Slide kept for Paste Slides (0: Paste Slides has nothing to insert).
+    pub fn slide_clip_len(&self) -> usize {
+        self.slide_clip.len()
     }
 
     pub fn label(&self, id: &str) -> Option<&str> {
@@ -1869,6 +1884,77 @@ impl PptxCommandSurface {
                 )?;
                 let last = (session.host.slides.len() as u32).saturating_sub(1);
                 selection.set_slide(slides[0].min(last));
+                Ok(())
+            }
+            "home.copy-slide" | "home.copy-slides" | "home.cut-slide" | "home.cut-slides" => {
+                let len = session.host.slides.len() as u32;
+                let slides = if id.ends_with("-slides") {
+                    slide_list_arg(id, args, len)?
+                } else {
+                    vec![selection.slide_index.min(len.saturating_sub(1))]
+                };
+                let clip = slides
+                    .iter()
+                    .map(|&i| session.host.clip_slide(i))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|message| EditError::Other { message })?;
+                if id.starts_with("home.cut-") {
+                    if slides.len() as u32 == len {
+                        return Err(EditError::refused(
+                            "cut_every_slide",
+                            format!("{id}: a deck keeps at least one slide, so every slide cannot be cut"),
+                        ));
+                    }
+                    session.run(
+                        id,
+                        ChangeKind::Structure,
+                        vec![EditScope::Workbook],
+                        |host| -> Result<(), EditError> {
+                            // Highest first, so an index still names the slide it did before the ones above went.
+                            for &index in slides.iter().rev() {
+                                host.delete_slide(index)
+                                    .map_err(|e| EditError::Other { message: e })?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    let last = (session.host.slides.len() as u32).saturating_sub(1);
+                    selection.set_slide(slides[0].min(last));
+                }
+                self.slide_clip = clip;
+                Ok(())
+            }
+            "home.paste-slides" => {
+                if self.slide_clip.is_empty() {
+                    return Err(EditError::refused(
+                        "slide_clipboard_empty",
+                        "home.paste-slides: copy or cut a slide first",
+                    ));
+                }
+                let len = session.host.slides.len() as u32;
+                let at = match args.get("at") {
+                    None | Some(Value::Null) => selection.slide_index.saturating_add(1).min(len),
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|&n| n <= len)
+                        .ok_or_else(|| EditError::Other {
+                            message: format!(
+                                "home.paste-slides: `at` must be a slide index from 0 to {len}"
+                            ),
+                        })?,
+                };
+                let clip = self.slide_clip.clone();
+                session.run(
+                    id,
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<Vec<u32>, EditError> {
+                        host.paste_slides(&clip, at)
+                            .map_err(|e| EditError::Other { message: e })
+                    },
+                )?;
+                selection.set_slide(at);
                 Ok(())
             }
             "insert.duplicate-slides" => {

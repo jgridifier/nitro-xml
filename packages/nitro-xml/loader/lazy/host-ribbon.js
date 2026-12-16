@@ -403,6 +403,23 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
+      if (id === "picture.change" && el.localName === "nitro-pptx") {
+        // Change Picture (#1424): the picked file replaces the selected picture, as one undo step.
+        const loaded = import("./pptx-picture.js");
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.addEventListener("change", () => {
+          const file = input.files[0];
+          if (!file) return executed();
+          loaded.then((m) => m.changeImageFile(el, file)).catch((err) => el._emitError(err)).then(executed);
+        });
+        input.addEventListener("cancel", executed);
+        el._pickInput = input;
+        input.click();
+        return {};
+      }
       if (id === "insert.picture" && el.localName === "nitro-pptx") {
         // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
         // The picker opens synchronously, inside the click's user gesture (Safari ignores a file input clicked after an await); the insert code loads in parallel.

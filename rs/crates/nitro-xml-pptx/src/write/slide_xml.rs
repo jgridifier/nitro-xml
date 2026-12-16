@@ -115,6 +115,7 @@ fn rewrite_document(
                     ensure_own_xfrm(&mut shape);
                 }
                 apply_element(&mut shape, el)?;
+                retarget_blip(&mut shape, el, pic_rels);
             }
             nodes.push(shape);
             order.push(nodes.len() - 1);
@@ -135,6 +136,7 @@ fn rewrite_document(
                         let mut shape = nodes[idx].clone();
                         ensure_own_xfrm(&mut shape);
                         apply_element(&mut shape, el)?;
+                        retarget_blip(&mut shape, el, pic_rels);
                         nodes.push(shape);
                         order.push(nodes.len() - 1);
                         continue;
@@ -150,6 +152,7 @@ fn rewrite_document(
                 continue;
             };
             apply_element(&mut nodes[idx], el)?;
+            retarget_blip(&mut nodes[idx], el, pic_rels);
             order.push(idx);
             continue;
         }
@@ -163,6 +166,7 @@ fn rewrite_document(
                 ));
             }
             apply_element(&mut nodes[idx], el)?;
+            retarget_blip(&mut nodes[idx], el, pic_rels);
             order.push(idx);
             continue;
         }
@@ -490,8 +494,95 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
     apply_body_props(shape, el)?;
+    apply_crop(shape, el);
+    apply_alt_text(shape, el);
     apply_table(shape, el)?;
     Ok(())
+}
+
+/// Thousandths of a percent, as `a:srcRect` counts.
+fn crop_units(v: f64) -> i64 {
+    (v * 100_000.0).round() as i64
+}
+
+/// A picture's crop (#1424) as `p:blipFill/a:srcRect`, written only when an edit changed it. A side with no crop has no
+/// attribute; no crop at all leaves an empty `a:srcRect`, as PowerPoint writes it.
+fn apply_crop(shape: &mut Element, el: &EditableElement) {
+    let units = |c: Option<[f64; 4]>| c.unwrap_or_default().map(crop_units);
+    if units(el.crop) == units(el.orig_crop) || shape.local != "pic" {
+        return;
+    }
+    let Some(fill) = child_mut(shape, "blipFill", ns::P) else {
+        return;
+    };
+    if child_index(fill, "srcRect", ns::A).is_none() {
+        let at = child_index(fill, "blip", ns::A).map_or(0, |i| i + 1);
+        fill.children
+            .insert(at, Node::Element(elem(ns::A, "srcRect")));
+    }
+    let Some(rect) = child_mut(fill, "srcRect", ns::A) else {
+        return;
+    };
+    for (name, v) in ["l", "t", "r", "b"].into_iter().zip(units(el.crop)) {
+        if v == 0 {
+            remove_attr(rect, name);
+        } else {
+            set_attr(rect, name, &v.to_string());
+        }
+    }
+}
+
+/// Alt Text (#1424) as `p:cNvPr/@descr`, written only when an edit changed it; empty text removes it.
+fn apply_alt_text(shape: &mut Element, el: &EditableElement) {
+    let Some(text) = el.alt_text.as_deref() else {
+        return;
+    };
+    if el.alt_text == el.orig_alt_text {
+        return;
+    }
+    let nv = match shape.local.as_str() {
+        "sp" => "nvSpPr",
+        "pic" => "nvPicPr",
+        "cxnSp" => "nvCxnSpPr",
+        "graphicFrame" => "nvGraphicFramePr",
+        "grpSp" => "nvGrpSpPr",
+        _ => return,
+    };
+    let Some(c_nv) = child_mut(shape, nv, ns::P).and_then(|n| child_mut(n, "cNvPr", ns::P)) else {
+        return;
+    };
+    if text.is_empty() {
+        remove_attr(c_nv, "descr");
+    } else {
+        set_attr(c_nv, "descr", text);
+    }
+}
+
+/// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
+/// image's relationship.
+fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<String, String>) {
+    if el.image.is_none() || shape.local != "pic" {
+        return;
+    }
+    let Some(rel) = pic_rels.get(&el.id) else {
+        return;
+    };
+    let Some(blip) = child_mut(shape, "blipFill", ns::P).and_then(|f| child_mut(f, "blip", ns::A))
+    else {
+        return;
+    };
+    match blip
+        .attrs
+        .iter_mut()
+        .find(|a| a.local == "embed" && a.ns.as_deref() == Some(ns::R))
+    {
+        Some(a) => a.value = rel.clone(),
+        None => blip.attrs.push(Attr {
+            ns: Some(ns::R.into()),
+            local: "embed".to_owned(),
+            value: rel.clone(),
+        }),
+    }
 }
 
 /// Write the `a:bodyPr` settings an edit changed (#1423): Align Text (`@anchor`), Text Direction (`@vert`), Wrap text in
@@ -1893,6 +1984,8 @@ fn without_baseline(el: &EditableElement) -> EditableElement {
     fresh.orig_stored_text = None;
     fresh.orig_text_style = None;
     fresh.orig_body = Default::default();
+    fresh.orig_crop = None;
+    fresh.orig_alt_text = None;
     fresh
 }
 

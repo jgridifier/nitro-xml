@@ -250,7 +250,7 @@ fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
 /// typed in the id (`2 in`, `5 cm`, `45`), and `format.height-step=<inches>` / `format.width-step=<inches>` a signed step.
 /// The engine reads and refuses the text; nothing is guessed here. The text box menus (#1423) carry their pick the same
 /// way: `home.align-text=middle`, `home.text-direction=rotate-90`, `format.autofit=shrink-text`, `format.wrap-text=off`,
-/// `format.text-margins=narrow`.
+/// `format.text-margins=narrow`. Picture Format (#1424): `picture.crop-aspect=16:9`, `format.alt-text=<text>`.
 fn format_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
@@ -264,6 +264,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.autofit",
         "format.wrap-text",
         "format.text-margins",
+        "picture.crop-aspect",
+        "format.alt-text",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -2629,6 +2631,26 @@ impl PptxState {
             RibbonItem {
                 id: "format.text-margins",
                 label: "Text Box Margins",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.change",
+                label: "Change Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.crop-aspect",
+                label: "Crop to Aspect Ratio",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.reset",
+                label: "Reset Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.alt-text",
+                label: "Alt Text",
                 enabled: true,
             },
             RibbonItem {

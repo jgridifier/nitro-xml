@@ -369,6 +369,19 @@ pub struct EditableElement {
     /// `body` as parsed from the package. Save rewrites only the `a:bodyPr` attributes that differ from it.
     #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
     pub orig_body: TextBodyProps,
+    /// A picture's crop (`p:blipFill/a:srcRect`): left, top, right and bottom as fractions of the image (0.25 is 25%).
+    /// `None` is no crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
+    /// `crop` as parsed from the package. Save rewrites `a:srcRect` only when `crop` differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_crop: Option<[f64; 4]>,
+    /// Alt Text (`p:cNvPr/@descr`) as edited; `Some("")` removes it. Save writes it only when it differs from
+    /// `orig_alt_text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_alt_text: Option<String>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -460,6 +473,10 @@ impl EditableElement {
             orig_text_style: None,
             body: TextBodyProps::default(),
             orig_body: TextBodyProps::default(),
+            crop: None,
+            orig_crop: None,
+            alt_text: None,
+            orig_alt_text: None,
             table: None,
             table_authored: false,
             image: None,
@@ -796,11 +813,25 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_text_style: text_style_orig,
         body: editor.map(|e| e.body.clone()).unwrap_or_default(),
         orig_body: editor.map(|e| e.body.clone()).unwrap_or_default(),
+        crop: picture_crop(el),
+        orig_crop: picture_crop(el),
+        alt_text: el.alt_text.clone(),
+        orig_alt_text: el.alt_text.clone(),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image: None,
         para_src: Vec::new(),
     }
+}
+
+/// A loaded picture's `a:srcRect` crop as fractions, `None` when it has none.
+fn picture_crop(el: &DumpElement) -> Option<[f64; 4]> {
+    if el.type_ != "picture" {
+        return None;
+    }
+    let fit = el.image_fit?;
+    let crop = [fit[0], fit[1], fit[2], fit[3]];
+    crop.iter().any(|v| *v != 0.0).then_some(crop)
 }
 
 fn project_element(el: &EditableElement) -> Value {
@@ -1237,6 +1268,125 @@ impl PptxHost {
                 bytes: bytes.to_vec(),
             });
             slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Crop a picture (#1424): `crop` is left, top, right and bottom as fractions of the whole image. The box follows
+    /// the visible part, as PowerPoint's crop handles do: the image keeps its scale and place on the slide, so cropping
+    /// the left 25% moves the box's left edge in by a quarter of the image's width.
+    pub fn set_picture_crop(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        crop: [f64; 4],
+    ) -> Result<(), String> {
+        let [l, t, r, b] = crop;
+        if crop.iter().any(|v| !v.is_finite() || *v < 0.0) || l + r > 0.99 || t + b > 0.99 {
+            return Err(
+                "crop: each side is 0% or more and at least 1% of the image stays visible each way"
+                    .to_owned(),
+            );
+        }
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("crop: {element_id} is not a picture"));
+            }
+            let [ol, ot, or, ob] = el.crop.unwrap_or_default();
+            let full_w = el.width / (1.0 - ol - or);
+            let full_h = el.height / (1.0 - ot - ob);
+            let full_x = el.x - ol * full_w;
+            let full_y = el.y - ot * full_h;
+            let rotation = el.rotation;
+            el.set_box(
+                full_x + l * full_w,
+                full_y + t * full_h,
+                full_w * (1.0 - l - r),
+                full_h * (1.0 - t - b),
+                rotation,
+            );
+            el.crop = crop.iter().any(|v| *v != 0.0).then_some(crop);
+        }
+        self.touch(slide_index)
+    }
+
+    /// The whole image's box of a picture (its crop undone), `(x, y, width, height)` in slide pixels.
+    pub fn picture_frame(
+        &self,
+        slide_index: u32,
+        element_id: &str,
+    ) -> Result<(f64, f64, f64, f64), String> {
+        let el = self
+            .slide(slide_index)?
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        let [l, t, r, b] = el.crop.unwrap_or_default();
+        let w = el.width / (1.0 - l - r);
+        let h = el.height / (1.0 - t - b);
+        Ok((el.x - l * w, el.y - t * h, w, h))
+    }
+
+    /// Change Picture (#1424): the picture shows `bytes` instead, fitted inside its current box at the new image's
+    /// proportions and centred there. The crop, which was for the old image, is cleared; position, outline, effects and
+    /// Alt Text stay.
+    pub fn change_picture(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("change picture: {element_id} is not a picture"));
+            }
+            let (nw, nh) = (f64::from(info.width.max(1)), f64::from(info.height.max(1)));
+            let scale = (el.width / nw).min(el.height / nh);
+            let (w, h) = (nw * scale, nh * scale);
+            let (x, y) = (el.x + (el.width - w) / 2.0, el.y + (el.height - h) / 2.0);
+            let rotation = el.rotation;
+            el.set_box(x, y, w, h, rotation);
+            el.crop = None;
+            el.image = Some(super::picture::PictureData {
+                format: info.format,
+                bytes: bytes.to_vec(),
+            });
+        }
+        self.touch(slide_index)
+    }
+
+    /// Alt Text (#1424) on each of `ids`: `p:cNvPr/@descr`, the text a screen reader reads. Empty text removes it.
+    pub fn set_alt_text(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        text: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.alt_text = Some(text.to_owned());
+            }
         }
         self.touch(slide_index)
     }

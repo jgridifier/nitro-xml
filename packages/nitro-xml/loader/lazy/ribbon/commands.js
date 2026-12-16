@@ -1073,6 +1073,29 @@ const TEXT_BOX_MENU = [
   it("format.text-margins=none", "narrowMargins", "No Margins", "Text box margins: none"),
 ];
 /**
+ * Picture Format (#1424): Crop to an aspect ratio trims the whole image equally from both sides (`a:srcRect`), keeping
+ * its scale; exact sides in percent go through `picture.crop` with `left`/`top`/`right`/`bottom` from code. Reset Picture
+ * removes the crop and brings the whole image back.
+ */
+const CROP_MENU = [
+  ["1:1", "Square 1:1"],
+  ["4:3", "Landscape 4:3"],
+  ["3:2", "Landscape 3:2"],
+  ["16:9", "Landscape 16:9"],
+  ["3:4", "Portrait 3:4"],
+  ["2:3", "Portrait 2:3"],
+  ["9:16", "Portrait 9:16"],
+].map(([v, l]) => it("picture.crop-aspect=" + v, "crop", l, "Crop to aspect ratio " + v));
+const PICTURE_GROUP = {
+  g: "Picture",
+  big: [
+    it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
+    { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
+    it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop"),
+    { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" },
+  ],
+};
+/**
  * PowerPoint's Shape Format tab, for what the engine does: Arrange (z-order, Group, Align, Rotate) and Size (Height,
  * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
  * Table Layout). Typed sizes act on every selected shape as one undo step.
@@ -1115,6 +1138,7 @@ const PPTX_SHAPE_FORMAT = [
     g: "Text",
     big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
   },
+  PICTURE_GROUP,
   {
     // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
     g: "Size",

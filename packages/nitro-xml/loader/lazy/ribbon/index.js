@@ -751,12 +751,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false, true);
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
-      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener), fail);
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg), fail);
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
+      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));

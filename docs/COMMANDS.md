@@ -27,6 +27,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |
+| format.alt-text | Alt Text | — | no |
 | format.autofit | AutoFit Text | — | no |
 | format.height | Shape Height | — | no |
 | format.height-step | Step Shape Height | — | no |
@@ -98,6 +99,10 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.slide | New Slide | — | no |
 | insert.table | Table | — | no |
 | insert.text-box | Text Box | — | no |
+| picture.change | Change Picture | — | no |
+| picture.crop | Crop | — | no |
+| picture.crop-aspect | Crop to Aspect Ratio | — | no |
+| picture.reset | Reset Picture | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |

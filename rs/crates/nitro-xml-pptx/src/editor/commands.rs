@@ -281,9 +281,11 @@ fn text_body_change(
                 "eavert" => "eaVert",
                 "mongolianvert" => "mongolianVert",
                 "wordartvertrtl" => "wordArtVertRtl",
-                other => return Err(bad(format!(
+                other => {
+                    return Err(bad(format!(
                     "text direction is horizontal, rotate-90, rotate-270 or stacked, not {other}"
-                ))),
+                )))
+                }
             }
             .to_owned(),
         ),
@@ -638,7 +640,107 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.autofit",
     "format.wrap-text",
     "format.text-margins",
+    "picture.change",
+    "picture.crop",
+    "picture.crop-aspect",
+    "picture.reset",
+    "format.alt-text",
 ];
+
+/// Picture Format commands (#1424): enabled only when a picture is among the selected shapes.
+const PICTURE_COMMANDS: &[&str] = &[
+    "picture.change",
+    "picture.crop",
+    "picture.crop-aspect",
+    "picture.reset",
+];
+
+/// The selected pictures, in selection order; refused when none is a picture.
+fn picture_targets(
+    session: &EditSession<PptxHost, EditHistory>,
+    selection: &SelectionState,
+    id: &str,
+) -> Result<Vec<String>, EditError> {
+    let slide = session
+        .host
+        .slide(selection.slide_index)
+        .map_err(|message| EditError::Other { message })?;
+    let ids: Vec<String> = selection
+        .element_ids
+        .iter()
+        .filter(|sid| {
+            slide
+                .elements
+                .iter()
+                .any(|e| e.id == **sid && e.type_ == "picture")
+        })
+        .cloned()
+        .collect();
+    if ids.is_empty() {
+        return Err(EditError::refused(
+            "not_a_picture",
+            format!("{id}: select a picture first"),
+        ));
+    }
+    Ok(ids)
+}
+
+/// `picture.crop` sides in percent of the whole image (`left`, `top`, `right`, `bottom`); a side not given keeps
+/// its current crop.
+fn crop_arg(args: &Value, current: [f64; 4]) -> Result<[f64; 4], EditError> {
+    if !["left", "top", "right", "bottom"]
+        .iter()
+        .any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+    {
+        return Err(EditError::refused(
+            "crop_invalid",
+            "picture.crop needs at least one of `left`, `top`, `right`, `bottom` (percent of the image)",
+        ));
+    }
+    let mut out = current;
+    for (i, key) in ["left", "top", "right", "bottom"].iter().enumerate() {
+        match args.get(*key) {
+            None | Some(Value::Null) => {}
+            Some(v) => {
+                let pct = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    EditError::refused(
+                        "crop_invalid",
+                        format!("picture.crop `{key}` must be a number of percent"),
+                    )
+                })?;
+                out[i] = pct / 100.0;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `picture.crop-aspect` `W:H` (e.g. `16:9`, `1:1`): the centred crop of the whole image at that shape.
+fn aspect_crop(value: &str, frame_w: f64, frame_h: f64) -> Result<[f64; 4], EditError> {
+    let bad = || {
+        EditError::refused(
+            "crop_invalid",
+            format!("picture.crop-aspect takes a shape like 16:9 or 1:1, not {value:?}"),
+        )
+    };
+    let (w, h) = value.split_once(':').ok_or_else(bad)?;
+    let (w, h): (f64, f64) = (
+        w.trim().parse().map_err(|_| bad())?,
+        h.trim().parse().map_err(|_| bad())?,
+    );
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(bad());
+    }
+    let want = w / h;
+    let have = frame_w / frame_h;
+    Ok(if have > want {
+        let side = (1.0 - want / have) / 2.0;
+        [side, 0.0, side, 0.0]
+    } else {
+        let side = (1.0 - have / want) / 2.0;
+        [0.0, side, 0.0, side]
+    })
+}
 
 /// What a command asks of each shape it is applied to. A shape that cannot take it is skipped when several are
 /// selected, and the command is refused when none of them can.
@@ -768,6 +870,15 @@ pub fn command_applies(
     if ids.is_empty() {
         return false;
     }
+    if PICTURE_COMMANDS.contains(&id) {
+        return session.host.slide(slide).is_ok_and(|s| {
+            ids.iter().any(|sid| {
+                s.elements
+                    .iter()
+                    .any(|e| e.id == *sid && e.type_ == "picture")
+            })
+        });
+    }
     // The Size boxes need a shape that is not a table or a group.
     if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
         return crate::editor::format::format_applies(session, slide, ids);
@@ -896,6 +1007,11 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.autofit", "AutoFit Text", None, true),
     pptx_cmd!("format.wrap-text", "Wrap Text in Shape", None, true),
     pptx_cmd!("format.text-margins", "Text Box Margins", None, true),
+    pptx_cmd!("picture.change", "Change Picture", None, true),
+    pptx_cmd!("picture.crop", "Crop", None, true),
+    pptx_cmd!("picture.crop-aspect", "Crop to Aspect Ratio", None, true),
+    pptx_cmd!("picture.reset", "Reset Picture", None, true),
+    pptx_cmd!("format.alt-text", "Alt Text", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
     pptx_cmd!(
         "arrange.align-to-selection",
@@ -1916,6 +2032,99 @@ impl PptxCommandSurface {
                     },
                 )?;
                 selection.select(std::iter::once(id));
+                Ok(())
+            }
+            "picture.change" => {
+                // `data`: the new image file as base64. Goes to the first selected picture.
+                let target = picture_targets(session, selection, id)?.remove(0);
+                let data = match args.get("data") {
+                    Some(Value::String(data)) => data,
+                    _ => {
+                        return Err(EditError::refused(
+                            "picture_data_missing",
+                            "picture.change needs `data`: the image file as base64",
+                        ))
+                    }
+                };
+                let bytes = crate::edit::picture::decode_base64(data)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                crate::edit::picture::sniff(&bytes)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                let slide = selection.slide_index;
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.change_picture(slide, &target, &bytes)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+                Ok(())
+            }
+            "picture.crop" | "picture.crop-aspect" | "picture.reset" => {
+                let targets = picture_targets(session, selection, id)?;
+                let slide = selection.slide_index;
+                let s = session
+                    .host
+                    .slide(slide)
+                    .map_err(|message| EditError::Other { message })?;
+                let mut crops = Vec::with_capacity(targets.len());
+                for t in &targets {
+                    let Some(el) = s.elements.iter().find(|e| e.id == *t) else {
+                        continue;
+                    };
+                    let crop = match id {
+                        "picture.reset" => [0.0; 4],
+                        "picture.crop" => crop_arg(args, el.crop.unwrap_or_default())?,
+                        _ => {
+                            let value =
+                                args.get("value").and_then(Value::as_str).ok_or_else(|| {
+                                    EditError::refused(
+                                        "crop_invalid",
+                                        "picture.crop-aspect needs `value`, a shape like 16:9",
+                                    )
+                                })?;
+                            let (_, _, fw, fh) = session
+                                .host
+                                .picture_frame(slide, t)
+                                .map_err(|message| EditError::Other { message })?;
+                            aspect_crop(value, fw, fh)?
+                        }
+                    };
+                    let [l, top, r, b] = crop;
+                    if crop.iter().any(|v| *v < 0.0) || l + r > 0.99 || top + b > 0.99 {
+                        return Err(EditError::refused(
+                            "crop_invalid",
+                            format!("{id}: each side is 0% or more and at least 1% of the image stays visible each way"),
+                        ));
+                    }
+                    crops.push(crop);
+                }
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    for (t, crop) in targets.iter().zip(&crops) {
+                        host.set_picture_crop(slide, t, *crop)
+                            .map_err(|message| EditError::Other { message })?;
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            }
+            "format.alt-text" => {
+                // `value` (or `text`): what a screen reader says for the selected shapes; empty removes it.
+                let text = args
+                    .get("value")
+                    .or_else(|| args.get("text"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        EditError::refused(
+                            "alt_text_missing",
+                            "format.alt-text needs `value`: the text",
+                        )
+                    })?
+                    .trim()
+                    .to_owned();
+                let slide = selection.slide_index;
+                let ids = selection.element_ids.clone();
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_alt_text(slide, &ids, &text)
+                        .map_err(|message| EditError::Other { message })
+                })?;
                 Ok(())
             }
             "insert.picture" => {

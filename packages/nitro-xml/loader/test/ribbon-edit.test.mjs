@@ -65,6 +65,11 @@ describe("Office ribbon manifests", () => {
       "format.autofit",
       "format.wrap-text",
       "format.text-margins",
+      // Shape Format > Picture: Change Picture (a new image part), Crop (a:srcRect), Reset Picture and Alt Text (descr).
+      "picture.change",
+      "picture.crop-aspect",
+      "picture.reset",
+      "format.alt-text",
       "file.save",
       "edit.undo",
       "edit.redo",

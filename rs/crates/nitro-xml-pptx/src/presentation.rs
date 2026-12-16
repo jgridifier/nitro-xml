@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use nitro_xml_opc::opc::{rel_types, resolve_part_path, OpcError, Package, Relationship};
-use nitro_xml_opc::xml::{ns, parse_xml_str, Document, Element};
+use nitro_xml_opc::xml::{ns, parse_xml_str, Document, Element, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -447,6 +447,30 @@ pub struct LayoutChoice {
     pub type_: Option<String>,
     /// Every placeholder a slide of this layout shows, in layout order (no date, footer or slide number).
     pub placeholders: Vec<NewSlidePlaceholder>,
+    /// The layout's date, footer and slide number placeholders, which Header & Footer copies onto a slide (#1428).
+    pub decorations: Vec<LayoutDecoration>,
+}
+
+/// A date (`dt`), footer (`ftr`) or slide number (`sldNum`) placeholder of a layout (#1428).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDecoration {
+    /// The layout part, e.g. `ppt/slideLayouts/slideLayout2.xml`.
+    pub part: String,
+    /// `p:ph/@type`: `dt`, `ftr` or `sldNum`.
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idx: Option<String>,
+    /// Place among the layout's top-level `p:spTree` shapes (what a copy of its XML is indexed by).
+    pub shape_index: usize,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The text the layout's shape holds (a field's cached text for a slide number or a date that updates), so a copy
+    /// starts with the runs its XML has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<crate::edit::shapes::TextSegmentSnap>,
 }
 
 /// The deck's layouts and which one each slide opened with.
@@ -977,6 +1001,7 @@ impl<'a> Presentation<'a> {
                         .unwrap_or_else(|| file.trim_end_matches(".xml").to_owned()),
                     type_: layout.type_.clone(),
                     placeholders: self.layout_placeholders_in(layout, master, true),
+                    decorations: self.layout_decorations(layout, master),
                 });
             }
         }
@@ -1001,6 +1026,78 @@ impl<'a> Presentation<'a> {
         master: &SlideMasterInfo,
     ) -> Vec<NewSlidePlaceholder> {
         self.layout_placeholders_in(layout, master, false)
+    }
+
+    /// The date, footer and slide number placeholders of `layout`, with their boxes (the master's when the layout
+    /// gives none) and their place among the layout's shapes (#1428).
+    fn layout_decorations(
+        &self,
+        layout: &SlideMasterLayout,
+        master: &SlideMasterInfo,
+    ) -> Vec<LayoutDecoration> {
+        let Some(sp_tree) = self
+            .layout_xml
+            .get(&layout.path)
+            .and_then(|doc| part_root(&doc.root, "sldLayout"))
+            .and_then(|l| child_local(l, "cSld", ns::P))
+            .and_then(|c| child_local(c, "spTree", ns::P))
+        else {
+            return Vec::new();
+        };
+        const SHAPES: &[&str] = &["sp", "pic", "cxnSp", "graphicFrame", "grpSp", "contentPart"];
+        let mut out = Vec::new();
+        let shapes = sp_tree.children.iter().filter_map(|n| match n {
+            Node::Element(e)
+                if e.ns.as_deref() == Some(ns::P) && SHAPES.contains(&e.local.as_str()) =>
+            {
+                Some(e)
+            }
+            _ => None,
+        });
+        for (shape_index, sp) in shapes.enumerate() {
+            if sp.local != "sp" {
+                continue;
+            }
+            let Some(ph) = child_path(sp, &[("nvSpPr", ns::P), ("nvPr", ns::P)])
+                .and_then(|nv| child_local(nv, "ph", ns::P))
+            else {
+                continue;
+            };
+            let Some(type_) = attr(ph, "type").filter(|t| matches!(*t, "dt" | "ftr" | "sldNum"))
+            else {
+                continue;
+            };
+            let idx = attr(ph, "idx").map(str::to_owned);
+            let geom = layout_placeholder_geom(sp, master, type_, idx.as_deref()).or_else(|| {
+                master
+                    .placeholders
+                    .iter()
+                    .find(|m| m.type_ == type_)
+                    .and_then(|m| match (m.x, m.y, m.width, m.height) {
+                        (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                            Some((x, y, w, h))
+                        }
+                        _ => None,
+                    })
+            });
+            let Some((x, y, width, height)) = geom else {
+                continue;
+            };
+            out.push(LayoutDecoration {
+                part: layout.path.clone(),
+                type_: type_.to_owned(),
+                idx,
+                shape_index,
+                x,
+                y,
+                width,
+                height,
+                segments: child_local(sp, "txBody", ns::P)
+                    .map(|tx| crate::edit::text::parse_editor_text(tx).segments)
+                    .unwrap_or_default(),
+            });
+        }
+        out
     }
 
     /// `all`: every content placeholder (subtitle, picture, chart, ...), not only title and body.

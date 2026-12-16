@@ -91,6 +91,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.ungroup | Ungroup | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
 | insert.duplicate-slides | Duplicate Slides | — | no |
+| insert.header-footer | Header & Footer | — | no |
 | insert.move-slide-down | Move Slide Down | — | no |
 | insert.move-slide-to | Move Slide To | — | no |
 | insert.move-slide-up | Move Slide Up | — | no |

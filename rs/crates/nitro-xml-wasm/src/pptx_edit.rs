@@ -313,6 +313,18 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
     Some(("home.paragraph", Value::Object(args)))
 }
 
+/// `insert.header-footer=<json object>` from the Header & Footer dialog (#1428): the object is the command's args
+/// (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`). Text that is not an object goes to the
+/// engine as `value`, which refuses it.
+fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
+    let value = id.strip_prefix("insert.header-footer=")?;
+    let args = match serde_json::from_str::<Value>(value) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => serde_json::json!({ "value": value }),
+    };
+    Some(("insert.header-footer", args))
+}
+
 impl PptxState {
     /// Parse the slides that turning on editing needs, a few at a time, so that `ensure_edit` finds them parsed
     /// and does not stop a long deck for seconds right after its first paint (#1399). The active slide and its
@@ -576,7 +588,9 @@ impl PptxState {
         // The Shape Format size boxes: `format.height=2 in`.
         let font_args = font_args.or_else(|| format_args(id));
         // The Paragraph dialog: `home.paragraph=before:6;after:12;exact:24;indent:36;first:-18`.
-        let font_args = font_args.or_else(|| paragraph_args(id));
+        let font_args = font_args
+            .or_else(|| paragraph_args(id))
+            .or_else(|| header_footer_args(id));
         // And Split Cells: `tablelayout.split=<columns>x<rows>`.
         let font_args = font_args.or_else(|| split_args(id));
         let (id, mut font_args) = match font_args {
@@ -2803,6 +2817,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "insert.header-footer",
+                label: "Header & Footer",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -3008,6 +3027,27 @@ impl PptxState {
             }
             None => String::new(),
         };
+        // What the Header & Footer dialog opens with for this slide (#1428): date (`auto`, `fixed` with its text),
+        // slide number, footer (with its text).
+        let header_footer = {
+            use nitro_xml_pptx::edit::header_footer::HeaderFooterDate;
+            let hf = host
+                .header_footer_state(self.active as u32)
+                .unwrap_or_default();
+            let (date, date_text) = match &hf.date {
+                Some(HeaderFooterDate::Auto) => ("auto", ""),
+                Some(HeaderFooterDate::Fixed(t)) => ("fixed", t.as_str()),
+                None => ("", ""),
+            };
+            format!(
+                " data-phfd=\"{date}\" data-phfdt=\"{}\" data-phfn=\"{}\" data-phff=\"{}\" data-phfft=\"{}\" data-phftitle=\"{}\"",
+                esc(date_text),
+                if hf.slide_number { "1" } else { "" },
+                if hf.footer.is_some() { "1" } else { "" },
+                esc(hf.footer.as_deref().unwrap_or("")),
+                if host.is_title_slide(self.active as u32) { "1" } else { "" }
+            )
+        };
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -3018,7 +3058,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}{header_footer}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3592,6 +3632,32 @@ mod tests {
             .history
             .done()
             .len()
+    }
+
+    #[test]
+    fn catches_header_footer_dialog_id_not_reaching_the_engine() {
+        // Catches: the Header & Footer dialog's `insert.header-footer=<json>` id not being parsed into the command's
+        // args (or the chrome not reporting the slide's footer back), so Apply does nothing or the dialog opens empty.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state
+            .dispatch_chrome(r#"insert.header-footer={"footer":"Q3 review","slideNumber":true,"date":"off","applyTo":"slide"}"#)
+            .expect("header & footer");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-phff="1" data-phfft="Q3 review""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"data-phfn="1""#));
+        assert!(
+            state.dispatch_chrome("insert.header-footer=nope").is_err(),
+            "text that is not an object is refused, not read as turn everything off"
+        );
+        assert!(state.dispatch_chrome("insert.header-footer").is_err());
     }
 
     #[test]

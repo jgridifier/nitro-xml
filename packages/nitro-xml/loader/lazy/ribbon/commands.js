@@ -1301,7 +1301,10 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Text",
-                big: [{ c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" }],
+                big: [
+                  { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
+                  { c: "insert.header-footer", dlg: "headerfooter", i: "headerFooter", l: "Header & Footer", t: "Header & Footer: date, slide number and footer on this slide or all slides" },
+                ],
               },
             ],
           }

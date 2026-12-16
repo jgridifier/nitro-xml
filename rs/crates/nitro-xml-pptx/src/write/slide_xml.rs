@@ -361,7 +361,8 @@ fn push_fresh(
 }
 
 fn sp_tree_mut(root: &mut Element) -> Option<&mut Element> {
-    let sld = if root.local == "sld" {
+    // A layout's shapes are copied too (Header & Footer, #1428).
+    let sld = if root.local == "sld" || root.local == "sldLayout" {
         root
     } else {
         child_mut(root, "sld", ns::P)?

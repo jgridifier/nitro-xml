@@ -1084,6 +1084,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.text-box", "Text Box", None, true),
     pptx_cmd!("insert.table", "Table", None, true),
     pptx_cmd!("insert.picture", "Picture", None, true),
+    pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
@@ -2293,6 +2294,7 @@ impl PptxCommandSurface {
                 })?;
                 Ok(())
             }
+            "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -3787,6 +3789,148 @@ fn delete_table(
 /// Right after the last, and Delete Rows and Columns delete the table, as they do in PowerPoint when every row or column
 /// is selected. Deleting the only row or column left deletes the table too (PowerPoint has no table without a row).
 /// Each is one undo step, and a refusal changes nothing.
+/// Insert > Header & Footer (#1428) on the current slide (`applyTo` `slide`, the default) or every slide (`all`), as
+/// one undo step. `date`: `auto` (a date that updates), `fixed` (with `dateText`) or `off`; `slideNumber`: on or off;
+/// `footer`: the footer text, or `false` / absent for none; `notOnTitle`: with `all`, title slides show none of them.
+/// Refused with `header_footer_no_placeholder` when no targeted slide's layout has a placeholder for what is asked.
+fn dispatch_header_footer(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::header_footer::{HeaderFooter, HeaderFooterDate};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    if args.get("value").is_some() || args.as_object().is_none_or(|o| o.is_empty()) {
+        return Err(refuse(
+            "header_footer_args",
+            format!("{id}: takes date, dateText, footer, slideNumber, applyTo and notOnTitle"),
+        ));
+    }
+    let date = match args.get("date") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(HeaderFooterDate::Auto),
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("off" | "none" | "") => None,
+            Some("auto") => Some(HeaderFooterDate::Auto),
+            Some("fixed") => {
+                let text = args
+                    .get("dateText")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| {
+                        refuse(
+                            "header_footer_date_text",
+                            format!("{id}: a fixed date needs `dateText`"),
+                        )
+                    })?;
+                Some(HeaderFooterDate::Fixed(text.to_owned()))
+            }
+            _ => {
+                return Err(refuse(
+                    "header_footer_date",
+                    format!("{id}: `date` is auto, fixed or off"),
+                ))
+            }
+        },
+    };
+    let footer = match args.get("footer") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::String(t)) => Some(t.clone()),
+        Some(_) => {
+            return Err(refuse(
+                "header_footer_footer",
+                format!("{id}: `footer` is the footer text, or false for none"),
+            ))
+        }
+    };
+    let slide_number = args
+        .get("slideNumber")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let all = match args.get("applyTo").and_then(Value::as_str) {
+        None | Some("slide") => false,
+        Some("all") => true,
+        Some(other) => {
+            return Err(refuse(
+                "header_footer_apply_to",
+                format!("{id}: `applyTo` is slide or all, not {other}"),
+            ))
+        }
+    };
+    let not_on_title = args
+        .get("notOnTitle")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hf = HeaderFooter {
+        date,
+        slide_number,
+        footer,
+    };
+    let host = &session.host;
+    let slides: Vec<u32> = if all {
+        (0..host.slides.len() as u32).collect()
+    } else {
+        vec![selection.slide_index]
+    };
+    let plan: Vec<(u32, HeaderFooter)> = slides
+        .into_iter()
+        .map(|s| {
+            let this = if all && not_on_title && host.is_title_slide(s) {
+                HeaderFooter::default()
+            } else {
+                hf.clone()
+            };
+            (s, this)
+        })
+        .collect();
+    // Something asked for must have a place on some targeted slide: its layout's placeholder, or one on the slide.
+    let wanted = |h: &HeaderFooter| -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if h.date.is_some() {
+            out.push("dt");
+        }
+        if h.footer.is_some() {
+            out.push("ftr");
+        }
+        if h.slide_number {
+            out.push("sldNum");
+        }
+        out
+    };
+    let asked = plan.iter().any(|(_, h)| !wanted(h).is_empty());
+    let fits = plan.iter().any(|(s, h)| {
+        let layout = host
+            .layout_index_of(*s)
+            .and_then(|i| host.catalog.layouts.get(i));
+        wanted(h)
+            .iter()
+            .any(|t| layout.is_some_and(|l| l.decorations.iter().any(|d| d.type_ == *t)))
+    });
+    if asked && !fits {
+        return Err(refuse(
+            "header_footer_no_placeholder",
+            format!(
+                "{id}: the slide's layout has no date, footer or slide number placeholder for this"
+            ),
+        ));
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            for (s, h) in &plan {
+                host.set_header_footer(*s, h)
+                    .map_err(|message| EditError::Other { message })?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// The style a table takes from Clear Table (`tabledesign.style` with `clear` or `none`): No Style, No Grid.
 const CLEAR_TABLE_STYLE: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
 

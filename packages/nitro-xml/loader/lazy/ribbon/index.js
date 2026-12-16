@@ -107,7 +107,7 @@ export function mountOffice(o) {
   const tabButton = (n, first) =>
     `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${(size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}${x.arr ? " arr" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal || x.arr ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${(size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" && !x.arr ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}</button>`;
   // PowerPoint's font name / size: a typed value and a list, both bound to one command (font-box.js).
   const boxHtml = (x) =>
     `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
@@ -292,7 +292,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   const shapes =
     o.format === "pptx" && edit && full
-      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), change: (kind) => act("cmd", "format.change-shape=" + kind).catch(fail), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
   const tablePick =
@@ -538,6 +538,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
+      // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
+      else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
       else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
     // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.
@@ -751,16 +753,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false, true);
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
-      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener), fail);
+      if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener, ch()), fail);
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg), fail);
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
+      if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), t, ch()), fail));
+      if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), t, ch()), fail));
+      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
-      if (it.shg && shapes) return void (group(null), shapes.press(t));
+      if (it.shg && shapes) return void (group(null), shapes.press(t, !!it.chg));
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
@@ -872,7 +878,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m.chk) {
         const s = ch() && ch().querySelector(`[data-${m.chk}]`);
         const have = s ? s.dataset[m.chk] : "";
-        return String(have !== "" && Number(have) === Number(m.v));
+        // A word value (Align Text's `middle`) matches as text, a number (Line Spacing's `1.0` against `1`) as a number.
+        return String(have !== "" && (have === String(m.v) || Number(have) === Number(m.v)));
       }
       const c = m.c && rdm(m.c);
       return c && c.pr ? String(c.on) : null;

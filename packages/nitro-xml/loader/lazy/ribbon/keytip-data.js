@@ -17,9 +17,12 @@ export const TAB_TIPS = {
   Formulas: "M",
   Data: "A",
   Review: "R",
+  Design: "G",
+  Transitions: "K",
   "Slide Show": "S",
   View: "W",
   "Shape Format": "JD",
+  "Table Design": "JT",
   "Table Layout": "JL",
 };
 
@@ -114,6 +117,8 @@ export const CONTROL_TIPS = {
       "home.align-center": "AC",
       "home.align-right": "AR",
       "home.align-justify": "AJ",
+      "align-text": "AT",
+      "text-direction": "AX",
       shapes: "SH",
       arrange: "G",
       "home.shape-fill-options": "SF",

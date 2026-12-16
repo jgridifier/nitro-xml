@@ -223,6 +223,196 @@ fn line_spacing_arg_pct(args: &Value) -> Result<Option<i32>, EditError> {
     Ok(Some((multiple * 100.0).round() as i32 * 1000))
 }
 
+/// The commands that set a text box's `a:bodyPr` (#1423), on every selected shape that holds text, as one undo step.
+const TEXT_BODY_COMMANDS: &[&str] = &[
+    "home.align-text",
+    "home.text-direction",
+    "format.autofit",
+    "format.wrap-text",
+    "format.text-margins",
+];
+
+/// One point in EMU.
+const EMU_PER_POINT: f64 = 12_700.0;
+
+/// The text box setting one of the #1423 commands asks for. Each takes `value` (what the ribbon's `id=value` sends):
+/// `home.align-text` `top` / `middle` / `bottom`; `home.text-direction` `horizontal` / `rotate-90` / `rotate-270` /
+/// `stacked` (or an `a:bodyPr/@vert` token); `format.autofit` `none` / `shrink-text` / `resize-shape`;
+/// `format.wrap-text` `on` / `off` (no value flips the first shape's); `format.text-margins` `normal` / `narrow` /
+/// `none`, or `left` / `top` / `right` / `bottom` in points (a side not named keeps its margin).
+fn text_body_change(
+    id: &str,
+    args: &Value,
+    wrapped: bool,
+) -> Result<crate::edit::text::TextBodyChange, EditError> {
+    use crate::edit::text::TextBodyChange as C;
+    let bad = |message: String| EditError::Other {
+        message: format!("{id}: {message}"),
+    };
+    let value = args
+        .get("value")
+        .and_then(Value::as_str)
+        .map(|v| v.trim().to_ascii_lowercase());
+    let need = || {
+        value
+            .clone()
+            .ok_or_else(|| bad("pick a value (`value`)".to_owned()))
+    };
+    Ok(match id {
+        "home.align-text" => C::Anchor(
+            match need()?.as_str() {
+                "top" | "t" => "t",
+                "middle" | "center" | "ctr" => "ctr",
+                "bottom" | "b" => "b",
+                other => {
+                    return Err(bad(format!(
+                        "align text is top, middle or bottom, not {other}"
+                    )))
+                }
+            }
+            .to_owned(),
+        ),
+        "home.text-direction" => C::Direction(
+            match need()?.as_str() {
+                "horizontal" | "horz" => "horz",
+                "rotate-90" | "vert" => "vert",
+                "rotate-270" | "vert270" => "vert270",
+                "stacked" | "wordartvert" => "wordArtVert",
+                "eavert" => "eaVert",
+                "mongolianvert" => "mongolianVert",
+                "wordartvertrtl" => "wordArtVertRtl",
+                other => {
+                    return Err(bad(format!(
+                    "text direction is horizontal, rotate-90, rotate-270 or stacked, not {other}"
+                )))
+                }
+            }
+            .to_owned(),
+        ),
+        "format.autofit" => C::AutoFit(
+            match need()?.as_str() {
+                "none" | "off" => "none",
+                "shrink-text" | "normal" => "normal",
+                "resize-shape" => "shrink",
+                other => {
+                    return Err(bad(format!(
+                        "autofit is none, shrink-text or resize-shape, not {other}"
+                    )))
+                }
+            }
+            .to_owned(),
+        ),
+        "format.wrap-text" => C::Wrap(match value.as_deref() {
+            None => !wrapped,
+            Some("on" | "true" | "1") => true,
+            Some("off" | "false" | "0") => false,
+            Some(other) => return Err(bad(format!("wrap text is on or off, not {other}"))),
+        }),
+        "format.text-margins" => {
+            const IN: i64 = 914_400;
+            if let Some(preset) = value {
+                let (lr, tb) = match preset.as_str() {
+                    "normal" => (IN / 10, IN / 20),
+                    "narrow" => (IN / 20, IN / 20),
+                    "none" => (0, 0),
+                    other => {
+                        return Err(bad(format!(
+                            "margins are normal, narrow or none, or left/top/right/bottom in points, not {other}"
+                        )))
+                    }
+                };
+                C::Margins([Some(lr), Some(tb), Some(lr), Some(tb)])
+            } else {
+                let side = |k: &str| -> Result<Option<i64>, EditError> {
+                    match args.get(k) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => {
+                            let pt = v
+                                .as_f64()
+                                .filter(|n| n.is_finite())
+                                .ok_or_else(|| bad(format!("{k} must be a number of points")))?;
+                            Ok(Some((pt * EMU_PER_POINT).round() as i64))
+                        }
+                    }
+                };
+                let sides = [side("left")?, side("top")?, side("right")?, side("bottom")?];
+                if sides.iter().all(Option::is_none) {
+                    return Err(bad(
+                        "name a preset (`value`) or at least one of left, top, right, bottom"
+                            .to_owned(),
+                    ));
+                }
+                C::Margins(sides)
+            }
+        }
+        _ => return Err(bad("not a text box command".to_owned())),
+    })
+}
+
+/// The Align Text, Text Direction, AutoFit and Wrap settings every selected shape agrees on, for the ribbon's checks
+/// (#1423): `(align, direction, autofit, wrap)` as the commands name them (`middle`, `rotate-90`, `shrink-text`, `on`).
+/// A shape that states nothing counts as the defaults (top, horizontal, wrapped) unless it is a placeholder, whose
+/// value comes from its layout and is left blank here. Blank for shapes that differ or no shape.
+pub fn shape_text_body_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+) -> [Option<&'static str>; 4] {
+    let Ok(s) = session.host.slide(slide) else {
+        return [None; 4];
+    };
+    let mut out: [Option<Option<&'static str>>; 4] = [None; 4];
+    for id in ids {
+        let Some(el) = s.elements.iter().find(|e| e.id == *id) else {
+            return [None; 4];
+        };
+        if !supports(el, Needs::Text) {
+            return [None; 4];
+        }
+        let placeholder = el.loaded_ph.is_some() || el.placeholder.is_some();
+        let inherit = |v: Option<&'static str>, default: &'static str| match v {
+            Some(v) => Some(v),
+            None if placeholder => None,
+            None => Some(default),
+        };
+        let align = inherit(
+            el.body.anchor.as_deref().map(|a| match a {
+                "ctr" => "middle",
+                "b" => "bottom",
+                _ => "top",
+            }),
+            "top",
+        );
+        let direction = inherit(
+            el.body.vert.as_deref().map(|v| match v {
+                "vert" | "eaVert" => "rotate-90",
+                "vert270" => "rotate-270",
+                "wordArtVert" | "wordArtVertRtl" | "mongolianVert" => "stacked",
+                _ => "horizontal",
+            }),
+            "horizontal",
+        );
+        let autofit = el
+            .text_style
+            .as_ref()
+            .and_then(|t| t.auto_fit_mode.as_deref())
+            .map(|m| match m {
+                "normal" => "shrink-text",
+                "shrink" => "resize-shape",
+                _ => "none",
+            });
+        let wrap = inherit(el.body.wrap.map(|on| if on { "on" } else { "off" }), "on");
+        for (slot, value) in out.iter_mut().zip([align, direction, autofit, wrap]) {
+            *slot = match slot {
+                None => Some(value),
+                Some(seen) if *seen == value => Some(value),
+                Some(_) => Some(None),
+            };
+        }
+    }
+    out.map(Option::flatten)
+}
+
 /// The line spacing (in lines: 1.15 is `a:spcPct` 115000) every selected shape's text agrees on, for the Line Spacing
 /// menu's check. `paragraphs` limits it to those paragraphs (`from..=to`: the ones the caret or selection touches) of
 /// the (single) shape. `None` for no text, a paragraph that inherits its spacing (the inherited value is not read
@@ -242,6 +432,27 @@ pub fn shape_line_spacing_state(
             return None;
         }
         seen = Some(value);
+    }
+    seen
+}
+
+/// What the Paragraph dialog opens with (#1426): the settings the selected shapes' paragraphs agree on (the paragraphs
+/// the caret or selection touches while text is edited). `None` for a selection with no text.
+pub fn shape_paragraph_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    paragraphs: Option<(u32, u32)>,
+) -> Option<crate::edit::text::ParagraphShown> {
+    let s = session.host.slide(slide).ok()?;
+    let mut seen: Option<crate::edit::text::ParagraphShown> = None;
+    for id in ids {
+        let el = s.elements.iter().find(|e| e.id == *id)?;
+        let value = crate::edit::text::shared_paragraph(el, paragraphs)?;
+        seen = Some(match seen {
+            Some(v) => v.agree(value),
+            None => value,
+        });
     }
     seen
 }
@@ -445,7 +656,172 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.width-step",
     "format.rotation",
     "format.lock-aspect",
+    "home.align-text",
+    "home.text-direction",
+    "format.autofit",
+    "format.wrap-text",
+    "format.text-margins",
+    "picture.change",
+    "picture.crop",
+    "picture.crop-aspect",
+    "picture.reset",
+    "format.alt-text",
+    "home.paragraph",
 ];
+
+/// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
+pub const BULLET_STYLES: &[(&str, &str)] = &[
+    ("filled-round", "•"),
+    ("hollow-round", "o"),
+    ("filled-square", "▪"),
+    ("hollow-square", "□"),
+    ("star", "❖"),
+    ("arrow", "➢"),
+    ("check", "✓"),
+    ("dash", "–"),
+];
+
+/// `home.bullets` `value` (a [`BULLET_STYLES`] name or one character) or `home.numbering` `value` (an
+/// `a:buAutoNum/@type` such as `arabicParenR`, or the gallery's `1)`-style label) with `startAt`.
+fn list_style_arg(
+    id: &str,
+    value: &str,
+    args: &Value,
+) -> Result<crate::edit::text::ListStyle, EditError> {
+    use crate::edit::text::ListStyle;
+    if id == "home.bullets" {
+        let c = BULLET_STYLES
+            .iter()
+            .find(|(name, _)| *name == value)
+            .map_or(value, |(_, c)| c);
+        return Ok(ListStyle::Bullet(c.to_owned()));
+    }
+    let scheme = match value {
+        "1." => "arabicPeriod",
+        "1)" => "arabicParenR",
+        "(1)" => "arabicParenBoth",
+        "I." => "romanUcPeriod",
+        "i." => "romanLcPeriod",
+        "A." => "alphaUcPeriod",
+        "a." => "alphaLcPeriod",
+        "A)" => "alphaUcParenR",
+        "a)" => "alphaLcParenR",
+        "(a)" => "alphaLcParenBoth",
+        "i)" => "romanLcParenR",
+        other => other,
+    };
+    let start_at = match args.get("startAt") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                EditError::refused(
+                    "list_style_invalid",
+                    format!("{id} `startAt` is a whole number from 1"),
+                )
+            })?,
+    };
+    Ok(ListStyle::Numbered {
+        scheme: scheme.to_owned(),
+        start_at,
+    })
+}
+
+/// Picture Format commands (#1424): enabled only when a picture is among the selected shapes.
+const PICTURE_COMMANDS: &[&str] = &[
+    "picture.change",
+    "picture.crop",
+    "picture.crop-aspect",
+    "picture.reset",
+];
+
+/// The selected pictures, in selection order; refused when none is a picture.
+fn picture_targets(
+    session: &EditSession<PptxHost, EditHistory>,
+    selection: &SelectionState,
+    id: &str,
+) -> Result<Vec<String>, EditError> {
+    let slide = session
+        .host
+        .slide(selection.slide_index)
+        .map_err(|message| EditError::Other { message })?;
+    let ids: Vec<String> = selection
+        .element_ids
+        .iter()
+        .filter(|sid| {
+            slide
+                .elements
+                .iter()
+                .any(|e| e.id == **sid && e.type_ == "picture")
+        })
+        .cloned()
+        .collect();
+    if ids.is_empty() {
+        return Err(EditError::refused(
+            "not_a_picture",
+            format!("{id}: select a picture first"),
+        ));
+    }
+    Ok(ids)
+}
+
+/// `picture.crop` sides in percent of the whole image (`left`, `top`, `right`, `bottom`); a side not given keeps
+/// its current crop.
+fn crop_arg(args: &Value, current: [f64; 4]) -> Result<[f64; 4], EditError> {
+    if !["left", "top", "right", "bottom"]
+        .iter()
+        .any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+    {
+        return Err(EditError::refused(
+            "crop_invalid",
+            "picture.crop needs at least one of `left`, `top`, `right`, `bottom` (percent of the image)",
+        ));
+    }
+    let mut out = current;
+    for (i, key) in ["left", "top", "right", "bottom"].iter().enumerate() {
+        match args.get(*key) {
+            None | Some(Value::Null) => {}
+            Some(v) => {
+                let pct = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    EditError::refused(
+                        "crop_invalid",
+                        format!("picture.crop `{key}` must be a number of percent"),
+                    )
+                })?;
+                out[i] = pct / 100.0;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `picture.crop-aspect` `W:H` (e.g. `16:9`, `1:1`): the centred crop of the whole image at that shape.
+fn aspect_crop(value: &str, frame_w: f64, frame_h: f64) -> Result<[f64; 4], EditError> {
+    let bad = || {
+        EditError::refused(
+            "crop_invalid",
+            format!("picture.crop-aspect takes a shape like 16:9 or 1:1, not {value:?}"),
+        )
+    };
+    let (w, h) = value.split_once(':').ok_or_else(bad)?;
+    let (w, h): (f64, f64) = (
+        w.trim().parse().map_err(|_| bad())?,
+        h.trim().parse().map_err(|_| bad())?,
+    );
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return Err(bad());
+    }
+    let want = w / h;
+    let have = frame_w / frame_h;
+    Ok(if have > want {
+        let side = (1.0 - want / have) / 2.0;
+        [side, 0.0, side, 0.0]
+    } else {
+        let side = (1.0 - have / want) / 2.0;
+        [0.0, side, 0.0, side]
+    })
+}
 
 /// What a command asks of each shape it is applied to. A shape that cannot take it is skipped when several are
 /// selected, and the command is refused when none of them can.
@@ -485,6 +861,11 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         "home.align-left" | "home.align-center" | "home.align-right" | "home.align-justify" => {
             Needs::Text
         }
+        "home.align-text"
+        | "home.text-direction"
+        | "format.autofit"
+        | "format.wrap-text"
+        | "format.text-margins" => Needs::Text,
         "home.shape-fill" => Needs::Fill,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
@@ -569,6 +950,15 @@ pub fn command_applies(
 ) -> bool {
     if ids.is_empty() {
         return false;
+    }
+    if PICTURE_COMMANDS.contains(&id) {
+        return session.host.slide(slide).is_ok_and(|s| {
+            ids.iter().any(|sid| {
+                s.elements
+                    .iter()
+                    .any(|e| e.id == *sid && e.type_ == "picture")
+            })
+        });
     }
     // The Size boxes need a shape that is not a table or a group.
     if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
@@ -693,6 +1083,17 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.width-step", "Step Shape Width", None, true),
     pptx_cmd!("format.rotation", "Shape Rotation", None, true),
     pptx_cmd!("format.lock-aspect", "Lock Aspect Ratio", None, true),
+    pptx_cmd!("home.align-text", "Align Text", None, true),
+    pptx_cmd!("home.text-direction", "Text Direction", None, true),
+    pptx_cmd!("format.autofit", "AutoFit Text", None, true),
+    pptx_cmd!("format.wrap-text", "Wrap Text in Shape", None, true),
+    pptx_cmd!("format.text-margins", "Text Box Margins", None, true),
+    pptx_cmd!("picture.change", "Change Picture", None, true),
+    pptx_cmd!("picture.crop", "Crop", None, true),
+    pptx_cmd!("picture.crop-aspect", "Crop to Aspect Ratio", None, true),
+    pptx_cmd!("picture.reset", "Reset Picture", None, true),
+    pptx_cmd!("format.alt-text", "Alt Text", None, true),
+    pptx_cmd!("home.paragraph", "Paragraph", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
     pptx_cmd!(
         "arrange.align-to-selection",
@@ -704,11 +1105,28 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.text-box", "Text Box", None, true),
     pptx_cmd!("insert.table", "Table", None, true),
     pptx_cmd!("insert.picture", "Picture", None, true),
+    pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
+    pptx_cmd!("design.background", "Format Background", None, true),
+    pptx_cmd!("format.change-shape", "Change Shape", None, true),
+    pptx_cmd!("transitions.effect", "Transition to This Slide", None, true),
+    pptx_cmd!("transitions.options", "Effect Options", None, true),
+    pptx_cmd!("transitions.duration", "Transition Duration", None, true),
+    pptx_cmd!("transitions.on-click", "Advance on Mouse Click", None, true),
+    pptx_cmd!("transitions.after", "Advance After", None, true),
+    pptx_cmd!("transitions.apply-all", "Apply To All", None, true),
+    pptx_cmd!("transitions.set", "Set Transition", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
     pptx_cmd!("table.delete-column", "Delete Column", None, true),
     pptx_cmd!("table.delete", "Delete Table", None, true),
+    pptx_cmd!("tabledesign.header-row", "Header Row", None, true),
+    pptx_cmd!("tabledesign.total-row", "Total Row", None, true),
+    pptx_cmd!("tabledesign.banded-rows", "Banded Rows", None, true),
+    pptx_cmd!("tabledesign.first-column", "First Column", None, true),
+    pptx_cmd!("tabledesign.last-column", "Last Column", None, true),
+    pptx_cmd!("tabledesign.banded-columns", "Banded Columns", None, true),
+    pptx_cmd!("tabledesign.style", "Table Styles", None, true),
     pptx_cmd!("tablelayout.row-above", "Insert Above", None, true),
     pptx_cmd!("tablelayout.row-below", "Insert Below", None, true),
     pptx_cmd!("tablelayout.col-left", "Insert Left", None, true),
@@ -889,6 +1307,14 @@ impl PptxCommandSurface {
         // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text.
         if RANGE_STYLE_COMMANDS.contains(&id) || PARAGRAPH_COMMANDS.contains(&id) {
             if let Some(cell) = cell_arg(id, args)? {
+                if matches!(id, "home.bullets" | "home.numbering")
+                    && args.get("value").is_some_and(|v| !v.is_null())
+                {
+                    return Err(EditError::refused(
+                        "list_style_in_cell",
+                        format!("{id}: the bullet and numbering styles work in text boxes and placeholders, not in table cells yet; the Bullets and Numbering buttons do"),
+                    ));
+                }
                 return self.dispatch_cell_format(id, args, cell, selection, session);
             }
         }
@@ -899,7 +1325,8 @@ impl PptxCommandSurface {
             && ["caretAt", "rangeFrom", "rangeTo"]
                 .iter()
                 .any(|k| args.get(k).is_some());
-        if !in_text {
+        // The text box settings (#1423) go to every selected shape in their own arm below.
+        if !in_text && !TEXT_BODY_COMMANDS.contains(&id) {
             if let Some(needs) = needs_of(id, args)? {
                 let targets = command_targets(session, selection, id, needs)?;
                 if selection.element_ids.len() > 1 {
@@ -1098,6 +1525,35 @@ impl PptxCommandSurface {
                 // The paragraphs the caret or selection touches (`fromParagraph` / `toParagraph`), or every paragraph of
                 // the shape when none is named (the shape is selected, not its text).
                 let (from, to) = paragraph_range_args(id, args)?;
+                // A pick from the gallery (#1425) sets that marker; it is not a toggle. `none` turns the list off.
+                if let Some(value) = args.get("value").filter(|v| !v.is_null()) {
+                    let value = value.as_str().ok_or_else(|| {
+                        EditError::refused(
+                            "list_style_invalid",
+                            format!("{id} `value` is a style name"),
+                        )
+                    })?;
+                    let slide = selection.slide_index;
+                    let element_id = element_id.to_owned();
+                    if value == "none" {
+                        return session
+                            .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                                host.set_bullets(slide, Some(&element_id), None, "none", from, to)
+                                    .map_err(|message| EditError::Other { message })
+                            })
+                            .map(|_| ());
+                    }
+                    let style = list_style_arg(id, value, args)?;
+                    style.check().map_err(|m| {
+                        EditError::refused("list_style_invalid", format!("{id}: {m}"))
+                    })?;
+                    return session
+                        .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                            host.set_list_style(slide, &element_id, &style, from, to)
+                                .map_err(|message| EditError::Other { message })
+                        })
+                        .map(|_| ());
+                }
                 // The buttons are toggles: when every touched paragraph already shows the kind (own or inherited)
                 // the list goes off for them, otherwise it goes on for all of them.
                 let kind = {
@@ -1228,6 +1684,35 @@ impl PptxCommandSurface {
                     }
                 }
                 self.run_shape_op("setShapeLineSpacing", &patch, session)
+            }
+            "home.align-text"
+            | "home.text-direction"
+            | "format.autofit"
+            | "format.wrap-text"
+            | "format.text-margins" => {
+                let targets = command_targets(session, selection, id, Needs::Text)?;
+                let slide = selection.slide_index;
+                let wrapped = session
+                    .host
+                    .slide(slide)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == targets[0]))
+                    .map(|el| el.body.wrap.unwrap_or(true))
+                    .unwrap_or(true);
+                let change = text_body_change(id, args, wrapped)?;
+                change.check().map_err(|message| EditError::Other {
+                    message: format!("{id}: {message}"),
+                })?;
+                session.run(
+                    id,
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.set_text_body(slide, &targets, &change)
+                            .map_err(|message| EditError::Other { message })
+                    },
+                )?;
+                Ok(())
             }
             "home.hide-slide" => {
                 let index = selection.slide_index;
@@ -1685,6 +2170,170 @@ impl PptxCommandSurface {
                 selection.select(std::iter::once(id));
                 Ok(())
             }
+            "picture.change" => {
+                // `data`: the new image file as base64. Goes to the first selected picture.
+                let target = picture_targets(session, selection, id)?.remove(0);
+                let data = match args.get("data") {
+                    Some(Value::String(data)) => data,
+                    _ => {
+                        return Err(EditError::refused(
+                            "picture_data_missing",
+                            "picture.change needs `data`: the image file as base64",
+                        ))
+                    }
+                };
+                let bytes = crate::edit::picture::decode_base64(data)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                crate::edit::picture::sniff(&bytes)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                let slide = selection.slide_index;
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.change_picture(slide, &target, &bytes)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+                Ok(())
+            }
+            "picture.crop" | "picture.crop-aspect" | "picture.reset" => {
+                let targets = picture_targets(session, selection, id)?;
+                let slide = selection.slide_index;
+                let s = session
+                    .host
+                    .slide(slide)
+                    .map_err(|message| EditError::Other { message })?;
+                let mut crops = Vec::with_capacity(targets.len());
+                for t in &targets {
+                    let Some(el) = s.elements.iter().find(|e| e.id == *t) else {
+                        continue;
+                    };
+                    let crop = match id {
+                        "picture.reset" => [0.0; 4],
+                        "picture.crop" => crop_arg(args, el.crop.unwrap_or_default())?,
+                        _ => {
+                            let value =
+                                args.get("value").and_then(Value::as_str).ok_or_else(|| {
+                                    EditError::refused(
+                                        "crop_invalid",
+                                        "picture.crop-aspect needs `value`, a shape like 16:9",
+                                    )
+                                })?;
+                            let (_, _, fw, fh) = session
+                                .host
+                                .picture_frame(slide, t)
+                                .map_err(|message| EditError::Other { message })?;
+                            aspect_crop(value, fw, fh)?
+                        }
+                    };
+                    let [l, top, r, b] = crop;
+                    if crop.iter().any(|v| *v < 0.0) || l + r > 0.99 || top + b > 0.99 {
+                        return Err(EditError::refused(
+                            "crop_invalid",
+                            format!("{id}: each side is 0% or more and at least 1% of the image stays visible each way"),
+                        ));
+                    }
+                    crops.push(crop);
+                }
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    for (t, crop) in targets.iter().zip(&crops) {
+                        host.set_picture_crop(slide, t, *crop)
+                            .map_err(|message| EditError::Other { message })?;
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            }
+            "home.paragraph" => {
+                // The Paragraph dialog (#1426): `spaceBefore`, `spaceAfter`, `lineExact`, `indentBefore`, `firstLine`
+                // in points (negative `firstLine` hangs), `lineMultiple` a multiple of single spacing. With a text
+                // range (`fromParagraph` / `toParagraph`) it acts on those paragraphs of the shape being edited,
+                // else on every paragraph of every selected shape that holds text.
+                let (from, to) = paragraph_range_args(id, args)?;
+                let num = |k: &str| -> Result<Option<f64>, EditError> {
+                    match args.get(k) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => {
+                            v.as_f64()
+                                .filter(|n| n.is_finite())
+                                .map(Some)
+                                .ok_or_else(|| {
+                                    EditError::refused(
+                                        "paragraph_invalid",
+                                        format!("{id} `{k}` must be a number"),
+                                    )
+                                })
+                        }
+                    }
+                };
+                let change = crate::edit::text::ParagraphChange {
+                    before_pt: num("spaceBefore")?,
+                    after_pt: num("spaceAfter")?,
+                    line_exact_pt: num("lineExact")?,
+                    line_multiple: num("lineMultiple")?,
+                    indent_pt: num("indentBefore")?,
+                    first_line_pt: num("firstLine")?,
+                };
+                change
+                    .check()
+                    .map_err(|m| EditError::refused("paragraph_invalid", format!("{id}: {m}")))?;
+                let targets = if from.is_some() {
+                    vec![selection.primary_id().map(str::to_owned).ok_or_else(|| {
+                        EditError::refused("no_selection", format!("{id} needs a selected shape"))
+                    })?]
+                } else {
+                    command_targets(session, selection, id, Needs::Text)?
+                };
+                let slide = selection.slide_index;
+                // A range the text does not have is refused before the edit runs, so nothing is recorded.
+                if from.is_some() {
+                    let s = session
+                        .host
+                        .slide(slide)
+                        .map_err(|message| EditError::Other { message })?;
+                    for t in &targets {
+                        if let Some(el) = s.elements.iter().find(|e| e.id == *t) {
+                            crate::edit::text::touched_bullet_kinds(el, from, to).map_err(|m| {
+                                EditError::refused("paragraph_invalid", format!("{id}: {m}"))
+                            })?;
+                        }
+                    }
+                }
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_paragraph_settings(slide, &targets, &change, from, to)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+                Ok(())
+            }
+            "format.alt-text" => {
+                // `value` (or `text`): what a screen reader says for the selected shapes; empty removes it.
+                let text = args
+                    .get("value")
+                    .or_else(|| args.get("text"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        EditError::refused(
+                            "alt_text_missing",
+                            "format.alt-text needs `value`: the text",
+                        )
+                    })?
+                    .trim()
+                    .to_owned();
+                let slide = selection.slide_index;
+                let ids = selection.element_ids.clone();
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_alt_text(slide, &ids, &text)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+                Ok(())
+            }
+            "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
+            "design.background" => dispatch_background(id, args, selection, session),
+            "format.change-shape" => dispatch_change_shape(id, args, selection, session),
+            "transitions.effect"
+            | "transitions.options"
+            | "transitions.duration"
+            | "transitions.on-click"
+            | "transitions.after"
+            | "transitions.apply-all"
+            | "transitions.set" => dispatch_transition(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -1747,6 +2396,13 @@ impl PptxCommandSurface {
                 };
                 delete_table(id, element_id, selection, session)
             }
+            "tabledesign.header-row"
+            | "tabledesign.total-row"
+            | "tabledesign.banded-rows"
+            | "tabledesign.first-column"
+            | "tabledesign.last-column"
+            | "tabledesign.banded-columns"
+            | "tabledesign.style" => dispatch_table_look(id, args, selection, session),
             "tablelayout.row-above"
             | "tablelayout.row-below"
             | "tablelayout.col-left"
@@ -3172,6 +3828,627 @@ fn delete_table(
 /// Right after the last, and Delete Rows and Columns delete the table, as they do in PowerPoint when every row or column
 /// is selected. Deleting the only row or column left deletes the table too (PowerPoint has no table without a row).
 /// Each is one undo step, and a refusal changes nothing.
+/// Insert > Header & Footer (#1428) on the current slide (`applyTo` `slide`, the default) or every slide (`all`), as
+/// one undo step. `date`: `auto` (a date that updates), `fixed` (with `dateText`) or `off`; `slideNumber`: on or off;
+/// `footer`: the footer text, or `false` / absent for none; `notOnTitle`: with `all`, title slides show none of them.
+/// Refused with `header_footer_no_placeholder` when no targeted slide's layout has a placeholder for what is asked.
+fn dispatch_header_footer(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::header_footer::{HeaderFooter, HeaderFooterDate};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    if args.get("value").is_some() || args.as_object().is_none_or(|o| o.is_empty()) {
+        return Err(refuse(
+            "header_footer_args",
+            format!("{id}: takes date, dateText, footer, slideNumber, applyTo and notOnTitle"),
+        ));
+    }
+    let date = match args.get("date") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(HeaderFooterDate::Auto),
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("off" | "none" | "") => None,
+            Some("auto") => Some(HeaderFooterDate::Auto),
+            Some("fixed") => {
+                let text = args
+                    .get("dateText")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| {
+                        refuse(
+                            "header_footer_date_text",
+                            format!("{id}: a fixed date needs `dateText`"),
+                        )
+                    })?;
+                Some(HeaderFooterDate::Fixed(text.to_owned()))
+            }
+            _ => {
+                return Err(refuse(
+                    "header_footer_date",
+                    format!("{id}: `date` is auto, fixed or off"),
+                ))
+            }
+        },
+    };
+    let footer = match args.get("footer") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::String(t)) => Some(t.clone()),
+        Some(_) => {
+            return Err(refuse(
+                "header_footer_footer",
+                format!("{id}: `footer` is the footer text, or false for none"),
+            ))
+        }
+    };
+    let slide_number = args
+        .get("slideNumber")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let all = match args.get("applyTo").and_then(Value::as_str) {
+        None | Some("slide") => false,
+        Some("all") => true,
+        Some(other) => {
+            return Err(refuse(
+                "header_footer_apply_to",
+                format!("{id}: `applyTo` is slide or all, not {other}"),
+            ))
+        }
+    };
+    let not_on_title = args
+        .get("notOnTitle")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hf = HeaderFooter {
+        date,
+        slide_number,
+        footer,
+    };
+    let host = &session.host;
+    let slides: Vec<u32> = if all {
+        (0..host.slides.len() as u32).collect()
+    } else {
+        vec![selection.slide_index]
+    };
+    let plan: Vec<(u32, HeaderFooter)> = slides
+        .into_iter()
+        .map(|s| {
+            let this = if all && not_on_title && host.is_title_slide(s) {
+                HeaderFooter::default()
+            } else {
+                hf.clone()
+            };
+            (s, this)
+        })
+        .collect();
+    // Something asked for must have a place on some targeted slide: its layout's placeholder, or one on the slide.
+    let wanted = |h: &HeaderFooter| -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if h.date.is_some() {
+            out.push("dt");
+        }
+        if h.footer.is_some() {
+            out.push("ftr");
+        }
+        if h.slide_number {
+            out.push("sldNum");
+        }
+        out
+    };
+    let asked = plan.iter().any(|(_, h)| !wanted(h).is_empty());
+    let fits = plan.iter().any(|(s, h)| {
+        let layout = host
+            .layout_index_of(*s)
+            .and_then(|i| host.catalog.layouts.get(i));
+        wanted(h)
+            .iter()
+            .any(|t| layout.is_some_and(|l| l.decorations.iter().any(|d| d.type_ == *t)))
+    });
+    if asked && !fits {
+        return Err(refuse(
+            "header_footer_no_placeholder",
+            format!(
+                "{id}: the slide's layout has no date, footer or slide number placeholder for this"
+            ),
+        ));
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            for (s, h) in &plan {
+                host.set_header_footer(*s, h)
+                    .map_err(|message| EditError::Other { message })?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Transitions tab (#1431): change the current slide's transition, or copy it to every slide (`apply-all`), as one
+/// undo step. Each command takes `value`:
+///
+/// - `transitions.effect`: an effect of [`crate::edit::transition::EFFECTS`] by its element name or PowerPoint's name
+///   (`fade`, `Uncover`); a new effect starts with its own default direction and duration.
+/// - `transitions.options`: a direction the effect takes (`l`, `r`, `u`, `d`, the corners for Cover and Uncover,
+///   `horz`/`vert`, `in`/`out`; Split takes `horz`/`vert` as its orientation).
+/// - `transitions.duration`: seconds, above 0 and below 60.
+/// - `transitions.on-click`: `on`/`off` (`true`/`false`, `1`/`0`); without one it flips.
+/// - `transitions.after`: seconds to advance by itself, or `off`.
+///
+/// `transitions.set` takes `effect`, `dir`, `orient`, `duration` (seconds), `onClick`, `after` (seconds, or null or
+/// `off`) and `applyTo` (`slide` or `all`) together. Refusals: `transition_effect`, `transition_option`,
+/// `transition_duration`, `transition_after`, `transition_value`.
+fn dispatch_transition(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::transition::{default_duration_ms, directions, SlideTransition, EFFECTS};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let text = |v: &Value| match v {
+        Value::String(s) => Some(s.trim().to_owned()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    let slide = selection.slide_index;
+    let mut t = session
+        .host
+        .transition_state(slide)
+        .map_err(|message| EditError::Other { message })?;
+    let set_effect = |t: &mut SlideTransition, v: &str| -> Result<(), EditError> {
+        let name = EFFECTS
+            .iter()
+            .find(|(e, label)| e.eq_ignore_ascii_case(v) || label.eq_ignore_ascii_case(v))
+            .map(|(e, _)| *e)
+            .ok_or_else(|| {
+                refuse(
+                    "transition_effect",
+                    format!("{id}: `{v}` is not a transition the gallery offers"),
+                )
+            })?;
+        if t.effect != name {
+            t.effect = name.to_owned();
+            t.dir = directions(name).map(|(_, d)| d.to_owned());
+            t.orient = (name == "split").then(|| "horz".to_owned());
+            t.duration_ms = default_duration_ms(name);
+        }
+        Ok(())
+    };
+    let set_option = |t: &mut SlideTransition, v: &str| -> Result<(), EditError> {
+        if t.effect == "split" && matches!(v, "horz" | "vert") {
+            t.orient = Some(v.to_owned());
+            return Ok(());
+        }
+        match directions(&t.effect) {
+            Some((dirs, _)) if dirs.contains(&v) => {
+                t.dir = Some(v.to_owned());
+                Ok(())
+            }
+            _ => Err(refuse(
+                "transition_option",
+                format!("{id}: {} has no option `{v}`", t.effect),
+            )),
+        }
+    };
+    let seconds = |v: &Value, code: &'static str, max: f64| -> Result<u32, EditError> {
+        let n = match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().trim_end_matches('s').trim().parse::<f64>().ok(),
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.0 && *n < max)
+        .ok_or_else(|| refuse(code, format!("{id}: give seconds from 0 to below {max}")))?;
+        Ok((n * 1000.0).round() as u32)
+    };
+    let flag = |v: &Value, current: bool| -> Result<bool, EditError> {
+        match v {
+            Value::Null => Ok(!current),
+            Value::Bool(b) => Ok(*b),
+            _ => match text(v).as_deref() {
+                Some("on" | "true" | "1") => Ok(true),
+                Some("off" | "false" | "0") => Ok(false),
+                _ => Err(refuse(
+                    "transition_value",
+                    format!("{id}: value is on or off"),
+                )),
+            },
+        }
+    };
+    let after = |v: &Value| -> Result<Option<u32>, EditError> {
+        match v {
+            Value::Null | Value::Bool(false) => Ok(None),
+            Value::String(s) if matches!(s.trim(), "off" | "none" | "") => Ok(None),
+            v => seconds(v, "transition_after", 86_400.0).map(Some),
+        }
+    };
+    let value = args.get("value").cloned().unwrap_or(Value::Null);
+    let mut all = id == "transitions.apply-all";
+    match id {
+        "transitions.effect" => set_effect(&mut t, &text(&value).unwrap_or_default())?,
+        "transitions.options" => set_option(&mut t, &text(&value).unwrap_or_default())?,
+        "transitions.duration" => {
+            let ms = seconds(&value, "transition_duration", 60.0)?;
+            if ms == 0 {
+                return Err(refuse(
+                    "transition_duration",
+                    format!("{id}: the duration must be above 0"),
+                ));
+            }
+            t.duration_ms = ms;
+        }
+        "transitions.on-click" => t.on_click = flag(&value, t.on_click)?,
+        "transitions.after" => t.after_ms = after(&value)?,
+        "transitions.set" => {
+            let obj = args.as_object().cloned().unwrap_or_default();
+            for key in obj.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "effect" | "dir" | "orient" | "duration" | "onClick" | "after" | "applyTo"
+                ) {
+                    return Err(refuse(
+                        "transition_value",
+                        format!("{id}: argument `{key}` is not accepted"),
+                    ));
+                }
+            }
+            if let Some(v) = obj.get("effect") {
+                set_effect(&mut t, &text(v).unwrap_or_default())?;
+            }
+            for key in ["orient", "dir"] {
+                if let Some(v) = obj.get(key).and_then(text) {
+                    set_option(&mut t, &v)?;
+                }
+            }
+            if let Some(v) = obj.get("duration") {
+                let ms = seconds(v, "transition_duration", 60.0)?;
+                if ms == 0 {
+                    return Err(refuse(
+                        "transition_duration",
+                        format!("{id}: the duration must be above 0"),
+                    ));
+                }
+                t.duration_ms = ms;
+            }
+            if let Some(v) = obj.get("onClick") {
+                t.on_click = flag(v, t.on_click)?;
+            }
+            if let Some(v) = obj.get("after") {
+                t.after_ms = after(v)?;
+            }
+            all = match obj.get("applyTo").and_then(Value::as_str) {
+                None | Some("slide") => false,
+                Some("all") => true,
+                Some(other) => {
+                    return Err(refuse(
+                        "transition_value",
+                        format!("{id}: `applyTo` is slide or all, not {other}"),
+                    ))
+                }
+            };
+        }
+        _ => {}
+    }
+    let slides: Vec<u32> = if all {
+        (0..session.host.slides.len() as u32).collect()
+    } else {
+        vec![slide]
+    };
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            for s in &slides {
+                host.set_transition(*s, t.clone())
+                    .map_err(|message| EditError::Other { message })?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Change Shape (#1430): every selected shape takes the preset in `value` (or `shapeType`), keeping its text, fill,
+/// outline and frame, as one undo step. Refused with `shape_not_selected` when no shape is selected, and
+/// `shape_type_unknown` for a preset with no geometry or a line (a shape cannot become a line).
+fn dispatch_change_shape(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let asked = args
+        .get("value")
+        .or_else(|| args.get("shapeType"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let prst = crate::render::canonical_preset(asked)
+        .filter(|p| !crate::render::is_open_line_preset(Some(p)))
+        .ok_or_else(|| {
+            EditError::refused(
+                "shape_type_unknown",
+                format!("{id}: `{asked}` is not a shape PowerPoint can change to"),
+            )
+        })?;
+    let targets = command_targets(session, selection, id, Needs::Fill).map_err(|_| {
+        EditError::refused("shape_not_selected", format!("{id}: select a shape first"))
+    })?;
+    let slide = selection.slide_index;
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_shape_types(slide, &targets, prst)
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    Ok(())
+}
+
+/// Format Background (#1429): the current slide's (or every slide's) background as one undo step.
+///
+/// Args: a colour as `color` (`RRGGBB`) or `scheme` with optional `lumMod` / `lumOff`, or `reset: true` to drop the
+/// slide's own background so the layout's shows; `hideGraphics` (bool) hides or shows the layout's and master's
+/// background graphics; `applyTo` is `slide` (default) or `all`. Refused with `background_args` when nothing is
+/// given, `background_reset` when a colour and reset come together, and `background_apply_to` for another target.
+fn dispatch_background(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::host::SlideBackground;
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let obj = args.as_object().cloned().unwrap_or_default();
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "color" | "scheme" | "lumMod" | "lumOff" | "reset" | "hideGraphics" | "applyTo"
+        ) {
+            return Err(refuse(
+                "background_args",
+                format!("{id}: argument `{key}` is not accepted"),
+            ));
+        }
+    }
+    let paint: serde_json::Map<String, Value> = obj
+        .iter()
+        .filter(|(k, _)| matches!(k.as_str(), "color" | "scheme" | "lumMod" | "lumOff"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let colour = match color::parse(id, &Value::Object(paint), color::SHAPE_FILL)? {
+        Some(chosen) => match chosen.paint {
+            Some(color::Paint::Color(c)) => Some(c),
+            _ => None,
+        },
+        None => None,
+    };
+    let reset = obj.get("reset").and_then(Value::as_bool).unwrap_or(false);
+    if reset && colour.is_some() {
+        return Err(refuse(
+            "background_reset",
+            format!("{id}: give a colour or reset, not both"),
+        ));
+    }
+    let background = match (colour, reset) {
+        (Some(c), _) => Some(SlideBackground::Solid(c)),
+        (None, true) => Some(SlideBackground::Inherit),
+        (None, false) => None,
+    };
+    let hide = match obj.get("hideGraphics") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(refuse(
+                "background_args",
+                format!("{id}: `hideGraphics` is true or false"),
+            ))
+        }
+    };
+    if background.is_none() && hide.is_none() {
+        return Err(refuse(
+            "background_args",
+            format!("{id}: give a colour, reset or hideGraphics"),
+        ));
+    }
+    let all = match obj.get("applyTo").and_then(Value::as_str) {
+        None | Some("slide") => false,
+        Some("all") => true,
+        Some(other) => {
+            return Err(refuse(
+                "background_apply_to",
+                format!("{id}: `applyTo` is slide or all, not {other}"),
+            ))
+        }
+    };
+    let slides: Vec<u32> = if all {
+        (0..session.host.slides.len() as u32).collect()
+    } else {
+        vec![selection.slide_index]
+    };
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            for s in &slides {
+                host.set_slide_background(*s, background.clone(), hide)
+                    .map_err(|message| EditError::Other { message })?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// The style a table takes from Clear Table (`tabledesign.style` with `clear` or `none`): No Style, No Grid.
+const CLEAR_TABLE_STYLE: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
+
+/// Table Design (#1427): a Table Style Options check (`tabledesign.header-row` .. `banded-columns`) or a table style
+/// (`tabledesign.style`) on every selected table, as one undo step.
+///
+/// A check takes `value` `on`/`off` (or `true`/`false`, `1`/`0`); without one it flips what the first table shows.
+/// `tabledesign.style` takes `value`: a built-in style's name (`Medium Style 2 - Accent 1`, any case) or GUID, the
+/// style a selected table already names (a deck's own style), or `clear` / `none` for No Style, No Grid. Refused with
+/// `table_not_selected` when no table is selected, and `table_style_unknown` for a style it does not know.
+fn dispatch_table_look(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let slide = selection.slide_index;
+    let looks: Vec<(String, crate::edit::table::TableLook)> = session
+        .host
+        .slide(slide)
+        .map(|s| {
+            selection
+                .element_ids
+                .iter()
+                .filter_map(|sel| {
+                    s.elements
+                        .iter()
+                        .find(|e| e.id == *sel && e.type_ == "table")
+                        .map(|e| (e.id.clone(), e.table_look.clone().unwrap_or_default()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(first) = looks.first().map(|(_, l)| l.clone()) else {
+        return Err(EditError::refused(
+            "table_not_selected",
+            "Click in a table cell or select a table first.",
+        ));
+    };
+    let value = args.get("value").filter(|v| !v.is_null());
+    let looks: Vec<_> = if id == "tabledesign.style" {
+        let wanted = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let style = if wanted.eq_ignore_ascii_case("clear") || wanted.eq_ignore_ascii_case("none") {
+            Some(CLEAR_TABLE_STYLE.to_owned())
+        } else {
+            crate::table_style_builtins::builtin_table_style_id(wanted).or_else(|| {
+                let guid = crate::table_style::normalize_table_style_guid(wanted);
+                looks
+                    .iter()
+                    .filter_map(|(_, l)| l.style_id.as_deref())
+                    .find(|have| crate::table_style::normalize_table_style_guid(have) == guid)
+                    .map(str::to_owned)
+            })
+        };
+        let Some(style) = style.filter(|_| !wanted.is_empty()) else {
+            return Err(EditError::refused(
+                "table_style_unknown",
+                format!("{id}: `value` names no table style this deck knows (a built-in style's name or GUID, or clear)"),
+            ));
+        };
+        looks
+            .into_iter()
+            .map(|(el, mut look)| {
+                look.style_id = Some(style.clone());
+                (el, look)
+            })
+            .collect()
+    } else {
+        let on = match value {
+            None => !*look_flag(id, &mut first.clone()),
+            Some(Value::Bool(b)) => *b,
+            Some(v) => match v
+                .as_str()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("on" | "true" | "1") => true,
+                Some("off" | "false" | "0") => false,
+                _ if v.as_u64() == Some(1) => true,
+                _ if v.as_u64() == Some(0) => false,
+                _ => {
+                    return Err(EditError::refused(
+                        "table_option_value",
+                        format!("{id}: `value` is on or off"),
+                    ))
+                }
+            },
+        };
+        looks
+            .into_iter()
+            .map(|(el, mut look)| {
+                *look_flag(id, &mut look) = on;
+                (el, look)
+            })
+            .collect()
+    };
+    session.run(
+        id,
+        ChangeKind::Format,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_table_looks(slide, &looks)
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    Ok(())
+}
+
+/// The Table Style Options check `id` stands for.
+fn look_flag<'a>(id: &str, look: &'a mut crate::edit::table::TableLook) -> &'a mut bool {
+    match id {
+        "tabledesign.header-row" => &mut look.first_row,
+        "tabledesign.total-row" => &mut look.last_row,
+        "tabledesign.banded-rows" => &mut look.band_row,
+        "tabledesign.first-column" => &mut look.first_col,
+        "tabledesign.last-column" => &mut look.last_col,
+        _ => &mut look.band_col,
+    }
+}
+
+/// The Table Design checks for the selected table (`[header row, total row, banded rows, first column, last column,
+/// banded columns]`) and the name of its style (its GUID when it is not a built-in style). `None` when no table is
+/// selected.
+pub fn table_look_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+) -> Option<([bool; 6], String)> {
+    let s = session.host.slide(slide).ok()?;
+    let look = ids.iter().find_map(|sel| {
+        s.elements
+            .iter()
+            .find(|e| e.id == *sel && e.type_ == "table")
+            .map(|e| e.table_look.clone().unwrap_or_default())
+    })?;
+    let style = look
+        .style_id
+        .as_deref()
+        .map(|id| {
+            crate::table_style_builtins::builtin_table_style_name(id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| id.to_owned())
+        })
+        .unwrap_or_default();
+    Some((
+        [
+            look.first_row,
+            look.last_row,
+            look.band_row,
+            look.first_col,
+            look.last_col,
+            look.band_col,
+        ],
+        style,
+    ))
+}
+
 fn dispatch_table_layout(
     id: &str,
     args: &Value,
@@ -3843,6 +5120,10 @@ mod tests {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

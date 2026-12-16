@@ -1,26 +1,33 @@
 // SPDX-License-Identifier: MIT
-// Character Spacing > More Spacing…: a small modal asking for a spacing in points.
-// It only builds the command id (`home.char-spacing=<pt>`); the engine validates the value and owns the refusal text.
+// Small one-field modals: Character Spacing > More Spacing… (a spacing in points) and Alt Text (#1424, the text a
+// screen reader says). They only build the command id (`home.char-spacing=<pt>`, `format.alt-text=<text>`); the engine
+// validates the value and owns the refusal text.
+
+const KINDS = {
+  spacing: { title: "Character Spacing", field: '<label>Spacing (pt)<input type="number" step="0.1" value="0" data-testid="spacing-value" autocomplete="off"></label>', id: "home.char-spacing=", blank: false },
+  alt: { title: "Alt Text", field: '<label>Describe this object for someone who cannot see it<textarea rows="3" data-testid="alt-text-value"></textarea></label>', id: "format.alt-text=", blank: true },
+};
 
 /**
  * Open the dialog over `root`. `apply(id)` runs the command (a promise); focus returns to `opener` on close.
  * A refusal from the engine stays in the dialog as text and the form remains open.
  */
-export function openSpacingDialog(root, apply, opener) {
+export function openSpacingDialog(root, apply, opener, kind = "spacing") {
+  const k = KINDS[kind] || KINDS.spacing;
   root.querySelector(".cfd")?.remove();
   const el = document.createElement("div");
   el.className = "cfd";
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
-  el.setAttribute("aria-label", "Character Spacing");
-  el.dataset.testid = "spacing-dialog";
+  el.setAttribute("aria-label", k.title);
+  el.dataset.testid = kind === "alt" ? "alt-text-dialog" : "spacing-dialog";
   el.innerHTML = `<div class="cfd-b">
-  <h2>Character Spacing</h2>
-  <label>Spacing (pt)<input type="number" step="0.1" value="0" data-testid="spacing-value" autocomplete="off"></label>
+  <h2>${k.title}</h2>
+  ${k.field}
   <p class="cfd-e" role="alert" data-e></p>
   <div class="cfd-a"><button type="button" data-a="ok" data-testid="spacing-ok">OK</button><button type="button" data-a="cancel" data-testid="spacing-cancel">Cancel</button></div></div>`;
   root.appendChild(el);
-  const input = el.querySelector("input");
+  const input = el.querySelector("input,textarea");
   const err = el.querySelector("[data-e]");
   const close = () => {
     el.remove();
@@ -28,9 +35,9 @@ export function openSpacingDialog(root, apply, opener) {
   };
   const ok = async () => {
     const v = input.value.trim();
-    if (!v) return;
+    if (!v && !k.blank) return;
     try {
-      await apply("home.char-spacing=" + v);
+      await apply(k.id + v);
     } catch (e) {
       err.textContent = e && e.message ? e.message : String(e);
       return;
@@ -48,7 +55,10 @@ export function openSpacingDialog(root, apply, opener) {
     if (e.key === "Escape") {
       e.preventDefault();
       close();
-    } else if (e.key === "Enter" && e.target.tagName !== "BUTTON") ok();
+    } else if (e.key === "Enter" && !e.shiftKey && e.target.tagName !== "BUTTON") {
+      e.preventDefault();
+      ok();
+    }
   });
   input.focus();
   input.select();

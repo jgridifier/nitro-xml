@@ -307,8 +307,175 @@ fn rewrite_presentation(
     }
 
     let pres_out = replace_sld_id_list(pres, &sld_entries)?;
+    let order: Vec<u32> = sld_entries.iter().map(|(id, _)| *id).collect();
+    let pres_out = sync_sections(&pres_out, &order);
     let rels_out = write_rels(rels, &slide_rels);
     Ok((pres_out, rels_out))
+}
+
+/// Keep PowerPoint's sections (`p14:sectionLst` in the presentation's extension list) in step with the slide list
+/// (#1433): a deleted slide leaves its section, a new slide joins the section of the slide before it (the first
+/// section when it comes first), and each section lists its slides in deck order. PowerPoint repairs a deck whose
+/// sections name a slide it does not have or leave one out. Without sections the XML is returned as it is.
+fn sync_sections(pres: &str, order: &[u32]) -> String {
+    let Some(open) = pres.find("sectionLst") else {
+        return pres.to_owned();
+    };
+    let Some(lt) = pres[..open].rfind('<') else {
+        return pres.to_owned();
+    };
+    let prefix = &pres[lt + 1..open]; // `p14:`
+    let close_tag = format!("</{prefix}sectionLst>");
+    let Some(end) = pres[lt..]
+        .find(&close_tag)
+        .map(|e| lt + e + close_tag.len())
+    else {
+        return pres.to_owned();
+    };
+    let list = &pres[lt..end];
+    let section_open = format!("<{prefix}section ");
+    let section_close = format!("</{prefix}section>");
+    // (text before the slide list, slide ids, text after it) for each section.
+    let mut sections: Vec<(String, Vec<u32>, String)> = Vec::new();
+    let mut rest = list;
+    let head_end = match rest.find(&section_open) {
+        Some(i) => i,
+        None => return pres.to_owned(),
+    };
+    let head = rest[..head_end].to_owned();
+    rest = &rest[head_end..];
+    while let Some(start) = rest.find(&section_open) {
+        let Some(stop) = rest[start..].find(&section_close) else {
+            return pres.to_owned();
+        };
+        let section = &rest[start..start + stop + section_close.len()];
+        let lst_open = format!("<{prefix}sldIdLst");
+        let (before, ids, after) = match section.find(&lst_open) {
+            Some(a) => {
+                let tag_end = a + section[a..].find('>').unwrap_or(0) + 1;
+                let lst_close = format!("</{prefix}sldIdLst>");
+                let b = if section[..tag_end].ends_with("/>") {
+                    tag_end
+                } else {
+                    match section[tag_end..].find(&lst_close) {
+                        Some(i) => tag_end + i + lst_close.len(),
+                        None => return pres.to_owned(),
+                    }
+                };
+                let ids = section[a..b]
+                    .split("id=\"")
+                    .skip(1)
+                    .filter_map(|v| v.split('"').next()?.parse().ok())
+                    .collect();
+                (section[..a].to_owned(), ids, section[b..].to_owned())
+            }
+            None => {
+                let at = section.len() - section_close.len();
+                (
+                    section[..at].to_owned(),
+                    Vec::new(),
+                    section[at..].to_owned(),
+                )
+            }
+        };
+        sections.push((before, ids, after));
+        rest = &rest[start + stop + section_close.len()..];
+    }
+    let tail = rest.to_owned();
+    let mut owner: HashMap<u32, usize> = HashMap::new();
+    for (i, (_, ids, _)) in sections.iter().enumerate() {
+        for id in ids {
+            owner.entry(*id).or_insert(i);
+        }
+    }
+    // Slides that kept their place (the longest run still in the old order) keep their section; a moved or new slide
+    // joins the section of the slide before it, or of the slide after it when it comes first, as PowerPoint does.
+    let old_pos: HashMap<u32, usize> = sections
+        .iter()
+        .flat_map(|(_, ids, _)| ids.iter().copied())
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect();
+    let stayed = longest_in_order(order, &old_pos);
+    let mut section_of: Vec<Option<usize>> = order
+        .iter()
+        .zip(&stayed)
+        .map(|(id, kept)| if *kept { owner.get(id).copied() } else { None })
+        .collect();
+    // With no slide left in place, new slides go to the section that held the deck's first slide.
+    let first_held = sections
+        .iter()
+        .position(|(_, ids, _)| !ids.is_empty())
+        .unwrap_or(0);
+    let first = section_of
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or(first_held);
+    let mut current = first;
+    for slot in &mut section_of {
+        match slot {
+            Some(i) => current = *i,
+            None => *slot = Some(current),
+        }
+    }
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); sections.len()];
+    for (id, slot) in order.iter().zip(&section_of) {
+        lists[slot.unwrap_or(first).min(sections.len() - 1)].push(*id);
+    }
+    let unchanged = sections
+        .iter()
+        .zip(&lists)
+        .all(|((_, old, _), new)| old == new);
+    if unchanged {
+        return pres.to_owned();
+    }
+    let mut out = String::with_capacity(pres.len());
+    out.push_str(&pres[..lt]);
+    out.push_str(&head);
+    for ((before, _, after), ids) in sections.iter().zip(&lists) {
+        out.push_str(before);
+        if ids.is_empty() {
+            out.push_str(&format!("<{prefix}sldIdLst/>"));
+        } else {
+            out.push_str(&format!("<{prefix}sldIdLst>"));
+            for id in ids {
+                out.push_str(&format!("<{prefix}sldId id=\"{id}\"/>"));
+            }
+            out.push_str(&format!("</{prefix}sldIdLst>"));
+        }
+        out.push_str(after);
+    }
+    out.push_str(&tail);
+    out.push_str(&pres[end..]);
+    out
+}
+
+/// Marks the slides of `order` that form the longest run still in their old order (`old_pos`); slides the sections
+/// never listed are not part of it.
+fn longest_in_order(order: &[u32], old_pos: &HashMap<u32, usize>) -> Vec<bool> {
+    let pos: Vec<Option<usize>> = order.iter().map(|id| old_pos.get(id).copied()).collect();
+    // tails[k] = index into `order` of the smallest old position ending a run of length k + 1.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev: Vec<Option<usize>> = vec![None; order.len()];
+    for (i, p) in pos.iter().enumerate() {
+        let Some(p) = *p else { continue };
+        let k = tails.partition_point(|&t| pos[t].unwrap_or(0) < p);
+        prev[i] = k.checked_sub(1).map(|k| tails[k]);
+        if k == tails.len() {
+            tails.push(i);
+        } else {
+            tails[k] = i;
+        }
+    }
+    let mut kept = vec![false; order.len()];
+    let mut at = tails.last().copied();
+    while let Some(i) = at {
+        kept[i] = true;
+        at = prev[i];
+    }
+    kept
 }
 
 fn sld_id_by_rid(pres: &str) -> HashMap<String, u32> {

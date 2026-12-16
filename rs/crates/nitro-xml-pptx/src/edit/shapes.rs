@@ -103,6 +103,38 @@ pub struct TextStyleSnap {
     pub auto_fit_mode: Option<String>,
 }
 
+/// The text box settings of `a:bodyPr` the editor changes (#1423): Align Text, Text Direction, Wrap text in shape and the
+/// internal margins. Each field is what the shape itself states; `None` inherits (the layout's placeholder, else the
+/// defaults: top, horizontal, wrapped, 0.1" left and right and 0.05" top and bottom). AutoFit stays on
+/// [`TextStyleSnap::auto_fit_mode`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TextBodyProps {
+    /// `@anchor`: `t`, `ctr` or `b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// `@vert`: `horz`, `vert`, `vert270`, `wordArtVert`, `eaVert`, `mongolianVert` or `wordArtVertRtl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vert: Option<String>,
+    /// `@wrap`: `square` is true, `none` false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
+    /// `@lIns`, `@tIns`, `@rIns`, `@bIns` in EMU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_left: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_top: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_right: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_bottom: Option<i64>,
+}
+
+impl TextBodyProps {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Bullet metadata carried on the first segment of a paragraph (`bulletInfo`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct BulletInfoSnap {
@@ -116,6 +148,28 @@ pub struct BulletInfoSnap {
     pub paragraph_index: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none: bool,
+}
+
+/// A paragraph's own spacing and first-line indent (#1426): `a:spcBef/a:spcPts`, `a:spcAft/a:spcPts` and
+/// `a:lnSpc/a:spcPts` in hundredths of a point, `a:pPr/@indent` in EMU (negative is a hanging indent). `None` is no
+/// value of its own (the layout's shows), and leaves the file's alone on save.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ParaSpace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i32>,
+    /// Exactly this line spacing (PowerPoint's "Exactly"); a multiple is `line_spacing_pct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_exact: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<i64>,
+}
+
+impl ParaSpace {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// One text segment. Style flags are the snapshot fields (`seg.bold`, not `seg.style`).
@@ -165,6 +219,9 @@ pub struct TextSegmentSnap {
     /// First-paragraph `a:lnSpc/a:spcPct/@val` (`100000` = single, `150000` = 1.5, `200000` = double).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_spacing_pct: Option<i32>,
+    /// The Paragraph dialog's spacing and first-line indent (#1426), on the first segment of a paragraph.
+    #[serde(default, skip_serializing_if = "ParaSpace::is_empty")]
+    pub para_space: ParaSpace,
     /// Paragraph `a:pPr/@algn` on the first segment of a paragraph (`center`, not `ctr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,

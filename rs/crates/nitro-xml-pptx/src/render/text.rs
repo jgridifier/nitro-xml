@@ -2155,6 +2155,17 @@ fn apply_text_body_layout<I: StringIntern>(
         );
         set_style(ctx, block, "transform-origin", "center");
     }
+    // Text Direction (#1423): the lines run down the box. The flex column then runs across it, so Align Text's top
+    // is the right edge for 90° (the text's top faces right) and the left edge for 270°, as in PowerPoint.
+    if let Some(vert) = layout.vert {
+        let (mode, orientation) = match vert {
+            crate::text_layout::TextVert::Rotate90 => ("vertical-rl", "sideways"),
+            crate::text_layout::TextVert::Rotate270 => ("sideways-lr", "mixed"),
+            crate::text_layout::TextVert::Stacked => ("vertical-rl", "upright"),
+        };
+        set_style(ctx, block, "writing-mode", mode);
+        set_style(ctx, block, "text-orientation", orientation);
+    }
     if !per_paragraph_align {
         if let Some(align) = layout.text_align {
             set_style(ctx, block, "text-align", align.as_css());
@@ -2542,6 +2553,7 @@ mod tests {
             anchor_center: false,
             overflow_clip: false,
             body_rotation_deg: None,
+            vert: None,
             wrap_none: true,
         };
         let intern = paint_with(TextBodyPaint {

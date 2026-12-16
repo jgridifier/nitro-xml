@@ -59,6 +59,19 @@ describe("Office ribbon manifests", () => {
       "format.width",
       "format.rotation",
       "format.lock-aspect",
+      // Align Text, Text Direction and Shape Format > Text Box write a:bodyPr (anchor, vert, wrap, insets, AutoFit).
+      "home.align-text",
+      "home.text-direction",
+      "format.autofit",
+      "format.wrap-text",
+      "format.text-margins",
+      // Shape Format > Picture: Change Picture (a new image part), Crop (a:srcRect), Reset Picture and Alt Text (descr).
+      "picture.change",
+      "picture.crop-aspect",
+      "picture.reset",
+      "format.alt-text",
+      // Line Spacing Options…: the Paragraph dialog writes a:spcBef / a:spcAft / a:lnSpc / marL / indent.
+      "home.paragraph",
       "file.save",
       "edit.undo",
       "edit.redo",
@@ -101,6 +114,19 @@ describe("Office ribbon manifests", () => {
       "insert.text-box",
       "insert.shape",
       "insert.picture",
+      // Insert > Text > Header & Footer (#1428): the dialog sends insert.header-footer=<json>.
+      "insert.header-footer",
+      // Design > Format Background (#1429): the dialog sends design.background=<json>.
+      "design.background",
+      // Shape Format > Change Shape (#1430): the shapes gallery sends format.change-shape=<preset>.
+      "format.change-shape",
+      // Transitions tab (#1431).
+      "transitions.effect",
+      "transitions.options",
+      "transitions.duration",
+      "transitions.on-click",
+      "transitions.after",
+      "transitions.apply-all",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",
@@ -126,6 +152,14 @@ describe("Office ribbon manifests", () => {
       "tablelayout.anchor-middle",
       "tablelayout.anchor-bottom",
       "table.delete",
+      // Table Design tab (#1427): the Table Style Options flags and the style on a:tblPr.
+      "tabledesign.header-row",
+      "tabledesign.total-row",
+      "tabledesign.banded-rows",
+      "tabledesign.first-column",
+      "tabledesign.last-column",
+      "tabledesign.banded-columns",
+      "tabledesign.style",
       "insert.slide",
       "insert.duplicate-slide",
       "insert.move-slide-up",
@@ -502,6 +536,7 @@ describe("Office ribbon manifests", () => {
     assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
     assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
     assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Alignment"]);
+    assert.deepEqual(tabs["Table Design"].map((g) => g.g), ["Table Style Options", "Table Styles"]);
     assert.ok(!homeOps.has("nav-prev"), "nav-prev must not be on PowerPoint Home");
     assert.ok(viewOps.has("nav-prev"), "nav-prev must be on PowerPoint View");
     assert.ok(!tabs.Layout, "PowerPoint must not have a Word Layout tab");

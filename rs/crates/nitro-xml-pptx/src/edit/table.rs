@@ -27,6 +27,44 @@ pub struct TableModel {
     pub columns: Vec<TableColumnModel>,
 }
 
+/// A table's Table Style Options (`a:tblPr` flags) and the table style it names (`a:tableStyleId`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TableLook {
+    /// Header Row: the first row takes the style's `firstRow` part.
+    #[serde(default)]
+    pub first_row: bool,
+    /// Total Row.
+    #[serde(default)]
+    pub last_row: bool,
+    /// First Column.
+    #[serde(default)]
+    pub first_col: bool,
+    /// Last Column.
+    #[serde(default)]
+    pub last_col: bool,
+    /// Banded Rows.
+    #[serde(default)]
+    pub band_row: bool,
+    /// Banded Columns.
+    #[serde(default)]
+    pub band_col: bool,
+    /// The style's GUID, `None` when the table names none (plain grid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<String>,
+}
+
+impl TableLook {
+    /// What PowerPoint gives a table it inserts: Header Row and Banded Rows on, no style named.
+    pub fn inserted() -> Self {
+        Self {
+            first_row: true,
+            band_row: true,
+            ..Self::default()
+        }
+    }
+}
+
 /// A grid column's tie to the `a:gridCol` of the opened file, whose attributes and extension list (`a16:colId`) are
 /// kept on save, as a row keeps its `a:tr` ([`TableRowModel::source_row`]). Kept in undo snapshots.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -964,6 +1002,60 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
 }
 
 impl PptxHost {
+    /// Set the Table Style Options and style of the tables `looks` names (`(element id, look)`), as one change.
+    /// Refused, with nothing changed, when an id is missing or not a table.
+    pub fn set_table_looks(
+        &mut self,
+        slide_index: u32,
+        looks: &[(String, TableLook)],
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for (id, _) in looks {
+                if !slide
+                    .elements
+                    .iter()
+                    .any(|e| e.id == *id && e.type_ == "table")
+                {
+                    return Err(format!("element {id} is not a table on this slide"));
+                }
+            }
+            for (id, look) in looks {
+                if let Some(el) = slide.elements.iter_mut().find(|e| e.id == *id) {
+                    el.table_look = Some(look.clone());
+                }
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Change Shape (#1430): give each shape in `ids` the preset `prst`. Only shapes (not pictures, tables or lines)
+    /// change; anything else is an error and changes nothing.
+    pub fn set_shape_types(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        prst: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let ok = slide.elements.iter().any(|e| {
+                    e.id == *id
+                        && matches!(e.type_.as_str(), "shape" | "text")
+                        && !crate::render::is_open_line_preset(e.shape_type.as_deref())
+                });
+                if !ok {
+                    return Err(format!("element {id} is not a shape on this slide"));
+                }
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.shape_type = Some(prst.to_owned());
+            }
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_slide_cell_text(
         &mut self,
         slide_index: u32,

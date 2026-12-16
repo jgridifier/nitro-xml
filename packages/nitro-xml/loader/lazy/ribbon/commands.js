@@ -324,16 +324,68 @@ const pptxFont = {
  * Options, opens its Paragraph dialog; there is no paragraph dialog here yet, so it is left out.
  */
 const LINE_SPACINGS = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"];
+/**
+ * Align Text and Text Direction (#1423): `home.align-text=<top|middle|bottom>` writes `a:bodyPr/@anchor` on the selected
+ * shapes, `home.text-direction=<...>` writes `@vert`. The checks read `data-panchor` / `data-pvert` off the chrome (blank
+ * for a placeholder that inherits, or shapes that differ).
+ */
+const ALIGN_TEXT = [
+  ["top", "alignTop", "Top"],
+  ["middle", "alignMiddle", "Middle"],
+  ["bottom", "alignBottom", "Bottom"],
+].map(([v, i, l]) => it(`home.align-text=${v}`, i, l, `Align text: ${l.toLowerCase()}`, { chk: "panchor", v }));
+const TEXT_DIRECTIONS = [
+  ["horizontal", "text", "Horizontal"],
+  ["rotate-90", "rotateRight", "Rotate all text 90°"],
+  ["rotate-270", "rotateLeft", "Rotate all text 270°"],
+  ["stacked", "alignMiddle", "Stacked"],
+].map(([v, i, l]) => it(`home.text-direction=${v}`, i, l, `Text direction: ${l}`, { chk: "pvert", v }));
+/**
+ * The Bullets and Numbering galleries (#1425): a pick is `home.bullets=<style>` / `home.numbering=<a:buAutoNum type>`
+ * and sets that marker on the paragraphs (never a toggle); None turns the list off. Start at goes through
+ * `home.numbering` with `startAt` from code.
+ */
+const BULLET_GALLERY = [
+  ["none", "None"],
+  ["filled-round", "• Filled Round"],
+  ["hollow-round", "o Hollow Round"],
+  ["filled-square", "▪ Filled Square"],
+  ["hollow-square", "□ Hollow Square"],
+  ["star", "❖ Star"],
+  ["arrow", "➢ Arrow"],
+  ["check", "✓ Checkmark"],
+  ["dash", "– Dash"],
+].map(([v, l]) => it("home.bullets=" + v, "bullet", l, l === "None" ? "No bullets" : l + " Bullets"));
+const NUMBER_GALLERY = [
+  ["none", "None"],
+  ["arabicPeriod", "1. 2. 3."],
+  ["arabicParenR", "1) 2) 3)"],
+  ["romanUcPeriod", "I. II. III."],
+  ["alphaUcPeriod", "A. B. C."],
+  ["alphaLcParenR", "a) b) c)"],
+  ["alphaLcPeriod", "a. b. c."],
+  ["romanLcPeriod", "i. ii. iii."],
+].map(([v, l]) => it("home.numbering=" + v, "numbering", l, l === "None" ? "No numbering" : "Numbering " + l));
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
     [
       it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
+      { ...menu("chevDown", "", BULLET_GALLERY, "Bullets: pick a style"), tid: "bullets-options", arr: 1 },
       it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
+      { ...menu("chevDown", "", NUMBER_GALLERY, "Numbering: pick a style"), tid: "numbering-options", arr: 1 },
       it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
       it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {
-        ...menu("spacing", "Line Spacing", LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })), "Line Spacing"),
+        ...menu(
+          "spacing",
+          "",
+          [
+            ...LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })),
+            { ...it("home.paragraph", "spacing", "Line Spacing Options…", "Paragraph: spacing before and after, exact line spacing and indents"), dlg: "paragraph" },
+          ],
+          "Line Spacing",
+        ),
         tid: "spacing",
       },
     ],
@@ -342,6 +394,10 @@ const pptxParagraph = {
       it("home.align-center", "center", "Center", "Center (Ctrl+E)", { p: 1 }),
       it("home.align-right", "right", "Align right", "Align right (Ctrl+R)", { p: 1 }),
       it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)", { p: 1 }),
+      // Icon-only in the row, as PowerPoint draws them at laptop widths, so Drawing and Editing stay open at 1280 px; the
+      // tooltip and accessible name still say what they are.
+      { ...menu("alignMiddle", "", ALIGN_TEXT, "Align Text: top, middle or bottom of the shape"), tid: "align-text" },
+      { ...menu("rotateRight", "", TEXT_DIRECTIONS, "Text Direction"), tid: "text-direction" },
     ],
   ],
 };
@@ -592,7 +648,7 @@ const cfLeaf = (key) => {
   if (!x) throw new Error(`Conditional Formatting menu: no preset ${key}`);
   return x;
 };
-const cfMore = (kind) => ({ i: "condFormat", l: "More Rules…", t: "More Rules…: build a rule in the New Formatting Rule dialog", o: "cf-new-rule", cf: "new", tid: `cf-more-${kind}`, sepBefore: 1 });
+const cfMore = (kind) => ({ i: "condFormat", l: "More Rules…", t: "More Rules…: build a rule in the New Formatting Rule dialog", o: "cf-new-rule", cf: "new", tid: `cf-more-${kind}` });
 const cfTiles = (...ids) => ids.map((id) => cfLeaf(`home.cf-${id}`));
 const cfGroups = (groups) => groups.flatMap(([h, ...ids]) => [{ h }, ...cfTiles(...ids)]);
 export const CF_MENU = [
@@ -989,6 +1045,108 @@ const TABLE_LAYOUT = [
   },
 ];
 
+/** A Table Design style item: the engine takes the built-in style by name and the chrome reports the current one (`ptstyle`). */
+const tableStyle = (name, label) => it(`tabledesign.style=${name}`, "table", label || name, `Table style: ${name}`, { chk: "ptstyle", v: name });
+/** PowerPoint's Table Styles gallery, one submenu per family: the plain style (where there is one), then each accent. */
+const TABLE_STYLES_MENU = [
+  tableStyle("No Style, No Grid"),
+  tableStyle("No Style, Table Grid"),
+  ...["Themed Style 1", "Themed Style 2", "Light Style 1", "Light Style 2", "Light Style 3", "Medium Style 1", "Medium Style 2", "Medium Style 3", "Medium Style 4", "Dark Style 1"].map((f) => ({
+    i: "table",
+    l: f,
+    t: `${f} styles`,
+    tid: `tabledesign.style-${f.toLowerCase().replace(/\s+/g, "-")}`,
+    m: [...(f.startsWith("Themed") ? [] : [tableStyle(f)]), ...[1, 2, 3, 4, 5, 6].map((a) => tableStyle(`${f} - Accent ${a}`, `Accent ${a}`))],
+  })),
+  {
+    i: "table",
+    l: "Dark Style 2",
+    t: "Dark Style 2 styles",
+    tid: "tabledesign.style-dark-style-2",
+    m: [tableStyle("Dark Style 2"), ...["1/Accent 2", "3/Accent 4", "5/Accent 6"].map((a) => tableStyle(`Dark Style 2 - Accent ${a}`, `Accent ${a}`))],
+  },
+  it("tabledesign.style=clear", "tableDel", "Clear Table", "Clear the table style (No Style, No Grid)"),
+];
+
+/**
+ * PowerPoint's Table Design tab (#1427): the Table Style Options checks (`pck` reads each off the engine's chrome) and
+ * the Table Styles gallery. Shading, borders and effects per cell are not here yet.
+ */
+const PPTX_TABLE_DESIGN = [
+  {
+    g: "Table Style Options",
+    rows: [
+      [
+        it("tabledesign.header-row", "accept", "Header Row", "Format the first row of the table specially", { cb: 1, pck: "pthr" }),
+        it("tabledesign.total-row", "accept", "Total Row", "Format the last row of the table specially", { cb: 1, pck: "pttr" }),
+        it("tabledesign.banded-rows", "accept", "Banded Rows", "Shade even and odd rows differently", { cb: 1, pck: "ptbr" }),
+      ],
+      [
+        it("tabledesign.first-column", "accept", "First Column", "Format the first column of the table specially", { cb: 1, pck: "ptfc" }),
+        it("tabledesign.last-column", "accept", "Last Column", "Format the last column of the table specially", { cb: 1, pck: "ptlc" }),
+        it("tabledesign.banded-columns", "accept", "Banded Columns", "Shade even and odd columns differently", { cb: 1, pck: "ptbc" }),
+      ],
+    ],
+  },
+  { g: "Table Styles", big: [{ ...menu("table", "Table Styles", TABLE_STYLES_MENU, "Pick a style for the table"), tid: "tabledesign.styles" }] },
+];
+
+/**
+ * PowerPoint's Transitions tab (#1431): the gallery sets this slide's transition (`transitions.effect`), Effect Options
+ * its direction, and Timing its duration, how it advances (on a click and/or after a time) and Apply To All. The checks
+ * follow the slide's transition from the chrome (`data-ptr…`). The engine refuses an option the effect does not take.
+ */
+const TRANSITION_EFFECTS = [
+  ["none", "None"],
+  ["cut", "Cut"],
+  ["fade", "Fade"],
+  ["push", "Push"],
+  ["wipe", "Wipe"],
+  ["split", "Split"],
+  ["pull", "Uncover"],
+  ["cover", "Cover"],
+  ["randomBar", "Random Bars"],
+  ["circle", "Shape"],
+  ["zoom", "Zoom"],
+  ["dissolve", "Dissolve"],
+];
+const TRANSITION_OPTIONS = [
+  ["l", "From Right"],
+  ["r", "From Left"],
+  ["u", "From Bottom"],
+  ["d", "From Top"],
+  ["lu", "From Bottom-Right"],
+  ["ru", "From Bottom-Left"],
+  ["ld", "From Top-Right"],
+  ["rd", "From Top-Left"],
+  ["horz", "Horizontal"],
+  ["vert", "Vertical"],
+  ["in", "In"],
+  ["out", "Out"],
+];
+const PPTX_TRANSITIONS = [
+  {
+    g: "Transition to This Slide",
+    big: [
+      { ...menu("transition", "Transitions", TRANSITION_EFFECTS.map(([v, l]) => it(`transitions.effect=${v}`, "transition", l, `Transition: ${l}`, { chk: "ptreffect", v }))), tid: "transitions.gallery" },
+      { ...menu("effectOptions", "Effect Options", TRANSITION_OPTIONS.map(([v, l]) => it(`transitions.options=${v}`, "effectOptions", l, `Effect option: ${l}`, { chk: "ptrdir", v }))), tid: "transitions.effect-options" },
+    ],
+  },
+  {
+    g: "Timing",
+    rows: [
+      [
+        { ...menu("timer", "Duration", ["0.5", "0.75", "1", "1.5", "2", "3"].map((v) => it(`transitions.duration=${v}`, "timer", `${v} s`, `Duration: ${v} seconds`, { chk: "ptrdur", v }))), tid: "transitions.duration" },
+        it("transitions.apply-all", "duplicate", "Apply To All", "Use this slide's transition and timing on every slide"),
+      ],
+      [
+        it("transitions.on-click", "accept", "On Mouse Click", "Advance to the next slide on a click", { cb: 1, pck: "ptrclick" }),
+        { ...menu("timer", "After", [it("transitions.after=off", "timer", "Off", "Do not advance by itself"), ...["1", "2", "3", "5", "10"].map((v) => it(`transitions.after=${v}`, "timer", `${v} s`, `Advance after ${v} seconds`, { chk: "ptrafter", v }))]), tid: "transitions.after" },
+      ],
+    ],
+  },
+];
+
 /**
  * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`),
  * Delete, Merge (Merge Cells on the cells selected as a range, Split Cells from the cell with the caret, which opens a
@@ -1039,11 +1197,55 @@ const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
  */
 const sizeBox = (c, i, l, t, sz) => it(c, i, l, t, { sz });
 /**
+ * Shape Format > Text: PowerPoint's Format Shape > Text Box settings (#1423). AutoFit writes `a:noAutofit`,
+ * `a:normAutofit` (shrink text on overflow) or `a:spAutoFit` (resize shape to fit text); Wrap text in shape `@wrap`;
+ * the margin presets `@lIns`/`@tIns`/`@rIns`/`@bIns` (Normal is PowerPoint's 0.1" / 0.05"). Exact margins in points go
+ * through `format.text-margins` with `left`/`top`/`right`/`bottom` from code.
+ */
+const TEXT_BOX_MENU = [
+  it("format.autofit=none", "text", "Do Not Autofit", "Do not autofit", { chk: "pautofit", v: "none" }),
+  it("format.autofit=shrink-text", "shrink", "Shrink Text on Overflow", "Shrink text on overflow", { chk: "pautofit", v: "shrink-text" }),
+  it("format.autofit=resize-shape", "sizeHeight", "Resize Shape to Fit Text", "Resize shape to fit text", { chk: "pautofit", v: "resize-shape" }),
+  it("format.wrap-text=on", "wrap", "Wrap Text in Shape", "Wrap text in shape", { chk: "pwrap", v: "on" }),
+  it("format.wrap-text=off", "text", "Do Not Wrap Text", "Do not wrap text in shape", { chk: "pwrap", v: "off" }),
+  it("format.text-margins=normal", "moderateMargins", "Normal Margins", "Text box margins: normal (0.1\" left and right, 0.05\" top and bottom)"),
+  it("format.text-margins=narrow", "narrowMargins", "Narrow Margins", "Text box margins: narrow (0.05\")"),
+  it("format.text-margins=none", "narrowMargins", "No Margins", "Text box margins: none"),
+];
+/**
+ * Picture Format (#1424): Crop to an aspect ratio trims the whole image equally from both sides (`a:srcRect`), keeping
+ * its scale; exact sides in percent go through `picture.crop` with `left`/`top`/`right`/`bottom` from code. Reset Picture
+ * removes the crop and brings the whole image back.
+ */
+const CROP_MENU = [
+  ["1:1", "Square 1:1"],
+  ["4:3", "Landscape 4:3"],
+  ["3:2", "Landscape 3:2"],
+  ["16:9", "Landscape 16:9"],
+  ["3:4", "Portrait 3:4"],
+  ["2:3", "Portrait 2:3"],
+  ["9:16", "Portrait 9:16"],
+].map(([v, l]) => it("picture.crop-aspect=" + v, "crop", l, "Crop to aspect ratio " + v));
+const PICTURE_GROUP = {
+  g: "Picture",
+  big: [
+    it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
+    { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
+    it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop"),
+    { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" },
+  ],
+};
+/**
  * PowerPoint's Shape Format tab, for what the engine does: Arrange (z-order, Group, Align, Rotate) and Size (Height,
  * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
  * Table Layout). Typed sizes act on every selected shape as one undo step.
  */
 const PPTX_SHAPE_FORMAT = [
+  {
+    // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
+    g: "Insert Shapes",
+    big: [{ ...menu("shape", "Change Shape", [], "Change Shape: give the selected shapes another shape, keeping their text and formatting"), c: "format.change-shape", shg: 1, chg: 1, tid: "change-shape" }],
+  },
   {
     g: "Arrange",
     big: [
@@ -1078,6 +1280,11 @@ const PPTX_SHAPE_FORMAT = [
     ],
   },
   {
+    g: "Text",
+    big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
+  },
+  PICTURE_GROUP,
+  {
     // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
     g: "Size",
     rows: [
@@ -1095,7 +1302,7 @@ const COMMENT_NAV = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Layout": "table", "Shape Format": "shape" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -1157,7 +1364,10 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Text",
-                big: [{ c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" }],
+                big: [
+                  { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
+                  { c: "insert.header-footer", dlg: "headerfooter", i: "headerFooter", l: "Header & Footer", t: "Header & Footer: date, slide number and footer on this slide or all slides" },
+                ],
               },
             ],
           }
@@ -1247,12 +1457,22 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
+  // Design (#1429): Customize > Format Background. PowerPoint puts it after Insert.
+  if (format === "pptx" && edit)
+    tabs.Design = [
+      {
+        g: "Customize",
+        big: [{ c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" }],
+      },
+    ];
+  if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;
   if (format === "pptx") tabs["Slide Show"] = slideShow;
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
+    tabs["Table Design"] = PPTX_TABLE_DESIGN;
     tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
   }
   // Give every control a stable key; groups normalise to { big, rows } lists.

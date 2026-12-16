@@ -24,19 +24,26 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | arrange.flip-vertical | Flip Vertical | — | no |
 | arrange.rotate-left | Rotate Left 90° | — | no |
 | arrange.rotate-right | Rotate Right 90° | — | no |
+| design.background | Format Background | — | no |
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |
+| format.alt-text | Alt Text | — | no |
+| format.autofit | AutoFit Text | — | no |
+| format.change-shape | Change Shape | — | no |
 | format.height | Shape Height | — | no |
 | format.height-step | Step Shape Height | — | no |
 | format.lock-aspect | Lock Aspect Ratio | — | no |
 | format.rotation | Shape Rotation | — | no |
+| format.text-margins | Text Box Margins | — | no |
 | format.width | Shape Width | — | no |
 | format.width-step | Step Shape Width | — | no |
+| format.wrap-text | Wrap Text in Shape | — | no |
 | home.align-center | Center | — | no |
 | home.align-justify | Justify | — | no |
 | home.align-left | Align Left | — | no |
 | home.align-right | Align Right | — | no |
+| home.align-text | Align Text | — | no |
 | home.bold | Bold | — | no |
 | home.bring-forward | Bring Forward | — | no |
 | home.bring-to-front | Bring to Front | — | no |
@@ -68,6 +75,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.line-spacing | Line Spacing | — | no |
 | home.numbering | Numbering | — | no |
 | home.outdent | Decrease Indent | — | no |
+| home.paragraph | Paragraph | — | no |
 | home.paste-slides | Paste Slides | — | no |
 | home.select-all | Select All | — | yes |
 | home.send-backward | Send Backward | — | no |
@@ -80,10 +88,12 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.strikethrough | Strikethrough | — | no |
 | home.subscript | Subscript | — | no |
 | home.superscript | Superscript | — | no |
+| home.text-direction | Text Direction | — | no |
 | home.underline | Underline | — | no |
 | home.ungroup | Ungroup | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
 | insert.duplicate-slides | Duplicate Slides | — | no |
+| insert.header-footer | Header & Footer | — | no |
 | insert.move-slide-down | Move Slide Down | — | no |
 | insert.move-slide-to | Move Slide To | — | no |
 | insert.move-slide-up | Move Slide Up | — | no |
@@ -93,11 +103,22 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.slide | New Slide | — | no |
 | insert.table | Table | — | no |
 | insert.text-box | Text Box | — | no |
+| picture.change | Change Picture | — | no |
+| picture.crop | Crop | — | no |
+| picture.crop-aspect | Crop to Aspect Ratio | — | no |
+| picture.reset | Reset Picture | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |
 | table.insert-column | Insert Column | — | no |
 | table.insert-row | Insert Row | — | no |
+| tabledesign.banded-columns | Banded Columns | — | no |
+| tabledesign.banded-rows | Banded Rows | — | no |
+| tabledesign.first-column | First Column | — | no |
+| tabledesign.header-row | Header Row | — | no |
+| tabledesign.last-column | Last Column | — | no |
+| tabledesign.style | Table Styles | — | no |
+| tabledesign.total-row | Total Row | — | no |
 | tablelayout.anchor-bottom | Align Bottom | — | no |
 | tablelayout.anchor-middle | Center Vertically | — | no |
 | tablelayout.anchor-top | Align Top | — | no |
@@ -109,6 +130,13 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | tablelayout.row-above | Insert Above | — | no |
 | tablelayout.row-below | Insert Below | — | no |
 | tablelayout.split | Split Cells | — | no |
+| transitions.after | Advance After | — | no |
+| transitions.apply-all | Apply To All | — | no |
+| transitions.duration | Transition Duration | — | no |
+| transitions.effect | Transition to This Slide | — | no |
+| transitions.on-click | Advance on Mouse Click | — | no |
+| transitions.options | Effect Options | — | no |
+| transitions.set | Set Transition | — | no |
 
 ## Word (docx)
 

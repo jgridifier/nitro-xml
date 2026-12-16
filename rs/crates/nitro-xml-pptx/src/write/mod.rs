@@ -1816,6 +1816,43 @@ mod tests {
             xml.contains("<mc:Fallback>"),
             "the fallback transition must stay: {xml}"
         );
+        // Catches: `Requires="p14"` written with no `xmlns:p14` in scope (PowerPoint reports the slide as corrupt).
+        let choice = &xml[xml.find("<mc:Choice").expect("choice")..];
+        let tag = &choice[..choice.find('>').expect("tag end")];
+        assert!(tag.contains("xmlns:p14="), "{tag}");
+    }
+
+    #[test]
+    fn retimed_p14_transition_keeps_its_effect() {
+        // Catches: changing only the duration or advance of a transition the Transitions tab does not offer (a p14
+        // vortex) replacing the effect with another one or dropping its fallback.
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="med" p14:dur="700" advTm="4000"><p14:vortex dir="r"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="med" advTm="4000"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent><p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>"#,
+            sp_xml(2, "A", 0),
+            sp_xml(3, "Animated", 1_000_000)
+        );
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("transitions.duration", &serde_json::json!({ "value": 2 }))
+            .expect("duration");
+        let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+        let xml = part_text(&saved, "ppt/slides/slide1.xml");
+        let doc = nitro_xml_opc::xml::parse_xml_str(&xml).expect("saved slide parses");
+        let t = crate::slide_show::parse_slide_show(&doc.root)
+            .transition
+            .expect("transition");
+        assert_eq!(
+            (t.kind.as_str(), t.dur_ms, t.adv_tm_ms),
+            ("vortex", 2000, Some(4000)),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<mc:Fallback><p:transition spd=\"slow\" advTm=\"4000\"><p:fade/>"),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("<p:timing>").count(), 1);
     }
 
     #[test]

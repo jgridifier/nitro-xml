@@ -6,6 +6,7 @@ pub mod cell_format;
 pub mod color;
 pub mod find;
 pub mod font_catalog;
+pub mod header_footer;
 pub mod host;
 pub mod layouts;
 pub mod line_end;
@@ -18,6 +19,7 @@ pub mod shapes;
 pub mod slides;
 pub mod table;
 pub mod text;
+pub mod transition;
 
 pub use host::PptxHost;
 pub use painter::register_painter_commands;

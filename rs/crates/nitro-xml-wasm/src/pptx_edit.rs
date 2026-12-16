@@ -248,7 +248,10 @@ fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
 
 /// `format.height=<text>`, `format.width=<text>`, `format.rotation=<text>`: the Shape Format size boxes carry what was
 /// typed in the id (`2 in`, `5 cm`, `45`), and `format.height-step=<inches>` / `format.width-step=<inches>` a signed step.
-/// The engine reads and refuses the text; nothing is guessed here.
+/// The engine reads and refuses the text; nothing is guessed here. The text box menus (#1423) carry their pick the same
+/// way: `home.align-text=middle`, `home.text-direction=rotate-90`, `format.autofit=shrink-text`, `format.wrap-text=off`,
+/// `format.text-margins=narrow`. Picture Format (#1424): `picture.crop-aspect=16:9`, `format.alt-text=<text>`. The list
+/// galleries (#1425): `home.bullets=check`, `home.numbering=alphaLcParenR`.
 fn format_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
@@ -257,10 +260,83 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.height-step",
         "format.width-step",
         "format.rotation",
+        "home.align-text",
+        "home.text-direction",
+        "format.autofit",
+        "format.wrap-text",
+        "format.text-margins",
+        "picture.crop-aspect",
+        "format.alt-text",
+        "home.bullets",
+        "home.numbering",
+        "tabledesign.style",
+        "format.change-shape",
+        "transitions.effect",
+        "transitions.options",
+        "transitions.duration",
+        "transitions.on-click",
+        "transitions.after",
+        "tabledesign.header-row",
+        "tabledesign.total-row",
+        "tabledesign.banded-rows",
+        "tabledesign.first-column",
+        "tabledesign.last-column",
+        "tabledesign.banded-columns",
     ]
     .into_iter()
     .find(|b| *b == base)?;
     Some((base, serde_json::json!({ "value": value })))
+}
+
+/// `home.paragraph=<key>:<points>;...` from the Paragraph dialog (#1426): `before`, `after`, `exact` (line spacing in
+/// points), `multiple` (line spacing as a multiple), `indent` (before text) and `first` (negative hangs). Text that is
+/// not a number goes to the engine as text, which refuses it.
+fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
+    let value = id.strip_prefix("home.paragraph=")?;
+    let mut args = serde_json::Map::new();
+    for part in value.split(';').filter(|p| !p.trim().is_empty()) {
+        let (key, v) = part.split_once(':').unwrap_or((part, ""));
+        let key = match key.trim() {
+            "before" => "spaceBefore",
+            "after" => "spaceAfter",
+            "exact" => "lineExact",
+            "multiple" => "lineMultiple",
+            "indent" => "indentBefore",
+            "first" => "firstLine",
+            other => {
+                args.insert(other.to_owned(), Value::from(v.trim()));
+                continue;
+            }
+        };
+        let v = v.trim();
+        let n = v
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map_or_else(|| Value::from(v), Value::Number);
+        args.insert(key.to_owned(), n);
+    }
+    Some(("home.paragraph", Value::Object(args)))
+}
+
+/// `<id>=<json object>` from a dialog: the object is the command's args. The Header & Footer dialog (#1428) sends
+/// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
+/// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`). Text that is not an object goes to
+/// the engine as `value`, which refuses it.
+fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
+    let (base, value) = id.split_once('=')?;
+    let base = [
+        "insert.header-footer",
+        "design.background",
+        "transitions.set",
+    ]
+    .into_iter()
+    .find(|b| *b == base)?;
+    let args = match serde_json::from_str::<Value>(value) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => serde_json::json!({ "value": value }),
+    };
+    Some((base, args))
 }
 
 impl PptxState {
@@ -525,6 +601,10 @@ impl PptxState {
         let font_args = font_args.or_else(|| char_format_args(id));
         // The Shape Format size boxes: `format.height=2 in`.
         let font_args = font_args.or_else(|| format_args(id));
+        // The Paragraph dialog: `home.paragraph=before:6;after:12;exact:24;indent:36;first:-18`.
+        let font_args = font_args
+            .or_else(|| paragraph_args(id))
+            .or_else(|| header_footer_args(id));
         // And Split Cells: `tablelayout.split=<columns>x<rows>`.
         let font_args = font_args.or_else(|| split_args(id));
         let (id, mut font_args) = match font_args {
@@ -775,6 +855,7 @@ impl PptxState {
                     | "home.bullets"
                     | "home.numbering"
                     | "home.line-spacing"
+                    | "home.paragraph"
             )
         {
             return Err(format!("{id} does not take a text range"));
@@ -2600,6 +2681,56 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "home.align-text",
+                label: "Align Text",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.text-direction",
+                label: "Text Direction",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.autofit",
+                label: "AutoFit Text",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.wrap-text",
+                label: "Wrap Text in Shape",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.text-margins",
+                label: "Text Box Margins",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.change",
+                label: "Change Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.crop-aspect",
+                label: "Crop to Aspect Ratio",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.reset",
+                label: "Reset Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.alt-text",
+                label: "Alt Text",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.paragraph",
+                label: "Paragraph",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "arrange.align-to-slide",
                 label: "Align to Slide",
                 enabled: true,
@@ -2662,6 +2793,91 @@ impl PptxState {
             RibbonItem {
                 id: "tablelayout.col-right",
                 label: "Insert Right",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.header-row",
+                label: "Header Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.total-row",
+                label: "Total Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.banded-rows",
+                label: "Banded Rows",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.first-column",
+                label: "First Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.last-column",
+                label: "Last Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.banded-columns",
+                label: "Banded Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.style",
+                label: "Table Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.header-footer",
+                label: "Header & Footer",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "design.background",
+                label: "Format Background",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.change-shape",
+                label: "Change Shape",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.effect",
+                label: "Transition to This Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.options",
+                label: "Effect Options",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.duration",
+                label: "Transition Duration",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.on-click",
+                label: "Advance on Mouse Click",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.after",
+                label: "Advance After",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.apply-all",
+                label: "Apply To All",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "transitions.set",
+                label: "Set Transition",
                 enabled: true,
             },
             RibbonItem {
@@ -2838,6 +3054,113 @@ impl PptxState {
         } else {
             ""
         };
+        // The Align Text, Text Direction, AutoFit and Wrap checks (#1423).
+        let [p_anchor, p_vert, p_fit, p_wrap] =
+            nitro_xml_pptx::editor::shape_text_body_state(&edit.session, self.active as u32, &ids);
+        let text_body = format!(
+            " data-panchor=\"{}\" data-pvert=\"{}\" data-pautofit=\"{}\" data-pwrap=\"{}\"",
+            p_anchor.unwrap_or(""),
+            p_vert.unwrap_or(""),
+            p_fit.unwrap_or(""),
+            p_wrap.unwrap_or("")
+        );
+        // The Table Design checks and style (#1427): header row, total row, banded rows, first column, last column,
+        // banded columns, each "1" when on; and the style's name.
+        let table_look = match nitro_xml_pptx::editor::table_look_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+        ) {
+            Some((flags, style)) => {
+                let on = |b: bool| if b { "1" } else { "0" };
+                format!(
+                    " data-pthr=\"{}\" data-pttr=\"{}\" data-ptbr=\"{}\" data-ptfc=\"{}\" data-ptlc=\"{}\" data-ptbc=\"{}\" data-ptstyle=\"{}\"",
+                    on(flags[0]),
+                    on(flags[1]),
+                    on(flags[2]),
+                    on(flags[3]),
+                    on(flags[4]),
+                    on(flags[5]),
+                    esc(&style)
+                )
+            }
+            None => String::new(),
+        };
+        // What the Header & Footer dialog opens with for this slide (#1428): date (`auto`, `fixed` with its text),
+        // slide number, footer (with its text).
+        let header_footer = {
+            use nitro_xml_pptx::edit::header_footer::HeaderFooterDate;
+            let hf = host
+                .header_footer_state(self.active as u32)
+                .unwrap_or_default();
+            let (date, date_text) = match &hf.date {
+                Some(HeaderFooterDate::Auto) => ("auto", ""),
+                Some(HeaderFooterDate::Fixed(t)) => ("fixed", t.as_str()),
+                None => ("", ""),
+            };
+            format!(
+                " data-phfd=\"{date}\" data-phfdt=\"{}\" data-phfn=\"{}\" data-phff=\"{}\" data-phfft=\"{}\" data-phftitle=\"{}\"",
+                esc(date_text),
+                if hf.slide_number { "1" } else { "" },
+                if hf.footer.is_some() { "1" } else { "" },
+                esc(hf.footer.as_deref().unwrap_or("")),
+                if host.is_title_slide(self.active as u32) { "1" } else { "" }
+            )
+        };
+        // The Paragraph dialog's starting values (#1426): before/after/exact in points, a line multiple, indentation
+        // and first-line indent in points (negative hangs). Blank where the paragraphs differ or inherit.
+        let paragraph = {
+            let p = nitro_xml_pptx::editor::shape_paragraph_state(
+                &edit.session,
+                self.active as u32,
+                &ids,
+                paragraphs,
+            )
+            .unwrap_or_default();
+            let n = |v: Option<f64>| {
+                v.map(|n| ((n * 100.0).round() / 100.0).to_string())
+                    .unwrap_or_default()
+            };
+            format!(
+                " data-ppb=\"{}\" data-ppa=\"{}\" data-ppx=\"{}\" data-ppm=\"{}\" data-ppi=\"{}\" data-ppf=\"{}\"",
+                n(p.before_pt),
+                n(p.after_pt),
+                n(p.line_exact_pt),
+                n(p.line_multiple),
+                n(p.indent_pt),
+                n(p.first_line_pt)
+            )
+        };
+        // Format Background (#1429): whether this slide hides the layout's and master's background graphics.
+        let background = format!(
+            " data-pbghide=\"{}\"",
+            if self
+                .pres
+                .slide_if_loaded(self.active)
+                .is_some_and(|s| s.show_master_shapes == Some(false))
+            {
+                "1"
+            } else {
+                ""
+            }
+        );
+        // Transitions tab (#1431): the slide's transition, its option, duration and advance, for the gallery checks and
+        // the Timing group.
+        let transition = {
+            let t = host
+                .transition_state(self.active as u32)
+                .unwrap_or_default();
+            let secs = |ms: u32| ((ms as f64 / 10.0).round() / 100.0).to_string();
+            format!(
+                " data-ptreffect=\"{}\" data-ptrdir=\"{}\" data-ptrorient=\"{}\" data-ptrdur=\"{}\" data-ptrclick=\"{}\" data-ptrafter=\"{}\"",
+                esc(&t.effect),
+                esc(t.dir.as_deref().unwrap_or("")),
+                esc(t.orient.as_deref().unwrap_or("")),
+                secs(t.duration_ms),
+                if t.on_click { "1" } else { "0" },
+                t.after_ms.map(secs).unwrap_or_default()
+            )
+        };
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -2848,7 +3171,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{transition}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3422,6 +3745,52 @@ mod tests {
             .history
             .done()
             .len()
+    }
+
+    #[test]
+    fn catches_header_footer_dialog_id_not_reaching_the_engine() {
+        // Catches: the Header & Footer dialog's `insert.header-footer=<json>` id not being parsed into the command's
+        // args (or the chrome not reporting the slide's footer back), so Apply does nothing or the dialog opens empty.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state
+            .dispatch_chrome(r#"insert.header-footer={"footer":"Q3 review","slideNumber":true,"date":"off","applyTo":"slide"}"#)
+            .expect("header & footer");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-phff="1" data-phfft="Q3 review""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"data-phfn="1""#));
+        assert!(
+            state.dispatch_chrome("insert.header-footer=nope").is_err(),
+            "text that is not an object is refused, not read as turn everything off"
+        );
+        assert!(state.dispatch_chrome("insert.header-footer").is_err());
+        state
+            .dispatch_chrome(r#"design.background={"color":"1F4E79","hideGraphics":true}"#)
+            .expect("format background");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-pbghide="1""#));
+        state
+            .dispatch_chrome("transitions.effect=Fade")
+            .expect("fade");
+        state
+            .dispatch_chrome("transitions.duration=1.25")
+            .expect("duration");
+        state
+            .dispatch_chrome(r#"transitions.set={"after":2,"onClick":false}"#)
+            .expect("timing");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-ptreffect="fade" data-ptrdir="" data-ptrorient="" data-ptrdur="1.25" data-ptrclick="0" data-ptrafter="2""#),
+            "{html}"
+        );
     }
 
     #[test]

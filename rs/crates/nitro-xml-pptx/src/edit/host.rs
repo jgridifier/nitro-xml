@@ -32,7 +32,7 @@ fn js_opt(n: Option<f64>) -> Value {
 use crate::presentation::{LayoutCatalog, NewSlideTemplate, Presentation};
 use crate::slide::DumpElement;
 
-use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
+use super::shapes::{self, BulletInfoSnap, TextBodyProps, TextSegmentSnap, TextStyleSnap};
 use super::table::TableModel;
 
 /// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
@@ -195,6 +195,30 @@ pub struct EditableSlide {
     /// attribute only when this differs from the part's own. Omitted from snapshots when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Format Background (#1429): `Some` once the slide's own background was changed. The writer then writes the
+    /// slide's `p:bg` (a colour) or removes it (follow the layout and master); `None` leaves the part's background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<SlideBackground>,
+    /// Hide background graphics (#1429): `Some(true)` writes `p:sld/@showMasterSp="0"`, `Some(false)` removes it,
+    /// `None` leaves the part as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_master_shapes: Option<bool>,
+    /// Transitions tab (#1431): the slide's transition (as opened, or as edited). `None` when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<super::transition::SlideTransition>,
+    /// The transition was edited: the writer rewrites the slide's `p:transition`. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transition_dirty: bool,
+}
+
+/// A slide background set from Format Background (#1429).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlideBackground {
+    /// A solid fill: `RRGGBB`, or an encoded theme colour (see `edit::color`).
+    Solid(String),
+    /// No background of its own: the layout's or master's shows (Reset Background).
+    Inherit,
 }
 
 /// One thumbnail-rail cell. `preview` stays empty until a painter fills it.
@@ -363,6 +387,35 @@ pub struct EditableElement {
     /// style fields that differ from this, so an untouched run keeps its original bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_text_style: Option<TextStyleSnap>,
+    /// The shape's own `a:bodyPr` settings (Align Text, Text Direction, wrap, margins), as edited.
+    #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
+    pub body: TextBodyProps,
+    /// `body` as parsed from the package. Save rewrites only the `a:bodyPr` attributes that differ from it.
+    #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
+    pub orig_body: TextBodyProps,
+    /// A picture's crop (`p:blipFill/a:srcRect`): left, top, right and bottom as fractions of the image (0.25 is 25%).
+    /// `None` is no crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
+    /// `crop` as parsed from the package. Save rewrites `a:srcRect` only when `crop` differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_crop: Option<[f64; 4]>,
+    /// `shape_type` as parsed from the package. Change Shape (#1430) rewrites `a:prstGeom` only when `shape_type`
+    /// differs from it; `None` for shapes added in the session (their XML is built from `shape_type`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_shape_type: Option<String>,
+    /// Alt Text (`p:cNvPr/@descr`) as edited; `Some("")` removes it. Save writes it only when it differs from
+    /// `orig_alt_text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_alt_text: Option<String>,
+    /// A table's Table Style Options and style (`a:tblPr`). `None` when the element is not a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_look: Option<super::table::TableLook>,
+    /// `table_look` as parsed from the package. Save rewrites `a:tblPr` only when `table_look` differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_table_look: Option<super::table::TableLook>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -452,6 +505,15 @@ impl EditableElement {
             orig_text: None,
             orig_stored_text: None,
             orig_text_style: None,
+            body: TextBodyProps::default(),
+            orig_body: TextBodyProps::default(),
+            crop: None,
+            orig_crop: None,
+            orig_shape_type: None,
+            alt_text: None,
+            orig_alt_text: None,
+            table_look: None,
+            orig_table_look: None,
             table: None,
             table_authored: false,
             image: None,
@@ -583,6 +645,14 @@ impl PptxHost {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: slide.hidden,
+                background: None,
+                hide_master_shapes: None,
+                transition: slide
+                    .show
+                    .transition
+                    .as_ref()
+                    .map(super::transition::SlideTransition::from),
+                transition_dirty: false,
             });
         }
         Ok(Self {
@@ -786,11 +856,30 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_text: el.text.clone(),
         orig_stored_text,
         orig_text_style: text_style_orig,
+        body: editor.map(|e| e.body.clone()).unwrap_or_default(),
+        orig_body: editor.map(|e| e.body.clone()).unwrap_or_default(),
+        crop: picture_crop(el),
+        orig_crop: picture_crop(el),
+        orig_shape_type: el.shape_type.clone(),
+        alt_text: el.alt_text.clone(),
+        orig_alt_text: el.alt_text.clone(),
+        table_look: el.table_data.as_ref().map(|t| t.look.clone()),
+        orig_table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image: None,
         para_src: Vec::new(),
     }
+}
+
+/// A loaded picture's `a:srcRect` crop as fractions, `None` when it has none.
+fn picture_crop(el: &DumpElement) -> Option<[f64; 4]> {
+    if el.type_ != "picture" {
+        return None;
+    }
+    let fit = el.image_fit?;
+    let crop = [fit[0], fit[1], fit[2], fit[3]];
+    crop.iter().any(|v| *v != 0.0).then_some(crop)
 }
 
 fn project_element(el: &EditableElement) -> Value {
@@ -1189,6 +1278,7 @@ impl PptxHost {
             let mut el = EditableElement::blank(id, "table");
             el.set_box(x, y, width, height, 0.0);
             el.table = Some(super::table::TableModel::blank_grid(rows, cols));
+            el.table_look = Some(super::table::TableLook::inserted());
             el.table_authored = true;
             slide.elements.push(el);
         }
@@ -1227,6 +1317,125 @@ impl PptxHost {
                 bytes: bytes.to_vec(),
             });
             slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Crop a picture (#1424): `crop` is left, top, right and bottom as fractions of the whole image. The box follows
+    /// the visible part, as PowerPoint's crop handles do: the image keeps its scale and place on the slide, so cropping
+    /// the left 25% moves the box's left edge in by a quarter of the image's width.
+    pub fn set_picture_crop(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        crop: [f64; 4],
+    ) -> Result<(), String> {
+        let [l, t, r, b] = crop;
+        if crop.iter().any(|v| !v.is_finite() || *v < 0.0) || l + r > 0.99 || t + b > 0.99 {
+            return Err(
+                "crop: each side is 0% or more and at least 1% of the image stays visible each way"
+                    .to_owned(),
+            );
+        }
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("crop: {element_id} is not a picture"));
+            }
+            let [ol, ot, or, ob] = el.crop.unwrap_or_default();
+            let full_w = el.width / (1.0 - ol - or);
+            let full_h = el.height / (1.0 - ot - ob);
+            let full_x = el.x - ol * full_w;
+            let full_y = el.y - ot * full_h;
+            let rotation = el.rotation;
+            el.set_box(
+                full_x + l * full_w,
+                full_y + t * full_h,
+                full_w * (1.0 - l - r),
+                full_h * (1.0 - t - b),
+                rotation,
+            );
+            el.crop = crop.iter().any(|v| *v != 0.0).then_some(crop);
+        }
+        self.touch(slide_index)
+    }
+
+    /// The whole image's box of a picture (its crop undone), `(x, y, width, height)` in slide pixels.
+    pub fn picture_frame(
+        &self,
+        slide_index: u32,
+        element_id: &str,
+    ) -> Result<(f64, f64, f64, f64), String> {
+        let el = self
+            .slide(slide_index)?
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        let [l, t, r, b] = el.crop.unwrap_or_default();
+        let w = el.width / (1.0 - l - r);
+        let h = el.height / (1.0 - t - b);
+        Ok((el.x - l * w, el.y - t * h, w, h))
+    }
+
+    /// Change Picture (#1424): the picture shows `bytes` instead, fitted inside its current box at the new image's
+    /// proportions and centred there. The crop, which was for the old image, is cleared; position, outline, effects and
+    /// Alt Text stay.
+    pub fn change_picture(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("change picture: {element_id} is not a picture"));
+            }
+            let (nw, nh) = (f64::from(info.width.max(1)), f64::from(info.height.max(1)));
+            let scale = (el.width / nw).min(el.height / nh);
+            let (w, h) = (nw * scale, nh * scale);
+            let (x, y) = (el.x + (el.width - w) / 2.0, el.y + (el.height - h) / 2.0);
+            let rotation = el.rotation;
+            el.set_box(x, y, w, h, rotation);
+            el.crop = None;
+            el.image = Some(super::picture::PictureData {
+                format: info.format,
+                bytes: bytes.to_vec(),
+            });
+        }
+        self.touch(slide_index)
+    }
+
+    /// Alt Text (#1424) on each of `ids`: `p:cNvPr/@descr`, the text a screen reader reads. Empty text removes it.
+    pub fn set_alt_text(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        text: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.alt_text = Some(text.to_owned());
+            }
         }
         self.touch(slide_index)
     }
@@ -1516,6 +1725,24 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Format Background (#1429): set the slide's own background (`None` leaves it) and whether the master's and
+    /// layout's background graphics show (`None` leaves that). Marks the slide part for a rewrite.
+    pub fn set_slide_background(
+        &mut self,
+        slide_index: u32,
+        background: Option<SlideBackground>,
+        hide_master_shapes: Option<bool>,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        if background.is_some() {
+            slide.background = background;
+        }
+        if hide_master_shapes.is_some() {
+            slide.hide_master_shapes = hide_master_shapes;
+        }
+        self.touch(slide_index)
+    }
+
     /// Insert a slide at `at` (append when `at` is `None`). Returns the new index.
     /// Like PowerPoint's New Slide, the slide uses the deck's Title and
     /// Content layout with its title/body placeholders materialized as empty
@@ -1557,6 +1784,10 @@ impl PptxHost {
                 source_slide_id: None,
                 layout_target,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
             },
         );
         self.structure_dirty = true;

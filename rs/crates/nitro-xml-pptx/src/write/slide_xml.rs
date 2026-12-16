@@ -92,6 +92,8 @@ fn rewrite_document(
     clones: &CloneSources,
 ) -> Result<(), String> {
     apply_slide_show_flag(&mut doc.root, slide.hidden);
+    apply_background(&mut doc.root, slide);
+    apply_transition(&mut doc.root, slide);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
@@ -115,6 +117,7 @@ fn rewrite_document(
                     ensure_own_xfrm(&mut shape);
                 }
                 apply_element(&mut shape, el)?;
+                retarget_blip(&mut shape, el, pic_rels);
             }
             nodes.push(shape);
             order.push(nodes.len() - 1);
@@ -135,6 +138,7 @@ fn rewrite_document(
                         let mut shape = nodes[idx].clone();
                         ensure_own_xfrm(&mut shape);
                         apply_element(&mut shape, el)?;
+                        retarget_blip(&mut shape, el, pic_rels);
                         nodes.push(shape);
                         order.push(nodes.len() - 1);
                         continue;
@@ -150,6 +154,7 @@ fn rewrite_document(
                 continue;
             };
             apply_element(&mut nodes[idx], el)?;
+            retarget_blip(&mut nodes[idx], el, pic_rels);
             order.push(idx);
             continue;
         }
@@ -163,6 +168,7 @@ fn rewrite_document(
                 ));
             }
             apply_element(&mut nodes[idx], el)?;
+            retarget_blip(&mut nodes[idx], el, pic_rels);
             order.push(idx);
             continue;
         }
@@ -229,6 +235,178 @@ fn apply_slide_show_flag(root: &mut Element, hidden: bool) {
     } else {
         remove_attr(root, "show");
     }
+}
+
+/// Format Background (#1429): the slide's own `p:bg` and `@showMasterSp`, written only when the user changed them, so
+/// an untouched slide keeps its bytes. `p:bg` is the first child of `p:cSld`.
+fn apply_background(root: &mut Element, slide: &EditableSlide) {
+    if root.local != "sld" {
+        return;
+    }
+    match slide.hide_master_shapes {
+        Some(true) => set_attr(root, "showMasterSp", "0"),
+        Some(false) => remove_attr(root, "showMasterSp"),
+        None => {}
+    }
+    let Some(background) = &slide.background else {
+        return;
+    };
+    let Some(c_sld) = child_mut(root, "cSld", ns::P) else {
+        return;
+    };
+    c_sld.children.retain(
+        |c| !matches!(c, Node::Element(e) if e.local == "bg" && e.ns.as_deref() == Some(ns::P)),
+    );
+    if let crate::edit::host::SlideBackground::Solid(color) = background {
+        let mut bg_pr = elem(ns::P, "bgPr");
+        bg_pr.children.push(Node::Element(solid_fill_of(color)));
+        bg_pr.children.push(Node::Element(elem(ns::A, "effectLst")));
+        let mut bg = elem(ns::P, "bg");
+        bg.children.push(Node::Element(bg_pr));
+        c_sld.children.insert(0, Node::Element(bg));
+    }
+}
+
+const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+
+/// Whether `node` is the slide's transition: `p:transition`, or the `mc:AlternateContent` that holds one.
+fn is_transition_node(node: &Node) -> bool {
+    let Node::Element(e) = node else {
+        return false;
+    };
+    if e.local == "transition" && e.ns.as_deref() == Some(ns::P) {
+        return true;
+    }
+    e.local == "AlternateContent"
+        && e.ns.as_deref() == Some(ns::MC)
+        && e.children.iter().any(|b| match b {
+            Node::Element(b) => b.children.iter().any(
+                |t| matches!(t, Node::Element(t) if t.local == "transition" && t.ns.as_deref() == Some(ns::P)),
+            ),
+            Node::Text(_) => false,
+        })
+}
+
+/// The effect element (first child that is not a sound or extension) of the old transition in `branch`
+/// (`Choice`, `Fallback`, or `None` for a bare `p:transition`).
+fn old_effect(old: &[Element], branch: Option<&str>) -> Option<Element> {
+    old.iter().find_map(|node| {
+        let t = if node.local == "transition" {
+            branch.is_none().then_some(node)?
+        } else {
+            let b = node.children.iter().find_map(|c| match c {
+                Node::Element(b) if Some(b.local.as_str()) == branch => Some(b),
+                _ => None,
+            })?;
+            b.children.iter().find_map(|c| match c {
+                Node::Element(t) if t.local == "transition" => Some(t),
+                _ => None,
+            })?
+        };
+        t.children.iter().find_map(|c| match c {
+            Node::Element(fx) if !matches!(fx.local.as_str(), "sndAc" | "extLst") => {
+                Some(fx.clone())
+            }
+            _ => None,
+        })
+    })
+}
+
+/// Transitions tab (#1431): rewrite the slide's transition from the model when it was edited. PowerPoint's form is
+/// written: `mc:AlternateContent` with a `p14:dur` transition for PowerPoint 2010 and later and a plain fallback. An
+/// effect the tab offers is written fresh; one it does not (a `p14` effect read from the file) keeps its elements.
+fn apply_transition(root: &mut Element, slide: &EditableSlide) {
+    if root.local != "sld" || !slide.transition_dirty {
+        return;
+    }
+    let at = root.children.iter().position(is_transition_node);
+    let old: Vec<Element> = root
+        .children
+        .iter()
+        .filter(|c| is_transition_node(c))
+        .filter_map(|c| match c {
+            Node::Element(e) => Some(e.clone()),
+            Node::Text(_) => None,
+        })
+        .collect();
+    root.children.retain(|c| !is_transition_node(c));
+    let Some(t) = slide.transition.as_ref() else {
+        return;
+    };
+    if t.effect == "none" && t.on_click && t.after_ms.is_none() {
+        return;
+    }
+    let offered = crate::edit::transition::EFFECTS
+        .iter()
+        .any(|(e, _)| *e == t.effect);
+    let fresh = || {
+        let mut fx = elem(ns::P, &t.effect);
+        if let Some(d) = &t.dir {
+            set_attr(&mut fx, "dir", d);
+        }
+        if let Some(o) = &t.orient {
+            set_attr(&mut fx, "orient", o);
+        }
+        fx
+    };
+    let (choice_fx, fallback_fx) = if t.effect == "none" {
+        (None, None)
+    } else if offered {
+        (Some(fresh()), Some(fresh()))
+    } else {
+        let choice = old_effect(&old, Some("Choice")).or_else(|| old_effect(&old, None));
+        let fallback = old_effect(&old, Some("Fallback"))
+            .or_else(|| old_effect(&old, None))
+            .filter(|fx| fx.ns.as_deref() == Some(ns::P))
+            .unwrap_or_else(|| elem(ns::P, "fade"));
+        (choice, Some(fallback))
+    };
+    let spd = match t.duration_ms {
+        0..=500 => "fast",
+        501..=750 => "med",
+        _ => "slow",
+    };
+    let transition = |p14: bool, fx: Option<Element>| {
+        let mut tr = elem(ns::P, "transition");
+        set_attr(&mut tr, "spd", spd);
+        if p14 {
+            tr.attrs.push(Attr {
+                ns: Some(P14.into()),
+                local: "dur".into(),
+                value: t.duration_ms.to_string(),
+            });
+        }
+        if !t.on_click {
+            set_attr(&mut tr, "advClick", "0");
+        }
+        if let Some(ms) = t.after_ms {
+            set_attr(&mut tr, "advTm", &ms.to_string());
+        }
+        if let Some(fx) = fx {
+            tr.children.push(Node::Element(fx));
+        }
+        tr
+    };
+    let mut choice = elem(ns::MC, "Choice");
+    set_attr(&mut choice, "Requires", "p14");
+    choice
+        .children
+        .push(Node::Element(transition(true, choice_fx)));
+    let mut fallback = elem(ns::MC, "Fallback");
+    fallback
+        .children
+        .push(Node::Element(transition(false, fallback_fx)));
+    let mut alt = elem(ns::MC, "AlternateContent");
+    alt.children.push(Node::Element(choice));
+    alt.children.push(Node::Element(fallback));
+    // Schema order: cSld, clrMapOvr, transition, timing, extLst.
+    let at = at.unwrap_or_else(|| {
+        root.children
+            .iter()
+            .position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::P) && matches!(e.local.as_str(), "timing" | "extLst")))
+            .unwrap_or(root.children.len())
+    });
+    root.children.insert(at, Node::Element(alt));
 }
 
 /// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
@@ -357,7 +535,8 @@ fn push_fresh(
 }
 
 fn sp_tree_mut(root: &mut Element) -> Option<&mut Element> {
-    let sld = if root.local == "sld" {
+    // A layout's shapes are copied too (Header & Footer, #1428).
+    let sld = if root.local == "sld" || root.local == "sldLayout" {
         root
     } else {
         child_mut(root, "sld", ns::P)?
@@ -487,9 +666,191 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.spacing.iter().any(Option::is_some) {
         apply_paragraph_spacing(shape, &ParaProps::of_node(shape).spacing, &now.spacing)?;
     }
+    apply_paragraph_spaces(shape, el)?;
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
+    apply_body_props(shape, el)?;
+    apply_crop(shape, el);
+    apply_shape_geometry(shape, el);
+    apply_alt_text(shape, el);
     apply_table(shape, el)?;
+    apply_table_look(shape, el);
+    Ok(())
+}
+
+/// Thousandths of a percent, as `a:srcRect` counts.
+fn crop_units(v: f64) -> i64 {
+    (v * 100_000.0).round() as i64
+}
+
+/// A picture's crop (#1424) as `p:blipFill/a:srcRect`, written only when an edit changed it. A side with no crop has no
+/// attribute; no crop at all leaves an empty `a:srcRect`, as PowerPoint writes it.
+/// Change Shape (#1430): a loaded `p:sp` whose preset changed gets `a:prstGeom prst=` the new preset with an empty
+/// `a:avLst` (the old shape's adjustments do not fit the new one), in place of its `a:prstGeom` or `a:custGeom`.
+/// Text, fill, outline and the frame stay as they are.
+fn apply_shape_geometry(shape: &mut Element, el: &EditableElement) {
+    let (Some(orig), Some(prst)) = (el.orig_shape_type.as_deref(), el.shape_type.as_deref()) else {
+        return;
+    };
+    if orig == prst || prst.is_empty() || shape.local != "sp" {
+        return;
+    }
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    let at = sp_pr.children.iter().position(|c| {
+        matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && matches!(e.local.as_str(), "prstGeom" | "custGeom"))
+    });
+    let mut geom = elem(ns::A, "prstGeom");
+    set_attr(&mut geom, "prst", prst);
+    geom.children.push(Node::Element(elem(ns::A, "avLst")));
+    match at {
+        Some(i) => sp_pr.children[i] = Node::Element(geom),
+        None => {
+            // After a:xfrm, before any fill or line (schema order).
+            let after = sp_pr
+                .children
+                .iter()
+                .position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && e.local == "xfrm"))
+                .map_or(0, |i| i + 1);
+            sp_pr.children.insert(after, Node::Element(geom));
+        }
+    }
+}
+
+fn apply_crop(shape: &mut Element, el: &EditableElement) {
+    let units = |c: Option<[f64; 4]>| c.unwrap_or_default().map(crop_units);
+    if units(el.crop) == units(el.orig_crop) || shape.local != "pic" {
+        return;
+    }
+    let Some(fill) = child_mut(shape, "blipFill", ns::P) else {
+        return;
+    };
+    if child_index(fill, "srcRect", ns::A).is_none() {
+        let at = child_index(fill, "blip", ns::A).map_or(0, |i| i + 1);
+        fill.children
+            .insert(at, Node::Element(elem(ns::A, "srcRect")));
+    }
+    let Some(rect) = child_mut(fill, "srcRect", ns::A) else {
+        return;
+    };
+    for (name, v) in ["l", "t", "r", "b"].into_iter().zip(units(el.crop)) {
+        if v == 0 {
+            remove_attr(rect, name);
+        } else {
+            set_attr(rect, name, &v.to_string());
+        }
+    }
+}
+
+/// Alt Text (#1424) as `p:cNvPr/@descr`, written only when an edit changed it; empty text removes it.
+fn apply_alt_text(shape: &mut Element, el: &EditableElement) {
+    let Some(text) = el.alt_text.as_deref() else {
+        return;
+    };
+    if el.alt_text == el.orig_alt_text {
+        return;
+    }
+    let nv = match shape.local.as_str() {
+        "sp" => "nvSpPr",
+        "pic" => "nvPicPr",
+        "cxnSp" => "nvCxnSpPr",
+        "graphicFrame" => "nvGraphicFramePr",
+        "grpSp" => "nvGrpSpPr",
+        _ => return,
+    };
+    let Some(c_nv) = child_mut(shape, nv, ns::P).and_then(|n| child_mut(n, "cNvPr", ns::P)) else {
+        return;
+    };
+    if text.is_empty() {
+        remove_attr(c_nv, "descr");
+    } else {
+        set_attr(c_nv, "descr", text);
+    }
+}
+
+/// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
+/// image's relationship.
+fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<String, String>) {
+    if el.image.is_none() || shape.local != "pic" {
+        return;
+    }
+    let Some(rel) = pic_rels.get(&el.id) else {
+        return;
+    };
+    let Some(blip) = child_mut(shape, "blipFill", ns::P).and_then(|f| child_mut(f, "blip", ns::A))
+    else {
+        return;
+    };
+    match blip
+        .attrs
+        .iter_mut()
+        .find(|a| a.local == "embed" && a.ns.as_deref() == Some(ns::R))
+    {
+        Some(a) => a.value = rel.clone(),
+        None => blip.attrs.push(Attr {
+            ns: Some(ns::R.into()),
+            local: "embed".to_owned(),
+            value: rel.clone(),
+        }),
+    }
+}
+
+/// Write the `a:bodyPr` settings an edit changed (#1423): Align Text (`@anchor`), Text Direction (`@vert`), Wrap text in
+/// shape (`@wrap`), the internal margins (`@lIns` ..) and the AutoFit choice (`a:noAutofit` / `a:normAutofit` /
+/// `a:spAutoFit`). A setting the edit did not touch keeps its bytes; one set back to `None` is removed so the shape
+/// inherits again.
+fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let (now, was) = (&el.body, &el.orig_body);
+    let fit_now = el
+        .text_style
+        .as_ref()
+        .and_then(|s| s.auto_fit_mode.as_deref());
+    let fit_was = el
+        .orig_text_style
+        .as_ref()
+        .and_then(|s| s.auto_fit_mode.as_deref());
+    if now == was && fit_now == fit_was {
+        return Ok(());
+    }
+    ensure_text_body(shape, el)?;
+    let tx = child_mut(shape, "txBody", ns::P).ok_or("txBody")?;
+    if child_index(tx, "bodyPr", ns::A).is_none() {
+        tx.children.insert(0, Node::Element(elem(ns::A, "bodyPr")));
+    }
+    let body = child_mut(tx, "bodyPr", ns::A).ok_or("bodyPr")?;
+    let wrap = |w: &Option<bool>| w.map(|on| if on { "square" } else { "none" }.to_owned());
+    let emu = |v: &Option<i64>| v.map(|n| n.to_string());
+    let pairs: [(&str, Option<String>, Option<String>); 7] = [
+        ("anchor", now.anchor.clone(), was.anchor.clone()),
+        ("vert", now.vert.clone(), was.vert.clone()),
+        ("wrap", wrap(&now.wrap), wrap(&was.wrap)),
+        ("lIns", emu(&now.inset_left), emu(&was.inset_left)),
+        ("tIns", emu(&now.inset_top), emu(&was.inset_top)),
+        ("rIns", emu(&now.inset_right), emu(&was.inset_right)),
+        ("bIns", emu(&now.inset_bottom), emu(&was.inset_bottom)),
+    ];
+    for (name, want, had) in pairs {
+        if want == had {
+            continue;
+        }
+        match want {
+            Some(v) => set_attr(body, name, &v),
+            None => remove_attr(body, name),
+        }
+    }
+    if fit_now != fit_was {
+        remove_children(body, ns::A, &["noAutofit", "normAutofit", "spAutoFit"]);
+        let node = match fit_now {
+            Some("none") => Some("noAutofit"),
+            Some("normal") => Some("normAutofit"),
+            Some("shrink") => Some("spAutoFit"),
+            _ => None,
+        };
+        if let Some(local) = node {
+            // The AutoFit choice follows `a:prstTxWarp` and comes before `a:scene3d`, `a:sp3d`, `a:flatTx` and `a:extLst`.
+            let at = child_index(body, "prstTxWarp", ns::A).map_or(0, |i| i + 1);
+            body.children.insert(at, Node::Element(elem(ns::A, local)));
+        }
+    }
     Ok(())
 }
 
@@ -1309,6 +1670,71 @@ fn apply_paragraph_spacing(
     Ok(())
 }
 
+/// The Paragraph dialog's settings (#1426): each paragraph's `a:spcBef`, `a:spcAft`, `a:lnSpc/a:spcPts` and
+/// `@indent`, written where the model has a value that differs from the node (as the text write left it). A value the
+/// model does not have leaves the file's alone.
+fn apply_paragraph_spaces(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let now = crate::edit::text::paragraph_spaces(&el.text_segments);
+    if now.iter().all(crate::edit::shapes::ParaSpace::is_empty) {
+        return Ok(());
+    }
+    let in_node = match child_ref(shape, "txBody", ns::P) {
+        Some(tx) => {
+            crate::edit::text::paragraph_spaces(&crate::edit::text::parse_editor_text(tx).segments)
+        }
+        None => Vec::new(),
+    };
+    for (n, want) in now.iter().enumerate() {
+        let have = in_node.get(n).copied().unwrap_or_default();
+        let changed = |w: Option<i32>, h: Option<i32>| w.is_some() && w != h;
+        let before = changed(want.before, have.before);
+        let after = changed(want.after, have.after);
+        let line = changed(want.line_exact, have.line_exact);
+        let first = want.first_line.is_some() && want.first_line != have.first_line;
+        if !(before || after || line || first) {
+            continue;
+        }
+        let Some(p_pr) = nth_ppr(shape, n) else {
+            return Err(format!("paragraph {n} has no a:p to hold its spacing"));
+        };
+        // Schema order inside a:pPr: lnSpc, spcBef, spcAft, then the bullet elements.
+        let pts = |name: &str, val: i32| {
+            let mut spc = elem(ns::A, "spcPts");
+            set_attr(&mut spc, "val", &val.to_string());
+            let mut e = elem(ns::A, name);
+            e.children.push(Node::Element(spc));
+            e
+        };
+        if line {
+            remove_children(p_pr, ns::A, &["lnSpc"]);
+            let v = want.line_exact.unwrap_or_default();
+            p_pr.children.insert(0, Node::Element(pts("lnSpc", v)));
+        }
+        if before {
+            remove_children(p_pr, ns::A, &["spcBef"]);
+            let at = child_index(p_pr, "lnSpc", ns::A).map_or(0, |i| i + 1);
+            let v = want.before.unwrap_or_default();
+            p_pr.children.insert(at, Node::Element(pts("spcBef", v)));
+        }
+        if after {
+            remove_children(p_pr, ns::A, &["spcAft"]);
+            let at = child_index(p_pr, "spcBef", ns::A)
+                .or_else(|| child_index(p_pr, "lnSpc", ns::A))
+                .map_or(0, |i| i + 1);
+            let v = want.after.unwrap_or_default();
+            p_pr.children.insert(at, Node::Element(pts("spcAft", v)));
+        }
+        if first {
+            match want.first_line {
+                Some(0) => remove_attr(p_pr, "indent"),
+                Some(v) => set_attr(p_pr, "indent", &v.to_string()),
+                None => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn bullet_marker(info: &BulletInfoSnap) -> Element {
     if info.none {
         return elem(ns::A, "buNone");
@@ -1831,6 +2257,10 @@ fn without_baseline(el: &EditableElement) -> EditableElement {
     fresh.orig_text = None;
     fresh.orig_stored_text = None;
     fresh.orig_text_style = None;
+    fresh.orig_body = Default::default();
+    fresh.orig_crop = None;
+    fresh.orig_alt_text = None;
+    fresh.orig_table_look = None;
     fresh
 }
 
@@ -2085,6 +2515,59 @@ fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> 
         tbl.children.push(Node::Element(tr));
     }
     Ok(())
+}
+
+/// Table Style Options and the table style (#1427) on `a:tblPr`, written only when an edit changed them. An option
+/// that is on is written `="1"` and one that is off is removed (off is the default); a style id replaces the
+/// `a:tableStyleId` (or an inline `a:tableStyle`), and the rest of `a:tblPr` (fills, effects, extensions) stays.
+fn apply_table_look(shape: &mut Element, el: &EditableElement) {
+    let Some(look) = el.table_look.as_ref() else {
+        return;
+    };
+    if el.table_look == el.orig_table_look {
+        return;
+    }
+    if shape.local != "graphicFrame" || shape.ns.as_deref() != Some(ns::P) {
+        return;
+    }
+    let Some(tbl) = child_mut(shape, "graphic", ns::A)
+        .and_then(|g| child_mut(g, "graphicData", ns::A))
+        .and_then(|d| child_mut(d, "tbl", ns::A))
+    else {
+        return;
+    };
+    if child_index(tbl, "tblPr", ns::A).is_none() {
+        tbl.children.insert(0, Node::Element(elem(ns::A, "tblPr")));
+    }
+    let pr = child_mut(tbl, "tblPr", ns::A).expect("tblPr just inserted");
+    for (name, on) in [
+        ("firstRow", look.first_row),
+        ("lastRow", look.last_row),
+        ("firstCol", look.first_col),
+        ("lastCol", look.last_col),
+        ("bandRow", look.band_row),
+        ("bandCol", look.band_col),
+    ] {
+        if on {
+            set_attr(pr, name, "1");
+        } else {
+            remove_attr(pr, name);
+        }
+    }
+    let orig_style = el
+        .orig_table_look
+        .as_ref()
+        .and_then(|l| l.style_id.as_ref());
+    if look.style_id.as_ref() == orig_style {
+        return;
+    }
+    remove_children(pr, ns::A, &["tableStyleId", "tableStyle"]);
+    if let Some(id) = look.style_id.as_deref() {
+        let mut style = elem(ns::A, "tableStyleId");
+        style.children.push(Node::Text(id.to_owned()));
+        let at = child_index(pr, "extLst", ns::A).unwrap_or(pr.children.len());
+        pr.children.insert(at, Node::Element(style));
+    }
 }
 
 fn default_tbl_pr() -> Element {
@@ -2605,6 +3088,20 @@ fn write_el(el: &Element, out: &mut String, is_root: bool, scope: &mut Vec<Strin
         .iter()
         .map(|attr| prefix(attr.ns.as_deref(), scope, &mut decls))
         .collect();
+    // Markup compatibility names namespaces by prefix inside attribute values (`mc:Choice Requires="p14"`,
+    // `mc:Ignorable="p14 v"`): each must be declared where it is named, or PowerPoint reports the part as corrupt.
+    for attr in &el.attrs {
+        let named =
+            (el.ns.as_deref() == Some(ns::MC) && attr.local == "Requires" && attr.ns.is_none())
+                || (attr.ns.as_deref() == Some(ns::MC) && attr.local == "Ignorable");
+        if named {
+            for p in attr.value.split_whitespace() {
+                if let Some(uri) = known_prefix_uri(p) {
+                    prefix(Some(uri), scope, &mut decls);
+                }
+            }
+        }
+    }
     out.push_str(&decls);
     for (attr, apfx) in el.attrs.iter().zip(&attr_prefixes) {
         if attr.local.starts_with("xmlns") {
@@ -2683,6 +3180,23 @@ fn prefix(uri: Option<&str>, scope: &mut Vec<String>, decls: &mut String) -> Str
         scope.push(name.clone());
     }
     format!("{name}:")
+}
+
+/// The namespace `prefix` stands for in [`prefix`]'s table, for the prefixes markup compatibility names by value.
+fn known_prefix_uri(prefix: &str) -> Option<&'static str> {
+    Some(match prefix {
+        "a16" => "http://schemas.microsoft.com/office/drawing/2014/main",
+        "a14" => "http://schemas.microsoft.com/office/drawing/2010/main",
+        "a15" => "http://schemas.microsoft.com/office/drawing/2012/main",
+        "p14" => "http://schemas.microsoft.com/office/powerpoint/2010/main",
+        "p15" => "http://schemas.microsoft.com/office/powerpoint/2012/main",
+        "p153" => "http://schemas.microsoft.com/office/powerpoint/2015/main",
+        "p1710" => "http://schemas.microsoft.com/office/powerpoint/2017/10/main",
+        "ask" => "http://schemas.microsoft.com/office/drawing/2018/sketchyshapes",
+        "v" => "urn:schemas-microsoft-com:vml",
+        "o" => "urn:schemas-microsoft-com:office:office",
+        _ => return None,
+    })
 }
 
 fn push_escaped(text: &str, out: &mut String, attr: bool) {
@@ -2769,6 +3283,10 @@ mod tests {
             source_slide_id: None,
             layout_target: None,
             hidden: false,
+            background: None,
+            hide_master_shapes: None,
+            transition: None,
+            transition_dirty: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())

@@ -371,15 +371,15 @@ const pptxParagraph = {
   rows: [
     [
       it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
-      { ...menu("chevDown", "", BULLET_GALLERY, "Bullets: pick a style"), tid: "bullets-options" },
+      { ...menu("chevDown", "", BULLET_GALLERY, "Bullets: pick a style"), tid: "bullets-options", arr: 1 },
       it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
-      { ...menu("chevDown", "", NUMBER_GALLERY, "Numbering: pick a style"), tid: "numbering-options" },
+      { ...menu("chevDown", "", NUMBER_GALLERY, "Numbering: pick a style"), tid: "numbering-options", arr: 1 },
       it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
       it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {
         ...menu(
           "spacing",
-          "Line Spacing",
+          "",
           [
             ...LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })),
             { ...it("home.paragraph", "spacing", "Line Spacing Options…", "Paragraph: spacing before and after, exact line spacing and indents"), dlg: "paragraph" },

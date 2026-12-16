@@ -647,6 +647,65 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.alt-text",
 ];
 
+/// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
+pub const BULLET_STYLES: &[(&str, &str)] = &[
+    ("filled-round", "•"),
+    ("hollow-round", "o"),
+    ("filled-square", "▪"),
+    ("hollow-square", "□"),
+    ("star", "❖"),
+    ("arrow", "➢"),
+    ("check", "✓"),
+    ("dash", "–"),
+];
+
+/// `home.bullets` `value` (a [`BULLET_STYLES`] name or one character) or `home.numbering` `value` (an
+/// `a:buAutoNum/@type` such as `arabicParenR`, or the gallery's `1)`-style label) with `startAt`.
+fn list_style_arg(
+    id: &str,
+    value: &str,
+    args: &Value,
+) -> Result<crate::edit::text::ListStyle, EditError> {
+    use crate::edit::text::ListStyle;
+    if id == "home.bullets" {
+        let c = BULLET_STYLES
+            .iter()
+            .find(|(name, _)| *name == value)
+            .map_or(value, |(_, c)| c);
+        return Ok(ListStyle::Bullet(c.to_owned()));
+    }
+    let scheme = match value {
+        "1." => "arabicPeriod",
+        "1)" => "arabicParenR",
+        "(1)" => "arabicParenBoth",
+        "I." => "romanUcPeriod",
+        "i." => "romanLcPeriod",
+        "A." => "alphaUcPeriod",
+        "a." => "alphaLcPeriod",
+        "A)" => "alphaUcParenR",
+        "a)" => "alphaLcParenR",
+        "(a)" => "alphaLcParenBoth",
+        "i)" => "romanLcParenR",
+        other => other,
+    };
+    let start_at = match args.get("startAt") {
+        None | Some(Value::Null) => 1,
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                EditError::refused(
+                    "list_style_invalid",
+                    format!("{id} `startAt` is a whole number from 1"),
+                )
+            })?,
+    };
+    Ok(ListStyle::Numbered {
+        scheme: scheme.to_owned(),
+        start_at,
+    })
+}
+
 /// Picture Format commands (#1424): enabled only when a picture is among the selected shapes.
 const PICTURE_COMMANDS: &[&str] = &[
     "picture.change",
@@ -1208,6 +1267,14 @@ impl PptxCommandSurface {
         // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text.
         if RANGE_STYLE_COMMANDS.contains(&id) || PARAGRAPH_COMMANDS.contains(&id) {
             if let Some(cell) = cell_arg(id, args)? {
+                if matches!(id, "home.bullets" | "home.numbering")
+                    && args.get("value").is_some_and(|v| !v.is_null())
+                {
+                    return Err(EditError::refused(
+                        "list_style_in_cell",
+                        format!("{id}: the bullet and numbering styles work in text boxes and placeholders, not in table cells yet; the Bullets and Numbering buttons do"),
+                    ));
+                }
                 return self.dispatch_cell_format(id, args, cell, selection, session);
             }
         }
@@ -1418,6 +1485,35 @@ impl PptxCommandSurface {
                 // The paragraphs the caret or selection touches (`fromParagraph` / `toParagraph`), or every paragraph of
                 // the shape when none is named (the shape is selected, not its text).
                 let (from, to) = paragraph_range_args(id, args)?;
+                // A pick from the gallery (#1425) sets that marker; it is not a toggle. `none` turns the list off.
+                if let Some(value) = args.get("value").filter(|v| !v.is_null()) {
+                    let value = value.as_str().ok_or_else(|| {
+                        EditError::refused(
+                            "list_style_invalid",
+                            format!("{id} `value` is a style name"),
+                        )
+                    })?;
+                    let slide = selection.slide_index;
+                    let element_id = element_id.to_owned();
+                    if value == "none" {
+                        return session
+                            .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                                host.set_bullets(slide, Some(&element_id), None, "none", from, to)
+                                    .map_err(|message| EditError::Other { message })
+                            })
+                            .map(|_| ());
+                    }
+                    let style = list_style_arg(id, value, args)?;
+                    style.check().map_err(|m| {
+                        EditError::refused("list_style_invalid", format!("{id}: {m}"))
+                    })?;
+                    return session
+                        .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                            host.set_list_style(slide, &element_id, &style, from, to)
+                                .map_err(|message| EditError::Other { message })
+                        })
+                        .map(|_| ());
+                }
                 // The buttons are toggles: when every touched paragraph already shows the kind (own or inherited)
                 // the list goes off for them, otherwise it goes on for all of them.
                 let kind = {

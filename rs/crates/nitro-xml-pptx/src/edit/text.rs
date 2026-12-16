@@ -635,6 +635,114 @@ pub fn set_element_bullets(
     Ok(())
 }
 
+/// A list style from the Bullets / Numbering galleries (#1425): a bullet character, or an auto-number scheme with the
+/// number it starts at.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListStyle {
+    Bullet(String),
+    Numbered { scheme: String, start_at: u32 },
+}
+
+/// The numbering schemes the gallery offers (`a:buAutoNum/@type`): 1. 1) (1) I. i. A. a. A) a) (a) i).
+pub const LIST_NUMBER_SCHEMES: &[&str] = &[
+    "arabicPeriod",
+    "arabicParenR",
+    "arabicParenBoth",
+    "romanUcPeriod",
+    "romanLcPeriod",
+    "alphaUcPeriod",
+    "alphaLcPeriod",
+    "alphaUcParenR",
+    "alphaLcParenR",
+    "alphaLcParenBoth",
+    "romanLcParenR",
+];
+
+/// Highest Start at PowerPoint's Bullets and Numbering dialog takes.
+pub const MAX_LIST_START_AT: u32 = 9999;
+
+impl ListStyle {
+    /// Refuse a style no gallery offers, before anything is changed.
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Bullet(c) if c.chars().count() == 1 && !c.chars().all(char::is_whitespace) => {
+                Ok(())
+            }
+            Self::Bullet(c) => Err(format!("a bullet is one character, not {c:?}")),
+            Self::Numbered { scheme, start_at } => {
+                if !LIST_NUMBER_SCHEMES.contains(&scheme.as_str()) {
+                    return Err(format!(
+                        "numbering {scheme:?} is not one of {}",
+                        LIST_NUMBER_SCHEMES.join(", ")
+                    ));
+                }
+                if !(1..=MAX_LIST_START_AT).contains(start_at) {
+                    return Err(format!(
+                        "Start at is 1 to {MAX_LIST_START_AT}, not {start_at}"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The Bullets / Numbering gallery (#1425): paragraphs `start..=end` (all when none is named) become list items with
+/// `style`'s marker. Unlike the buttons this is never a toggle; other paragraphs keep theirs, and numbers are counted
+/// again for the whole shape.
+pub fn set_element_list_style(
+    el: &mut EditableElement,
+    style: &ListStyle,
+    start: Option<u32>,
+    end: Option<u32>,
+) -> Result<(), String> {
+    style.check()?;
+    let kind = match style {
+        ListStyle::Bullet(_) => "bullet",
+        ListStyle::Numbered { .. } => "numbered",
+    };
+    set_element_bullets(el, kind, start, end)?;
+    if !has_text_properties(el) {
+        return Ok(());
+    }
+    let paragraphs = split_paragraphs(&el.text_segments);
+    let mut next = Vec::with_capacity(el.text_segments.len());
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let selected = match (start, end) {
+            (Some(s), Some(e)) => index >= s as usize && index <= e as usize,
+            _ => true,
+        };
+        let mut segments = paragraph.segments.clone();
+        if selected && segments.first().is_some_and(is_bullet_marker) {
+            let mut info = segments[0].bullet_info.clone().unwrap_or_default();
+            match style {
+                ListStyle::Bullet(c) => {
+                    info.char = Some(c.clone());
+                    info.auto_num_type = None;
+                    info.auto_num_start_at = None;
+                    info.paragraph_index = None;
+                }
+                ListStyle::Numbered { scheme, start_at } => {
+                    info.char = None;
+                    info.auto_num_type = Some(scheme.clone());
+                    info.auto_num_start_at = Some(*start_at);
+                    info.paragraph_index.get_or_insert(0);
+                }
+            }
+            info.none = false;
+            segments[0].text = marker_text(&info);
+            segments[0].bullet_info = Some(info);
+        }
+        next.extend(segments);
+        if let Some(term) = &paragraph.terminator {
+            next.push(term.clone());
+        }
+    }
+    el.text_segments = next;
+    renumber_list_markers(el);
+    Ok(())
+}
+
 /// Give every numbered paragraph the marker its place in the run of numbered paragraphs calls for (after a paragraph
 /// was added or removed): the marker is derived from the paragraph's position, never copied text.
 pub fn renumber_list_markers(el: &mut EditableElement) {
@@ -1441,6 +1549,23 @@ impl PptxHost {
             let slide = self.slide_mut(slide_index)?;
             let idx = Self::resolve_index(slide, element_id, element_index)?;
             set_element_bullets(&mut slide.elements[idx], kind, start, end)?;
+        }
+        self.touch(slide_index)
+    }
+
+    /// The Bullets / Numbering galleries (#1425) on paragraphs `start..=end` of a shape (all when none is named).
+    pub fn set_list_style(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        style: &ListStyle,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, Some(element_id), None)?;
+            set_element_list_style(&mut slide.elements[idx], style, start, end)?;
         }
         self.touch(slide_index)
     }

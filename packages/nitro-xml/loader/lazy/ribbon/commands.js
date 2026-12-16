@@ -340,12 +340,40 @@ const TEXT_DIRECTIONS = [
   ["rotate-270", "rotateLeft", "Rotate all text 270°"],
   ["stacked", "alignMiddle", "Stacked"],
 ].map(([v, i, l]) => it(`home.text-direction=${v}`, i, l, `Text direction: ${l}`, { chk: "pvert", v }));
+/**
+ * The Bullets and Numbering galleries (#1425): a pick is `home.bullets=<style>` / `home.numbering=<a:buAutoNum type>`
+ * and sets that marker on the paragraphs (never a toggle); None turns the list off. Start at goes through
+ * `home.numbering` with `startAt` from code.
+ */
+const BULLET_GALLERY = [
+  ["none", "None"],
+  ["filled-round", "• Filled Round"],
+  ["hollow-round", "o Hollow Round"],
+  ["filled-square", "▪ Filled Square"],
+  ["hollow-square", "□ Hollow Square"],
+  ["star", "❖ Star"],
+  ["arrow", "➢ Arrow"],
+  ["check", "✓ Checkmark"],
+  ["dash", "– Dash"],
+].map(([v, l]) => it("home.bullets=" + v, "bullet", l, l === "None" ? "No bullets" : l + " Bullets"));
+const NUMBER_GALLERY = [
+  ["none", "None"],
+  ["arabicPeriod", "1. 2. 3."],
+  ["arabicParenR", "1) 2) 3)"],
+  ["romanUcPeriod", "I. II. III."],
+  ["alphaUcPeriod", "A. B. C."],
+  ["alphaLcParenR", "a) b) c)"],
+  ["alphaLcPeriod", "a. b. c."],
+  ["romanLcPeriod", "i. ii. iii."],
+].map(([v, l]) => it("home.numbering=" + v, "numbering", l, l === "None" ? "No numbering" : "Numbering " + l));
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
     [
       it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
+      { ...menu("chevDown", "", BULLET_GALLERY, "Bullets: pick a style"), tid: "bullets-options" },
       it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
+      { ...menu("chevDown", "", NUMBER_GALLERY, "Numbering: pick a style"), tid: "numbering-options" },
       it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
       it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {

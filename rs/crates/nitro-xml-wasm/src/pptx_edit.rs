@@ -250,7 +250,8 @@ fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
 /// typed in the id (`2 in`, `5 cm`, `45`), and `format.height-step=<inches>` / `format.width-step=<inches>` a signed step.
 /// The engine reads and refuses the text; nothing is guessed here. The text box menus (#1423) carry their pick the same
 /// way: `home.align-text=middle`, `home.text-direction=rotate-90`, `format.autofit=shrink-text`, `format.wrap-text=off`,
-/// `format.text-margins=narrow`. Picture Format (#1424): `picture.crop-aspect=16:9`, `format.alt-text=<text>`.
+/// `format.text-margins=narrow`. Picture Format (#1424): `picture.crop-aspect=16:9`, `format.alt-text=<text>`. The list
+/// galleries (#1425): `home.bullets=check`, `home.numbering=alphaLcParenR`.
 fn format_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
@@ -266,6 +267,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.text-margins",
         "picture.crop-aspect",
         "format.alt-text",
+        "home.bullets",
+        "home.numbering",
     ]
     .into_iter()
     .find(|b| *b == base)?;

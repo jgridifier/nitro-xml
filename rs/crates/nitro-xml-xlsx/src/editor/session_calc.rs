@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::edit::host::XlsxHost;
 use crate::formula::{
     lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
-    CellPos,
+    CellPos, LineShift,
 };
 use crate::model::{CellAddress, CellRange, DumpCell, DumpCellValue};
 
@@ -419,8 +419,10 @@ impl SessionCalculator {
             match (mode, &step.hint) {
                 // Every cell is back as it was when the step began, when every value was current: keep them
                 // and recalculate only the volatile formulas (an undone row insert recalculated all of them).
-                (StepMode::Undo, _) if restored_whole => {
-                    self.reloaded(host, &[], &|_| false);
+                (StepMode::Undo, hint) if restored_whole => {
+                    // Undoing an insert deletes the lines it added; undoing a delete inserts them again.
+                    let shift = hint.as_ref().and_then(|hint| line_shift(hint, true));
+                    self.reloaded(host, &[], &|_| false, shift);
                     return;
                 }
                 // Cells moved with their values: only formulas that read the inserted or deleted lines, or
@@ -428,7 +430,8 @@ impl SessionCalculator {
                 (StepMode::Apply | StepMode::Redo, Some(CalcHint::Shift { .. })) => {
                     let hint = step.hint.clone().expect("matched");
                     let areas = shift_areas(&hint);
-                    self.reloaded(host, &areas, &reads_position);
+                    let shift = line_shift(&hint, false);
+                    self.reloaded(host, &areas, &reads_position, shift);
                     return;
                 }
                 _ => {}
@@ -619,9 +622,13 @@ impl SessionCalculator {
         host: &mut XlsxHost,
         areas: &[(u32, CellRange)],
         touched: &dyn Fn(&str) -> bool,
+        shift: Option<LineShift>,
     ) {
         self.warming = None;
-        self.reload(host);
+        match shift {
+            Some(shift) => self.engine.replace_book_shifted(book_seed(host), shift),
+            None => self.reload(host),
+        }
         let arrays = host.sheets.iter().any(|sheet| {
             sheet
                 .cells
@@ -687,6 +694,26 @@ fn hint_for(step: &EditorStep, mode: StepMode) -> Option<CalcHint> {
     }
 }
 
+/// `hint` as the engine's [`LineShift`], or the shift that undoes it when `undo`.
+fn line_shift(hint: &CalcHint, undo: bool) -> Option<LineShift> {
+    let CalcHint::Shift {
+        sheet,
+        axis,
+        at,
+        count,
+    } = hint
+    else {
+        return None;
+    };
+    Some(LineShift {
+        sheet: *sheet,
+        rows: *axis == ShiftAxis::Row,
+        at: *at,
+        count: if undo { -*count } else { *count },
+        restored: undo && *count < 0,
+    })
+}
+
 /// The lines a shift inserted, or the lines either side of the ones it deleted: a range that met the change
 /// meets these afterwards (a range that ended on a deleted row now ends on the row above it).
 fn shift_areas(hint: &CalcHint) -> Vec<(u32, CellRange)> {
@@ -726,7 +753,8 @@ fn shift_areas(hint: &CalcHint) -> Vec<(u32, CellRange)> {
 /// A formula whose result depends on where a cell is, or that lost a reference: moving cells can change it
 /// without changing anything it reads.
 fn reads_position(formula: &str) -> bool {
-    let upper = formula.to_ascii_uppercase();
+    // Asked of every formula after an inserted row, so without a copy of each one in capitals.
+    let text = formula.as_bytes();
     [
         "ROW",
         "COLUMN",
@@ -736,7 +764,11 @@ fn reads_position(formula: &str) -> bool {
         "#REF!",
     ]
     .iter()
-    .any(|needle| upper.contains(needle))
+    .any(|needle| {
+        let needle = needle.as_bytes();
+        text.windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    })
 }
 
 fn is_manual(host: &XlsxHost) -> bool {

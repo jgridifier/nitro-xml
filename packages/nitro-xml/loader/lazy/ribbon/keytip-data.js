@@ -20,6 +20,7 @@ export const TAB_TIPS = {
   "Slide Show": "S",
   View: "W",
   "Shape Format": "JD",
+  "Table Design": "JT",
   "Table Layout": "JL",
 };
 

@@ -538,6 +538,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
+      // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
+      else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
       else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
     // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.

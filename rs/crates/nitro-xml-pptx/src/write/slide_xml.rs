@@ -498,6 +498,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_crop(shape, el);
     apply_alt_text(shape, el);
     apply_table(shape, el)?;
+    apply_table_look(shape, el);
     Ok(())
 }
 
@@ -2052,6 +2053,7 @@ fn without_baseline(el: &EditableElement) -> EditableElement {
     fresh.orig_body = Default::default();
     fresh.orig_crop = None;
     fresh.orig_alt_text = None;
+    fresh.orig_table_look = None;
     fresh
 }
 
@@ -2306,6 +2308,59 @@ fn apply_table(shape: &mut Element, el: &EditableElement) -> Result<(), String> 
         tbl.children.push(Node::Element(tr));
     }
     Ok(())
+}
+
+/// Table Style Options and the table style (#1427) on `a:tblPr`, written only when an edit changed them. An option
+/// that is on is written `="1"` and one that is off is removed (off is the default); a style id replaces the
+/// `a:tableStyleId` (or an inline `a:tableStyle`), and the rest of `a:tblPr` (fills, effects, extensions) stays.
+fn apply_table_look(shape: &mut Element, el: &EditableElement) {
+    let Some(look) = el.table_look.as_ref() else {
+        return;
+    };
+    if el.table_look == el.orig_table_look {
+        return;
+    }
+    if shape.local != "graphicFrame" || shape.ns.as_deref() != Some(ns::P) {
+        return;
+    }
+    let Some(tbl) = child_mut(shape, "graphic", ns::A)
+        .and_then(|g| child_mut(g, "graphicData", ns::A))
+        .and_then(|d| child_mut(d, "tbl", ns::A))
+    else {
+        return;
+    };
+    if child_index(tbl, "tblPr", ns::A).is_none() {
+        tbl.children.insert(0, Node::Element(elem(ns::A, "tblPr")));
+    }
+    let pr = child_mut(tbl, "tblPr", ns::A).expect("tblPr just inserted");
+    for (name, on) in [
+        ("firstRow", look.first_row),
+        ("lastRow", look.last_row),
+        ("firstCol", look.first_col),
+        ("lastCol", look.last_col),
+        ("bandRow", look.band_row),
+        ("bandCol", look.band_col),
+    ] {
+        if on {
+            set_attr(pr, name, "1");
+        } else {
+            remove_attr(pr, name);
+        }
+    }
+    let orig_style = el
+        .orig_table_look
+        .as_ref()
+        .and_then(|l| l.style_id.as_ref());
+    if look.style_id.as_ref() == orig_style {
+        return;
+    }
+    remove_children(pr, ns::A, &["tableStyleId", "tableStyle"]);
+    if let Some(id) = look.style_id.as_deref() {
+        let mut style = elem(ns::A, "tableStyleId");
+        style.children.push(Node::Text(id.to_owned()));
+        let at = child_index(pr, "extLst", ns::A).unwrap_or(pr.children.len());
+        pr.children.insert(at, Node::Element(style));
+    }
 }
 
 fn default_tbl_pr() -> Element {

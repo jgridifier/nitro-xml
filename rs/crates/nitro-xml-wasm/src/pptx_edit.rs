@@ -269,6 +269,13 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.alt-text",
         "home.bullets",
         "home.numbering",
+        "tabledesign.style",
+        "tabledesign.header-row",
+        "tabledesign.total-row",
+        "tabledesign.banded-rows",
+        "tabledesign.first-column",
+        "tabledesign.last-column",
+        "tabledesign.banded-columns",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -2761,6 +2768,41 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "tabledesign.header-row",
+                label: "Header Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.total-row",
+                label: "Total Row",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.banded-rows",
+                label: "Banded Rows",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.first-column",
+                label: "First Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.last-column",
+                label: "Last Column",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.banded-columns",
+                label: "Banded Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.style",
+                label: "Table Styles",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -2944,6 +2986,28 @@ impl PptxState {
             p_fit.unwrap_or(""),
             p_wrap.unwrap_or("")
         );
+        // The Table Design checks and style (#1427): header row, total row, banded rows, first column, last column,
+        // banded columns, each "1" when on; and the style's name.
+        let table_look = match nitro_xml_pptx::editor::table_look_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+        ) {
+            Some((flags, style)) => {
+                let on = |b: bool| if b { "1" } else { "0" };
+                format!(
+                    " data-pthr=\"{}\" data-pttr=\"{}\" data-ptbr=\"{}\" data-ptfc=\"{}\" data-ptlc=\"{}\" data-ptbc=\"{}\" data-ptstyle=\"{}\"",
+                    on(flags[0]),
+                    on(flags[1]),
+                    on(flags[2]),
+                    on(flags[3]),
+                    on(flags[4]),
+                    on(flags[5]),
+                    esc(&style)
+                )
+            }
+            None => String::new(),
+        };
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -2954,7 +3018,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

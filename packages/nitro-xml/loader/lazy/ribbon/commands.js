@@ -1043,6 +1043,52 @@ const TABLE_LAYOUT = [
   },
 ];
 
+/** A Table Design style item: the engine takes the built-in style by name and the chrome reports the current one (`ptstyle`). */
+const tableStyle = (name, label) => it(`tabledesign.style=${name}`, "table", label || name, `Table style: ${name}`, { chk: "ptstyle", v: name });
+/** PowerPoint's Table Styles gallery, one submenu per family: the plain style (where there is one), then each accent. */
+const TABLE_STYLES_MENU = [
+  tableStyle("No Style, No Grid"),
+  tableStyle("No Style, Table Grid"),
+  ...["Themed Style 1", "Themed Style 2", "Light Style 1", "Light Style 2", "Light Style 3", "Medium Style 1", "Medium Style 2", "Medium Style 3", "Medium Style 4", "Dark Style 1"].map((f) => ({
+    i: "table",
+    l: f,
+    t: `${f} styles`,
+    tid: `tabledesign.style-${f.toLowerCase().replace(/\s+/g, "-")}`,
+    m: [...(f.startsWith("Themed") ? [] : [tableStyle(f)]), ...[1, 2, 3, 4, 5, 6].map((a) => tableStyle(`${f} - Accent ${a}`, `Accent ${a}`))],
+  })),
+  {
+    i: "table",
+    l: "Dark Style 2",
+    t: "Dark Style 2 styles",
+    tid: "tabledesign.style-dark-style-2",
+    m: [tableStyle("Dark Style 2"), ...["1/Accent 2", "3/Accent 4", "5/Accent 6"].map((a) => tableStyle(`Dark Style 2 - Accent ${a}`, `Accent ${a}`))],
+  },
+  it("tabledesign.style=clear", "tableDel", "Clear Table", "Clear the table style (No Style, No Grid)"),
+];
+
+/**
+ * PowerPoint's Table Design tab (#1427): the Table Style Options checks (`pck` reads each off the engine's chrome) and
+ * the Table Styles gallery. Shading, borders and effects per cell are not here yet.
+ */
+const PPTX_TABLE_DESIGN = [
+  {
+    g: "Table Style Options",
+    rows: [
+      [
+        it("tabledesign.header-row", "accept", "Header Row", "Format the first row of the table specially", { cb: 1, pck: "pthr" }),
+        it("tabledesign.total-row", "accept", "Total Row", "Format the last row of the table specially", { cb: 1, pck: "pttr" }),
+        it("tabledesign.banded-rows", "accept", "Banded Rows", "Shade even and odd rows differently", { cb: 1, pck: "ptbr" }),
+      ],
+      [
+        it("tabledesign.first-column", "accept", "First Column", "Format the first column of the table specially", { cb: 1, pck: "ptfc" }),
+        it("tabledesign.last-column", "accept", "Last Column", "Format the last column of the table specially", { cb: 1, pck: "ptlc" }),
+        it("tabledesign.banded-columns", "accept", "Banded Columns", "Shade even and odd columns differently", { cb: 1, pck: "ptbc" }),
+      ],
+    ],
+  },
+  { g: "Table Styles", big: [{ ...menu("table", "Table Styles", TABLE_STYLES_MENU, "Pick a style for the table"), tid: "tabledesign.styles" }] },
+];
+
 /**
  * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`),
  * Delete, Merge (Merge Cells on the cells selected as a range, Split Cells from the cell with the caret, which opens a
@@ -1193,7 +1239,7 @@ const COMMENT_NAV = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Layout": "table", "Shape Format": "shape" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -1351,6 +1397,7 @@ export function tabsFor(format, unit, edit) {
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
+    tabs["Table Design"] = PPTX_TABLE_DESIGN;
     tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
   }
   // Give every control a stable key; groups normalise to { big, rows } lists.

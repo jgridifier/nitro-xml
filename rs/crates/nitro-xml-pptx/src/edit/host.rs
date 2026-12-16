@@ -382,6 +382,12 @@ pub struct EditableElement {
     pub alt_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_alt_text: Option<String>,
+    /// A table's Table Style Options and style (`a:tblPr`). `None` when the element is not a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_look: Option<super::table::TableLook>,
+    /// `table_look` as parsed from the package. Save rewrites `a:tblPr` only when `table_look` differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_table_look: Option<super::table::TableLook>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -477,6 +483,8 @@ impl EditableElement {
             orig_crop: None,
             alt_text: None,
             orig_alt_text: None,
+            table_look: None,
+            orig_table_look: None,
             table: None,
             table_authored: false,
             image: None,
@@ -817,6 +825,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_crop: picture_crop(el),
         alt_text: el.alt_text.clone(),
         orig_alt_text: el.alt_text.clone(),
+        table_look: el.table_data.as_ref().map(|t| t.look.clone()),
+        orig_table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image: None,
@@ -1230,6 +1240,7 @@ impl PptxHost {
             let mut el = EditableElement::blank(id, "table");
             el.set_box(x, y, width, height, 0.0);
             el.table = Some(super::table::TableModel::blank_grid(rows, cols));
+            el.table_look = Some(super::table::TableLook::inserted());
             el.table_authored = true;
             slide.elements.push(el);
         }

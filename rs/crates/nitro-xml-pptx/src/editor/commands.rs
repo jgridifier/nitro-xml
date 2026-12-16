@@ -1089,6 +1089,13 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
     pptx_cmd!("table.delete-column", "Delete Column", None, true),
     pptx_cmd!("table.delete", "Delete Table", None, true),
+    pptx_cmd!("tabledesign.header-row", "Header Row", None, true),
+    pptx_cmd!("tabledesign.total-row", "Total Row", None, true),
+    pptx_cmd!("tabledesign.banded-rows", "Banded Rows", None, true),
+    pptx_cmd!("tabledesign.first-column", "First Column", None, true),
+    pptx_cmd!("tabledesign.last-column", "Last Column", None, true),
+    pptx_cmd!("tabledesign.banded-columns", "Banded Columns", None, true),
+    pptx_cmd!("tabledesign.style", "Table Styles", None, true),
     pptx_cmd!("tablelayout.row-above", "Insert Above", None, true),
     pptx_cmd!("tablelayout.row-below", "Insert Below", None, true),
     pptx_cmd!("tablelayout.col-left", "Insert Left", None, true),
@@ -2348,6 +2355,13 @@ impl PptxCommandSurface {
                 };
                 delete_table(id, element_id, selection, session)
             }
+            "tabledesign.header-row"
+            | "tabledesign.total-row"
+            | "tabledesign.banded-rows"
+            | "tabledesign.first-column"
+            | "tabledesign.last-column"
+            | "tabledesign.banded-columns"
+            | "tabledesign.style" => dispatch_table_look(id, args, selection, session),
             "tablelayout.row-above"
             | "tablelayout.row-below"
             | "tablelayout.col-left"
@@ -3773,6 +3787,164 @@ fn delete_table(
 /// Right after the last, and Delete Rows and Columns delete the table, as they do in PowerPoint when every row or column
 /// is selected. Deleting the only row or column left deletes the table too (PowerPoint has no table without a row).
 /// Each is one undo step, and a refusal changes nothing.
+/// The style a table takes from Clear Table (`tabledesign.style` with `clear` or `none`): No Style, No Grid.
+const CLEAR_TABLE_STYLE: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
+
+/// Table Design (#1427): a Table Style Options check (`tabledesign.header-row` .. `banded-columns`) or a table style
+/// (`tabledesign.style`) on every selected table, as one undo step.
+///
+/// A check takes `value` `on`/`off` (or `true`/`false`, `1`/`0`); without one it flips what the first table shows.
+/// `tabledesign.style` takes `value`: a built-in style's name (`Medium Style 2 - Accent 1`, any case) or GUID, the
+/// style a selected table already names (a deck's own style), or `clear` / `none` for No Style, No Grid. Refused with
+/// `table_not_selected` when no table is selected, and `table_style_unknown` for a style it does not know.
+fn dispatch_table_look(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let slide = selection.slide_index;
+    let looks: Vec<(String, crate::edit::table::TableLook)> = session
+        .host
+        .slide(slide)
+        .map(|s| {
+            selection
+                .element_ids
+                .iter()
+                .filter_map(|sel| {
+                    s.elements
+                        .iter()
+                        .find(|e| e.id == *sel && e.type_ == "table")
+                        .map(|e| (e.id.clone(), e.table_look.clone().unwrap_or_default()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(first) = looks.first().map(|(_, l)| l.clone()) else {
+        return Err(EditError::refused(
+            "table_not_selected",
+            "Click in a table cell or select a table first.",
+        ));
+    };
+    let value = args.get("value").filter(|v| !v.is_null());
+    let looks: Vec<_> = if id == "tabledesign.style" {
+        let wanted = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let style = if wanted.eq_ignore_ascii_case("clear") || wanted.eq_ignore_ascii_case("none") {
+            Some(CLEAR_TABLE_STYLE.to_owned())
+        } else {
+            crate::table_style_builtins::builtin_table_style_id(wanted).or_else(|| {
+                let guid = crate::table_style::normalize_table_style_guid(wanted);
+                looks
+                    .iter()
+                    .filter_map(|(_, l)| l.style_id.as_deref())
+                    .find(|have| crate::table_style::normalize_table_style_guid(have) == guid)
+                    .map(str::to_owned)
+            })
+        };
+        let Some(style) = style.filter(|_| !wanted.is_empty()) else {
+            return Err(EditError::refused(
+                "table_style_unknown",
+                format!("{id}: `value` names no table style this deck knows (a built-in style's name or GUID, or clear)"),
+            ));
+        };
+        looks
+            .into_iter()
+            .map(|(el, mut look)| {
+                look.style_id = Some(style.clone());
+                (el, look)
+            })
+            .collect()
+    } else {
+        let on = match value {
+            None => !*look_flag(id, &mut first.clone()),
+            Some(Value::Bool(b)) => *b,
+            Some(v) => match v
+                .as_str()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("on" | "true" | "1") => true,
+                Some("off" | "false" | "0") => false,
+                _ if v.as_u64() == Some(1) => true,
+                _ if v.as_u64() == Some(0) => false,
+                _ => {
+                    return Err(EditError::refused(
+                        "table_option_value",
+                        format!("{id}: `value` is on or off"),
+                    ))
+                }
+            },
+        };
+        looks
+            .into_iter()
+            .map(|(el, mut look)| {
+                *look_flag(id, &mut look) = on;
+                (el, look)
+            })
+            .collect()
+    };
+    session.run(
+        id,
+        ChangeKind::Format,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_table_looks(slide, &looks)
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    Ok(())
+}
+
+/// The Table Style Options check `id` stands for.
+fn look_flag<'a>(id: &str, look: &'a mut crate::edit::table::TableLook) -> &'a mut bool {
+    match id {
+        "tabledesign.header-row" => &mut look.first_row,
+        "tabledesign.total-row" => &mut look.last_row,
+        "tabledesign.banded-rows" => &mut look.band_row,
+        "tabledesign.first-column" => &mut look.first_col,
+        "tabledesign.last-column" => &mut look.last_col,
+        _ => &mut look.band_col,
+    }
+}
+
+/// The Table Design checks for the selected table (`[header row, total row, banded rows, first column, last column,
+/// banded columns]`) and the name of its style (its GUID when it is not a built-in style). `None` when no table is
+/// selected.
+pub fn table_look_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+) -> Option<([bool; 6], String)> {
+    let s = session.host.slide(slide).ok()?;
+    let look = ids.iter().find_map(|sel| {
+        s.elements
+            .iter()
+            .find(|e| e.id == *sel && e.type_ == "table")
+            .map(|e| e.table_look.clone().unwrap_or_default())
+    })?;
+    let style = look
+        .style_id
+        .as_deref()
+        .map(|id| {
+            crate::table_style_builtins::builtin_table_style_name(id)
+                .map(str::to_owned)
+                .unwrap_or_else(|| id.to_owned())
+        })
+        .unwrap_or_default();
+    Some((
+        [
+            look.first_row,
+            look.last_row,
+            look.band_row,
+            look.first_col,
+            look.last_col,
+            look.band_col,
+        ],
+        style,
+    ))
+}
+
 fn dispatch_table_layout(
     id: &str,
     args: &Value,

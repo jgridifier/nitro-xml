@@ -139,6 +139,14 @@ describe("Office ribbon manifests", () => {
       "tablelayout.anchor-middle",
       "tablelayout.anchor-bottom",
       "table.delete",
+      // Table Design tab (#1427): the Table Style Options flags and the style on a:tblPr.
+      "tabledesign.header-row",
+      "tabledesign.total-row",
+      "tabledesign.banded-rows",
+      "tabledesign.first-column",
+      "tabledesign.last-column",
+      "tabledesign.banded-columns",
+      "tabledesign.style",
       "insert.slide",
       "insert.duplicate-slide",
       "insert.move-slide-up",
@@ -515,6 +523,7 @@ describe("Office ribbon manifests", () => {
     assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
     assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
     assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Alignment"]);
+    assert.deepEqual(tabs["Table Design"].map((g) => g.g), ["Table Style Options", "Table Styles"]);
     assert.ok(!homeOps.has("nav-prev"), "nav-prev must not be on PowerPoint Home");
     assert.ok(viewOps.has("nav-prev"), "nav-prev must be on PowerPoint View");
     assert.ok(!tabs.Layout, "PowerPoint must not have a Word Layout tab");

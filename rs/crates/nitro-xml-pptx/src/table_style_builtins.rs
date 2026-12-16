@@ -24,6 +24,53 @@ pub(crate) fn builtin_table_style(style_id: &str) -> Option<&'static TableStyleE
         .get(&normalize_table_style_guid(style_id))
 }
 
+static NAMES: OnceLock<Vec<(String, String)>> = OnceLock::new();
+
+/// PowerPoint's built-in table styles as `(GUID, name)`, in gallery order: the families (each accent), then the
+/// standalone styles (`No Style, No Grid`, `Light Style 1`, ...).
+pub(crate) fn builtin_table_style_names() -> &'static [(String, String)] {
+    NAMES.get_or_init(|| {
+        let mut out = Vec::new();
+        let Ok(data) = serde_json::from_str::<Value>(CATALOGUE_JSON) else {
+            return out;
+        };
+        for family in data["families"].as_array().into_iter().flatten() {
+            for variant in family["variants"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(name)) = (variant["id"].as_str(), variant["name"].as_str()) {
+                    out.push((normalize_table_style_guid(id), name.to_owned()));
+                }
+            }
+        }
+        for entry in data["standalone"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (entry["styleId"].as_str(), entry["styleName"].as_str())
+            {
+                out.push((normalize_table_style_guid(id), name.to_owned()));
+            }
+        }
+        out
+    })
+}
+
+/// The GUID of the built-in table style `name_or_id` names: its name (any case, e.g. `Medium Style 2 - Accent 1`) or
+/// its GUID (with or without braces).
+pub(crate) fn builtin_table_style_id(name_or_id: &str) -> Option<String> {
+    let wanted = name_or_id.trim();
+    let guid = normalize_table_style_guid(wanted);
+    builtin_table_style_names()
+        .iter()
+        .find(|(id, name)| *id == guid || name.eq_ignore_ascii_case(wanted))
+        .map(|(id, _)| id.clone())
+}
+
+/// The name of the built-in table style with GUID `id`.
+pub(crate) fn builtin_table_style_name(id: &str) -> Option<&'static str> {
+    let guid = normalize_table_style_guid(id);
+    builtin_table_style_names()
+        .iter()
+        .find(|(g, _)| *g == guid)
+        .map(|(_, name)| name.as_str())
+}
+
 /// Upstream `substituteAccent`: rewrite every `accentN` over the serialised template.
 fn substitute_accent(
     template: &Value,
@@ -206,5 +253,55 @@ mod tests {
         );
         // Negative control: an unknown GUID is not a built-in.
         assert!(builtin_table_style("{00000000-0000-0000-0000-000000000000}").is_none());
+    }
+
+    // Catches: a table with Banded Columns on painting every column alike (bandCol ignored), the band running into
+    // a First Column set apart, or a name the Table Styles gallery sends not reaching its GUID.
+    #[test]
+    fn banded_columns_alternate_and_gallery_names_resolve() {
+        use crate::table_style::{resolve_package_cell_style, TableBandFlags, TableTheme};
+        let id = super::builtin_table_style_id("medium style 2 - accent 1").expect("by name");
+        assert_eq!(id, "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}");
+        assert_eq!(
+            super::builtin_table_style_name("5c22544a-7ee6-4342-b048-85bdc9fd1c3a"),
+            Some("Medium Style 2 - Accent 1")
+        );
+        assert!(super::builtin_table_style_id("Medium Style 9").is_none());
+        assert_eq!(super::builtin_table_style_names().len(), 74);
+        let entry = builtin_table_style(&id).unwrap();
+        let colors = crate::theme::default_scheme_color_map();
+        let theme = TableTheme {
+            colors: &colors,
+            map: None,
+        };
+        let flags = |band_col: bool, first_col: bool| TableBandFlags {
+            first_row: false,
+            last_row: false,
+            first_col,
+            last_col: false,
+            band_row: false,
+            band_col,
+        };
+        let fill = |f: &TableBandFlags, col: usize| {
+            resolve_package_cell_style(entry, f, 1, col, 4, 4, &theme).0
+        };
+        let plain = flags(false, false);
+        assert_eq!(
+            fill(&plain, 0),
+            fill(&plain, 1),
+            "no banding: columns alike"
+        );
+        let banded = flags(true, false);
+        assert_ne!(fill(&banded, 0), fill(&banded, 1), "band1V vs band2V");
+        assert_eq!(
+            fill(&banded, 1),
+            fill(&plain, 1),
+            "band2V has no fill of its own"
+        );
+        assert_eq!(fill(&banded, 0), fill(&banded, 2));
+        // With First Column on, the bands start at the second column.
+        let after_first = flags(true, true);
+        assert_ne!(fill(&after_first, 1), fill(&plain, 1));
+        assert_eq!(fill(&after_first, 2), fill(&plain, 2));
     }
 }

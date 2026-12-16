@@ -25,6 +25,8 @@ pub(crate) struct TableData {
     pub rows: Vec<TableRow>,
     /// Master `p:otherStyle` lvl1 `defRPr/@sz` in points (upstream `defaultCellFontSize`).
     pub default_cell_font_size_pt: Option<f64>,
+    /// The Table Style Options and style the `a:tblPr` names.
+    pub look: crate::edit::table::TableLook,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,15 @@ pub(crate) fn parse_table_model(
         column_widths,
         rows,
         default_cell_font_size_pt,
+        look: crate::edit::table::TableLook {
+            first_row: flags.first_row,
+            last_row: flags.last_row,
+            first_col: flags.first_col,
+            last_col: flags.last_col,
+            band_row: flags.band_row,
+            band_col: flags.band_col,
+            style_id,
+        },
     }
 }
 
@@ -159,6 +170,7 @@ fn parse_cell(
             first_col: place.flags.first_col,
             last_col: place.flags.last_col,
             band_row: place.flags.band_row,
+            band_col: place.flags.band_col,
         };
         let table_theme = TableTheme {
             colors: theme.colors,
@@ -227,6 +239,7 @@ struct BandFlags {
     first_col: bool,
     last_col: bool,
     band_row: bool,
+    band_col: bool,
 }
 
 fn band_flags(tbl_pr: Option<&Element>) -> BandFlags {
@@ -236,6 +249,7 @@ fn band_flags(tbl_pr: Option<&Element>) -> BandFlags {
         first_col: on_off(tbl_pr.and_then(|p| attr(p, "firstCol"))),
         last_col: on_off(tbl_pr.and_then(|p| attr(p, "lastCol"))),
         band_row: on_off(tbl_pr.and_then(|p| attr(p, "bandRow"))),
+        band_col: on_off(tbl_pr.and_then(|p| attr(p, "bandCol"))),
     }
 }
 
@@ -252,6 +266,12 @@ fn resolve_package_cell_bold(
     let at_left = flags.first_col && col_index == 0;
     let at_right = flags.last_col && col_index + 1 == col_count;
     let mut bold = entry.whole_tbl.text.as_ref().is_some_and(|t| t.bold);
+    if let Some(t) = flags
+        .column_band(entry, col_index, col_count)
+        .and_then(|p| p.text.as_ref())
+    {
+        bold = t.bold;
+    }
     let band_start_row = usize::from(flags.first_row);
     let band_end_row = if flags.last_row {
         row_count.saturating_sub(1)

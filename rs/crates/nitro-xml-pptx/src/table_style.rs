@@ -338,6 +338,35 @@ pub(crate) struct TableBandFlags {
     pub first_col: bool,
     pub last_col: bool,
     pub band_row: bool,
+    /// `a:tblPr@bandCol`: alternate columns take `band1V` / `band2V` (between the first and last column when those
+    /// are on).
+    pub band_col: bool,
+}
+
+impl TableBandFlags {
+    /// The vertical band part (`band1V` / `band2V`) the cell in `col_index` takes, if columns are banded and the cell
+    /// is between the first and last column the flags set apart.
+    pub(crate) fn column_band<'a>(
+        &self,
+        entry: &'a TableStyleEntry,
+        col_index: usize,
+        col_count: usize,
+    ) -> Option<&'a TableStylePart> {
+        let start = usize::from(self.first_col);
+        let end = if self.last_col {
+            col_count.saturating_sub(1)
+        } else {
+            col_count
+        };
+        if !self.band_col || col_index < start || col_index >= end {
+            return None;
+        }
+        Some(if (col_index - start).is_multiple_of(2) {
+            &entry.band1_v
+        } else {
+            &entry.band2_v
+        })
+    }
 }
 
 pub(crate) struct TableTheme<'a> {
@@ -403,6 +432,10 @@ pub(crate) fn resolve_package_cell_style(
 
     paint_fill(&entry.whole_tbl);
     paint_text(&entry.whole_tbl);
+    if let Some(part) = flags.column_band(entry, col_index, col_count) {
+        paint_fill(part);
+        paint_text(part);
+    }
 
     let band_start_row = usize::from(flags.first_row);
     let band_end_row = if flags.last_row {
@@ -589,6 +622,9 @@ fn collect_border_layers<'a>(
     };
 
     push(&entry.whole_tbl, is_top, is_bottom, is_left, is_right);
+    if let Some(part) = flags.column_band(entry, col_index, col_count) {
+        push(part, is_top, is_bottom, true, true);
+    }
 
     let band_start_row = usize::from(flags.first_row);
     let band_end_row = if flags.last_row {
@@ -706,6 +742,7 @@ mod tests {
             first_col: true,
             last_col: false,
             band_row: true,
+            band_col: false,
         };
         let (fill, text, border) =
             resolve_package_cell_style(entry, &flags, 1, 1, 4, 4, &table_theme);

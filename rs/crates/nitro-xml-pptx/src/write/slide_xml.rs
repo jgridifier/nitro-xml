@@ -92,6 +92,7 @@ fn rewrite_document(
     clones: &CloneSources,
 ) -> Result<(), String> {
     apply_slide_show_flag(&mut doc.root, slide.hidden);
+    apply_background(&mut doc.root, slide);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
@@ -232,6 +233,36 @@ fn apply_slide_show_flag(root: &mut Element, hidden: bool) {
         set_attr(root, "show", "0");
     } else {
         remove_attr(root, "show");
+    }
+}
+
+/// Format Background (#1429): the slide's own `p:bg` and `@showMasterSp`, written only when the user changed them, so
+/// an untouched slide keeps its bytes. `p:bg` is the first child of `p:cSld`.
+fn apply_background(root: &mut Element, slide: &EditableSlide) {
+    if root.local != "sld" {
+        return;
+    }
+    match slide.hide_master_shapes {
+        Some(true) => set_attr(root, "showMasterSp", "0"),
+        Some(false) => remove_attr(root, "showMasterSp"),
+        None => {}
+    }
+    let Some(background) = &slide.background else {
+        return;
+    };
+    let Some(c_sld) = child_mut(root, "cSld", ns::P) else {
+        return;
+    };
+    c_sld.children.retain(
+        |c| !matches!(c, Node::Element(e) if e.local == "bg" && e.ns.as_deref() == Some(ns::P)),
+    );
+    if let crate::edit::host::SlideBackground::Solid(color) = background {
+        let mut bg_pr = elem(ns::P, "bgPr");
+        bg_pr.children.push(Node::Element(solid_fill_of(color)));
+        bg_pr.children.push(Node::Element(elem(ns::A, "effectLst")));
+        let mut bg = elem(ns::P, "bg");
+        bg.children.push(Node::Element(bg_pr));
+        c_sld.children.insert(0, Node::Element(bg));
     }
 }
 
@@ -3046,6 +3077,8 @@ mod tests {
             source_slide_id: None,
             layout_target: None,
             hidden: false,
+            background: None,
+            hide_master_shapes: None,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())

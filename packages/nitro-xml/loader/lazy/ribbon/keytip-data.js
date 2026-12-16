@@ -17,6 +17,7 @@ export const TAB_TIPS = {
   Formulas: "M",
   Data: "A",
   Review: "R",
+  Design: "G",
   "Slide Show": "S",
   View: "W",
   "Shape Format": "JD",

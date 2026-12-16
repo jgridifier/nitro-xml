@@ -313,16 +313,20 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
     Some(("home.paragraph", Value::Object(args)))
 }
 
-/// `insert.header-footer=<json object>` from the Header & Footer dialog (#1428): the object is the command's args
-/// (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`). Text that is not an object goes to the
-/// engine as `value`, which refuses it.
+/// `<id>=<json object>` from a dialog: the object is the command's args. The Header & Footer dialog (#1428) sends
+/// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
+/// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`). Text that is not an object goes to
+/// the engine as `value`, which refuses it.
 fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
-    let value = id.strip_prefix("insert.header-footer=")?;
+    let (base, value) = id.split_once('=')?;
+    let base = ["insert.header-footer", "design.background"]
+        .into_iter()
+        .find(|b| *b == base)?;
     let args = match serde_json::from_str::<Value>(value) {
         Ok(v @ Value::Object(_)) => v,
         _ => serde_json::json!({ "value": value }),
     };
-    Some(("insert.header-footer", args))
+    Some((base, args))
 }
 
 impl PptxState {
@@ -2822,6 +2826,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "design.background",
+                label: "Format Background",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -3048,6 +3057,19 @@ impl PptxState {
                 if host.is_title_slide(self.active as u32) { "1" } else { "" }
             )
         };
+        // Format Background (#1429): whether this slide hides the layout's and master's background graphics.
+        let background = format!(
+            " data-pbghide=\"{}\"",
+            if self
+                .pres
+                .slide_if_loaded(self.active)
+                .is_some_and(|s| s.show_master_shapes == Some(false))
+            {
+                "1"
+            } else {
+                ""
+            }
+        );
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -3058,7 +3080,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}{header_footer}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{table_look}{header_footer}{background}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3658,6 +3680,11 @@ mod tests {
             "text that is not an object is refused, not read as turn everything off"
         );
         assert!(state.dispatch_chrome("insert.header-footer").is_err());
+        state
+            .dispatch_chrome(r#"design.background={"color":"1F4E79","hideGraphics":true}"#)
+            .expect("format background");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-pbghide="1""#));
     }
 
     #[test]

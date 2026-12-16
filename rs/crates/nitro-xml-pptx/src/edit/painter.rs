@@ -1171,6 +1171,8 @@ mod tests {
             source_slide_id: None,
             layout_target: None,
             hidden: false,
+            background: None,
+            hide_master_shapes: None,
         };
         let mut next_id = 100i64;
         crate::write::slide_xml::rewrite_slide_with_pics(

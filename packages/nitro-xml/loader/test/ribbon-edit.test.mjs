@@ -116,6 +116,8 @@ describe("Office ribbon manifests", () => {
       "insert.picture",
       // Insert > Text > Header & Footer (#1428): the dialog sends insert.header-footer=<json>.
       "insert.header-footer",
+      // Design > Format Background (#1429): the dialog sends design.background=<json>.
+      "design.background",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

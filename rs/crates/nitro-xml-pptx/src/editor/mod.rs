@@ -428,6 +428,8 @@ mod tests {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

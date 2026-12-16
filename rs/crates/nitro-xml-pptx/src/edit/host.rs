@@ -195,6 +195,24 @@ pub struct EditableSlide {
     /// attribute only when this differs from the part's own. Omitted from snapshots when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Format Background (#1429): `Some` once the slide's own background was changed. The writer then writes the
+    /// slide's `p:bg` (a colour) or removes it (follow the layout and master); `None` leaves the part's background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<SlideBackground>,
+    /// Hide background graphics (#1429): `Some(true)` writes `p:sld/@showMasterSp="0"`, `Some(false)` removes it,
+    /// `None` leaves the part as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_master_shapes: Option<bool>,
+}
+
+/// A slide background set from Format Background (#1429).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlideBackground {
+    /// A solid fill: `RRGGBB`, or an encoded theme colour (see `edit::color`).
+    Solid(String),
+    /// No background of its own: the layout's or master's shows (Reset Background).
+    Inherit,
 }
 
 /// One thumbnail-rail cell. `preview` stays empty until a painter fills it.
@@ -616,6 +634,8 @@ impl PptxHost {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: slide.hidden,
+                background: None,
+                hide_master_shapes: None,
             });
         }
         Ok(Self {
@@ -1687,6 +1707,24 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Format Background (#1429): set the slide's own background (`None` leaves it) and whether the master's and
+    /// layout's background graphics show (`None` leaves that). Marks the slide part for a rewrite.
+    pub fn set_slide_background(
+        &mut self,
+        slide_index: u32,
+        background: Option<SlideBackground>,
+        hide_master_shapes: Option<bool>,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        if background.is_some() {
+            slide.background = background;
+        }
+        if hide_master_shapes.is_some() {
+            slide.hide_master_shapes = hide_master_shapes;
+        }
+        self.touch(slide_index)
+    }
+
     /// Insert a slide at `at` (append when `at` is `None`). Returns the new index.
     /// Like PowerPoint's New Slide, the slide uses the deck's Title and
     /// Content layout with its title/body placeholders materialized as empty
@@ -1728,6 +1766,8 @@ impl PptxHost {
                 source_slide_id: None,
                 layout_target,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
             },
         );
         self.structure_dirty = true;

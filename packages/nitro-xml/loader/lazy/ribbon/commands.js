@@ -1394,6 +1394,14 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
+  // Design (#1429): Customize > Format Background. PowerPoint puts it after Insert.
+  if (format === "pptx" && edit)
+    tabs.Design = [
+      {
+        g: "Customize",
+        big: [{ c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" }],
+      },
+    ];
   if (format === "pptx") tabs["Slide Show"] = slideShow;
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).

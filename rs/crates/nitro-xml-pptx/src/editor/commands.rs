@@ -1085,6 +1085,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.table", "Table", None, true),
     pptx_cmd!("insert.picture", "Picture", None, true),
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
+    pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
@@ -2295,6 +2296,7 @@ impl PptxCommandSurface {
                 Ok(())
             }
             "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
+            "design.background" => dispatch_background(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -3931,6 +3933,102 @@ fn dispatch_header_footer(
     Ok(())
 }
 
+/// Format Background (#1429): the current slide's (or every slide's) background as one undo step.
+///
+/// Args: a colour as `color` (`RRGGBB`) or `scheme` with optional `lumMod` / `lumOff`, or `reset: true` to drop the
+/// slide's own background so the layout's shows; `hideGraphics` (bool) hides or shows the layout's and master's
+/// background graphics; `applyTo` is `slide` (default) or `all`. Refused with `background_args` when nothing is
+/// given, `background_reset` when a colour and reset come together, and `background_apply_to` for another target.
+fn dispatch_background(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::host::SlideBackground;
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let obj = args.as_object().cloned().unwrap_or_default();
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "color" | "scheme" | "lumMod" | "lumOff" | "reset" | "hideGraphics" | "applyTo"
+        ) {
+            return Err(refuse(
+                "background_args",
+                format!("{id}: argument `{key}` is not accepted"),
+            ));
+        }
+    }
+    let paint: serde_json::Map<String, Value> = obj
+        .iter()
+        .filter(|(k, _)| matches!(k.as_str(), "color" | "scheme" | "lumMod" | "lumOff"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let colour = match color::parse(id, &Value::Object(paint), color::SHAPE_FILL)? {
+        Some(chosen) => match chosen.paint {
+            Some(color::Paint::Color(c)) => Some(c),
+            _ => None,
+        },
+        None => None,
+    };
+    let reset = obj.get("reset").and_then(Value::as_bool).unwrap_or(false);
+    if reset && colour.is_some() {
+        return Err(refuse(
+            "background_reset",
+            format!("{id}: give a colour or reset, not both"),
+        ));
+    }
+    let background = match (colour, reset) {
+        (Some(c), _) => Some(SlideBackground::Solid(c)),
+        (None, true) => Some(SlideBackground::Inherit),
+        (None, false) => None,
+    };
+    let hide = match obj.get("hideGraphics") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(refuse(
+                "background_args",
+                format!("{id}: `hideGraphics` is true or false"),
+            ))
+        }
+    };
+    if background.is_none() && hide.is_none() {
+        return Err(refuse(
+            "background_args",
+            format!("{id}: give a colour, reset or hideGraphics"),
+        ));
+    }
+    let all = match obj.get("applyTo").and_then(Value::as_str) {
+        None | Some("slide") => false,
+        Some("all") => true,
+        Some(other) => {
+            return Err(refuse(
+                "background_apply_to",
+                format!("{id}: `applyTo` is slide or all, not {other}"),
+            ))
+        }
+    };
+    let slides: Vec<u32> = if all {
+        (0..session.host.slides.len() as u32).collect()
+    } else {
+        vec![selection.slide_index]
+    };
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            for s in &slides {
+                host.set_slide_background(*s, background.clone(), hide)
+                    .map_err(|message| EditError::Other { message })?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// The style a table takes from Clear Table (`tabledesign.style` with `clear` or `none`): No Style, No Grid.
 const CLEAR_TABLE_STYLE: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
 
@@ -4760,6 +4858,8 @@ mod tests {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

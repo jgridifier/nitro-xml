@@ -275,6 +275,37 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
     Some((base, serde_json::json!({ "value": value })))
 }
 
+/// `home.paragraph=<key>:<points>;...` from the Paragraph dialog (#1426): `before`, `after`, `exact` (line spacing in
+/// points), `multiple` (line spacing as a multiple), `indent` (before text) and `first` (negative hangs). Text that is
+/// not a number goes to the engine as text, which refuses it.
+fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
+    let value = id.strip_prefix("home.paragraph=")?;
+    let mut args = serde_json::Map::new();
+    for part in value.split(';').filter(|p| !p.trim().is_empty()) {
+        let (key, v) = part.split_once(':').unwrap_or((part, ""));
+        let key = match key.trim() {
+            "before" => "spaceBefore",
+            "after" => "spaceAfter",
+            "exact" => "lineExact",
+            "multiple" => "lineMultiple",
+            "indent" => "indentBefore",
+            "first" => "firstLine",
+            other => {
+                args.insert(other.to_owned(), Value::from(v.trim()));
+                continue;
+            }
+        };
+        let v = v.trim();
+        let n = v
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map_or_else(|| Value::from(v), Value::Number);
+        args.insert(key.to_owned(), n);
+    }
+    Some(("home.paragraph", Value::Object(args)))
+}
+
 impl PptxState {
     /// Parse the slides that turning on editing needs, a few at a time, so that `ensure_edit` finds them parsed
     /// and does not stop a long deck for seconds right after its first paint (#1399). The active slide and its
@@ -537,6 +568,8 @@ impl PptxState {
         let font_args = font_args.or_else(|| char_format_args(id));
         // The Shape Format size boxes: `format.height=2 in`.
         let font_args = font_args.or_else(|| format_args(id));
+        // The Paragraph dialog: `home.paragraph=before:6;after:12;exact:24;indent:36;first:-18`.
+        let font_args = font_args.or_else(|| paragraph_args(id));
         // And Split Cells: `tablelayout.split=<columns>x<rows>`.
         let font_args = font_args.or_else(|| split_args(id));
         let (id, mut font_args) = match font_args {
@@ -787,6 +820,7 @@ impl PptxState {
                     | "home.bullets"
                     | "home.numbering"
                     | "home.line-spacing"
+                    | "home.paragraph"
             )
         {
             return Err(format!("{id} does not take a text range"));
@@ -2654,6 +2688,11 @@ impl PptxState {
             RibbonItem {
                 id: "format.alt-text",
                 label: "Alt Text",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.paragraph",
+                label: "Paragraph",
                 enabled: true,
             },
             RibbonItem {

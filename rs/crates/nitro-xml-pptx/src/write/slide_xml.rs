@@ -491,6 +491,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.spacing.iter().any(Option::is_some) {
         apply_paragraph_spacing(shape, &ParaProps::of_node(shape).spacing, &now.spacing)?;
     }
+    apply_paragraph_spaces(shape, el)?;
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
     apply_body_props(shape, el)?;
@@ -1457,6 +1458,71 @@ fn apply_paragraph_spacing(
         ln.children.push(Node::Element(spc_pct));
         // `a:lnSpc` is the first child of `a:pPr`.
         p_pr.children.insert(0, Node::Element(ln));
+    }
+    Ok(())
+}
+
+/// The Paragraph dialog's settings (#1426): each paragraph's `a:spcBef`, `a:spcAft`, `a:lnSpc/a:spcPts` and
+/// `@indent`, written where the model has a value that differs from the node (as the text write left it). A value the
+/// model does not have leaves the file's alone.
+fn apply_paragraph_spaces(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let now = crate::edit::text::paragraph_spaces(&el.text_segments);
+    if now.iter().all(crate::edit::shapes::ParaSpace::is_empty) {
+        return Ok(());
+    }
+    let in_node = match child_ref(shape, "txBody", ns::P) {
+        Some(tx) => {
+            crate::edit::text::paragraph_spaces(&crate::edit::text::parse_editor_text(tx).segments)
+        }
+        None => Vec::new(),
+    };
+    for (n, want) in now.iter().enumerate() {
+        let have = in_node.get(n).copied().unwrap_or_default();
+        let changed = |w: Option<i32>, h: Option<i32>| w.is_some() && w != h;
+        let before = changed(want.before, have.before);
+        let after = changed(want.after, have.after);
+        let line = changed(want.line_exact, have.line_exact);
+        let first = want.first_line.is_some() && want.first_line != have.first_line;
+        if !(before || after || line || first) {
+            continue;
+        }
+        let Some(p_pr) = nth_ppr(shape, n) else {
+            return Err(format!("paragraph {n} has no a:p to hold its spacing"));
+        };
+        // Schema order inside a:pPr: lnSpc, spcBef, spcAft, then the bullet elements.
+        let pts = |name: &str, val: i32| {
+            let mut spc = elem(ns::A, "spcPts");
+            set_attr(&mut spc, "val", &val.to_string());
+            let mut e = elem(ns::A, name);
+            e.children.push(Node::Element(spc));
+            e
+        };
+        if line {
+            remove_children(p_pr, ns::A, &["lnSpc"]);
+            let v = want.line_exact.unwrap_or_default();
+            p_pr.children.insert(0, Node::Element(pts("lnSpc", v)));
+        }
+        if before {
+            remove_children(p_pr, ns::A, &["spcBef"]);
+            let at = child_index(p_pr, "lnSpc", ns::A).map_or(0, |i| i + 1);
+            let v = want.before.unwrap_or_default();
+            p_pr.children.insert(at, Node::Element(pts("spcBef", v)));
+        }
+        if after {
+            remove_children(p_pr, ns::A, &["spcAft"]);
+            let at = child_index(p_pr, "spcBef", ns::A)
+                .or_else(|| child_index(p_pr, "lnSpc", ns::A))
+                .map_or(0, |i| i + 1);
+            let v = want.after.unwrap_or_default();
+            p_pr.children.insert(at, Node::Element(pts("spcAft", v)));
+        }
+        if first {
+            match want.first_line {
+                Some(0) => remove_attr(p_pr, "indent"),
+                Some(v) => set_attr(p_pr, "indent", &v.to_string()),
+                None => {}
+            }
+        }
     }
     Ok(())
 }

@@ -1653,7 +1653,7 @@ export function attach(el) {
   /** Every format command: the selection the user made is still theirs afterwards. */
   const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
   /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
-  const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+)?|numbering(=\w+)?|line-spacing(=[\d.]+)?)$/;
+  const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+)?|numbering(=\w+)?|line-spacing(=[\d.]+)?|paragraph(=[\w.:;-]+)?)$/;
   // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
   // (nothing when the shape itself is selected) and the engine answers with the chrome that holds the check mark.
   el._nxPptxRefreshSelectionState = async () => {

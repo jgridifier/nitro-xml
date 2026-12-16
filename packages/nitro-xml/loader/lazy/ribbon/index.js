@@ -751,6 +751,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false, true);
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
+      if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener), fail);
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg), fail);
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }

@@ -73,6 +73,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.line-spacing | Line Spacing | — | no |
 | home.numbering | Numbering | — | no |
 | home.outdent | Decrease Indent | — | no |
+| home.paragraph | Paragraph | — | no |
 | home.paste-slides | Paste Slides | — | no |
 | home.select-all | Select All | — | yes |
 | home.send-backward | Send Backward | — | no |

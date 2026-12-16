@@ -150,6 +150,28 @@ pub struct BulletInfoSnap {
     pub none: bool,
 }
 
+/// A paragraph's own spacing and first-line indent (#1426): `a:spcBef/a:spcPts`, `a:spcAft/a:spcPts` and
+/// `a:lnSpc/a:spcPts` in hundredths of a point, `a:pPr/@indent` in EMU (negative is a hanging indent). `None` is no
+/// value of its own (the layout's shows), and leaves the file's alone on save.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ParaSpace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i32>,
+    /// Exactly this line spacing (PowerPoint's "Exactly"); a multiple is `line_spacing_pct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_exact: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<i64>,
+}
+
+impl ParaSpace {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// One text segment. Style flags are the snapshot fields (`seg.bold`, not `seg.style`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct TextSegmentSnap {
@@ -197,6 +219,9 @@ pub struct TextSegmentSnap {
     /// First-paragraph `a:lnSpc/a:spcPct/@val` (`100000` = single, `150000` = 1.5, `200000` = double).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_spacing_pct: Option<i32>,
+    /// The Paragraph dialog's spacing and first-line indent (#1426), on the first segment of a paragraph.
+    #[serde(default, skip_serializing_if = "ParaSpace::is_empty")]
+    pub para_space: ParaSpace,
     /// Paragraph `a:pPr/@algn` on the first segment of a paragraph (`center`, not `ctr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,

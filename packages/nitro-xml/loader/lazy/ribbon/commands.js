@@ -377,7 +377,15 @@ const pptxParagraph = {
       it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
       it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {
-        ...menu("spacing", "Line Spacing", LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })), "Line Spacing"),
+        ...menu(
+          "spacing",
+          "Line Spacing",
+          [
+            ...LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })),
+            { ...it("home.paragraph", "spacing", "Line Spacing Options…", "Paragraph: spacing before and after, exact line spacing and indents"), dlg: "paragraph" },
+          ],
+          "Line Spacing",
+        ),
         tid: "spacing",
       },
     ],

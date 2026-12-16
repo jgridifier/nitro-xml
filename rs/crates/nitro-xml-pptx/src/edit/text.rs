@@ -67,6 +67,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         let align = p_pr.and_then(|pp| attr(pp, "algn")).and_then(ooxml_align);
         let indent_left_emu = paragraph_indent_emu(p_pr);
         let line_spacing_pct = paragraph_line_spacing(p_pr);
+        let para_space = paragraph_space(p_pr);
         let level = p_pr
             .and_then(|pp| attr(pp, "lvl"))
             .and_then(|v| v.parse::<u8>().ok())
@@ -80,6 +81,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 align,
                 indent_left_emu,
                 line_spacing_pct,
+                para_space,
                 level,
                 ..TextSegmentSnap::default()
             });
@@ -127,6 +129,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 seg.align = align.clone();
                 seg.indent_left_emu = indent_left_emu;
                 seg.line_spacing_pct = line_spacing_pct;
+                seg.para_space = para_space;
                 if !seeded {
                     out.bold = seg.bold;
                     out.italic = seg.italic;
@@ -218,6 +221,25 @@ fn paragraph_indent_emu(p_pr: Option<&Element>) -> Option<i64> {
     p_pr.and_then(|pp| attr(pp, "marL"))
         .and_then(|v| v.parse().ok())
         .filter(|n| *n != 0)
+}
+
+/// `a:spcBef` / `a:spcAft` / `a:lnSpc` in points and `@indent` of a paragraph (#1426).
+fn paragraph_space(p_pr: Option<&Element>) -> crate::edit::shapes::ParaSpace {
+    let Some(p_pr) = p_pr else {
+        return Default::default();
+    };
+    let pts = |name: &str| {
+        child_local(p_pr, name, ns::A)
+            .and_then(|e| child_local(e, "spcPts", ns::A))
+            .and_then(|e| attr(e, "val"))
+            .and_then(|v| v.parse().ok())
+    };
+    crate::edit::shapes::ParaSpace {
+        before: pts("spcBef"),
+        after: pts("spcAft"),
+        line_exact: pts("lnSpc"),
+        first_line: attr(p_pr, "indent").and_then(|v| v.parse().ok()),
+    }
 }
 
 fn paragraph_line_spacing(p_pr: Option<&Element>) -> Option<i32> {
@@ -1398,6 +1420,160 @@ fn paragraph_carrier(segments: &[TextSegmentSnap], para: &[usize]) -> Option<usi
     para.iter().copied().find(|&i| !segments[i].is_line_break)
 }
 
+/// Each paragraph's spacing and first-line indent (#1426) as the model holds it, one entry per paragraph.
+pub fn paragraph_spaces(segments: &[TextSegmentSnap]) -> Vec<crate::edit::shapes::ParaSpace> {
+    content_runs(segments)
+        .iter()
+        .map(|para| {
+            paragraph_carrier(segments, para)
+                .map(|i| segments[i].para_space)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The Paragraph dialog (#1426): what to change; `None` leaves that setting as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParagraphChange {
+    /// Spacing before and after, in points.
+    pub before_pt: Option<f64>,
+    pub after_pt: Option<f64>,
+    /// Exactly this line spacing, in points.
+    pub line_exact_pt: Option<f64>,
+    /// A multiple of single spacing (1.0 to 9.99).
+    pub line_multiple: Option<f64>,
+    /// Indentation before text (`marL`), in points.
+    pub indent_pt: Option<f64>,
+    /// First line (`indent`), in points: positive indents it, negative hangs it.
+    pub first_line_pt: Option<f64>,
+}
+
+/// Highest spacing PowerPoint's Paragraph dialog takes, in points.
+pub const MAX_PARAGRAPH_SPACING_PT: f64 = 1584.0;
+
+impl ParagraphChange {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Refuse a value PowerPoint's dialog would not take, before anything changes.
+    pub fn check(&self) -> Result<(), String> {
+        if self.is_empty() {
+            return Err("nothing to change: give spaceBefore, spaceAfter, lineExact, lineMultiple, indentBefore or firstLine".into());
+        }
+        if self.line_exact_pt.is_some() && self.line_multiple.is_some() {
+            return Err("line spacing is either exact points or a multiple, not both".into());
+        }
+        let within = |v: Option<f64>, lo: f64, hi: f64, what: &str| match v {
+            Some(v) if !(v.is_finite() && (lo..=hi).contains(&v)) => {
+                Err(format!("{what} is {lo} to {hi}, not {v}"))
+            }
+            _ => Ok(()),
+        };
+        within(
+            self.before_pt,
+            0.0,
+            MAX_PARAGRAPH_SPACING_PT,
+            "spacing before (pt)",
+        )?;
+        within(
+            self.after_pt,
+            0.0,
+            MAX_PARAGRAPH_SPACING_PT,
+            "spacing after (pt)",
+        )?;
+        within(
+            self.line_exact_pt,
+            0.0,
+            MAX_PARAGRAPH_SPACING_PT,
+            "exact line spacing (pt)",
+        )?;
+        within(self.line_multiple, 0.0, 9.99, "line spacing multiple")?;
+        within(self.indent_pt, 0.0, 4032.0, "indentation before text (pt)")?;
+        within(
+            self.first_line_pt,
+            -4032.0,
+            4032.0,
+            "first line indent (pt)",
+        )?;
+        if let (Some(indent), Some(first)) = (self.indent_pt, self.first_line_pt) {
+            if indent + first < 0.0 {
+                return Err(format!(
+                    "a hanging indent of {} pt needs at least that much indentation before text, not {indent} pt",
+                    -first
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Apply `change` to paragraphs `from..=to` (every paragraph when none is named).
+pub fn set_paragraph_settings(
+    el: &mut EditableElement,
+    change: &ParagraphChange,
+    from: Option<u32>,
+    to: Option<u32>,
+) -> Result<(), String> {
+    change.check()?;
+    if !has_text_properties(el) {
+        return Err("element has no text".into());
+    }
+    if el.text_segments.is_empty() {
+        el.text_segments.push(TextSegmentSnap::default());
+    }
+    let count = content_runs(&el.text_segments).len();
+    let (lo, hi) = match (from, to) {
+        (None, None) => (0, count - 1),
+        (Some(from), Some(to)) => (from as usize, to as usize),
+        _ => return Err("fromParagraph and toParagraph go together".into()),
+    };
+    if lo > hi || hi >= count {
+        return Err(format!(
+            "paragraphs {lo}..={hi} are outside the text's {count} paragraph(s)"
+        ));
+    }
+    let hundredths = |pt: f64| (pt * 100.0).round() as i32;
+    let emu = |pt: f64| (pt * 12_700.0).round() as i64;
+    for index in (lo..=hi).rev() {
+        let paras = content_runs(&el.text_segments);
+        let i = match paragraph_carrier(&el.text_segments, &paras[index]) {
+            Some(i) => i,
+            None => {
+                let at = paras[index]
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| paragraph_start(&el.text_segments, index));
+                el.text_segments.insert(at, TextSegmentSnap::default());
+                at
+            }
+        };
+        let seg = &mut el.text_segments[i];
+        if let Some(pt) = change.before_pt {
+            seg.para_space.before = Some(hundredths(pt));
+        }
+        if let Some(pt) = change.after_pt {
+            seg.para_space.after = Some(hundredths(pt));
+        }
+        if let Some(pt) = change.line_exact_pt {
+            seg.para_space.line_exact = Some(hundredths(pt));
+            seg.line_spacing_pct = None;
+        }
+        if let Some(m) = change.line_multiple {
+            seg.line_spacing_pct = Some((m * f64::from(LINE_SINGLE_PCT)).round() as i32);
+            seg.para_space.line_exact = None;
+        }
+        if let Some(pt) = change.indent_pt {
+            // `Some(0)` clears a direct indent (see `indent_left_emu`).
+            seg.indent_left_emu = Some(emu(pt));
+        }
+        if let Some(pt) = change.first_line_pt {
+            seg.para_space.first_line = Some(emu(pt));
+        }
+    }
+    Ok(())
+}
+
 /// Each paragraph's `a:lnSpc/a:spcPct/@val` as the model holds it, one entry per paragraph.
 pub fn paragraph_line_spacings(segments: &[TextSegmentSnap]) -> Vec<Option<i32>> {
     content_runs(segments)
@@ -1450,7 +1626,10 @@ pub fn set_paragraph_spacing(
     for index in (lo..=hi).rev() {
         let paras = content_runs(&el.text_segments);
         match paragraph_carrier(&el.text_segments, &paras[index]) {
-            Some(i) => el.text_segments[i].line_spacing_pct = Some(pct),
+            Some(i) => {
+                el.text_segments[i].line_spacing_pct = Some(pct);
+                el.text_segments[i].para_space.line_exact = None;
+            }
             None => {
                 // A paragraph with no segment to hold the value (only soft line breaks, or none): add an empty one
                 // at its start, which is right after the previous paragraph's break.
@@ -1485,6 +1664,27 @@ fn paragraph_start(segments: &[TextSegmentSnap], index: usize) -> usize {
 }
 
 impl PptxHost {
+    /// The Paragraph dialog (#1426) on paragraphs `from..=to` of each shape in `ids` (every paragraph when none is
+    /// named). Refused whole, before anything changes, when a shape is missing or has no text.
+    pub fn set_paragraph_settings(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        change: &ParagraphChange,
+        from: Option<u32>,
+        to: Option<u32>,
+    ) -> Result<(), String> {
+        change.check()?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let idx = Self::resolve_index(slide, Some(id), None)?;
+                set_paragraph_settings(&mut slide.elements[idx], change, from, to)?;
+            }
+        }
+        self.touch(slide_index)
+    }
+
     /// `setShapeLineSpacing` with a value: set it on paragraphs `from..=to`, or on all of them.
     pub fn set_line_spacing(
         &mut self,

@@ -645,6 +645,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "picture.crop-aspect",
     "picture.reset",
     "format.alt-text",
+    "home.paragraph",
 ];
 
 /// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
@@ -1071,6 +1072,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("picture.crop-aspect", "Crop to Aspect Ratio", None, true),
     pptx_cmd!("picture.reset", "Reset Picture", None, true),
     pptx_cmd!("format.alt-text", "Alt Text", None, true),
+    pptx_cmd!("home.paragraph", "Paragraph", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
     pptx_cmd!(
         "arrange.align-to-selection",
@@ -2198,6 +2200,67 @@ impl PptxCommandSurface {
                             .map_err(|message| EditError::Other { message })?;
                     }
                     Ok(())
+                })?;
+                Ok(())
+            }
+            "home.paragraph" => {
+                // The Paragraph dialog (#1426): `spaceBefore`, `spaceAfter`, `lineExact`, `indentBefore`, `firstLine`
+                // in points (negative `firstLine` hangs), `lineMultiple` a multiple of single spacing. With a text
+                // range (`fromParagraph` / `toParagraph`) it acts on those paragraphs of the shape being edited,
+                // else on every paragraph of every selected shape that holds text.
+                let (from, to) = paragraph_range_args(id, args)?;
+                let num = |k: &str| -> Result<Option<f64>, EditError> {
+                    match args.get(k) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => {
+                            v.as_f64()
+                                .filter(|n| n.is_finite())
+                                .map(Some)
+                                .ok_or_else(|| {
+                                    EditError::refused(
+                                        "paragraph_invalid",
+                                        format!("{id} `{k}` must be a number"),
+                                    )
+                                })
+                        }
+                    }
+                };
+                let change = crate::edit::text::ParagraphChange {
+                    before_pt: num("spaceBefore")?,
+                    after_pt: num("spaceAfter")?,
+                    line_exact_pt: num("lineExact")?,
+                    line_multiple: num("lineMultiple")?,
+                    indent_pt: num("indentBefore")?,
+                    first_line_pt: num("firstLine")?,
+                };
+                change
+                    .check()
+                    .map_err(|m| EditError::refused("paragraph_invalid", format!("{id}: {m}")))?;
+                let targets = if from.is_some() {
+                    vec![selection.primary_id().map(str::to_owned).ok_or_else(|| {
+                        EditError::refused("no_selection", format!("{id} needs a selected shape"))
+                    })?]
+                } else {
+                    command_targets(session, selection, id, Needs::Text)?
+                };
+                let slide = selection.slide_index;
+                // A range the text does not have is refused before the edit runs, so nothing is recorded.
+                if from.is_some() {
+                    let s = session
+                        .host
+                        .slide(slide)
+                        .map_err(|message| EditError::Other { message })?;
+                    for t in &targets {
+                        if let Some(el) = s.elements.iter().find(|e| e.id == *t) {
+                            crate::edit::text::touched_bullet_kinds(el, from, to).map_err(|m| {
+                                EditError::refused("paragraph_invalid", format!("{id}: {m}"))
+                            })?;
+                        }
+                    }
+                }
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_paragraph_settings(slide, &targets, &change, from, to)
+                        .map_err(|message| EditError::Other { message })
                 })?;
                 Ok(())
             }

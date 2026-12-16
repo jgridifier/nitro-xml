@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Right-click / Shift+F10 / Menu-key menu on a slide thumbnail (#557): New Slide, Duplicate Slide, Delete Slide, each with its
 // shortcut, then Layout (a submenu of the deck's layouts, the slide's own checked) and Hide Slide (a toggle, checked while the
-// slide is hidden). Only rows that do something are listed: the engine has no slide clipboard (Cut, Copy, Paste), so those rows
-// are left out rather than shown dead.
+// slide is hidden). Cut, Copy and Paste come first, as in PowerPoint: they use the engine's slide clipboard (#1422), and Paste is
+// disabled until a slide was copied or cut.
 // The thumbnail under the pointer becomes the current slide first (the commands act on the current slide); every
 // row sends the same `cmd` id as its ribbon button and is disabled when the chrome control for that id is.
 import { openMenu, menuOpen } from "../ctxmenu.js";
@@ -35,6 +35,10 @@ export function attachThumbMenu(o) {
     };
     const hide = cmdReader(o.ch())("home.hide-slide");
     return [
+      row("Cut", "home.cut-slide", "Ctrl+X", o.pl.children.length > 1),
+      row("Copy", "home.copy-slide", "Ctrl+C"),
+      row("Paste", "home.paste-slides", "Ctrl+V"),
+      "-",
       row("New Slide", "insert.slide", "Ctrl+M"),
       row("Duplicate Slide", "insert.duplicate-slide", "Ctrl+D"),
       row("Delete Slide", "home.delete-slide", "Del", o.pl.children.length > 1),

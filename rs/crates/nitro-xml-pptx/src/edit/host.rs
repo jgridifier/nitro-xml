@@ -1608,6 +1608,52 @@ impl PptxHost {
         Ok(insert_at as u32)
     }
 
+    /// A copy of the slide at `index` for the slide clipboard (#1422): its elements as they are now, and the package
+    /// part its XML and relationships come from, so a paste writes it like a duplicate even after the source is cut.
+    pub fn clip_slide(&self, index: u32) -> Result<EditableSlide, String> {
+        let slide = self.slide(index)?;
+        let mut copy = slide.clone();
+        copy.source_slide_id = slide.origin_part().map(str::to_owned);
+        Ok(copy)
+    }
+
+    /// Insert copies of `clip` (from [`Self::clip_slide`]) so the first lands at index `at` (at most the slide count),
+    /// in clip order. Each copy gets a fresh slide id and element ids; returns the new slides' indexes.
+    pub fn paste_slides(&mut self, clip: &[EditableSlide], at: u32) -> Result<Vec<u32>, String> {
+        if clip.is_empty() {
+            return Err("the slide clipboard is empty".into());
+        }
+        let at = at as usize;
+        if at > self.slides.len() {
+            return Err(format!(
+                "cannot paste at slide {at} of {}",
+                self.slides.len()
+            ));
+        }
+        let mut n = self.slides.len();
+        let mut placed = Vec::with_capacity(clip.len());
+        for (i, source) in clip.iter().enumerate() {
+            let id = loop {
+                let id = format!("paste-slide-{n}");
+                n += 1;
+                if self.slides.iter().all(|s| s.id != id && s.path != id) {
+                    break id;
+                }
+            };
+            let mut copy = source.clone();
+            copy.id = id.clone();
+            copy.path = id.clone();
+            let prefix = format!("{id}-");
+            for el in &mut copy.elements {
+                reassign_element_id(el, &prefix);
+            }
+            self.slides.insert(at + i, copy);
+            placed.push((at + i) as u32);
+        }
+        self.structure_dirty = true;
+        Ok(placed)
+    }
+
     /// Move the slide at `from` to index `to`. `from == to` is a no-op.
     pub fn reorder_slide(&mut self, from: u32, to: u32) -> Result<(), String> {
         let len = self.slides.len();

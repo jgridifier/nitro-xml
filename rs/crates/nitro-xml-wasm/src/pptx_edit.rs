@@ -2709,6 +2709,22 @@ impl PptxState {
                 label: "Duplicate Slide",
                 enabled: true,
             },
+            // The slide clipboard (#1422): the rail's Cut, Copy and Paste. Paste waits for a copied or cut slide.
+            RibbonItem {
+                id: "home.cut-slide",
+                label: "Cut Slide",
+                enabled: edit.session.host.slides.len() > 1,
+            },
+            RibbonItem {
+                id: "home.copy-slide",
+                label: "Copy Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.paste-slides",
+                label: "Paste Slides",
+                enabled: edit.commands.slide_clip_len() > 0,
+            },
             RibbonItem {
                 id: "insert.move-slide-up",
                 label: "Move Slide Up",

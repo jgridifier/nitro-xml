@@ -1503,12 +1503,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             return;
           }
         }
-        // The slide shortcuts the rail's context menu lists work with focus on the rail too: Ctrl+M, Ctrl+D, Delete.
+        // The slide shortcuts the rail's context menu lists work with focus on the rail too: Ctrl+M, Ctrl+D, Delete, and the
+        // slide clipboard (#1422) Ctrl+X, Ctrl+C, Ctrl+V.
         if (rb && edit && !e.altKey && !e.shiftKey && typeof e.key === "string") {
           const mod = e.ctrlKey || e.metaKey;
           const k = e.key.toLowerCase();
-          const cmd = mod ? (k === "m" ? "insert.slide" : k === "d" ? "insert.duplicate-slide" : null) : e.key === "Delete" || e.key === "Backspace" ? "home.delete-slide" : null;
-          if (cmd && (cmd !== "home.delete-slide" || $(".pl").children.length > 1)) {
+          const clip = { x: "home.cut-slide", c: "home.copy-slide", v: "home.paste-slides" };
+          const cmd = mod ? (k === "m" ? "insert.slide" : k === "d" ? "insert.duplicate-slide" : clip[k] || null) : e.key === "Delete" || e.key === "Backspace" ? "home.delete-slide" : null;
+          if (cmd && ((cmd !== "home.delete-slide" && cmd !== "home.cut-slide") || $(".pl").children.length > 1)) {
             e.preventDefault();
             e.stopPropagation();
             act("cmd", cmd).catch((err) => o.el._emitError(err));

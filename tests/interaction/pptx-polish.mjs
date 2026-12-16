@@ -201,14 +201,14 @@ const CHECKS = [
 			await page.keyboard.press('Escape');
 			await step('title is selected', until(page, 'select mode', () => mode(page), (m) => m === 'select'));
 
-			// The menu: PowerPoint's six values, none checked while the paragraphs inherit their spacing.
+			// The menu: PowerPoint's six values and Line Spacing Options…, none checked while the paragraphs inherit their spacing.
 			const open = async () => {
 				if ((await page.locator('.dm:not([hidden])').count()) === 0) await page.locator('.ox [data-testid="ribbon-command-spacing"]').click();
 				await step('menu open', page.waitForSelector('.dm:not([hidden]) [data-testid^="ribbon-command-home.line-spacing="]', WAIT));
 				return page.evaluate(() => [...document.querySelectorAll('.dm:not([hidden]) [role^=menuitem]')].map((b) => ({ label: b.textContent, checked: b.getAttribute('aria-checked') })));
 			};
 			let rows = await open();
-			if (JSON.stringify(rows.map((r) => r.label)) !== JSON.stringify(['1.0', '1.15', '1.5', '2.0', '2.5', '3.0'])) return `Line Spacing rows: ${JSON.stringify(rows)}`;
+			if (JSON.stringify(rows.map((r) => r.label)) !== JSON.stringify(['1.0', '1.15', '1.5', '2.0', '2.5', '3.0', 'Line Spacing Options…'])) return `Line Spacing rows: ${JSON.stringify(rows)}`;
 			if (rows.some((r) => r.checked === 'true')) return `a value is checked before any is set: ${JSON.stringify(rows)}`;
 			await shot(page, 'line-spacing-menu.png');
 			// A selected shape: every paragraph.

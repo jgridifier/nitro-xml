@@ -394,8 +394,10 @@ const pptxParagraph = {
       it("home.align-center", "center", "Center", "Center (Ctrl+E)", { p: 1 }),
       it("home.align-right", "right", "Align right", "Align right (Ctrl+R)", { p: 1 }),
       it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)", { p: 1 }),
-      { ...menu("alignMiddle", "Align Text", ALIGN_TEXT, "Align Text: top, middle or bottom of the shape"), tid: "align-text" },
-      { ...menu("rotateRight", "Text Direction", TEXT_DIRECTIONS, "Text Direction"), tid: "text-direction" },
+      // Icon-only in the row, as PowerPoint draws them at laptop widths, so Drawing and Editing stay open at 1280 px; the
+      // tooltip and accessible name still say what they are.
+      { ...menu("alignMiddle", "", ALIGN_TEXT, "Align Text: top, middle or bottom of the shape"), tid: "align-text" },
+      { ...menu("rotateRight", "", TEXT_DIRECTIONS, "Text Direction"), tid: "text-direction" },
     ],
   ],
 };

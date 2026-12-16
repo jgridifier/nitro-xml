@@ -223,6 +223,194 @@ fn line_spacing_arg_pct(args: &Value) -> Result<Option<i32>, EditError> {
     Ok(Some((multiple * 100.0).round() as i32 * 1000))
 }
 
+/// The commands that set a text box's `a:bodyPr` (#1423), on every selected shape that holds text, as one undo step.
+const TEXT_BODY_COMMANDS: &[&str] = &[
+    "home.align-text",
+    "home.text-direction",
+    "format.autofit",
+    "format.wrap-text",
+    "format.text-margins",
+];
+
+/// One point in EMU.
+const EMU_PER_POINT: f64 = 12_700.0;
+
+/// The text box setting one of the #1423 commands asks for. Each takes `value` (what the ribbon's `id=value` sends):
+/// `home.align-text` `top` / `middle` / `bottom`; `home.text-direction` `horizontal` / `rotate-90` / `rotate-270` /
+/// `stacked` (or an `a:bodyPr/@vert` token); `format.autofit` `none` / `shrink-text` / `resize-shape`;
+/// `format.wrap-text` `on` / `off` (no value flips the first shape's); `format.text-margins` `normal` / `narrow` /
+/// `none`, or `left` / `top` / `right` / `bottom` in points (a side not named keeps its margin).
+fn text_body_change(
+    id: &str,
+    args: &Value,
+    wrapped: bool,
+) -> Result<crate::edit::text::TextBodyChange, EditError> {
+    use crate::edit::text::TextBodyChange as C;
+    let bad = |message: String| EditError::Other {
+        message: format!("{id}: {message}"),
+    };
+    let value = args
+        .get("value")
+        .and_then(Value::as_str)
+        .map(|v| v.trim().to_ascii_lowercase());
+    let need = || {
+        value
+            .clone()
+            .ok_or_else(|| bad("pick a value (`value`)".to_owned()))
+    };
+    Ok(match id {
+        "home.align-text" => C::Anchor(
+            match need()?.as_str() {
+                "top" | "t" => "t",
+                "middle" | "center" | "ctr" => "ctr",
+                "bottom" | "b" => "b",
+                other => {
+                    return Err(bad(format!(
+                        "align text is top, middle or bottom, not {other}"
+                    )))
+                }
+            }
+            .to_owned(),
+        ),
+        "home.text-direction" => C::Direction(
+            match need()?.as_str() {
+                "horizontal" | "horz" => "horz",
+                "rotate-90" | "vert" => "vert",
+                "rotate-270" | "vert270" => "vert270",
+                "stacked" | "wordartvert" => "wordArtVert",
+                "eavert" => "eaVert",
+                "mongolianvert" => "mongolianVert",
+                "wordartvertrtl" => "wordArtVertRtl",
+                other => return Err(bad(format!(
+                    "text direction is horizontal, rotate-90, rotate-270 or stacked, not {other}"
+                ))),
+            }
+            .to_owned(),
+        ),
+        "format.autofit" => C::AutoFit(
+            match need()?.as_str() {
+                "none" | "off" => "none",
+                "shrink-text" | "normal" => "normal",
+                "resize-shape" => "shrink",
+                other => {
+                    return Err(bad(format!(
+                        "autofit is none, shrink-text or resize-shape, not {other}"
+                    )))
+                }
+            }
+            .to_owned(),
+        ),
+        "format.wrap-text" => C::Wrap(match value.as_deref() {
+            None => !wrapped,
+            Some("on" | "true" | "1") => true,
+            Some("off" | "false" | "0") => false,
+            Some(other) => return Err(bad(format!("wrap text is on or off, not {other}"))),
+        }),
+        "format.text-margins" => {
+            const IN: i64 = 914_400;
+            if let Some(preset) = value {
+                let (lr, tb) = match preset.as_str() {
+                    "normal" => (IN / 10, IN / 20),
+                    "narrow" => (IN / 20, IN / 20),
+                    "none" => (0, 0),
+                    other => {
+                        return Err(bad(format!(
+                            "margins are normal, narrow or none, or left/top/right/bottom in points, not {other}"
+                        )))
+                    }
+                };
+                C::Margins([Some(lr), Some(tb), Some(lr), Some(tb)])
+            } else {
+                let side = |k: &str| -> Result<Option<i64>, EditError> {
+                    match args.get(k) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => {
+                            let pt = v
+                                .as_f64()
+                                .filter(|n| n.is_finite())
+                                .ok_or_else(|| bad(format!("{k} must be a number of points")))?;
+                            Ok(Some((pt * EMU_PER_POINT).round() as i64))
+                        }
+                    }
+                };
+                let sides = [side("left")?, side("top")?, side("right")?, side("bottom")?];
+                if sides.iter().all(Option::is_none) {
+                    return Err(bad(
+                        "name a preset (`value`) or at least one of left, top, right, bottom"
+                            .to_owned(),
+                    ));
+                }
+                C::Margins(sides)
+            }
+        }
+        _ => return Err(bad("not a text box command".to_owned())),
+    })
+}
+
+/// The Align Text, Text Direction, AutoFit and Wrap settings every selected shape agrees on, for the ribbon's checks
+/// (#1423): `(align, direction, autofit, wrap)` as the commands name them (`middle`, `rotate-90`, `shrink-text`, `on`).
+/// A shape that states nothing counts as the defaults (top, horizontal, wrapped) unless it is a placeholder, whose
+/// value comes from its layout and is left blank here. Blank for shapes that differ or no shape.
+pub fn shape_text_body_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+) -> [Option<&'static str>; 4] {
+    let Ok(s) = session.host.slide(slide) else {
+        return [None; 4];
+    };
+    let mut out: [Option<Option<&'static str>>; 4] = [None; 4];
+    for id in ids {
+        let Some(el) = s.elements.iter().find(|e| e.id == *id) else {
+            return [None; 4];
+        };
+        if !supports(el, Needs::Text) {
+            return [None; 4];
+        }
+        let placeholder = el.loaded_ph.is_some() || el.placeholder.is_some();
+        let inherit = |v: Option<&'static str>, default: &'static str| match v {
+            Some(v) => Some(v),
+            None if placeholder => None,
+            None => Some(default),
+        };
+        let align = inherit(
+            el.body.anchor.as_deref().map(|a| match a {
+                "ctr" => "middle",
+                "b" => "bottom",
+                _ => "top",
+            }),
+            "top",
+        );
+        let direction = inherit(
+            el.body.vert.as_deref().map(|v| match v {
+                "vert" | "eaVert" => "rotate-90",
+                "vert270" => "rotate-270",
+                "wordArtVert" | "wordArtVertRtl" | "mongolianVert" => "stacked",
+                _ => "horizontal",
+            }),
+            "horizontal",
+        );
+        let autofit = el
+            .text_style
+            .as_ref()
+            .and_then(|t| t.auto_fit_mode.as_deref())
+            .map(|m| match m {
+                "normal" => "shrink-text",
+                "shrink" => "resize-shape",
+                _ => "none",
+            });
+        let wrap = inherit(el.body.wrap.map(|on| if on { "on" } else { "off" }), "on");
+        for (slot, value) in out.iter_mut().zip([align, direction, autofit, wrap]) {
+            *slot = match slot {
+                None => Some(value),
+                Some(seen) if *seen == value => Some(value),
+                Some(_) => Some(None),
+            };
+        }
+    }
+    out.map(Option::flatten)
+}
+
 /// The line spacing (in lines: 1.15 is `a:spcPct` 115000) every selected shape's text agrees on, for the Line Spacing
 /// menu's check. `paragraphs` limits it to those paragraphs (`from..=to`: the ones the caret or selection touches) of
 /// the (single) shape. `None` for no text, a paragraph that inherits its spacing (the inherited value is not read
@@ -445,6 +633,11 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.width-step",
     "format.rotation",
     "format.lock-aspect",
+    "home.align-text",
+    "home.text-direction",
+    "format.autofit",
+    "format.wrap-text",
+    "format.text-margins",
 ];
 
 /// What a command asks of each shape it is applied to. A shape that cannot take it is skipped when several are
@@ -485,6 +678,11 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         "home.align-left" | "home.align-center" | "home.align-right" | "home.align-justify" => {
             Needs::Text
         }
+        "home.align-text"
+        | "home.text-direction"
+        | "format.autofit"
+        | "format.wrap-text"
+        | "format.text-margins" => Needs::Text,
         "home.shape-fill" => Needs::Fill,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
@@ -693,6 +891,11 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.width-step", "Step Shape Width", None, true),
     pptx_cmd!("format.rotation", "Shape Rotation", None, true),
     pptx_cmd!("format.lock-aspect", "Lock Aspect Ratio", None, true),
+    pptx_cmd!("home.align-text", "Align Text", None, true),
+    pptx_cmd!("home.text-direction", "Text Direction", None, true),
+    pptx_cmd!("format.autofit", "AutoFit Text", None, true),
+    pptx_cmd!("format.wrap-text", "Wrap Text in Shape", None, true),
+    pptx_cmd!("format.text-margins", "Text Box Margins", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
     pptx_cmd!(
         "arrange.align-to-selection",
@@ -899,7 +1102,8 @@ impl PptxCommandSurface {
             && ["caretAt", "rangeFrom", "rangeTo"]
                 .iter()
                 .any(|k| args.get(k).is_some());
-        if !in_text {
+        // The text box settings (#1423) go to every selected shape in their own arm below.
+        if !in_text && !TEXT_BODY_COMMANDS.contains(&id) {
             if let Some(needs) = needs_of(id, args)? {
                 let targets = command_targets(session, selection, id, needs)?;
                 if selection.element_ids.len() > 1 {
@@ -1228,6 +1432,35 @@ impl PptxCommandSurface {
                     }
                 }
                 self.run_shape_op("setShapeLineSpacing", &patch, session)
+            }
+            "home.align-text"
+            | "home.text-direction"
+            | "format.autofit"
+            | "format.wrap-text"
+            | "format.text-margins" => {
+                let targets = command_targets(session, selection, id, Needs::Text)?;
+                let slide = selection.slide_index;
+                let wrapped = session
+                    .host
+                    .slide(slide)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == targets[0]))
+                    .map(|el| el.body.wrap.unwrap_or(true))
+                    .unwrap_or(true);
+                let change = text_body_change(id, args, wrapped)?;
+                change.check().map_err(|message| EditError::Other {
+                    message: format!("{id}: {message}"),
+                })?;
+                session.run(
+                    id,
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.set_text_body(slide, &targets, &change)
+                            .map_err(|message| EditError::Other { message })
+                    },
+                )?;
+                Ok(())
             }
             "home.hide-slide" => {
                 let index = selection.slide_index;

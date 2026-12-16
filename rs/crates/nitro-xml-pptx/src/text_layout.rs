@@ -128,6 +128,30 @@ pub struct TextBodyLayout {
     pub body_rotation_deg: Option<f64>,
     /// `a:bodyPr/@wrap="none"` — single line, no wrap (upstream `textWrap === 'none'`).
     pub wrap_none: bool,
+    /// `a:bodyPr/@vert` (Text Direction, #1423), from the shape or else its placeholder. `None` is horizontal.
+    pub vert: Option<TextVert>,
+}
+
+/// Text Direction other than horizontal (`a:bodyPr/@vert`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextVert {
+    /// `vert` / `eaVert`: every line turned 90° clockwise, read top to bottom.
+    Rotate90,
+    /// `vert270`: turned 270°, read bottom to top.
+    Rotate270,
+    /// `wordArtVert` / `mongolianVert` / `wordArtVertRtl`: letters stacked upright.
+    Stacked,
+}
+
+impl TextVert {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "vert" | "eaVert" => Some(Self::Rotate90),
+            "vert270" => Some(Self::Rotate270),
+            "wordArtVert" | "mongolianVert" | "wordArtVertRtl" => Some(Self::Stacked),
+            _ => None,
+        }
+    }
 }
 
 impl Default for TextBodyLayout {
@@ -145,6 +169,7 @@ impl Default for TextBodyLayout {
             overflow_clip: false,
             body_rotation_deg: None,
             wrap_none: false,
+            vert: None,
         }
     }
 }
@@ -269,6 +294,14 @@ pub fn parse_text_body_layout_with_levels(
         overflow_clip,
         body_rotation_deg,
         wrap_none,
+        vert: child_local(tx_body, "bodyPr", ns::A)
+            .and_then(|bp| attr(bp, "vert"))
+            .or_else(|| {
+                inherited_tx_body
+                    .and_then(|tx| child_local(tx, "bodyPr", ns::A))
+                    .and_then(|bp| attr(bp, "vert"))
+            })
+            .and_then(TextVert::parse),
     }
 }
 

@@ -114,6 +114,8 @@ export const CONTROL_TIPS = {
       "home.align-center": "AC",
       "home.align-right": "AR",
       "home.align-justify": "AJ",
+      "align-text": "AT",
+      "text-direction": "AX",
       shapes: "SH",
       arrange: "G",
       "home.shape-fill-options": "SF",

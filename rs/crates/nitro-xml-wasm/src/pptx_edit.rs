@@ -248,7 +248,9 @@ fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
 
 /// `format.height=<text>`, `format.width=<text>`, `format.rotation=<text>`: the Shape Format size boxes carry what was
 /// typed in the id (`2 in`, `5 cm`, `45`), and `format.height-step=<inches>` / `format.width-step=<inches>` a signed step.
-/// The engine reads and refuses the text; nothing is guessed here.
+/// The engine reads and refuses the text; nothing is guessed here. The text box menus (#1423) carry their pick the same
+/// way: `home.align-text=middle`, `home.text-direction=rotate-90`, `format.autofit=shrink-text`, `format.wrap-text=off`,
+/// `format.text-margins=narrow`.
 fn format_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
@@ -257,6 +259,11 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.height-step",
         "format.width-step",
         "format.rotation",
+        "home.align-text",
+        "home.text-direction",
+        "format.autofit",
+        "format.wrap-text",
+        "format.text-margins",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -2600,6 +2607,31 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "home.align-text",
+                label: "Align Text",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.text-direction",
+                label: "Text Direction",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.autofit",
+                label: "AutoFit Text",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.wrap-text",
+                label: "Wrap Text in Shape",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.text-margins",
+                label: "Text Box Margins",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "arrange.align-to-slide",
                 label: "Align to Slide",
                 enabled: true,
@@ -2838,6 +2870,16 @@ impl PptxState {
         } else {
             ""
         };
+        // The Align Text, Text Direction, AutoFit and Wrap checks (#1423).
+        let [p_anchor, p_vert, p_fit, p_wrap] =
+            nitro_xml_pptx::editor::shape_text_body_state(&edit.session, self.active as u32, &ids);
+        let text_body = format!(
+            " data-panchor=\"{}\" data-pvert=\"{}\" data-pautofit=\"{}\" data-pwrap=\"{}\"",
+            p_anchor.unwrap_or(""),
+            p_vert.unwrap_or(""),
+            p_fit.unwrap_or(""),
+            p_wrap.unwrap_or("")
+        );
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -2848,7 +2890,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

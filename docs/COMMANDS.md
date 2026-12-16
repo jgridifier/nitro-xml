@@ -27,16 +27,20 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |
+| format.autofit | AutoFit Text | — | no |
 | format.height | Shape Height | — | no |
 | format.height-step | Step Shape Height | — | no |
 | format.lock-aspect | Lock Aspect Ratio | — | no |
 | format.rotation | Shape Rotation | — | no |
+| format.text-margins | Text Box Margins | — | no |
 | format.width | Shape Width | — | no |
 | format.width-step | Step Shape Width | — | no |
+| format.wrap-text | Wrap Text in Shape | — | no |
 | home.align-center | Center | — | no |
 | home.align-justify | Justify | — | no |
 | home.align-left | Align Left | — | no |
 | home.align-right | Align Right | — | no |
+| home.align-text | Align Text | — | no |
 | home.bold | Bold | — | no |
 | home.bring-forward | Bring Forward | — | no |
 | home.bring-to-front | Bring to Front | — | no |
@@ -80,6 +84,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.strikethrough | Strikethrough | — | no |
 | home.subscript | Subscript | — | no |
 | home.superscript | Superscript | — | no |
+| home.text-direction | Text Direction | — | no |
 | home.underline | Underline | — | no |
 | home.ungroup | Ungroup | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |

@@ -32,7 +32,7 @@ fn js_opt(n: Option<f64>) -> Value {
 use crate::presentation::{LayoutCatalog, NewSlideTemplate, Presentation};
 use crate::slide::DumpElement;
 
-use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
+use super::shapes::{self, BulletInfoSnap, TextBodyProps, TextSegmentSnap, TextStyleSnap};
 use super::table::TableModel;
 
 /// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
@@ -363,6 +363,12 @@ pub struct EditableElement {
     /// style fields that differ from this, so an untouched run keeps its original bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_text_style: Option<TextStyleSnap>,
+    /// The shape's own `a:bodyPr` settings (Align Text, Text Direction, wrap, margins), as edited.
+    #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
+    pub body: TextBodyProps,
+    /// `body` as parsed from the package. Save rewrites only the `a:bodyPr` attributes that differ from it.
+    #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
+    pub orig_body: TextBodyProps,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -452,6 +458,8 @@ impl EditableElement {
             orig_text: None,
             orig_stored_text: None,
             orig_text_style: None,
+            body: TextBodyProps::default(),
+            orig_body: TextBodyProps::default(),
             table: None,
             table_authored: false,
             image: None,
@@ -786,6 +794,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_text: el.text.clone(),
         orig_stored_text,
         orig_text_style: text_style_orig,
+        body: editor.map(|e| e.body.clone()).unwrap_or_default(),
+        orig_body: editor.map(|e| e.body.clone()).unwrap_or_default(),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image: None,

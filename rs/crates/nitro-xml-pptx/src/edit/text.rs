@@ -35,6 +35,8 @@ pub struct EditorText {
     pub color: Option<String>,
     pub auto_fit: Option<bool>,
     pub auto_fit_mode: Option<String>,
+    /// The shape's own `a:bodyPr` settings (#1423).
+    pub body: super::shapes::TextBodyProps,
 }
 
 /// Parse `p:txBody` into editor segments. Inherited theme sizes stay unset so a
@@ -46,6 +48,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
     let mut out = EditorText {
         auto_fit,
         auto_fit_mode,
+        body: read_body_props(tx),
         ..EditorText::default()
     };
     let mut seeded = false;
@@ -252,6 +255,23 @@ fn ooxml_align(raw: &str) -> Option<String> {
         _ => return None,
     };
     Some(mapped.to_owned())
+}
+
+/// The `a:bodyPr` attributes the editor changes, as the shape states them (#1423).
+pub(crate) fn read_body_props(tx: &Element) -> super::shapes::TextBodyProps {
+    let Some(body) = child_local(tx, "bodyPr", ns::A) else {
+        return super::shapes::TextBodyProps::default();
+    };
+    let emu = |name: &str| attr(body, name).and_then(|v| v.trim().parse::<i64>().ok());
+    super::shapes::TextBodyProps {
+        anchor: attr(body, "anchor").map(str::to_owned),
+        vert: attr(body, "vert").map(str::to_owned),
+        wrap: attr(body, "wrap").map(|w| w != "none"),
+        inset_left: emu("lIns"),
+        inset_top: emu("tIns"),
+        inset_right: emu("rIns"),
+        inset_bottom: emu("bIns"),
+    }
 }
 
 fn read_autofit(tx: &Element) -> (Option<bool>, Option<String>) {
@@ -841,6 +861,86 @@ pub fn set_paragraph_align(
     Ok(())
 }
 
+/// One text box setting of `a:bodyPr` (#1423).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextBodyChange {
+    /// Align Text: `t`, `ctr` or `b`.
+    Anchor(String),
+    /// Text Direction: `horz`, `vert`, `vert270` or `wordArtVert` (and the East Asian `eaVert`, `mongolianVert`,
+    /// `wordArtVertRtl`).
+    Direction(String),
+    /// Wrap text in shape.
+    Wrap(bool),
+    /// Internal margins in EMU (left, top, right, bottom); `None` keeps that side.
+    Margins([Option<i64>; 4]),
+    /// AutoFit as `setShapeAutofit` names it: `none` (Do not Autofit), `normal` (Shrink text on overflow) or `shrink`
+    /// (Resize shape to fit text).
+    AutoFit(String),
+}
+
+/// The largest internal margin accepted, 4 inches (PowerPoint caps each margin far below a slide's size).
+pub const MAX_TEXT_MARGIN_EMU: i64 = 4 * 914_400;
+
+impl TextBodyChange {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Anchor(a) if !matches!(a.as_str(), "t" | "ctr" | "b") => {
+                Err(format!("align text must be top, middle or bottom, not {a}"))
+            }
+            Self::Direction(v)
+                if !matches!(
+                    v.as_str(),
+                    "horz"
+                        | "vert"
+                        | "vert270"
+                        | "wordArtVert"
+                        | "eaVert"
+                        | "mongolianVert"
+                        | "wordArtVertRtl"
+                ) =>
+            {
+                Err(format!(
+                    "text direction must be horizontal, rotate-90, rotate-270 or stacked, not {v}"
+                ))
+            }
+            Self::Margins(m)
+                if m.iter()
+                    .flatten()
+                    .any(|v| !(0..=MAX_TEXT_MARGIN_EMU).contains(v)) =>
+            {
+                Err("text margins must be between 0 and 4 inches".to_owned())
+            }
+            Self::AutoFit(mode) if !matches!(mode.as_str(), "none" | "normal" | "shrink") => Err(
+                format!("autofit must be none, shrink-text or resize-shape, not {mode}"),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    fn apply(&self, el: &mut EditableElement) -> Result<(), String> {
+        match self {
+            Self::Anchor(a) => el.body.anchor = Some(a.clone()),
+            Self::Direction(v) => el.body.vert = Some(v.clone()),
+            Self::Wrap(on) => el.body.wrap = Some(*on),
+            Self::Margins([l, t, r, b]) => {
+                let body = &mut el.body;
+                for (side, value) in [
+                    (&mut body.inset_left, l),
+                    (&mut body.inset_top, t),
+                    (&mut body.inset_right, r),
+                    (&mut body.inset_bottom, b),
+                ] {
+                    if let Some(v) = value {
+                        *side = Some(*v);
+                    }
+                }
+            }
+            Self::AutoFit(mode) => set_autofit(el, mode)?,
+        }
+        Ok(())
+    }
+}
+
 /// `autoFitModePatch`: `autoFit` is true for every mode except `none`.
 pub fn set_autofit(el: &mut EditableElement, mode: &str) -> Result<(), String> {
     if !matches!(mode, "none" | "normal" | "shrink") {
@@ -1400,6 +1500,39 @@ impl PptxHost {
             let slide = self.slide_mut(slide_index)?;
             let idx = Self::resolve_index(slide, element_id, element_index)?;
             cycle_paragraph_spacing(&mut slide.elements[idx])?;
+        }
+        self.touch(slide_index)
+    }
+
+    /// Apply one text box setting (#1423) to every shape in `ids` on the slide: Align Text, Text Direction, Wrap text
+    /// in shape, the margins or AutoFit. Refuses before changing anything when a shape is missing or cannot hold text.
+    pub fn set_text_body(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        change: &TextBodyChange,
+    ) -> Result<(), String> {
+        change.check()?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let mut at = Vec::with_capacity(ids.len());
+            for id in ids {
+                let idx = slide
+                    .elements
+                    .iter()
+                    .position(|el| el.id == *id)
+                    .ok_or_else(|| format!("element {id} missing"))?;
+                if !slide.elements[idx].text_body {
+                    return Err(format!(
+                        "{}: shape {id} cannot hold text",
+                        crate::edit::host::TEXT_BODY_MISSING
+                    ));
+                }
+                at.push(idx);
+            }
+            for idx in at {
+                change.apply(&mut slide.elements[idx])?;
+            }
         }
         self.touch(slide_index)
     }

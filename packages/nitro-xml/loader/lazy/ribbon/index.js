@@ -872,7 +872,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m.chk) {
         const s = ch() && ch().querySelector(`[data-${m.chk}]`);
         const have = s ? s.dataset[m.chk] : "";
-        return String(have !== "" && Number(have) === Number(m.v));
+        // A word value (Align Text's `middle`) matches as text, a number (Line Spacing's `1.0` against `1`) as a number.
+        return String(have !== "" && (have === String(m.v) || Number(have) === Number(m.v)));
       }
       const c = m.c && rdm(m.c);
       return c && c.pr ? String(c.on) : null;

@@ -103,6 +103,38 @@ pub struct TextStyleSnap {
     pub auto_fit_mode: Option<String>,
 }
 
+/// The text box settings of `a:bodyPr` the editor changes (#1423): Align Text, Text Direction, Wrap text in shape and the
+/// internal margins. Each field is what the shape itself states; `None` inherits (the layout's placeholder, else the
+/// defaults: top, horizontal, wrapped, 0.1" left and right and 0.05" top and bottom). AutoFit stays on
+/// [`TextStyleSnap::auto_fit_mode`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TextBodyProps {
+    /// `@anchor`: `t`, `ctr` or `b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// `@vert`: `horz`, `vert`, `vert270`, `wordArtVert`, `eaVert`, `mongolianVert` or `wordArtVertRtl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vert: Option<String>,
+    /// `@wrap`: `square` is true, `none` false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
+    /// `@lIns`, `@tIns`, `@rIns`, `@bIns` in EMU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_left: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_top: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_right: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_bottom: Option<i64>,
+}
+
+impl TextBodyProps {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Bullet metadata carried on the first segment of a paragraph (`bulletInfo`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct BulletInfoSnap {

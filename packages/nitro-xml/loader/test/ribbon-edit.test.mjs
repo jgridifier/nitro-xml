@@ -59,6 +59,12 @@ describe("Office ribbon manifests", () => {
       "format.width",
       "format.rotation",
       "format.lock-aspect",
+      // Align Text, Text Direction and Shape Format > Text Box write a:bodyPr (anchor, vert, wrap, insets, AutoFit).
+      "home.align-text",
+      "home.text-direction",
+      "format.autofit",
+      "format.wrap-text",
+      "format.text-margins",
       "file.save",
       "edit.undo",
       "edit.redo",

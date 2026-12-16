@@ -489,7 +489,68 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
+    apply_body_props(shape, el)?;
     apply_table(shape, el)?;
+    Ok(())
+}
+
+/// Write the `a:bodyPr` settings an edit changed (#1423): Align Text (`@anchor`), Text Direction (`@vert`), Wrap text in
+/// shape (`@wrap`), the internal margins (`@lIns` ..) and the AutoFit choice (`a:noAutofit` / `a:normAutofit` /
+/// `a:spAutoFit`). A setting the edit did not touch keeps its bytes; one set back to `None` is removed so the shape
+/// inherits again.
+fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let (now, was) = (&el.body, &el.orig_body);
+    let fit_now = el
+        .text_style
+        .as_ref()
+        .and_then(|s| s.auto_fit_mode.as_deref());
+    let fit_was = el
+        .orig_text_style
+        .as_ref()
+        .and_then(|s| s.auto_fit_mode.as_deref());
+    if now == was && fit_now == fit_was {
+        return Ok(());
+    }
+    ensure_text_body(shape, el)?;
+    let tx = child_mut(shape, "txBody", ns::P).ok_or("txBody")?;
+    if child_index(tx, "bodyPr", ns::A).is_none() {
+        tx.children.insert(0, Node::Element(elem(ns::A, "bodyPr")));
+    }
+    let body = child_mut(tx, "bodyPr", ns::A).ok_or("bodyPr")?;
+    let wrap = |w: &Option<bool>| w.map(|on| if on { "square" } else { "none" }.to_owned());
+    let emu = |v: &Option<i64>| v.map(|n| n.to_string());
+    let pairs: [(&str, Option<String>, Option<String>); 7] = [
+        ("anchor", now.anchor.clone(), was.anchor.clone()),
+        ("vert", now.vert.clone(), was.vert.clone()),
+        ("wrap", wrap(&now.wrap), wrap(&was.wrap)),
+        ("lIns", emu(&now.inset_left), emu(&was.inset_left)),
+        ("tIns", emu(&now.inset_top), emu(&was.inset_top)),
+        ("rIns", emu(&now.inset_right), emu(&was.inset_right)),
+        ("bIns", emu(&now.inset_bottom), emu(&was.inset_bottom)),
+    ];
+    for (name, want, had) in pairs {
+        if want == had {
+            continue;
+        }
+        match want {
+            Some(v) => set_attr(body, name, &v),
+            None => remove_attr(body, name),
+        }
+    }
+    if fit_now != fit_was {
+        remove_children(body, ns::A, &["noAutofit", "normAutofit", "spAutoFit"]);
+        let node = match fit_now {
+            Some("none") => Some("noAutofit"),
+            Some("normal") => Some("normAutofit"),
+            Some("shrink") => Some("spAutoFit"),
+            _ => None,
+        };
+        if let Some(local) = node {
+            // The AutoFit choice follows `a:prstTxWarp` and comes before `a:scene3d`, `a:sp3d`, `a:flatTx` and `a:extLst`.
+            let at = child_index(body, "prstTxWarp", ns::A).map_or(0, |i| i + 1);
+            body.children.insert(at, Node::Element(elem(ns::A, local)));
+        }
+    }
     Ok(())
 }
 
@@ -1831,6 +1892,7 @@ fn without_baseline(el: &EditableElement) -> EditableElement {
     fresh.orig_text = None;
     fresh.orig_stored_text = None;
     fresh.orig_text_style = None;
+    fresh.orig_body = Default::default();
     fresh
 }
 

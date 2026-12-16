@@ -324,6 +324,22 @@ const pptxFont = {
  * Options, opens its Paragraph dialog; there is no paragraph dialog here yet, so it is left out.
  */
 const LINE_SPACINGS = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"];
+/**
+ * Align Text and Text Direction (#1423): `home.align-text=<top|middle|bottom>` writes `a:bodyPr/@anchor` on the selected
+ * shapes, `home.text-direction=<...>` writes `@vert`. The checks read `data-panchor` / `data-pvert` off the chrome (blank
+ * for a placeholder that inherits, or shapes that differ).
+ */
+const ALIGN_TEXT = [
+  ["top", "alignTop", "Top"],
+  ["middle", "alignMiddle", "Middle"],
+  ["bottom", "alignBottom", "Bottom"],
+].map(([v, i, l]) => it(`home.align-text=${v}`, i, l, `Align text: ${l.toLowerCase()}`, { chk: "panchor", v }));
+const TEXT_DIRECTIONS = [
+  ["horizontal", "text", "Horizontal"],
+  ["rotate-90", "rotateRight", "Rotate all text 90°"],
+  ["rotate-270", "rotateLeft", "Rotate all text 270°"],
+  ["stacked", "alignMiddle", "Stacked"],
+].map(([v, i, l]) => it(`home.text-direction=${v}`, i, l, `Text direction: ${l}`, { chk: "pvert", v }));
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
@@ -342,6 +358,8 @@ const pptxParagraph = {
       it("home.align-center", "center", "Center", "Center (Ctrl+E)", { p: 1 }),
       it("home.align-right", "right", "Align right", "Align right (Ctrl+R)", { p: 1 }),
       it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)", { p: 1 }),
+      { ...menu("alignMiddle", "Align Text", ALIGN_TEXT, "Align Text: top, middle or bottom of the shape"), tid: "align-text" },
+      { ...menu("rotateRight", "Text Direction", TEXT_DIRECTIONS, "Text Direction"), tid: "text-direction" },
     ],
   ],
 };
@@ -592,7 +610,7 @@ const cfLeaf = (key) => {
   if (!x) throw new Error(`Conditional Formatting menu: no preset ${key}`);
   return x;
 };
-const cfMore = (kind) => ({ i: "condFormat", l: "More Rules…", t: "More Rules…: build a rule in the New Formatting Rule dialog", o: "cf-new-rule", cf: "new", tid: `cf-more-${kind}`, sepBefore: 1 });
+const cfMore = (kind) => ({ i: "condFormat", l: "More Rules…", t: "More Rules…: build a rule in the New Formatting Rule dialog", o: "cf-new-rule", cf: "new", tid: `cf-more-${kind}` });
 const cfTiles = (...ids) => ids.map((id) => cfLeaf(`home.cf-${id}`));
 const cfGroups = (groups) => groups.flatMap(([h, ...ids]) => [{ h }, ...cfTiles(...ids)]);
 export const CF_MENU = [
@@ -1039,6 +1057,22 @@ const arrangeEntry = (c) => ({ ...ARRANGE_MENU.find((x) => x.c === c) });
  */
 const sizeBox = (c, i, l, t, sz) => it(c, i, l, t, { sz });
 /**
+ * Shape Format > Text: PowerPoint's Format Shape > Text Box settings (#1423). AutoFit writes `a:noAutofit`,
+ * `a:normAutofit` (shrink text on overflow) or `a:spAutoFit` (resize shape to fit text); Wrap text in shape `@wrap`;
+ * the margin presets `@lIns`/`@tIns`/`@rIns`/`@bIns` (Normal is PowerPoint's 0.1" / 0.05"). Exact margins in points go
+ * through `format.text-margins` with `left`/`top`/`right`/`bottom` from code.
+ */
+const TEXT_BOX_MENU = [
+  it("format.autofit=none", "text", "Do Not Autofit", "Do not autofit", { chk: "pautofit", v: "none" }),
+  it("format.autofit=shrink-text", "shrink", "Shrink Text on Overflow", "Shrink text on overflow", { chk: "pautofit", v: "shrink-text" }),
+  it("format.autofit=resize-shape", "sizeHeight", "Resize Shape to Fit Text", "Resize shape to fit text", { chk: "pautofit", v: "resize-shape" }),
+  it("format.wrap-text=on", "wrap", "Wrap Text in Shape", "Wrap text in shape", { chk: "pwrap", v: "on" }),
+  it("format.wrap-text=off", "text", "Do Not Wrap Text", "Do not wrap text in shape", { chk: "pwrap", v: "off" }),
+  it("format.text-margins=normal", "moderateMargins", "Normal Margins", "Text box margins: normal (0.1\" left and right, 0.05\" top and bottom)"),
+  it("format.text-margins=narrow", "narrowMargins", "Narrow Margins", "Text box margins: narrow (0.05\")"),
+  it("format.text-margins=none", "narrowMargins", "No Margins", "Text box margins: none"),
+];
+/**
  * PowerPoint's Shape Format tab, for what the engine does: Arrange (z-order, Group, Align, Rotate) and Size (Height,
  * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
  * Table Layout). Typed sizes act on every selected shape as one undo step.
@@ -1076,6 +1110,10 @@ const PPTX_SHAPE_FORMAT = [
         tid: "format-rotate",
       },
     ],
+  },
+  {
+    g: "Text",
+    big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
   },
   {
     // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.

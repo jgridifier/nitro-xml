@@ -903,6 +903,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_inserted_video_painted_as_a_still_picture() {
+        // Catches: Insert > Video leaving the live slide showing only the poster (no player) until the deck is saved
+        // and reopened, or the player with no file to play (#1434).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let mut video = vec![0, 0, 0, 0x18];
+        video.extend_from_slice(b"ftypisom\0\0\x02\0isomiso2");
+        video.extend(std::iter::repeat_n(7u8, 512));
+        let data = nitro_xml_pptx::edit::picture::encode_base64(&video);
+        let poster = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.media","data":"{data}","poster":"{poster}"}}"#
+        ))
+        .expect("video");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let slide = pptx.pres.slide(active).expect("slide");
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.is_media)
+            .expect("the slide shows a video");
+        assert_eq!(el.media_type.as_deref(), Some("video"));
+        assert!(el.media_rel_id.is_some(), "the video names no file");
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");

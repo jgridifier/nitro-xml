@@ -449,6 +449,7 @@ mod tests {
             theme_variant: None,
             sections: Vec::new(),
             sections_dirty: false,
+            media_store: Default::default(),
         };
         PptxEditor::from_host(host)
     }

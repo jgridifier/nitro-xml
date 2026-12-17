@@ -81,6 +81,70 @@ pub struct PictureData {
     /// `asvg:svgBlip` under the blip, as PowerPoint saves one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svg: Option<String>,
+    /// Insert > Video / Audio (#1434): the picture is the poster of this media file. The file's bytes are kept in
+    /// [`crate::edit::host::PptxHost::media_store`] under `key`, outside undo snapshots, so a large video is not
+    /// copied on every edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MediaRef>,
+}
+
+/// Whether an inserted media file is a video or a sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    Video,
+    Audio,
+}
+
+/// A media file inserted this session (#1434): its bytes are in the host's media store under `key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaRef {
+    pub kind: MediaKind,
+    pub key: String,
+    /// File extension of the saved part (`mp4`, `mp3` ...).
+    pub ext: String,
+    pub content_type: String,
+}
+
+/// What a media file is, read from its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub kind: MediaKind,
+    pub ext: &'static str,
+    pub content_type: &'static str,
+}
+
+/// Read a video or sound file's kind from its header: MP4 / M4V / MOV video, MP3, M4A and WAV sound, the kinds both
+/// PowerPoint and browsers play. Anything else is refused with `media_format_unsupported`.
+pub fn sniff_media(bytes: &[u8]) -> Result<MediaInfo, PictureError> {
+    let info = |kind, ext, content_type| {
+        Ok(MediaInfo {
+            kind,
+            ext,
+            content_type,
+        })
+    };
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        return match brand {
+            b"M4A " | b"M4B " => info(MediaKind::Audio, "m4a", "audio/mp4"),
+            b"qt  " => info(MediaKind::Video, "mov", "video/quicktime"),
+            b"M4V " | b"M4VH" | b"M4VP" => info(MediaKind::Video, "m4v", "video/mp4"),
+            _ => info(MediaKind::Video, "mp4", "video/mp4"),
+        };
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return info(MediaKind::Audio, "wav", "audio/wav");
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0)
+    {
+        return info(MediaKind::Audio, "mp3", "audio/mpeg");
+    }
+    Err(PictureError::new(
+        "media_format_unsupported",
+        "the file is not an MP4, M4V or MOV video, or an MP3, M4A or WAV sound",
+    ))
 }
 
 mod b64 {

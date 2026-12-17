@@ -2916,6 +2916,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "insert.media",
+                label: "Video or Audio",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "insert.header-footer",
                 label: "Header & Footer",
                 enabled: true,

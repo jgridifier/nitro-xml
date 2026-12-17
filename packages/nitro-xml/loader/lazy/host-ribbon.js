@@ -420,6 +420,23 @@ export function attachRibbon(el) {
         input.click();
         return {};
       }
+      if ((id === "insert.media=video" || id === "insert.media=audio") && el.localName === "nitro-pptx") {
+        // Insert > Video / Audio (#1434): the picked file goes in as one undo step, a video with its first frame as the poster.
+        const loaded = import("./pptx-picture.js");
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = id.endsWith("video") ? "video/mp4,video/quicktime,.mp4,.m4v,.mov" : "audio/mpeg,audio/mp4,audio/wav,audio/x-wav,.mp3,.m4a,.wav";
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.addEventListener("change", () => {
+          const file = input.files[0];
+          if (!file) return executed();
+          loaded.then((m) => m.insertMediaFile(el, file)).catch((err) => el._emitError(err)).then(executed);
+        });
+        input.addEventListener("cancel", executed);
+        el._pickInput = input;
+        input.click();
+        return {};
+      }
       if (id === "insert.picture" && el.localName === "nitro-pptx") {
         // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
         // The picker opens synchronously, inside the click's user gesture (Safari ignores a file input clicked after an await); the insert code loads in parallel.

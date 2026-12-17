@@ -2,7 +2,7 @@
 //! Mutable pptx edit host: slide-owned elements plus text/fill overlays (#84).
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml_opc::drawingml::{
     patch_shape_fill, patch_shape_line, resolve_xfrm_emu, EMU_PER_PIXEL,
@@ -643,6 +643,10 @@ pub struct PptxHost {
     /// Sections were edited: the save writes `p14:sectionLst` from [`Self::sections`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sections_dirty: bool,
+    /// Video and sound files inserted this session (#1434), by [`super::picture::MediaRef::key`]. Not part of an undo
+    /// snapshot (a restore keeps the store, which only grows), so a large video is not copied on every edit.
+    #[serde(skip)]
+    pub media_store: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
 }
 
 impl PptxHost {
@@ -742,6 +746,7 @@ impl PptxHost {
             theme_variant: None,
             sections,
             sections_dirty: false,
+            media_store: BTreeMap::new(),
         })
     }
 
@@ -1455,6 +1460,7 @@ impl PptxHost {
                 format: info.format,
                 bytes: bytes.to_vec(),
                 svg: None,
+                media: None,
             });
             slide.elements.push(el);
         }
@@ -1510,9 +1516,74 @@ impl PptxHost {
                 format: super::picture::ImageFormat::Png,
                 bytes: fallback.map(<[u8]>::to_vec).unwrap_or_default(),
                 svg: Some(svg.to_owned()),
+                media: None,
             });
             slide.elements.push(el);
         }
+        self.touch(slide_index)
+    }
+
+    /// Insert > Video / Audio (#1434): a picture that plays `media`. `poster` (PNG or JPEG) is the still it shows, a
+    /// video's first frame as a rule; without one a plain poster is drawn (a dark 16:9 frame with a play mark, or a
+    /// speaker for a sound). A video takes the poster's size scaled down to fit the slide, a sound a small icon; both
+    /// are centred on `centre` (the slide centre when `None`). The file is saved as `ppt/media/mediaN.<ext>`, named by
+    /// `a:videoFile` / `a:audioFile` and `p14:media`, as PowerPoint saves it.
+    pub fn add_media(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        media: &[u8],
+        poster: Option<&[u8]>,
+        centre: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        use super::picture::{MediaKind, MediaRef, PictureData};
+        let info = super::picture::sniff_media(media).map_err(|e| e.to_string())?;
+        let poster = match poster {
+            Some(bytes) => {
+                let p = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+                Some((p, bytes))
+            }
+            None => None,
+        };
+        let (natural, svg) = match (info.kind, &poster) {
+            (MediaKind::Audio, _) => ((48, 48), None),
+            (MediaKind::Video, Some((p, _))) => ((p.width, p.height), None),
+            (MediaKind::Video, None) => ((640, 360), Some(VIDEO_POSTER_SVG)),
+        };
+        let svg = match (info.kind, &poster) {
+            (MediaKind::Audio, None) => Some(AUDIO_POSTER_SVG),
+            _ => svg,
+        };
+        let (x, y, width, height) =
+            super::picture::placement(natural, self.slide_px, centre).map_err(|e| e.to_string())?;
+        let key = format!("media{}", self.media_store.len() + 1);
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+            let mut el = EditableElement::blank(id, "picture");
+            el.set_box(x, y, width, height, 0.0);
+            el.lock_aspect = Some(true);
+            el.image = Some(PictureData {
+                format: poster
+                    .map(|(p, _)| p.format)
+                    .unwrap_or(super::picture::ImageFormat::Png),
+                bytes: poster.map(|(_, b)| b.to_vec()).unwrap_or_default(),
+                svg: svg.map(str::to_owned),
+                media: Some(MediaRef {
+                    kind: info.kind,
+                    key: key.clone(),
+                    ext: info.ext.to_owned(),
+                    content_type: info.content_type.to_owned(),
+                }),
+            });
+            slide.elements.push(el);
+        }
+        self.media_store
+            .insert(key, std::sync::Arc::new(media.to_vec()));
         self.touch(slide_index)
     }
 
@@ -1609,6 +1680,7 @@ impl PptxHost {
                 format: info.format,
                 bytes: bytes.to_vec(),
                 svg: None,
+                media: None,
             });
         }
         self.touch(slide_index)
@@ -2169,6 +2241,12 @@ fn reassign_element_id(el: &mut EditableElement, prefix: &str) {
     }
 }
 
+/// The still an inserted video shows when no poster came with it: a dark 16:9 frame with a play mark.
+const VIDEO_POSTER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360"><rect width="640" height="360" fill="#1f1f1f"/><circle cx="320" cy="180" r="56" fill="#ffffff" fill-opacity="0.85"/><path d="M302 148v64l54-32z" fill="#1f1f1f"/></svg>"##;
+
+/// The icon an inserted sound shows when no poster came with it: a speaker.
+const AUDIO_POSTER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48"><path d="M8 18h8l11-9v30l-11-9H8z" fill="#3a3a3a"/><path d="M32 17a9 9 0 0 1 0 14M36 12a15 15 0 0 1 0 24" fill="none" stroke="#3a3a3a" stroke-width="3" stroke-linecap="round"/></svg>"##;
+
 impl EditHost for PptxHost {
     fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
         serde_json::to_vec(self)
@@ -2199,7 +2277,9 @@ impl EditHost for PptxHost {
         let slide_px = self.slide_px;
         let opened_emu = self.opened_emu;
         let page = self.page;
+        let media_store = std::mem::take(&mut self.media_store);
         *self = restored;
+        self.media_store = media_store;
         self.catalog = catalog;
         self.slide_px = slide_px;
         self.opened_emu = opened_emu;

@@ -2383,6 +2383,14 @@ fn new_shape_xml(
         if let Some(svg_rel) = pic_rels.get(&super::pictures::svg_rel_key(&el.id)) {
             add_svg_blip(&mut pic, svg_rel);
         }
+        let (link_key, embed_key) = super::pictures::media_rel_keys(&el.id);
+        if let (Some(media), Some(link), Some(embed)) = (
+            el.image.as_ref().and_then(|i| i.media.as_ref()),
+            pic_rels.get(&link_key),
+            pic_rels.get(&embed_key),
+        ) {
+            add_media_refs(&mut pic, media.kind, link, embed);
+        }
         apply_element(&mut pic, el)?;
         return Ok(pic);
     }
@@ -2613,6 +2621,51 @@ fn add_svg_blip(pic: &mut Element, svg_rel: &str) {
     ext_lst.children.push(Node::Element(ext));
     blip.children.push(Node::Element(ext_lst));
 }
+
+/// A video's or sound's picture (#1434), as PowerPoint writes one: `p:cNvPr/a:hlinkClick[@action=ppaction://media]`,
+/// then `p:nvPr/a:videoFile|a:audioFile/@r:link` and `p:nvPr/p:extLst/p:ext/p14:media/@r:embed`, both naming the media
+/// part.
+fn add_media_refs(
+    pic: &mut Element,
+    kind: crate::edit::picture::MediaKind,
+    link: &str,
+    embed: &str,
+) {
+    let r_attr = |local: &str, value: &str| Attr {
+        ns: Some(ns::R.into()),
+        local: local.to_owned(),
+        value: value.to_owned(),
+    };
+    let Some(nv) = child_mut(pic, "nvPicPr", ns::P) else {
+        return;
+    };
+    if let Some(c_nv_pr) = child_mut(nv, "cNvPr", ns::P) {
+        let mut click = elem(ns::A, "hlinkClick");
+        click.attrs.push(r_attr("id", ""));
+        set_attr(&mut click, "action", "ppaction://media");
+        c_nv_pr.children.push(Node::Element(click));
+    }
+    let Some(nv_pr) = child_mut(nv, "nvPr", ns::P) else {
+        return;
+    };
+    let file = match kind {
+        crate::edit::picture::MediaKind::Video => "videoFile",
+        crate::edit::picture::MediaKind::Audio => "audioFile",
+    };
+    let mut file_el = elem(ns::A, file);
+    file_el.attrs.push(r_attr("link", link));
+    nv_pr.children.push(Node::Element(file_el));
+    let mut media = elem(P14, "media");
+    media.attrs.push(r_attr("embed", embed));
+    let mut ext = elem(ns::P, "ext");
+    set_attr(&mut ext, "uri", P14_MEDIA_EXT_URI);
+    ext.children.push(Node::Element(media));
+    let mut ext_lst = elem(ns::P, "extLst");
+    ext_lst.children.push(Node::Element(ext));
+    nv_pr.children.push(Node::Element(ext_lst));
+}
+
+const P14_MEDIA_EXT_URI: &str = "{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}";
 
 const SVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 const SVG_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";

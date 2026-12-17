@@ -1220,6 +1220,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.text-box", "Text Box", None, true),
     pptx_cmd!("insert.table", "Table", None, true),
     pptx_cmd!("insert.picture", "Picture", None, true),
+    pptx_cmd!("insert.media", "Video or Audio", None, true),
     pptx_cmd!("insert.chart", "Chart", None, true),
     pptx_cmd!("insert.chart-column", "Column Chart", None, true),
     pptx_cmd!("insert.chart-bar", "Bar Chart", None, true),
@@ -2743,6 +2744,78 @@ impl PptxCommandSurface {
                         host.add_picture(slide, &id, &bytes, centre)
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
+                    },
+                )?;
+                selection.select(std::iter::once(id));
+                Ok(())
+            }
+            "insert.media" => {
+                // Insert > Video / Audio (#1434). `data`: the video or sound file as base64 (MP4, M4V, MOV, MP3, M4A,
+                // WAV). `poster`: optional PNG or JPEG still it shows, a video's first frame as a rule. `x` and `y`
+                // (both or neither): the slide pixel it is centred on.
+                let refuse = |code: &'static str, message: &str| EditError::refused(code, message);
+                let b64 =
+                    |key: &str, missing: &'static str| -> Result<Option<Vec<u8>>, EditError> {
+                        match args.get(key) {
+                            None | Some(Value::Null) => Ok(None),
+                            Some(Value::String(d)) => crate::edit::picture::decode_base64(d)
+                                .map(Some)
+                                .map_err(|e| EditError::refused(e.code, e.message)),
+                            Some(_) => Err(refuse(
+                                missing,
+                                "insert.media `data` and `poster` are base64 strings",
+                            )),
+                        }
+                    };
+                let media = b64("data", "media_data_missing")?.ok_or_else(|| {
+                    refuse(
+                        "media_data_missing",
+                        "insert.media needs `data`: the video or sound file as base64",
+                    )
+                })?;
+                let poster = b64("poster", "media_poster_invalid")?;
+                crate::edit::picture::sniff_media(&media)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                if let Some(p) = poster.as_deref() {
+                    crate::edit::picture::sniff(p).map_err(|e| {
+                        EditError::refused(
+                            "media_poster_invalid",
+                            format!("insert.media `poster`: {}", e.message),
+                        )
+                    })?;
+                }
+                let coord = |key: &str| match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_f64()
+                        .filter(|n| n.is_finite())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            refuse(
+                                "media_position_invalid",
+                                "insert.media `x` and `y` must be numbers",
+                            )
+                        }),
+                };
+                let centre = match (coord("x")?, coord("y")?) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(refuse(
+                            "media_position_invalid",
+                            "insert.media takes `x` and `y` together",
+                        ))
+                    }
+                };
+                let slide = selection.slide_index;
+                let id = unused_id(session, slide, "media");
+                session.run(
+                    "insert.media",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.add_media(slide, &id, &media, poster.as_deref(), centre)
+                            .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 selection.select(std::iter::once(id));
@@ -6293,6 +6366,7 @@ mod tests {
             theme_variant: None,
             sections: Vec::new(),
             sections_dirty: false,
+            media_store: Default::default(),
         };
         EditSession::new(host, EditHistory::new())
     }

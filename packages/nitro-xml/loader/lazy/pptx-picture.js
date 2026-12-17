@@ -81,6 +81,56 @@ async function send(el, spec) {
   if (el._nxPptxInserted) await el._nxPptxInserted(false);
 }
 
+/** A video's first frame (a little in, past a black lead-in) as a PNG in base64; null where it can't be drawn. */
+async function firstFrame(file) {
+  if (typeof document === "undefined") return null;
+  const url = URL.createObjectURL(file);
+  const v = document.createElement("video");
+  v.muted = true;
+  v.preload = "auto";
+  v.playsInline = true;
+  try {
+    await new Promise((ok, no) => {
+      const t = setTimeout(() => no(new Error("timeout")), 5000);
+      v.onloadeddata = () => {
+        v.onseeked = () => (clearTimeout(t), ok());
+        v.currentTime = Math.min(0.5, (v.duration || 1) / 10);
+      };
+      v.onerror = () => (clearTimeout(t), no(new Error("unplayable")));
+      v.src = url;
+    });
+    const k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(v.videoWidth * k));
+    c.height = Math.max(1, Math.round(v.videoHeight * k));
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    return blob ? base64(new Uint8Array(await blob.arrayBuffer())) : null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Insert > Video / Audio (#1434): `file` goes on the slide as one undoable `insert.media` edit. A video shows its
+ * first frame; a sound (or a video the browser can't draw) the engine's plain poster.
+ * @param {HTMLElement} el the nitro-pptx element
+ * @param {Blob} file an MP4, M4V or MOV video, or an MP3, M4A or WAV sound
+ * @param {{x:number,y:number}=} at slide pixel it is centred on; omitted centres it on the slide
+ */
+export async function insertMediaFile(el, file, at) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const spec = { command: "insert.media", data: base64(bytes) };
+  if (/^video\//.test(file.type) || /\.(mp4|m4v|mov)$/i.test(file.name || "")) {
+    const poster = await firstFrame(file);
+    if (poster) spec.poster = poster;
+  }
+  if (at) Object.assign(spec, { x: at.x, y: at.y });
+  await send(el, spec);
+}
+
 /** Change Picture (#1424): `file` replaces the selected picture's image, fitted in its box, as one undoable edit. */
 export async function changeImageFile(el, file) {
   const spec = { command: "picture.change", data: base64(new Uint8Array(await file.arrayBuffer())) };

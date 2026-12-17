@@ -210,7 +210,7 @@ fn save_slides(
                 clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
-            let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
+            let (map, planned) = plan_pictures(slide, &current, &mut used_parts, &host.media_store);
             pic_plans.insert(
                 slide.path.clone(),
                 (current.clone(), map, planned, clone_sources),

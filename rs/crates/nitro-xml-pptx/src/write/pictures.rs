@@ -21,6 +21,24 @@ pub struct PlannedPicture {
     pub rel_type: &'static str,
     /// Parts that come with it: a chart's own `.rels` and its embedded workbook (name, bytes, content type).
     pub extra: Vec<(String, Vec<u8>, Option<&'static str>)>,
+    /// More relationships from the slide to the same part (`rId`, type): a video's or sound's `p14:media` one (#1434).
+    pub also: Vec<(String, &'static str)>,
+}
+
+/// The slide's relationship types to an inserted video or sound (#1434): `a:videoFile` / `a:audioFile` name the part
+/// by the first two, `p14:media` by the last.
+pub const VIDEO_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/video";
+pub const AUDIO_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio";
+pub const MEDIA_REL: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
+
+/// The `pic_rels` keys of an inserted video's or sound's two relationships (`a:videoFile` link, `p14:media` embed).
+pub fn media_rel_keys(element_id: &str) -> (String, String) {
+    (
+        format!("{element_id}#media-link"),
+        format!("{element_id}#media-embed"),
+    )
 }
 
 /// Assign a fresh `rId` and `ppt/media/imageN.<ext>` for each element that carries image bytes.
@@ -28,6 +46,7 @@ pub fn plan_pictures(
     slide: &EditableSlide,
     rels: &IndexMap<String, Relationship>,
     used_parts: &mut BTreeSet<String>,
+    media_store: &std::collections::BTreeMap<String, std::sync::Arc<Vec<u8>>>,
 ) -> (HashMap<String, String>, Vec<PlannedPicture>) {
     let mut next = 1u32;
     for id in rels.keys() {
@@ -54,6 +73,7 @@ pub fn plan_pictures(
                 content_type: image.format.content_type(),
                 rel_type: IMAGE,
                 extra: Vec::new(),
+                also: Vec::new(),
             });
         }
         if let Some(svg) = image.svg.as_ref() {
@@ -68,8 +88,47 @@ pub fn plan_pictures(
                 content_type: "image/svg+xml",
                 rel_type: IMAGE,
                 extra: Vec::new(),
+                also: Vec::new(),
             });
         }
+    }
+    // Videos and sounds inserted this session (#1434): `ppt/media/mediaN.<ext>`, named by two relationships. One whose
+    // file is not in the store (pasted from another deck) is saved as its poster alone.
+    for el in &slide.elements {
+        let Some(media) = el.image.as_ref().and_then(|i| i.media.as_ref()) else {
+            continue;
+        };
+        let Some(bytes) = media_store.get(&media.key) else {
+            continue;
+        };
+        let link = format!("rId{next}");
+        let embed = format!("rId{}", next + 1);
+        next += 2;
+        let part_name = alloc_numbered(used_parts, "ppt/media/media", &format!(".{}", media.ext));
+        let (link_key, embed_key) = media_rel_keys(&el.id);
+        map.insert(link_key, link.clone());
+        map.insert(embed_key, embed.clone());
+        planned.push(PlannedPicture {
+            rel_id: link,
+            part_name,
+            bytes: bytes.as_ref().clone(),
+            content_type: if media.content_type == "video/quicktime" {
+                "video/quicktime"
+            } else {
+                match media.ext.as_str() {
+                    "mp3" => "audio/mpeg",
+                    "m4a" => "audio/mp4",
+                    "wav" => "audio/wav",
+                    _ => "video/mp4",
+                }
+            },
+            rel_type: match media.kind {
+                crate::edit::picture::MediaKind::Video => VIDEO_REL,
+                crate::edit::picture::MediaKind::Audio => AUDIO_REL,
+            },
+            extra: Vec::new(),
+            also: vec![(embed, MEDIA_REL)],
+        });
     }
     // Charts inserted this session (#1434): `ppt/charts/chartN.xml`, its `.rels` and its embedded workbook.
     for el in &slide.elements {
@@ -107,6 +166,7 @@ pub fn plan_pictures(
             part_name,
             content_type: CHART_CT,
             rel_type: CHART_REL,
+            also: Vec::new(),
         });
     }
     (map, planned)
@@ -177,6 +237,17 @@ pub fn attach_pictures(
                 mode: RelMode::Internal,
             },
         );
+        for (id, type_) in &pic.also {
+            map.insert(
+                id.clone(),
+                Relationship {
+                    id: id.clone(),
+                    type_: (*type_).to_owned(),
+                    target: format!("../{folder}/{file}"),
+                    mode: RelMode::Internal,
+                },
+            );
+        }
         if pic.rel_type == CHART_REL {
             // A chart part is named by an Override, as PowerPoint writes it; its workbook by the `xlsx` Default.
             writer.add(

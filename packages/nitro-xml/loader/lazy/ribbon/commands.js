@@ -1560,6 +1560,14 @@ export function tabsFor(format, unit, edit) {
                 ],
               },
               SYMBOLS,
+              {
+                // Insert > Media (#1434): each opens a file picker (host-ribbon.js); the file goes in as one undo step.
+                g: "Media",
+                big: [
+                  it("insert.media=video", "video", "Video", "Video: insert an MP4, M4V or MOV video from this device"),
+                  it("insert.media=audio", "audio", "Audio", "Audio: insert an MP3, M4A or WAV sound from this device"),
+                ],
+              },
             ],
           }
         : format === "docx" && edit

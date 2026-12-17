@@ -765,6 +765,59 @@ pub fn set_element_list_style(
     Ok(())
 }
 
+/// Smallest and largest Size (% of text) PowerPoint's Bullets and Numbering dialog takes.
+pub const LIST_SIZE_PCT: std::ops::RangeInclusive<u32> = 25..=400;
+
+/// The Bullets and Numbering dialog's Size (% of text) and Color for the list markers of paragraphs `start..=end` (all
+/// when none is named). `None` leaves that part as it is. Paragraphs with no marker are skipped.
+pub fn set_element_list_look(
+    el: &mut EditableElement,
+    size_pct: Option<u32>,
+    color: Option<&str>,
+    start: Option<u32>,
+    end: Option<u32>,
+) -> Result<(), String> {
+    if let Some(pct) = size_pct {
+        if !LIST_SIZE_PCT.contains(&pct) {
+            return Err(format!(
+                "Size is {} to {} percent of the text, not {pct}",
+                LIST_SIZE_PCT.start(),
+                LIST_SIZE_PCT.end()
+            ));
+        }
+    }
+    if (size_pct.is_none() && color.is_none()) || !has_text_properties(el) {
+        return Ok(());
+    }
+    let paragraphs = split_paragraphs(&el.text_segments);
+    let mut next = Vec::with_capacity(el.text_segments.len());
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let selected = match (start, end) {
+            (Some(s), Some(e)) => index >= s as usize && index <= e as usize,
+            _ => true,
+        };
+        let mut segments = paragraph.segments.clone();
+        if selected && segments.first().is_some_and(is_bullet_marker) {
+            if let Some(info) = segments[0].bullet_info.as_mut() {
+                if !info.none {
+                    if size_pct.is_some() {
+                        info.size_pct = size_pct;
+                    }
+                    if let Some(c) = color {
+                        info.color = Some(c.to_owned());
+                    }
+                }
+            }
+        }
+        next.extend(segments);
+        if let Some(term) = &paragraph.terminator {
+            next.push(term.clone());
+        }
+    }
+    el.text_segments = next;
+    Ok(())
+}
+
 /// Give every numbered paragraph the marker its place in the run of numbered paragraphs calls for (after a paragraph
 /// was added or removed): the marker is derived from the paragraph's position, never copied text.
 pub fn renumber_list_markers(el: &mut EditableElement) {
@@ -1836,6 +1889,24 @@ impl PptxHost {
             let slide = self.slide_mut(slide_index)?;
             let idx = Self::resolve_index(slide, Some(element_id), None)?;
             set_element_list_style(&mut slide.elements[idx], style, start, end)?;
+        }
+        self.touch(slide_index)
+    }
+
+    /// The Bullets and Numbering dialog's Size and Color (see [`set_element_list_look`]).
+    pub fn set_list_look(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        size_pct: Option<u32>,
+        color: Option<&str>,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, Some(element_id), None)?;
+            set_element_list_look(&mut slide.elements[idx], size_pct, color, start, end)?;
         }
         self.touch(slide_index)
     }

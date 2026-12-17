@@ -295,7 +295,12 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
     ]
     .into_iter()
     .find(|b| *b == base)?;
-    Some((base, serde_json::json!({ "value": value })))
+    // A dialog's answer is a JSON object (the Bullets and Numbering dialog: `{"value":"filled-square","size":120}`);
+    // anything else is the picked value.
+    match serde_json::from_str::<Value>(value) {
+        Ok(v @ Value::Object(_)) => Some((base, v)),
+        _ => Some((base, serde_json::json!({ "value": value }))),
+    }
 }
 
 /// `home.paragraph=<key>:<points>;...` from the Paragraph dialog (#1426): `before`, `after`, `exact` (line spacing in

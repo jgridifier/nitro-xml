@@ -1579,6 +1579,9 @@ fn same_bullet(a: &BulletInfoSnap, b: &BulletInfoSnap) -> bool {
     a.char == b.char
         && a.auto_num_type == b.auto_num_type
         && a.auto_num_start_at.unwrap_or(1) == b.auto_num_start_at.unwrap_or(1)
+        // A size or colour the dialog set is written; none set leaves the file's.
+        && (b.size_pct.is_none() || a.size_pct == b.size_pct)
+        && (b.color.is_none() || a.color == b.color)
 }
 
 fn set_bullet_in_ppr(p_pr: &mut Element, info: &BulletInfoSnap) {
@@ -1594,6 +1597,64 @@ fn set_bullet_in_ppr(p_pr: &mut Element, info: &BulletInfoSnap) {
     remove_children(p_pr, ns::A, &["buNone", "buChar", "buAutoNum", "buBlip"]);
     let at = at.min(p_pr.children.len());
     p_pr.children.insert(at, Node::Element(bullet_marker(info)));
+    if info.none {
+        return;
+    }
+    // The Bullets and Numbering dialog's Size and Color, in schema order: buClr*, buSz*, buFont*, then the marker.
+    if let Some(pct) = info.size_pct {
+        let mut sz = elem(ns::A, "buSzPct");
+        set_attr(&mut sz, "val", &(u64::from(pct) * 1000).to_string());
+        put_ppr_child(p_pr, &["buSzTx", "buSzPct", "buSzPts"], sz, BU_AFTER_SIZE);
+    }
+    if let Some(color) = info.color.as_deref() {
+        let node = if color == crate::edit::shapes::BULLET_COLOR_AUTO {
+            elem(ns::A, "buClrTx")
+        } else {
+            let mut clr = elem(ns::A, "buClr");
+            clr.children.push(Node::Element(color_node(color)));
+            clr
+        };
+        put_ppr_child(p_pr, &["buClrTx", "buClr"], node, BU_AFTER_COLOR);
+    }
+}
+
+/// `a:pPr` children that follow the bullet size.
+const BU_AFTER_SIZE: &[&str] = &[
+    "buFontTx",
+    "buFont",
+    "buNone",
+    "buAutoNum",
+    "buChar",
+    "buBlip",
+    "tabLst",
+    "defRPr",
+    "extLst",
+];
+/// `a:pPr` children that follow the bullet colour.
+const BU_AFTER_COLOR: &[&str] = &[
+    "buSzTx",
+    "buSzPct",
+    "buSzPts",
+    "buFontTx",
+    "buFont",
+    "buNone",
+    "buAutoNum",
+    "buChar",
+    "buBlip",
+    "tabLst",
+    "defRPr",
+    "extLst",
+];
+
+/// Replace the `a:pPr` children named `replace` with `node`, put before the first child named in `before`.
+fn put_ppr_child(p_pr: &mut Element, replace: &[&str], node: Element, before: &[&str]) {
+    remove_children(p_pr, ns::A, replace);
+    let at = p_pr
+        .children
+        .iter()
+        .position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && before.contains(&e.local.as_str())))
+        .unwrap_or(p_pr.children.len());
+    p_pr.children.insert(at, Node::Element(node));
 }
 
 /// First paragraph `marL`. An absent value leaves the file's alone.

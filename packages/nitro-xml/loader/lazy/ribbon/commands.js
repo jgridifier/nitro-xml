@@ -343,8 +343,8 @@ const TEXT_DIRECTIONS = [
 ].map(([v, i, l]) => it(`home.text-direction=${v}`, i, l, `Text direction: ${l}`, { chk: "pvert", v }));
 /**
  * The Bullets and Numbering galleries (#1425): a pick is `home.bullets=<style>` / `home.numbering=<a:buAutoNum type>`
- * and sets that marker on the paragraphs (never a toggle); None turns the list off. Start at goes through
- * `home.numbering` with `startAt` from code.
+ * and sets that marker on the paragraphs (never a toggle); None turns the list off. The last entry opens the Bullets
+ * and Numbering dialog, which sends the same commands with a JSON answer (`size`, `color`, `startAt`).
  */
 const BULLET_GALLERY = [
   ["none", "None"],
@@ -357,6 +357,14 @@ const BULLET_GALLERY = [
   ["check", "✓ Checkmark"],
   ["dash", "– Dash"],
 ].map(([v, l]) => it("home.bullets=" + v, "bullet", l, l === "None" ? "No bullets" : l + " Bullets"));
+/** The galleries' last entry: the Bullets and Numbering dialog (size, colour, Start at), on the matching list. */
+const bulletsDialog = (v) => ({
+  ...it(v === "numbered" ? "home.numbering" : "home.bullets", v === "numbered" ? "numbering" : "bullet", "Bullets and Numbering…", "Bullets and Numbering: marker, size, colour and Start at"),
+  dlg: "bullets",
+  v,
+  tid: `${v}-dialog`,
+});
+BULLET_GALLERY.push(bulletsDialog("bullets"));
 const NUMBER_GALLERY = [
   ["none", "None"],
   ["arabicPeriod", "1. 2. 3."],
@@ -367,6 +375,7 @@ const NUMBER_GALLERY = [
   ["alphaLcPeriod", "a. b. c."],
   ["romanLcPeriod", "i. ii. iii."],
 ].map(([v, l]) => it("home.numbering=" + v, "numbering", l, l === "None" ? "No numbering" : "Numbering " + l));
+NUMBER_GALLERY.push(bulletsDialog("numbered"));
 const pptxParagraph = {
   g: "Paragraph",
   rows: [

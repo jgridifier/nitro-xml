@@ -737,6 +737,50 @@ fn list_style_arg(
     })
 }
 
+/// The Bullets and Numbering dialog's `size` (percent of the text, 25 to 400) and `color` (`RRGGBB`, `auto` for the
+/// text's colour, or a theme colour as `scheme` with `lumMod` / `lumOff`) next to a `home.bullets` / `home.numbering`
+/// pick. Absent keys leave the markers' own.
+fn list_look_args(id: &str, args: &Value) -> Result<(Option<u32>, Option<String>), EditError> {
+    let bad = |m: String| EditError::refused("list_style_invalid", format!("{id}: {m}"));
+    let size = match args.get("size") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| crate::edit::text::LIST_SIZE_PCT.contains(n))
+                .ok_or_else(
+                    || bad("`size` is a whole percent of the text from 25 to 400".into()),
+                )?,
+        ),
+    };
+    if args.get("color").and_then(Value::as_str) == Some("auto") {
+        if args.get("scheme").is_some() {
+            return Err(bad("give `color` or `scheme`, not both".into()));
+        }
+        return Ok((
+            size,
+            Some(crate::edit::shapes::BULLET_COLOR_AUTO.to_owned()),
+        ));
+    }
+    let picked = match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(k, _)| matches!(k.as_str(), "color" | "scheme" | "lumMod" | "lumOff"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        _ => Value::Null,
+    };
+    let color = match color::parse(id, &picked, color::FONT_COLOR)? {
+        Some(color::ColorArgs {
+            paint: Some(color::Paint::Color(c)),
+            ..
+        }) => Some(c),
+        _ => None,
+    };
+    Ok((size, color))
+}
+
 /// Picture Format commands (#1424): enabled only when a picture is among the selected shapes.
 const PICTURE_COMMANDS: &[&str] = &[
     "picture.change",
@@ -1665,9 +1709,20 @@ impl PptxCommandSurface {
                     style.check().map_err(|m| {
                         EditError::refused("list_style_invalid", format!("{id}: {m}"))
                     })?;
+                    let (size_pct, color) = list_look_args(id, args)?;
                     return session
                         .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
                             host.set_list_style(slide, &element_id, &style, from, to)
+                                .and_then(|()| {
+                                    host.set_list_look(
+                                        slide,
+                                        &element_id,
+                                        size_pct,
+                                        color.as_deref(),
+                                        from,
+                                        to,
+                                    )
+                                })
                                 .map_err(|message| EditError::Other { message })
                         })
                         .map(|_| ());

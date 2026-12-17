@@ -148,7 +148,18 @@ pub struct BulletInfoSnap {
     pub paragraph_index: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none: bool,
+    /// Size set in the Bullets and Numbering dialog, as a percentage of the text (`a:buSzPct`, 25 to 400). `None`
+    /// leaves the file's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_pct: Option<u32>,
+    /// Colour set in the Bullets and Numbering dialog: an encoded colour (see `edit::color`) saved as `a:buClr`, or
+    /// [`BULLET_COLOR_AUTO`] for "follow the text" (`a:buClrTx`). `None` leaves the file's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
+
+/// [`BulletInfoSnap::color`] for Automatic: the marker takes the text's colour.
+pub const BULLET_COLOR_AUTO: &str = "auto";
 
 /// A paragraph's own spacing and first-line indent (#1426): `a:spcBef/a:spcPts`, `a:spcAft/a:spcPts` and
 /// `a:lnSpc/a:spcPts` in hundredths of a point, `a:pPr/@indent` in EMU (negative is a hanging indent). `None` is no

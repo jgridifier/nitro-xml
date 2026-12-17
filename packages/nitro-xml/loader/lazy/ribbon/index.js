@@ -770,6 +770,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), opener, ch(), m.v), fail);
       if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
         return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), opener, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
+      if (m && m.dlg === "bullets") return void import("./bullets-dialog.js").then((d) => d.openBulletsDialog(root, (id) => act("cmd", id), opener, m.v), fail);
       if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener, ch()), fail);
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg, ch()), fail);
       return void (m && (act("cmd", m.c).catch(fail), back(e)));

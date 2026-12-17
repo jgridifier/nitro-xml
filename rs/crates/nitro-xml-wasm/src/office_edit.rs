@@ -595,6 +595,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_bullets_dialog_answer_read_as_a_style_name() {
+        // Catches: the Bullets and Numbering dialog's JSON answer (`home.bullets={...}`) sent to the engine as the style
+        // name, so it is refused, or its Size and Color dropped on the way (#1425).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
+        h.shell_action(
+            "cmd",
+            r#"home.bullets={"value":"arrow","size":120,"color":"00B050"}"#,
+        )
+        .expect("bullets dialog");
+        let saved = h.save_document().expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(
+            zip.read("ppt/slides/slide1.xml")
+                .expect("read")
+                .expect("slide"),
+        )
+        .expect("utf-8");
+        assert!(
+            xml.contains(
+                r#"<a:buClr><a:srgbClr val="00B050"/></a:buClr><a:buSzPct val="120000"/>"#
+            ),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:buChar char="➢"/>"#), "{xml}");
+    }
+
+    #[test]
     fn catches_docx_justify_missing_after_reopen() {
         // Catches: Word Justify never writing w:jc w:val="both", so reopen loses the alignment.
         let mut h = open_editable(DOCX, "pages.docx");

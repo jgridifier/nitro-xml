@@ -5033,7 +5033,7 @@ fn dispatch_header_footer(
     selection: &mut SelectionState,
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
-    use crate::edit::header_footer::{HeaderFooter, HeaderFooterDate};
+    use crate::edit::header_footer::{HeaderFooter, HeaderFooterDate, MasterHeaderFooter};
     let refuse = |code: &'static str, message: String| EditError::refused(code, message);
     if args.get("value").is_some() || args.as_object().is_none_or(|o| o.is_empty()) {
         return Err(refuse(
@@ -5103,6 +5103,8 @@ fn dispatch_header_footer(
         footer,
     };
     let host = &session.host;
+    // Apply to All also tells the masters, so PowerPoint's New Slide follows the deck after a save.
+    let master = all.then(|| MasterHeaderFooter::of(&hf));
     let slides: Vec<u32> = if all {
         (0..host.slides.len() as u32).collect()
     } else {
@@ -5158,6 +5160,9 @@ fn dispatch_header_footer(
             for (s, h) in &plan {
                 host.set_header_footer(*s, h)
                     .map_err(|message| EditError::Other { message })?;
+            }
+            if master.is_some() {
+                host.master_hf = master;
             }
             Ok(())
         },
@@ -7489,6 +7494,7 @@ mod tests {
             opened_emu: (9_144_000, 5_143_500),
             page: None,
             theme_variant: None,
+            master_hf: None,
             sections: Vec::new(),
             sections_dirty: false,
             orig_show_setup: Default::default(),

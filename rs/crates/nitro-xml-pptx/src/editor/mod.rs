@@ -439,6 +439,8 @@ mod tests {
             structure_dirty: false,
             catalog: Default::default(),
             slide_px: (960.0, 540.0),
+            opened_emu: (9_144_000, 5_143_500),
+            page: None,
         };
         PptxEditor::from_host(host)
     }

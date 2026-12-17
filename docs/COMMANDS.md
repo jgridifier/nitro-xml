@@ -25,6 +25,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | arrange.rotate-left | Rotate Left 90° | — | no |
 | arrange.rotate-right | Rotate Right 90° | — | no |
 | design.background | Format Background | — | no |
+| design.slide-size | Slide Size | — | no |
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |

@@ -650,6 +650,11 @@ impl<'a> Presentation<'a> {
             .filter(|f| !f.trim().is_empty())
     }
 
+    /// Slide size in EMU (`p:sldSz`).
+    pub fn slide_size_emu(&self) -> (i64, i64) {
+        (self.width_emu, self.height_emu)
+    }
+
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.
     pub fn canvas_size(&self) -> (f64, f64) {
         (self.width as f64, self.height as f64)

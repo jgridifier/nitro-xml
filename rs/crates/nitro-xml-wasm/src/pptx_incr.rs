@@ -155,6 +155,11 @@ impl IncrView {
         original: &[u8],
     ) -> Result<Option<Plan>, String> {
         let n = host.slides.len();
+        if host.page.is_some() {
+            // Slide Size scales the whole package: only the full refresh rebuilds that.
+            self.miss = Some("slide size changed");
+            return Ok(None);
+        }
         if host.structure_dirty
             || self.base_structure
             || self.shadow.len() != n

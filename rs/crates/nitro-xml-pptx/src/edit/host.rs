@@ -606,6 +606,13 @@ pub struct PptxHost {
     /// deck, so it is not part of an undo snapshot.
     #[serde(skip)]
     pub slide_px: (f64, f64),
+    /// Slide size in EMU the deck opened at (`p:sldSz`).
+    #[serde(skip)]
+    pub opened_emu: (i64, i64),
+    /// Design > Slide Size since open (#1429): the save scales the package by it. Part of an undo
+    /// snapshot; omitted when unset so unedited hosts stay the same shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<super::slide_size::PageTransform>,
 }
 
 impl PptxHost {
@@ -663,6 +670,8 @@ impl PptxHost {
             structure_dirty: false,
             catalog: std::sync::Arc::new(pres.layout_catalog().map_err(|e| e.to_string())?),
             slide_px: pres.canvas_size(),
+            opened_emu: pres.slide_size_emu(),
+            page: None,
         })
     }
 
@@ -673,6 +682,7 @@ impl PptxHost {
             || !self.dirty_parts.is_empty()
             || !self.notes_dirty.is_empty()
             || self.slides.iter().any(|s| s.layout_target.is_some())
+            || self.page.is_some()
     }
 
     pub(crate) fn touch(&mut self, slide_index: u32) -> Result<(), String> {
@@ -1978,9 +1988,13 @@ impl EditHost for PptxHost {
         })?;
         let catalog = std::mem::take(&mut self.catalog);
         let slide_px = self.slide_px;
+        let opened_emu = self.opened_emu;
+        let page = self.page;
         *self = restored;
         self.catalog = catalog;
         self.slide_px = slide_px;
+        self.opened_emu = opened_emu;
+        self.follow_restored_page(page);
         Ok(())
     }
 

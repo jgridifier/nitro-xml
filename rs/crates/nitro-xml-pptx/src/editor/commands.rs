@@ -1107,6 +1107,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.picture", "Picture", None, true),
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
+    pptx_cmd!("design.slide-size", "Slide Size", None, true),
     pptx_cmd!("format.change-shape", "Change Shape", None, true),
     pptx_cmd!("transitions.effect", "Transition to This Slide", None, true),
     pptx_cmd!("transitions.options", "Effect Options", None, true),
@@ -2326,6 +2327,7 @@ impl PptxCommandSurface {
             }
             "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
             "design.background" => dispatch_background(id, args, selection, session),
+            "design.slide-size" => dispatch_slide_size(id, args, session),
             "format.change-shape" => dispatch_change_shape(id, args, selection, session),
             "transitions.effect"
             | "transitions.options"
@@ -4291,6 +4293,104 @@ fn dispatch_background(
     Ok(())
 }
 
+/// Design > Slide Size (#1429). `size` names a preset (`16:9` or `widescreen`, `4:3` or `standard`, `16:10`,
+/// `a4`, `letter`), or `width` and `height` give a custom size in `unit` (`in`, the default, `cm`, `pt` or `emu`).
+/// `scale` is `fit` (Ensure Fit, the default) or `maximize`. The current size is a no-op with no undo step.
+fn dispatch_slide_size(
+    id: &str,
+    args: &Value,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::slide_size::{SlideScale, STANDARD, WIDESCREEN};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let obj = args.as_object().cloned().unwrap_or_default();
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "size" | "width" | "height" | "unit" | "scale") {
+            return Err(refuse(
+                "slide_size_args",
+                format!("{id}: argument `{key}` is not accepted"),
+            ));
+        }
+    }
+    let (cx, cy) = match obj.get("size").and_then(Value::as_str) {
+        Some(name) => {
+            if obj.contains_key("width") || obj.contains_key("height") {
+                return Err(refuse(
+                    "slide_size_args",
+                    format!("{id}: give a size name or a width and height, not both"),
+                ));
+            }
+            match name.trim().to_ascii_lowercase().as_str() {
+                "16:9" | "widescreen" => WIDESCREEN,
+                "4:3" | "standard" => STANDARD,
+                "16:10" => (10_972_800, 6_858_000),
+                "a4" => (9_906_000, 6_858_000),
+                "letter" => (9_144_000, 6_858_000),
+                other => {
+                    return Err(refuse(
+                        "slide_size_name",
+                        format!(
+                            "{id}: `{other}` is not a slide size (16:9, 4:3, 16:10, a4 or letter)"
+                        ),
+                    ))
+                }
+            }
+        }
+        None => {
+            let per_unit = match obj.get("unit").and_then(Value::as_str).unwrap_or("in") {
+                "in" | "inch" | "inches" => 914_400.0,
+                "cm" => 360_000.0,
+                "pt" => 12_700.0,
+                "emu" => 1.0,
+                other => {
+                    return Err(refuse(
+                        "slide_size_unit",
+                        format!("{id}: `unit` is in, cm, pt or emu, not {other}"),
+                    ))
+                }
+            };
+            let side = |key: &str| {
+                obj.get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| (v * per_unit).round() as i64)
+            };
+            let current = session.host.slide_size_emu();
+            match (side("width"), side("height")) {
+                (None, None) => {
+                    return Err(refuse(
+                        "slide_size_args",
+                        format!("{id}: give a size name, or a width and height"),
+                    ))
+                }
+                (w, h) => (w.unwrap_or(current.0), h.unwrap_or(current.1)),
+            }
+        }
+    };
+    let scale = match obj.get("scale").and_then(Value::as_str) {
+        None => SlideScale::EnsureFit,
+        Some(text) => SlideScale::parse(text).ok_or_else(|| {
+            refuse(
+                "slide_size_scale",
+                format!("{id}: `scale` is fit or maximize, not {text}"),
+            )
+        })?,
+    };
+    if session.host.slide_size_emu() == (cx, cy) {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_slide_size(cx, cy, scale)
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    Ok(())
+}
+
 /// The style a table takes from Clear Table (`tabledesign.style` with `clear` or `none`): No Style, No Grid.
 const CLEAR_TABLE_STYLE: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
 
@@ -5131,6 +5231,8 @@ mod tests {
             structure_dirty: false,
             catalog: Default::default(),
             slide_px: (960.0, 540.0),
+            opened_emu: (9_144_000, 5_143_500),
+            page: None,
         };
         EditSession::new(host, EditHistory::new())
     }

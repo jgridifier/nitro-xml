@@ -321,13 +321,15 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
 
 /// `<id>=<json object>` from a dialog: the object is the command's args. The Header & Footer dialog (#1428) sends
 /// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
-/// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`). Text that is not an object goes to
+/// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`); Slide Size (#1429) sends
+/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`). Text that is not an object goes to
 /// the engine as `value`, which refuses it.
 fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
     let base = [
         "insert.header-footer",
         "design.background",
+        "design.slide-size",
         "transitions.set",
     ]
     .into_iter()
@@ -2841,6 +2843,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "design.slide-size",
+                label: "Slide Size",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "format.change-shape",
                 label: "Change Shape",
                 enabled: true,
@@ -3144,6 +3151,13 @@ impl PptxState {
                 ""
             }
         );
+        // Slide Size (#1429): the deck's size in inches, for the menu's check and the custom size dialog.
+        let slide_size = {
+            let (cx, cy) = host.slide_size_emu();
+            let inches =
+                |emu: i64| ((emu as f64 / 914_400.0 * 1000.0).round() / 1000.0).to_string();
+            format!(" data-pssw=\"{}\" data-pssh=\"{}\"", inches(cx), inches(cy))
+        };
         // Transitions tab (#1431): the slide's transition, its option, duration and advance, for the gallery checks and
         // the Timing group.
         let transition = {
@@ -3171,7 +3185,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{transition}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{transition}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3791,6 +3805,26 @@ mod tests {
             html.contains(r#"data-ptreffect="fade" data-ptrdir="" data-ptrorient="" data-ptrdur="1.25" data-ptrclick="0" data-ptrafter="2""#),
             "{html}"
         );
+        // Slide Size (#1429): the dialog's JSON reaches the engine and the chrome reports the new size; an edit after it
+        // still refreshes (the whole package is rescaled, so it takes the full refresh).
+        state
+            .dispatch_chrome(r#"design.slide-size={"size":"4:3","scale":"fit"}"#)
+            .expect("slide size");
+        state.refresh_view(&original).expect("refresh");
+        assert!(
+            state
+                .ribbon_html()
+                .contains(r#"data-pssw="10" data-pssh="7.5""#),
+            "{}",
+            state.ribbon_html()
+        );
+        state
+            .dispatch_chrome(r#"design.background={"reset":true}"#)
+            .expect("background after resize");
+        state.refresh_view(&original).expect("refresh after resize");
+        let saved = state.save_bytes(&original).expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        assert_eq!(again.session.host.slide_size_emu(), (9_144_000, 6_858_000));
     }
 
     #[test]

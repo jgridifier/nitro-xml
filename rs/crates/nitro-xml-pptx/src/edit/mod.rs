@@ -16,6 +16,7 @@ pub mod picture;
 pub mod range;
 pub mod shape_gallery;
 pub mod shapes;
+pub mod slide_size;
 pub mod slides;
 pub mod table;
 pub mod text;

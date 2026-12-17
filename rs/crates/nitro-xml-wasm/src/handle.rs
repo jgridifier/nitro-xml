@@ -916,6 +916,15 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
             return Ok(threads.to_string());
         }
+        // PowerPoint comment threads on every slide (#1432) for getComments(); works read-only.
+        if op == "pptx-comments" {
+            let threads = self
+                .pptx
+                .as_mut()
+                .map(|p| p.comments_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
+            return Ok(threads.to_string());
+        }
         // One comment edit (add / reply / edit / resolve / delete): one undo step, repainted.
         if op == "comment-op" {
             return self.docx_comment_op(arg);

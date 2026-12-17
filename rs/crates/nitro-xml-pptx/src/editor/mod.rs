@@ -435,6 +435,8 @@ mod tests {
                 animations: Vec::new(),
                 animations_dirty: false,
                 section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

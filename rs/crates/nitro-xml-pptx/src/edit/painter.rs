@@ -1178,6 +1178,8 @@ mod tests {
             animations: Vec::new(),
             animations_dirty: false,
             section: None,
+            comments: Vec::new(),
+            comments_dirty: false,
         };
         let mut next_id = 100i64;
         crate::write::slide_xml::rewrite_slide_with_pics(

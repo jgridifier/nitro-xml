@@ -148,6 +148,9 @@ describe("Office ribbon manifests", () => {
       "home.section-remove-all",
       "home.section-move-up",
       "home.section-move-down",
+      // Review > Comments (#1432): the pane sends review.comment-*=<json>; the Delete menu's two engine commands.
+      "review.comment-delete-slide",
+      "review.comment-delete-all",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",
@@ -551,7 +554,7 @@ describe("Office ribbon manifests", () => {
     assert.ok(insertCmds.has("insert.shape"), "Shape must stay on Insert");
     assert.ok(insertCmds.has("insert.text-box"), "Text Box must stay on Insert");
     // PowerPoint's Insert groups, in its order, for the controls the editor has.
-    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Text"]);
+    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Comments", "Text"]);
     const pictures = tabs.Insert.find((g) => g.g === "Images");
     assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
     assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);

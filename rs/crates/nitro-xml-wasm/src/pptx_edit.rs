@@ -342,13 +342,22 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
         "design.colors",
         "design.fonts",
         "transitions.set",
+        "review.comment-new",
+        "review.comment-reply",
+        "review.comment-edit",
+        "review.comment-resolve",
+        "review.comment-delete",
     ]
     .into_iter()
     .find(|b| *b == base)?;
-    let args = match serde_json::from_str::<Value>(value) {
+    let mut args = match serde_json::from_str::<Value>(value) {
         Ok(v @ Value::Object(_)) => v,
         _ => serde_json::json!({ "value": value }),
     };
+    // Comments (#1432): a new thread or reply is dated now unless the caller gave a time.
+    if base.starts_with("review.comment-") && args.get("created").is_none() {
+        args["created"] = Value::from(crate::docx_review::now_iso());
+    }
     Some((base, args))
 }
 
@@ -2954,6 +2963,41 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "review.comment-new",
+                label: "New Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-reply",
+                label: "Reply to Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-edit",
+                label: "Edit Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-resolve",
+                label: "Resolve Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-delete",
+                label: "Delete Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-delete-slide",
+                label: "Delete All Comments on Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-delete-all",
+                label: "Delete All Comments in This Presentation",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "home.section-add",
                 label: "Add Section",
                 enabled: true,
@@ -3089,6 +3133,14 @@ impl PptxState {
                         item.enabled = count > 0;
                     }
                     "home.section-move-up" => item.enabled = current.is_some_and(|i| i > 0),
+                    "review.comment-delete-slide" => {
+                        item.enabled = host
+                            .comments(self.active as u32)
+                            .is_some_and(|c| !c.is_empty());
+                    }
+                    "review.comment-delete-all" => {
+                        item.enabled = host.slides.iter().any(|s| !s.comments.is_empty());
+                    }
                     "home.section-move-down" => {
                         item.enabled = current.is_some_and(|i| i + 1 < count);
                     }
@@ -3320,6 +3372,24 @@ impl PptxState {
                 esc(&serde_json::to_string(&runs).unwrap_or_default())
             )
         };
+        // Comments (#1432): the current slide's threads for the comments pane and the markers, and the slides that
+        // have comments (`index:count`) for Previous and Next.
+        let comments = {
+            let list = host.comments(self.active as u32).unwrap_or_default();
+            let view: Vec<Value> = list.iter().map(comment_json).collect();
+            let on: Vec<String> = host
+                .slides
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.comments.is_empty())
+                .map(|(i, s)| format!("{i}:{}", s.comments.len()))
+                .collect();
+            format!(
+                " data-pcomments=\"{}\" data-pcmslides=\"{}\"",
+                esc(&serde_json::to_string(&view).unwrap_or_default()),
+                on.join(",")
+            )
+        };
         // Animations tab (#1431): the first selected shape's first effect (`class:name`, `custom` for one the gallery
         // does not offer), its direction, start, duration and delay, and its place among the slide's effects.
         let animation = {
@@ -3349,7 +3419,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3812,6 +3882,53 @@ impl PptxState {
     }
 }
 
+/// One comment thread as the pane and `getComments()` read it (#1432). `pos` is in EMU from the slide's top left,
+/// or null for a comment on the whole slide.
+pub(crate) fn comment_json(c: &nitro_xml_pptx::edit::comments::SlideComment) -> Value {
+    serde_json::json!({
+        "id": c.id,
+        "author": c.author,
+        "initials": c.initials,
+        "created": c.created,
+        "text": c.text,
+        "resolved": c.resolved,
+        "pos": c.pos.map(|(x, y)| [x, y]),
+        "replies": c.replies.iter().map(|r| serde_json::json!({
+            "id": r.id,
+            "author": r.author,
+            "initials": r.initials,
+            "created": r.created,
+            "text": r.text,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+impl PptxState {
+    /// Every slide's comment threads, `{ schema: 1, comments: [{ slide, ...thread }] }` in slide order: from the
+    /// editor when there is one (so unsaved edits show), else read from the package.
+    pub fn comments_json(&mut self) -> Value {
+        let mut out = Vec::new();
+        if let Some(ed) = self.edit.as_ref() {
+            for (i, s) in ed.session.host.slides.iter().enumerate() {
+                for c in &s.comments {
+                    let mut v = comment_json(c);
+                    v["slide"] = i.into();
+                    out.push(v);
+                }
+            }
+        } else {
+            for i in 0..self.pres.slide_count() {
+                for c in self.pres.slide_comments(i) {
+                    let mut v = comment_json(&c);
+                    v["slide"] = i.into();
+                    out.push(v);
+                }
+            }
+        }
+        serde_json::json!({ "schema": 1, "comments": out })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3962,6 +4079,56 @@ mod tests {
                 .is_some_and(|e| e.iter().any(|e| e["preset"] == 2 && e["sub"] == 8))),
             "{show}"
         );
+    }
+
+    #[test]
+    fn catches_comments_not_reaching_the_pane() {
+        // Catches: the comments pane's `review.comment-*=<json>` ids not reaching the engine (or reaching it undated),
+        // the chrome not listing the slide's threads for the pane, or Delete All on Slide enabled with nothing to
+        // delete.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        assert!(state
+            .ribbon_html()
+            .contains(r#"aria-label="Delete All Comments on Slide" disabled"#));
+        state
+            .dispatch_chrome(r#"review.comment-new={"text":"Shorter title?","author":"Ann Lee"}"#)
+            .expect("new comment");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(html.contains(r#"data-pcmslides="0:1""#), "{html}");
+        assert!(
+            html.contains(r#"&quot;author&quot;:&quot;Ann Lee&quot;"#)
+                && html.contains(r#"&quot;text&quot;:&quot;Shorter title?&quot;"#)
+                && html.contains(r#"&quot;initials&quot;:&quot;AL&quot;"#),
+            "{html}"
+        );
+        assert!(!html.contains(r#"aria-label="Delete All Comments on Slide" disabled"#));
+        let created = &state.edit.as_ref().unwrap().session.host.slides[0].comments[0].created;
+        assert!(!created.is_empty(), "dated by the app");
+        let id = state.edit.as_ref().unwrap().session.host.slides[0].comments[0]
+            .id
+            .clone();
+        state
+            .dispatch_chrome(&format!(
+                r#"review.comment-reply={{"id":"{id}","text":"Yes","author":"Bo"}}"#
+            ))
+            .expect("reply");
+        // getComments(): every slide's threads, with their slide, unsaved edits included.
+        let all = state.comments_json();
+        assert_eq!(all["comments"].as_array().map(Vec::len), Some(1), "{all}");
+        assert_eq!(all["comments"][0]["slide"], 0, "{all}");
+        assert_eq!(all["comments"][0]["replies"][0]["text"], "Yes", "{all}");
+        state
+            .dispatch_chrome("review.comment-delete-slide")
+            .expect("delete on slide");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state
+            .ribbon_html()
+            .contains(r#"data-pcomments="[]" data-pcmslides="""#));
     }
 
     #[test]

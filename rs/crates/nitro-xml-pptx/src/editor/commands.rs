@@ -1127,6 +1127,28 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("transitions.after", "Advance After", None, true),
     pptx_cmd!("transitions.apply-all", "Apply To All", None, true),
     pptx_cmd!("transitions.set", "Set Transition", None, true),
+    pptx_cmd!(
+        "review.comment-new",
+        "New Comment",
+        Some("Ctrl+Alt+M"),
+        true
+    ),
+    pptx_cmd!("review.comment-reply", "Reply to Comment", None, true),
+    pptx_cmd!("review.comment-edit", "Edit Comment", None, true),
+    pptx_cmd!("review.comment-resolve", "Resolve Comment", None, true),
+    pptx_cmd!("review.comment-delete", "Delete Comment", None, true),
+    pptx_cmd!(
+        "review.comment-delete-slide",
+        "Delete All Comments on Slide",
+        None,
+        true
+    ),
+    pptx_cmd!(
+        "review.comment-delete-all",
+        "Delete All Comments in This Presentation",
+        None,
+        true
+    ),
     pptx_cmd!("home.section-add", "Add Section", None, true),
     pptx_cmd!("home.section-rename", "Rename Section", None, true),
     pptx_cmd!("home.section-remove", "Remove Section", None, true),
@@ -2363,6 +2385,13 @@ impl PptxCommandSurface {
             | "transitions.after"
             | "transitions.apply-all"
             | "transitions.set" => dispatch_transition(id, args, selection, session),
+            "review.comment-new"
+            | "review.comment-reply"
+            | "review.comment-edit"
+            | "review.comment-resolve"
+            | "review.comment-delete"
+            | "review.comment-delete-slide"
+            | "review.comment-delete-all" => dispatch_comment(id, args, selection, session),
             "home.section-add"
             | "home.section-rename"
             | "home.section-remove"
@@ -4349,6 +4378,120 @@ fn dispatch_section(
     Ok(())
 }
 
+/// Comments (#1432): the Review tab's comment threads, one undo step per change. Arguments:
+///
+/// - `review.comment-new`: `text`; optional `x` and `y` (EMU from the slide's top-left) for its marker. On the current
+///   slide.
+/// - `review.comment-reply`: `id` of the thread (or one of its replies) and `text`.
+/// - `review.comment-edit`: `id` of a thread or reply and its new `text`.
+/// - `review.comment-resolve`: `id` and `done` (`true` resolves, `false` reopens; default `true`).
+/// - `review.comment-delete`: `id` of a thread (its replies go too) or of one reply.
+/// - `review.comment-delete-slide` / `review.comment-delete-all`: every comment on the current slide or in the deck.
+///
+/// New threads and replies take `author`, `initials` and `created` (ISO 8601) from the arguments; the app fills them
+/// from `reviewAuthor` and the clock. Refused with `comment_text` for empty text, `comment_missing` for an id the deck
+/// does not have, and `comment_none` when there is nothing to change.
+fn dispatch_comment(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::comments::{CommentAuthor, CommentChange};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
+    let text = s("text").or_else(|| s("value")).unwrap_or_default();
+    let who = CommentAuthor {
+        name: s("author")
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "Author".to_owned()),
+        initials: s("initials").unwrap_or_default(),
+        created: s("created").unwrap_or_default(),
+    };
+    let target = s("id").unwrap_or_default();
+    let slide = match id {
+        "review.comment-new" | "review.comment-delete-slide" | "review.comment-delete-all" => {
+            selection.slide_index
+        }
+        _ => session.host.comment_slide(&target).ok_or_else(|| {
+            refuse(
+                "comment_missing",
+                format!("{id}: no comment with id `{target}` in the presentation"),
+            )
+        })?,
+    };
+    let needs_text = matches!(
+        id,
+        "review.comment-new" | "review.comment-reply" | "review.comment-edit"
+    );
+    if needs_text && text.trim().is_empty() {
+        return Err(refuse(
+            "comment_text",
+            format!("{id} needs `text`: the comment"),
+        ));
+    }
+    let pos = match (
+        args.get("x").and_then(Value::as_f64),
+        args.get("y").and_then(Value::as_f64),
+    ) {
+        (Some(x), Some(y)) => Some((x.round() as i64, y.round() as i64)),
+        // PowerPoint pins a new comment to the selected shape's top right corner; with nothing selected it is on
+        // the slide itself.
+        _ if id == "review.comment-new" => selection.primary_id().and_then(|sel| {
+            let px = nitro_xml_opc::drawingml::EMU_PER_PIXEL as f64;
+            let e = session
+                .host
+                .slide(slide)
+                .ok()?
+                .elements
+                .iter()
+                .find(|e| e.id == sel)?;
+            let x = e.x_emu.unwrap_or((e.x * px).round() as i64)
+                + e.width_emu.unwrap_or((e.width * px).round() as i64);
+            Some((x, e.y_emu.unwrap_or((e.y * px).round() as i64)))
+        }),
+        _ => None,
+    };
+    let change = match id {
+        "review.comment-new" => Some(CommentChange::New { text, pos }),
+        "review.comment-reply" => Some(CommentChange::Reply { id: target, text }),
+        "review.comment-edit" => Some(CommentChange::Edit { id: target, text }),
+        "review.comment-resolve" => Some(CommentChange::Resolve {
+            id: target,
+            done: args.get("done").and_then(Value::as_bool).unwrap_or(true),
+        }),
+        "review.comment-delete" => Some(CommentChange::Delete { id: target }),
+        "review.comment-delete-slide" => Some(CommentChange::DeleteSlide),
+        _ => None,
+    };
+    let id_owned = id.to_owned();
+    session.run(
+        id,
+        ChangeKind::Meta,
+        vec![EditScope::Workbook],
+        move |host| {
+            let r = match change.clone() {
+                Some(c) => host.change_comments(slide, c, &who).map(|_| ()),
+                None => host.delete_all_comments(),
+            };
+            r.map_err(|message| {
+                let code = if message.starts_with("no comment") {
+                    "comment_missing"
+                } else {
+                    "comment_none"
+                };
+                EditError::refused(code, format!("{id_owned}: {message}"))
+            })
+        },
+    )?;
+    if id == "review.comment-new" || id == "review.comment-delete-slide" {
+        return Ok(());
+    }
+    // A thread acted on from the pane is shown on its slide.
+    selection.set_slide(slide);
+    Ok(())
+}
+
 /// Animations tab (#1431): the selected shapes' effects in the slide's main sequence, one undo step per change.
 ///
 /// - `animations.effect`: `value` is an effect by name or label (`fade`, `Fly In`, `Disappear`) or `none`; `class`
@@ -5638,6 +5781,8 @@ mod tests {
                 animations: Vec::new(),
                 animations_dirty: false,
                 section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

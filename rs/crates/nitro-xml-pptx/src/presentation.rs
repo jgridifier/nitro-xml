@@ -497,6 +497,16 @@ pub struct SlideMasterInfo {
     pub placeholders: Vec<MasterPlaceholder>,
 }
 
+/// Modern (threaded) comments of a slide (#1432).
+pub(crate) const MODERN_COMMENTS_REL: &str =
+    "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+/// The modern comments' author list of the presentation.
+pub(crate) const AUTHORS_REL: &str =
+    "http://schemas.microsoft.com/office/2018/10/relationships/authors";
+/// The legacy comments' author list of the presentation.
+pub(crate) const COMMENT_AUTHORS_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/commentAuthors";
+
 pub struct Presentation<'a> {
     package: Package<'a>,
     width: i64,
@@ -597,6 +607,63 @@ impl<'a> Presentation<'a> {
     /// The deck's sections (#1433) with the indexes of their slides; empty when it has none.
     pub fn sections(&self) -> Vec<(crate::edit::sections::DeckSection, Vec<usize>)> {
         self.sections.clone()
+    }
+
+    /// Comments (#1432): the comment threads of slide `index`, from its modern and legacy comment parts. A part
+    /// that does not parse gives no comments rather than failing the open.
+    pub fn slide_comments(&mut self, index: usize) -> Vec<crate::edit::comments::SlideComment> {
+        use crate::edit::comments::{read_authors, read_legacy, read_modern};
+        let Some(path) = self.slide_paths.get(index).cloned() else {
+            return Vec::new();
+        };
+        let rels: Vec<Relationship> = match self.package.rels(&path) {
+            Ok(r) => r.values().cloned().collect(),
+            Err(_) => return Vec::new(),
+        };
+        let parts: Vec<(bool, String)> = rels
+            .iter()
+            .filter(|r| r.type_ == MODERN_COMMENTS_REL || r.type_ == rel_types::COMMENTS)
+            .filter_map(|r| {
+                Some((
+                    r.type_ == MODERN_COMMENTS_REL,
+                    self.package.target(&path, r)?,
+                ))
+            })
+            .collect();
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let authors_of = |pkg: &mut Package<'a>, rel_type: &str| {
+            let rel = pkg
+                .rels("ppt/presentation.xml")
+                .ok()?
+                .values()
+                .find(|r| r.type_ == rel_type)
+                .cloned()?;
+            let part = pkg.target("ppt/presentation.xml", &rel)?;
+            Some(read_authors(pkg.text(&part).ok()??))
+        };
+        let mut out = Vec::new();
+        for (modern, part) in parts {
+            let authors = authors_of(
+                &mut self.package,
+                if modern {
+                    AUTHORS_REL
+                } else {
+                    COMMENT_AUTHORS_REL
+                },
+            )
+            .unwrap_or_default();
+            let Ok(Some(xml)) = self.package.text(&part) else {
+                continue;
+            };
+            if modern {
+                out.extend(read_modern(xml, &authors));
+            } else {
+                out.extend(read_legacy(xml, &authors));
+            }
+        }
+        out
     }
 
     pub fn slide_count(&self) -> usize {

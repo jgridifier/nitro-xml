@@ -125,6 +125,13 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | picture.crop | Crop | — | no |
 | picture.crop-aspect | Crop to Aspect Ratio | — | no |
 | picture.reset | Reset Picture | — | no |
+| review.comment-delete | Delete Comment | — | no |
+| review.comment-delete-all | Delete All Comments in This Presentation | — | no |
+| review.comment-delete-slide | Delete All Comments on Slide | — | no |
+| review.comment-edit | Edit Comment | — | no |
+| review.comment-new | New Comment | — | no |
+| review.comment-reply | Reply to Comment | — | no |
+| review.comment-resolve | Resolve Comment | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |

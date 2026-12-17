@@ -1421,7 +1421,41 @@ export class NitroPptxElement extends ShellViewerElement {
   getContent(opts?: NitroContentOptions): Promise<NitroPptxContent>;
   /** End the show started by `startSlideShow()` or F5; resolves when the editor is back. No-op when none is running. */
   endSlideShow(): Promise<void>;
+  /** Comments are written as this author (name; initials come from it). Default `"Author"`. */
+  reviewAuthor?: string;
+  /**
+   * Every slide's comment threads in slide order (#1432), from the open deck including unsaved edits. Reads
+   * PowerPoint's modern comments and the legacy ones (saved back as modern). Works read-only.
+   * Rejects with a `NitroError` (`no_document`).
+   */
+  getComments(): Promise<NitroSlideComments>;
+  /**
+   * Add a comment as `reviewAuthor` on `slide` (default: the current slide), at `x`/`y` (EMU from the slide's top
+   * left) or, without them, pinned to the selected shape's top right or to the whole slide. One undo step. Resolves
+   * with the new thread. Rejects with a `NitroError`: `read_only`, `no_document`, `bad_argument` (empty text),
+   * `edit_failed`. Emits `nitro-comment-change` (`add`).
+   */
+  addComment(opts: { text: string; slide?: number; x?: number; y?: number }): Promise<NitroSlideComment | null>;
+  /** Reply to the thread `id` as `reviewAuthor`; one undo step. Emits `reply`. */
+  replyComment(id: string, text: string): Promise<NitroSlideCommentReply | null>;
+  /** Replace the text of a comment or reply (its @mentions go). Emits `edit`. */
+  editComment(id: string, text: string): Promise<NitroSlideComment | NitroSlideCommentReply | null>;
+  /** Resolve (default) or reopen the thread `id`. Emits `resolve` or `reopen`. */
+  resolveComment(id: string, done?: boolean): Promise<NitroSlideComment | null>;
+  /** Delete a reply, or a thread with its replies. Emits `delete`. */
+  deleteComment(id: string): Promise<void>;
 }
+/** A reply in a PowerPoint comment thread. `created` is ISO 8601 (may be empty in old files). */
+export type NitroSlideCommentReply = { id: string; author: string; initials: string; created: string; text: string };
+/** A PowerPoint comment thread: `slide` is zero-based; `pos` is its marker in EMU from the slide's top left, `null` for the whole slide. */
+export type NitroSlideComment = NitroSlideCommentReply & {
+  slide: number;
+  resolved: boolean;
+  pos: [number, number] | null;
+  replies: NitroSlideCommentReply[];
+};
+/** `<nitro-pptx>.getComments()` result. */
+export type NitroSlideComments = { schema: 1; comments: NitroSlideComment[] };
 /** A position in a paragraph: its model id (`getComments()` returns ids) or top-level block index, and a character (code point) offset. */
 export type NitroCommentPosition = { paragraph: string | number; offset: number };
 /** The text a comment is attached to; may span paragraphs. */

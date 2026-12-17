@@ -165,8 +165,9 @@ ${
 <div class="body" role="main" aria-label="${esc(app.name)} document">
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
-  <div class="stage"><div class="over" hidden></div></div>
+  <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -389,6 +390,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
+  // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
+  let pcmSync = null;
   // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
   const showRedlines = () =>
     Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
@@ -456,6 +459,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
+    if (pcmSync) pcmSync(at);
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     pzTry();
@@ -977,10 +981,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     sync();
   }
-  // ---- comments (lazy/docx-comments.js) ----
+  // ---- comments (lazy/docx-comments.js; PowerPoint: lazy/pptx-comments.js) ----
   let comments = null;
   const fail = (e) => o.el._emitError && o.el._emitError(e);
+  const pptxCm = o.format === "pptx";
   async function commentsModule() {
+    if (pptxCm) {
+      const m = await import("../pptx-comments.js");
+      const cp = $(".cm-pane");
+      if (!comments && cp) {
+        comments = m.mountPane({ pane: cp, marks: $(".cm-marks"), el: o.el, edit, root, send: act, slide: () => Math.max(0, page.at) });
+        o.el._pcmDraft = () => comments.draft();
+      }
+      return m;
+    }
     const m = await import("../docx-comments.js");
     const cp = $(".cm-pane");
     if (!comments && cp) comments = m.mountCommentsPane({ pane: cp, el: o.el, edit, root });
@@ -988,6 +1002,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
   // New Comment from the keyboard can arrive before the pane was ever opened; it mounts it first.
   if (o.format === "docx" && full) o.el._cmMount = () => commentsModule();
+  // PowerPoint: Ctrl+Alt+M (and a bare `review.comment-new`) opens the draft through the element (pptx-comments.js).
+  if (pptxCm && full && edit) o.el._pcmDraft = async () => (await commentsModule(), comments.draft());
   async function toggleCommentsPane() {
     const cp = $(".cm-pane");
     if (!cp) return;
@@ -1003,6 +1019,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function stepComments(delta) {
     try {
       const m = await commentsModule();
+      if (pptxCm) return void (await comments.step(delta));
       await m.stepComment(o.el, delta);
     } catch (e) {
       fail(e);
@@ -1011,9 +1028,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function commentCommand(what) {
     try {
       const m = await commentsModule();
+      if (pptxCm && what === "new") return await comments.draft();
       if (what === "new") return await m.newComment(o.el);
       const id = comments.active;
       if (!id) throw Object.assign(new Error("select a comment first"), { name: "NitroError", code: "comment_not_found" });
+      if (pptxCm) return void (await act("cmd", `review.comment-delete=${JSON.stringify({ id })}`), await comments.refresh(true));
       if (what === "delete") await o.el.deleteComment(id);
       else {
         const t = (await o.el.getComments()).comments.find((c) => c.id === id);
@@ -1038,6 +1057,36 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         await comments.refresh();
       }
       sync();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  // PowerPoint: the pane follows the slide and the engine's comment data. A deck that has comments mounts it (its
+  // markers show on the slide) and, when there is room, opens it, once per load.
+  let pcmTried = false;
+  if (pptxCm && full) {
+    pcmSync = (at) => {
+      const d = ch()?.querySelector("[data-pcmslides]");
+      const key = `${at}|${d ? d.dataset.pcmslides + d.dataset.pcomments : ""}`;
+      if (comments) return comments.sync(key);
+      if (!pcmTried && d && d.dataset.pcmslides) {
+        pcmTried = true;
+        void openPptxComments();
+      }
+    };
+    o.el.addEventListener("nitro-load", () => {
+      pcmTried = false;
+      if (o.el._readonly) void openPptxComments();
+    });
+  }
+  async function openPptxComments() {
+    try {
+      await commentsModule();
+      const n = await comments.refresh(true);
+      if (n && root.clientWidth >= 900 && $(".cm-pane").hidden) {
+        $(".cm-pane").hidden = false;
+        sync();
+      }
     } catch (e) {
       fail(e);
     }

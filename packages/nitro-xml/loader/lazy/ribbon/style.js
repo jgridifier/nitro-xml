@@ -324,6 +324,15 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .cm-ta{box-sizing:border-box;width:100%;font:inherit;padding:6px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);color:inherit;resize:vertical}
 .cm-ed{margin-top:6px}
 @container ox (max-width:560px){.cm-pane:not([hidden]){position:absolute;right:0;top:0;bottom:0;width:min(320px,100%);z-index:30;box-shadow:var(--sh)}}
+.cm-flow .cm-card{position:relative;left:auto;right:auto;margin:8px;--cm:var(--acc)}
+.cm-flow .cm-who{align-items:center}
+.cm-flow .cm-inner>.cm-b{margin:0 12px}
+.cm-av{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 3px;box-sizing:border-box;border-radius:var(--r2);background:var(--acc);color:var(--acf);font-size:var(--t-xs);font-weight:600}
+.cm-marks{position:absolute;inset:0;pointer-events:none;z-index:5;overflow:hidden}
+.cm-mark{position:absolute;pointer-events:auto;transform:translateY(-100%);min-width:24px;height:22px;padding:0 4px;border:1px solid var(--acc);border-radius:var(--r) var(--r) var(--r) 0;background:var(--bg);color:var(--fg);font-family:inherit;font-size:var(--t-xs);font-weight:600;line-height:1;cursor:pointer}
+.cm-mark:hover,.cm-mark:focus-visible,.cm-mark.cm-active{background:var(--acc);color:var(--acf)}
+.cm-mark.cm-done{opacity:.6}
+.ox[data-view=sorter] .cm-marks{display:none}
 .nav-tabs{display:flex;flex:none;border-bottom:1px solid var(--bd)}
 .nav-tab{all:unset;box-sizing:border-box;flex:1;padding:8px 4px;text-align:center;font-size:var(--t-sm);cursor:pointer;color:var(--mut);white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}
 .nav-tab:hover{color:var(--fg)}

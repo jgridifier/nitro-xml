@@ -1394,6 +1394,28 @@ const COMMENT_NAV = [
   { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
 ];
 
+/**
+ * PowerPoint Review > Comments (#1432). New Comment opens a draft in the pane (lazy/pptx-comments.js) pinned to the
+ * selected shape, or to the slide; Delete removes the current thread, this slide's or the whole deck's.
+ */
+const PPTX_REVIEW = [
+  {
+    g: "Comments",
+    big: [
+      { i: "commentNew", l: "New Comment", t: "New Comment (Ctrl+Alt+M): on the selected shape, or on the slide", cm: "new" },
+      {
+        ...menu("commentDel", "Delete", [
+          { i: "commentDel", l: "Delete", t: "Delete the current comment thread", cm: "delete" },
+          it("review.comment-delete-slide", "commentDel", "Delete All Comments on This Slide"),
+          it("review.comment-delete-all", "commentDel", "Delete All Comments in This Presentation"),
+        ], "Delete comments: the current thread, this slide's or the whole presentation's"),
+        tid: "review.comment-delete",
+      },
+      ...COMMENT_NAV,
+    ],
+  },
+];
+
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
 export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape" };
 
@@ -1423,6 +1445,7 @@ export function tabsFor(format, unit, edit) {
       },
     ];
   }
+  if (format === "pptx" && !edit) viewOnly.Review = [{ g: "Comments", big: [...COMMENT_NAV] }];
   const tabs =
     format === "xlsx" && edit
       ? {
@@ -1454,6 +1477,10 @@ export function tabsFor(format, unit, edit) {
               {
                 g: "Illustrations",
                 big: [shapesMenu("Shapes")],
+              },
+              {
+                g: "Comments",
+                big: [{ i: "commentNew", l: "Comment", t: "Comment (Ctrl+Alt+M): add a comment on the selected shape, or on the slide", cm: "new" }],
               },
               {
                 g: "Text",
@@ -1576,6 +1603,13 @@ export function tabsFor(format, unit, edit) {
   if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;
   if (format === "pptx" && edit) tabs.Animations = PPTX_ANIMATIONS;
   if (format === "pptx") tabs["Slide Show"] = slideShow;
+  // PowerPoint's order: Slide Show, Review, View. The read-only viewer's Review was set above, before Home's tabs.
+  if (format === "pptx" && edit) tabs.Review = PPTX_REVIEW;
+  else if (format === "pptx" && tabs.Review) {
+    const r = tabs.Review;
+    delete tabs.Review;
+    tabs.Review = r;
+  }
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;

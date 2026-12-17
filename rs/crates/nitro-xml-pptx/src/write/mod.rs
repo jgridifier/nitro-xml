@@ -5,6 +5,7 @@
 mod animation_xml;
 mod cell_format_xml;
 pub(crate) mod clones;
+mod comments_xml;
 mod notes;
 pub(crate) mod page_size;
 mod pictures;
@@ -100,6 +101,21 @@ pub fn save_pptx_with_sources(
 }
 
 fn save_impl(
+    host: &PptxHost,
+    original: &[u8],
+    options: &PptxSaveOptions,
+    sources: &[u8],
+    report: Option<&mut Option<SaveIds>>,
+) -> Result<Vec<u8>, String> {
+    let bytes = save_slides(host, original, options, sources, report)?;
+    if options.skip_slide_rewrite {
+        return Ok(bytes);
+    }
+    // Comments (#1432) are written over the saved package, whichever way the slides were saved.
+    comments_xml::apply_comments(bytes, host)
+}
+
+fn save_slides(
     host: &PptxHost,
     original: &[u8],
     options: &PptxSaveOptions,

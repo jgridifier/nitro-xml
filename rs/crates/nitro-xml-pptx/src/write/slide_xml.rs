@@ -3313,6 +3313,8 @@ mod tests {
             animations: Vec::new(),
             animations_dirty: false,
             section: None,
+            comments: Vec::new(),
+            comments_dirty: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())

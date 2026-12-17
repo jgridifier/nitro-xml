@@ -218,6 +218,12 @@ pub struct EditableSlide {
     /// Sections (#1433): this slide's section, an index into [`PptxHost::sections`]; `None` follows the slide before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<u32>,
+    /// Comments (#1432): the slide's comment threads, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<super::comments::SlideComment>,
+    /// The writer rewrites the slide's comment part from `comments`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comments_dirty: bool,
 }
 
 /// A slide background set from Format Background (#1429).
@@ -662,6 +668,7 @@ impl PptxHost {
         };
         let mut slides = Vec::with_capacity(count);
         for i in 0..count {
+            let comments = pres.slide_comments(i);
             let slide = pres.slide(i).map_err(|e| e.to_string())?;
             let path = slide.path.clone();
             let notes = slide.notes_text.clone();
@@ -713,6 +720,8 @@ impl PptxHost {
                 animations,
                 animations_dirty: false,
                 section: section_of.get(i).copied().flatten(),
+                comments,
+                comments_dirty: false,
             });
         }
         Ok(Self {
@@ -740,6 +749,7 @@ impl PptxHost {
             || self.slides.iter().any(|s| s.layout_target.is_some())
             || self.page.is_some()
             || self.theme_variant.is_some()
+            || self.slides.iter().any(|s| s.comments_dirty)
     }
 
     pub(crate) fn touch(&mut self, slide_index: u32) -> Result<(), String> {
@@ -1858,6 +1868,8 @@ impl PptxHost {
                 animations: Vec::new(),
                 animations_dirty: false,
                 section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             },
         );
         self.structure_dirty = true;

@@ -13,6 +13,7 @@ function steps(el) {
     [1, () => import("./s.js"), "attach", 1],
     [X, () => import("./autofilter.js"), "attach", 1],
     [D, () => import("./docx-comments.js"), "attach", 0],
+    [P, () => import("./pptx-comments.js"), "attach", 0],
     [X, () => import("./xlsx-selection.js"), "attach", 1],
     [E, () => import("./input-proxy.js"), "attach", 1],
     [X && E, () => import("./xlsx-drag-move.js"), "attach", 0],

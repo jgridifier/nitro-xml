@@ -209,6 +209,12 @@ pub struct EditableSlide {
     /// The transition was edited: the writer rewrites the slide's `p:transition`. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transition_dirty: bool,
+    /// Animations tab (#1431): the slide's main sequence in play order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<super::animation::SlideAnimation>,
+    /// The writer rewrites the slide's main sequence from `animations`.
+    #[serde(default)]
+    pub animations_dirty: bool,
 }
 
 /// A slide background set from Format Background (#1429).
@@ -637,7 +643,9 @@ impl PptxHost {
             let slide = pres.slide(i).map_err(|e| e.to_string())?;
             let path = slide.path.clone();
             let notes = slide.notes_text.clone();
-            let elements = slide
+            let mut by_spid: std::collections::HashMap<&str, String> =
+                std::collections::HashMap::new();
+            let elements: Vec<EditableElement> = slide
                 .elements
                 .iter()
                 .filter(|el| el.id.starts_with(&path))
@@ -645,7 +653,23 @@ impl PptxHost {
                 .map(|(i, el)| {
                     let mut editable = editable_from_dump(el);
                     editable.source_sp_index = Some(i);
+                    if let Some(spid) = el.shape_id.as_deref() {
+                        by_spid.entry(spid).or_insert_with(|| editable.id.clone());
+                    }
                     editable
+                })
+                .collect();
+            // Animations target shapes by `spid`; the editor names them by element.
+            let animations = slide
+                .show
+                .authored
+                .iter()
+                .cloned()
+                .map(|mut a| {
+                    if let Some(id) = a.spid.as_deref().and_then(|s| by_spid.get(s)) {
+                        a.target = id.clone();
+                    }
+                    a
                 })
                 .collect();
             slides.push(EditableSlide {
@@ -664,6 +688,8 @@ impl PptxHost {
                     .as_ref()
                     .map(super::transition::SlideTransition::from),
                 transition_dirty: false,
+                animations,
+                animations_dirty: false,
             });
         }
         Ok(Self {
@@ -1804,6 +1830,8 @@ impl PptxHost {
                 hide_master_shapes: None,
                 transition: None,
                 transition_dirty: false,
+                animations: Vec::new(),
+                animations_dirty: false,
             },
         );
         self.structure_dirty = true;

@@ -1164,6 +1164,66 @@ const PPTX_TRANSITIONS = [
 ];
 
 /**
+ * PowerPoint's Animations tab (#1431): Entrance, Emphasis and Exit set the selected shapes' effect in place of what they
+ * had (`animations.effect=<class>:<name>`), Add Animation adds one more, Effect Options sets a Fly or Wipe direction, and
+ * Timing sets how the effect starts, its duration and delay and its place in the play order. The checks follow the
+ * first selected shape's effect from the chrome (`data-pan…`). The Slide Show plays what is saved.
+ */
+const ANIMATION_EFFECTS = {
+  entr: [["appear", "Appear"], ["fade", "Fade"], ["fly", "Fly In"], ["wipe", "Wipe"], ["zoom", "Zoom"], ["float", "Float In"]],
+  emph: [["pulse", "Pulse"], ["spin", "Spin"], ["grow", "Grow/Shrink"]],
+  exit: [["appear", "Disappear"], ["fade", "Fade"], ["fly", "Fly Out"], ["wipe", "Wipe"], ["zoom", "Zoom"], ["float", "Float Out"]],
+};
+const ANIMATION_CLASSES = [
+  ["entr", "Entrance"],
+  ["emph", "Emphasis"],
+  ["exit", "Exit"],
+];
+const ANIMATION_DIRECTIONS = [
+  ["bottom", "From Bottom"],
+  ["left", "From Left"],
+  ["right", "From Right"],
+  ["top", "From Top"],
+];
+const ANIMATION_STARTS = [
+  ["click", "On Click"],
+  ["with", "With Previous"],
+  ["after", "After Previous"],
+];
+const animationMenu = (cls, label, cmd) =>
+  ANIMATION_EFFECTS[cls].map(([v, l]) =>
+    it(`${cmd}=${cls}:${v}`, "animation", cmd === "animations.add" ? `${label}: ${l}` : l, `${label} effect: ${l}`, cmd === "animations.effect" ? { chk: "paneff", v: `${cls}:${v}` } : undefined),
+  );
+const PPTX_ANIMATIONS = [
+  {
+    g: "Animation",
+    big: [
+      it("animations.effect=none", "trash", "None", "Remove the selected shapes' animations"),
+      ...ANIMATION_CLASSES.map(([cls, l]) => ({ ...menu("animation", l, animationMenu(cls, l, "animations.effect"), `${l} effects for the selected shapes`), tid: `animations.${cls}` })),
+      { ...menu("effectOptions", "Effect Options", ANIMATION_DIRECTIONS.map(([v, l]) => it(`animations.options=${v}`, "effectOptions", l, `Direction: ${l}`, { chk: "pandir", v }))), tid: "animations.effect-options" },
+    ],
+  },
+  {
+    g: "Advanced Animation",
+    big: [{ ...menu("animation", "Add Animation", ANIMATION_CLASSES.flatMap(([cls, l]) => animationMenu(cls, l, "animations.add")), "Add another effect to the selected shapes"), tid: "animations.add" }],
+  },
+  {
+    g: "Timing",
+    rows: [
+      [
+        { ...menu("timer", "Start", ANIMATION_STARTS.map(([v, l]) => it(`animations.start=${v}`, "timer", l, `Start: ${l}`, { chk: "panstart", v }))), tid: "animations.start" },
+        it("animations.move-earlier", "moveEarlier", "Move Earlier", "Play the selected shapes' effects one place earlier"),
+      ],
+      [
+        { ...menu("timer", "Duration", ["0.25", "0.5", "0.75", "1", "1.5", "2", "3"].map((v) => it(`animations.duration=${v}`, "timer", `${v} s`, `Duration: ${v} seconds`, { chk: "pandur", v }))), tid: "animations.duration" },
+        it("animations.move-later", "moveLater", "Move Later", "Play the selected shapes' effects one place later"),
+      ],
+      [{ ...menu("timer", "Delay", ["0", "0.25", "0.5", "1", "2"].map((v) => it(`animations.delay=${v}`, "timer", `${v} s`, `Delay: ${v} seconds`, { chk: "pandelay", v }))), tid: "animations.delay" }],
+    ],
+  },
+];
+
+/**
  * PowerPoint's Table Layout tab, for what the engine does: Rows & Columns at the cell with the caret (`tablelayout.*`),
  * Delete, Merge (Merge Cells on the cells selected as a range, Split Cells from the cell with the caret, which opens a
  * small dialog: `spl`) and Alignment (where the text of the selected cells sits in them). Cell Size, Table Size, Arrange and
@@ -1497,6 +1557,7 @@ export function tabsFor(format, unit, edit) {
       },
     ];
   if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;
+  if (format === "pptx" && edit) tabs.Animations = PPTX_ANIMATIONS;
   if (format === "pptx") tabs["Slide Show"] = slideShow;
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).

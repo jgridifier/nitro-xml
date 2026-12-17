@@ -432,6 +432,8 @@ mod tests {
                 hide_master_shapes: None,
                 transition: None,
                 transition_dirty: false,
+                animations: Vec::new(),
+                animations_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

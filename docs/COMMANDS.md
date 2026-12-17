@@ -10,6 +10,15 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 
 | id | label | args | allowed in read-only |
 | --- | --- | --- | --- |
+| animations.add | Add Animation | — | no |
+| animations.delay | Animation Delay | — | no |
+| animations.duration | Animation Duration | — | no |
+| animations.effect | Animation Styles | — | no |
+| animations.move-earlier | Move Earlier | — | no |
+| animations.move-later | Move Later | — | no |
+| animations.options | Animation Effect Options | — | no |
+| animations.remove | Remove Animation | — | no |
+| animations.start | Animation Start | — | no |
 | arrange.align-bottom | Align Bottom | — | no |
 | arrange.align-center | Align Center | — | no |
 | arrange.align-left | Align Left | — | no |

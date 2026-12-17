@@ -598,7 +598,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const heads = new Map();
       try {
         for (const [name, first, count] of JSON.parse(ch()?.querySelector("[data-psections]")?.dataset.psections || "[]")) if (count) heads.set(first, name);
-      } catch {}
+      } catch (e) {
+        // The engine wrote the list; one that does not parse is a bug to report, and the rail draws without headers.
+        o.el._emitError && o.el._emitError(e);
+      }
       // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
       [...pane.children].forEach((b, i) => {
         const hidden = hid.includes(String(i));

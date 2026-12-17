@@ -32,6 +32,8 @@ const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
 const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 });
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
+/** Insert > Symbols (#1434): the Symbol dialog (ribbon/symbol-dialog.js) puts the picked character at the caret. */
+const SYMBOLS = { g: "Symbols", big: [{ i: "symbol", l: "Symbol", t: "Symbol: insert a character that is not on the keyboard", dlg: "symbol" }] };
 /**
  * The Shapes button (Home > Drawing, Insert > Illustrations). Its gallery is the engine's own list of the presets the
  * renderer draws, grouped like PowerPoint's (`pptx-shape-gallery`, shape-gallery.js), so the entries are not listed here;
@@ -1557,6 +1559,7 @@ export function tabsFor(format, unit, edit) {
                   { c: "insert.header-footer", dlg: "headerfooter", i: "headerFooter", l: "Header & Footer", t: "Header & Footer: date, slide number and footer on this slide or all slides" },
                 ],
               },
+              SYMBOLS,
             ],
           }
         : format === "docx" && edit
@@ -1583,6 +1586,7 @@ export function tabsFor(format, unit, edit) {
                   g: "Pictures",
                   big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
                 },
+                SYMBOLS,
               ],
               Layout: [
                 {

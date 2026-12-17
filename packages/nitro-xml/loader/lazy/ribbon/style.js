@@ -81,6 +81,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .ic{display:grid;place-items:center;aspect-ratio:1;padding:6px;background:var(--nx-surface-1,var(--bg));border:1px solid var(--bd);border-radius:var(--r);cursor:pointer}
 .ic img{width:100%;height:100%}
 .ic-grid .ic{background:#fff}
+.ic-grid .sym{background:var(--nx-surface-1,var(--bg));color:inherit;font-size:1.25rem;line-height:1}
 .ic[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
 .cd-grid{display:grid;gap:1px;max-height:min(50vh,20rem);overflow:auto;background:var(--bd);border:1px solid var(--bd)}
 .cfd .cd-grid input{width:100%;min-width:0;padding:4px 6px;border:0;border-radius:0;background:var(--nx-surface-1,var(--bg));color:inherit}

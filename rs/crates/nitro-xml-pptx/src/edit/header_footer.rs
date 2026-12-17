@@ -26,6 +26,104 @@ pub struct HeaderFooter {
     pub footer: Option<String>,
 }
 
+/// What Header & Footer > Apply to All turned on, for the slide masters' `p:hf` (#1428): PowerPoint's New Slide reads
+/// it, so a slide added there after a save shows what the rest of the deck shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MasterHeaderFooter {
+    pub date: bool,
+    pub footer: bool,
+    pub slide_number: bool,
+}
+
+impl MasterHeaderFooter {
+    /// What `hf` turns on.
+    pub fn of(hf: &HeaderFooter) -> Self {
+        Self {
+            date: hf.date.is_some(),
+            footer: hf.footer.is_some(),
+            slide_number: hf.slide_number,
+        }
+    }
+}
+
+/// The start of the first `<{prefix}{local}` element at or after `from`, and the end of the element.
+fn element(xml: &str, prefix: &str, local: &str, from: usize) -> Option<(usize, usize)> {
+    let open = format!("<{prefix}{local}");
+    let mut at = from;
+    let start = loop {
+        let i = at + xml[at..].find(&open)?;
+        match xml[i + open.len()..].chars().next() {
+            Some(c) if c == '>' || c == '/' || c.is_whitespace() => break i,
+            _ => at = i + open.len(),
+        }
+    };
+    let tag_end = start + xml[start..].find('>')? + 1;
+    if xml[..tag_end].ends_with("/>") {
+        return Some((start, tag_end));
+    }
+    let close = format!("</{prefix}{local}>");
+    Some((start, tag_end + xml[tag_end..].find(&close)? + close.len()))
+}
+
+/// A slide master part with its `p:hf` set to `hf`. The header flag (`hdr`, which only notes and handouts use) stays as
+/// the part has it; an `hf` the part lacks goes where the schema puts it, before `p:txStyles` / `p:extLst`.
+pub fn write_master_hf(xml: &str, hf: MasterHeaderFooter) -> String {
+    let Some(root) = xml
+        .match_indices('<')
+        .map(|(i, _)| i)
+        .find(|&i| !matches!(xml[i + 1..].chars().next(), Some('?' | '!')))
+    else {
+        return xml.to_owned();
+    };
+    let name_end = root
+        + 1
+        + xml[root + 1..]
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .unwrap_or(0);
+    let name = &xml[root + 1..name_end];
+    let prefix = name
+        .rsplit_once(':')
+        .map(|(p, _)| format!("{p}:"))
+        .unwrap_or_default();
+    let Some(body) = xml[root..].find('>').map(|i| root + i + 1) else {
+        return xml.to_owned();
+    };
+    let old = element(xml, &prefix, "hf", body);
+    let hdr = old.and_then(|(s, e)| {
+        let tag = &xml[s..e];
+        let at = tag.find(" hdr=")? + 6;
+        let q = tag[at - 1..].chars().next()?;
+        let end = at + tag[at..].find(q)?;
+        Some(tag[at..end].to_owned())
+    });
+    let mut new = format!("<{prefix}hf");
+    if !hf.slide_number {
+        new.push_str(r#" sldNum="0""#);
+    }
+    if let Some(h) = hdr {
+        new.push_str(&format!(r#" hdr="{h}""#));
+    }
+    if !hf.footer {
+        new.push_str(r#" ftr="0""#);
+    }
+    if !hf.date {
+        new.push_str(r#" dt="0""#);
+    }
+    new.push_str("/>");
+    let (start, end) = match old {
+        Some(span) => span,
+        None => {
+            let at = element(xml, &prefix, "txStyles", body)
+                .or_else(|| element(xml, &prefix, "extLst", body))
+                .map(|(s, _)| s)
+                .or_else(|| xml.rfind(&format!("</{name}>")))
+                .unwrap_or(xml.len());
+            (at, at)
+        }
+    };
+    format!("{}{new}{}", &xml[..start], &xml[end..])
+}
+
 /// What a slide shows now: the state the dialog opens with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderFooterState {
@@ -232,13 +330,41 @@ impl PptxHost {
 
 #[cfg(test)]
 mod tests {
+    use super::{write_master_hf, MasterHeaderFooter};
     use crate::editor::PptxEditor;
     use serde_json::json;
+
+    // Catches: the master's p:hf rewritten in the wrong place (PowerPoint repairs a master whose hf comes after
+    // txStyles), the header flag lost, or every flag written as on/off the wrong way round.
+    #[test]
+    fn catches_master_hf_in_the_wrong_place_or_sense() {
+        let on = MasterHeaderFooter {
+            date: false,
+            footer: true,
+            slide_number: true,
+        };
+        let had = r#"<?xml version="1.0"?><p:sldMaster xmlns:p="x"><p:cSld/><p:clrMap/><p:hf sldNum="0" hdr="0" ftr="0" dt="0"/><p:txStyles/></p:sldMaster>"#;
+        assert_eq!(
+            write_master_hf(had, on),
+            r#"<?xml version="1.0"?><p:sldMaster xmlns:p="x"><p:cSld/><p:clrMap/><p:hf hdr="0" dt="0"/><p:txStyles/></p:sldMaster>"#
+        );
+        let none = r#"<p:sldMaster xmlns:p="x"><p:cSld/><p:clrMap/><p:timing/><p:txStyles><p:hfX/></p:txStyles></p:sldMaster>"#;
+        assert_eq!(
+            write_master_hf(none, MasterHeaderFooter::default()),
+            r#"<p:sldMaster xmlns:p="x"><p:cSld/><p:clrMap/><p:timing/><p:hf sldNum="0" ftr="0" dt="0"/><p:txStyles><p:hfX/></p:txStyles></p:sldMaster>"#
+        );
+        let bare = r#"<sldMaster><cSld/><extLst/></sldMaster>"#;
+        assert_eq!(
+            write_master_hf(bare, on),
+            r#"<sldMaster><cSld/><hf dt="0"/><extLst/></sldMaster>"#
+        );
+    }
 
     const DECK: &[u8] = include_bytes!("../../../../../fixtures/agent-generated/python-pptx.pptx");
 
     // Catches: New Slide after Header & Footer > Apply to All coming up without the slide number and footer every
-    // other slide shows (PowerPoint's new slides follow the deck), and a deck with no footers gaining any.
+    // other slide shows (PowerPoint's new slides follow the deck), the save not telling the master so PowerPoint's own New
+    // Slide forgets them, and a deck with no footers gaining any.
     #[test]
     fn catches_new_slide_without_the_decks_footer() {
         let mut ed = PptxEditor::open(DECK).expect("open");
@@ -265,6 +391,20 @@ mod tests {
             .expect("new slide");
         let got = ed.session.host.header_footer_state(1).expect("state");
         assert_eq!(got, want);
+        // The save tells the master, so PowerPoint's New Slide follows the deck too: slide number and footer on,
+        // date off.
+        let saved = ed.save().expect("save");
+        let mut pkg = nitro_xml_opc::opc::Package::open(&saved).expect("reopen");
+        let master = pkg
+            .text("ppt/slideMasters/slideMaster1.xml")
+            .expect("read")
+            .expect("master")
+            .to_owned();
+        let hf = master
+            .find("<p:hf")
+            .map(|i| &master[i..i + master[i..].find('>').unwrap() + 1]);
+        assert_eq!(hf, Some(r#"<p:hf dt="0"/>"#), "master hf");
+        assert!(master.find("<p:hf").unwrap() < master.find("<p:txStyles").unwrap());
         // One undo takes the slide away, footers and all.
         ed.dispatch_command("edit.undo", &json!(null))
             .expect("undo");

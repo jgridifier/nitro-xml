@@ -707,6 +707,10 @@ pub struct PptxHost {
     /// themes with it. Part of an undo snapshot; omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_variant: Option<super::theme_variant::ThemeVariant>,
+    /// Header & Footer > Apply to All since open (#1428): the save sets every slide master's `p:hf` to it. Part of
+    /// an undo snapshot; omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_hf: Option<super::header_footer::MasterHeaderFooter>,
     /// The deck's sections in order (#1433); empty when it has none. Part of an undo snapshot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<super::sections::DeckSection>,
@@ -824,6 +828,7 @@ impl PptxHost {
             opened_emu: pres.slide_size_emu(),
             page: None,
             theme_variant: None,
+            master_hf: None,
             sections,
             sections_dirty: false,
             orig_show_setup: pres.show_setup(),
@@ -841,6 +846,7 @@ impl PptxHost {
             || self.slides.iter().any(|s| s.layout_target.is_some())
             || self.page.is_some()
             || self.theme_variant.is_some()
+            || self.master_hf.is_some()
             || self.slides.iter().any(|s| s.comments_dirty)
             || self.show_setup_changed()
     }

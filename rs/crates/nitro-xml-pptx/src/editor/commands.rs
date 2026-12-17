@@ -597,6 +597,102 @@ pub fn step_shape_font_px(current_px: Option<f64>, grow: bool) -> f64 {
 const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
 
+/// Shape Effects > Shadow, Shape Fill > Transparency and Shape Styles (#1285): planned shape by shape, one undo step.
+const EFFECT_COMMANDS: &[&str] = &["format.shadow", "format.transparency", "format.shape-style"];
+
+/// The rows of the Shape Styles gallery, top to bottom.
+pub const SHAPE_STYLE_ROWS: &[&str] = &[
+    "outline",
+    "fill",
+    "light-outline",
+    "subtle",
+    "moderate",
+    "intense",
+];
+
+/// One Shape Styles cell: the theme colours (as `edit::color` encodes them) and the shadow it gives a shape.
+struct ShapeStyle {
+    fill: String,
+    line: Option<String>,
+    text: (&'static str, Option<u64>, Option<u64>),
+    shadow: &'static str,
+}
+
+impl ShapeStyle {
+    /// `<row>:<colour>`: a row of [`SHAPE_STYLE_ROWS`] and `dark` (Black, Dark 1) or `accent1` to `accent6`.
+    fn parse(value: &str) -> Option<Self> {
+        let (row, col) = value.split_once(':')?;
+        let main: &'static str = match col {
+            "dark" | "tx1" => "tx1",
+            "accent1" => "accent1",
+            "accent2" => "accent2",
+            "accent3" => "accent3",
+            "accent4" => "accent4",
+            "accent5" => "accent5",
+            "accent6" => "accent6",
+            _ => return None,
+        };
+        let c = |m: Option<u64>, o: Option<u64>| color::encode_scheme(main, m, o);
+        let light = color::encode_scheme("bg1", None, None);
+        Some(match row {
+            "outline" => Self {
+                fill: light,
+                line: Some(c(None, None)),
+                text: ("tx1", None, None),
+                shadow: "none",
+            },
+            "fill" => Self {
+                fill: c(None, None),
+                line: Some(c(Some(50_000), None)),
+                text: ("bg1", None, None),
+                shadow: "none",
+            },
+            "light-outline" => Self {
+                fill: c(None, None),
+                line: Some(light),
+                text: ("bg1", None, None),
+                shadow: "none",
+            },
+            "subtle" => Self {
+                fill: c(Some(20_000), Some(80_000)),
+                line: Some(c(None, None)),
+                text: (main, Some(75_000), None),
+                shadow: "none",
+            },
+            "moderate" => Self {
+                fill: c(None, None),
+                line: None,
+                text: ("bg1", None, None),
+                shadow: "outer-bottom",
+            },
+            "intense" => Self {
+                fill: c(Some(75_000), None),
+                line: None,
+                text: ("bg1", None, None),
+                shadow: "outer-bottom-right",
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// The value of an effect command: `value` (the ribbon's `id=value`) or the named key.
+fn effect_value(id: &str, args: &Value, key: &str) -> Result<String, EditError> {
+    args.get(key)
+        .or_else(|| args.get("value"))
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            EditError::refused(
+                "effect_value_missing",
+                format!("{id} needs a {key} (or value)"),
+            )
+        })
+}
+
 /// The commands that act on the selected shapes. With nothing selected they are refused (never aimed at the slide's
 /// first shape), and the ribbon disables them.
 pub const SELECTION_COMMANDS: &[&str] = &[
@@ -630,6 +726,9 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "home.shape-fill",
     "home.shape-outline",
     "home.shape-dash",
+    "format.shadow",
+    "format.transparency",
+    "format.shape-style",
     "home.duplicate",
     "home.delete",
     "home.bring-forward",
@@ -948,6 +1047,8 @@ enum Needs {
     Arrows,
     /// A frame that can turn and flip.
     Frame,
+    /// Shape Effects > Shadow: a shape, text box, line or picture.
+    Shadow,
     Anything,
 }
 
@@ -962,6 +1063,7 @@ impl Needs {
                 "{id}: arrowheads apply to lines and connectors, and what is selected is not one."
             ),
             Self::Frame => format!("{id}: none of the selected shapes can be rotated or flipped."),
+            Self::Shadow => format!("{id}: none of the selected shapes can take a shadow."),
             Self::Anything => format!("{id}: none of the selected shapes can take it."),
         }
     }
@@ -979,7 +1081,8 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "format.autofit"
         | "format.wrap-text"
         | "format.text-margins" => Needs::Text,
-        "home.shape-fill" => Needs::Fill,
+        "home.shape-fill" | "format.transparency" | "format.shape-style" => Needs::Fill,
+        "format.shadow" => Needs::Shadow,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
                 color::SHAPE_DASH
@@ -1015,6 +1118,10 @@ fn supports(el: &EditableElement, needs: Needs) -> bool {
         Needs::Text | Needs::Fill => matches!(el.type_.as_str(), "text" | "shape") && !line,
         Needs::Outline => matches!(el.type_.as_str(), "text" | "shape" | "connector"),
         Needs::Arrows => el.type_ == "connector" || line,
+        Needs::Shadow => matches!(
+            el.type_.as_str(),
+            "text" | "shape" | "connector" | "picture"
+        ),
         Needs::Frame => !matches!(
             el.type_.as_str(),
             "table" | "chart" | "smartArt" | "ole" | "contentPart"
@@ -1159,6 +1266,11 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
+    // Shape Effects > Shadow, Shape Fill > Transparency and the Shape Styles gallery (#1285): every selected shape
+    // that can take them, one undo step.
+    pptx_cmd!("format.shadow", "Shadow", None, true),
+    pptx_cmd!("format.transparency", "Fill Transparency", None, true),
+    pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("home.shape-dash", "Dashed Outline", None, true),
     pptx_cmd!("home.layout", "Layout", None, true),
     pptx_cmd!("home.duplicate", "Duplicate", Some("Ctrl+D"), true),
@@ -1468,6 +1580,15 @@ impl PptxCommandSurface {
         // Shape Format > Size acts on every selected shape that can be sized, as one undo step.
         if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
             return crate::editor::format::dispatch_format(id, args, selection, session);
+        }
+
+        // Shadow, Transparency and Shape Styles go to every selected shape that can take them, one shape or many.
+        if EFFECT_COMMANDS.contains(&id) {
+            if let Some(needs) = needs_of(id, args)? {
+                let targets = command_targets(session, selection, id, needs)?;
+                let ops = Self::plan_each(id, args, &targets, selection.slide_index, session)?;
+                return self.run_ops(id, &ops, session);
+            }
         }
 
         // A format held for the next typed text goes with any command that is neither a character nor a paragraph
@@ -3380,6 +3501,87 @@ impl PptxCommandSurface {
                     }
                     ops.push(("setShapeLine", patch));
                 }
+            }
+            "format.shadow" => {
+                let name = effect_value(id, args, "preset")?;
+                if name != "none" && crate::edit::effects::shadow_preset(&name).is_none() {
+                    return Err(EditError::refused(
+                        "shadow_unknown",
+                        format!("{id}: no shadow called {name}"),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["shadow"] = json!(name);
+                    ops.push(("setShapeEffects", patch));
+                }
+            }
+            "format.transparency" => {
+                let raw = effect_value(id, args, "percent")?;
+                let pct = raw
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))
+                    .ok_or_else(|| {
+                        EditError::refused(
+                            "transparency_out_of_range",
+                            format!("{id}: transparency is 0 to 100 percent, not {raw}"),
+                        )
+                    })?;
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["fillTransparency"] = json!(pct.round() as u64);
+                    ops.push(("setShapeEffects", patch));
+                }
+            }
+            "format.shape-style" => {
+                let raw = effect_value(id, args, "style")?;
+                let style = ShapeStyle::parse(&raw).ok_or_else(|| {
+                    EditError::refused(
+                        "shape_style_unknown",
+                        format!(
+                            "{id}: a style is <row>:<colour>, row one of {} and colour dark or accent1 to accent6, not {raw}",
+                            SHAPE_STYLE_ROWS.join(", ")
+                        ),
+                    )
+                })?;
+                for el in &els {
+                    let mut fill = at(el);
+                    fill["fillMode"] = json!("solid");
+                    fill["fillColor"] = json!(style.fill);
+                    ops.push(("setShapeFill", fill));
+                    let mut line = at(el);
+                    match &style.line {
+                        Some(c) => {
+                            line["strokeColor"] = json!(c);
+                            line["strokeWidth"] = json!(4.0 / 3.0);
+                            line["strokeDash"] = json!("solid");
+                        }
+                        None => line["strokeColor"] = json!(color::NO_LINE),
+                    }
+                    ops.push(("setShapeLine", line));
+                    let mut fx = at(el);
+                    fx["shadow"] = json!(style.shadow);
+                    fx["fillTransparency"] = json!(0);
+                    ops.push(("setShapeEffects", fx));
+                }
+                let (name, lum_mod, lum_off) = style.text;
+                let mut text = json!({ "scheme": name });
+                if let Some(m) = lum_mod {
+                    text["lumMod"] = json!(m);
+                }
+                if let Some(o) = lum_off {
+                    text["lumOff"] = json!(o);
+                }
+                ops.extend(Self::plan_each(
+                    "home.font-color",
+                    &text,
+                    targets,
+                    slide,
+                    session,
+                )?);
             }
             other => {
                 return Err(EditError::Other {
@@ -5992,6 +6194,7 @@ fn unused_id(session: &EditSession<PptxHost, EditHistory>, slide: u32, prefix: &
 fn kind_for_op(id: &str) -> ChangeKind {
     match id {
         "setShapeFill"
+        | "setShapeEffects"
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeRangeStyle"

@@ -931,6 +931,32 @@ mod tests {
     }
 
     #[test]
+    fn catches_shape_effects_from_the_ribbon_not_painted_on_the_live_slide() {
+        // Catches: Shape Styles, Shadow or Transparency from the ribbon (`format.shape-style=<row>:<colour>` and the
+        // rest) not reaching the engine, or the live slide not showing the shadow and the see-through fill until the
+        // deck is saved and reopened (#1285).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        h.shell_action("cmd", "format.shape-style=fill:accent2")
+            .expect("style");
+        h.shell_action("cmd", "format.shadow=outer-bottom-right")
+            .expect("shadow");
+        h.shell_action("cmd", "format.transparency=50")
+            .expect("transparency");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let slide = pptx.pres.slide(active).expect("slide");
+        // The painted deck names shapes by part and order: the new shape is the last one.
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(el.box_shadow.is_some(), "no shadow painted");
+        let fill = el.fill_color.as_deref().unwrap_or_default();
+        assert!(
+            fill.starts_with("rgba(") && fill.contains("0.5"),
+            "fill {fill}"
+        );
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");

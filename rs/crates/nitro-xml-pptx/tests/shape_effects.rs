@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: MIT
+//! Shape Effects > Shadow, Shape Fill > Transparency and the Shape Styles gallery (#1285): saved the way PowerPoint
+//! writes them, on every selected shape, as one undo step.
+use nitro_xml_opc::opc::Package;
+use nitro_xml_pptx::editor::PptxEditor;
+use serde_json::{json, Value};
+
+const PLAIN: &[u8] = include_bytes!("../../../../demo/samples/deck.pptx");
+
+fn run(ed: &mut PptxEditor, id: &str, args: Value) {
+    ed.dispatch_command(id, &args)
+        .unwrap_or_else(|e| panic!("{id}: {e}"));
+}
+
+fn slide1(ed: &mut PptxEditor) -> String {
+    let saved = ed.save().expect("save");
+    let mut pkg = Package::open(&saved).expect("package");
+    pkg.text("ppt/slides/slide1.xml")
+        .expect("read")
+        .expect("slide1")
+        .to_owned()
+}
+
+/// The last two `p:sp` of the slide: the two rectangles the test added.
+fn added(xml: &str) -> [&str; 2] {
+    let mut all: Vec<&str> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = xml[from..].find("<p:sp>") {
+        let start = from + at;
+        let end = start + xml[start..].find("</p:sp>").expect("sp end");
+        all.push(&xml[start..end]);
+        from = end;
+    }
+    assert!(all.len() >= 2, "{xml}");
+    [all[all.len() - 2], all[all.len() - 1]]
+}
+
+/// Two new rectangles, both selected.
+fn two_shapes() -> PptxEditor {
+    let mut ed = PptxEditor::open(PLAIN).expect("open");
+    for id in ["fx-a", "fx-b"] {
+        run(
+            &mut ed,
+            "insert.shape",
+            json!({ "id": id, "shapeType": "rect" }),
+        );
+    }
+    ed.select_elements(["fx-a".to_owned(), "fx-b".to_owned()]);
+    ed
+}
+
+#[test]
+fn catches_shadow_preset_not_saved_on_every_selected_shape_or_not_one_undo() {
+    // Catches: Shadow landing on the first selected shape only, saved outside `a:effectLst` or after `a:ln` out of
+    // schema order, the Offset: Bottom Right numbers differing from PowerPoint's, or the change taking two undos.
+    let mut ed = two_shapes();
+    run(
+        &mut ed,
+        "format.shadow",
+        json!({ "value": "outer-bottom-right" }),
+    );
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        let lst = &shape[shape.find("<a:effectLst>").expect("effectLst")..];
+        assert!(
+            lst.starts_with(
+                r#"<a:effectLst><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl" rotWithShape="0"><a:prstClr val="black"><a:alpha val="40000"/></a:prstClr></a:outerShdw></a:effectLst>"#
+            ),
+            "{shape}"
+        );
+        let sp_pr = &shape[shape.find("<p:spPr").unwrap()..shape.find("</p:spPr>").unwrap()];
+        if let Some(ln) = sp_pr.find("<a:ln") {
+            assert!(ln < sp_pr.find("<a:effectLst>").unwrap(), "{sp_pr}");
+        }
+    }
+    run(&mut ed, "edit.undo", Value::Null);
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(!shape.contains("outerShdw"), "{xml}");
+    }
+}
+
+#[test]
+fn catches_no_shadow_leaving_the_style_shadow() {
+    // Catches: Shadow > No Shadow writing nothing (so a shadow the theme style gives stays), an inner shadow saved as
+    // an outer one or next to the old outer one, or an unknown preset accepted.
+    let mut ed = two_shapes();
+    run(&mut ed, "format.shadow", json!({ "value": "none" }));
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(
+            shape.contains("<a:effectLst/>") || shape.contains("<a:effectLst></a:effectLst>"),
+            "{shape}"
+        );
+    }
+    run(&mut ed, "format.shadow", json!({ "value": "inner-center" }));
+    let xml = slide1(&mut ed);
+    let shape = added(&xml)[0];
+    assert!(
+        shape.contains(r#"<a:innerShdw blurRad="114300" dist="0" dir="0">"#),
+        "{shape}"
+    );
+    assert!(!shape.contains("outerShdw"), "{shape}");
+    let err = ed
+        .dispatch_command("format.shadow", &json!({ "value": "sideways" }))
+        .expect_err("unknown preset");
+    assert!(err.to_string().contains("shadow_unknown"), "{err}");
+}
+
+#[test]
+fn catches_fill_transparency_not_saved_as_alpha_on_the_fill_colour() {
+    // Catches: Transparency 40% not written as `a:alpha val="60000"` on the solid fill's colour, a shape filled by
+    // its theme style left opaque (no solid fill to carry the alpha), 0% leaving an alpha behind, or 140% accepted.
+    let mut ed = two_shapes();
+    run(&mut ed, "format.transparency", json!({ "value": "25" }));
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        let fill = &shape[shape
+            .find("<a:solidFill>")
+            .unwrap_or_else(|| panic!("style fill made solid: {shape}"))..];
+        assert!(fill.contains(r#"<a:alpha val="75000"/>"#), "{shape}");
+    }
+    run(&mut ed, "home.shape-fill", json!({ "color": "00B050" }));
+    run(&mut ed, "format.transparency", json!({ "value": "40" }));
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(
+            shape.contains(r#"<a:solidFill><a:srgbClr val="00B050"><a:alpha val="60000"/></a:srgbClr></a:solidFill>"#),
+            "{shape}"
+        );
+    }
+    run(&mut ed, "format.transparency", json!({ "value": 0 }));
+    let xml = slide1(&mut ed);
+    assert!(!added(&xml)[0].contains("<a:alpha"), "{xml}");
+    let err = ed
+        .dispatch_command("format.transparency", &json!({ "value": "140" }))
+        .expect_err("out of range");
+    assert!(
+        err.to_string().contains("transparency_out_of_range"),
+        "{err}"
+    );
+}
+
+#[test]
+fn catches_shape_style_not_setting_fill_outline_text_and_shadow_together() {
+    // Catches: a Shape Styles pick that sets the fill but not the outline, text colour or shadow, flattens the theme
+    // colour to RGB (so a theme change no longer follows), or takes more than one undo.
+    let mut ed = two_shapes();
+    run(
+        &mut ed,
+        "format.shape-style",
+        json!({ "value": "intense:accent2" }),
+    );
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(
+            shape.contains(r#"<a:solidFill><a:schemeClr val="accent2"><a:lumMod val="75000"/></a:schemeClr></a:solidFill>"#),
+            "{shape}"
+        );
+        assert!(
+            shape.contains("<a:ln><a:noFill/></a:ln>") || shape.contains("<a:noFill/></a:ln>"),
+            "{shape}"
+        );
+        assert!(
+            shape.contains(r#"<a:outerShdw blurRad="50800" dist="38100" dir="2700000""#),
+            "{shape}"
+        );
+    }
+    run(
+        &mut ed,
+        "format.shape-style",
+        json!({ "value": "outline:dark" }),
+    );
+    let xml = slide1(&mut ed);
+    let shape = added(&xml)[0];
+    assert!(
+        shape.contains(r#"<a:schemeClr val="bg1"/></a:solidFill>"#),
+        "{shape}"
+    );
+    assert!(shape.contains(r#"<a:schemeClr val="tx1"/>"#), "{shape}");
+    assert!(!shape.contains("outerShdw"), "{shape}");
+    run(&mut ed, "edit.undo", Value::Null);
+    let xml = slide1(&mut ed);
+    assert!(
+        added(&xml)[0].contains(r#"<a:schemeClr val="accent2"><a:lumMod val="75000"/>"#),
+        "{xml}"
+    );
+    let err = ed
+        .dispatch_command("format.shape-style", &json!({ "value": "loud:accent9" }))
+        .expect_err("bad style");
+    assert!(err.to_string().contains("shape_style_unknown"), "{err}");
+}

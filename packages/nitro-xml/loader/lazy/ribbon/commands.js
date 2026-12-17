@@ -1403,12 +1403,84 @@ const PPTX_CHART_DESIGN = [
   { g: "Type", big: [menu("chart", "Change Chart Type", SLIDE_CHART_TYPES.map(([k, l]) => it("chart.type=" + k, "chart", l, `Change to a ${l.toLowerCase()} chart`)), "Change Chart Type")] },
   { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
 ];
+/**
+ * Shape Format > Shape Styles (#1285): PowerPoint's Theme Styles gallery, six rows by seven theme colours. A pick sets
+ * fill, outline, text colour and shadow in theme colours (so they follow a theme change), one undo step. `ss` is the
+ * cell's look with the Office theme: fill, outline, text, shadow.
+ */
+const SHAPE_STYLE_COLOURS = [["dark", "Black, Dark 1"], ...[1, 2, 3, 4, 5, 6].map((n) => [`accent${n}`, `Accent ${n}`])];
+const shade = (hex, s) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - s)).toString(16).padStart(2, "0")).join("");
+const SHAPE_STYLE_ROWS = [
+  ["outline", "Colored Outline", (c) => ["#FFFFFF", c, "#000000", 0]],
+  ["fill", "Colored Fill", (c) => [c, shade(c, 0.5), "#FFFFFF", 0]],
+  ["light-outline", "Light 1 Outline, Colored Fill", (c) => [c, "#FFFFFF", "#FFFFFF", 0]],
+  ["subtle", "Subtle Effect", (c) => [tint(c, 0.8), c, shade(c, 0.25), 0]],
+  ["moderate", "Moderate Effect", (c) => [c, "transparent", "#FFFFFF", 1]],
+  ["intense", "Intense Effect", (c) => [shade(c, 0.25), "transparent", "#FFFFFF", 1]],
+];
+const SHAPE_STYLES = SHAPE_STYLE_ROWS.flatMap(([row, rl, look]) =>
+  SHAPE_STYLE_COLOURS.map(([col, cl], n) =>
+    it(`format.shape-style=${row}:${col}`, "fill", `${rl} - ${cl}`, `Shape style: ${rl} - ${cl}`, { grp: row, ss: look(TABLE_ACCENTS[n]) }),
+  ),
+);
+/** Shape Effects > Shadow (#1285): No Shadow, then PowerPoint's Outer and Inner presets. */
+const SHADOW_PRESETS = [
+  ["none", "No Shadow", ""],
+  ...[
+    ["bottom-right", "Bottom Right"],
+    ["bottom", "Bottom"],
+    ["bottom-left", "Bottom Left"],
+    ["right", "Right"],
+    ["center", "Center"],
+    ["left", "Left"],
+    ["top-right", "Top Right"],
+    ["top", "Top"],
+    ["top-left", "Top Left"],
+  ].map(([v, l]) => [`outer-${v}`, `Offset: ${l}`, "outer"]),
+  ...[
+    ["top-left", "Top Left"],
+    ["top", "Top"],
+    ["top-right", "Top Right"],
+    ["left", "Left"],
+    ["center", "Center"],
+    ["right", "Right"],
+    ["bottom-left", "Bottom Left"],
+    ["bottom", "Bottom"],
+    ["bottom-right", "Bottom Right"],
+  ].map(([v, l]) => [`inner-${v}`, `Inside: ${l}`, "inner"]),
+].map(([v, l, grp]) => it(`format.shadow=${v}`, "shadow", l, `Shadow: ${l}`, grp ? { grp } : {}));
+/** Shape Fill > Transparency (#1285): how much of what is behind shows through the selected shapes' solid fill. */
+const FILL_TRANSPARENCY = [0, 15, 25, 50, 75].map((p) => it(`format.transparency=${p}`, "fill", `${p}%`, `Fill transparency: ${p}%`));
+const SHAPE_STYLES_GROUP = {
+  g: "Shape Styles",
+  big: [{ ...menu("shapeStyle", "Shape Styles", SHAPE_STYLES, "Shape Styles: fill, outline, text colour and shadow in theme colours"), tid: "format-shape-styles" }],
+  rows: [
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
+    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
+    [
+      {
+        ...menu(
+          "shadow",
+          "Shape Effects",
+          [
+            { ...menu("shadow", "Shadow", SHADOW_PRESETS, "Shadow"), tid: "format-shadow" },
+            { ...menu("fill", "Transparency", FILL_TRANSPARENCY, "Fill transparency"), tid: "format-transparency" },
+          ],
+          "Shape Effects: shadow and fill transparency",
+        ),
+        tid: "format-shape-effects",
+        lbl: 1,
+      },
+    ],
+  ],
+};
 const PPTX_SHAPE_FORMAT = [
   {
     // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
     g: "Insert Shapes",
     big: [{ ...menu("shape", "Change Shape", [], "Change Shape: give the selected shapes another shape, keeping their text and formatting"), c: "format.change-shape", shg: 1, chg: 1, tid: "change-shape" }],
   },
+  SHAPE_STYLES_GROUP,
   {
     g: "Arrange",
     big: [

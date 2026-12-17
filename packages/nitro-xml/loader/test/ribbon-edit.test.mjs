@@ -167,6 +167,10 @@ describe("Office ribbon manifests", () => {
       "tablelayout.margins",
       // Insert > Media (#1434): the Video and Audio pickers send insert.media.
       "insert.media",
+      // Shape Format > Shape Styles, Shape Effects > Shadow and Transparency (#1285).
+      "format.shape-style",
+      "format.shadow",
+      "format.transparency",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

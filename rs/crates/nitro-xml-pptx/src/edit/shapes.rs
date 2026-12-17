@@ -1345,6 +1345,26 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         }),
     );
     registry.register(
+        Command::stub("setShapeEffects", "setShapeEffects").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let shadow = args.get("shadow").and_then(|v| v.as_str());
+            let transparency = args
+                .get("fillTransparency")
+                .and_then(|v| v.as_u64())
+                .map(|t| t.min(255) as u8);
+            h.set_shape_effects(
+                slide,
+                arg_id(args),
+                arg_u32_opt(args, "elementIndex"),
+                shadow,
+                transparency,
+            )
+            .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Format, "setShapeEffects"))
+        }),
+    );
+    registry.register(
         Command::stub("setShapeLine", "setShapeLine").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;

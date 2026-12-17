@@ -49,7 +49,10 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | format.height-step | Step Shape Height | — | no |
 | format.lock-aspect | Lock Aspect Ratio | — | no |
 | format.rotation | Shape Rotation | — | no |
+| format.shadow | Shadow | — | no |
+| format.shape-style | Shape Styles | — | no |
 | format.text-margins | Text Box Margins | — | no |
+| format.transparency | Fill Transparency | — | no |
 | format.width | Shape Width | — | no |
 | format.width-step | Step Shape Width | — | no |
 | format.wrap-text | Wrap Text in Shape | — | no |

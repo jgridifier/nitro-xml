@@ -614,6 +614,12 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         );
     }
     apply_line_ends(shape, el.head_end.as_ref(), el.tail_end.as_ref());
+    if let Some(t) = el.fill_transparency {
+        apply_fill_transparency(shape, t);
+    }
+    if let Some(name) = el.shadow.as_deref() {
+        apply_shadow(shape, name);
+    }
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
     // `text` is the loader's summary, where a paragraph break and an `a:br` both read `\n`; the typed text tells them apart.
@@ -1203,6 +1209,117 @@ fn apply_fill(shape: &mut Element, mode: &str, color: Option<&str>) {
         fill
     };
     insert_before_line(sp_pr, node);
+}
+
+/// Shape Fill > Transparency: `a:alpha` on the colour of the shape's solid fill. A shape filled only by its style gets
+/// a solid fill of the style's colour first, so the transparency has a colour to sit on, as PowerPoint does.
+fn apply_fill_transparency(shape: &mut Element, transparency: u8) {
+    let style_colour = child_ref(shape, "style", ns::P)
+        .and_then(|st| child_ref(st, "fillRef", ns::A))
+        .and_then(|r| {
+            r.children.iter().find_map(|c| match c {
+                Node::Element(e) if e.ns.as_deref() == Some(ns::A) => Some(e.clone()),
+                _ => None,
+            })
+        });
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    if child_index(sp_pr, "solidFill", ns::A).is_none() {
+        let has_other = ["noFill", "gradFill", "pattFill", "blipFill", "grpFill"]
+            .iter()
+            .any(|k| child_index(sp_pr, k, ns::A).is_some());
+        let Some(colour) = style_colour.filter(|_| !has_other) else {
+            return;
+        };
+        let mut fill = elem(ns::A, "solidFill");
+        fill.children.push(Node::Element(colour));
+        insert_before_line(sp_pr, fill);
+    }
+    let Some(fill) = child_mut(sp_pr, "solidFill", ns::A) else {
+        return;
+    };
+    let Some(colour) = fill.children.iter_mut().find_map(|c| match c {
+        Node::Element(e) if e.ns.as_deref() == Some(ns::A) => Some(e),
+        _ => None,
+    }) else {
+        return;
+    };
+    remove_children(colour, ns::A, &["alpha"]);
+    if transparency > 0 {
+        let mut alpha = elem(ns::A, "alpha");
+        let opacity = (100 - i64::from(transparency.min(100))) * 1000;
+        set_attr(&mut alpha, "val", &opacity.to_string());
+        colour.children.push(Node::Element(alpha));
+    }
+}
+
+/// Shape Effects > Shadow: replace the shadow in the shape's `a:effectLst` (other effects such as glow stay), or for
+/// `none` leave the list without one. An empty list is kept, since it is what turns off a shadow the style gives.
+fn apply_shadow(shape: &mut Element, name: &str) {
+    let preset = crate::edit::effects::shadow_preset(name);
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    if let Some(at) = child_index(sp_pr, "effectDag", ns::A) {
+        sp_pr.children.remove(at);
+    }
+    if child_index(sp_pr, "effectLst", ns::A).is_none() {
+        let at = sp_pr
+            .children
+            .iter()
+            .position(|c| match c {
+                Node::Element(el) => {
+                    el.ns.as_deref() == Some(ns::A)
+                        && matches!(el.local.as_str(), "scene3d" | "sp3d" | "extLst")
+                }
+                _ => false,
+            })
+            .unwrap_or(sp_pr.children.len());
+        sp_pr
+            .children
+            .insert(at, Node::Element(elem(ns::A, "effectLst")));
+    }
+    let Some(lst) = child_mut(sp_pr, "effectLst", ns::A) else {
+        return;
+    };
+    remove_children(lst, ns::A, &["outerShdw", "innerShdw", "prstShdw"]);
+    let Some(p) = preset else {
+        return;
+    };
+    let mut shdw = elem(ns::A, if p.outer { "outerShdw" } else { "innerShdw" });
+    set_attr(&mut shdw, "blurRad", &p.blur.to_string());
+    set_attr(&mut shdw, "dist", &p.dist.to_string());
+    set_attr(&mut shdw, "dir", &p.dir.to_string());
+    if p.outer {
+        if p.size != 100000 {
+            set_attr(&mut shdw, "sx", &p.size.to_string());
+            set_attr(&mut shdw, "sy", &p.size.to_string());
+        }
+        set_attr(&mut shdw, "algn", p.algn);
+        set_attr(&mut shdw, "rotWithShape", "0");
+    }
+    let mut clr = elem(ns::A, "prstClr");
+    set_attr(&mut clr, "val", "black");
+    let mut alpha = elem(ns::A, "alpha");
+    set_attr(&mut alpha, "val", &p.alpha.to_string());
+    clr.children.push(Node::Element(alpha));
+    shdw.children.push(Node::Element(clr));
+    // CT_EffectList order: blur, fillOverlay, glow, innerShdw, outerShdw, prstShdw, reflection, softEdge.
+    let rank = |local: &str| match local {
+        "blur" => 0,
+        "fillOverlay" => 1,
+        "glow" => 2,
+        "innerShdw" => 3,
+        "outerShdw" => 4,
+        "prstShdw" => 5,
+        "reflection" => 6,
+        "softEdge" => 7,
+        _ => 8,
+    };
+    let mine = rank(&shdw.local);
+    let at = lst
+        .children
+        .iter()
+        .position(|c| matches!(c, Node::Element(e) if rank(&e.local) > mine))
+        .unwrap_or(lst.children.len());
+    lst.children.insert(at, Node::Element(shdw));
 }
 
 /// `a:srgbClr` for a plain hex colour, or `a:schemeClr` with its `a:lumMod` / `a:lumOff` children for a theme colour

@@ -7,6 +7,7 @@ pub mod cell_format;
 pub mod chart;
 pub mod color;
 pub mod comments;
+pub mod effects;
 pub mod find;
 pub mod font_catalog;
 pub mod header_footer;

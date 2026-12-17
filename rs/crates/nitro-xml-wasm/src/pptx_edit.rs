@@ -295,6 +295,9 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "tablelayout.height",
         "tablelayout.width",
         "tablelayout.margins",
+        "format.shadow",
+        "format.transparency",
+        "format.shape-style",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -2593,6 +2596,21 @@ impl PptxState {
             RibbonItem {
                 id: "home.shape-outline",
                 label: "Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.shadow",
+                label: "Shadow",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.transparency",
+                label: "Transparency",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.shape-style",
+                label: "Shape Styles",
                 enabled: true,
             },
             RibbonItem {

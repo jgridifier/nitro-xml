@@ -121,6 +121,7 @@ describe("Office ribbon manifests", () => {
       // Design > Slide Size (#1429): the dialog sends design.slide-size=<json>.
       "design.slide-size",
       // Design > Variants (#1429): the menus send design.colors=<json> / design.fonts=<json>.
+      "design.theme",
       "design.colors",
       "design.fonts",
       // Shape Format > Change Shape (#1430): the shapes gallery sends format.change-shape=<preset>.

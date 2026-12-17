@@ -39,6 +39,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | design.colors | Colors | — | no |
 | design.fonts | Fonts | — | no |
 | design.slide-size | Slide Size | — | no |
+| design.theme | Themes | — | no |
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |

@@ -345,7 +345,7 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
 /// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
 /// (#1429) sends `design.background` (`color`, `gradient`, `data`, `reset`, `hideGraphics`, `applyTo`); Shape Fill >
 /// Picture sends `format.picture-fill` (`data`); Slide Size (#1429) sends
-/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`); Variants sends `design.colors` /
+/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`); Themes sends `design.theme` (`theme`); Variants sends `design.colors` /
 /// `design.fonts` (`scheme`, or custom `colors` / `heading` + `body`). Text that is not an object goes to
 /// the engine as `value`, which refuses it.
 fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
@@ -355,6 +355,7 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
         "design.background",
         "format.picture-fill",
         "design.slide-size",
+        "design.theme",
         "design.colors",
         "design.fonts",
         "insert.chart",
@@ -2967,6 +2968,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "design.theme",
+                label: "Themes",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "design.colors",
                 label: "Colors",
                 enabled: true,
@@ -4435,6 +4441,18 @@ mod tests {
             state
                 .ribbon_html()
                 .contains(r#"data-pthc="Green" data-pthf="Georgia""#),
+            "{}",
+            state.ribbon_html()
+        );
+        // Themes (#1429): one pick sets both, and the chrome names the theme's colour and font sets.
+        state
+            .dispatch_chrome(r#"design.theme={"theme":"Forest"}"#)
+            .expect("theme");
+        state.refresh_view(&original).expect("refresh after theme");
+        assert!(
+            state
+                .ribbon_html()
+                .contains(r#"data-pthc="Green" data-pthf="Gill Sans MT""#),
             "{}",
             state.ribbon_html()
         );

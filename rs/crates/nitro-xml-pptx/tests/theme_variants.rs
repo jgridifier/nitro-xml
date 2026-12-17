@@ -113,3 +113,41 @@ fn catches_unknown_scheme_or_bad_colour_accepted() {
     }
     assert!(ed.session.host.theme_variant.is_none());
 }
+
+#[test]
+fn catches_a_theme_applying_only_half_or_taking_two_undo_steps() {
+    // Catches: Design > Themes setting the colours without the fonts (or the other way round), taking two undo steps,
+    // every built-in theme not naming a real colour and font set, or an unknown theme taken instead of refused.
+    for (name, colors, fonts) in nitro_xml_pptx::edit::theme_variant::BUILTIN_THEMES {
+        assert!(
+            nitro_xml_pptx::edit::theme_variant::builtin_theme(name).is_some(),
+            "{name}: {colors} / {fonts}"
+        );
+    }
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    let before = theme(&ed.save().expect("save"));
+    run(&mut ed, "design.theme", json!({"theme": "ocean"}));
+    let xml = theme(&ed.save().expect("save"));
+    assert!(xml.contains(r#"<a:clrScheme name="Blue">"#), "{xml}");
+    assert!(
+        xml.contains(r#"<a:fontScheme name="Century Gothic">"#),
+        "{xml}"
+    );
+    assert_eq!(
+        Presentation::open(&ed.save().expect("save"))
+            .expect("reopen")
+            .theme_scheme_names(),
+        (Some("Blue"), Some("Century Gothic"))
+    );
+    ed.dispatch_command("edit.undo", &Value::Null)
+        .expect("undo");
+    assert_eq!(
+        theme(&ed.save().expect("save")),
+        before,
+        "one undo puts the deck's own theme back"
+    );
+    assert!(ed
+        .dispatch_command("design.theme", &json!({"theme": "Nope"}))
+        .is_err());
+    assert!(ed.dispatch_command("design.theme", &json!({})).is_err());
+}

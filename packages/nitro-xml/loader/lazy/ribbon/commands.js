@@ -1112,6 +1112,31 @@ const THEME_FONTS_MENU = [
   ),
   it("design.fonts", "font", "Customize Fonts…", "Pick the heading and body fonts", { dlg: "themefonts", tid: "design.fonts-custom" }),
 ];
+/** Design > Themes (#1429): a colour set and a font set applied together; mirrors the engine's BUILTIN_THEMES. */
+const THEMES = [
+  ["Office", "Office", "Office"],
+  ["Office 2013 - 2022", "Office 2013 - 2022", "Office 2013 - 2022"],
+  ["Office 2007 - 2010", "Office 2007 - 2010", "Office 2007 - 2010"],
+  ["Slate", "Grayscale", "Arial"],
+  ["Ocean", "Blue", "Century Gothic"],
+  ["Harbor", "Blue Green", "Tw Cen MT"],
+  ["Forest", "Green", "Gill Sans MT"],
+  ["Meadow", "Green Yellow", "Candara"],
+  ["Sunset", "Orange Red", "Trebuchet MS"],
+  ["Berry", "Red Violet", "Georgia"],
+  ["Dusk", "Violet II", "Corbel"],
+  ["Median", "Median", "Tw Cen MT"],
+  ["Paper", "Paper", "Garamond"],
+  ["Marquee", "Marquee", "Franklin Gothic"],
+  ["Slipstream", "Slipstream", "Verdana"],
+  ["Aspect", "Aspect", "Cambria"],
+];
+const THEMES_MENU = THEMES.map(([name, colors, fonts]) =>
+  it(`design.theme=${JSON.stringify({ theme: name })}`, "fontColor", name, `Theme ${name}: ${colors} colours, ${fonts} fonts`, {
+    cs: (COLOR_SCHEMES.find(([n]) => n === colors) || []).slice(1),
+    tid: `design.theme-${slug(name)}`,
+  }),
+);
 /** A Table Design style item: the engine takes the built-in style by name and the chrome reports the current one (`ptstyle`). */
 const tableStyle = (name, label) => it(`tabledesign.style=${name}`, "table", label || name, `Table style: ${name}`, { chk: "ptstyle", v: name });
 /** PowerPoint's Table Styles gallery, one submenu per family: the plain style (where there is one), then each accent. */
@@ -1761,6 +1786,8 @@ export function tabsFor(format, unit, edit) {
           { c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" },
         ],
       },
+      // Themes (#1429): a colour set and a font set together, for every slide at once.
+      { g: "Themes", big: [{ ...menu("fontColor", "Themes", THEMES_MENU, "Themes: change the colours and fonts of every slide together"), tid: "design.theme" }] },
       // Variants (#1429): the theme's colours and fonts, for every slide at once.
       {
         g: "Variants",

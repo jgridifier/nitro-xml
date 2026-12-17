@@ -1357,6 +1357,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("design.slide-size", "Slide Size", None, true),
+    pptx_cmd!("design.theme", "Themes", None, true),
     pptx_cmd!("design.colors", "Colors", None, true),
     pptx_cmd!("design.fonts", "Fonts", None, true),
     pptx_cmd!("format.change-shape", "Change Shape", None, true),
@@ -2768,6 +2769,7 @@ impl PptxCommandSurface {
             "design.background" => dispatch_background(id, args, selection, session),
             "design.slide-size" => dispatch_slide_size(id, args, session),
             "design.colors" | "design.fonts" => dispatch_theme_variant(id, args, session),
+            "design.theme" => dispatch_theme(id, args, session),
             "format.change-shape" => dispatch_change_shape(id, args, selection, session),
             "transitions.effect"
             | "transitions.options"
@@ -5301,12 +5303,14 @@ fn dispatch_background(
         Some(Value::String(name)) if crate::edit::effects::gradient_preset(name).is_some() => {
             Some(name.clone())
         }
-        Some(other) => return Err(refuse(
-            "gradient_unknown",
-            format!(
+        Some(other) => {
+            return Err(refuse(
+                "gradient_unknown",
+                format!(
                 "{id}: `gradient` names a variation such as light-down or dark-center, not {other}"
             ),
-        )),
+            ))
+        }
     };
     // Picture fill: the image file as base64, stretched over the slide.
     let picture = match obj.get("data") {
@@ -5600,6 +5604,42 @@ fn dispatch_theme_variant(
         };
         next.colors = Some(chosen);
     }
+    if session.host.theme_variant.as_ref() == Some(&next) {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.theme_variant = Some(next.clone());
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Design > Themes (#1429): `theme` (or `value`) names a built-in theme (`edit::theme_variant::BUILTIN_THEMES`); its
+/// colour and font sets go into every master's theme as one undo step. The theme already applied is a no-op.
+fn dispatch_theme(
+    id: &str,
+    args: &Value,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let name = args
+        .get("theme")
+        .or_else(|| args.get("value"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| EditError::refused("theme_args", format!("{id}: give a `theme` name")))?;
+    let (_, colors, fonts) = crate::edit::theme_variant::builtin_theme(name).ok_or_else(|| {
+        EditError::refused(
+            "theme_unknown",
+            format!("{id}: `{name}` is not a built-in theme"),
+        )
+    })?;
+    let mut next = session.host.theme_variant.clone().unwrap_or_default();
+    next.colors = Some(colors);
+    next.fonts = Some(fonts);
     if session.host.theme_variant.as_ref() == Some(&next) {
         return Ok(());
     }

@@ -1457,12 +1457,19 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
-  // Design (#1429): Customize > Format Background. PowerPoint puts it after Insert.
+  // Design (#1429): Customize > Slide Size and Format Background. PowerPoint puts it after Insert.
   if (format === "pptx" && edit)
     tabs.Design = [
       {
         g: "Customize",
-        big: [{ c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" }],
+        big: [
+          menu("fitPage", "Slide Size", [
+            it("design.slide-size", "normalView", "Standard (4:3)", "Standard (4:3): 10 x 7.5 in", { dlg: "slidesize", v: "4:3" }),
+            it("design.slide-size", "fitWidth", "Widescreen (16:9)", "Widescreen (16:9): 13.333 x 7.5 in", { dlg: "slidesize", v: "16:9" }),
+            it("design.slide-size", "fitPage", "Custom Slide Size…", "Set a custom width and height", { dlg: "slidesize" }),
+          ], "Slide Size: change the size of every slide, scaling the content to fit"),
+          { c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" },
+        ],
       },
     ];
   if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;

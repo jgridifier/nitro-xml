@@ -5,6 +5,7 @@
 mod cell_format_xml;
 pub(crate) mod clones;
 mod notes;
+pub(crate) mod page_size;
 mod pictures;
 pub(crate) mod slide_xml;
 mod structure;
@@ -102,6 +103,22 @@ fn save_impl(
     sources: &[u8],
     report: Option<&mut Option<SaveIds>>,
 ) -> Result<Vec<u8>, String> {
+    // Design > Slide Size: the edits go over the package scaled to the new size.
+    let scaled_original;
+    let scaled_sources;
+    let (original, sources): (&[u8], &[u8]) = match host.page.as_ref() {
+        Some(page) => {
+            scaled_original = page_size::scaled_package(original, page)?;
+            scaled_sources = if std::ptr::eq(original, sources) {
+                None
+            } else {
+                Some(page_size::scale_package(sources, page)?)
+            };
+            let sources = scaled_sources.as_deref().unwrap_or(&scaled_original);
+            (&scaled_original, sources)
+        }
+        None => (original, sources),
+    };
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
             .map_err(|e| e.to_string())?

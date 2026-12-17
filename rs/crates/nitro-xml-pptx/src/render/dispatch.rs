@@ -32,6 +32,11 @@ pub fn paint_element<I: StringIntern>(
     if el.hidden {
         set_style(ctx, root, "display", "none");
     }
+    // A link on the whole shape: the slide show (and a read-only viewer) follows it on a click, as PowerPoint does;
+    // the editor leaves a click to select the shape.
+    if let Some(href) = el.shape_link.as_deref() {
+        set_attr(ctx, root, "data-nitro-shape-href", href);
+    }
 }
 
 /// Screen-reader semantics from `p:cNvPr` (spTree order is already the DOM order, as in PowerPoint's

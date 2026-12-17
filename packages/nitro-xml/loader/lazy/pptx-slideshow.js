@@ -13,6 +13,7 @@
  */
 import { createBuilds } from "./pptx-show-builds.js";
 import { plan, play } from "./pptx-show-transition.js";
+import { emit as emitLink } from "./hyperlink.js";
 
 const STYLE =
   ":host([data-slideshow]){background:#000!important}" +
@@ -173,7 +174,14 @@ export async function start(el, opts = {}) {
   document.addEventListener("fullscreenchange", onFs);
   ov.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (e.button === 0) advance(el, show, true);
+    if (e.button !== 0) return;
+    // A link on the slide (a text run or a whole shape) is followed, as in PowerPoint; the host navigates.
+    const link = linkAt(el, e.clientX, e.clientY);
+    if (link) return emitLink(el, link);
+    advance(el, show, true);
+  });
+  ov.addEventListener("mousemove", (e) => {
+    ov.style.cursor = linkAt(el, e.clientX, e.clientY) ? "pointer" : "";
   });
   ov.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -302,6 +310,33 @@ async function openPv(el, show, mode) {
   };
   show.pv = openPresenter(el, ctl, { mode });
   emit(el, "presenter", show.at, { mode: show.pv.mode, reason: show.pv.reason });
+}
+
+/**
+ * The link under a point of the shown slide, or null: the overlay covers the paint, so this hit-tests the
+ * painted links by their boxes. Text-run links win over a linked shape (they sit inside it); among shapes the
+ * one painted last (on top) wins. Shapes hidden (Selection Pane) or not yet built (animations) are skipped.
+ */
+export function linkAt(el, x, y) {
+  const dom = el._v && el._v.querySelector(".dom");
+  if (!dom) return null;
+  const shown = (n) => {
+    const r = n.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    for (let a = n; a && a !== dom; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
+    }
+    return true;
+  };
+  for (const n of dom.querySelectorAll("[data-nitro-href]")) {
+    if (shown(n)) return { href: n.getAttribute("data-nitro-href"), text: n.textContent || "" };
+  }
+  const shapes = [...dom.querySelectorAll("[data-nitro-shape-href]")];
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    if (shown(shapes[i])) return { href: shapes[i].getAttribute("data-nitro-shape-href"), text: "" };
+  }
+  return null;
 }
 
 /** A fresh layer showing the current paint (a DOM snapshot: the same slide, the same fonts). */

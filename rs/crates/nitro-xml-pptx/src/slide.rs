@@ -68,6 +68,10 @@ pub struct DumpElement {
     /// clicked on the slide; it stays in the element list so ids and the file keep it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// `p:cNvPr/a:hlinkClick`: the whole shape links (Insert > Link with the shape selected). The relationship id
+    /// while parsing, the address (web or mail only) before paint; a click in the slide show follows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_link: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2074,6 +2078,10 @@ fn build_dump(
         .map(str::to_owned);
     let alt_decorative = c_nv_pr.is_some_and(is_marked_decorative);
     let hidden = c_nv_pr.is_some_and(|n| matches!(attr(n, "hidden"), Some("1" | "true")));
+    let shape_link = c_nv_pr
+        .and_then(|n| child_local(n, "hlinkClick", ns::A))
+        .and_then(relationship_id_attr)
+        .filter(|id| !id.is_empty());
     Some(DumpElement {
         type_: type_.to_owned(),
         id,
@@ -2082,6 +2090,7 @@ fn build_dump(
         alt_text,
         alt_decorative,
         hidden,
+        shape_link,
         placeholder_type: ph_info.as_ref().and_then(|p| p.type_.clone()),
         placeholder_sz: ph_info.as_ref().and_then(|p| p.sz.clone()),
         placeholder_idx: ph_info.as_ref().and_then(|p| p.idx.clone()),

@@ -1630,6 +1630,15 @@ impl<'a> Presentation<'a> {
 
     fn attach_hyperlink_targets(&mut self, owner: &str, elements: &mut [DumpElement]) {
         for el in elements {
+            if let Some(id) = el.shape_link.take() {
+                el.shape_link = self
+                    .package
+                    .rels(owner)
+                    .ok()
+                    .and_then(|rels| rels.get(&id))
+                    .filter(|rel| nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store)
+                    .map(|rel| rel.target.clone());
+            }
             if let Some(paragraphs) = &mut el.text_paint_paragraphs {
                 for run in paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
                     if let Some(id) = run.hyperlink_target.take() {

@@ -330,6 +330,16 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .sp-eye{all:unset;display:inline-grid;place-items:center;width:24px;height:24px;cursor:pointer;border-radius:var(--r)}
 .sp-eye:hover,.sp-eye:focus-visible{background:color-mix(in srgb,var(--fg) 15%,transparent)}
 .sp-in{flex:1;min-width:0;font:inherit;font-size:var(--t-sm);padding:3px 4px;border:1px solid var(--acc);border-radius:var(--r);background:var(--bg);color:inherit}
+.ap-row{gap:6px}
+.ap-row.ap-sel{background:color-mix(in srgb,var(--acc) 10%,transparent)}
+.ap-row.ap-drop{box-shadow:inset 0 2px 0 var(--acc)}
+.ap-step{flex:none;width:1.4em;text-align:right;font-size:var(--t-xs);color:var(--mut,#667)}
+.ap-cls{flex:none;width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.ap-entr{background:var(--ok)}.ap-emph{background:var(--warn)}.ap-exit{background:var(--err)}
+.ap-pick{display:flex;flex-direction:column;line-height:1.25}
+.ap-name{overflow:hidden;text-overflow:ellipsis}
+.ap-fx{font-size:var(--t-xs);color:var(--mut,#667)}
+.ap-start{flex:none;max-width:96px;font:inherit;font-size:var(--t-xs);padding:1px 2px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);color:inherit}
 @container ox (max-width:560px){.sel-pane:not([hidden]){position:absolute;right:0;top:0;bottom:0;width:min(280px,100%);z-index:30;box-shadow:var(--sh)}}
 .cm-head{display:flex;align-items:baseline;gap:8px;padding:10px 12px;border-bottom:1px solid var(--bd);font-size:var(--t-md)}
 .cm-count{flex:1;color:var(--mut,#667);font-size:var(--t-sm)}

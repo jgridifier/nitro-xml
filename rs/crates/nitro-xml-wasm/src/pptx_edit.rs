@@ -289,6 +289,10 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "animations.start",
         "animations.duration",
         "animations.delay",
+        "animations.move-earlier",
+        "animations.move-later",
+        "animations.remove",
+        "animations.reorder",
         "home.section-add",
         "home.section-rename",
         "tabledesign.header-row",
@@ -4322,6 +4326,71 @@ impl PptxState {
         serde_json::json!({ "schema": 1, "slide": slide, "shapes": shapes })
     }
 
+    /// The current slide's effects in play order, for the Animation Pane:
+    /// `{ schema: 1, slide, effects: [{ index, id, name, type, class, effect, label, dir, start, durationMs, delayMs,
+    /// step, selected, part }] }`. `id` is the painted id of the shape it animates (empty with `part` true for an
+    /// effect on part of a shape, which the pane can only move or remove); `step` is the click that plays it (0 for
+    /// effects that run before the first click). Empty outside an edit session.
+    pub fn animations_json(&mut self) -> Value {
+        let slide = self.active;
+        let selected = self.selected_ids.clone();
+        let rows: Vec<(
+            nitro_xml_pptx::edit::animation::SlideAnimation,
+            Option<String>,
+            String,
+        )> = match self.edit.as_ref() {
+            Some(ed) => {
+                let host = &ed.session.host;
+                let shapes = host.slide(slide as u32).ok().map(|s| &s.elements);
+                host.animations(slide as u32)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|a| {
+                        let el = shapes.and_then(|els| {
+                            els.iter()
+                                .find(|e| !a.target.is_empty() && e.id == a.target)
+                        });
+                        (
+                            a.clone(),
+                            el.and_then(|e| e.name.clone()),
+                            el.map(|e| e.type_.clone()).unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let mut step = 0u32;
+        let mut effects = Vec::with_capacity(rows.len());
+        for (index, (a, name, type_)) in rows.into_iter().enumerate() {
+            if a.start == "click" {
+                step += 1;
+            }
+            let painted = if a.target.is_empty() {
+                String::new()
+            } else {
+                self.painted_shape_id(slide, &a.target)
+            };
+            effects.push(serde_json::json!({
+                "index": index,
+                "id": painted,
+                "name": name,
+                "type": type_,
+                "class": a.class,
+                "effect": a.effect,
+                "label": a.label(),
+                "dir": a.dir,
+                "start": a.start,
+                "durationMs": a.duration_ms,
+                "delayMs": a.delay_ms,
+                "step": step,
+                "selected": !painted.is_empty() && selected.contains(&painted),
+                "part": a.target.is_empty(),
+            }));
+        }
+        serde_json::json!({ "schema": 1, "slide": slide, "effects": effects })
+    }
+
     pub fn comments_json(&mut self) -> Value {
         let mut out = Vec::new();
         if let Some(ed) = self.edit.as_ref() {
@@ -4494,6 +4563,75 @@ mod tests {
                 .as_array()
                 .is_some_and(|e| e.iter().any(|e| e["preset"] == 2 && e["sub"] == 8))),
             "{show}"
+        );
+    }
+
+    #[test]
+    fn catches_animation_pane_list_or_row_edits_not_reaching_the_engine() {
+        // Catches: the Animation Pane listing the slide's effects out of play order, under session ids the painted
+        // deck does not use (a row click would select nothing), without its click numbers, or its row edits
+        // (`animations.<id>={"index":..}`) acting on the selection instead of the row.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let first = "ppt/slides/slide1.xml-shape-0".to_owned();
+        state.selected_ids = vec![first.clone()];
+        state
+            .dispatch_chrome("animations.effect=fade")
+            .expect("fade");
+        state.dispatch_chrome("animations.add=spin").expect("spin");
+        state
+            .dispatch_chrome("animations.add=exit:fade")
+            .expect("exit");
+        state
+            .dispatch_chrome(r#"animations.start={"value":"after","index":1}"#)
+            .expect("row start");
+        state.refresh_view(&original).expect("refresh");
+        let list = state.animations_json();
+        let rows = list["effects"].as_array().expect("effects");
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["label"].as_str().unwrap_or_default().to_owned(),
+                    r["start"].as_str().unwrap_or_default().to_owned(),
+                    r["step"].as_u64().unwrap_or(99),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Fade".to_owned(), "click".to_owned(), 1),
+                ("Spin".to_owned(), "after".to_owned(), 1),
+                ("Fade".to_owned(), "click".to_owned(), 2),
+            ]
+        );
+        assert!(
+            rows.iter()
+                .all(|r| r["id"] == first.as_str() && r["selected"] == true),
+            "{list}"
+        );
+        state
+            .dispatch_chrome(r#"animations.reorder={"index":2,"to":0}"#)
+            .expect("drag");
+        state
+            .dispatch_chrome(r#"animations.remove={"index":2}"#)
+            .expect("row remove");
+        state.refresh_view(&original).expect("refresh");
+        let classes: Vec<_> = state.animations_json()["effects"]
+            .as_array()
+            .expect("effects")
+            .iter()
+            .map(|r| r["class"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(classes, ["exit", "entr"]);
+        let past = state.dispatch_chrome(r#"animations.reorder={"index":5,"to":0}"#);
+        assert!(
+            matches!(&past, Err(e) if e.starts_with("animation_index")),
+            "a row past the list is refused: {past:?}"
         );
     }
 

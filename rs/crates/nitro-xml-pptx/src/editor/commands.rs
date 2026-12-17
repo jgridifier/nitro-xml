@@ -952,6 +952,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "animations.move-earlier",
     "animations.move-later",
     "animations.remove",
+    "animations.reorder",
 ];
 
 /// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
@@ -1689,6 +1690,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("animations.move-earlier", "Move Earlier", None, true),
     pptx_cmd!("animations.move-later", "Move Later", None, true),
     pptx_cmd!("animations.remove", "Remove Animation", None, true),
+    pptx_cmd!("animations.reorder", "Reorder Animation", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
@@ -3252,7 +3254,8 @@ impl PptxCommandSurface {
             | "animations.delay"
             | "animations.move-earlier"
             | "animations.move-later"
-            | "animations.remove" => dispatch_animation(id, args, selection, session),
+            | "animations.remove"
+            | "animations.reorder" => dispatch_animation(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -3523,12 +3526,15 @@ impl PptxCommandSurface {
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        match layout {
+                        let added = match layout {
                             Some(layout) => host.add_slide_with_layout(Some(at), layout),
                             None => host.add_slide(Some(at)),
                         }
-                        .map(|_| ())
-                        .map_err(|e| EditError::Other { message: e })
+                        .map_err(|e| EditError::Other { message: e })?;
+                        // The new slide shows the date, slide number and footer the deck shows.
+                        host.follow_header_footer(added)
+                            .map(|_| ())
+                            .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 let last = (session.host.slides.len() as u32).saturating_sub(1);
@@ -5857,9 +5863,17 @@ fn dispatch_comment(
 /// - `animations.duration` / `animations.delay`: `value` in seconds, from 0 to below 60.
 /// - `animations.move-earlier` / `animations.move-later`: one place in the play order.
 /// - `animations.remove`: the selected shapes' effects.
+/// - `animations.reorder`: `index` and `to` (places in the play order, from 0) move one effect (the Animation Pane's
+///   drag).
+///
+/// With `index` (the effect's place in the slide's play order, from 0), `effect`, `options`, `start`, `duration`,
+/// `delay`, `move-earlier`, `move-later` and `remove` act on that one effect, as a row of the Animation Pane does,
+/// whatever is selected.
 ///
 /// Refused with `animation_effect` for an effect the gallery does not offer, `animation_option`, `animation_start`,
-/// `animation_seconds` for a bad value, and `animation_none` when the selected shapes have nothing to change.
+/// `animation_seconds` for a bad value, `animation_none` when the selected shapes have nothing to change, and
+/// `animation_index` for an `index` or `to` past the slide's effects, a move past either end, or an edit other than a
+/// move or remove to an effect on part of a shape.
 fn dispatch_animation(
     id: &str,
     args: &Value,
@@ -5867,7 +5881,7 @@ fn dispatch_animation(
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
     use crate::edit::animation::{
-        change_animations, find_effect, AnimationChange, DIRECTIONS, STARTS,
+        change_animation_at, change_animations, find_effect, AnimationChange, DIRECTIONS, STARTS,
     };
     let refuse = |code: &'static str, message: String| EditError::refused(code, message);
     let value = args.get("value").cloned().unwrap_or(Value::Null);
@@ -5954,18 +5968,51 @@ fn dispatch_animation(
         "animations.duration" => AnimationChange::DurationMs(seconds("animation_seconds")?),
         "animations.delay" => AnimationChange::DelayMs(seconds("animation_seconds")?),
         "animations.move-earlier" => AnimationChange::Move(true),
+        "animations.reorder" => {
+            let to = args.get("to").and_then(Value::as_u64).ok_or_else(|| {
+                refuse(
+                    "animation_index",
+                    format!("{id}: give `index` (the effect's place, from 0) and `to`"),
+                )
+            })?;
+            AnimationChange::MoveTo(to as usize)
+        }
         _ => AnimationChange::Move(false),
     };
-    let targets = command_targets(session, selection, id, Needs::Anything).map_err(|_| {
-        EditError::refused("shape_not_selected", format!("{id}: select a shape first"))
-    })?;
+    // The Animation Pane (and agents) name one effect by its place in the slide's play order (`index`, from 0); the
+    // ribbon acts on the selected shapes' effects.
+    let index = match args.get("index") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| {
+            refuse(
+                "animation_index",
+                format!("{id}: `index` is the effect's place in the play order, from 0"),
+            )
+        })? as usize),
+    };
     let slide = selection.slide_index;
     let current = session
         .host
         .animations(slide)
         .map_err(|message| EditError::Other { message })?;
-    let next = change_animations(current, &targets, &change)
-        .map_err(|message| refuse("animation_none", format!("{id}: {message}")))?;
+    let next = match index {
+        Some(index) => change_animation_at(current, index, &change)
+            .map_err(|message| refuse("animation_index", format!("{id}: {message}")))?,
+        None if id == "animations.reorder" => {
+            return Err(refuse(
+                "animation_index",
+                format!("{id}: give `index` (the effect's place, from 0) and `to`"),
+            ))
+        }
+        None => {
+            let targets =
+                command_targets(session, selection, id, Needs::Anything).map_err(|_| {
+                    EditError::refused("shape_not_selected", format!("{id}: select a shape first"))
+                })?;
+            change_animations(current, &targets, &change)
+                .map_err(|message| refuse("animation_none", format!("{id}: {message}")))?
+        }
+    };
     if next.as_slice() == current {
         return Ok(());
     }

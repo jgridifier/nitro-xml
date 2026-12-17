@@ -167,7 +167,7 @@ ${
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
-  ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="sel-pane anim-pane" aria-label="Animation Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -394,6 +394,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let pcmSync = null;
   // PowerPoint's Selection Pane (lazy/pptx-selection-pane.js), once opened.
   let selPane = null;
+  // PowerPoint's Animation Pane (lazy/pptx-animation-pane.js), once opened.
+  let animPane = null;
   // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
   const showRedlines = () =>
     Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
@@ -465,6 +467,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     page = { at, n: tb.length };
     if (pcmSync) pcmSync(at);
     if (selPane) selPane.sync();
+    if (animPane) animPane.sync();
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     pzTry();
@@ -529,7 +532,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
       else if (it.cp) on = !($(".cm-pane")?.hidden ?? true);
-      else if (it.sel) on = !($(".sel-pane")?.hidden ?? true);
+      else if (it.sel) on = !($(".sel-pane:not(.anim-pane)")?.hidden ?? true);
+      else if (it.ap) on = !($(".anim-pane")?.hidden ?? true);
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
@@ -785,6 +789,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener, ch()), fail);
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
+      if (m && m.ap) return void toggleAnimationPane();
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
@@ -809,6 +814,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.rp || it.rc) return void toggleReviewPane();
       if (it.cp) return void toggleCommentsPane();
       if (it.sel) return void (group(null), toggleSelectionPane());
+      if (it.ap) return void (group(null), toggleAnimationPane());
       if (it.cs) return void stepComments(it.cs);
       if (it.cm) return void commentCommand(it.cm);
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
@@ -1038,7 +1044,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     sync();
   }
   async function toggleSelectionPane() {
-    const sp = $(".sel-pane");
+    const sp = $(".sel-pane:not(.anim-pane)");
     if (!sp) return;
     try {
       if (!selPane) {
@@ -1053,6 +1059,22 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     sync();
   }
   root.addEventListener("nitro-selection-pane", () => sync());
+  async function toggleAnimationPane() {
+    const ap = $(".anim-pane");
+    if (!ap) return;
+    try {
+      if (!animPane) {
+        const m = await import("../pptx-animation-pane.js");
+        animPane = m.mountAnimationPane({ pane: ap, el: o.el, edit, root, send: act });
+      }
+      ap.hidden = !ap.hidden;
+      if (!ap.hidden) await animPane.refresh(true);
+    } catch (e) {
+      fail(e);
+    }
+    sync();
+  }
+  root.addEventListener("nitro-animation-pane", () => sync());
   async function stepComments(delta) {
     try {
       const m = await commentsModule();

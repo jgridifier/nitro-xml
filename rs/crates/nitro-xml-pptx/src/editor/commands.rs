@@ -598,7 +598,12 @@ const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
 
 /// Shape Effects > Shadow, Shape Fill > Transparency and Shape Styles (#1285): planned shape by shape, one undo step.
-const EFFECT_COMMANDS: &[&str] = &["format.shadow", "format.transparency", "format.shape-style"];
+const EFFECT_COMMANDS: &[&str] = &[
+    "format.shadow",
+    "format.transparency",
+    "format.shape-style",
+    "format.gradient",
+];
 
 /// The rows of the Shape Styles gallery, top to bottom.
 pub const SHAPE_STYLE_ROWS: &[&str] = &[
@@ -729,6 +734,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.shadow",
     "format.transparency",
     "format.shape-style",
+    "format.gradient",
     "home.duplicate",
     "home.delete",
     "home.bring-forward",
@@ -1081,7 +1087,9 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "format.autofit"
         | "format.wrap-text"
         | "format.text-margins" => Needs::Text,
-        "home.shape-fill" | "format.transparency" | "format.shape-style" => Needs::Fill,
+        "home.shape-fill" | "format.transparency" | "format.shape-style" | "format.gradient" => {
+            Needs::Fill
+        }
         "format.shadow" => Needs::Shadow,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
@@ -1271,6 +1279,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.shadow", "Shadow", None, true),
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
+    pptx_cmd!("format.gradient", "Gradient Fill", None, true),
     pptx_cmd!("home.shape-dash", "Dashed Outline", None, true),
     pptx_cmd!("home.layout", "Layout", None, true),
     pptx_cmd!("home.duplicate", "Duplicate", Some("Ctrl+D"), true),
@@ -3513,6 +3522,22 @@ impl PptxCommandSurface {
                 for el in &els {
                     let mut patch = at(el);
                     patch["shadow"] = json!(name);
+                    ops.push(("setShapeEffects", patch));
+                }
+            }
+            "format.gradient" => {
+                let name = effect_value(id, args, "preset")?;
+                if name != "none" && crate::edit::effects::gradient_preset(&name).is_none() {
+                    return Err(EditError::refused(
+                        "gradient_unknown",
+                        format!(
+                            "{id}: a gradient is none or light-/dark- and a direction, not {name}"
+                        ),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["fillGradient"] = json!(name);
                     ops.push(("setShapeEffects", patch));
                 }
             }

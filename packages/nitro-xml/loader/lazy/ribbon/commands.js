@@ -126,6 +126,27 @@ const OUTLINE_ARROWS = [
 ].flatMap(([end, side]) =>
   ARROW_TYPES.map(([v, l]) => it(`home.shape-outline=arrows:${end}.type=${v}`, "outline", `${side} ${l}`, `${side} Arrow Type: ${l}`, { grp: "arrows" })),
 );
+/** Shape Fill > Gradient (#1285): light and dark variations of the shape's fill colour, as PowerPoint's gallery. */
+const GRADIENT_DIRECTIONS = [
+  ["diagonal-top-left", "Linear Diagonal - Top Left to Bottom Right"],
+  ["down", "Linear Down"],
+  ["diagonal-top-right", "Linear Diagonal - Top Right to Bottom Left"],
+  ["right", "Linear Right"],
+  ["center", "From Center"],
+  ["left", "Linear Left"],
+  ["diagonal-bottom-left", "Linear Diagonal - Bottom Left to Top Right"],
+  ["up", "Linear Up"],
+  ["diagonal-bottom-right", "Linear Diagonal - Bottom Right to Top Left"],
+];
+const FILL_GRADIENTS = [
+  it("format.gradient=none", "fill", "No Gradient", "No Gradient: a solid fill of the gradient's colour", { grp: "gradient" }),
+  ...["light", "dark"].flatMap((v) =>
+    GRADIENT_DIRECTIONS.map(([d, l]) => it(`format.gradient=${v}-${d}`, "fill", `${v === "light" ? "Light" : "Dark"}: ${l}`, `Gradient, ${v} variation: ${l}`, { grp: "gradient" })),
+  ),
+];
+/** Shape Fill > Transparency (#1285): how much of what is behind shows through the selected shapes' fill. */
+const FILL_TRANSPARENCY = [0, 15, 25, 50, 75].map((p) => it(`format.transparency=${p}`, "fill", `${p}%`, `Fill transparency: ${p}%`, { grp: "transparency" }));
+const FILL_SUBMENUS = [...FILL_GRADIENTS, ...FILL_TRANSPARENCY];
 const pptxDrawing = {
   g: "Drawing",
   big: [
@@ -133,7 +154,7 @@ const pptxDrawing = {
     { ...menu("arrange", "Arrange", ARRANGE_MENU, "Arrange"), tid: "arrange" },
   ],
   rows: [
-    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }, FILL_SUBMENUS),
     colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
   ],
 };
@@ -1449,24 +1470,19 @@ const SHADOW_PRESETS = [
     ["bottom-right", "Bottom Right"],
   ].map(([v, l]) => [`inner-${v}`, `Inside: ${l}`, "inner"]),
 ].map(([v, l, grp]) => it(`format.shadow=${v}`, "shadow", l, `Shadow: ${l}`, grp ? { grp } : {}));
-/** Shape Fill > Transparency (#1285): how much of what is behind shows through the selected shapes' solid fill. */
-const FILL_TRANSPARENCY = [0, 15, 25, 50, 75].map((p) => it(`format.transparency=${p}`, "fill", `${p}%`, `Fill transparency: ${p}%`));
 const SHAPE_STYLES_GROUP = {
   g: "Shape Styles",
   big: [{ ...menu("shapeStyle", "Shape Styles", SHAPE_STYLES, "Shape Styles: fill, outline, text colour and shadow in theme colours"), tid: "format-shape-styles" }],
   rows: [
-    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }, FILL_SUBMENUS),
     colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
     [
       {
         ...menu(
           "shadow",
           "Shape Effects",
-          [
-            { ...menu("shadow", "Shadow", SHADOW_PRESETS, "Shadow"), tid: "format-shadow" },
-            { ...menu("fill", "Transparency", FILL_TRANSPARENCY, "Fill transparency"), tid: "format-transparency" },
-          ],
-          "Shape Effects: shadow and fill transparency",
+          [{ ...menu("shadow", "Shadow", SHADOW_PRESETS, "Shadow"), tid: "format-shadow" }],
+          "Shape Effects: shadow",
         ),
         tid: "format-shape-effects",
         lbl: 1,

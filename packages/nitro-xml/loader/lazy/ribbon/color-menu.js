@@ -133,6 +133,11 @@ export function swatchHex(value, base) {
   return mod ? tint(base[col], Number(mod) / 1000, Number(off || 0) / 1000) : base[col];
 }
 
+/** The flyouts a picker kind offers, each `[grp, label, testid]`; one shows only when the button has items of that grp. */
+const SUBMENUS = {
+  outline: [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"], ["arrows", "Arrows", "color-arrows"]],
+  fill: [["gradient", "Gradient", "color-gradient"], ["transparency", "Transparency", "color-transparency"]],
+};
 const DASH_ARRAYS = { solid: "", sysDot: "2 2", sysDash: "4 2", dash: "8 3", dashDot: "8 3 2 3", lgDash: "12 3", lgDashDot: "12 3 2 3", lgDashDotDot: "12 3 2 3 2 3" };
 const preview = (w, dash) =>
   `<svg class="cpm-ln" viewBox="0 0 40 8" aria-hidden="true"><path d="M1 4h38" stroke="currentColor" stroke-width="${w}" fill="none"${dash ? ` stroke-dasharray="${dash}"` : ""}/></svg>`;
@@ -240,8 +245,10 @@ export function attachColorPickers(o) {
     const none = KIND[k].none;
     if (none) h += item(none[0], none[1], `data-v="${none[2] || "none"}"`);
     h += item("More Colors…", "color-more", 'data-more="1"');
-    if (k === "outline") {
-      for (const [grp, label, tid] of [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"], ["arrows", "Arrows", "color-arrows"]]) {
+    // The flyouts under the swatches: Shape Outline's Weight, Dashes and Arrows, Shape Fill's Gradient and Transparency.
+    const subs = SUBMENUS[k] ? SUBMENUS[k].filter(([grp]) => (it.m || []).some((m) => m.grp === grp)) : [];
+    if (subs.length) {
+      for (const [grp, label, tid] of subs) {
         h += `<button type="button" role="menuitem" class="it sub" tabindex="-1" data-testid="${tid}" data-sub="${grp}" aria-haspopup="menu" aria-expanded="false"><span>${label}</span><i aria-hidden="true">▸</i></button>`;
         h += `<div class="dm cpm-fly" role="menu" aria-label="${label}" data-fly="${grp}" hidden>${it.m
           .filter((m) => m.grp === grp)

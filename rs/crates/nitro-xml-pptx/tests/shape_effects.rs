@@ -190,3 +190,62 @@ fn catches_shape_style_not_setting_fill_outline_text_and_shadow_together() {
         .expect_err("bad style");
     assert!(err.to_string().contains("shape_style_unknown"), "{err}");
 }
+
+#[test]
+fn catches_gradient_not_made_from_the_fill_colour_or_no_gradient_not_going_back() {
+    // Catches: Shape Fill > Gradient writing fixed colours (not the shape's own fill colour), PowerPoint's stops or
+    // angle wrong, a solid fill left beside the gradient, transparency missing from the stops, No Gradient leaving the
+    // gradient (or a colourless solid fill), or a later solid colour not replacing the gradient.
+    let mut ed = two_shapes();
+    run(&mut ed, "home.shape-fill", json!({ "scheme": "accent4" }));
+    run(&mut ed, "format.gradient", json!({ "value": "light-down" }));
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(
+            shape.contains(r#"<a:gradFill flip="none" rotWithShape="1"><a:gsLst><a:gs pos="0"><a:schemeClr val="accent4"><a:tint val="66000"/><a:satMod val="160000"/></a:schemeClr></a:gs>"#),
+            "{shape}"
+        );
+        assert!(
+            shape
+                .contains(r#"<a:gs pos="100000"><a:schemeClr val="accent4"><a:tint val="23500"/>"#),
+            "{shape}"
+        );
+        assert!(
+            shape.contains(r#"<a:lin ang="5400000" scaled="1"/><a:tileRect/></a:gradFill>"#),
+            "{shape}"
+        );
+        let sp_pr = &shape[shape.find("<p:spPr").unwrap()..shape.find("</p:spPr>").unwrap()];
+        assert!(
+            !sp_pr.contains("<a:solidFill>") || sp_pr.find("<a:solidFill>") > sp_pr.find("<a:ln"),
+            "{sp_pr}"
+        );
+    }
+    run(
+        &mut ed,
+        "format.gradient",
+        json!({ "value": "dark-center" }),
+    );
+    run(&mut ed, "format.transparency", json!({ "value": 20 }));
+    let xml = slide1(&mut ed);
+    let shape = added(&xml)[0];
+    assert!(shape.contains(r#"<a:schemeClr val="accent4"><a:shade val="30000"/><a:satMod val="115000"/><a:alpha val="80000"/></a:schemeClr>"#), "{shape}");
+    assert!(shape.contains(r#"<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path>"#), "{shape}");
+    assert!(!shape.contains("tint"), "light stops left behind: {shape}");
+    run(&mut ed, "format.gradient", json!({ "value": "none" }));
+    let xml = slide1(&mut ed);
+    let shape = added(&xml)[0];
+    assert!(!shape.contains("gradFill"), "{shape}");
+    assert!(shape.contains(r#"<a:solidFill><a:schemeClr val="accent4"><a:alpha val="80000"/></a:schemeClr></a:solidFill>"#), "{shape}");
+    run(&mut ed, "format.gradient", json!({ "value": "dark-up" }));
+    run(&mut ed, "home.shape-fill", json!({ "color": "FF0000" }));
+    let xml = slide1(&mut ed);
+    let shape = added(&xml)[0];
+    assert!(
+        !shape.contains("gradFill"),
+        "a solid colour pick kept the gradient: {shape}"
+    );
+    let err = ed
+        .dispatch_command("format.gradient", &json!({ "value": "rainbow" }))
+        .expect_err("unknown gradient");
+    assert!(err.to_string().contains("gradient_unknown"), "{err}");
+}

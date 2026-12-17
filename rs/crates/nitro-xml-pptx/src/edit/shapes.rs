@@ -1359,6 +1359,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 arg_u32_opt(args, "elementIndex"),
                 shadow,
                 transparency,
+                args.get("fillGradient").and_then(|v| v.as_str()),
             )
             .map_err(map_err)?;
             Ok(change(h, slide, ChangeKind::Format, "setShapeEffects"))

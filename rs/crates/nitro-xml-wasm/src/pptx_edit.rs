@@ -298,6 +298,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.shadow",
         "format.transparency",
         "format.shape-style",
+        "format.gradient",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -2611,6 +2612,11 @@ impl PptxState {
             RibbonItem {
                 id: "format.shape-style",
                 label: "Shape Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.gradient",
+                label: "Gradient",
                 enabled: true,
             },
             RibbonItem {

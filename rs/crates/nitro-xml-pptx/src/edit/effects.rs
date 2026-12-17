@@ -95,3 +95,77 @@ pub const SHADOW_PRESETS: &[ShadowPreset] = &[
 pub fn shadow_preset(name: &str) -> Option<&'static ShadowPreset> {
     SHADOW_PRESETS.iter().find(|p| p.name == name)
 }
+
+/// One Shape Fill > Gradient preset: a light or dark variation of the shape's fill colour, linear at `angle`
+/// (60000ths of a degree) or, with `angle` `None`, from the centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GradientPreset {
+    pub name: &'static str,
+    pub dark: bool,
+    pub angle: Option<i64>,
+}
+
+/// The directions of PowerPoint's Gradient gallery, in gallery order, with their `a:lin/@ang`.
+pub const GRADIENT_DIRECTIONS: &[(&str, Option<i64>)] = &[
+    ("diagonal-top-left", Some(2_700_000)),
+    ("down", Some(5_400_000)),
+    ("diagonal-top-right", Some(8_100_000)),
+    ("right", Some(0)),
+    ("center", None),
+    ("left", Some(10_800_000)),
+    ("diagonal-bottom-left", Some(18_900_000)),
+    ("up", Some(16_200_000)),
+    ("diagonal-bottom-right", Some(13_500_000)),
+];
+
+/// Every preset: `light-<direction>` and `dark-<direction>`.
+pub const GRADIENT_PRESETS: &[&str] = &[
+    "light-diagonal-top-left",
+    "light-down",
+    "light-diagonal-top-right",
+    "light-right",
+    "light-center",
+    "light-left",
+    "light-diagonal-bottom-left",
+    "light-up",
+    "light-diagonal-bottom-right",
+    "dark-diagonal-top-left",
+    "dark-down",
+    "dark-diagonal-top-right",
+    "dark-right",
+    "dark-center",
+    "dark-left",
+    "dark-diagonal-bottom-left",
+    "dark-up",
+    "dark-diagonal-bottom-right",
+];
+
+/// The preset called `name`.
+pub fn gradient_preset(name: &str) -> Option<GradientPreset> {
+    let name = *GRADIENT_PRESETS.iter().find(|p| **p == name)?;
+    let (variation, dir) = name.split_once('-')?;
+    let angle = GRADIENT_DIRECTIONS.iter().find(|(d, _)| *d == dir)?.1;
+    Some(GradientPreset {
+        name,
+        dark: variation == "dark",
+        angle,
+    })
+}
+
+/// The three stops PowerPoint writes for a variation: position (1000ths of a percent) and the colour transforms put on
+/// the fill colour, `tint` for a light one and `shade` for a dark one, each with `satMod`.
+pub fn gradient_stops(dark: bool) -> [(i64, &'static str, i64, i64); 3] {
+    if dark {
+        [
+            (0, "shade", 30_000, 115_000),
+            (50_000, "shade", 67_500, 115_000),
+            (100_000, "shade", 100_000, 115_000),
+        ]
+    } else {
+        [
+            (0, "tint", 66_000, 160_000),
+            (50_000, "tint", 44_500, 160_000),
+            (100_000, "tint", 23_500, 160_000),
+        ]
+    }
+}

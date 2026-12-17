@@ -341,6 +341,10 @@ pub struct EditableElement {
     /// which also turns off a shadow the shape's style gives it). `None` keeps what the file has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
+    /// Shape Fill > Gradient (#1285): a [`super::effects::GRADIENT_PRESETS`] name, made from the shape's fill colour, or
+    /// `none` (No Gradient: a solid fill of the gradient's colour). `None` keeps what the file has; a new fill clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_gradient: Option<String>,
     /// Arrowhead at the start (`a:ln/a:headEnd`) and end (`a:ln/a:tailEnd`) of a line, as edited this session. Fields left
     /// `None` keep what the file has. Omitted when unset so an unedited host snapshot keeps its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -516,6 +520,7 @@ impl EditableElement {
             stroke_dash: None,
             fill_transparency: None,
             shadow: None,
+            fill_gradient: None,
             head_end: None,
             tail_end: None,
             children: Vec::new(),
@@ -578,6 +583,10 @@ impl EditableElement {
     }
 
     pub fn patch_fill(&mut self, color: Option<Option<String>>, mode: Option<&str>) {
+        // A solid colour or No Fill replaces a gradient, as in PowerPoint.
+        if color.is_some() || mode.is_some() {
+            self.fill_gradient = None;
+        }
         patch_shape_fill(&mut self.fill_color, &mut self.fill_mode, color, mode);
     }
 
@@ -924,6 +933,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_dash: None,
         fill_transparency: None,
         shadow: None,
+        fill_gradient: None,
         head_end: None,
         tail_end: None,
         children: el
@@ -1949,7 +1959,13 @@ impl PptxHost {
         element_index: Option<u32>,
         shadow: Option<&str>,
         transparency: Option<u8>,
+        gradient: Option<&str>,
     ) -> Result<(), String> {
+        if let Some(name) = gradient {
+            if name != "none" && super::effects::gradient_preset(name).is_none() {
+                return Err(format!("gradient_unknown: no gradient called {name}"));
+            }
+        }
         if let Some(name) = shadow {
             if name != "none" && super::effects::shadow_preset(name).is_none() {
                 return Err(format!("shadow_unknown: no shadow called {name}"));
@@ -1966,6 +1982,9 @@ impl PptxHost {
         }
         if let Some(t) = transparency {
             el.fill_transparency = Some(t);
+        }
+        if let Some(name) = gradient {
+            el.fill_gradient = Some(name.to_owned());
         }
         self.touch(slide_index)
     }

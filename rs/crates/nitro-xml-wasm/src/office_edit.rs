@@ -932,9 +932,9 @@ mod tests {
 
     #[test]
     fn catches_shape_effects_from_the_ribbon_not_painted_on_the_live_slide() {
-        // Catches: Shape Styles, Shadow or Transparency from the ribbon (`format.shape-style=<row>:<colour>` and the
-        // rest) not reaching the engine, or the live slide not showing the shadow and the see-through fill until the
-        // deck is saved and reopened (#1285).
+        // Catches: Shape Styles, Shadow, Transparency or Gradient from the ribbon (`format.shape-style=<row>:<colour>`
+        // and the rest) not reaching the engine, or the live slide not showing the shadow, the see-through fill or the
+        // gradient until the deck is saved and reopened (#1285).
         let mut h = open_editable(PPTX, "slides.pptx");
         h.shell_action("cmd", "insert.shape").expect("shape");
         h.shell_action("cmd", "format.shape-style=fill:accent2")
@@ -953,6 +953,19 @@ mod tests {
         assert!(
             fill.starts_with("rgba(") && fill.contains("0.5"),
             "fill {fill}"
+        );
+        h.shell_action("cmd", "format.gradient=light-down")
+            .expect("gradient");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(
+            el.fill_gradient
+                .as_deref()
+                .is_some_and(|g| g.contains("gradient")),
+            "no gradient painted: {:?} {:?}",
+            el.fill_gradient,
+            el.fill_color
         );
     }
 

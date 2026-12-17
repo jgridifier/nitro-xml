@@ -614,6 +614,9 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         );
     }
     apply_line_ends(shape, el.head_end.as_ref(), el.tail_end.as_ref());
+    if let Some(name) = el.fill_gradient.as_deref() {
+        apply_gradient(shape, name);
+    }
     if let Some(t) = el.fill_transparency {
         apply_fill_transparency(shape, t);
     }
@@ -1223,6 +1226,19 @@ fn apply_fill_transparency(shape: &mut Element, transparency: u8) {
             })
         });
     let sp_pr = ensure_child(shape, "spPr", ns::P);
+    // A gradient takes the transparency on every stop.
+    if let Some(grad) = child_mut(sp_pr, "gradFill", ns::A) {
+        if let Some(lst) = child_mut(grad, "gsLst", ns::A) {
+            for gs in lst.children.iter_mut() {
+                if let Node::Element(gs) = gs {
+                    if let Some(colour) = first_element_mut(gs) {
+                        set_alpha(colour, transparency);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if child_index(sp_pr, "solidFill", ns::A).is_none() {
         let has_other = ["noFill", "gradFill", "pattFill", "blipFill", "grpFill"]
             .iter()
@@ -1243,6 +1259,19 @@ fn apply_fill_transparency(shape: &mut Element, transparency: u8) {
     }) else {
         return;
     };
+    set_alpha(colour, transparency);
+}
+
+/// The first element child of `el` (a fill's or a stop's colour).
+fn first_element_mut(el: &mut Element) -> Option<&mut Element> {
+    el.children.iter_mut().find_map(|c| match c {
+        Node::Element(e) if e.ns.as_deref() == Some(ns::A) => Some(e),
+        _ => None,
+    })
+}
+
+/// Replace `colour`'s `a:alpha` with the opacity for `transparency` percent (none at 0%).
+fn set_alpha(colour: &mut Element, transparency: u8) {
     remove_children(colour, ns::A, &["alpha"]);
     if transparency > 0 {
         let mut alpha = elem(ns::A, "alpha");
@@ -1250,6 +1279,102 @@ fn apply_fill_transparency(shape: &mut Element, transparency: u8) {
         set_attr(&mut alpha, "val", &opacity.to_string());
         colour.children.push(Node::Element(alpha));
     }
+}
+
+/// Shape Fill > Gradient: a light or dark variation of the shape's fill colour (its solid fill, the first stop of a
+/// gradient it has, or its style's fill), written as PowerPoint writes the preset; `none` turns a gradient back into a
+/// solid fill of its colour. A shape with no colour to vary, such as one with No Fill, is left as it is.
+fn apply_gradient(shape: &mut Element, name: &str) {
+    let preset = crate::edit::effects::gradient_preset(name);
+    if preset.is_none() && name != "none" {
+        return;
+    }
+    let style_colour = child_ref(shape, "style", ns::P)
+        .and_then(|st| child_ref(st, "fillRef", ns::A))
+        .and_then(|r| {
+            r.children.iter().find_map(|c| match c {
+                Node::Element(e) if e.ns.as_deref() == Some(ns::A) => Some(e.clone()),
+                _ => None,
+            })
+        });
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    let own = child_mut(sp_pr, "solidFill", ns::A)
+        .and_then(|f| first_element_mut(f).map(|e| e.clone()))
+        .or_else(|| {
+            child_mut(sp_pr, "gradFill", ns::A)
+                .and_then(|g| child_mut(g, "gsLst", ns::A))
+                .and_then(|l| {
+                    l.children.iter_mut().find_map(|c| match c {
+                        Node::Element(gs) => first_element_mut(gs).map(|e| e.clone()),
+                        _ => None,
+                    })
+                })
+        });
+    // No Gradient on a shape without one changes nothing.
+    if preset.is_none() && child_index(sp_pr, "gradFill", ns::A).is_none() {
+        return;
+    }
+    let has_none = child_index(sp_pr, "noFill", ns::A).is_some();
+    let Some(mut base) = own.or(if has_none { None } else { style_colour }) else {
+        return;
+    };
+    // The variation's own transforms replace those of an earlier gradient; alpha is put back by Transparency.
+    remove_children(&mut base, ns::A, &["tint", "shade", "satMod", "alpha"]);
+    remove_children(
+        sp_pr,
+        ns::A,
+        &[
+            "solidFill",
+            "noFill",
+            "gradFill",
+            "pattFill",
+            "blipFill",
+            "grpFill",
+        ],
+    );
+    let Some(preset) = preset else {
+        let mut fill = elem(ns::A, "solidFill");
+        fill.children.push(Node::Element(base));
+        insert_before_line(sp_pr, fill);
+        return;
+    };
+    let mut grad = elem(ns::A, "gradFill");
+    set_attr(&mut grad, "flip", "none");
+    set_attr(&mut grad, "rotWithShape", "1");
+    let mut lst = elem(ns::A, "gsLst");
+    for (pos, op, val, sat) in crate::edit::effects::gradient_stops(preset.dark) {
+        let mut gs = elem(ns::A, "gs");
+        set_attr(&mut gs, "pos", &pos.to_string());
+        let mut colour = base.clone();
+        for (local, v) in [(op, val), ("satMod", sat)] {
+            let mut t = elem(ns::A, local);
+            set_attr(&mut t, "val", &v.to_string());
+            colour.children.push(Node::Element(t));
+        }
+        gs.children.push(Node::Element(colour));
+        lst.children.push(Node::Element(gs));
+    }
+    grad.children.push(Node::Element(lst));
+    match preset.angle {
+        Some(ang) => {
+            let mut lin = elem(ns::A, "lin");
+            set_attr(&mut lin, "ang", &ang.to_string());
+            set_attr(&mut lin, "scaled", "1");
+            grad.children.push(Node::Element(lin));
+        }
+        None => {
+            let mut path = elem(ns::A, "path");
+            set_attr(&mut path, "path", "circle");
+            let mut rect = elem(ns::A, "fillToRect");
+            for side in ["l", "t", "r", "b"] {
+                set_attr(&mut rect, side, "50000");
+            }
+            path.children.push(Node::Element(rect));
+            grad.children.push(Node::Element(path));
+        }
+    }
+    grad.children.push(Node::Element(elem(ns::A, "tileRect")));
+    insert_before_line(sp_pr, grad);
 }
 
 /// Shape Effects > Shadow: replace the shadow in the shape's `a:effectLst` (other effects such as glow stay), or for

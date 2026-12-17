@@ -45,6 +45,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | format.alt-text | Alt Text | — | no |
 | format.autofit | AutoFit Text | — | no |
 | format.change-shape | Change Shape | — | no |
+| format.gradient | Gradient Fill | — | no |
 | format.height | Shape Height | — | no |
 | format.height-step | Step Shape Height | — | no |
 | format.lock-aspect | Lock Aspect Ratio | — | no |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Right-click / Shift+F10 / Menu-key menu on a slide thumbnail (#557): New Slide, Duplicate Slide, Delete Slide, each with its
 // shortcut, then Layout (a submenu of the deck's layouts, the slide's own checked) and Hide Slide (a toggle, checked while the
-// slide is hidden), with Add Section and Rename Section after Layout (#1433). Cut, Copy and Paste come first, as in PowerPoint: they use the engine's slide clipboard (#1422), and Paste is
+// slide is hidden), with Add Section (and Rename Section, for a slide in a section) after Layout (#1433). Cut, Copy and Paste come first, as in PowerPoint: they use the engine's slide clipboard (#1422), and Paste is
 // disabled until a slide was copied or cut.
 // The thumbnail under the pointer becomes the current slide first (the commands act on the current slide); every
 // row sends the same `cmd` id as its ribbon button and is disabled when the chrome control for that id is.
@@ -52,7 +52,8 @@ export function attachThumbMenu(o) {
       "-",
       layout,
       ask("Add Section", "home.section-add", "section-add"),
-      ask("Rename Section", "home.section-rename", "section"),
+      // Rename Section is offered only for a slide in a section (a deck with none has nothing to rename).
+      ...(control("home.section-rename") ? [ask("Rename Section", "home.section-rename", "section")] : []),
       "-",
       { label: "Hide Slide", id: "home.hide-slide", checked: hide.on, disabled: !hide.has || hide.dis, run: () => o.act("cmd", "home.hide-slide") },
     ];

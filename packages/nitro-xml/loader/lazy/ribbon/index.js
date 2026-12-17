@@ -506,14 +506,17 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
         const m = rd(it.c);
+        // A button that picks a value (`insert.media=video`) is there and enabled as its command is; only its pressed
+        // state is its own.
+        const cmd = it.c.includes("=") ? rd(it.c.slice(0, it.c.indexOf("="))) : m;
         dis =
           dis ||
           !ready(ch()) ||
-          m.dis ||
+          cmd.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn);
-        b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
+        b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.

@@ -192,17 +192,28 @@ try {
 	for (const [file, code] of [
 		[{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }, 'picture_unsupported'],
 		[{ name: 'cut.png', mimeType: 'image/png', buffer: makePng(40, 40).subarray(0, 20) }, 'picture_corrupt'],
-		[{ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') }, 'picture_svg_unsupported'],
 	]) {
 		const n = errors.length;
 		const [c] = await Promise.all([page.waitForEvent('filechooser'), pictureBtn.click()]);
 		await c.setFiles(file);
-		// Catches: a non-image, corrupt image or SVG being dropped silently with no error to the host.
+		// Catches: a non-image or corrupt image being dropped silently with no error to the host.
 		check(await until(() => errors.length > n), `${file.name} was dropped without an error`);
 		// Catches: a refusal with no reason, or the wrong reason, for the file.
 		check((errors[n] || '').includes(code), `${file.name} was refused with "${errors[n]}", expected ${code}`);
 		// Catches: a refused file still changing the deck.
 		check((await picCount()) === before, `${file.name} changed the deck`);
+	}
+
+	// ---- An SVG file is a picture (#1423): inserted like any other, one Ctrl+Z removes it ----
+	{
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#c00"/></svg>';
+		const [c] = await Promise.all([page.waitForEvent('filechooser'), pictureBtn.click()]);
+		await c.setFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+		// Catches: an SVG file refused, or inserting nothing, now that the deck can hold SVG pictures.
+		check(await until(async () => (await picCount()) === before + 1), 'an SVG file was not inserted as a picture');
+		await page.keyboard.press('Control+z');
+		// Catches: an SVG insert taking more than one undo step.
+		check(await until(async () => (await picCount()) === before), 'Ctrl+Z did not remove the SVG picture');
 	}
 
 	// ---- Ctrl+V of an image on the slide (no text being edited) ----
@@ -296,7 +307,7 @@ try {
 	// Catches: a drop taking more than one undo step.
 	check(await until(async () => (await picCount()) === before), 'Ctrl+Z did not remove the dropped pictures');
 	// Catches: a successful insert, paste or drop also raising an error event.
-	check(errors.length === 3, `unexpected error events: ${errors.slice(3)}`);
+	check(errors.length === 2, `unexpected error events: ${errors.slice(2)}`);
 
 	// ---- #1211: typing, F2 and a double-click on a selected table edit a cell without errors ----
 	// Insert > Table opens the columns x rows grid; the 2 x 2 block inserts the table the ribbon button used to insert.

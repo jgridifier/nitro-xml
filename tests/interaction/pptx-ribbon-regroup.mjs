@@ -176,11 +176,12 @@ try {
 	await tabGroups('Slide Show', [
 		['Start Slide Show', ['From Beginning', 'From Current Slide']],
 		['Monitors', ['Use Presenter View']],
+		['Set Up', ['Set Up Slide Show', 'Hide Slide', 'Use Timings']],
 	]);
 	// Catches: Zoom listed before Show (PowerPoint reads Presentation Views, Show, Zoom), or Notes missing from Show.
 	await tabGroups('View', [
 		['Presentation Views', ['Normal', 'Slide Sorter']],
-		['Show', ['Notes', 'Slide pane']],
+		['Show', ['Notes', 'Slide pane', 'Gridlines']],
 		['Zoom', ['Zoom out', 'Zoom in', '100%', 'Fit to Window']],
 		['Slides', ['Previous', 'Next']],
 	]);
@@ -217,7 +218,8 @@ try {
 		['Rows & Columns', ['Insert Above', 'Insert Below', 'Insert Left', 'Insert Right']],
 		['Delete', ['Delete Columns', 'Delete Rows', 'Delete Table']],
 		['Merge', ['Merge Cells', 'Split Cells']],
-		['Alignment', ['Align Top', 'Center Vertically', 'Align Bottom']],
+		['Cell Size', ['Table Row Height: the height of the selected rows', 'Distribute Rows', 'Table Column Width: the width of the selected columns', 'Distribute Columns']],
+		['Alignment', ['Align Top', 'Center Vertically', 'Align Bottom', 'Cell Margins']],
 	]);
 	// Catches: the open Table Layout tab going when its context ends but leaving the ribbon on no tab (it must fall back to Home).
 	await clickEmptySlide();

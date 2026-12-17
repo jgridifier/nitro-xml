@@ -314,7 +314,7 @@ const CHECKS = [
 			const m = await step('thumbnail menu opens', until(page, 'thumbnail menu', () => menu(page, 'Slide')));
 			if ((await current(page)) !== 2) return `right-click on thumbnail 3 made slide ${(await current(page)) + 1} current`;
 			const labels = m.rows.map((r) => r.label);
-			if (JSON.stringify(labels) !== JSON.stringify(['Cut', 'Copy', 'Paste', 'New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout', 'Hide Slide'])) return `thumbnail menu rows: ${JSON.stringify(m.rows)}`;
+			if (JSON.stringify(labels) !== JSON.stringify(['Cut', 'Copy', 'Paste', 'New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout', 'Add Section', 'Hide Slide'])) return `thumbnail menu rows: ${JSON.stringify(m.rows)}`;
 			const hide = m.rows.find((r) => r.label === 'Hide Slide');
 			if (hide.role !== 'menuitemcheckbox' || hide.checked !== 'false') return `Hide Slide is not an unchecked toggle: ${JSON.stringify(hide)}`;
 			// Layout: a submenu of the deck's layouts, the slide's own checked.

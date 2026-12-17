@@ -624,7 +624,7 @@ describe("Office ribbon manifests", () => {
     assert.equal(officeCommandHidden("docx", false, false), false);
     assert.equal(officeCommandHidden("xlsx", true, false), false);
     const frame = readFileSync(new URL("../lazy/ribbon/index.js", import.meta.url), "utf8");
-    assert.match(frame, /b\.hidden = officeCommandHidden\(o\.format, ready\(ch\(\)\), m\.has\)/);
+    assert.match(frame, /b\.hidden = officeCommandHidden\(o\.format, ready\(ch\(\)\), cmd\.has\)/);
   });
 
   it("keeps PowerPoint and Word ribbons inside the WASM strip", () => {

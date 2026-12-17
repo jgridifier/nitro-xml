@@ -101,6 +101,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.outdent | Decrease Indent | — | no |
 | home.paragraph | Paragraph | — | no |
 | home.paste-slides | Paste Slides | — | no |
+| home.reset-slide | Reset | — | no |
 | home.section-add | Add Section | — | no |
 | home.section-move-down | Move Section Down | — | no |
 | home.section-move-up | Move Section Up | — | no |

@@ -470,6 +470,8 @@ const pptxSlides = {
   ],
   rows: [
     [it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })],
+    // Reset: the slide's placeholders go back to the layout's position, size and formatting (text stays).
+    [it("home.reset-slide", "undo", "Reset", "Reset: put the slide's placeholders back to the layout's position, size and formatting", { lbl: 1 })],
     // Section (#1433): sections group the slides in the rail; every row acts on the current slide's section.
     [
       {

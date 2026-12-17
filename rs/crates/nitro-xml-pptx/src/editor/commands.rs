@@ -1451,6 +1451,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.picture-fill", "Picture Fill", None, true),
     pptx_cmd!("home.shape-dash", "Dashed Outline", None, true),
     pptx_cmd!("home.layout", "Layout", None, true),
+    // Home > Slides > Reset: placeholders back to the layout's place, size and character format.
+    pptx_cmd!("home.reset-slide", "Reset", None, true),
     pptx_cmd!("home.duplicate", "Duplicate", Some("Ctrl+D"), true),
     pptx_cmd!("home.delete", "Delete", Some("Delete"), true),
     pptx_cmd!("home.select-all", "Select All", Some("Ctrl+A"), false),
@@ -2261,6 +2263,19 @@ impl PptxCommandSurface {
                     |host| -> Result<(), EditError> {
                         host.set_text_body(slide, &targets, &change)
                             .map_err(|message| EditError::Other { message })
+                    },
+                )?;
+                Ok(())
+            }
+            "home.reset-slide" => {
+                let index = selection.slide_index;
+                session.run(
+                    "home.reset-slide",
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.reset_slide(index)
+                            .map_err(|message| EditError::refused("reset_no_layout", message))
                     },
                 )?;
                 Ok(())

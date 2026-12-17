@@ -2693,6 +2693,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "home.reset-slide",
+                label: "Reset",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "insert.shape",
                 label: "Shape",
                 enabled: true,

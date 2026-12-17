@@ -143,6 +143,8 @@ describe("Office ribbon manifests", () => {
       "animations.delay",
       "animations.move-earlier",
       "animations.move-later",
+      // Home > Slides > Reset: placeholders back to the layout.
+      "home.reset-slide",
       // Home > Slides > Section (#1433).
       "home.section-add",
       "home.section-rename",

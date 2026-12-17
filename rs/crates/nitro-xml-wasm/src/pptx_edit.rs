@@ -276,6 +276,12 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "transitions.duration",
         "transitions.on-click",
         "transitions.after",
+        "animations.effect",
+        "animations.add",
+        "animations.options",
+        "animations.start",
+        "animations.duration",
+        "animations.delay",
         "tabledesign.header-row",
         "tabledesign.total-row",
         "tabledesign.banded-rows",
@@ -2901,6 +2907,51 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "animations.effect",
+                label: "Animation Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.add",
+                label: "Add Animation",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.options",
+                label: "Animation Effect Options",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.start",
+                label: "Animation Start",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.duration",
+                label: "Animation Duration",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.delay",
+                label: "Animation Delay",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.move-earlier",
+                label: "Move Earlier",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.move-later",
+                label: "Move Later",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "animations.remove",
+                label: "Remove Animation",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -3197,6 +3248,25 @@ impl PptxState {
                 t.after_ms.map(secs).unwrap_or_default()
             )
         };
+        // Animations tab (#1431): the first selected shape's first effect (`class:name`, `custom` for one the gallery
+        // does not offer), its direction, start, duration and delay, and its place among the slide's effects.
+        let animation = {
+            let list = host.animations(self.active as u32).unwrap_or_default();
+            let picked: Vec<&str> = host_ids.iter().map(String::as_str).collect();
+            let secs = |ms: u32| ((ms as f64 / 10.0).round() / 100.0).to_string();
+            match nitro_xml_pptx::edit::animation::selected_animation(list, &picked) {
+                Some((place, a)) => format!(
+                    " data-paneff=\"{}\" data-pandir=\"{}\" data-panstart=\"{}\" data-pandur=\"{}\" data-pandelay=\"{}\" data-panorder=\"{place}/{}\"",
+                    esc(&if a.effect == "custom" { "custom".to_owned() } else { format!("{}:{}", a.class, a.effect) }),
+                    esc(a.dir.as_deref().unwrap_or("")),
+                    esc(&a.start),
+                    secs(a.duration_ms),
+                    secs(a.delay_ms),
+                    list.len()
+                ),
+                None => format!(" data-paneff=\"\" data-panorder=\"/{}\"", list.len()),
+            }
+        };
         let fmt_in = |v: Option<f64>| v.map(|n| format!("{n:.2}")).unwrap_or_default();
         let fmt_deg = |v: Option<f64>| {
             v.map(|n| ((n * 100.0).round() / 100.0).to_string())
@@ -3207,7 +3277,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3781,6 +3851,45 @@ mod tests {
             .history
             .done()
             .len()
+    }
+
+    #[test]
+    fn catches_animation_not_reaching_the_chrome_or_the_show() {
+        // Catches: the Animations tab's `animations.<id>=<value>` ids not reaching the engine, the chrome not
+        // reporting the selected shape's effect back (so the gallery check and Timing boxes stay blank), or the
+        // Slide Show still playing the slide's old builds after the edit.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.selected_ids = vec!["ppt/slides/slide1.xml-shape-0".to_owned()];
+        state
+            .dispatch_chrome("animations.effect=Fly In")
+            .expect("fly in");
+        state
+            .dispatch_chrome("animations.options=left")
+            .expect("left");
+        state
+            .dispatch_chrome("animations.start=after")
+            .expect("after");
+        state
+            .dispatch_chrome("animations.duration=0.75")
+            .expect("duration");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-paneff="entr:fly" data-pandir="left" data-panstart="after" data-pandur="0.75" data-pandelay="0" data-panorder="1/"#),
+            "{html}"
+        );
+        let show = state.slide_show(0).expect("show");
+        let steps = show["steps"].as_array().expect("steps");
+        assert!(
+            steps.iter().any(|s| s["fx"]
+                .as_array()
+                .is_some_and(|e| e.iter().any(|e| e["preset"] == 2 && e["sub"] == 8))),
+            "{show}"
+        );
     }
 
     #[test]

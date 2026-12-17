@@ -213,10 +213,33 @@ fn rewrite_document(
         .collect();
     dedupe_nested_ids(sp_tree, &mut units, &mut renames, &aliased);
     remap_copied_connectors(&mut units, &renames, &copy_info);
+    // Animations name shapes by their final cNvPr id, so map each element to the id it is written with.
+    let targets: HashMap<String, super::animation_xml::Target> = if slide.animations_dirty {
+        slide
+            .elements
+            .iter()
+            .zip(&units)
+            .filter_map(|(el, unit)| {
+                let spid = cnv_pr_ref(unit)
+                    .and_then(|c| attr(c, "id"))?
+                    .trim()
+                    .to_owned();
+                let target = super::animation_xml::Target {
+                    spid,
+                    has_text: unit.local == "sp" && has_child(unit, "txBody", ns::P),
+                    picture: unit.local != "sp",
+                };
+                Some((el.id.clone(), target))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
     sp_tree
         .children
         .extend(units.into_iter().map(Node::Element));
     sp_tree.children.extend(suffix);
+    super::animation_xml::apply_animations(&mut doc.root, slide, &targets);
     Ok(())
 }
 
@@ -3287,6 +3310,8 @@ mod tests {
             hide_master_shapes: None,
             transition: None,
             transition_dirty: false,
+            animations: Vec::new(),
+            animations_dirty: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())

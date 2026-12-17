@@ -19,6 +19,7 @@ export const TAB_TIPS = {
   Review: "R",
   Design: "G",
   Transitions: "K",
+  Animations: "A",
   "Slide Show": "S",
   View: "W",
   "Shape Format": "JD",

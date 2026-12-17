@@ -667,6 +667,15 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "picture.reset",
     "format.alt-text",
     "home.paragraph",
+    "animations.effect",
+    "animations.add",
+    "animations.options",
+    "animations.start",
+    "animations.duration",
+    "animations.delay",
+    "animations.move-earlier",
+    "animations.move-later",
+    "animations.remove",
 ];
 
 /// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
@@ -1118,6 +1127,15 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("transitions.after", "Advance After", None, true),
     pptx_cmd!("transitions.apply-all", "Apply To All", None, true),
     pptx_cmd!("transitions.set", "Set Transition", None, true),
+    pptx_cmd!("animations.effect", "Animation Styles", None, true),
+    pptx_cmd!("animations.add", "Add Animation", None, true),
+    pptx_cmd!("animations.options", "Animation Effect Options", None, true),
+    pptx_cmd!("animations.start", "Animation Start", None, true),
+    pptx_cmd!("animations.duration", "Animation Duration", None, true),
+    pptx_cmd!("animations.delay", "Animation Delay", None, true),
+    pptx_cmd!("animations.move-earlier", "Move Earlier", None, true),
+    pptx_cmd!("animations.move-later", "Move Later", None, true),
+    pptx_cmd!("animations.remove", "Remove Animation", None, true),
     pptx_cmd!("table.insert-row", "Insert Row", None, true),
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
@@ -2339,6 +2357,15 @@ impl PptxCommandSurface {
             | "transitions.after"
             | "transitions.apply-all"
             | "transitions.set" => dispatch_transition(id, args, selection, session),
+            "animations.effect"
+            | "animations.add"
+            | "animations.options"
+            | "animations.start"
+            | "animations.duration"
+            | "animations.delay"
+            | "animations.move-earlier"
+            | "animations.move-later"
+            | "animations.remove" => dispatch_animation(id, args, selection, session),
             "insert.picture" => {
                 // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
                 // picture is centred on, e.g. the drop point; absent centres it on the slide.
@@ -4200,6 +4227,142 @@ fn dispatch_change_shape(
     Ok(())
 }
 
+/// Animations tab (#1431): the selected shapes' effects in the slide's main sequence, one undo step per change.
+///
+/// - `animations.effect`: `value` is an effect by name or label (`fade`, `Fly In`, `Disappear`) or `none`; `class`
+///   (`entr`, `emph`, `exit`, or a prefix as in `exit:fade`) picks among same-named effects, and without one an
+///   entrance is tried first. Each shape
+///   gets that effect in place of what it had, keeping its start and delay.
+/// - `animations.add`: the same arguments; one more effect after the slide's last.
+/// - `animations.options`: `value` is a direction, `bottom`, `left`, `right` or `top` (Fly and Wipe).
+/// - `animations.start`: `value` is `click`, `with` or `after` (On Click, With Previous, After Previous).
+/// - `animations.duration` / `animations.delay`: `value` in seconds, from 0 to below 60.
+/// - `animations.move-earlier` / `animations.move-later`: one place in the play order.
+/// - `animations.remove`: the selected shapes' effects.
+///
+/// Refused with `animation_effect` for an effect the gallery does not offer, `animation_option`, `animation_start`,
+/// `animation_seconds` for a bad value, and `animation_none` when the selected shapes have nothing to change.
+fn dispatch_animation(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::animation::{
+        change_animations, find_effect, AnimationChange, DIRECTIONS, STARTS,
+    };
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let value = args.get("value").cloned().unwrap_or(Value::Null);
+    let text = match &value {
+        Value::String(s) => s.trim().to_owned(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    let effect = |text: &str| -> Result<(&'static str, &'static str), EditError> {
+        // `exit:fade` names the class in the value (the ribbon's form); a `class` argument does the same.
+        let (class, text) = match text.split_once(':') {
+            Some((c, t)) => (Some(c.trim()), t.trim()),
+            None => (
+                args.get("class").and_then(Value::as_str).map(str::trim),
+                text,
+            ),
+        };
+        let classes: &[&str] = match class {
+            Some(c @ ("entr" | "emph" | "exit")) => &[c][..],
+            Some(other) => {
+                return Err(refuse(
+                    "animation_effect",
+                    format!("{id}: class is entr, emph or exit, not `{other}`"),
+                ))
+            }
+            None => &["entr", "emph", "exit"],
+        };
+        classes
+            .iter()
+            .find_map(|c| find_effect(c, text))
+            .map(|d| (d.0, d.1))
+            .ok_or_else(|| {
+                refuse(
+                    "animation_effect",
+                    format!("{id}: `{text}` is not an effect the gallery offers"),
+                )
+            })
+    };
+    let seconds = |code: &'static str| -> Result<u32, EditError> {
+        let n = match &value {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().trim_end_matches('s').trim().parse::<f64>().ok(),
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.0 && *n < 60.0)
+        .ok_or_else(|| refuse(code, format!("{id}: give seconds from 0 to below 60")))?;
+        Ok((n * 1000.0).round() as u32)
+    };
+    let change = match id {
+        "animations.effect" if matches!(text.to_ascii_lowercase().as_str(), "none" | "") => {
+            AnimationChange::Effect(None)
+        }
+        "animations.effect" => AnimationChange::Effect(Some(effect(&text)?)),
+        "animations.remove" => AnimationChange::Effect(None),
+        "animations.add" => {
+            let (c, n) = effect(&text)?;
+            AnimationChange::Add(c, n)
+        }
+        "animations.options" => {
+            let dir = text.to_ascii_lowercase();
+            if !DIRECTIONS.iter().any(|(d, _)| *d == dir) {
+                return Err(refuse(
+                    "animation_option",
+                    format!("{id}: direction is bottom, left, right or top"),
+                ));
+            }
+            AnimationChange::Direction(dir)
+        }
+        "animations.start" => {
+            let start = match text.to_ascii_lowercase().as_str() {
+                "click" | "onclick" | "on click" => "click",
+                "with" | "withprevious" | "with previous" => "with",
+                "after" | "afterprevious" | "after previous" => "after",
+                _ => "",
+            };
+            if !STARTS.contains(&start) {
+                return Err(refuse(
+                    "animation_start",
+                    format!("{id}: start is click, with or after"),
+                ));
+            }
+            AnimationChange::Start(start.to_owned())
+        }
+        "animations.duration" => AnimationChange::DurationMs(seconds("animation_seconds")?),
+        "animations.delay" => AnimationChange::DelayMs(seconds("animation_seconds")?),
+        "animations.move-earlier" => AnimationChange::Move(true),
+        _ => AnimationChange::Move(false),
+    };
+    let targets = command_targets(session, selection, id, Needs::Anything).map_err(|_| {
+        EditError::refused("shape_not_selected", format!("{id}: select a shape first"))
+    })?;
+    let slide = selection.slide_index;
+    let current = session
+        .host
+        .animations(slide)
+        .map_err(|message| EditError::Other { message })?;
+    let next = change_animations(current, &targets, &change)
+        .map_err(|message| refuse("animation_none", format!("{id}: {message}")))?;
+    if next.as_slice() == current {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_animations(slide, next.clone())
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    Ok(())
+}
+
 /// Format Background (#1429): the current slide's (or every slide's) background as one undo step.
 ///
 /// Args: a colour as `color` (`RRGGBB`) or `scheme` with optional `lumMod` / `lumOff`, or `reset: true` to drop the
@@ -5350,6 +5513,8 @@ mod tests {
                 hide_master_shapes: None,
                 transition: None,
                 transition_dirty: false,
+                animations: Vec::new(),
+                animations_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

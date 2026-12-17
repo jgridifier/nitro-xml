@@ -281,7 +281,12 @@ fn save_slides(
 /// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
-    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image.is_some()) {
+    if slide.layout_target.is_some()
+        || slide
+            .elements
+            .iter()
+            .any(|el| el.image.is_some() || el.new_chart.is_some())
+    {
         return false;
     }
     let own = slide.origin_part();

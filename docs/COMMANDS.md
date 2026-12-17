@@ -33,6 +33,8 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | arrange.flip-vertical | Flip Vertical | — | no |
 | arrange.rotate-left | Rotate Left 90° | — | no |
 | arrange.rotate-right | Rotate Right 90° | — | no |
+| chart.edit-data | Edit Data | — | no |
+| chart.type | Change Chart Type | — | no |
 | design.background | Format Background | — | no |
 | design.colors | Colors | — | no |
 | design.fonts | Fonts | — | no |
@@ -109,6 +111,11 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.text-direction | Text Direction | — | no |
 | home.underline | Underline | — | no |
 | home.ungroup | Ungroup | — | no |
+| insert.chart | Chart | — | no |
+| insert.chart-bar | Bar Chart | — | no |
+| insert.chart-column | Column Chart | — | no |
+| insert.chart-line | Line Chart | — | no |
+| insert.chart-pie | Pie Chart | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
 | insert.duplicate-slides | Duplicate Slides | — | no |
 | insert.header-footer | Header & Footer | — | no |

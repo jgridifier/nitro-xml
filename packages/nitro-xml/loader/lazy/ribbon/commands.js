@@ -1333,6 +1333,27 @@ const PICTURE_GROUP = {
  * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
  * Table Layout). Typed sizes act on every selected shape as one undo step.
  */
+/** Insert > Chart and Chart Design > Change Chart Type (#1434): the chart types the engine writes. */
+const SLIDE_CHART_TYPES = [
+  ["column", "Column"],
+  ["bar", "Bar"],
+  ["line", "Line"],
+  ["pie", "Pie"],
+  ["doughnut", "Doughnut"],
+  ["area", "Area"],
+];
+/** Insert > Illustrations > Chart: each type goes in with PowerPoint's sample data, ready for Edit Data. */
+const chartMenu = menu(
+  "chart",
+  "Chart",
+  SLIDE_CHART_TYPES.map(([k, l]) => it("insert.chart=" + k, "chart", l, `${l} chart`)),
+  "Chart: insert a chart with sample data, then change it with Edit Data",
+);
+/** PowerPoint's Chart Design tab (contextual), for a chart made with Insert > Chart. */
+const PPTX_CHART_DESIGN = [
+  { g: "Type", big: [menu("chart", "Change Chart Type", SLIDE_CHART_TYPES.map(([k, l]) => it("chart.type=" + k, "chart", l, `Change to a ${l.toLowerCase()} chart`)), "Change Chart Type")] },
+  { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
+];
 const PPTX_SHAPE_FORMAT = [
   {
     // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
@@ -1417,7 +1438,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Chart Design": "chart" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -1476,7 +1497,7 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Illustrations",
-                big: [shapesMenu("Shapes")],
+                big: [shapesMenu("Shapes"), chartMenu],
               },
               {
                 g: "Comments",
@@ -1617,6 +1638,7 @@ export function tabsFor(format, unit, edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
     tabs["Table Design"] = PPTX_TABLE_DESIGN;
     tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
+    tabs["Chart Design"] = PPTX_CHART_DESIGN;
   }
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;

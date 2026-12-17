@@ -746,6 +746,66 @@ const PICTURE_COMMANDS: &[&str] = &[
 ];
 
 /// The selected pictures, in selection order; refused when none is a picture.
+/// Chart data from command args: `title` (string, or null for none), `categories` (strings) and `series`
+/// (`[{name, values}]`, a value null for an empty cell). Keys not given keep what the chart has.
+fn apply_chart_args(
+    chart: &mut crate::edit::chart::NewChart,
+    args: &Value,
+) -> Result<(), EditError> {
+    let bad = |m: &str| EditError::refused("chart_data_invalid", m.to_owned());
+    match args.get("title") {
+        None => {}
+        Some(Value::Null) => chart.title = None,
+        Some(Value::String(t)) => chart.title = Some(t.clone()),
+        Some(_) => return Err(bad("`title` must be a string or null")),
+    }
+    if let Some(v) = args.get("categories") {
+        let list = v
+            .as_array()
+            .ok_or_else(|| bad("`categories` must be a list"))?;
+        chart.categories = list
+            .iter()
+            .map(|c| match c {
+                Value::String(s) => Ok(s.clone()),
+                Value::Number(n) => Ok(n.to_string()),
+                _ => Err(bad("each category is a string")),
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    if let Some(v) = args.get("series") {
+        let list = v.as_array().ok_or_else(|| bad("`series` must be a list"))?;
+        chart.series = list
+            .iter()
+            .map(|s| {
+                let name = s
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| bad("each series needs a `name`"))?;
+                let values = s
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| bad("each series needs `values`"))?
+                    .iter()
+                    .map(|x| match x {
+                        Value::Null => Ok(None),
+                        Value::Number(n) => n
+                            .as_f64()
+                            .filter(|f| f.is_finite())
+                            .map(Some)
+                            .ok_or_else(|| bad("values are numbers")),
+                        _ => Err(bad("values are numbers or null")),
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(crate::edit::chart::ChartSeries {
+                    name: name.to_owned(),
+                    values,
+                })
+            })
+            .collect::<Result<_, EditError>>()?;
+    }
+    Ok(())
+}
+
 fn picture_targets(
     session: &EditSession<PptxHost, EditHistory>,
     selection: &SelectionState,
@@ -1114,6 +1174,13 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.text-box", "Text Box", None, true),
     pptx_cmd!("insert.table", "Table", None, true),
     pptx_cmd!("insert.picture", "Picture", None, true),
+    pptx_cmd!("insert.chart", "Chart", None, true),
+    pptx_cmd!("insert.chart-column", "Column Chart", None, true),
+    pptx_cmd!("insert.chart-bar", "Bar Chart", None, true),
+    pptx_cmd!("insert.chart-line", "Line Chart", None, true),
+    pptx_cmd!("insert.chart-pie", "Pie Chart", None, true),
+    pptx_cmd!("chart.edit-data", "Edit Data", None, true),
+    pptx_cmd!("chart.type", "Change Chart Type", None, true),
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("design.slide-size", "Slide Size", None, true),
@@ -2217,6 +2284,102 @@ impl PptxCommandSurface {
                     },
                 )?;
                 selection.select(std::iter::once(id));
+                Ok(())
+            }
+            "insert.chart"
+            | "insert.chart-column"
+            | "insert.chart-bar"
+            | "insert.chart-line"
+            | "insert.chart-pie" => {
+                // `kind` (column, bar, line, pie, doughnut, area) on insert.chart; the aliases name it. Optional
+                // `title`, `categories` and `series` ([{name, values}]) replace PowerPoint's sample data.
+                let kind = match id.strip_prefix("insert.chart-") {
+                    Some(kind) => kind.to_owned(),
+                    None => args
+                        .get("kind")
+                        .or_else(|| args.get("value"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("column")
+                        .to_owned(),
+                };
+                let mut chart = crate::edit::chart::NewChart::sample(&kind)
+                    .map_err(|e| EditError::refused("chart_type_invalid", e))?;
+                apply_chart_args(&mut chart, args)?;
+                chart
+                    .validate()
+                    .map_err(|e| EditError::refused("chart_data_invalid", e))?;
+                let slide = selection.slide_index;
+                let n = session
+                    .host
+                    .slide(slide)
+                    .map(|s| s.elements.len())
+                    .unwrap_or(0);
+                let new_id = format!("chart-{slide}-{n}");
+                session.run(
+                    id,
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| {
+                        host.add_chart(slide, &new_id, chart.clone())
+                            .map_err(|e| EditError::Other { message: e })
+                    },
+                )?;
+                selection.select(std::iter::once(new_id));
+                Ok(())
+            }
+            "chart.edit-data" | "chart.type" => {
+                // edit-data: `categories`, `series` and optional `title`; type: `kind`. Only a chart inserted
+                // this session can change; one from the file keeps its part as authored.
+                let slide = selection.slide_index;
+                let target = selection.primary_id().map(str::to_owned).filter(|sid| {
+                    session.host.slide(slide).is_ok_and(|s| {
+                        s.elements
+                            .iter()
+                            .any(|e| e.id == *sid && e.new_chart.is_some())
+                    })
+                });
+                let Some(target) = target else {
+                    return Err(EditError::refused(
+                        "chart_not_editable",
+                        format!("{id}: select a chart inserted with Insert > Chart"),
+                    ));
+                };
+                let mut next = session
+                    .host
+                    .slide(slide)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == target))
+                    .and_then(|e| e.new_chart.clone())
+                    .ok_or_else(|| EditError::Other {
+                        message: "chart missing".into(),
+                    })?;
+                if id == "chart.type" {
+                    let kind = args
+                        .get("kind")
+                        .or_else(|| args.get("value"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            EditError::refused("chart_type_invalid", "chart.type needs `kind`")
+                        })?;
+                    if !crate::edit::chart::KINDS.contains(&kind) {
+                        return Err(EditError::refused(
+                            "chart_type_invalid",
+                            format!(
+                                "unknown chart type `{kind}`; one of {}",
+                                crate::edit::chart::KINDS.join(", ")
+                            ),
+                        ));
+                    }
+                    next.kind = kind.to_owned();
+                } else {
+                    apply_chart_args(&mut next, args)?;
+                }
+                next.validate()
+                    .map_err(|e| EditError::refused("chart_data_invalid", e))?;
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_chart(slide, &target, |c| *c = next.clone())
+                        .map_err(|e| EditError::Other { message: e })
+                })?;
                 Ok(())
             }
             "picture.change" => {

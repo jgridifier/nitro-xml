@@ -151,6 +151,10 @@ describe("Office ribbon manifests", () => {
       // Review > Comments (#1432): the pane sends review.comment-*=<json>; the Delete menu's two engine commands.
       "review.comment-delete-slide",
       "review.comment-delete-all",
+      // Insert > Chart and Chart Design (#1434): the menus send insert.chart=<type> / chart.type=<type>.
+      "insert.chart",
+      "chart.type",
+      "chart.edit-data",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

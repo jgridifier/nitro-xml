@@ -443,6 +443,10 @@ pub struct EditableElement {
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<super::picture::PictureData>,
+    /// A chart inserted this session (#1434): its type and data. Saved as a new chart part with its embedded
+    /// workbook on every save; charts from the file keep `None` and their own `p:graphicFrame`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_chart: Option<super::chart::NewChart>,
     /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
     /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
     /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
@@ -532,6 +536,7 @@ impl EditableElement {
             table: None,
             table_authored: false,
             image: None,
+            new_chart: None,
             para_src: Vec::new(),
         }
     }
@@ -945,6 +950,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image: None,
+        new_chart: None,
         para_src: Vec::new(),
     }
 }
@@ -1358,6 +1364,62 @@ impl PptxHost {
             el.table_look = Some(super::table::TableLook::inserted());
             el.table_authored = true;
             slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Append a chart inserted this session (#1434), 8 in by 4.5 in (kept to 90% of the slide) and
+    /// centred, the way PowerPoint's Insert Chart places one. Its part and embedded workbook are
+    /// written on save from `chart`.
+    pub fn add_chart(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        chart: super::chart::NewChart,
+    ) -> Result<(), String> {
+        chart.validate()?;
+        let (sw, sh) = self.slide_px;
+        let width = 768.0f64.min(sw * 0.9);
+        let height = 432.0f64.min(sh * 0.9);
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+            let mut el = EditableElement::blank(id, "chart");
+            el.set_box((sw - width) / 2.0, (sh - height) / 2.0, width, height, 0.0);
+            el.new_chart = Some(chart);
+            slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Replace the data or type of a chart inserted this session. A chart that came with the file
+    /// is refused: its part is kept as authored.
+    pub fn set_chart(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        edit: impl FnOnce(&mut super::chart::NewChart),
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            let Some(chart) = el.new_chart.as_mut() else {
+                return Err(format!(
+                    "chart_not_editable: {element_id} is not a chart inserted in this session"
+                ));
+            };
+            let mut next = chart.clone();
+            edit(&mut next);
+            next.validate()?;
+            *chart = next;
         }
         self.touch(slide_index)
     }

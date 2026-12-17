@@ -74,6 +74,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .cfd-h{margin:0;color:var(--mut);font-size:var(--nx-text-xs,11px)}
 .cfd-a{display:flex;justify-content:flex-end;gap:8px}
 .cfd-a button{padding:6px 16px;font:inherit;cursor:pointer}
+.cd-grid{display:grid;gap:1px;max-height:min(50vh,20rem);overflow:auto;background:var(--bd);border:1px solid var(--bd)}
+.cfd .cd-grid input{width:100%;min-width:0;padding:4px 6px;border:0;border-radius:0;background:var(--nx-surface-1,var(--bg));color:inherit}
+.cfd .cd-grid [data-r="0"] input,.cfd .cd-grid input:first-child{font-weight:600}
 .dm{position:absolute;z-index:30;min-width:176px;max-height:min(70vh,26rem);overflow-y:auto;padding:calc(var(--sp) * 0.5) 0;background:var(--nx-surface-2,var(--bg));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-sm);cursor:pointer}

@@ -319,6 +319,17 @@ fn content_types_part(dirty: &IndexMap<String, PartWrite>, types: &ContentTypes)
         .with_method(CompressionChoice::Deflated)
 }
 
+/// A new package from scratch: `parts` in order (put `[Content_Types].xml` first, as Office does), each deflated
+/// and dated 1980-01-01 like every part a save writes. For a part made whole, such as the workbook embedded in an
+/// inserted chart.
+pub fn new_package(parts: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, WriteError> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in parts {
+        write_part(&mut writer, name, &PartWrite::bytes(data.clone()))?;
+    }
+    Ok(writer.finish()?.into_inner())
+}
+
 fn write_part<W: Write + std::io::Seek>(
     writer: &mut ZipWriter<W>,
     name: &str,

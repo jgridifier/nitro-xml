@@ -9,6 +9,7 @@ use nitro_xml_opc::opc::rel_types::{IMAGE, SLIDE_LAYOUT};
 use nitro_xml_opc::opc::{relationships_part_for, RelMode, Relationship};
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
 
+use crate::edit::chart::{CHART_CT, CHART_REL, PACKAGE_REL, XLSX_CT};
 use crate::edit::host::EditableSlide;
 
 pub struct PlannedPicture {
@@ -16,6 +17,10 @@ pub struct PlannedPicture {
     pub part_name: String,
     pub bytes: Vec<u8>,
     pub content_type: &'static str,
+    /// The slide's relationship type to the part: an image, or a chart (#1434).
+    pub rel_type: &'static str,
+    /// Parts that come with it: a chart's own `.rels` and its embedded workbook (name, bytes, content type).
+    pub extra: Vec<(String, Vec<u8>, Option<&'static str>)>,
 }
 
 /// Assign a fresh `rId` and `ppt/media/imageN.<ext>` for each element that carries image bytes.
@@ -45,9 +50,61 @@ pub fn plan_pictures(
             part_name,
             bytes: image.bytes.clone(),
             content_type: image.format.content_type(),
+            rel_type: IMAGE,
+            extra: Vec::new(),
+        });
+    }
+    // Charts inserted this session (#1434): `ppt/charts/chartN.xml`, its `.rels` and its embedded workbook.
+    for el in &slide.elements {
+        let Some(chart) = el.new_chart.as_ref() else {
+            continue;
+        };
+        let Ok(workbook) = chart.workbook() else {
+            continue;
+        };
+        let rel_id = format!("rId{next}");
+        next += 1;
+        let part_name = alloc_numbered(used_parts, "ppt/charts/chart", ".xml");
+        let book = alloc_numbered(
+            used_parts,
+            "ppt/embeddings/Microsoft_Excel_Worksheet",
+            ".xlsx",
+        );
+        let book_file = book.rsplit('/').next().unwrap_or(book.as_str()).to_owned();
+        let chart_rels = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{PACKAGE_REL}" Target="../embeddings/{book_file}"/></Relationships>"#
+        );
+        map.insert(el.id.clone(), rel_id.clone());
+        planned.push(PlannedPicture {
+            rel_id,
+            bytes: chart.chart_xml("rId1").into_bytes(),
+            extra: vec![
+                (
+                    relationships_part_for(&part_name),
+                    chart_rels.into_bytes(),
+                    None,
+                ),
+                (book, workbook, Some(XLSX_CT)),
+            ],
+            part_name,
+            content_type: CHART_CT,
+            rel_type: CHART_REL,
         });
     }
     (map, planned)
+}
+
+/// `{stem}N{ext}` with the lowest `N` (from 1) no part uses.
+fn alloc_numbered(used: &mut BTreeSet<String>, stem: &str, ext: &str) -> String {
+    let mut n = 1u32;
+    loop {
+        let name = format!("{stem}{n}{ext}");
+        if used.insert(name.clone()) {
+            return name;
+        }
+        n += 1;
+    }
 }
 
 /// `ppt/media/imageN.<ext>` with the lowest `N` no media part uses, whatever its extension (the
@@ -84,15 +141,57 @@ pub fn attach_pictures(
             .rsplit('/')
             .next()
             .unwrap_or(pic.part_name.as_str());
+        let folder = pic
+            .part_name
+            .strip_prefix("ppt/")
+            .and_then(|p| p.rsplit_once('/'))
+            .map_or("media", |(dir, _)| dir);
         map.insert(
             pic.rel_id.clone(),
             Relationship {
                 id: pic.rel_id.clone(),
-                type_: IMAGE.to_owned(),
-                target: format!("../media/{file}"),
+                type_: pic.rel_type.to_owned(),
+                target: format!("../{folder}/{file}"),
                 mode: RelMode::Internal,
             },
         );
+        if pic.rel_type == CHART_REL {
+            // A chart part is named by an Override, as PowerPoint writes it; its workbook by the `xlsx` Default.
+            writer.add(
+                pic.part_name.as_str(),
+                PartWrite::bytes(pic.bytes.clone()).with_content_type(pic.content_type),
+            );
+            for (name, bytes, ct) in &pic.extra {
+                if let Some(ct) = ct {
+                    let ext = name
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let mut part = PartWrite::bytes(bytes.clone());
+                    match writer
+                        .content_types()
+                        .defaults
+                        .get(&ext)
+                        .cloned()
+                        .as_deref()
+                    {
+                        Some(have) if have == *ct => {}
+                        Some(_) => part = part.with_content_type(*ct),
+                        None => {
+                            writer
+                                .content_types_mut()
+                                .defaults
+                                .insert(ext, (*ct).to_owned());
+                        }
+                    }
+                    writer.add(name.as_str(), part);
+                } else {
+                    writer.add(name.as_str(), PartWrite::bytes(bytes.clone()));
+                }
+            }
+            continue;
+        }
         // A Default for the extension covers every part of that kind (what PowerPoint writes). Only a
         // package whose Default for it names another type gets an Override for this part.
         let ext = file

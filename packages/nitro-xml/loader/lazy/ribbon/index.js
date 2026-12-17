@@ -455,6 +455,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
       // ... and Shape Format while shapes, pictures, lines or groups are (a table has Table Layout).
       setContext("shape", ch()?.querySelector("[data-pformat]")?.dataset.pformat === "1");
+      // ... and Chart Design while a chart made with Insert > Chart is (#1434).
+      setContext("chart", !!ch()?.querySelector("[data-pchart]")?.dataset.pchart);
     }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
@@ -776,6 +778,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), t, ch()), fail));
+      if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), t, o.el), fail));
       if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), t, ch()), fail));
       if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg, ch()), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));

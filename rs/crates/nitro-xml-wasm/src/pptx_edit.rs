@@ -341,6 +341,9 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
         "design.slide-size",
         "design.colors",
         "design.fonts",
+        "insert.chart",
+        "chart.edit-data",
+        "chart.type",
         "transitions.set",
         "review.comment-new",
         "review.comment-reply",
@@ -2773,6 +2776,21 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "insert.chart",
+                label: "Chart",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.edit-data",
+                label: "Edit Data",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.type",
+                label: "Change Chart Type",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "table.insert-row",
                 label: "Insert Row",
                 enabled: true,
@@ -3227,6 +3245,20 @@ impl PptxState {
         } else {
             ""
         };
+        // Chart Design (#1434): the type of the selected chart made with Insert > Chart; empty for anything else, a
+        // chart from the file included (its data stays as authored).
+        let chart = host_ids
+            .first()
+            .and_then(|id| {
+                host.slide(self.active as u32).ok().and_then(|s| {
+                    s.elements
+                        .iter()
+                        .find(|e| e.id == *id)
+                        .and_then(|e| e.new_chart.as_ref())
+                        .map(|c| c.kind.clone())
+                })
+            })
+            .unwrap_or_default();
         // The Align Text, Text Direction, AutoFit and Wrap checks (#1423).
         let [p_anchor, p_vert, p_fit, p_wrap] =
             nitro_xml_pptx::editor::shape_text_body_state(&edit.session, self.active as u32, &ids);
@@ -3419,7 +3451,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{comments}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3906,6 +3938,24 @@ pub(crate) fn comment_json(c: &nitro_xml_pptx::edit::comments::SlideComment) -> 
 impl PptxState {
     /// Every slide's comment threads, `{ schema: 1, comments: [{ slide, ...thread }] }` in slide order: from the
     /// editor when there is one (so unsaved edits show), else read from the package.
+    /// The selected chart's data for Edit Data (#1434): `{schema, chart: {kind, title, categories, series}}`, with
+    /// `chart` null unless the selection is a chart made with Insert > Chart.
+    pub fn chart_json(&mut self) -> Value {
+        let ids = self.selected_session_ids();
+        let chart = self.edit.as_ref().and_then(|ed| {
+            let slide = ed.session.host.slide(self.active as u32).ok()?;
+            let id = ids.first()?;
+            slide
+                .elements
+                .iter()
+                .find(|e| e.id == *id)?
+                .new_chart
+                .as_ref()
+                .and_then(|c| serde_json::to_value(c).ok())
+        });
+        serde_json::json!({ "schema": 1, "chart": chart })
+    }
+
     pub fn comments_json(&mut self) -> Value {
         let mut out = Vec::new();
         if let Some(ed) = self.edit.as_ref() {
@@ -4250,6 +4300,41 @@ mod tests {
         let saved = state.save_bytes(&original).expect("save");
         let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
         assert_eq!(again.session.host.slide_size_emu(), (9_144_000, 6_858_000));
+    }
+
+    #[test]
+    fn catches_inserted_chart_without_chart_design_state() {
+        // Catches: Insert > Chart from the ribbon not reaching the engine, the chrome not naming the selected chart's
+        // type (no Chart Design tab), Edit Data's read (`pptx-chart`) empty, or a type change from the ribbon lost.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state
+            .dispatch_chrome("insert.chart=bar")
+            .expect("insert chart");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(html.contains(r#"data-pchart="bar""#), "{html}");
+        let data = state.chart_json();
+        assert_eq!(
+            data["chart"]["series"].as_array().map(Vec::len),
+            Some(3),
+            "{data}"
+        );
+        state
+            .dispatch_chrome(
+                r#"chart.edit-data={"categories":["A"],"series":[{"name":"S","values":[1]}]}"#,
+            )
+            .expect("edit data");
+        state.dispatch_chrome("chart.type=line").expect("type");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-pchart="line""#));
+        assert_eq!(
+            state.chart_json()["chart"]["categories"],
+            serde_json::json!(["A"])
+        );
     }
 
     #[test]

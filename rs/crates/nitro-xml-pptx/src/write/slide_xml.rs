@@ -2304,6 +2304,10 @@ fn new_shape_xml(
         apply_element(&mut frame, el)?;
         return Ok(frame);
     }
+    if el.type_ == "chart" && el.new_chart.is_some() {
+        let rel = pic_rels.get(&el.id).map(String::as_str).unwrap_or("");
+        return Ok(new_chart_frame(el, id, rel));
+    }
     let emu = EMU_PER_PIXEL as f64;
     let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
     let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
@@ -2497,6 +2501,31 @@ fn new_table_frame(el: &EditableElement, id: i64) -> Element {
     frame.children.push(Node::Element(nv));
     frame.children.push(Node::Element(xfrm));
     frame.children.push(Node::Element(graphic));
+    frame
+}
+
+/// A `p:graphicFrame` holding a chart inserted this session (#1434): `c:chart/@r:id` names the
+/// chart part `pic_rels` planned for it.
+fn new_chart_frame(el: &EditableElement, id: i64, rel: &str) -> Element {
+    let mut frame = new_table_frame(el, id);
+    if let Some(Node::Element(nv)) = frame.children.first_mut() {
+        if let Some(Node::Element(c_nv_pr)) = nv.children.first_mut() {
+            set_attr(c_nv_pr, "name", &format!("Chart {id}"));
+        }
+    }
+    let mut chart = elem(crate::edit::chart::CHART_URI, "chart");
+    chart.attrs.push(Attr {
+        ns: Some(ns::R.into()),
+        local: "id".to_owned(),
+        value: rel.to_owned(),
+    });
+    if let Some(Node::Element(graphic)) = frame.children.last_mut() {
+        if let Some(Node::Element(data)) = graphic.children.first_mut() {
+            set_attr(data, "uri", crate::edit::chart::CHART_URI);
+            data.children.clear();
+            data.children.push(Node::Element(chart));
+        }
+    }
     frame
 }
 

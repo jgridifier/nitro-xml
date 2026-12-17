@@ -312,6 +312,8 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .rv-actions button:hover{background:color-mix(in srgb,var(--fg) 15%,transparent)}
 .cm-pane{flex:none;width:300px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}
 .cm-pane[hidden]{display:none}
+/* View > Gridlines: lines over the slide's overlay layer (slide px at 96 dpi, scaled with the slide), 1/6 inch apart. */
+:host([data-gridlines]:not([data-slideshow])) .pptx-overlay{background-image:linear-gradient(90deg,rgba(0,0,0,.22) 1px,transparent 1px),linear-gradient(rgba(0,0,0,.22) 1px,transparent 1px),linear-gradient(90deg,rgba(0,0,0,.08) 1px,transparent 1px),linear-gradient(rgba(0,0,0,.08) 1px,transparent 1px);background-size:96px 96px,96px 96px,16px 16px,16px 16px}
 .sel-pane{flex:none;width:240px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}
 .sel-pane[hidden]{display:none}
 .sp-head{display:flex;align-items:baseline;gap:8px;padding:10px 12px;border-bottom:1px solid var(--bd);font-size:var(--t-md)}

@@ -536,7 +536,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       } else if (it.nt) {
         on = notesBtn?.getAttribute("aria-pressed") === "true";
         dis = dis || !notesBtn || notesBtn.disabled;
-      } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
+      } else if (it.gl) on = o.el.hasAttribute("data-gridlines");
+      else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
@@ -807,6 +808,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.nt) return void toggleNotes();
+      if (it.gl) return void (o.el.toggleAttribute("data-gridlines"), sync());
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));

@@ -529,7 +529,14 @@ const view = (format, edit) => {
     big: [
       ...(format === "docx" ? [{ i: "navPane", l: "Navigation", t: "Show or hide the Navigation pane (Ctrl+F)", p: 1, nv: 1 }] : []),
       // `nt`: the speaker-notes pane the status bar's Notes button also toggles.
-      ...(format === "pptx" ? [{ i: "notes", l: "Notes", t: "Show or hide the speaker notes pane", nt: 1, p: 1 }, { i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
+      // `gl`: PowerPoint's Gridlines, drawn over the slide every 1/6 inch (stronger every inch); a view setting, not saved.
+      ...(format === "pptx"
+        ? [
+            { i: "notes", l: "Notes", t: "Show or hide the speaker notes pane", nt: 1, p: 1 },
+            { i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 },
+            { i: "gridColor", l: "Gridlines", t: "Show or hide gridlines over the slide", gl: 1, p: 1, tid: "view.gridlines-slide" },
+          ]
+        : []),
     ],
     // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
     // vw: the data-* flag the engine's active tab carries when the box is cleared).

@@ -312,6 +312,23 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .rv-actions button:hover{background:color-mix(in srgb,var(--fg) 15%,transparent)}
 .cm-pane{flex:none;width:300px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}
 .cm-pane[hidden]{display:none}
+.sel-pane{flex:none;width:240px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}
+.sel-pane[hidden]{display:none}
+.sp-head{display:flex;align-items:baseline;gap:8px;padding:10px 12px;border-bottom:1px solid var(--bd);font-size:var(--t-md)}
+.sp-gap{flex:1}
+.sp-bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px;border-bottom:1px solid var(--bd)}
+.sp-bar:empty{display:none}
+.sp-z{padding:2px 8px}
+.sp-list{flex:1;min-height:0;overflow-y:auto;list-style:none;margin:0;padding:4px 0}
+.sp-row{display:flex;align-items:center;gap:4px;padding:0 8px 0 12px}
+.sp-row.sp-on{background:color-mix(in srgb,var(--acc) 22%,transparent)}
+.sp-row.sp-off .sp-name{opacity:.55}
+.sp-name{all:unset;flex:1;min-width:0;padding:5px 4px;font-size:var(--t-sm);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;border-radius:var(--r)}
+.sp-name:hover,.sp-name:focus-visible{background:color-mix(in srgb,var(--fg) 12%,transparent)}
+.sp-eye{all:unset;display:inline-grid;place-items:center;width:24px;height:24px;cursor:pointer;border-radius:var(--r)}
+.sp-eye:hover,.sp-eye:focus-visible{background:color-mix(in srgb,var(--fg) 15%,transparent)}
+.sp-in{flex:1;min-width:0;font:inherit;font-size:var(--t-sm);padding:3px 4px;border:1px solid var(--acc);border-radius:var(--r);background:var(--bg);color:inherit}
+@container ox (max-width:560px){.sel-pane:not([hidden]){position:absolute;right:0;top:0;bottom:0;width:min(280px,100%);z-index:30;box-shadow:var(--sh)}}
 .cm-head{display:flex;align-items:baseline;gap:8px;padding:10px 12px;border-bottom:1px solid var(--bd);font-size:var(--t-md)}
 .cm-count{flex:1;color:var(--mut,#667);font-size:var(--t-sm)}
 .cm-x{all:unset;cursor:pointer;padding:0 6px;font-size:16px;line-height:1;border-radius:var(--r)}

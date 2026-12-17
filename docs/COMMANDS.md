@@ -113,6 +113,8 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.shape-dash | Dashed Outline | — | no |
 | home.shape-fill | Shape Fill | — | no |
 | home.shape-outline | Shape Outline | — | no |
+| home.shape-rename | Rename Shape | — | no |
+| home.shape-visibility | Show or Hide Shape | — | no |
 | home.shrink-font | Shrink Font | — | no |
 | home.small-caps | Small Caps | — | no |
 | home.strikethrough | Strikethrough | — | no |

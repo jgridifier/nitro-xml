@@ -154,3 +154,137 @@ fn catches_a_selection_pane_hidden_shape_painted_clickable_or_selected_by_select
         .expect("the picture's cNvPr");
     assert!(tag.contains(r#"hidden="1""#), "save dropped hidden: {tag}");
 }
+
+/// The `p:cNvPr` open tag of the shape named `name` on slide 1 of `bytes`.
+fn c_nv_pr(bytes: &[u8], name: &str) -> Option<String> {
+    let xml = Package::open(bytes)
+        .expect("package")
+        .text("ppt/slides/slide1.xml")
+        .unwrap()
+        .unwrap_or_default()
+        .to_owned();
+    xml.split("<p:cNvPr ")
+        .find(|t| t.contains(&format!(r#"name="{name}""#)))
+        .and_then(|t| t.split('>').next())
+        .map(str::to_owned)
+}
+
+#[test]
+fn catches_selection_pane_hide_show_or_rename_not_saving_undoing_or_taking_bad_input() {
+    // Catches: Hide in the Selection Pane not reaching the file or the slide, a hidden shape left selected, Show All
+    // missing a shape, a rename not saved, more than one undo step per change, and bad names or ids taken.
+    let mut ed = PptxEditor::open(DECK).expect("editor");
+    let pres_ids: Vec<(String, Option<String>)> = {
+        let mut pres = Presentation::open(DECK).expect("open");
+        pres.slide(0)
+            .unwrap()
+            .elements
+            .iter()
+            .map(|e| (e.id.clone(), e.name.clone()))
+            .collect()
+    };
+    let pic = pres_ids
+        .iter()
+        .find(|(_, n)| n.as_deref() == Some("Picture 3"))
+        .map(|(i, _)| i.clone())
+        .expect("picture");
+    let title = pres_ids
+        .iter()
+        .find(|(_, n)| n.as_deref() == Some("Title 1"))
+        .map(|(i, _)| i.clone())
+        .expect("title");
+
+    // Hide the selected picture: it leaves the selection; the file and the paint hide it.
+    ed.select_elements([pic.clone(), title.clone()]);
+    ed.dispatch_command("home.shape-visibility", &json!({ "hidden": true }))
+        .expect("hide");
+    assert!(
+        !ed.selection.element_ids.contains(&pic),
+        "hidden shape still selected"
+    );
+    let saved = ed.save().expect("save");
+    assert!(c_nv_pr(&saved, "Picture 3")
+        .unwrap()
+        .contains(r#"hidden="1""#));
+    assert!(c_nv_pr(&saved, "Title 1")
+        .unwrap()
+        .contains(r#"hidden="1""#));
+    assert!(display_none_count(&saved) >= display_none_count(DECK) + 2);
+
+    // One undo step brings both back.
+    ed.dispatch_command("edit.undo", &json!(null))
+        .expect("undo");
+    let saved = ed.save().expect("save");
+    assert!(!c_nv_pr(&saved, "Picture 3").unwrap().contains("hidden"));
+    assert!(!c_nv_pr(&saved, "Title 1").unwrap().contains("hidden"));
+
+    // Hide one by id, then Show All.
+    ed.dispatch_command(
+        "home.shape-visibility",
+        &json!({ "ids": [pic], "hidden": true }),
+    )
+    .expect("hide by id");
+    assert!(c_nv_pr(&ed.save().unwrap(), "Picture 3")
+        .unwrap()
+        .contains(r#"hidden="1""#));
+    ed.dispatch_command(
+        "home.shape-visibility",
+        &json!({ "all": true, "hidden": false }),
+    )
+    .expect("show all");
+    let saved = ed.save().expect("save");
+    assert!(!c_nv_pr(&saved, "Picture 3").unwrap().contains("hidden"));
+
+    // Rename: saved on cNvPr, one undo step.
+    ed.dispatch_command(
+        "home.shape-rename",
+        &json!({ "id": pic, "name": "  Company logo " }),
+    )
+    .expect("rename");
+    let saved = ed.save().expect("save");
+    assert!(
+        c_nv_pr(&saved, "Company logo").is_some(),
+        "rename not saved"
+    );
+    assert!(c_nv_pr(&saved, "Picture 3").is_none(), "old name kept");
+    ed.dispatch_command("edit.undo", &json!(null))
+        .expect("undo");
+    assert!(
+        c_nv_pr(&ed.save().unwrap(), "Picture 3").is_some(),
+        "undo kept the new name"
+    );
+
+    // Bad input is refused with nothing changed.
+    let before = ed.save().expect("save");
+    for (cmd, args) in [
+        ("home.shape-rename", json!({ "id": pic, "name": "  " })),
+        (
+            "home.shape-rename",
+            json!({ "id": pic, "name": "two\nlines" }),
+        ),
+        (
+            "home.shape-rename",
+            json!({ "id": pic, "name": "x".repeat(256) }),
+        ),
+        ("home.shape-rename", json!({ "id": "nope", "name": "Logo" })),
+        (
+            "home.shape-visibility",
+            json!({ "ids": ["nope"], "hidden": true }),
+        ),
+        ("home.shape-visibility", json!({ "ids": [pic] })),
+        (
+            "home.shape-visibility",
+            json!({ "ids": [], "hidden": true }),
+        ),
+    ] {
+        assert!(
+            ed.dispatch_command(cmd, &args).is_err(),
+            "{cmd} {args} taken"
+        );
+    }
+    assert_eq!(
+        ed.save().expect("save"),
+        before,
+        "a refused change changed the file"
+    );
+}

@@ -306,6 +306,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.wordart-style",
         "insert.wordart",
         "insert.link",
+        "home.shape-visibility",
+        "home.shape-rename",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -677,6 +679,26 @@ impl PptxState {
             };
         }
         self.sync_editor_selection();
+        // The Selection Pane names shapes by their painted ids (as `pptx-shapes` lists them); the session has its own.
+        if matches!(id, "home.shape-visibility" | "home.shape-rename") {
+            let slide = self.active;
+            if let Some(list) = font_args.get("ids").and_then(Value::as_array).cloned() {
+                let painted: Vec<String> = list
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if painted.len() == list.len() {
+                    font_args["ids"] = serde_json::json!(self.editor_ids(slide, &painted, true));
+                }
+            }
+            if let Some(one) = font_args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                font_args["id"] = Value::from(self.host_shape_id(slide, &one));
+            }
+        }
         // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
         // selected as a whole and no cell picked there is no text to format: refuse out loud rather than failing on a
         // missing text body (before any text range is looked up).
@@ -4145,6 +4167,86 @@ impl PptxState {
         serde_json::json!({ "schema": 1, "chart": chart })
     }
 
+    /// Painted ids of the shapes on `slide` hidden in the Selection Pane, as the edit session has them (a Hide since the
+    /// last repaint included) or, read-only, as the file has them.
+    pub(crate) fn hidden_painted_ids(&mut self, slide: usize) -> Vec<String> {
+        let host: Vec<String> = match self.edit.as_ref() {
+            Some(ed) => ed
+                .session
+                .host
+                .slide(slide as u32)
+                .map(|s| {
+                    s.elements
+                        .iter()
+                        .filter(|e| e.hidden)
+                        .map(|e| e.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => {
+                return self
+                    .pres
+                    .slide(slide)
+                    .map(|s| {
+                        s.elements
+                            .iter()
+                            .filter(|e| e.hidden)
+                            .map(|e| e.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        };
+        self.editor_ids(slide, &host, false)
+    }
+
+    /// The current slide's shapes for the Selection Pane, front to back (the top of the pane is the front of the
+    /// slide), by their painted ids: `{ schema: 1, slide, shapes: [{ id, name, type, hidden, selected }] }`.
+    pub fn shapes_json(&mut self) -> Value {
+        let slide = self.active;
+        let selected = self.selected_ids.clone();
+        let mut shapes: Vec<Value> = Vec::new();
+        let rows: Vec<(String, Option<String>, String, bool)> = match self.edit.as_ref() {
+            Some(ed) => ed
+                .session
+                .host
+                .slide(slide as u32)
+                .map(|s| {
+                    s.elements
+                        .iter()
+                        .map(|e| (e.id.clone(), e.name.clone(), e.type_.clone(), e.hidden))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => self
+                .pres
+                .slide(slide)
+                .map(|s| {
+                    s.elements
+                        .iter()
+                        .map(|e| (e.id.clone(), e.name.clone(), e.type_.clone(), e.hidden))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let edit = self.edit.is_some();
+        for (id, name, type_, hidden) in rows.into_iter().rev() {
+            let painted = if edit {
+                self.painted_shape_id(slide, &id)
+            } else {
+                id
+            };
+            shapes.push(serde_json::json!({
+                "id": painted,
+                "name": name,
+                "type": type_,
+                "hidden": hidden,
+                "selected": selected.contains(&painted),
+            }));
+        }
+        serde_json::json!({ "schema": 1, "slide": slide, "shapes": shapes })
+    }
+
     pub fn comments_json(&mut self) -> Value {
         let mut out = Vec::new();
         if let Some(ed) = self.edit.as_ref() {
@@ -5829,6 +5931,66 @@ mod tests {
         let edit = state.edit.as_ref().expect("edit");
         let body = &edit.session.host.slide(0).expect("slide").elements[0].body;
         assert_eq!((body.columns, body.column_gap), (Some(3), Some(114_300)));
+    }
+
+    #[test]
+    fn catches_the_selection_pane_listing_or_acting_on_the_wrong_shapes() {
+        // Catches: the Selection Pane list (`pptx-shapes`) not front to back, naming session ids the painted deck
+        // doesn't use, or Hide / Rename by a painted id (`home.shape-visibility={"ids":[..]}`) missing the shape.
+        let (mut state, shape_id) = deck_state();
+        state.selected_ids.clear();
+        let list = state.shapes_json();
+        let shapes = list["shapes"].as_array().expect("shapes");
+        assert!(shapes.len() > 1, "a slide with several shapes");
+        let painted: Vec<String> = state
+            .pres
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        let listed: Vec<String> = shapes
+            .iter()
+            .map(|s| s["id"].as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(
+            listed,
+            painted.iter().rev().cloned().collect::<Vec<_>>(),
+            "front to back, painted ids"
+        );
+        assert!(shapes.iter().all(|s| s["hidden"] == false));
+        state
+            .dispatch_chrome(&format!(
+                r#"home.shape-visibility={{"ids":["{shape_id}"],"hidden":true}}"#
+            ))
+            .expect("hide");
+        let edit = state.edit.as_ref().expect("edit");
+        assert!(edit.session.host.slide(0).expect("slide").elements[0].hidden);
+        let row = |state: &mut PptxState| {
+            state.shapes_json()["shapes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == shape_id)
+                .cloned()
+                .expect("listed")
+        };
+        assert_eq!(row(&mut state)["hidden"], true);
+        // Tab passes the hidden shape over, as PowerPoint does.
+        state.selected_ids.clear();
+        let tabbed = state
+            .select_adjacent_shape(false)
+            .expect("tab")
+            .expect("a shape")
+            .0;
+        assert_eq!(tabbed, painted[1], "Tab landed on the hidden shape");
+        state
+            .dispatch_chrome(&format!(
+                r#"home.shape-rename={{"id":"{shape_id}","name":"Deck title"}}"#
+            ))
+            .expect("rename");
+        assert_eq!(row(&mut state)["name"], "Deck title");
     }
 
     #[test]

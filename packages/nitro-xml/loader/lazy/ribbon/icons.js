@@ -227,6 +227,7 @@ export const ICONS = {
   commentNew: '<path d="M4 5h16v11H10l-4 3.5V16H4z"/><path class="a" d="M12 8v5M9.5 10.5h5"/>',
   commentDel: '<path d="M4 5h16v11H10l-4 3.5V16H4z"/><path class="a" d="M9 9l6 4M15 9l-6 4"/>',
   commentDone: '<path d="M4 5h16v11H10l-4 3.5V16H4z"/><path class="a" d="M8.5 10.5l2.5 2.5 4.5-4.5"/>',
+  selPane: '<path d="M4 5h11M4 10h11M4 15h11"/><path class="a" d="M18 4.5l2 1.5-2 1.5M18 9.5l2 1.5-2 1.5"/>',
   commentPane: '<path d="M4 5h16v11H10l-4 3.5V16H4z"/><path class="a" d="M8 9h8M8 12h5"/>',
   prevComment: '<path d="M4 5h16v9H10l-4 3.5V14H4z"/><path class="a" d="M9 10l3-3 3 3"/>',
   nextComment: '<path d="M4 5h16v9H10l-4 3.5V14H4z"/><path class="a" d="M9 8l3 3 3-3"/>',

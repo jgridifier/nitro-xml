@@ -289,9 +289,11 @@ describe("Office ribbon manifests", () => {
     const arrange = home.find((g) => g.g === "Drawing").big.find((x) => x.m && x.l === "Arrange");
     assert.ok(arrange, "Arrange dropdown missing from Drawing");
     assert.deepEqual(
-      arrange.m.map((x) => x.c).filter((c) => c.startsWith("arrange.")),
+      arrange.m.filter((x) => !x.sel).map((x) => x.c).filter((c) => c.startsWith("arrange.")),
       ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal", "arrange.align-to-slide", "arrange.align-to-selection"],
     );
+    // The one entry with no command opens the Selection Pane.
+    assert.deepEqual(arrange.m.filter((x) => !x.c).map((x) => x.tid), ["selection-pane"]);
   });
 
   it("lists only Word commands that change the saved package", () => {

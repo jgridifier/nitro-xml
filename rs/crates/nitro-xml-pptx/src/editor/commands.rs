@@ -1558,6 +1558,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     ),
     pptx_cmd!("home.section-add", "Add Section", None, true),
     pptx_cmd!("home.section-rename", "Rename Section", None, true),
+    pptx_cmd!("home.shape-visibility", "Show or Hide Shape", None, true),
+    pptx_cmd!("home.shape-rename", "Rename Shape", None, true),
     pptx_cmd!("home.section-remove", "Remove Section", None, true),
     pptx_cmd!("home.section-remove-all", "Remove All Sections", None, true),
     pptx_cmd!("home.section-move-up", "Move Section Up", None, true),
@@ -3061,6 +3063,9 @@ impl PptxCommandSurface {
             | "review.comment-delete"
             | "review.comment-delete-slide"
             | "review.comment-delete-all" => dispatch_comment(id, args, selection, session),
+            "home.shape-visibility" | "home.shape-rename" => {
+                dispatch_selection_pane(id, args, selection, session)
+            }
             "home.section-add"
             | "home.section-rename"
             | "home.section-remove"
@@ -5204,6 +5209,149 @@ fn dispatch_change_shape(
                 .map_err(|message| EditError::Other { message })
         },
     )?;
+    Ok(())
+}
+
+/// The longest shape name the Selection Pane takes (PowerPoint's own limit is about this).
+const MAX_SHAPE_NAME_CHARS: usize = 255;
+
+/// Selection Pane (Home > Arrange > Selection Pane), one undo step each:
+///
+/// - `home.shape-visibility`: `hidden` (`true` hides, `false` shows) for `ids` (shape ids on the current slide),
+///   or every shape on the slide with `all: true` (Hide All / Show All); with neither, the selected shapes. A hidden
+///   shape is not painted, can't be clicked and leaves the selection, as in PowerPoint.
+/// - `home.shape-rename`: `name` (or `value`) for `id` (default: the selected shape).
+///
+/// Refused with `pane_args` for a bad argument and `pane_no_shape` for a shape that is not on the slide.
+fn dispatch_selection_pane(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let slide = selection.slide_index;
+    let on_slide: Vec<(String, bool, Option<String>)> = session
+        .host
+        .slide(slide)
+        .map(|s| {
+            s.elements
+                .iter()
+                .map(|e| (e.id.clone(), e.hidden, e.name.clone()))
+                .collect()
+        })
+        .map_err(|m| refuse("pane_no_shape", format!("{id}: {m}")))?;
+    let known = |want: &str| on_slide.iter().any(|(i, ..)| i == want);
+    if id == "home.shape-rename" {
+        let target = match args.get("id").and_then(Value::as_str) {
+            Some(t) => t.to_owned(),
+            None => selection.primary_id().map(str::to_owned).ok_or_else(|| {
+                refuse("pane_args", format!("{id} needs `id` or a selected shape"))
+            })?,
+        };
+        if !known(&target) {
+            return Err(refuse(
+                "pane_no_shape",
+                format!("{id}: shape `{target}` is not on this slide"),
+            ));
+        }
+        let name = args
+            .get("name")
+            .or_else(|| args.get("value"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(refuse(
+                "pane_args",
+                format!("{id} needs `name`: the shape's new name, one line"),
+            ));
+        }
+        if name.chars().count() > MAX_SHAPE_NAME_CHARS {
+            return Err(refuse(
+                "pane_args",
+                format!("{id}: a shape name has at most {MAX_SHAPE_NAME_CHARS} characters"),
+            ));
+        }
+        if on_slide
+            .iter()
+            .any(|(i, _, n)| *i == target && n.as_deref() == Some(name))
+        {
+            return Ok(());
+        }
+        let name = name.to_owned();
+        session.run(
+            id,
+            ChangeKind::Format,
+            vec![EditScope::Workbook],
+            move |host| {
+                host.rename_shape(slide, &target, &name)
+                    .map_err(|message| EditError::Other { message })
+            },
+        )?;
+        return Ok(());
+    }
+    let hidden = args
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| refuse("pane_args", format!("{id} needs `hidden`: true or false")))?;
+    let ids: Vec<String> = if args.get("all").and_then(Value::as_bool) == Some(true) {
+        on_slide.iter().map(|(i, ..)| i.clone()).collect()
+    } else if let Some(list) = args.get("ids") {
+        let list = list
+            .as_array()
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| refuse("pane_args", format!("{id}: `ids` is a list of shape ids")))?;
+        let mut out = Vec::with_capacity(list.len());
+        for v in list {
+            let i = v.as_str().ok_or_else(|| {
+                refuse("pane_args", format!("{id}: `ids` is a list of shape ids"))
+            })?;
+            if !known(i) {
+                return Err(refuse(
+                    "pane_no_shape",
+                    format!("{id}: shape `{i}` is not on this slide"),
+                ));
+            }
+            out.push(i.to_owned());
+        }
+        out
+    } else if selection.has_selection() {
+        selection.element_ids.clone()
+    } else {
+        return Err(refuse(
+            "pane_args",
+            format!("{id} needs `ids`, `all` or a selected shape"),
+        ));
+    };
+    // Nothing to change: no undo step.
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|i| on_slide.iter().any(|(j, h, _)| j == i && *h != hidden))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let changed = ids.clone();
+    session.run(
+        id,
+        ChangeKind::Format,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_shapes_hidden(slide, &changed, hidden)
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    // A hidden shape can't stay selected (PowerPoint drops it from the selection).
+    if hidden {
+        let keep: Vec<String> = selection
+            .element_ids
+            .iter()
+            .filter(|i| !ids.contains(i))
+            .cloned()
+            .collect();
+        selection.select(keep);
+    }
     Ok(())
 }
 

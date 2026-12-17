@@ -727,6 +727,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_shape_geometry(shape, el);
     apply_alt_text(shape, el);
     apply_shape_link(shape, el);
+    apply_pane_props(shape, el);
     apply_table(shape, el)?;
     apply_table_look(shape, el);
     Ok(())
@@ -818,6 +819,38 @@ fn apply_alt_text(shape: &mut Element, el: &EditableElement) {
         remove_attr(c_nv, "descr");
     } else {
         set_attr(c_nv, "descr", text);
+    }
+}
+
+/// Selection Pane: Hide / Show (`p:cNvPr/@hidden`) and rename (`p:cNvPr/@name`), each only when it changed.
+fn apply_pane_props(shape: &mut Element, el: &EditableElement) {
+    let renamed = el
+        .name
+        .as_deref()
+        .filter(|n| !n.is_empty() && el.name != el.orig_name);
+    if el.hidden == el.orig_hidden && renamed.is_none() {
+        return;
+    }
+    let nv = match shape.local.as_str() {
+        "sp" => "nvSpPr",
+        "pic" => "nvPicPr",
+        "cxnSp" => "nvCxnSpPr",
+        "graphicFrame" => "nvGraphicFramePr",
+        "grpSp" => "nvGrpSpPr",
+        _ => return,
+    };
+    let Some(c_nv) = child_mut(shape, nv, ns::P).and_then(|n| child_mut(n, "cNvPr", ns::P)) else {
+        return;
+    };
+    if el.hidden != el.orig_hidden {
+        if el.hidden {
+            set_attr(c_nv, "hidden", "1");
+        } else {
+            remove_attr(c_nv, "hidden");
+        }
+    }
+    if let Some(name) = renamed {
+        set_attr(c_nv, "name", name);
     }
 }
 
@@ -2821,6 +2854,7 @@ fn without_baseline(el: &EditableElement) -> EditableElement {
     fresh.orig_crop = None;
     fresh.orig_alt_text = None;
     fresh.orig_table_look = None;
+    fresh.orig_hidden = false;
     fresh
 }
 

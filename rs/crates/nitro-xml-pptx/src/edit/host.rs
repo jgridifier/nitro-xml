@@ -455,9 +455,17 @@ pub struct EditableElement {
     /// `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_link: Option<String>,
-    /// `p:cNvPr/@hidden` as read: Select All passes it over, as PowerPoint does (read only; the file keeps it).
+    /// `p:cNvPr/@hidden`: hidden in the Selection Pane. Select All passes it over, as PowerPoint does; Hide / Show
+    /// in the pane change it, and the writer puts it on `p:cNvPr` when it differs from `orig_hidden`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orig_hidden: bool,
+    /// `p:cNvPr/@name`, the name the Selection Pane shows. Written when it differs from `orig_name` (a rename).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_name: Option<String>,
     /// A table's Table Style Options and style (`a:tblPr`). `None` when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_look: Option<super::table::TableLook>,
@@ -571,6 +579,9 @@ impl EditableElement {
             orig_alt_text: None,
             shape_link: None,
             hidden: false,
+            orig_hidden: false,
+            name: None,
+            orig_name: None,
             table_look: None,
             orig_table_look: None,
             table: None,
@@ -1005,6 +1016,9 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_alt_text: el.alt_text.clone(),
         shape_link: None,
         hidden: el.hidden,
+        orig_hidden: el.hidden,
+        name: el.name.clone(),
+        orig_name: el.name.clone(),
         table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         orig_table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
@@ -1830,6 +1844,42 @@ impl PptxHost {
                     }
                 }
             }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Selection Pane Hide / Show (and Hide All / Show All): `p:cNvPr/@hidden` on each of `ids`.
+    pub fn set_shapes_hidden(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        hidden: bool,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.hidden = hidden;
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Selection Pane rename: `p:cNvPr/@name`.
+    pub fn rename_shape(&mut self, slide_index: u32, id: &str, name: &str) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == id)
+                .ok_or_else(|| format!("element {id} missing"))?;
+            el.name = Some(name.to_owned());
         }
         self.touch(slide_index)
     }

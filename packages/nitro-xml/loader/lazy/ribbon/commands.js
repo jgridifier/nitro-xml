@@ -51,6 +51,8 @@ const FONT_NAMES = DEFAULT_FONT_NAMES;
 const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
 /** An editable box with a list: the box types a value, the list picks one; both send `<command>=<value>`. */
 const fontBox = (c, i, l, t, box, lt, values) => it(c, i, l, t, { box, lt, m: values.map((v) => ({ c: `${c}=${v}`, i, l: String(v), t: `${t}: ${v}`, tx: 1 })) });
+/** Home > Arrange > Selection Pane (and Shape Format > Arrange): every shape on the slide, to select, hide or rename. */
+const SELECTION_PANE = { i: "selPane", l: "Selection Pane", t: "Selection Pane: list every shape on the slide to select, hide or rename it", sel: 1, p: 1, tid: "selection-pane" };
 /** PowerPoint's Arrange menu: z-order, group, then the Align entries; Duplicate and Delete stay here so the ribbon still reaches them. */
 const ARRANGE_MENU = [
   it("home.bring-to-front", "front", "Bring to Front"),
@@ -75,6 +77,7 @@ const ARRANGE_MENU = [
   it("arrange.align-to-selection", "alignSel", "Align Selected Objects", "Align and distribute relative to the selection"),
   it("home.duplicate", "duplicate", "Duplicate", "Duplicate shape"),
   it("home.delete", "trash", "Delete", "Delete shape"),
+  SELECTION_PANE,
 ];
 /**
  * A colour split button (PowerPoint's Font Color, Shape Fill, Shape Outline): the face applies the last-used colour, the
@@ -1581,6 +1584,7 @@ const PPTX_SHAPE_FORMAT = [
       it("home.send-backward", "back", "Send Backward"),
       it("home.group", "group", "Group", "Group the selected shapes"),
       it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
+      SELECTION_PANE,
       {
         ...menu(
           "alignLeft",

@@ -3890,16 +3890,36 @@ fn linear_gradient_css(fill: &DrawingFill, theme: SchemeTheme<'_>) -> Option<Str
 
 fn linear_gradient_css_in(fill: &DrawingFill, theme: &dyn DrawingColorTheme) -> Option<String> {
     let DrawingFill::Gradient {
-        stops, angle, path, ..
+        stops,
+        angle,
+        path,
+        fill_to_rect,
+        ..
     } = fill
     else {
         return None;
     };
-    if path.is_some() && angle.is_none() {
-        return None;
-    }
     if stops.is_empty() {
         return None;
+    }
+    // A path gradient (From Center, From Corner) spreads from the centre of `a:fillToRect`: the first stop is at that
+    // point, the last at the shape's farthest corner.
+    if let (Some(path), None) = (path.as_deref(), angle) {
+        let (cx, cy) = fill_to_rect.as_ref().map_or((0.5, 0.5), |r| {
+            ((r.l + 1.0 - r.r) / 2.0, (r.t + 1.0 - r.b) / 2.0)
+        });
+        let shape = if path == "circle" { "circle " } else { "" };
+        let mut parts = Vec::new();
+        for stop in stops {
+            let color = css_color_in(&stop.color, theme, false)?;
+            parts.push(format!("{color} {}%", format_pct(stop.position)));
+        }
+        return Some(format!(
+            "radial-gradient({shape}farthest-corner at {}% {}%, {})",
+            format_pct(cx * 100.0),
+            format_pct(cy * 100.0),
+            parts.join(", ")
+        ));
     }
     let ooxml_deg = angle.unwrap_or(90.0);
     let css_deg = norm_deg(ooxml_deg + 90.0);
@@ -3954,6 +3974,26 @@ mod tests {
             font_scheme: None,
             table_style_map: None,
         }
+    }
+
+    // Catches: a From Center or From Corner (path) gradient painted flat, or spread from the wrong point.
+    #[test]
+    fn path_gradient_paints_radial_from_fill_to_rect() {
+        let xml = r#"<p:cSld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:bg><p:bgPr><a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>
+              <a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs>
+            </a:gsLst>
+            <a:path path="circle"><a:fillToRect l="100000" t="0" r="0" b="100000"/></a:path>
+          </a:gradFill></p:bgPr></p:bg>
+        </p:cSld>"#;
+        let doc = parse_xml_str(xml).unwrap();
+        let paint = first_paintable_background(&[Some(&doc.root)], &theme(), None, None).unwrap();
+        assert_eq!(
+            paint.gradient.as_deref(),
+            Some("radial-gradient(circle farthest-corner at 100% 0%, #FF0000 0%, #0000FF 100%)")
+        );
     }
 
     // Catches: OOXML ang=0 (left-to-right) passed straight into CSS as 0deg.

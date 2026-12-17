@@ -5266,7 +5266,15 @@ fn dispatch_background(
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "color" | "scheme" | "lumMod" | "lumOff" | "reset" | "hideGraphics" | "applyTo"
+            "color"
+                | "scheme"
+                | "lumMod"
+                | "lumOff"
+                | "reset"
+                | "hideGraphics"
+                | "applyTo"
+                | "gradient"
+                | "data"
         ) {
             return Err(refuse(
                 "background_args",
@@ -5287,16 +5295,58 @@ fn dispatch_background(
         None => None,
     };
     let reset = obj.get("reset").and_then(Value::as_bool).unwrap_or(false);
-    if reset && colour.is_some() {
+    // Gradient fill: a Gradient variation (light-down, dark-center, ...) of the colour given, or of Accent 1.
+    let gradient = match obj.get("gradient") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if crate::edit::effects::gradient_preset(name).is_some() => {
+            Some(name.clone())
+        }
+        Some(other) => return Err(refuse(
+            "gradient_unknown",
+            format!(
+                "{id}: `gradient` names a variation such as light-down or dark-center, not {other}"
+            ),
+        )),
+    };
+    // Picture fill: the image file as base64, stretched over the slide.
+    let picture = match obj.get("data") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(data)) => {
+            let bytes = crate::edit::picture::decode_base64(data)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            let info = crate::edit::picture::sniff(&bytes)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            Some(crate::edit::picture::PictureData {
+                format: info.format,
+                bytes,
+                svg: None,
+                media: None,
+            })
+        }
+        Some(_) => {
+            return Err(refuse(
+                "picture_data_missing",
+                format!("{id}: `data` is the image file as base64"),
+            ))
+        }
+    };
+    let fills =
+        usize::from(reset) + usize::from(picture.is_some()) + usize::from(gradient.is_some());
+    if fills > 1 || (reset && colour.is_some()) || (picture.is_some() && colour.is_some()) {
         return Err(refuse(
             "background_reset",
-            format!("{id}: give a colour or reset, not both"),
+            format!("{id}: give one fill (a colour, a gradient, a picture) or reset"),
         ));
     }
-    let background = match (colour, reset) {
-        (Some(c), _) => Some(SlideBackground::Solid(c)),
-        (None, true) => Some(SlideBackground::Inherit),
-        (None, false) => None,
+    let background = match (colour, gradient, picture, reset) {
+        (_, _, Some(image), _) => Some(SlideBackground::Picture(image)),
+        (c, Some(preset), _, _) => Some(SlideBackground::Gradient {
+            color: c.unwrap_or_else(|| color::encode_scheme("accent1", None, None)),
+            preset,
+        }),
+        (Some(c), None, None, _) => Some(SlideBackground::Solid(c)),
+        (None, None, None, true) => Some(SlideBackground::Inherit),
+        (None, None, None, false) => None,
     };
     let hide = match obj.get("hideGraphics") {
         None | Some(Value::Null) => None,
@@ -5311,7 +5361,7 @@ fn dispatch_background(
     if background.is_none() && hide.is_none() {
         return Err(refuse(
             "background_args",
-            format!("{id}: give a colour, reset or hideGraphics"),
+            format!("{id}: give a colour, gradient, picture, reset or hideGraphics"),
         ));
     }
     let all = match obj.get("applyTo").and_then(Value::as_str) {

@@ -92,7 +92,7 @@ fn rewrite_document(
     clones: &CloneSources,
 ) -> Result<(), String> {
     apply_slide_show_flag(&mut doc.root, slide.hidden);
-    apply_background(&mut doc.root, slide);
+    apply_background(&mut doc.root, slide, pic_rels);
     apply_transition(&mut doc.root, slide);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
@@ -262,7 +262,7 @@ fn apply_slide_show_flag(root: &mut Element, hidden: bool) {
 
 /// Format Background (#1429): the slide's own `p:bg` and `@showMasterSp`, written only when the user changed them, so
 /// an untouched slide keeps its bytes. `p:bg` is the first child of `p:cSld`.
-fn apply_background(root: &mut Element, slide: &EditableSlide) {
+fn apply_background(root: &mut Element, slide: &EditableSlide, pic_rels: &HashMap<String, String>) {
     if root.local != "sld" {
         return;
     }
@@ -280,14 +280,31 @@ fn apply_background(root: &mut Element, slide: &EditableSlide) {
     c_sld.children.retain(
         |c| !matches!(c, Node::Element(e) if e.local == "bg" && e.ns.as_deref() == Some(ns::P)),
     );
-    if let crate::edit::host::SlideBackground::Solid(color) = background {
-        let mut bg_pr = elem(ns::P, "bgPr");
-        bg_pr.children.push(Node::Element(solid_fill_of(color)));
-        bg_pr.children.push(Node::Element(elem(ns::A, "effectLst")));
-        let mut bg = elem(ns::P, "bg");
-        bg.children.push(Node::Element(bg_pr));
-        c_sld.children.insert(0, Node::Element(bg));
-    }
+    use crate::edit::host::SlideBackground;
+    let fill = match background {
+        SlideBackground::Solid(color) => solid_fill_of(color),
+        SlideBackground::Gradient { color, preset } => {
+            let Some(preset) = crate::edit::effects::gradient_preset(preset) else {
+                return;
+            };
+            let mut base = color_node(color);
+            remove_children(&mut base, ns::A, &["tint", "shade", "satMod", "alpha"]);
+            gradient_fill_of(&base, preset)
+        }
+        SlideBackground::Picture(_) => {
+            let Some(rel) = pic_rels.get(crate::write::pictures::BACKGROUND_REL_KEY) else {
+                return;
+            };
+            picture_fill_of(rel)
+        }
+        SlideBackground::Inherit => return,
+    };
+    let mut bg_pr = elem(ns::P, "bgPr");
+    bg_pr.children.push(Node::Element(fill));
+    bg_pr.children.push(Node::Element(elem(ns::A, "effectLst")));
+    let mut bg = elem(ns::P, "bg");
+    bg.children.push(Node::Element(bg_pr));
+    c_sld.children.insert(0, Node::Element(bg));
 }
 
 const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
@@ -851,6 +868,11 @@ fn apply_picture_fill(shape: &mut Element, rel: &str) {
             "grpFill",
         ],
     );
+    insert_before_line(sp_pr, picture_fill_of(rel));
+}
+
+/// `a:blipFill` naming the image part `rel`, stretched to fill the shape or the slide.
+fn picture_fill_of(rel: &str) -> Element {
     let mut fill = elem(ns::A, "blipFill");
     set_attr(&mut fill, "dpi", "0");
     set_attr(&mut fill, "rotWithShape", "1");
@@ -867,7 +889,7 @@ fn apply_picture_fill(shape: &mut Element, rel: &str) {
         .children
         .push(Node::Element(elem(ns::A, "fillRect")));
     fill.children.push(Node::Element(stretch));
-    insert_before_line(sp_pr, fill);
+    fill
 }
 
 /// Write the `a:bodyPr` settings an edit changed (#1423): Align Text (`@anchor`), Text Direction (`@vert`), Wrap text in
@@ -1382,6 +1404,11 @@ fn apply_gradient(shape: &mut Element, name: &str) {
         insert_before_line(sp_pr, fill);
         return;
     };
+    insert_before_line(sp_pr, gradient_fill_of(&base, preset));
+}
+
+/// `a:gradFill` for a Gradient variation of `base` (a colour element with no tint, shade, satMod or alpha).
+fn gradient_fill_of(base: &Element, preset: crate::edit::effects::GradientPreset) -> Element {
     let mut grad = elem(ns::A, "gradFill");
     set_attr(&mut grad, "flip", "none");
     set_attr(&mut grad, "rotWithShape", "1");
@@ -1418,7 +1445,7 @@ fn apply_gradient(shape: &mut Element, name: &str) {
         }
     }
     grad.children.push(Node::Element(elem(ns::A, "tileRect")));
-    insert_before_line(sp_pr, grad);
+    grad
 }
 
 /// Shape Effects > Shadow: replace the shadow in the shape's `a:effectLst` (other effects such as glow stay), or for

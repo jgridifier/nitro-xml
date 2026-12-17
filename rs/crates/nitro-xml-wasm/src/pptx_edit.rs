@@ -343,7 +343,8 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
 
 /// `<id>=<json object>` from a dialog: the object is the command's args. The Header & Footer dialog (#1428) sends
 /// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
-/// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`); Slide Size (#1429) sends
+/// (#1429) sends `design.background` (`color`, `gradient`, `data`, `reset`, `hideGraphics`, `applyTo`); Shape Fill >
+/// Picture sends `format.picture-fill` (`data`); Slide Size (#1429) sends
 /// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`); Variants sends `design.colors` /
 /// `design.fonts` (`scheme`, or custom `colors` / `heading` + `body`). Text that is not an object goes to
 /// the engine as `value`, which refuses it.
@@ -352,6 +353,7 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
     let base = [
         "insert.header-footer",
         "design.background",
+        "format.picture-fill",
         "design.slide-size",
         "design.colors",
         "design.fonts",

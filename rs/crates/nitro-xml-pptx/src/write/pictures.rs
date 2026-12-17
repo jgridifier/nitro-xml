@@ -41,6 +41,9 @@ pub fn media_rel_keys(element_id: &str) -> (String, String) {
     )
 }
 
+/// The `pic_rels` key of the slide's picture background (Format Background, #1429).
+pub const BACKGROUND_REL_KEY: &str = "#background";
+
 /// Assign a fresh `rId` and `ppt/media/imageN.<ext>` for each element that carries image bytes.
 pub fn plan_pictures(
     slide: &EditableSlide,
@@ -91,6 +94,22 @@ pub fn plan_pictures(
                 also: Vec::new(),
             });
         }
+    }
+    // A picture background set this session (Format Background, #1429).
+    if let Some(crate::edit::host::SlideBackground::Picture(image)) = &slide.background {
+        let rel_id = format!("rId{next}");
+        next += 1;
+        let part_name = alloc_media(used_parts, image.format.ext());
+        map.insert(BACKGROUND_REL_KEY.to_owned(), rel_id.clone());
+        planned.push(PlannedPicture {
+            rel_id,
+            part_name,
+            bytes: image.bytes.clone(),
+            content_type: image.format.content_type(),
+            rel_type: IMAGE,
+            extra: Vec::new(),
+            also: Vec::new(),
+        });
     }
     // Videos and sounds inserted this session (#1434): `ppt/media/mediaN.<ext>`, named by two relationships. One whose
     // file is not in the store (pasted from another deck) is saved as its poster alone.

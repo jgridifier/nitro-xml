@@ -970,6 +970,54 @@ mod tests {
     }
 
     #[test]
+    fn catches_picture_fill_or_picture_background_not_painted_on_the_live_slide() {
+        // Catches: Shape Fill > Picture or Format Background's Picture fill reaching the engine but the live slide
+        // showing no image until the deck is saved and reopened (the image part missing from the painted package), or a
+        // Gradient background not painted (#1285, #1429).
+        use nitro_xml_pptx::edit::picture::{encode_base64, INSERTED_PNG};
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        let data = encode_base64(INSERTED_PNG);
+        h.shell_action(
+            "cmd",
+            &format!(r#"format.picture-fill={{"data":"{data}"}}"#),
+        )
+        .expect("picture fill");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(
+            el.image_src
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png")),
+            "no picture painted in the shape: {:?}",
+            el.image_src.as_deref().map(|s| &s[..s.len().min(40)])
+        );
+        h.shell_action(
+            "cmd",
+            r#"design.background={"color":"1F4E79","gradient":"dark-center"}"#,
+        )
+        .expect("gradient background");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        assert!(
+            slide.background_gradient.is_some(),
+            "no gradient background painted"
+        );
+        h.shell_action("cmd", &format!(r#"design.background={{"data":"{data}"}}"#))
+            .expect("picture background");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        assert!(
+            slide
+                .background_image
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png")),
+            "no picture background painted"
+        );
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");

@@ -232,6 +232,10 @@ pub struct EditableSlide {
 pub enum SlideBackground {
     /// A solid fill: `RRGGBB`, or an encoded theme colour (see `edit::color`).
     Solid(String),
+    /// A Gradient variation (`edit::effects::GRADIENT_PRESETS`) of `color`.
+    Gradient { color: String, preset: String },
+    /// A picture stretched over the slide.
+    Picture(crate::edit::picture::PictureData),
     /// No background of its own: the layout's or master's shows (Reset Background).
     Inherit,
 }

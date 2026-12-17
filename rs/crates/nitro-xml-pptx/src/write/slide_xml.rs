@@ -726,6 +726,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_crop(shape, el);
     apply_shape_geometry(shape, el);
     apply_alt_text(shape, el);
+    apply_shape_link(shape, el);
     apply_table(shape, el)?;
     apply_table_look(shape, el);
     Ok(())
@@ -817,6 +818,35 @@ fn apply_alt_text(shape: &mut Element, el: &EditableElement) {
         remove_attr(c_nv, "descr");
     } else {
         set_attr(c_nv, "descr", text);
+    }
+}
+
+/// Insert > Link on a whole shape (#558): `p:cNvPr/a:hlinkClick`, first among cNvPr's children, naming the slide rel
+/// `add_link_rels` writes for the address; `""` removes it.
+fn apply_shape_link(shape: &mut Element, el: &EditableElement) {
+    let Some(url) = el.shape_link.as_deref() else {
+        return;
+    };
+    let nv = match shape.local.as_str() {
+        "sp" => "nvSpPr",
+        "pic" => "nvPicPr",
+        "cxnSp" => "nvCxnSpPr",
+        "graphicFrame" => "nvGraphicFramePr",
+        "grpSp" => "nvGrpSpPr",
+        _ => return,
+    };
+    let Some(c_nv) = child_mut(shape, nv, ns::P).and_then(|n| child_mut(n, "cNvPr", ns::P)) else {
+        return;
+    };
+    remove_children(c_nv, ns::A, &["hlinkClick"]);
+    if !url.is_empty() {
+        let mut link = elem(ns::A, "hlinkClick");
+        link.attrs.push(Attr {
+            ns: Some(ns::R.into()),
+            local: "id".to_owned(),
+            value: link_rel_id(url),
+        });
+        c_nv.children.insert(0, Node::Element(link));
     }
 }
 

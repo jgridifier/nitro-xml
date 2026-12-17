@@ -84,16 +84,18 @@ fn catches_link_missing_its_rel_reaching_other_text_or_taking_several_undo_steps
     ed.dispatch_command("edit.redo", &Value::Null)
         .expect("redo");
 
-    // Remove Link with the shape selected unlinks all its text.
+    // Remove Link with the shape selected unlinks all its text too.
     run(&mut ed, "insert.link", json!({ "remove": true }));
     let sp = last_shape(&part(&mut ed, "ppt/slides/slide1.xml"));
     assert!(!sp.contains("hlinkClick"), "{sp}");
 }
 
 #[test]
-fn catches_links_to_mail_kept_and_code_or_disk_links_or_a_caret_taken() {
-    // Catches: a mailto: address refused, the whole shape's text not linked with the shape selected, or a
-    // javascript:/file: address, an empty address, a caret with nothing selected, or a table cell taken.
+fn catches_a_selected_shape_or_picture_not_linking_as_a_whole_or_bad_links_taken() {
+    // Catches: Insert > Link with a shape selected linking its text instead of the shape (PowerPoint puts the link on
+    // p:cNvPr, so a click anywhere on the shape follows it), a picture refused (no text), a mailto: address refused,
+    // Remove Link leaving the shape's link, or a javascript:/file: address, an empty address, a caret at a word's end
+    // or a table cell taken.
     let mut ed = PptxEditor::open(DECK).expect("open");
     run(&mut ed, "insert.text-box", json!({ "text": "Write to us" }));
     run(
@@ -101,14 +103,43 @@ fn catches_links_to_mail_kept_and_code_or_disk_links_or_a_caret_taken() {
         "insert.link",
         json!({ "value": "mailto:team@example.com" }),
     );
-    let xml = part(&mut ed, "ppt/slides/slide1.xml");
-    let sp = last_shape(&xml);
-    let id = link_of(&sp, "Write to us").unwrap_or_else(|| panic!("{sp}"));
+    let sp = last_shape(&part(&mut ed, "ppt/slides/slide1.xml"));
+    assert!(
+        link_of(&sp, "Write to us").is_none(),
+        "the text stays plain: {sp}"
+    );
+    let c_nv =
+        &sp[sp.find("<p:cNvPr").unwrap()..sp.find("</p:cNvPr>").expect("cNvPr has the link")];
+    let at = c_nv.find("<a:hlinkClick r:id=\"").expect("hlinkClick") + 20;
+    let id = &c_nv[at..at + c_nv[at..].find('"').unwrap()];
     let rels = part(&mut ed, "ppt/slides/_rels/slide1.xml.rels");
     assert!(
         rels.contains(&format!(r#"Id="{id}""#)) && rels.contains("mailto:team@example.com"),
         "{rels}"
     );
+    run(&mut ed, "insert.link", json!({ "remove": true }));
+    let sp = last_shape(&part(&mut ed, "ppt/slides/slide1.xml"));
+    assert!(!sp.contains("hlinkClick"), "{sp}");
+
+    // A picture links too.
+    let pic = ed.session.host.slides[0]
+        .elements
+        .iter()
+        .find(|e| e.type_ == "picture")
+        .expect("a picture")
+        .id
+        .clone();
+    ed.select_elements([pic]);
+    run(
+        &mut ed,
+        "insert.link",
+        json!({ "url": "https://example.com/logo" }),
+    );
+    let xml = part(&mut ed, "ppt/slides/slide1.xml");
+    let p = &xml[xml.find("<p:pic>").expect("pic")..];
+    let p = &p[..p.find("</p:nvPicPr>").unwrap()];
+    assert!(p.contains("<a:hlinkClick r:id="), "{p}");
+
     for args in [
         json!({ "url": "javascript:alert(1)" }),
         json!({ "url": "file:///etc/passwd" }),

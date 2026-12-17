@@ -1233,6 +1233,7 @@ impl Needs {
 /// The need of command `id` with `args`, `None` for a command that is not aimed shape by shape.
 fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
     Ok(Some(match id {
+        "insert.link" => Needs::Anything,
         _ if RANGE_STYLE_COMMANDS.contains(&id) => Needs::Text,
         "home.align-left" | "home.align-center" | "home.align-right" | "home.align-justify" => {
             Needs::Text
@@ -1431,7 +1432,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.char-spacing", "Character Spacing", None, true),
     pptx_cmd!("home.change-case", "Change Case", None, true),
     pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
-    // Insert > Link (#558): the selected text (or all the shape's text) links to a web or mail address; `remove` unlinks.
+    // Insert > Link (#558): the selected text, or with shapes selected each shape, links to a web or mail address;
+    // `remove` unlinks.
     pptx_cmd!("insert.link", "Link", Some("Ctrl+K"), true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
@@ -1817,6 +1819,18 @@ impl PptxCommandSurface {
                     "link_needs_text",
                     format!("{id}: select the text to link"),
                 ));
+            }
+            // With shapes selected (no text range) each shape links as a whole, as PowerPoint does: a click anywhere
+            // on it in the slide show follows the link.
+            if text_range_arg(id, args)?.is_none() {
+                let url = link_arg(id, args)?;
+                let targets = command_targets(session, selection, id, Needs::Anything)?;
+                let slide = selection.slide_index;
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_shape_link(slide, &targets, &url)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+                return Ok(());
             }
         }
 

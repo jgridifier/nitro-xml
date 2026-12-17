@@ -54,8 +54,9 @@ pub fn add_link_rels(slide: &EditableSlide, rels: &mut IndexMap<String, Relation
         added: &mut bool,
     ) {
         for el in els {
-            for seg in &el.text_segments {
-                let Some(url) = seg.link.as_deref().filter(|u| !u.is_empty()) else {
+            let runs = el.text_segments.iter().map(|seg| seg.link.as_deref());
+            for url in std::iter::once(el.shape_link.as_deref()).chain(runs) {
+                let Some(url) = url.filter(|u| !u.is_empty()) else {
                     continue;
                 };
                 let id = super::slide_xml::link_rel_id(url);

@@ -451,6 +451,10 @@ pub struct EditableElement {
     pub alt_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_alt_text: Option<String>,
+    /// Insert > Link with the shape selected (#558): `p:cNvPr/a:hlinkClick` to this address; `Some("")` removes it,
+    /// `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_link: Option<String>,
     /// A table's Table Style Options and style (`a:tblPr`). `None` when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_look: Option<super::table::TableLook>,
@@ -562,6 +566,7 @@ impl EditableElement {
             orig_shape_type: None,
             alt_text: None,
             orig_alt_text: None,
+            shape_link: None,
             table_look: None,
             orig_table_look: None,
             table: None,
@@ -994,6 +999,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_shape_type: el.shape_type.clone(),
         alt_text: el.alt_text.clone(),
         orig_alt_text: el.alt_text.clone(),
+        shape_link: None,
         table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         orig_table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
@@ -1788,6 +1794,36 @@ impl PptxHost {
             }
             for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
                 el.alt_text = Some(text.to_owned());
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Insert > Link with shapes selected (#558): each shape links to `url` as a whole (`p:cNvPr/a:hlinkClick`).
+    /// `""` is Remove Link: it takes off the shape's link and the links on its text.
+    pub fn set_shape_link(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        url: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.shape_link = Some(url.to_owned());
+                if url.is_empty() {
+                    for seg in &mut el.text_segments {
+                        if !(seg.is_paragraph_break || seg.is_line_break || seg.is_list_marker) {
+                            seg.link = Some(String::new());
+                        }
+                    }
+                }
             }
         }
         self.touch(slide_index)

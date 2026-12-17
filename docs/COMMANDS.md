@@ -18,6 +18,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | animations.move-later | Move Later | — | no |
 | animations.options | Animation Effect Options | — | no |
 | animations.remove | Remove Animation | — | no |
+| animations.reorder | Reorder Animation | — | no |
 | animations.start | Animation Start | — | no |
 | arrange.align-bottom | Align Bottom | — | no |
 | arrange.align-center | Align Center | — | no |

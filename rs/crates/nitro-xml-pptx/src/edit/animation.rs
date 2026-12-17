@@ -301,6 +301,8 @@ pub enum AnimationChange {
     DelayMs(u32),
     /// Reorder: one place earlier (`true`) or later.
     Move(bool),
+    /// Animation Pane: to this place in the play order (0-based).
+    MoveTo(usize),
 }
 
 /// A fresh gallery effect on `target`.
@@ -393,6 +395,9 @@ pub fn change_animations(
                 a.delay_ms = *ms;
             }
         }
+        AnimationChange::MoveTo(_) => {
+            return Err("moving to a place names one effect (its index)".into());
+        }
         AnimationChange::Move(earlier) => {
             let picked: Vec<usize> = (0..out.len()).filter(|&i| mine(&out[i])).collect();
             if *earlier {
@@ -416,6 +421,84 @@ pub fn change_animations(
     ) || list.iter().any(mine);
     if !touches {
         return Err("the selected shapes have no animation".into());
+    }
+    Ok(out)
+}
+
+/// `list` after `change` to the one effect at `index` (the Animation Pane, or an agent naming the effect by its place
+/// in the play order). Refused (with the reason) for an index past the list, a change that does nothing to that effect
+/// (a direction on an effect without one, a move past either end), and an effect the file targets at something other
+/// than a top-level shape, which the pane can only reorder or remove.
+pub fn change_animation_at(
+    list: &[SlideAnimation],
+    index: usize,
+    change: &AnimationChange,
+) -> Result<Vec<SlideAnimation>, String> {
+    let Some(at) = list.get(index) else {
+        return Err(format!(
+            "there is no effect {} on this slide ({} in all)",
+            index + 1,
+            list.len()
+        ));
+    };
+    let mut out = list.to_vec();
+    let keeps_xml = matches!(
+        change,
+        AnimationChange::Effect(None) | AnimationChange::Move(_) | AnimationChange::MoveTo(_)
+    );
+    if at.target.is_empty() && !keeps_xml {
+        return Err("that effect animates part of a shape: it can only be moved or removed".into());
+    }
+    match change {
+        AnimationChange::Effect(None) => {
+            out.remove(index);
+        }
+        AnimationChange::Effect(Some((class, name))) => {
+            if at.class != *class || at.effect != *name {
+                out[index] = fresh(&at.target, class, name, &at.start, at.delay_ms);
+            }
+        }
+        AnimationChange::Add(..) => {
+            return Err("Add Animation acts on the selected shapes, not one effect".into());
+        }
+        AnimationChange::Direction(dir) => {
+            if !effect_def(&at.class, &at.effect).is_some_and(|d| d.5) {
+                return Err("that effect has no direction".into());
+            }
+            if at.dir.as_deref() != Some(dir) {
+                out[index].dir = Some(dir.clone());
+                out[index].source = None;
+            }
+        }
+        AnimationChange::Start(start) => out[index].start = start.clone(),
+        AnimationChange::DurationMs(ms) => out[index].duration_ms = *ms,
+        AnimationChange::DelayMs(ms) => out[index].delay_ms = *ms,
+        AnimationChange::Move(earlier) => {
+            let to = if *earlier {
+                index.checked_sub(1)
+            } else {
+                Some(index + 1).filter(|&t| t < out.len())
+            };
+            let Some(to) = to else {
+                return Err(format!(
+                    "effect {} is already the {}",
+                    index + 1,
+                    if *earlier { "first" } else { "last" }
+                ));
+            };
+            out.swap(index, to);
+        }
+        AnimationChange::MoveTo(to) => {
+            if *to >= out.len() {
+                return Err(format!(
+                    "there is no place {} on this slide ({} effects)",
+                    to + 1,
+                    out.len()
+                ));
+            }
+            let a = out.remove(index);
+            out.insert(*to, a);
+        }
     }
     Ok(out)
 }
@@ -469,5 +552,47 @@ mod tests {
         let list =
             change_animations(&list, &ids(&["a", "b"]), &AnimationChange::Effect(None)).unwrap();
         assert!(list.is_empty());
+    }
+
+    // Catches: an Animation Pane edit reaching every effect of the shape (not the one row), a drag that drops the
+    // effect in the wrong place, and edits to an effect on part of a shape that the writer cannot rebuild.
+    #[test]
+    fn catches_one_effect_by_index() {
+        let list = change_animations(
+            &[],
+            &ids(&["a", "b", "c"]),
+            &AnimationChange::Effect(Some(("entr", "fade"))),
+        )
+        .unwrap();
+        let list =
+            change_animations(&list, &ids(&["a"]), &AnimationChange::Add("exit", "fade")).unwrap();
+        // a, b, c, a(exit): change only the last one.
+        let next = change_animation_at(&list, 3, &AnimationChange::Start("after".into())).unwrap();
+        assert_eq!(
+            next.iter().map(|a| a.start.as_str()).collect::<Vec<_>>(),
+            ["click", "click", "click", "after"]
+        );
+        let next = change_animation_at(&list, 3, &AnimationChange::MoveTo(0)).unwrap();
+        assert_eq!(
+            next.iter()
+                .map(|a| (a.target.as_str(), a.class.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "exit"), ("a", "entr"), ("b", "entr"), ("c", "entr")]
+        );
+        let next = change_animation_at(&list, 0, &AnimationChange::MoveTo(2)).unwrap();
+        assert_eq!(
+            next.iter().map(|a| a.target.as_str()).collect::<Vec<_>>(),
+            ["b", "c", "a", "a"]
+        );
+        let next = change_animation_at(&list, 1, &AnimationChange::Effect(None)).unwrap();
+        assert_eq!(next.len(), 3);
+        assert!(next.iter().all(|a| a.target != "b"));
+        assert!(change_animation_at(&list, 0, &AnimationChange::Move(true)).is_err());
+        assert!(change_animation_at(&list, 4, &AnimationChange::Effect(None)).is_err());
+        assert!(change_animation_at(&list, 0, &AnimationChange::Direction("left".into())).is_err());
+        let mut part = list.clone();
+        part[2].target.clear();
+        assert!(change_animation_at(&part, 2, &AnimationChange::Start("with".into())).is_err());
+        assert!(change_animation_at(&part, 2, &AnimationChange::MoveTo(0)).is_ok());
     }
 }

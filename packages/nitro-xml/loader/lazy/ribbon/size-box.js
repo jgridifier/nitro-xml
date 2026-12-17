@@ -11,6 +11,9 @@ const STEP_IN = 0.1;
 const SHOWN = {
   height: { read: (d) => d.pfh, show: (v) => `${v}"`, command: "format.height" },
   width: { read: (d) => d.pfw, show: (v) => `${v}"`, command: "format.width" },
+  // Table Layout > Cell Size (#1427): the picked cell's row height and column width.
+  cellh: { read: (d) => d.ptch, show: (v) => `${v}"`, command: "tablelayout.height" },
+  cellw: { read: (d) => d.ptcw, show: (v) => `${v}"`, command: "tablelayout.width" },
   rotation: { read: (d) => d.pfr, show: (v) => `${v}°`, command: "format.rotation" },
   // Excel's Page Layout > Scale: the active sheet's print scale, from the setup on its tab (`data-pl`); off while Width or Height fit the page.
   scale: { page: (s) => s.s, show: (v) => `${v}%`, command: "page.scale", sep: ":", min: 10, max: 400, step: 5, off: (s) => s.fw > 0 || s.fh > 0 || s.s == null },

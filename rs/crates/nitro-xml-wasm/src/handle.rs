@@ -916,6 +916,32 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
             return Ok(threads.to_string());
         }
+        // PowerPoint comment threads on every slide (#1432) for getComments(); works read-only.
+        if op == "pptx-comments" {
+            let threads = self
+                .pptx
+                .as_mut()
+                .map(|p| p.comments_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
+            return Ok(threads.to_string());
+        }
+        // The current slide's shapes for the Selection Pane and getShapes(); works read-only.
+        if op == "pptx-shapes" {
+            let shapes =
+                self.pptx.as_mut().map(|p| p.shapes_json()).unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "slide": 0, "shapes": [] }),
+                );
+            return Ok(shapes.to_string());
+        }
+        // The selected inserted chart's data, for Chart Design > Edit Data (#1434).
+        if op == "pptx-chart" {
+            let chart = self
+                .pptx
+                .as_mut()
+                .map(|p| p.chart_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "chart": null }));
+            return Ok(chart.to_string());
+        }
         // One comment edit (add / reply / edit / resolve / delete): one undo step, repainted.
         if op == "comment-op" {
             return self.docx_comment_op(arg);

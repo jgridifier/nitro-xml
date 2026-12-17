@@ -127,3 +127,75 @@ fn catches_a_style_no_gallery_has_changing_the_text() {
         "nothing was recorded"
     );
 }
+
+#[test]
+fn catches_bullet_size_and_colour_lost_or_written_out_of_schema_order() {
+    // Catches: the Bullets and Numbering dialog's Size and Color not reaching the saved `a:pPr` (PowerPoint shows the
+    // layout's marker), `a:buClr` / `a:buSzPct` written after the marker (PowerPoint repairs the file), a size written in
+    // percent rather than thousandths, Automatic saved as a colour, a size outside 25..400 accepted, or a paragraph
+    // outside the selection given the look.
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    content(&mut ed);
+    run(
+        &mut ed,
+        "home.bullets",
+        json!({ "value": "filled-square", "size": 150, "color": "C00000", "fromParagraph": 0, "toParagraph": 1 }),
+    )
+    .expect("square, 150%, red");
+    let saved = nitro_xml_pptx::save_pptx(&ed.session.host, DECK).expect("save");
+    let xml = shape_xml(&saved, "Content Placeholder 2");
+    assert_eq!(
+        xml.matches(r#"<a:buClr><a:srgbClr val="C00000"/></a:buClr><a:buSzPct val="150000"/>"#)
+            .count(),
+        2,
+        "the two picked paragraphs do not have the colour then the size: {xml}"
+    );
+    for p in xml.split("<a:pPr").skip(1) {
+        let p = p.split("</a:pPr>").next().unwrap_or(p);
+        if let (Some(sz), Some(mark)) = (p.find("buSzPct"), p.find("<a:buChar")) {
+            assert!(sz < mark, "the size follows the marker: {p}");
+        }
+    }
+
+    run(
+        &mut ed,
+        "home.numbering",
+        json!({ "value": "1.", "color": "auto", "fromParagraph": 2, "toParagraph": 2 }),
+    )
+    .expect("numbers in the text's colour");
+    let saved = nitro_xml_pptx::save_pptx(&ed.session.host, DECK).expect("save");
+    let xml = shape_xml(&saved, "Content Placeholder 2");
+    assert_eq!(
+        xml.matches("<a:buClrTx/>").count(),
+        1,
+        "Automatic not saved as buClrTx: {xml}"
+    );
+    assert_eq!(
+        xml.matches("C00000").count(),
+        2,
+        "the third paragraph took the red: {xml}"
+    );
+
+    let reopened = PptxEditor::open(&saved).expect("reopen");
+    let again = nitro_xml_pptx::save_pptx(&reopened.session.host, &saved).expect("save again");
+    assert!(
+        shape_xml(&again, "Content Placeholder 2").contains(r#"<a:buSzPct val="150000"/>"#),
+        "the size was lost on reopen and save"
+    );
+
+    for bad in [
+        json!({ "value": "filled-square", "size": 10 }),
+        json!({ "value": "filled-square", "color": "red" }),
+    ] {
+        assert!(
+            run(&mut ed, "home.bullets", bad.clone()).is_err(),
+            "{bad} was accepted"
+        );
+    }
+    run(&mut ed, "edit.undo", Value::Null).expect("undo");
+    let undone = nitro_xml_pptx::save_pptx(&ed.session.host, DECK).expect("save");
+    assert!(
+        !shape_xml(&undone, "Content Placeholder 2").contains("buClrTx"),
+        "undo kept Automatic"
+    );
+}

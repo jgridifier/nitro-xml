@@ -65,10 +65,14 @@ describe("Office ribbon manifests", () => {
       "format.autofit",
       "format.wrap-text",
       "format.text-margins",
+      "home.columns",
       // Shape Format > Picture: Change Picture (a new image part), Crop (a:srcRect), Reset Picture and Alt Text (descr).
       "picture.change",
       "picture.crop-aspect",
       "picture.reset",
+      "picture.corrections",
+      "picture.color",
+      "picture.transparency",
       "format.alt-text",
       // Line Spacing Options…: the Paragraph dialog writes a:spcBef / a:spcAft / a:lnSpc / marL / indent.
       "home.paragraph",
@@ -121,6 +125,7 @@ describe("Office ribbon manifests", () => {
       // Design > Slide Size (#1429): the dialog sends design.slide-size=<json>.
       "design.slide-size",
       // Design > Variants (#1429): the menus send design.colors=<json> / design.fonts=<json>.
+      "design.theme",
       "design.colors",
       "design.fonts",
       // Shape Format > Change Shape (#1430): the shapes gallery sends format.change-shape=<preset>.
@@ -141,6 +146,48 @@ describe("Office ribbon manifests", () => {
       "animations.delay",
       "animations.move-earlier",
       "animations.move-later",
+      // Home > Slides > Reset: placeholders back to the layout.
+      "home.reset-slide",
+      // Home > Slides > Section (#1433).
+      "home.section-add",
+      "home.section-rename",
+      "home.section-remove",
+      "home.section-remove-all",
+      "home.section-move-up",
+      "home.section-move-down",
+      // Review > Comments (#1432): the pane sends review.comment-*=<json>; the Delete menu's two engine commands.
+      "review.comment-delete-slide",
+      "review.comment-delete-all",
+      // Insert > Chart and Chart Design (#1434): the menus send insert.chart=<type> / chart.type=<type>.
+      "insert.chart",
+      "chart.type",
+      "chart.edit-data",
+      // Table Design > Shading and Borders (#1427): the picker sends tabledesign.shading=<colour>, the menu
+      // tabledesign.borders=<edges>.
+      "tabledesign.shading",
+      "tabledesign.borders",
+      // Table Layout > Cell Size and Cell Margins (#1427).
+      "tablelayout.height",
+      "tablelayout.width",
+      "tablelayout.distribute-rows",
+      "tablelayout.distribute-columns",
+      "tablelayout.margins",
+      // Insert > Media (#1434): the Video and Audio pickers send insert.media.
+      "insert.media",
+      // Shape Format > Shape Styles, Shape Effects > Shadow, Shape Fill > Picture, Gradient and Transparency (#1285).
+      "format.shape-style",
+      "format.shadow",
+      "format.transparency",
+      "format.gradient",
+      "format.picture-fill",
+      // Insert > WordArt and Shape Format > WordArt Styles, Text Outline, Text Effects > Shadow (#1434).
+      "insert.wordart",
+      "format.wordart-style",
+      "format.text-outline",
+      "format.text-shadow",
+      // Insert > Link and Remove Link (#558).
+      "insert.link",
+      'insert.link={"remove":true}',
       "home.duplicate",
       "home.delete",
       "home.bring-forward",
@@ -179,6 +226,10 @@ describe("Office ribbon manifests", () => {
       "insert.move-slide-up",
       "insert.move-slide-down",
       "home.delete-slide",
+      // Set Up Slide Show (#1443) writes p:showPr in presProps.xml; Hide Slide writes p:sld/@show.
+      "slideshow.setup",
+      "slideshow.use-timings",
+      "home.hide-slide",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected pptx command ${id}`);
     for (const id of [
@@ -247,9 +298,11 @@ describe("Office ribbon manifests", () => {
     const arrange = home.find((g) => g.g === "Drawing").big.find((x) => x.m && x.l === "Arrange");
     assert.ok(arrange, "Arrange dropdown missing from Drawing");
     assert.deepEqual(
-      arrange.m.map((x) => x.c).filter((c) => c.startsWith("arrange.")),
+      arrange.m.filter((x) => !x.sel).map((x) => x.c).filter((c) => c.startsWith("arrange.")),
       ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal", "arrange.align-to-slide", "arrange.align-to-selection"],
     );
+    // The one entry with no command opens the Selection Pane.
+    assert.deepEqual(arrange.m.filter((x) => !x.c).map((x) => x.tid), ["selection-pane"]);
   });
 
   it("lists only Word commands that change the saved package", () => {
@@ -544,12 +597,12 @@ describe("Office ribbon manifests", () => {
     assert.ok(insertCmds.has("insert.shape"), "Shape must stay on Insert");
     assert.ok(insertCmds.has("insert.text-box"), "Text Box must stay on Insert");
     // PowerPoint's Insert groups, in its order, for the controls the editor has.
-    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Text"]);
+    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Links", "Comments", "Text", "Symbols", "Media"]);
     const pictures = tabs.Insert.find((g) => g.g === "Images");
     assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
-    assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
+    assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors", "Set Up"]);
     assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
-    assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Alignment"]);
+    assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Cell Size", "Alignment"]);
     assert.deepEqual(tabs["Table Design"].map((g) => g.g), ["Table Style Options", "Table Styles"]);
     assert.ok(!homeOps.has("nav-prev"), "nav-prev must not be on PowerPoint Home");
     assert.ok(viewOps.has("nav-prev"), "nav-prev must be on PowerPoint View");
@@ -571,7 +624,7 @@ describe("Office ribbon manifests", () => {
     assert.equal(officeCommandHidden("docx", false, false), false);
     assert.equal(officeCommandHidden("xlsx", true, false), false);
     const frame = readFileSync(new URL("../lazy/ribbon/index.js", import.meta.url), "utf8");
-    assert.match(frame, /b\.hidden = officeCommandHidden\(o\.format, ready\(ch\(\)\), m\.has\)/);
+    assert.match(frame, /b\.hidden = officeCommandHidden\(o\.format, ready\(ch\(\)\), cmd\.has\)/);
   });
 
   it("keeps PowerPoint and Word ribbons inside the WASM strip", () => {

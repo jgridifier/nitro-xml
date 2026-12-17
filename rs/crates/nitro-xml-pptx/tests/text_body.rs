@@ -257,3 +257,51 @@ fn catches_a_new_text_box_losing_its_settings_or_a_bad_value_or_target_changing_
     assert_eq!(ed.session.host.slides[0], before, "nothing changed");
     assert!(run(&mut ed, "edit.undo", Value::Null).is_err() || ed.session.host.slides[0] == before);
 }
+
+#[test]
+fn catches_columns_not_saving_not_read_back_or_taking_bad_counts() {
+    // Catches: Home > Columns changing only the model (no a:bodyPr/@numCol or @spcCol on save), the columns not read
+    // back on reopen, One Column leaving numCol="2" behind, a refused count (0, 17) leaving an undo step, or
+    // Columns taking more than one undo step.
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    let content = ed.session.host.slides[0].elements[1].id.clone();
+    ed.select_elements([content.clone()]);
+    run(
+        &mut ed,
+        "home.columns",
+        json!({ "value": "2", "spacing": 18 }),
+    )
+    .expect("two columns");
+    let saved = ed.save().expect("save");
+    let name = "Content Placeholder 2";
+    let body = body_pr(&saved, name);
+    assert!(
+        body.contains(r#"numCol="2""#) && body.contains(r#"spcCol="228600""#),
+        "{body}"
+    );
+    // Reopened, the editor reads the columns back.
+    let again = PptxEditor::open(&saved).expect("reopen");
+    assert_eq!(
+        again.session.host.slides[0].elements[1].body.columns,
+        Some(2)
+    );
+    let done = ed.session.history.done().len();
+    for bad in [
+        json!({ "value": "0" }),
+        json!({ "value": "17" }),
+        json!({ "value": "two" }),
+    ] {
+        assert!(run(&mut ed, "home.columns", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(
+        ed.session.history.done().len(),
+        done,
+        "refusals leave no undo step"
+    );
+    run(&mut ed, "home.columns", value("1")).expect("one column");
+    let body = body_pr(&ed.save().expect("save"), name);
+    assert!(!body.contains("numCol"), "{body}");
+    run(&mut ed, "edit.undo", Value::Null).expect("undo");
+    let body = body_pr(&ed.save().expect("save"), name);
+    assert!(body.contains(r#"numCol="2""#), "one undo step: {body}");
+}

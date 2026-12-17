@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Right-click / Shift+F10 / Menu-key menu on a slide thumbnail (#557): New Slide, Duplicate Slide, Delete Slide, each with its
 // shortcut, then Layout (a submenu of the deck's layouts, the slide's own checked) and Hide Slide (a toggle, checked while the
-// slide is hidden). Cut, Copy and Paste come first, as in PowerPoint: they use the engine's slide clipboard (#1422), and Paste is
+// slide is hidden), with Add Section (and Rename Section, for a slide in a section) after Layout (#1433). Cut, Copy and Paste come first, as in PowerPoint: they use the engine's slide clipboard (#1422), and Paste is
 // disabled until a slide was copied or cut.
 // The thumbnail under the pointer becomes the current slide first (the commands act on the current slide); every
 // row sends the same `cmd` id as its ribbon button and is disabled when the chrome control for that id is.
@@ -34,6 +34,13 @@ export function attachThumbMenu(o) {
       sub: names.map((name, i) => ({ label: name, checked: i === current, run: () => o.act("cmd", `home.layout=${i}`) })),
     };
     const hide = cmdReader(o.ch())("home.hide-slide");
+    // Add Section and Rename Section (#1433) ask for the name in the same small dialog as the ribbon's Section menu.
+    const ask = (label, id, kind) => ({
+      label,
+      id,
+      disabled: !control(id),
+      run: () => import("./spacing-dialog.js").then((d) => d.openSpacingDialog(o.root, (cmd) => o.act("cmd", cmd), o.pl.querySelector("[aria-current=true]"), kind, o.ch())),
+    });
     return [
       row("Cut", "home.cut-slide", "Ctrl+X", o.pl.children.length > 1),
       row("Copy", "home.copy-slide", "Ctrl+C"),
@@ -44,6 +51,9 @@ export function attachThumbMenu(o) {
       row("Delete Slide", "home.delete-slide", "Del", o.pl.children.length > 1),
       "-",
       layout,
+      ask("Add Section", "home.section-add", "section-add"),
+      // Rename Section is offered only for a slide in a section (a deck with none has nothing to rename).
+      ...(control("home.section-rename") ? [ask("Rename Section", "home.section-rename", "section")] : []),
       "-",
       { label: "Hide Slide", id: "home.hide-slide", checked: hide.on, disabled: !hide.has || hide.dis, run: () => o.act("cmd", "home.hide-slide") },
     ];

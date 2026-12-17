@@ -319,6 +319,31 @@ impl PptxHost {
     }
 }
 
+impl PptxHost {
+    /// Home > Reset: the slide's placeholders go back to its layout's position and size and lose their direct
+    /// character formatting (the text, links and paragraph layout stay); a layout placeholder the slide has lost is
+    /// put back, empty, as PowerPoint does. Shapes that are not placeholders are left alone. `Err` when the slide's
+    /// layout is not one the deck lists.
+    pub fn reset_slide(&mut self, slide_index: u32) -> Result<(), String> {
+        let layout = self.layout_index_of(slide_index).ok_or_else(|| {
+            "this slide's layout is not in the deck, so there is nothing to reset to".to_owned()
+        })?;
+        self.apply_layout(slide_index, layout)?;
+        let clear = super::host::TextStylePatch {
+            clear: true,
+            ..Default::default()
+        };
+        let slide = self.slide_mut(slide_index)?;
+        for el in slide.elements.iter_mut().filter(|el| ph_of(el).is_some()) {
+            let len = super::range::text_len(el);
+            if super::range::every_run(el, |_| true).is_some() {
+                super::range::style_range(el, 0, len, &clear, None)?;
+            }
+        }
+        self.touch(slide_index)
+    }
+}
+
 /// A text placeholder with nothing typed in it: PowerPoint drops these when a layout has nowhere for them.
 fn is_empty_text(el: &EditableElement) -> bool {
     matches!(el.type_.as_str(), "text" | "shape")

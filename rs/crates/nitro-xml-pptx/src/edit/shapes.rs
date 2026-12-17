@@ -97,6 +97,9 @@ pub struct TextStyleSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`. `Some("")` removes it; `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// `a:rPr/a:hlinkClick` to this address (Insert > Link). `Some("")` removes the link; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +130,12 @@ pub struct TextBodyProps {
     pub inset_right: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inset_bottom: Option<i64>,
+    /// `@numCol`: text columns (Home > Columns); `None` is one column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
+    /// `@spcCol` in EMU: the gap between text columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_gap: Option<i64>,
 }
 
 impl TextBodyProps {
@@ -148,7 +157,18 @@ pub struct BulletInfoSnap {
     pub paragraph_index: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none: bool,
+    /// Size set in the Bullets and Numbering dialog, as a percentage of the text (`a:buSzPct`, 25 to 400). `None`
+    /// leaves the file's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_pct: Option<u32>,
+    /// Colour set in the Bullets and Numbering dialog: an encoded colour (see `edit::color`) saved as `a:buClr`, or
+    /// [`BULLET_COLOR_AUTO`] for "follow the text" (`a:buClrTx`). `None` leaves the file's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
+
+/// [`BulletInfoSnap::color`] for Automatic: the marker takes the text's colour.
+pub const BULLET_COLOR_AUTO: &str = "auto";
 
 /// A paragraph's own spacing and first-line indent (#1426): `a:spcBef/a:spcPts`, `a:spcAft/a:spcPts` and
 /// `a:lnSpc/a:spcPts` in hundredths of a point, `a:pPr/@indent` in EMU (negative is a hanging indent). `None` is no
@@ -209,6 +229,14 @@ pub struct TextSegmentSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// The address Insert > Link put on this run (#558): `Some("")` removes the run's link, `None` keeps what the file
+    /// has. A link read from the file is not here; the writer keeps it as authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// The address the opened file links this run to (`a:rPr/a:hlinkClick`, the relationship id until the package
+    /// resolves it), so Insert > Link starts from it. Read only: the writer keeps the file's link and writes `link`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_link: Option<String>,
     /// Clear All Formatting ran on this run: the writer drops its direct `a:rPr` formatting (all but `lang`, `dirty`
     /// and `err`) before writing the style above. Not part of the file; omitted when unset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -416,6 +444,7 @@ impl TextSegmentSnap {
             typeface: self.typeface.clone(),
             spacing: self.spacing,
             highlight: self.highlight.clone(),
+            link: self.link.clone(),
             ..Self::default()
         }
     }
@@ -672,6 +701,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -700,6 +730,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -746,6 +777,7 @@ fn remap_paragraph(
                 typeface: orig_seg.typeface.clone(),
                 spacing: orig_seg.spacing,
                 highlight: orig_seg.highlight.clone(),
+                link: orig_seg.link.clone(),
                 format_cleared: orig_seg.format_cleared,
                 align: if i == 0 { orig_seg.align.clone() } else { None },
                 indent_left_emu: if i == 0 {
@@ -787,6 +819,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -1184,6 +1217,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                         .and_then(|v| v.as_i64())
                         .map(|n| n as i32),
                     highlight: args.get("highlight").and_then(|v| v.as_str()),
+                    link: args.get("link").and_then(|v| v.as_str()),
                     clear: false,
                 },
             )
@@ -1331,6 +1365,39 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             )
             .map_err(map_err)?;
             Ok(change(h, slide, ChangeKind::Format, "setShapeFill"))
+        }),
+    );
+    registry.register(
+        Command::stub("setShapeEffects", "setShapeEffects").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let shadow = args.get("shadow").and_then(|v| v.as_str());
+            let transparency = args
+                .get("fillTransparency")
+                .and_then(|v| v.as_u64())
+                .map(|t| t.min(255) as u8);
+            h.set_shape_effects(
+                slide,
+                arg_id(args),
+                arg_u32_opt(args, "elementIndex"),
+                shadow,
+                transparency,
+                args.get("fillGradient").and_then(|v| v.as_str()),
+            )
+            .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Format, "setShapeEffects"))
+        }),
+    );
+    registry.register(
+        Command::stub("setTextEffects", "setTextEffects").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let id = arg_id(args)
+                .ok_or_else(|| map_err("setTextEffects needs an elementId".to_owned()))?;
+            let text = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+            h.set_text_effects(slide, id, text("textOutline"), text("textShadow"))
+                .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Format, "setTextEffects"))
         }),
     );
     registry.register(

@@ -230,6 +230,7 @@ const TEXT_BODY_COMMANDS: &[&str] = &[
     "format.autofit",
     "format.wrap-text",
     "format.text-margins",
+    "home.columns",
 ];
 
 /// One point in EMU.
@@ -344,6 +345,25 @@ fn text_body_change(
                 }
                 C::Margins(sides)
             }
+        }
+        "home.columns" => {
+            let count = args
+                .get("count")
+                .and_then(Value::as_u64)
+                .or_else(|| value.as_deref().and_then(|v| v.parse::<u64>().ok()))
+                .ok_or_else(|| bad("columns is a number from 1 to 16 (`value`)".to_owned()))?;
+            let gap = match args.get("spacing") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let pt = v
+                        .as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+                        .filter(|n| n.is_finite())
+                        .ok_or_else(|| bad("spacing must be a number of points".to_owned()))?;
+                    Some((pt * EMU_PER_POINT).round() as i64)
+                }
+            };
+            C::Columns(u32::try_from(count).unwrap_or(u32::MAX), gap)
         }
         _ => return Err(bad("not a text box command".to_owned())),
     })
@@ -480,6 +500,22 @@ pub fn shape_char_spacing_state(
     seen.map(|v| f64::from(v) / 100.0)
 }
 
+/// The address the Insert Hyperlink dialog starts from (#558): the link the caret or selected text is in while text
+/// is edited (`range`), else the selected shape's own link. One shape only; `None` when there is no link.
+pub fn shape_link_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    range: Option<(usize, usize)>,
+) -> Option<String> {
+    let [id] = ids else {
+        return None;
+    };
+    let s = session.host.slide(slide).ok()?;
+    let el = s.elements.iter().find(|e| e.id == *id)?;
+    crate::edit::range::current_link(el, range)
+}
+
 /// Indexes of the slides hidden from the show (`p:sld/@show="0"`), for the rail's dimming.
 pub fn hidden_slide_indexes(session: &EditSession<PptxHost, EditHistory>) -> Vec<usize> {
     session
@@ -597,6 +633,236 @@ pub fn step_shape_font_px(current_px: Option<f64>, grow: bool) -> f64 {
 const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
 
+/// Shape Effects > Shadow, Shape Fill > Transparency and Shape Styles (#1285): planned shape by shape, one undo step.
+const EFFECT_COMMANDS: &[&str] = &[
+    "format.text-outline",
+    "format.text-shadow",
+    "format.wordart-style",
+    "format.shadow",
+    "format.transparency",
+    "format.shape-style",
+    "format.gradient",
+];
+
+/// The rows of the Shape Styles gallery, top to bottom.
+pub const SHAPE_STYLE_ROWS: &[&str] = &[
+    "outline",
+    "fill",
+    "light-outline",
+    "subtle",
+    "moderate",
+    "intense",
+];
+
+/// One Shape Styles cell: the theme colours (as `edit::color` encodes them) and the shadow it gives a shape.
+struct ShapeStyle {
+    fill: String,
+    line: Option<String>,
+    text: (&'static str, Option<u64>, Option<u64>),
+    shadow: &'static str,
+}
+
+impl ShapeStyle {
+    /// `<row>:<colour>`: a row of [`SHAPE_STYLE_ROWS`] and `dark` (Black, Dark 1) or `accent1` to `accent6`.
+    fn parse(value: &str) -> Option<Self> {
+        let (row, col) = value.split_once(':')?;
+        let main: &'static str = match col {
+            "dark" | "tx1" => "tx1",
+            "accent1" => "accent1",
+            "accent2" => "accent2",
+            "accent3" => "accent3",
+            "accent4" => "accent4",
+            "accent5" => "accent5",
+            "accent6" => "accent6",
+            _ => return None,
+        };
+        let c = |m: Option<u64>, o: Option<u64>| color::encode_scheme(main, m, o);
+        let light = color::encode_scheme("bg1", None, None);
+        Some(match row {
+            "outline" => Self {
+                fill: light,
+                line: Some(c(None, None)),
+                text: ("tx1", None, None),
+                shadow: "none",
+            },
+            "fill" => Self {
+                fill: c(None, None),
+                line: Some(c(Some(50_000), None)),
+                text: ("bg1", None, None),
+                shadow: "none",
+            },
+            "light-outline" => Self {
+                fill: c(None, None),
+                line: Some(light),
+                text: ("bg1", None, None),
+                shadow: "none",
+            },
+            "subtle" => Self {
+                fill: c(Some(20_000), Some(80_000)),
+                line: Some(c(None, None)),
+                text: (main, Some(75_000), None),
+                shadow: "none",
+            },
+            "moderate" => Self {
+                fill: c(None, None),
+                line: None,
+                text: ("bg1", None, None),
+                shadow: "outer-bottom",
+            },
+            "intense" => Self {
+                fill: c(Some(75_000), None),
+                line: None,
+                text: ("bg1", None, None),
+                shadow: "outer-bottom-right",
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// The value of an effect command: `value` (the ribbon's `id=value`) or the named key.
+fn effect_value(id: &str, args: &Value, key: &str) -> Result<String, EditError> {
+    args.get(key)
+        .or_else(|| args.get("value"))
+        .and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            EditError::refused(
+                "effect_value_missing",
+                format!("{id} needs a {key} (or value)"),
+            )
+        })
+}
+
+/// The address Insert > Link (#558) writes: `url` (or `address` / `value`), or `""` for `remove`. Web and mail addresses
+/// only (`http`, `https`, `mailto`); a bare `www.` address gets `https://`. Anything else (`javascript:`, `file:`, a slide
+/// jump) is refused, so a deck never carries a link that runs code or reaches the reader's disk.
+fn link_arg(id: &str, args: &Value) -> Result<String, EditError> {
+    if args.get("remove").and_then(Value::as_bool) == Some(true) {
+        return Ok(String::new());
+    }
+    let raw = ["url", "address", "value"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_str))
+        .or_else(|| args.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Err(EditError::refused(
+            "link_address_missing",
+            format!("{id} needs an address (`url`), or `remove: true` to unlink"),
+        ));
+    }
+    if raw.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(EditError::refused(
+            "link_address_invalid",
+            format!("{id}: an address has no spaces or control characters"),
+        ));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let url = if lower.starts_with("www.") {
+        format!("https://{raw}")
+    } else {
+        raw.to_owned()
+    };
+    let lower = url.to_ascii_lowercase();
+    let ok = ["http://", "https://"]
+        .iter()
+        .any(|p| lower.starts_with(p) && lower.len() > p.len())
+        || (lower.starts_with("mailto:") && lower.len() > "mailto:".len());
+    if !ok {
+        return Err(EditError::refused(
+            "link_scheme",
+            format!("{id}: links go to web (http, https) or mail (mailto) addresses, not {raw}"),
+        ));
+    }
+    Ok(url)
+}
+
+/// A WordArt style by name, or the refusal that lists them.
+fn wordart_of(
+    id: &str,
+    name: &str,
+) -> Result<&'static crate::edit::effects::WordArtStyle, EditError> {
+    crate::edit::effects::wordart_style(name).ok_or_else(|| {
+        EditError::refused(
+            "wordart_unknown",
+            format!(
+                "{id}: no WordArt style called {name} (one of {})",
+                crate::edit::effects::WORDART_STYLES
+                    .iter()
+                    .map(|s| s.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+    })
+}
+
+/// A WordArt style's outline as the element's `text_outline` value.
+fn wordart_outline(style: &crate::edit::effects::WordArtStyle) -> String {
+    style
+        .outline
+        .map_or_else(|| "none".to_owned(), |(c, w)| format!("{w}:{c}"))
+}
+
+/// An encoded colour as a colour command's arguments (`color`, or `scheme` with `lumMod` / `lumOff`).
+fn color_args_of(encoded: &str) -> Value {
+    match color::scheme_parts(encoded) {
+        Some((name, lum_mod, lum_off)) => {
+            let mut v = json!({ "scheme": name });
+            if let Some(m) = lum_mod {
+                v["lumMod"] = json!(m);
+            }
+            if let Some(o) = lum_off {
+                v["lumOff"] = json!(o);
+            }
+            v
+        }
+        None => json!({ "color": encoded }),
+    }
+}
+
+/// WordArt Styles > Text Outline: `none`, or a colour with an optional `weight` in points (default 3/4 pt), as the
+/// element's `text_outline` value (`<width EMU>:<colour>`). A weight alone (the Weight submenu) keeps the outline's
+/// colour, or outlines in the text colour 1 where there is none yet.
+fn text_outline_of(id: &str, args: &Value, current: Option<&str>) -> Result<String, EditError> {
+    let parsed = color::parse(id, args, color::SHAPE_OUTLINE)?.ok_or_else(|| {
+        EditError::refused(
+            "text_outline_args",
+            format!("{id}: give a colour (color or scheme) or none, and optionally a weight"),
+        )
+    })?;
+    match parsed.paint {
+        Some(color::Paint::None) => Ok("none".to_owned()),
+        Some(color::Paint::Color(c)) => {
+            // The weight is in CSS px here (1 pt = 4/3 px); 9525 EMU = 3/4 pt.
+            let emu = parsed
+                .weight_px
+                .map_or(9_525, |px| (px * 9_525.0).round().max(1.0) as u32);
+            Ok(format!("{emu}:{c}"))
+        }
+        None => match parsed.weight_px {
+            Some(px) => {
+                let colour = current
+                    .and_then(|c| c.split_once(':'))
+                    .map_or("scheme:tx1", |(_, c)| c);
+                Ok(format!(
+                    "{}:{colour}",
+                    (px * 9_525.0).round().max(1.0) as u32
+                ))
+            }
+            None => Err(EditError::refused(
+                "text_outline_args",
+                format!("{id}: give a colour (color or scheme) or none"),
+            )),
+        },
+    }
+}
+
 /// The commands that act on the selected shapes. With nothing selected they are refused (never aimed at the slide's
 /// first shape), and the ribbon disables them.
 pub const SELECTION_COMMANDS: &[&str] = &[
@@ -627,9 +893,18 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "home.char-spacing",
     "home.change-case",
     "home.clear-format",
+    "insert.link",
     "home.shape-fill",
     "home.shape-outline",
     "home.shape-dash",
+    "format.text-outline",
+    "format.text-shadow",
+    "format.wordart-style",
+    "format.shadow",
+    "format.transparency",
+    "format.shape-style",
+    "format.gradient",
+    "format.picture-fill",
     "home.duplicate",
     "home.delete",
     "home.bring-forward",
@@ -661,6 +936,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.autofit",
     "format.wrap-text",
     "format.text-margins",
+    "home.columns",
     "picture.change",
     "picture.crop",
     "picture.crop-aspect",
@@ -737,6 +1013,50 @@ fn list_style_arg(
     })
 }
 
+/// The Bullets and Numbering dialog's `size` (percent of the text, 25 to 400) and `color` (`RRGGBB`, `auto` for the
+/// text's colour, or a theme colour as `scheme` with `lumMod` / `lumOff`) next to a `home.bullets` / `home.numbering`
+/// pick. Absent keys leave the markers' own.
+fn list_look_args(id: &str, args: &Value) -> Result<(Option<u32>, Option<String>), EditError> {
+    let bad = |m: String| EditError::refused("list_style_invalid", format!("{id}: {m}"));
+    let size = match args.get("size") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| crate::edit::text::LIST_SIZE_PCT.contains(n))
+                .ok_or_else(
+                    || bad("`size` is a whole percent of the text from 25 to 400".into()),
+                )?,
+        ),
+    };
+    if args.get("color").and_then(Value::as_str) == Some("auto") {
+        if args.get("scheme").is_some() {
+            return Err(bad("give `color` or `scheme`, not both".into()));
+        }
+        return Ok((
+            size,
+            Some(crate::edit::shapes::BULLET_COLOR_AUTO.to_owned()),
+        ));
+    }
+    let picked = match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(k, _)| matches!(k.as_str(), "color" | "scheme" | "lumMod" | "lumOff"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        _ => Value::Null,
+    };
+    let color = match color::parse(id, &picked, color::FONT_COLOR)? {
+        Some(color::ColorArgs {
+            paint: Some(color::Paint::Color(c)),
+            ..
+        }) => Some(c),
+        _ => None,
+    };
+    Ok((size, color))
+}
+
 /// Picture Format commands (#1424): enabled only when a picture is among the selected shapes.
 const PICTURE_COMMANDS: &[&str] = &[
     "picture.change",
@@ -746,6 +1066,159 @@ const PICTURE_COMMANDS: &[&str] = &[
 ];
 
 /// The selected pictures, in selection order; refused when none is a picture.
+/// Chart data from command args: `title` (string, or null for none), `categories` (strings) and `series`
+/// (`[{name, values}]`, a value null for an empty cell). Keys not given keep what the chart has.
+fn apply_chart_args(
+    chart: &mut crate::edit::chart::NewChart,
+    args: &Value,
+) -> Result<(), EditError> {
+    let bad = |m: &str| EditError::refused("chart_data_invalid", m.to_owned());
+    match args.get("title") {
+        None => {}
+        Some(Value::Null) => chart.title = None,
+        Some(Value::String(t)) => chart.title = Some(t.clone()),
+        Some(_) => return Err(bad("`title` must be a string or null")),
+    }
+    if let Some(v) = args.get("categories") {
+        let list = v
+            .as_array()
+            .ok_or_else(|| bad("`categories` must be a list"))?;
+        chart.categories = list
+            .iter()
+            .map(|c| match c {
+                Value::String(s) => Ok(s.clone()),
+                Value::Number(n) => Ok(n.to_string()),
+                _ => Err(bad("each category is a string")),
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    if let Some(v) = args.get("series") {
+        let list = v.as_array().ok_or_else(|| bad("`series` must be a list"))?;
+        chart.series = list
+            .iter()
+            .map(|s| {
+                let name = s
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| bad("each series needs a `name`"))?;
+                let values = s
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| bad("each series needs `values`"))?
+                    .iter()
+                    .map(|x| match x {
+                        Value::Null => Ok(None),
+                        Value::Number(n) => n
+                            .as_f64()
+                            .filter(|f| f.is_finite())
+                            .map(Some)
+                            .ok_or_else(|| bad("values are numbers")),
+                        _ => Err(bad("values are numbers or null")),
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(crate::edit::chart::ChartSeries {
+                    name: name.to_owned(),
+                    values,
+                })
+            })
+            .collect::<Result<_, EditError>>()?;
+    }
+    Ok(())
+}
+
+/// How a Picture Format > Adjust command changes one picture's adjustments; a bad argument is refused up front.
+fn picture_adjust_change(
+    id: &str,
+    args: &Value,
+) -> Result<
+    Box<dyn Fn(crate::picture_adjust::PictureAdjust) -> crate::picture_adjust::PictureAdjust>,
+    EditError,
+> {
+    use crate::picture_adjust::WASHOUT;
+    let bad = |msg: String| EditError::refused("picture_adjust_invalid", msg);
+    // A number, or text holding one ("20", "20%"); `args` itself when the command is `id=<n>`.
+    let number = |v: &Value| -> Option<f64> {
+        match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(t) => t.trim().trim_end_matches('%').trim().parse::<f64>().ok(),
+            _ => None,
+        }
+        .filter(|n| n.is_finite())
+    };
+    let pct = |k: &str, lo: f64, hi: f64| -> Result<Option<i32>, EditError> {
+        let v = match args.get(k) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(v) => v,
+        };
+        let n = number(v).ok_or_else(|| bad(format!("{id}: `{k}` must be a number of percent")))?;
+        if !(lo..=hi).contains(&n) {
+            return Err(bad(format!("{id}: `{k}` must be {lo}% to {hi}%")));
+        }
+        Ok(Some((n * 1000.0).round() as i32))
+    };
+    match id {
+        "picture.corrections" => {
+            let bright = pct("brightness", -100.0, 100.0)?;
+            let contrast = pct("contrast", -100.0, 100.0)?;
+            if bright.is_none() && contrast.is_none() {
+                return Err(bad(format!(
+                    "{id} needs `brightness` or `contrast`, in percent"
+                )));
+            }
+            Ok(Box::new(move |mut a| {
+                if let Some(b) = bright {
+                    a.bright = b;
+                }
+                if let Some(c) = contrast {
+                    a.contrast = c;
+                }
+                a
+            }))
+        }
+        "picture.color" => {
+            let mode = args
+                .get("value")
+                .or(Some(args))
+                .and_then(Value::as_str)
+                .map(|m| m.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let mode = match mode.as_str() {
+                "color" | "none" | "no-recolor" => 0,
+                "grayscale" => 1,
+                "washout" => 2,
+                "blackwhite" | "black-and-white" => 3,
+                _ => {
+                    return Err(bad(format!(
+                        "{id} takes `value`: color, grayscale, washout or blackwhite"
+                    )))
+                }
+            };
+            Ok(Box::new(move |mut a| {
+                let was_washout = a.is_washout();
+                a.grayscale = mode == 1;
+                a.bilevel = (mode == 3).then_some(50_000);
+                if mode == 2 {
+                    (a.bright, a.contrast) = WASHOUT;
+                } else if was_washout {
+                    (a.bright, a.contrast) = (0, 0);
+                }
+                a
+            }))
+        }
+        _ => {
+            let v = args.get("value").unwrap_or(args);
+            let n = number(v)
+                .filter(|n| (0.0..=100.0).contains(n))
+                .ok_or_else(|| bad(format!("{id} takes `value`, 0% to 100%")))?;
+            let amt = 100_000 - (n * 1000.0).round() as i32;
+            Ok(Box::new(move |mut a| {
+                a.alpha = (amt < 100_000).then_some(amt);
+                a
+            }))
+        }
+    }
+}
+
 fn picture_targets(
     session: &EditSession<PptxHost, EditHistory>,
     selection: &SelectionState,
@@ -844,6 +1317,8 @@ enum Needs {
     Arrows,
     /// A frame that can turn and flip.
     Frame,
+    /// Shape Effects > Shadow: a shape, text box, line or picture.
+    Shadow,
     Anything,
 }
 
@@ -858,6 +1333,7 @@ impl Needs {
                 "{id}: arrowheads apply to lines and connectors, and what is selected is not one."
             ),
             Self::Frame => format!("{id}: none of the selected shapes can be rotated or flipped."),
+            Self::Shadow => format!("{id}: none of the selected shapes can take a shadow."),
             Self::Anything => format!("{id}: none of the selected shapes can take it."),
         }
     }
@@ -866,6 +1342,7 @@ impl Needs {
 /// The need of command `id` with `args`, `None` for a command that is not aimed shape by shape.
 fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
     Ok(Some(match id {
+        "insert.link" => Needs::Anything,
         _ if RANGE_STYLE_COMMANDS.contains(&id) => Needs::Text,
         "home.align-left" | "home.align-center" | "home.align-right" | "home.align-justify" => {
             Needs::Text
@@ -874,8 +1351,15 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "home.text-direction"
         | "format.autofit"
         | "format.wrap-text"
-        | "format.text-margins" => Needs::Text,
-        "home.shape-fill" => Needs::Fill,
+        | "format.text-margins"
+        | "home.columns" => Needs::Text,
+        "home.shape-fill"
+        | "format.transparency"
+        | "format.shape-style"
+        | "format.gradient"
+        | "format.picture-fill" => Needs::Fill,
+        "format.shadow" => Needs::Shadow,
+        "format.text-outline" | "format.text-shadow" | "format.wordart-style" => Needs::Text,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
                 color::SHAPE_DASH
@@ -911,6 +1395,10 @@ fn supports(el: &EditableElement, needs: Needs) -> bool {
         Needs::Text | Needs::Fill => matches!(el.type_.as_str(), "text" | "shape") && !line,
         Needs::Outline => matches!(el.type_.as_str(), "text" | "shape" | "connector"),
         Needs::Arrows => el.type_ == "connector" || line,
+        Needs::Shadow => matches!(
+            el.type_.as_str(),
+            "text" | "shape" | "connector" | "picture"
+        ),
         Needs::Frame => !matches!(
             el.type_.as_str(),
             "table" | "chart" | "smartArt" | "ole" | "contentPart"
@@ -991,7 +1479,9 @@ pub fn command_applies(
 }
 use crate::edit::host::EditableElement;
 use crate::edit::shapes::register_shape_commands;
-use crate::edit::table::{register_table_commands, CellAnchor};
+use crate::edit::table::{
+    register_table_commands, BorderSet, CellAnchor, CellEdge, CellFill, CellSize,
+};
 use crate::edit::text::register_text_commands;
 use crate::editor::selection::SelectionState;
 
@@ -1051,10 +1541,27 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.char-spacing", "Character Spacing", None, true),
     pptx_cmd!("home.change-case", "Change Case", None, true),
     pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
+    // Insert > Link (#558): the selected text, or with shapes selected each shape, links to a web or mail address;
+    // `remove` unlinks.
+    pptx_cmd!("insert.link", "Link", Some("Ctrl+K"), true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
+    // Shape Effects > Shadow, Shape Fill > Transparency and the Shape Styles gallery (#1285): every selected shape
+    // that can take them, one undo step.
+    pptx_cmd!("format.shadow", "Shadow", None, true),
+    pptx_cmd!("format.text-outline", "Text Outline", None, true),
+    pptx_cmd!("format.text-shadow", "Text Shadow", None, true),
+    pptx_cmd!("format.wordart-style", "WordArt Styles", None, true),
+    pptx_cmd!("insert.wordart", "WordArt", None, true),
+    pptx_cmd!("format.transparency", "Fill Transparency", None, true),
+    pptx_cmd!("format.shape-style", "Shape Styles", None, true),
+    pptx_cmd!("format.gradient", "Gradient Fill", None, true),
+    // Shape Fill > Picture: `data` is the image file as base64; every selected shape takes it, one undo step.
+    pptx_cmd!("format.picture-fill", "Picture Fill", None, true),
     pptx_cmd!("home.shape-dash", "Dashed Outline", None, true),
     pptx_cmd!("home.layout", "Layout", None, true),
+    // Home > Slides > Reset: placeholders back to the layout's place, size and character format.
+    pptx_cmd!("home.reset-slide", "Reset", None, true),
     pptx_cmd!("home.duplicate", "Duplicate", Some("Ctrl+D"), true),
     pptx_cmd!("home.delete", "Delete", Some("Delete"), true),
     pptx_cmd!("home.select-all", "Select All", Some("Ctrl+A"), false),
@@ -1097,10 +1604,17 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.autofit", "AutoFit Text", None, true),
     pptx_cmd!("format.wrap-text", "Wrap Text in Shape", None, true),
     pptx_cmd!("format.text-margins", "Text Box Margins", None, true),
+    // Home > Paragraph > Columns: `value` 1 to 16, `spacing` the gap in points (More Columns…).
+    pptx_cmd!("home.columns", "Columns", None, true),
     pptx_cmd!("picture.change", "Change Picture", None, true),
     pptx_cmd!("picture.crop", "Crop", None, true),
     pptx_cmd!("picture.crop-aspect", "Crop to Aspect Ratio", None, true),
     pptx_cmd!("picture.reset", "Reset Picture", None, true),
+    // Picture Format > Adjust: `{brightness?, contrast?}` in percent (-100..100), `{value: color|grayscale|washout|
+    // blackwhite}`, and `{value}` transparency in percent (0..100). Every selected picture, one undo step.
+    pptx_cmd!("picture.corrections", "Corrections", None, true),
+    pptx_cmd!("picture.color", "Color", None, true),
+    pptx_cmd!("picture.transparency", "Picture Transparency", None, true),
     pptx_cmd!("format.alt-text", "Alt Text", None, true),
     pptx_cmd!("home.paragraph", "Paragraph", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
@@ -1114,9 +1628,18 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.text-box", "Text Box", None, true),
     pptx_cmd!("insert.table", "Table", None, true),
     pptx_cmd!("insert.picture", "Picture", None, true),
+    pptx_cmd!("insert.media", "Video or Audio", None, true),
+    pptx_cmd!("insert.chart", "Chart", None, true),
+    pptx_cmd!("insert.chart-column", "Column Chart", None, true),
+    pptx_cmd!("insert.chart-bar", "Bar Chart", None, true),
+    pptx_cmd!("insert.chart-line", "Line Chart", None, true),
+    pptx_cmd!("insert.chart-pie", "Pie Chart", None, true),
+    pptx_cmd!("chart.edit-data", "Edit Data", None, true),
+    pptx_cmd!("chart.type", "Change Chart Type", None, true),
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("design.slide-size", "Slide Size", None, true),
+    pptx_cmd!("design.theme", "Themes", None, true),
     pptx_cmd!("design.colors", "Colors", None, true),
     pptx_cmd!("design.fonts", "Fonts", None, true),
     pptx_cmd!("format.change-shape", "Change Shape", None, true),
@@ -1127,6 +1650,36 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("transitions.after", "Advance After", None, true),
     pptx_cmd!("transitions.apply-all", "Apply To All", None, true),
     pptx_cmd!("transitions.set", "Set Transition", None, true),
+    pptx_cmd!(
+        "review.comment-new",
+        "New Comment",
+        Some("Ctrl+Alt+M"),
+        true
+    ),
+    pptx_cmd!("review.comment-reply", "Reply to Comment", None, true),
+    pptx_cmd!("review.comment-edit", "Edit Comment", None, true),
+    pptx_cmd!("review.comment-resolve", "Resolve Comment", None, true),
+    pptx_cmd!("review.comment-delete", "Delete Comment", None, true),
+    pptx_cmd!(
+        "review.comment-delete-slide",
+        "Delete All Comments on Slide",
+        None,
+        true
+    ),
+    pptx_cmd!(
+        "review.comment-delete-all",
+        "Delete All Comments in This Presentation",
+        None,
+        true
+    ),
+    pptx_cmd!("home.section-add", "Add Section", None, true),
+    pptx_cmd!("home.section-rename", "Rename Section", None, true),
+    pptx_cmd!("home.shape-visibility", "Show or Hide Shape", None, true),
+    pptx_cmd!("home.shape-rename", "Rename Shape", None, true),
+    pptx_cmd!("home.section-remove", "Remove Section", None, true),
+    pptx_cmd!("home.section-remove-all", "Remove All Sections", None, true),
+    pptx_cmd!("home.section-move-up", "Move Section Up", None, true),
+    pptx_cmd!("home.section-move-down", "Move Section Down", None, true),
     pptx_cmd!("animations.effect", "Animation Styles", None, true),
     pptx_cmd!("animations.add", "Add Animation", None, true),
     pptx_cmd!("animations.options", "Animation Effect Options", None, true),
@@ -1148,6 +1701,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("tabledesign.last-column", "Last Column", None, true),
     pptx_cmd!("tabledesign.banded-columns", "Banded Columns", None, true),
     pptx_cmd!("tabledesign.style", "Table Styles", None, true),
+    pptx_cmd!("tabledesign.shading", "Shading", None, true),
+    pptx_cmd!("tabledesign.borders", "Borders", None, true),
     pptx_cmd!("tablelayout.row-above", "Insert Above", None, true),
     pptx_cmd!("tablelayout.row-below", "Insert Below", None, true),
     pptx_cmd!("tablelayout.col-left", "Insert Left", None, true),
@@ -1159,6 +1714,16 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("tablelayout.anchor-top", "Align Top", None, true),
     pptx_cmd!("tablelayout.anchor-middle", "Center Vertically", None, true),
     pptx_cmd!("tablelayout.anchor-bottom", "Align Bottom", None, true),
+    pptx_cmd!("tablelayout.height", "Table Row Height", None, true),
+    pptx_cmd!("tablelayout.width", "Table Column Width", None, true),
+    pptx_cmd!("tablelayout.distribute-rows", "Distribute Rows", None, true),
+    pptx_cmd!(
+        "tablelayout.distribute-columns",
+        "Distribute Columns",
+        None,
+        true
+    ),
+    pptx_cmd!("tablelayout.margins", "Cell Margins", None, true),
     pptx_cmd!("insert.slide", "New Slide", Some("Ctrl+M"), true),
     pptx_cmd!("insert.duplicate-slide", "Duplicate Slide", None, true),
     pptx_cmd!("insert.move-slide-up", "Move Slide Up", None, true),
@@ -1177,6 +1742,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.cut-slide", "Cut Slide", None, true),
     pptx_cmd!("home.cut-slides", "Cut Slides", None, true),
     pptx_cmd!("home.paste-slides", "Paste Slides", None, true),
+    // Slide Show > Set Up Slide Show (#1443): the show type, looping, timings, animations and the slides to play,
+    // saved in the deck's presentation properties. Use Timings toggles the "advance by saved times" setting alone.
+    pptx_cmd!("slideshow.setup", "Set Up Slide Show", None, true),
+    pptx_cmd!("slideshow.use-timings", "Use Timings", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -1316,6 +1885,38 @@ impl PptxCommandSurface {
             return crate::editor::format::dispatch_format(id, args, selection, session);
         }
 
+        if id == "format.picture-fill" {
+            let data = match args.get("data") {
+                Some(Value::String(data)) => data,
+                _ => {
+                    return Err(EditError::refused(
+                        "picture_data_missing",
+                        "format.picture-fill needs `data`: the image file as base64",
+                    ))
+                }
+            };
+            let bytes = crate::edit::picture::decode_base64(data)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            crate::edit::picture::sniff(&bytes)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            let targets = command_targets(session, selection, id, Needs::Fill)?;
+            let slide = selection.slide_index;
+            session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                host.set_picture_fill(slide, &targets, &bytes)
+                    .map_err(|message| EditError::Other { message })
+            })?;
+            return Ok(());
+        }
+
+        // Shadow, Transparency and Shape Styles go to every selected shape that can take them, one shape or many.
+        if EFFECT_COMMANDS.contains(&id) {
+            if let Some(needs) = needs_of(id, args)? {
+                let targets = command_targets(session, selection, id, needs)?;
+                let ops = Self::plan_each(id, args, &targets, selection.slide_index, session)?;
+                return self.run_ops(id, &ops, session);
+            }
+        }
+
         // A format held for the next typed text goes with any command that is neither a character nor a paragraph
         // format (undo, paste, delete, ...). Typing itself comes in as `setShapeText`, which is not a ribbon command.
         if (id.starts_with("home.") || id.starts_with("edit."))
@@ -1323,6 +1924,36 @@ impl PptxCommandSurface {
             && !PARAGRAPH_COMMANDS.contains(&id)
         {
             self.pending_run_format = None;
+        }
+
+        // Insert > Link (#558) needs text to link: a range or the selected shape, not a caret or a table cell.
+        if id == "insert.link" {
+            if cell_arg(id, args)?.is_some() {
+                return Err(EditError::refused(
+                    "link_in_cell",
+                    format!(
+                        "{id}: links work in text boxes and placeholders, not in table cells yet"
+                    ),
+                ));
+            }
+            if caret_at_arg(id, args)?.is_some() {
+                return Err(EditError::refused(
+                    "link_needs_text",
+                    format!("{id}: select the text to link"),
+                ));
+            }
+            // With shapes selected (no text range) each shape links as a whole, as PowerPoint does: a click anywhere
+            // on it in the slide show follows the link.
+            if text_range_arg(id, args)?.is_none() {
+                let url = link_arg(id, args)?;
+                let targets = command_targets(session, selection, id, Needs::Anything)?;
+                let slide = selection.slide_index;
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_shape_link(slide, &targets, &url)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+                return Ok(());
+            }
         }
 
         // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text.
@@ -1393,7 +2024,14 @@ impl PptxCommandSurface {
                 let ids: Vec<String> = session
                     .host
                     .slide(slide)
-                    .map(|s| s.elements.iter().map(|e| e.id.clone()).collect())
+                    // A shape hidden in the Selection Pane is not selected, as in PowerPoint.
+                    .map(|s| {
+                        s.elements
+                            .iter()
+                            .filter(|e| !e.hidden)
+                            .map(|e| e.id.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 selection.select(ids);
                 Ok(())
@@ -1568,9 +2206,20 @@ impl PptxCommandSurface {
                     style.check().map_err(|m| {
                         EditError::refused("list_style_invalid", format!("{id}: {m}"))
                     })?;
+                    let (size_pct, color) = list_look_args(id, args)?;
                     return session
                         .run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
                             host.set_list_style(slide, &element_id, &style, from, to)
+                                .and_then(|()| {
+                                    host.set_list_look(
+                                        slide,
+                                        &element_id,
+                                        size_pct,
+                                        color.as_deref(),
+                                        from,
+                                        to,
+                                    )
+                                })
                                 .map_err(|message| EditError::Other { message })
                         })
                         .map(|_| ());
@@ -1710,7 +2359,8 @@ impl PptxCommandSurface {
             | "home.text-direction"
             | "format.autofit"
             | "format.wrap-text"
-            | "format.text-margins" => {
+            | "format.text-margins"
+            | "home.columns" => {
                 let targets = command_targets(session, selection, id, Needs::Text)?;
                 let slide = selection.slide_index;
                 let wrapped = session
@@ -1731,6 +2381,19 @@ impl PptxCommandSurface {
                     |host| -> Result<(), EditError> {
                         host.set_text_body(slide, &targets, &change)
                             .map_err(|message| EditError::Other { message })
+                    },
+                )?;
+                Ok(())
+            }
+            "home.reset-slide" => {
+                let index = selection.slide_index;
+                session.run(
+                    "home.reset-slide",
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.reset_slide(index)
+                            .map_err(|message| EditError::refused("reset_no_layout", message))
                     },
                 )?;
                 Ok(())
@@ -2133,6 +2796,78 @@ impl PptxCommandSurface {
                 selection.select(std::iter::once(id));
                 Ok(())
             }
+            "insert.wordart" => {
+                let name = match args.get("style").or_else(|| args.get("value")) {
+                    None | Some(Value::Null) => {
+                        crate::edit::effects::WORDART_STYLES[0].name.to_owned()
+                    }
+                    Some(Value::String(n)) => n.clone(),
+                    Some(other) => {
+                        return Err(EditError::refused(
+                            "wordart_unknown",
+                            format!("{id}: `style` names a WordArt style, not {other}"),
+                        ))
+                    }
+                };
+                let style = wordart_of(id, &name)?;
+                let slide = selection.slide_index;
+                let (x, y, width, height) = placement(args, (120.0, 160.0, 720.0, 110.0));
+                let id_new = unused_id(session, slide, "wordart");
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Your text here")
+                    .to_owned();
+                let fill = style.fill;
+                let outline = wordart_outline(style);
+                let shadow = style.shadow.unwrap_or("none").to_owned();
+                session.run(
+                    "insert.wordart",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        let other = |e: String| EditError::Other { message: e };
+                        host.add_text_box(slide, &id_new, x, y, width, height)
+                            .map_err(other)?;
+                        host.set_shape_text(slide, Some(&id_new), None, &text)
+                            .map_err(other)?;
+                        host.set_text_style(
+                            slide,
+                            Some(&id_new),
+                            None,
+                            crate::edit::host::TextStylePatch {
+                                // 54 pt, as PowerPoint inserts WordArt (the model counts CSS px).
+                                font_size: Some(72.0),
+                                color: Some(fill),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(other)?;
+                        host.set_text_effects(
+                            slide,
+                            &id_new,
+                            Some(outline.clone()),
+                            Some(shadow.clone()),
+                        )
+                        .map_err(other)?;
+                        // The size goes on the run too: a new box's run takes its size from the segment.
+                        if let Some(el) = host
+                            .slide_mut(slide)
+                            .map_err(other)?
+                            .elements
+                            .iter_mut()
+                            .find(|e| e.id == id_new)
+                        {
+                            for seg in &mut el.text_segments {
+                                seg.font_size = Some(72.0);
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                selection.select(std::iter::once(id_new));
+                Ok(())
+            }
             "insert.table" => {
                 let slide = selection.slide_index;
                 let n = session
@@ -2189,6 +2924,102 @@ impl PptxCommandSurface {
                     },
                 )?;
                 selection.select(std::iter::once(id));
+                Ok(())
+            }
+            "insert.chart"
+            | "insert.chart-column"
+            | "insert.chart-bar"
+            | "insert.chart-line"
+            | "insert.chart-pie" => {
+                // `kind` (column, bar, line, pie, doughnut, area) on insert.chart; the aliases name it. Optional
+                // `title`, `categories` and `series` ([{name, values}]) replace PowerPoint's sample data.
+                let kind = match id.strip_prefix("insert.chart-") {
+                    Some(kind) => kind.to_owned(),
+                    None => args
+                        .get("kind")
+                        .or_else(|| args.get("value"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("column")
+                        .to_owned(),
+                };
+                let mut chart = crate::edit::chart::NewChart::sample(&kind)
+                    .map_err(|e| EditError::refused("chart_type_invalid", e))?;
+                apply_chart_args(&mut chart, args)?;
+                chart
+                    .validate()
+                    .map_err(|e| EditError::refused("chart_data_invalid", e))?;
+                let slide = selection.slide_index;
+                let n = session
+                    .host
+                    .slide(slide)
+                    .map(|s| s.elements.len())
+                    .unwrap_or(0);
+                let new_id = format!("chart-{slide}-{n}");
+                session.run(
+                    id,
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| {
+                        host.add_chart(slide, &new_id, chart.clone())
+                            .map_err(|e| EditError::Other { message: e })
+                    },
+                )?;
+                selection.select(std::iter::once(new_id));
+                Ok(())
+            }
+            "chart.edit-data" | "chart.type" => {
+                // edit-data: `categories`, `series` and optional `title`; type: `kind`. Only a chart inserted
+                // this session can change; one from the file keeps its part as authored.
+                let slide = selection.slide_index;
+                let target = selection.primary_id().map(str::to_owned).filter(|sid| {
+                    session.host.slide(slide).is_ok_and(|s| {
+                        s.elements
+                            .iter()
+                            .any(|e| e.id == *sid && e.new_chart.is_some())
+                    })
+                });
+                let Some(target) = target else {
+                    return Err(EditError::refused(
+                        "chart_not_editable",
+                        format!("{id}: select a chart inserted with Insert > Chart"),
+                    ));
+                };
+                let mut next = session
+                    .host
+                    .slide(slide)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == target))
+                    .and_then(|e| e.new_chart.clone())
+                    .ok_or_else(|| EditError::Other {
+                        message: "chart missing".into(),
+                    })?;
+                if id == "chart.type" {
+                    let kind = args
+                        .get("kind")
+                        .or_else(|| args.get("value"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            EditError::refused("chart_type_invalid", "chart.type needs `kind`")
+                        })?;
+                    if !crate::edit::chart::KINDS.contains(&kind) {
+                        return Err(EditError::refused(
+                            "chart_type_invalid",
+                            format!(
+                                "unknown chart type `{kind}`; one of {}",
+                                crate::edit::chart::KINDS.join(", ")
+                            ),
+                        ));
+                    }
+                    next.kind = kind.to_owned();
+                } else {
+                    apply_chart_args(&mut next, args)?;
+                }
+                next.validate()
+                    .map_err(|e| EditError::refused("chart_data_invalid", e))?;
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    host.set_chart(slide, &target, |c| *c = next.clone())
+                        .map_err(|e| EditError::Other { message: e })
+                })?;
                 Ok(())
             }
             "picture.change" => {
@@ -2256,6 +3087,44 @@ impl PptxCommandSurface {
                 session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
                     for (t, crop) in targets.iter().zip(&crops) {
                         host.set_picture_crop(slide, t, *crop)
+                            .map_err(|message| EditError::Other { message })?;
+                        // Reset Picture also drops the Corrections, Color and Transparency, as PowerPoint does.
+                        if id == "picture.reset" {
+                            host.set_picture_adjust(slide, t, Default::default())
+                                .map_err(|message| EditError::Other { message })?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            }
+            "picture.corrections" | "picture.color" | "picture.transparency" => {
+                let targets = picture_targets(session, selection, id)?;
+                let slide = selection.slide_index;
+                let change = picture_adjust_change(id, args)?;
+                let s = session
+                    .host
+                    .slide(slide)
+                    .map_err(|message| EditError::Other { message })?;
+                let mut next = Vec::with_capacity(targets.len());
+                for t in &targets {
+                    let current = s
+                        .elements
+                        .iter()
+                        .find(|e| e.id == *t)
+                        .and_then(|e| e.picture_adjust)
+                        .unwrap_or_default();
+                    let wanted = change(current);
+                    if wanted != current {
+                        next.push((t.clone(), wanted));
+                    }
+                }
+                if next.is_empty() {
+                    return Ok(());
+                }
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    for (t, adjust) in &next {
+                        host.set_picture_adjust(slide, t, *adjust)
                             .map_err(|message| EditError::Other { message })?;
                     }
                     Ok(())
@@ -2349,6 +3218,7 @@ impl PptxCommandSurface {
             "design.background" => dispatch_background(id, args, selection, session),
             "design.slide-size" => dispatch_slide_size(id, args, session),
             "design.colors" | "design.fonts" => dispatch_theme_variant(id, args, session),
+            "design.theme" => dispatch_theme(id, args, session),
             "format.change-shape" => dispatch_change_shape(id, args, selection, session),
             "transitions.effect"
             | "transitions.options"
@@ -2357,6 +3227,23 @@ impl PptxCommandSurface {
             | "transitions.after"
             | "transitions.apply-all"
             | "transitions.set" => dispatch_transition(id, args, selection, session),
+            "review.comment-new"
+            | "review.comment-reply"
+            | "review.comment-edit"
+            | "review.comment-resolve"
+            | "review.comment-delete"
+            | "review.comment-delete-slide"
+            | "review.comment-delete-all" => dispatch_comment(id, args, selection, session),
+            "home.shape-visibility" | "home.shape-rename" => {
+                dispatch_selection_pane(id, args, selection, session)
+            }
+            "home.section-add"
+            | "home.section-rename"
+            | "home.section-remove"
+            | "home.section-remove-all"
+            | "home.section-move-up"
+            | "home.section-move-down" => dispatch_section(id, args, selection, session),
+            "slideshow.setup" | "slideshow.use-timings" => dispatch_show_setup(id, args, session),
             "animations.effect"
             | "animations.add"
             | "animations.options"
@@ -2404,10 +3291,63 @@ impl PptxCommandSurface {
                 };
                 let bytes = crate::edit::picture::decode_base64(data)
                     .map_err(|e| EditError::refused(e.code, e.message))?;
+                let slide = selection.slide_index;
+                // An SVG (Insert > Icons, an SVG file): optional `fallback`, the PNG copy as base64 that PowerPoint
+                // keeps beside it, and `width` / `height`, the box in pixels.
+                if let Some(svg) = crate::edit::picture::svg_text(&bytes) {
+                    let svg = svg.to_owned();
+                    let fallback = match args.get("fallback") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(f)) => Some(
+                            crate::edit::picture::decode_base64(f)
+                                .map_err(|e| EditError::refused(e.code, e.message))?,
+                        ),
+                        Some(_) => {
+                            return Err(refuse(
+                                "picture_fallback_invalid",
+                                "insert.picture `fallback` is a PNG as base64",
+                            ))
+                        }
+                    };
+                    let side = |key: &str| match args.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => v
+                            .as_f64()
+                            .filter(|n| n.is_finite() && *n > 0.0)
+                            .map(Some)
+                            .ok_or_else(|| {
+                                refuse(
+                                    "picture_size_invalid",
+                                    "insert.picture `width` and `height` are pixels, more than 0",
+                                )
+                            }),
+                    };
+                    let size = (side("width")?, side("height")?);
+                    crate::edit::picture::svg_size(&svg)
+                        .map_err(|e| EditError::refused(e.code, e.message))?;
+                    let id = unused_id(session, slide, "picture");
+                    session.run(
+                        "insert.picture",
+                        ChangeKind::Structure,
+                        vec![EditScope::Workbook],
+                        |host| -> Result<(), EditError> {
+                            host.add_svg_picture(
+                                slide,
+                                &id,
+                                &svg,
+                                fallback.as_deref(),
+                                centre,
+                                size,
+                            )
+                            .map_err(|e| EditError::Other { message: e })
+                        },
+                    )?;
+                    selection.select(std::iter::once(id));
+                    return Ok(());
+                }
                 // Refuse before the edit runs, with the reason's own code, so nothing is recorded.
                 crate::edit::picture::sniff(&bytes)
                     .map_err(|e| EditError::refused(e.code, e.message))?;
-                let slide = selection.slide_index;
                 let id = unused_id(session, slide, "picture");
                 session.run(
                     "insert.picture",
@@ -2417,6 +3357,78 @@ impl PptxCommandSurface {
                         host.add_picture(slide, &id, &bytes, centre)
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
+                    },
+                )?;
+                selection.select(std::iter::once(id));
+                Ok(())
+            }
+            "insert.media" => {
+                // Insert > Video / Audio (#1434). `data`: the video or sound file as base64 (MP4, M4V, MOV, MP3, M4A,
+                // WAV). `poster`: optional PNG or JPEG still it shows, a video's first frame as a rule. `x` and `y`
+                // (both or neither): the slide pixel it is centred on.
+                let refuse = |code: &'static str, message: &str| EditError::refused(code, message);
+                let b64 =
+                    |key: &str, missing: &'static str| -> Result<Option<Vec<u8>>, EditError> {
+                        match args.get(key) {
+                            None | Some(Value::Null) => Ok(None),
+                            Some(Value::String(d)) => crate::edit::picture::decode_base64(d)
+                                .map(Some)
+                                .map_err(|e| EditError::refused(e.code, e.message)),
+                            Some(_) => Err(refuse(
+                                missing,
+                                "insert.media `data` and `poster` are base64 strings",
+                            )),
+                        }
+                    };
+                let media = b64("data", "media_data_missing")?.ok_or_else(|| {
+                    refuse(
+                        "media_data_missing",
+                        "insert.media needs `data`: the video or sound file as base64",
+                    )
+                })?;
+                let poster = b64("poster", "media_poster_invalid")?;
+                crate::edit::picture::sniff_media(&media)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                if let Some(p) = poster.as_deref() {
+                    crate::edit::picture::sniff(p).map_err(|e| {
+                        EditError::refused(
+                            "media_poster_invalid",
+                            format!("insert.media `poster`: {}", e.message),
+                        )
+                    })?;
+                }
+                let coord = |key: &str| match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_f64()
+                        .filter(|n| n.is_finite())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            refuse(
+                                "media_position_invalid",
+                                "insert.media `x` and `y` must be numbers",
+                            )
+                        }),
+                };
+                let centre = match (coord("x")?, coord("y")?) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(refuse(
+                            "media_position_invalid",
+                            "insert.media takes `x` and `y` together",
+                        ))
+                    }
+                };
+                let slide = selection.slide_index;
+                let id = unused_id(session, slide, "media");
+                session.run(
+                    "insert.media",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.add_media(slide, &id, &media, poster.as_deref(), centre)
+                            .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 selection.select(std::iter::once(id));
@@ -2445,7 +3457,14 @@ impl PptxCommandSurface {
             | "tablelayout.split"
             | "tablelayout.anchor-top"
             | "tablelayout.anchor-middle"
-            | "tablelayout.anchor-bottom" => dispatch_table_cells(id, args, selection, session),
+            | "tablelayout.anchor-bottom"
+            | "tabledesign.shading"
+            | "tabledesign.borders"
+            | "tablelayout.height"
+            | "tablelayout.width"
+            | "tablelayout.distribute-rows"
+            | "tablelayout.distribute-columns"
+            | "tablelayout.margins" => dispatch_table_cells(id, args, selection, session),
             "table.insert-row"
             | "table.delete-row"
             | "table.insert-column"
@@ -2974,6 +3993,142 @@ impl PptxCommandSurface {
                     }
                     ops.push(("setShapeLine", patch));
                 }
+            }
+            "format.shadow" => {
+                let name = effect_value(id, args, "preset")?;
+                if name != "none" && crate::edit::effects::shadow_preset(&name).is_none() {
+                    return Err(EditError::refused(
+                        "shadow_unknown",
+                        format!("{id}: no shadow called {name}"),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["shadow"] = json!(name);
+                    ops.push(("setShapeEffects", patch));
+                }
+            }
+            "format.gradient" => {
+                let name = effect_value(id, args, "preset")?;
+                if name != "none" && crate::edit::effects::gradient_preset(&name).is_none() {
+                    return Err(EditError::refused(
+                        "gradient_unknown",
+                        format!(
+                            "{id}: a gradient is none or light-/dark- and a direction, not {name}"
+                        ),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["fillGradient"] = json!(name);
+                    ops.push(("setShapeEffects", patch));
+                }
+            }
+            "format.transparency" => {
+                let raw = effect_value(id, args, "percent")?;
+                let pct = raw
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|p| p.is_finite() && (0.0..=100.0).contains(p))
+                    .ok_or_else(|| {
+                        EditError::refused(
+                            "transparency_out_of_range",
+                            format!("{id}: transparency is 0 to 100 percent, not {raw}"),
+                        )
+                    })?;
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["fillTransparency"] = json!(pct.round() as u64);
+                    ops.push(("setShapeEffects", patch));
+                }
+            }
+            "format.text-outline" => {
+                for el in &els {
+                    let outline = text_outline_of(id, args, el.text_outline.as_deref())?;
+                    let mut patch = at(el);
+                    patch["textOutline"] = json!(outline);
+                    ops.push(("setTextEffects", patch));
+                }
+            }
+            "format.text-shadow" => {
+                let name = effect_value(id, args, "preset")?;
+                if name != "none" && crate::edit::effects::shadow_preset(&name).is_none() {
+                    return Err(EditError::refused(
+                        "shadow_unknown",
+                        format!("{id}: no shadow called {name}"),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["textShadow"] = json!(name);
+                    ops.push(("setTextEffects", patch));
+                }
+            }
+            "format.wordart-style" => {
+                let name = effect_value(id, args, "style")?;
+                let style = wordart_of(id, &name)?;
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["textOutline"] = json!(wordart_outline(style));
+                    patch["textShadow"] = json!(style.shadow.unwrap_or("none"));
+                    ops.push(("setTextEffects", patch));
+                }
+                ops.extend(Self::plan_each(
+                    "home.font-color",
+                    &color_args_of(style.fill),
+                    targets,
+                    slide,
+                    session,
+                )?);
+            }
+            "format.shape-style" => {
+                let raw = effect_value(id, args, "style")?;
+                let style = ShapeStyle::parse(&raw).ok_or_else(|| {
+                    EditError::refused(
+                        "shape_style_unknown",
+                        format!(
+                            "{id}: a style is <row>:<colour>, row one of {} and colour dark or accent1 to accent6, not {raw}",
+                            SHAPE_STYLE_ROWS.join(", ")
+                        ),
+                    )
+                })?;
+                for el in &els {
+                    let mut fill = at(el);
+                    fill["fillMode"] = json!("solid");
+                    fill["fillColor"] = json!(style.fill);
+                    ops.push(("setShapeFill", fill));
+                    let mut line = at(el);
+                    match &style.line {
+                        Some(c) => {
+                            line["strokeColor"] = json!(c);
+                            line["strokeWidth"] = json!(4.0 / 3.0);
+                            line["strokeDash"] = json!("solid");
+                        }
+                        None => line["strokeColor"] = json!(color::NO_LINE),
+                    }
+                    ops.push(("setShapeLine", line));
+                    let mut fx = at(el);
+                    fx["shadow"] = json!(style.shadow);
+                    fx["fillTransparency"] = json!(0);
+                    ops.push(("setShapeEffects", fx));
+                }
+                let (name, lum_mod, lum_off) = style.text;
+                let mut text = json!({ "scheme": name });
+                if let Some(m) = lum_mod {
+                    text["lumMod"] = json!(m);
+                }
+                if let Some(o) = lum_off {
+                    text["lumOff"] = json!(o);
+                }
+                ops.extend(Self::plan_each(
+                    "home.font-color",
+                    &text,
+                    targets,
+                    slide,
+                    session,
+                )?);
             }
             other => {
                 return Err(EditError::Other {
@@ -3587,6 +4742,7 @@ fn character_format_patch(
                 Some(_) => return Err(no_color(id)),
             };
         }
+        "insert.link" => patch["link"] = json!(link_arg(id, args)?),
         "home.grow-font" => patch["fontStep"] = json!("grow"),
         "home.shrink-font" => patch["fontStep"] = json!("shrink"),
         "home.highlight" => {
@@ -3714,6 +4870,7 @@ const RANGE_STYLE_COMMANDS: &[&str] = &[
     "home.char-spacing",
     "home.change-case",
     "home.clear-format",
+    "insert.link",
 ];
 
 /// The code-point range of text a command names (`rangeFrom` and `rangeTo` go together). `None` for a caret
@@ -4227,6 +5384,467 @@ fn dispatch_change_shape(
     Ok(())
 }
 
+/// The longest shape name the Selection Pane takes (PowerPoint's own limit is about this).
+const MAX_SHAPE_NAME_CHARS: usize = 255;
+
+/// Selection Pane (Home > Arrange > Selection Pane), one undo step each:
+///
+/// - `home.shape-visibility`: `hidden` (`true` hides, `false` shows) for `ids` (shape ids on the current slide),
+///   or every shape on the slide with `all: true` (Hide All / Show All); with neither, the selected shapes. A hidden
+///   shape is not painted, can't be clicked and leaves the selection, as in PowerPoint.
+/// - `home.shape-rename`: `name` (or `value`) for `id` (default: the selected shape).
+///
+/// Refused with `pane_args` for a bad argument and `pane_no_shape` for a shape that is not on the slide.
+fn dispatch_selection_pane(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let slide = selection.slide_index;
+    let on_slide: Vec<(String, bool, Option<String>)> = session
+        .host
+        .slide(slide)
+        .map(|s| {
+            s.elements
+                .iter()
+                .map(|e| (e.id.clone(), e.hidden, e.name.clone()))
+                .collect()
+        })
+        .map_err(|m| refuse("pane_no_shape", format!("{id}: {m}")))?;
+    let known = |want: &str| on_slide.iter().any(|(i, ..)| i == want);
+    if id == "home.shape-rename" {
+        let target = match args.get("id").and_then(Value::as_str) {
+            Some(t) => t.to_owned(),
+            None => selection.primary_id().map(str::to_owned).ok_or_else(|| {
+                refuse("pane_args", format!("{id} needs `id` or a selected shape"))
+            })?,
+        };
+        if !known(&target) {
+            return Err(refuse(
+                "pane_no_shape",
+                format!("{id}: shape `{target}` is not on this slide"),
+            ));
+        }
+        let name = args
+            .get("name")
+            .or_else(|| args.get("value"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(refuse(
+                "pane_args",
+                format!("{id} needs `name`: the shape's new name, one line"),
+            ));
+        }
+        if name.chars().count() > MAX_SHAPE_NAME_CHARS {
+            return Err(refuse(
+                "pane_args",
+                format!("{id}: a shape name has at most {MAX_SHAPE_NAME_CHARS} characters"),
+            ));
+        }
+        if on_slide
+            .iter()
+            .any(|(i, _, n)| *i == target && n.as_deref() == Some(name))
+        {
+            return Ok(());
+        }
+        let name = name.to_owned();
+        session.run(
+            id,
+            ChangeKind::Format,
+            vec![EditScope::Workbook],
+            move |host| {
+                host.rename_shape(slide, &target, &name)
+                    .map_err(|message| EditError::Other { message })
+            },
+        )?;
+        return Ok(());
+    }
+    let hidden = args
+        .get("hidden")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| refuse("pane_args", format!("{id} needs `hidden`: true or false")))?;
+    let ids: Vec<String> = if args.get("all").and_then(Value::as_bool) == Some(true) {
+        on_slide.iter().map(|(i, ..)| i.clone()).collect()
+    } else if let Some(list) = args.get("ids") {
+        let list = list
+            .as_array()
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| refuse("pane_args", format!("{id}: `ids` is a list of shape ids")))?;
+        let mut out = Vec::with_capacity(list.len());
+        for v in list {
+            let i = v.as_str().ok_or_else(|| {
+                refuse("pane_args", format!("{id}: `ids` is a list of shape ids"))
+            })?;
+            if !known(i) {
+                return Err(refuse(
+                    "pane_no_shape",
+                    format!("{id}: shape `{i}` is not on this slide"),
+                ));
+            }
+            out.push(i.to_owned());
+        }
+        out
+    } else if selection.has_selection() {
+        selection.element_ids.clone()
+    } else {
+        return Err(refuse(
+            "pane_args",
+            format!("{id} needs `ids`, `all` or a selected shape"),
+        ));
+    };
+    // Nothing to change: no undo step.
+    let ids: Vec<String> = ids
+        .into_iter()
+        .filter(|i| on_slide.iter().any(|(j, h, _)| j == i && *h != hidden))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let changed = ids.clone();
+    session.run(
+        id,
+        ChangeKind::Format,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.set_shapes_hidden(slide, &changed, hidden)
+                .map_err(|message| EditError::Other { message })
+        },
+    )?;
+    // A hidden shape can't stay selected (PowerPoint drops it from the selection).
+    if hidden {
+        let keep: Vec<String> = selection
+            .element_ids
+            .iter()
+            .filter(|i| !ids.contains(i))
+            .cloned()
+            .collect();
+        selection.select(keep);
+    }
+    Ok(())
+}
+
+/// Sections (#1433): Home > Slides > Section and the slide rail's section menu, one undo step each.
+///
+/// - `home.section-add`: a section starting at the current slide; `name` (or `value`) names it, else `Untitled
+///   Section`. With no sections yet, the slides before it go into `Default Section`.
+/// - `home.section-rename`: `name` (or `value`), for `section` (an index; default: the current slide's section).
+/// - `home.section-remove`: `section` (default: the current slide's); its slides join the section before it.
+/// - `home.section-remove-all`.
+/// - `home.section-move-up` / `home.section-move-down`: `section` and its slides swap with the neighbouring section.
+///
+/// Refused with `section_args` for a missing or bad name or index, and `section_none` when the deck has no sections
+/// for a command that needs one.
+fn dispatch_section(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let slide = selection.slide_index;
+    let name = args
+        .get("name")
+        .or_else(|| args.get("value"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_owned());
+    let host = &session.host;
+    if id != "home.section-add" && host.sections.is_empty() {
+        return Err(refuse(
+            "section_none",
+            format!("{id}: the deck has no sections"),
+        ));
+    }
+    let section = match args.get("section") {
+        None | Some(Value::Null) => host
+            .slide_sections()
+            .get(slide as usize)
+            .copied()
+            .flatten()
+            .unwrap_or(0),
+        Some(v) => v
+            .as_u64()
+            .map(|n| n as usize)
+            .filter(|n| *n < host.sections.len())
+            .ok_or_else(|| {
+                refuse(
+                    "section_args",
+                    format!("{id}: section is an index below {}", host.sections.len()),
+                )
+            })?,
+    };
+    if let Some(n) = name.as_deref() {
+        if n.chars().count() > crate::edit::sections::MAX_NAME_CHARS {
+            return Err(refuse(
+                "section_args",
+                format!(
+                    "{id}: a section name has at most {} characters",
+                    crate::edit::sections::MAX_NAME_CHARS
+                ),
+            ));
+        }
+    }
+    match id {
+        "home.section-rename" => {
+            let n = name.clone().filter(|n| !n.is_empty()).ok_or_else(|| {
+                refuse("section_args", format!("{id} needs `name`: the new name"))
+            })?;
+            if host.sections[section].name == n {
+                return Ok(());
+            }
+        }
+        "home.section-move-up" if section == 0 => {
+            return Err(refuse(
+                "section_args",
+                format!("{id}: the section is already first"),
+            ));
+        }
+        "home.section-move-down" if section + 1 >= host.sections.len() => {
+            return Err(refuse(
+                "section_args",
+                format!("{id}: the section is already last"),
+            ));
+        }
+        _ => {}
+    }
+    let id_owned = id.to_owned();
+    let keep = host.slides.get(slide as usize).map(|s| s.id.clone());
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            let r = match id_owned.as_str() {
+                "home.section-add" => host.add_section(slide, name.as_deref()).map(|_| ()),
+                "home.section-rename" => {
+                    host.rename_section(section, name.as_deref().unwrap_or(""))
+                }
+                "home.section-remove" => host.remove_section(section),
+                "home.section-remove-all" => host.remove_all_sections(),
+                "home.section-move-up" => host.move_section(section, true),
+                _ => host.move_section(section, false),
+            };
+            r.map_err(|message| EditError::Other { message })
+        },
+    )?;
+    // The current slide stays the one the user was on, wherever its section moved it.
+    if let Some(pos) = keep.and_then(|k| session.host.slides.iter().position(|s| s.id == k)) {
+        selection.set_slide(pos as u32);
+    }
+    Ok(())
+}
+
+/// Slide Show > Set Up Slide Show (#1443), one undo step when something changes. Arguments of `slideshow.setup`,
+/// each optional (an omitted one keeps its value):
+///
+/// - `kind` (or `type`): `speaker`, `browse` or `kiosk`.
+/// - `loop`, `timings`, `animations`: booleans.
+/// - `from` and `to`: the first and last slide to show, 1-based; `all: true` shows every slide.
+///
+/// `slideshow.use-timings` takes `value` (boolean; omitted toggles). Refused with `show_setup_args` for an unknown
+/// kind, a value of the wrong type, or a range outside the deck.
+fn dispatch_show_setup(
+    id: &str,
+    args: &Value,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let refuse = |message: String| EditError::refused("show_setup_args", message);
+    let host = &session.host;
+    let mut next = host.current_show_setup().clone();
+    let flag = |key: &str| -> Result<Option<bool>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| refuse(format!("{id}: `{key}` is true or false"))),
+        }
+    };
+    if id == "slideshow.use-timings" {
+        next.timings = flag("value")?.unwrap_or(!next.timings);
+    } else {
+        if let Some(kind) = args.get("kind").or_else(|| args.get("type")) {
+            let kind = kind
+                .as_str()
+                .filter(|k| crate::edit::show_setup::KINDS.contains(k))
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "{id}: `kind` is one of {}",
+                        crate::edit::show_setup::KINDS.join(", ")
+                    ))
+                })?;
+            next.kind = kind.to_owned();
+        }
+        if let Some(b) = flag("loop")? {
+            next.loop_ = b;
+        }
+        if let Some(b) = flag("timings")? {
+            next.timings = b;
+        }
+        if let Some(b) = flag("animations")? {
+            next.animations = b;
+        }
+        if flag("all")? == Some(true) {
+            next.range = None;
+            next.custom = false;
+        }
+        let num = |key: &str| -> Result<Option<u32>, EditError> {
+            match args.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or_else(|| refuse(format!("{id}: `{key}` is a slide number"))),
+            }
+        };
+        let (from, to) = (num("from")?, num("to")?);
+        if from.is_some() || to.is_some() {
+            let count = host.slides.len() as u32;
+            let (old_from, old_to) = next.range.unwrap_or((1, count));
+            let from = from.unwrap_or(old_from);
+            let to = to.unwrap_or(old_to);
+            if from < 1 || to < from || to > count {
+                return Err(refuse(format!(
+                    "{id}: slides {from} to {to} are not within the deck's 1 to {count}"
+                )));
+            }
+            next.range = Some((from, to));
+            next.custom = false;
+        }
+    }
+    if next == *host.current_show_setup() {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Format,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.show_setup = Some(next.clone());
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Comments (#1432): the Review tab's comment threads, one undo step per change. Arguments:
+///
+/// - `review.comment-new`: `text`; optional `x` and `y` (EMU from the slide's top-left) for its marker. On the current
+///   slide.
+/// - `review.comment-reply`: `id` of the thread (or one of its replies) and `text`.
+/// - `review.comment-edit`: `id` of a thread or reply and its new `text`.
+/// - `review.comment-resolve`: `id` and `done` (`true` resolves, `false` reopens; default `true`).
+/// - `review.comment-delete`: `id` of a thread (its replies go too) or of one reply.
+/// - `review.comment-delete-slide` / `review.comment-delete-all`: every comment on the current slide or in the deck.
+///
+/// New threads and replies take `author`, `initials` and `created` (ISO 8601) from the arguments; the app fills them
+/// from `reviewAuthor` and the clock. Refused with `comment_text` for empty text, `comment_missing` for an id the deck
+/// does not have, and `comment_none` when there is nothing to change.
+fn dispatch_comment(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::comments::{CommentAuthor, CommentChange};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
+    let text = s("text").or_else(|| s("value")).unwrap_or_default();
+    let who = CommentAuthor {
+        name: s("author")
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "Author".to_owned()),
+        initials: s("initials").unwrap_or_default(),
+        created: s("created").unwrap_or_default(),
+    };
+    let target = s("id").unwrap_or_default();
+    let slide = match id {
+        "review.comment-new" | "review.comment-delete-slide" | "review.comment-delete-all" => {
+            selection.slide_index
+        }
+        _ => session.host.comment_slide(&target).ok_or_else(|| {
+            refuse(
+                "comment_missing",
+                format!("{id}: no comment with id `{target}` in the presentation"),
+            )
+        })?,
+    };
+    let needs_text = matches!(
+        id,
+        "review.comment-new" | "review.comment-reply" | "review.comment-edit"
+    );
+    if needs_text && text.trim().is_empty() {
+        return Err(refuse(
+            "comment_text",
+            format!("{id} needs `text`: the comment"),
+        ));
+    }
+    let pos = match (
+        args.get("x").and_then(Value::as_f64),
+        args.get("y").and_then(Value::as_f64),
+    ) {
+        (Some(x), Some(y)) => Some((x.round() as i64, y.round() as i64)),
+        // PowerPoint pins a new comment to the selected shape's top right corner; with nothing selected it is on
+        // the slide itself.
+        _ if id == "review.comment-new" => selection.primary_id().and_then(|sel| {
+            let px = nitro_xml_opc::drawingml::EMU_PER_PIXEL as f64;
+            let e = session
+                .host
+                .slide(slide)
+                .ok()?
+                .elements
+                .iter()
+                .find(|e| e.id == sel)?;
+            let x = e.x_emu.unwrap_or((e.x * px).round() as i64)
+                + e.width_emu.unwrap_or((e.width * px).round() as i64);
+            Some((x, e.y_emu.unwrap_or((e.y * px).round() as i64)))
+        }),
+        _ => None,
+    };
+    let change = match id {
+        "review.comment-new" => Some(CommentChange::New { text, pos }),
+        "review.comment-reply" => Some(CommentChange::Reply { id: target, text }),
+        "review.comment-edit" => Some(CommentChange::Edit { id: target, text }),
+        "review.comment-resolve" => Some(CommentChange::Resolve {
+            id: target,
+            done: args.get("done").and_then(Value::as_bool).unwrap_or(true),
+        }),
+        "review.comment-delete" => Some(CommentChange::Delete { id: target }),
+        "review.comment-delete-slide" => Some(CommentChange::DeleteSlide),
+        _ => None,
+    };
+    let id_owned = id.to_owned();
+    session.run(
+        id,
+        ChangeKind::Meta,
+        vec![EditScope::Workbook],
+        move |host| {
+            let r = match change.clone() {
+                Some(c) => host.change_comments(slide, c, &who).map(|_| ()),
+                None => host.delete_all_comments(),
+            };
+            r.map_err(|message| {
+                let code = if message.starts_with("no comment") {
+                    "comment_missing"
+                } else {
+                    "comment_none"
+                };
+                EditError::refused(code, format!("{id_owned}: {message}"))
+            })
+        },
+    )?;
+    if id == "review.comment-new" || id == "review.comment-delete-slide" {
+        return Ok(());
+    }
+    // A thread acted on from the pane is shown on its slide.
+    selection.set_slide(slide);
+    Ok(())
+}
+
 /// Animations tab (#1431): the selected shapes' effects in the slide's main sequence, one undo step per change.
 ///
 /// - `animations.effect`: `value` is an effect by name or label (`fade`, `Fly In`, `Disappear`) or `none`; `class`
@@ -4381,7 +5999,15 @@ fn dispatch_background(
     for key in obj.keys() {
         if !matches!(
             key.as_str(),
-            "color" | "scheme" | "lumMod" | "lumOff" | "reset" | "hideGraphics" | "applyTo"
+            "color"
+                | "scheme"
+                | "lumMod"
+                | "lumOff"
+                | "reset"
+                | "hideGraphics"
+                | "applyTo"
+                | "gradient"
+                | "data"
         ) {
             return Err(refuse(
                 "background_args",
@@ -4402,16 +6028,60 @@ fn dispatch_background(
         None => None,
     };
     let reset = obj.get("reset").and_then(Value::as_bool).unwrap_or(false);
-    if reset && colour.is_some() {
+    // Gradient fill: a Gradient variation (light-down, dark-center, ...) of the colour given, or of Accent 1.
+    let gradient = match obj.get("gradient") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if crate::edit::effects::gradient_preset(name).is_some() => {
+            Some(name.clone())
+        }
+        Some(other) => {
+            return Err(refuse(
+                "gradient_unknown",
+                format!(
+                "{id}: `gradient` names a variation such as light-down or dark-center, not {other}"
+            ),
+            ))
+        }
+    };
+    // Picture fill: the image file as base64, stretched over the slide.
+    let picture = match obj.get("data") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(data)) => {
+            let bytes = crate::edit::picture::decode_base64(data)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            let info = crate::edit::picture::sniff(&bytes)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            Some(crate::edit::picture::PictureData {
+                format: info.format,
+                bytes,
+                svg: None,
+                media: None,
+            })
+        }
+        Some(_) => {
+            return Err(refuse(
+                "picture_data_missing",
+                format!("{id}: `data` is the image file as base64"),
+            ))
+        }
+    };
+    let fills =
+        usize::from(reset) + usize::from(picture.is_some()) + usize::from(gradient.is_some());
+    if fills > 1 || (reset && colour.is_some()) || (picture.is_some() && colour.is_some()) {
         return Err(refuse(
             "background_reset",
-            format!("{id}: give a colour or reset, not both"),
+            format!("{id}: give one fill (a colour, a gradient, a picture) or reset"),
         ));
     }
-    let background = match (colour, reset) {
-        (Some(c), _) => Some(SlideBackground::Solid(c)),
-        (None, true) => Some(SlideBackground::Inherit),
-        (None, false) => None,
+    let background = match (colour, gradient, picture, reset) {
+        (_, _, Some(image), _) => Some(SlideBackground::Picture(image)),
+        (c, Some(preset), _, _) => Some(SlideBackground::Gradient {
+            color: c.unwrap_or_else(|| color::encode_scheme("accent1", None, None)),
+            preset,
+        }),
+        (Some(c), None, None, _) => Some(SlideBackground::Solid(c)),
+        (None, None, None, true) => Some(SlideBackground::Inherit),
+        (None, None, None, false) => None,
     };
     let hide = match obj.get("hideGraphics") {
         None | Some(Value::Null) => None,
@@ -4426,7 +6096,7 @@ fn dispatch_background(
     if background.is_none() && hide.is_none() {
         return Err(refuse(
             "background_args",
-            format!("{id}: give a colour, reset or hideGraphics"),
+            format!("{id}: give a colour, gradient, picture, reset or hideGraphics"),
         ));
     }
     let all = match obj.get("applyTo").and_then(Value::as_str) {
@@ -4665,6 +6335,42 @@ fn dispatch_theme_variant(
         };
         next.colors = Some(chosen);
     }
+    if session.host.theme_variant.as_ref() == Some(&next) {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.theme_variant = Some(next.clone());
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+/// Design > Themes (#1429): `theme` (or `value`) names a built-in theme (`edit::theme_variant::BUILTIN_THEMES`); its
+/// colour and font sets go into every master's theme as one undo step. The theme already applied is a no-op.
+fn dispatch_theme(
+    id: &str,
+    args: &Value,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let name = args
+        .get("theme")
+        .or_else(|| args.get("value"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| EditError::refused("theme_args", format!("{id}: give a `theme` name")))?;
+    let (_, colors, fonts) = crate::edit::theme_variant::builtin_theme(name).ok_or_else(|| {
+        EditError::refused(
+            "theme_unknown",
+            format!("{id}: `{name}` is not a built-in theme"),
+        )
+    })?;
+    let mut next = session.host.theme_variant.clone().unwrap_or_default();
+    next.colors = Some(colors);
+    next.fonts = Some(fonts);
     if session.host.theme_variant.as_ref() == Some(&next) {
         return Ok(());
     }
@@ -5046,6 +6752,10 @@ fn dispatch_table_cells(
         Merge(Vec<(usize, usize)>),
         Split((usize, usize), (u32, u32)),
         Anchor(Vec<(usize, usize)>, CellAnchor),
+        Shade(Vec<(usize, usize)>, CellFill),
+        Border(Vec<(usize, usize)>, BorderSet, CellEdge),
+        Size(CellSize),
+        Margins(Vec<(usize, usize)>, [i64; 4]),
     }
     let (kind, edit) = match id {
         "tablelayout.merge" => {
@@ -5078,6 +6788,91 @@ fn dispatch_table_cells(
             };
             (ChangeKind::Structure, CellsEdit::Split(at, split))
         }
+        "tabledesign.shading" => {
+            let fill = match color::parse(id, &colour_args(args, &[]), color::SHAPE_FILL)? {
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::Color(c)),
+                    ..
+                }) => CellFill::Solid { color: c },
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::None),
+                    ..
+                }) => CellFill::None,
+                _ => return Err(no_color(id)),
+            };
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Shade(cells, fill))
+        }
+        "tablelayout.height" | "tablelayout.width" => {
+            let px = cell_length_arg(id, args)?;
+            let cells = named.unwrap_or_else(|| all_cells.clone());
+            let size = if id == "tablelayout.height" {
+                CellSize::Height(distinct(cells.iter().map(|c| c.0)), px)
+            } else {
+                CellSize::Width(distinct(cells.iter().map(|c| c.1)), px)
+            };
+            (ChangeKind::Structure, CellsEdit::Size(size))
+        }
+        "tablelayout.distribute-rows" | "tablelayout.distribute-columns" => {
+            // One row (or column) picked spreads them all, as PowerPoint does with only the caret in a cell.
+            let rows_of = |cells: &[(usize, usize)]| distinct(cells.iter().map(|c| c.0));
+            let cols_of = |cells: &[(usize, usize)]| distinct(cells.iter().map(|c| c.1));
+            let picked = named.unwrap_or_else(|| all_cells.clone());
+            let size = if id == "tablelayout.distribute-rows" {
+                let rows = rows_of(&picked);
+                CellSize::DistributeRows(if rows.len() > 1 {
+                    rows
+                } else {
+                    rows_of(&all_cells)
+                })
+            } else {
+                let cols = cols_of(&picked);
+                CellSize::DistributeColumns(if cols.len() > 1 {
+                    cols
+                } else {
+                    cols_of(&all_cells)
+                })
+            };
+            (ChangeKind::Structure, CellsEdit::Size(size))
+        }
+        "tablelayout.margins" => {
+            let margins = cell_margins_arg(id, args)?;
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Margins(cells, margins))
+        }
+        "tabledesign.borders" => {
+            let which = args
+                .get("which")
+                .or_else(|| args.get("value"))
+                .and_then(Value::as_str)
+                .and_then(BorderSet::parse)
+                .ok_or_else(|| {
+                    EditError::refused(
+                        "table_border_set",
+                        format!(
+                            "{id}: `which` must be one of none, all, outside, inside, top, bottom, left, right, \
+                             inside-horizontal, inside-vertical."
+                        ),
+                    )
+                })?;
+            let picked = color::parse(id, &colour_args(args, &["which", "value"]), BORDER_LINE)?
+                .unwrap_or_default();
+            let color = match picked.paint {
+                Some(color::Paint::Color(c)) => c,
+                Some(color::Paint::None) => return Err(no_color(id)),
+                None => "000000".to_owned(),
+            };
+            // `weight` is in points; the model keeps EMU (12,700 to the point). PowerPoint's default pen is 1 pt.
+            let width = picked
+                .weight_px
+                .map_or(12_700, |px| (px * 9_525.0).round() as i64);
+            let line = CellEdge {
+                color: Some(color),
+                width,
+            };
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Border(cells, which, line))
+        }
         _ => {
             let anchor = match id {
                 "tablelayout.anchor-top" => CellAnchor::Top,
@@ -5102,10 +6897,127 @@ fn dispatch_table_cells(
                 CellsEdit::Anchor(cells, anchor) => {
                     host.anchor_slide_cells(slide, el, cells, *anchor)
                 }
+                CellsEdit::Shade(cells, fill) => {
+                    host.shade_slide_cells(slide, el, cells, fill.clone())
+                }
+                CellsEdit::Border(cells, set, line) => {
+                    host.border_slide_cells(slide, el, cells, *set, line.clone())
+                }
+                CellsEdit::Size(size) => host.resize_slide_table(slide, el, size),
+                CellsEdit::Margins(cells, margins) => {
+                    host.margin_slide_cells(slide, el, cells, *margins)
+                }
             }
         },
     )?;
     Ok(())
+}
+
+/// The distinct values of `it`, in order.
+fn distinct(it: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut out: Vec<usize> = it.collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Table Layout's Height / Width box: `value`, a length as the size boxes take it (a bare number is inches).
+fn cell_length_arg(id: &str, args: &Value) -> Result<f64, EditError> {
+    let text = match args.get("value") {
+        Some(Value::String(t)) => t.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => {
+            return Err(EditError::refused(
+                "size_invalid",
+                format!("{id}: `value` is a length such as 0.5 in or 2 cm"),
+            ))
+        }
+    };
+    crate::editor::format::parse_length_px(id, &text)
+}
+
+/// Table Layout > Cell Margins: `value` is a preset (normal, none, narrow, wide), or `left`, `right`, `top` and
+/// `bottom` are lengths (inches when bare); a side not named keeps the Normal preset's.
+fn cell_margins_arg(id: &str, args: &Value) -> Result<[i64; 4], EditError> {
+    if let Some(name) = args.get("value").and_then(Value::as_str) {
+        return crate::edit::table::margin_preset(name).ok_or_else(|| {
+            EditError::refused(
+                "table_margins_invalid",
+                format!("{id}: `{name}` is not normal, none, narrow or wide"),
+            )
+        });
+    }
+    let mut out = crate::edit::table::margin_preset("normal").unwrap_or_default();
+    let mut any = false;
+    for (i, key) in ["left", "right", "top", "bottom"].iter().enumerate() {
+        let text = match args.get(*key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(t)) => t.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(_) => {
+                return Err(EditError::refused(
+                    "table_margins_invalid",
+                    format!("{id}: `{key}` is a length"),
+                ))
+            }
+        };
+        any = true;
+        // Zero is a margin (None), which the size parser refuses as a size.
+        let px = if text
+            .trim()
+            .trim_end_matches(|c: char| c.is_alphabetic() || c == '"')
+            .trim()
+            .parse::<f64>()
+            == Ok(0.0)
+        {
+            0.0
+        } else {
+            crate::editor::format::parse_length_px(id, &text)?
+        };
+        out[i] = (px * 9525.0).round() as i64;
+    }
+    if !any {
+        return Err(EditError::refused(
+            "table_margins_invalid",
+            format!("{id}: give a preset as `value`, or `left`, `right`, `top` and `bottom`"),
+        ));
+    }
+    Ok(out)
+}
+
+/// Table Design > Borders' pen: a colour and a weight, no dash or arrows.
+const BORDER_LINE: color::Accepts = color::Accepts {
+    none: false,
+    weight: true,
+    dash: false,
+    paint: true,
+    arrows: false,
+};
+
+/// The colour arguments of a cell command: `args` without the keys that say which cells (see [`named_cells`]) and
+/// without `skip`, so the colour parser does not refuse a pick for naming its cells.
+fn colour_args(args: &Value, skip: &[&str]) -> Value {
+    const CELL_KEYS: &[&str] = &[
+        "cells",
+        "fromRow",
+        "fromCol",
+        "toRow",
+        "toCol",
+        "cellRow",
+        "cellCol",
+        "rangeFrom",
+        "rangeTo",
+        "caretAt",
+    ];
+    match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(k, _)| !CELL_KEYS.contains(&k.as_str()) && !skip.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn table_target(host: &PptxHost, selection: &SelectionState) -> Option<String> {
@@ -5156,6 +7068,8 @@ fn unused_id(session: &EditSession<PptxHost, EditHistory>, slide: u32, prefix: &
 fn kind_for_op(id: &str) -> ChangeKind {
     match id {
         "setShapeFill"
+        | "setShapeEffects"
+        | "setTextEffects"
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeRangeStyle"
@@ -5515,6 +7429,9 @@ mod tests {
                 transition_dirty: false,
                 animations: Vec::new(),
                 animations_dirty: false,
+                section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
@@ -5525,6 +7442,11 @@ mod tests {
             opened_emu: (9_144_000, 5_143_500),
             page: None,
             theme_variant: None,
+            sections: Vec::new(),
+            sections_dirty: false,
+            orig_show_setup: Default::default(),
+            show_setup: None,
+            media_store: Default::default(),
         };
         EditSession::new(host, EditHistory::new())
     }

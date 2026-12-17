@@ -286,6 +286,7 @@ impl PptxState {
         backwards: bool,
     ) -> Result<Option<(String, Option<String>)>, String> {
         let active = self.active;
+        let hidden = self.hidden_painted_ids(active);
         let slide = self.pres.slide(active).map_err(|e| e.to_string())?;
         let count = slide.elements.len();
         if count == 0 {
@@ -300,12 +301,25 @@ impl PptxState {
                 .ok_or_else(|| format!("selected shape `{id}` is not on slide {}", active + 1))?;
             positions.push(at);
         }
-        let target = match (backwards, positions.iter().min(), positions.iter().max()) {
+        let mut target = match (backwards, positions.iter().min(), positions.iter().max()) {
             (false, _, Some(last)) => (last + 1) % count,
             (true, Some(first), _) => (first + count - 1) % count,
             (false, _, None) => 0,
             (true, None, _) => count - 1,
         };
+        // A shape hidden in the Selection Pane is passed over, as PowerPoint's Tab does.
+        let mut tries = 0;
+        while hidden.contains(&slide.elements[target].id) {
+            tries += 1;
+            if tries == count {
+                return Ok(None);
+            }
+            target = if backwards {
+                (target + count - 1) % count
+            } else {
+                (target + 1) % count
+            };
+        }
         let el = &slide.elements[target];
         let picked = (el.id.clone(), el.name.clone());
         self.selected_ids = vec![picked.0.clone()];

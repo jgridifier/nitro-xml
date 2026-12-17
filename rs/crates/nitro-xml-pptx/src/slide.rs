@@ -64,6 +64,14 @@ pub struct DumpElement {
     /// `adec:decorative val=1` on `p:cNvPr`: the shape is hidden from assistive tech (paint only).
     #[serde(skip)]
     pub alt_decorative: bool,
+    /// `p:cNvPr/@hidden`: hidden in the Selection Pane. PowerPoint neither shows nor plays it, and it can't be
+    /// clicked on the slide; it stays in the element list so ids and the file keep it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// `p:cNvPr/a:hlinkClick`: the whole shape links (Insert > Link with the shape selected). The relationship id
+    /// while parsing, the address (web or mail only) before paint; a click in the slide show follows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_link: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +293,10 @@ pub struct DumpElement {
     /// CSS `filter` from `a:effectLst/a:glow` (and legacy metal+bevel compensation). Not in the issue-24 dump.
     #[serde(skip)]
     pub effect_filter: Option<String>,
+    /// Picture Format > Adjust (`a:blip` `a:lum`, `a:grayscl`, `a:biLevel`, `a:alphaModFix`); painted through
+    /// `effect_filter`. `None` when the picture has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     /// `a:scene3d/a:camera/@prst` (paint only).
     #[serde(skip)]
     pub scene_3d_camera_preset: Option<String>,
@@ -1331,6 +1343,17 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
     }
     extras.box_shadow = crate::outer_shadow::box_shadow_from_sp_pr(&effective_sp_pr, &theme, rot);
     extras.effect_filter = crate::outer_shadow::effect_filter_from_sp_pr(&effective_sp_pr, &theme);
+    if let Some(blip) = child_path(pic, &[("blipFill", ns::P), ("blip", ns::A)]) {
+        let adjust = crate::picture_adjust::PictureAdjust::read(blip);
+        if adjust != crate::picture_adjust::PictureAdjust::default() {
+            // The colour adjustments come first, then any glow drawn around the result.
+            extras.effect_filter = crate::outer_shadow::merge_effect_filters(
+                adjust.css_filter(),
+                extras.effect_filter.take(),
+            );
+            extras.picture_adjust = Some(adjust);
+        }
+    }
     build_dump(
         "picture",
         id,
@@ -2069,6 +2092,11 @@ fn build_dump(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let alt_decorative = c_nv_pr.is_some_and(is_marked_decorative);
+    let hidden = c_nv_pr.is_some_and(|n| matches!(attr(n, "hidden"), Some("1" | "true")));
+    let shape_link = c_nv_pr
+        .and_then(|n| child_local(n, "hlinkClick", ns::A))
+        .and_then(relationship_id_attr)
+        .filter(|id| !id.is_empty());
     Some(DumpElement {
         type_: type_.to_owned(),
         id,
@@ -2076,6 +2104,8 @@ fn build_dump(
         name,
         alt_text,
         alt_decorative,
+        hidden,
+        shape_link,
         placeholder_type: ph_info.as_ref().and_then(|p| p.type_.clone()),
         placeholder_sz: ph_info.as_ref().and_then(|p| p.sz.clone()),
         placeholder_idx: ph_info.as_ref().and_then(|p| p.idx.clone()),
@@ -2173,6 +2203,7 @@ fn build_dump(
         material_overlay: extras.material_overlay,
         text_shadow: extras.text_shadow,
         effect_filter: extras.effect_filter,
+        picture_adjust: extras.picture_adjust,
         scene_3d_camera_preset: extras.scene_3d_camera_preset,
         scene_3d_camera_rot_x: extras.scene_3d_camera_rot_x,
         scene_3d_camera_rot_y: extras.scene_3d_camera_rot_y,
@@ -2541,6 +2572,7 @@ struct PaintExtras {
     material_overlay: Option<String>,
     text_shadow: Option<String>,
     effect_filter: Option<String>,
+    picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     scene_3d_camera_preset: Option<String>,
     scene_3d_camera_rot_x: Option<i32>,
     scene_3d_camera_rot_y: Option<i32>,
@@ -3890,16 +3922,36 @@ fn linear_gradient_css(fill: &DrawingFill, theme: SchemeTheme<'_>) -> Option<Str
 
 fn linear_gradient_css_in(fill: &DrawingFill, theme: &dyn DrawingColorTheme) -> Option<String> {
     let DrawingFill::Gradient {
-        stops, angle, path, ..
+        stops,
+        angle,
+        path,
+        fill_to_rect,
+        ..
     } = fill
     else {
         return None;
     };
-    if path.is_some() && angle.is_none() {
-        return None;
-    }
     if stops.is_empty() {
         return None;
+    }
+    // A path gradient (From Center, From Corner) spreads from the centre of `a:fillToRect`: the first stop is at that
+    // point, the last at the shape's farthest corner.
+    if let (Some(path), None) = (path.as_deref(), angle) {
+        let (cx, cy) = fill_to_rect.as_ref().map_or((0.5, 0.5), |r| {
+            ((r.l + 1.0 - r.r) / 2.0, (r.t + 1.0 - r.b) / 2.0)
+        });
+        let shape = if path == "circle" { "circle " } else { "" };
+        let mut parts = Vec::new();
+        for stop in stops {
+            let color = css_color_in(&stop.color, theme, false)?;
+            parts.push(format!("{color} {}%", format_pct(stop.position)));
+        }
+        return Some(format!(
+            "radial-gradient({shape}farthest-corner at {}% {}%, {})",
+            format_pct(cx * 100.0),
+            format_pct(cy * 100.0),
+            parts.join(", ")
+        ));
     }
     let ooxml_deg = angle.unwrap_or(90.0);
     let css_deg = norm_deg(ooxml_deg + 90.0);
@@ -3954,6 +4006,26 @@ mod tests {
             font_scheme: None,
             table_style_map: None,
         }
+    }
+
+    // Catches: a From Center or From Corner (path) gradient painted flat, or spread from the wrong point.
+    #[test]
+    fn path_gradient_paints_radial_from_fill_to_rect() {
+        let xml = r#"<p:cSld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:bg><p:bgPr><a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>
+              <a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs>
+            </a:gsLst>
+            <a:path path="circle"><a:fillToRect l="100000" t="0" r="0" b="100000"/></a:path>
+          </a:gradFill></p:bgPr></p:bg>
+        </p:cSld>"#;
+        let doc = parse_xml_str(xml).unwrap();
+        let paint = first_paintable_background(&[Some(&doc.root)], &theme(), None, None).unwrap();
+        assert_eq!(
+            paint.gradient.as_deref(),
+            Some("radial-gradient(circle farthest-corner at 100% 0%, #FF0000 0%, #0000FF 100%)")
+        );
     }
 
     // Catches: OOXML ang=0 (left-to-right) passed straight into CSS as 0deg.

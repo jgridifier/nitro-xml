@@ -403,8 +403,9 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
-      if (id === "picture.change" && el.localName === "nitro-pptx") {
-        // Change Picture (#1424): the picked file replaces the selected picture, as one undo step.
+      if ((id === "picture.change" || id === "format.picture-fill") && el.localName === "nitro-pptx") {
+        // Change Picture (#1424): the picked file replaces the selected picture; Shape Fill > Picture (#1285) fills the
+        // selected shapes with it. One undo step either way.
         const loaded = import("./pptx-picture.js");
         const input = document.createElement("input");
         input.type = "file";
@@ -413,7 +414,24 @@ export function attachRibbon(el) {
         input.addEventListener("change", () => {
           const file = input.files[0];
           if (!file) return executed();
-          loaded.then((m) => m.changeImageFile(el, file)).catch((err) => el._emitError(err)).then(executed);
+          loaded.then((m) => m.changeImageFile(el, file, id)).catch((err) => el._emitError(err)).then(executed);
+        });
+        input.addEventListener("cancel", executed);
+        el._pickInput = input;
+        input.click();
+        return {};
+      }
+      if ((id === "insert.media=video" || id === "insert.media=audio") && el.localName === "nitro-pptx") {
+        // Insert > Video / Audio (#1434): the picked file goes in as one undo step, a video with its first frame as the poster.
+        const loaded = import("./pptx-picture.js");
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = id.endsWith("video") ? "video/mp4,video/quicktime,.mp4,.m4v,.mov" : "audio/mpeg,audio/mp4,audio/wav,audio/x-wav,.mp3,.m4a,.wav";
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.addEventListener("change", () => {
+          const file = input.files[0];
+          if (!file) return executed();
+          loaded.then((m) => m.insertMediaFile(el, file)).catch((err) => el._emitError(err)).then(executed);
         });
         input.addEventListener("cancel", executed);
         el._pickInput = input;
@@ -426,7 +444,7 @@ export function attachRibbon(el) {
         const loaded = import("./pptx-picture.js");
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,image/svg+xml,.png,.jpg,.jpeg,.gif,.bmp,.svg";
         input.multiple = true;
         const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
         input.addEventListener("change", () => {

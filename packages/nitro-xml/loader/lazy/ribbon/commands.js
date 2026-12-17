@@ -32,6 +32,8 @@ const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
 const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 });
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
+/** Insert > Symbols (#1434): the Symbol dialog (ribbon/symbol-dialog.js) puts the picked character at the caret. */
+const SYMBOLS = { g: "Symbols", big: [{ i: "symbol", l: "Symbol", t: "Symbol: insert a character that is not on the keyboard", dlg: "symbol" }] };
 /**
  * The Shapes button (Home > Drawing, Insert > Illustrations). Its gallery is the engine's own list of the presets the
  * renderer draws, grouped like PowerPoint's (`pptx-shape-gallery`, shape-gallery.js), so the entries are not listed here;
@@ -49,6 +51,8 @@ const FONT_NAMES = DEFAULT_FONT_NAMES;
 const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
 /** An editable box with a list: the box types a value, the list picks one; both send `<command>=<value>`. */
 const fontBox = (c, i, l, t, box, lt, values) => it(c, i, l, t, { box, lt, m: values.map((v) => ({ c: `${c}=${v}`, i, l: String(v), t: `${t}: ${v}`, tx: 1 })) });
+/** Home > Arrange > Selection Pane (and Shape Format > Arrange): every shape on the slide, to select, hide or rename. */
+const SELECTION_PANE = { i: "selPane", l: "Selection Pane", t: "Selection Pane: list every shape on the slide to select, hide or rename it", sel: 1, p: 1, tid: "selection-pane" };
 /** PowerPoint's Arrange menu: z-order, group, then the Align entries; Duplicate and Delete stay here so the ribbon still reaches them. */
 const ARRANGE_MENU = [
   it("home.bring-to-front", "front", "Bring to Front"),
@@ -73,6 +77,7 @@ const ARRANGE_MENU = [
   it("arrange.align-to-selection", "alignSel", "Align Selected Objects", "Align and distribute relative to the selection"),
   it("home.duplicate", "duplicate", "Duplicate", "Duplicate shape"),
   it("home.delete", "trash", "Delete", "Delete shape"),
+  SELECTION_PANE,
 ];
 /**
  * A colour split button (PowerPoint's Font Color, Shape Fill, Shape Outline): the face applies the last-used colour, the
@@ -124,6 +129,29 @@ const OUTLINE_ARROWS = [
 ].flatMap(([end, side]) =>
   ARROW_TYPES.map(([v, l]) => it(`home.shape-outline=arrows:${end}.type=${v}`, "outline", `${side} ${l}`, `${side} Arrow Type: ${l}`, { grp: "arrows" })),
 );
+/** Shape Fill > Gradient (#1285): light and dark variations of the shape's fill colour, as PowerPoint's gallery. */
+const GRADIENT_DIRECTIONS = [
+  ["diagonal-top-left", "Linear Diagonal - Top Left to Bottom Right"],
+  ["down", "Linear Down"],
+  ["diagonal-top-right", "Linear Diagonal - Top Right to Bottom Left"],
+  ["right", "Linear Right"],
+  ["center", "From Center"],
+  ["left", "Linear Left"],
+  ["diagonal-bottom-left", "Linear Diagonal - Bottom Left to Top Right"],
+  ["up", "Linear Up"],
+  ["diagonal-bottom-right", "Linear Diagonal - Bottom Right to Top Left"],
+];
+const FILL_GRADIENTS = [
+  it("format.gradient=none", "fill", "No Gradient", "No Gradient: a solid fill of the gradient's colour", { grp: "gradient" }),
+  ...["light", "dark"].flatMap((v) =>
+    GRADIENT_DIRECTIONS.map(([d, l]) => it(`format.gradient=${v}-${d}`, "fill", `${v === "light" ? "Light" : "Dark"}: ${l}`, `Gradient, ${v} variation: ${l}`, { grp: "gradient" })),
+  ),
+];
+/** Shape Fill > Transparency (#1285): how much of what is behind shows through the selected shapes' fill. */
+const FILL_TRANSPARENCY = [0, 15, 25, 50, 75].map((p) => it(`format.transparency=${p}`, "fill", `${p}%`, `Fill transparency: ${p}%`, { grp: "transparency" }));
+/** Shape Fill > Picture (#1285): the picked image fills the selected shapes, stretched to each. */
+const FILL_PICTURE = [it("format.picture-fill", "picture", "Picture…", "Picture: fill the selected shapes with an image from this device", { grp: "direct" })];
+const FILL_SUBMENUS = [...FILL_PICTURE, ...FILL_GRADIENTS, ...FILL_TRANSPARENCY];
 const pptxDrawing = {
   g: "Drawing",
   big: [
@@ -131,7 +159,7 @@ const pptxDrawing = {
     { ...menu("arrange", "Arrange", ARRANGE_MENU, "Arrange"), tid: "arrange" },
   ],
   rows: [
-    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }, FILL_SUBMENUS),
     colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
   ],
 };
@@ -343,8 +371,8 @@ const TEXT_DIRECTIONS = [
 ].map(([v, i, l]) => it(`home.text-direction=${v}`, i, l, `Text direction: ${l}`, { chk: "pvert", v }));
 /**
  * The Bullets and Numbering galleries (#1425): a pick is `home.bullets=<style>` / `home.numbering=<a:buAutoNum type>`
- * and sets that marker on the paragraphs (never a toggle); None turns the list off. Start at goes through
- * `home.numbering` with `startAt` from code.
+ * and sets that marker on the paragraphs (never a toggle); None turns the list off. The last entry opens the Bullets
+ * and Numbering dialog, which sends the same commands with a JSON answer (`size`, `color`, `startAt`).
  */
 const BULLET_GALLERY = [
   ["none", "None"],
@@ -357,6 +385,14 @@ const BULLET_GALLERY = [
   ["check", "✓ Checkmark"],
   ["dash", "– Dash"],
 ].map(([v, l]) => it("home.bullets=" + v, "bullet", l, l === "None" ? "No bullets" : l + " Bullets"));
+/** The galleries' last entry: the Bullets and Numbering dialog (size, colour, Start at), on the matching list. */
+const bulletsDialog = (v) => ({
+  ...it(v === "numbered" ? "home.numbering" : "home.bullets", v === "numbered" ? "numbering" : "bullet", "Bullets and Numbering…", "Bullets and Numbering: marker, size, colour and Start at"),
+  dlg: "bullets",
+  v,
+  tid: `${v}-dialog`,
+});
+BULLET_GALLERY.push(bulletsDialog("bullets"));
 const NUMBER_GALLERY = [
   ["none", "None"],
   ["arabicPeriod", "1. 2. 3."],
@@ -367,6 +403,16 @@ const NUMBER_GALLERY = [
   ["alphaLcPeriod", "a. b. c."],
   ["romanLcPeriod", "i. ii. iii."],
 ].map(([v, l]) => it("home.numbering=" + v, "numbering", l, l === "None" ? "No numbering" : "Numbering " + l));
+NUMBER_GALLERY.push(bulletsDialog("numbered"));
+/** Home > Paragraph > Columns: text columns in the selected shapes (`a:bodyPr/@numCol`); More Columns… sets the spacing too. */
+const COLUMNS = [
+  ...[
+    ["1", "One Column"],
+    ["2", "Two Columns"],
+    ["3", "Three Columns"],
+  ].map(([v, l]) => it(`home.columns=${v}`, "columns", l, `Columns: ${l.toLowerCase()}`)),
+  { ...it("home.columns", "columns", "More Columns…", "Columns: number of columns and the space between them"), dlg: "columns", tid: "home.columns-dialog" },
+];
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
@@ -399,6 +445,7 @@ const pptxParagraph = {
       // tooltip and accessible name still say what they are.
       { ...menu("alignMiddle", "", ALIGN_TEXT, "Align Text: top, middle or bottom of the shape"), tid: "align-text" },
       { ...menu("rotateRight", "", TEXT_DIRECTIONS, "Text Direction"), tid: "text-direction" },
+      { ...menu("columns", "", COLUMNS, "Add or Remove Columns: split the text into columns"), tid: "columns" },
     ],
   ],
 };
@@ -421,7 +468,26 @@ const pptxSlides = {
       lay: "new",
     },
   ],
-  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })]],
+  rows: [
+    [it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })],
+    // Reset: the slide's placeholders go back to the layout's position, size and formatting (text stays).
+    [it("home.reset-slide", "undo", "Reset", "Reset: put the slide's placeholders back to the layout's position, size and formatting", { lbl: 1 })],
+    // Section (#1433): sections group the slides in the rail; every row acts on the current slide's section.
+    [
+      {
+        ...menu("section", "Section", [
+          { ...it("home.section-add", "section", "Add Section", "Start a new section at the current slide"), dlg: "section-add" },
+          { ...it("home.section-rename", "text", "Rename Section", "Rename the current slide's section"), dlg: "section" },
+          it("home.section-remove", "trash", "Remove Section", "Remove the section; its slides join the one above"),
+          it("home.section-move-up", "chevUp", "Move Section Up"),
+          it("home.section-move-down", "chevDown", "Move Section Down"),
+          it("home.section-remove-all", "trash", "Remove All Sections"),
+        ], "Section: organize slides into sections"),
+        tid: "home.section",
+        lbl: 1,
+      },
+    ],
+  ],
 };
 const pptxEditing = {
   g: "Editing",
@@ -463,7 +529,14 @@ const view = (format, edit) => {
     big: [
       ...(format === "docx" ? [{ i: "navPane", l: "Navigation", t: "Show or hide the Navigation pane (Ctrl+F)", p: 1, nv: 1 }] : []),
       // `nt`: the speaker-notes pane the status bar's Notes button also toggles.
-      ...(format === "pptx" ? [{ i: "notes", l: "Notes", t: "Show or hide the speaker notes pane", nt: 1, p: 1 }, { i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
+      // `gl`: PowerPoint's Gridlines, drawn over the slide every 1/6 inch (stronger every inch); a view setting, not saved.
+      ...(format === "pptx"
+        ? [
+            { i: "notes", l: "Notes", t: "Show or hide the speaker notes pane", nt: 1, p: 1 },
+            { i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 },
+            { i: "gridColor", l: "Gridlines", t: "Show or hide gridlines over the slide", gl: 1, p: 1, tid: "view.gridlines-slide" },
+          ]
+        : []),
     ],
     // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
     // vw: the data-* flag the engine's active tab carries when the box is cleared).
@@ -1007,6 +1080,15 @@ const slideShow = [
     g: "Monitors",
     big: [{ i: "slideShowPresenter", l: "Use Presenter View", t: "Start the slide show with Presenter View: notes, next slide and a timer in a second window (Alt+F5: in this window)", tid: "presenter-view", ss: "presenter" }],
   },
+  {
+    // Set Up Slide Show (#1443): the show type, looping, timings, animations and the slides to play, saved in the file.
+    g: "Set Up",
+    big: [
+      it("slideshow.setup", "slideShowSetup", "Set Up Slide Show", "Set up the slide show: presented by a speaker, browsed in a window or a kiosk; looping, timings and which slides", { dlg: "showsetup" }),
+      it("home.hide-slide", "hideSlide", "Hide Slide", "Hide the current slide from the slide show"),
+    ],
+    rows: [[it("slideshow.use-timings", "accept", "Use Timings", "Advance slides by their saved timings during the show", { cb: 1, pck: "pstime" })]],
+  },
 ];
 /**
  * @param {'xlsx'|'docx'|'pptx'} format
@@ -1061,6 +1143,31 @@ const THEME_FONTS_MENU = [
   ),
   it("design.fonts", "font", "Customize Fonts…", "Pick the heading and body fonts", { dlg: "themefonts", tid: "design.fonts-custom" }),
 ];
+/** Design > Themes (#1429): a colour set and a font set applied together; mirrors the engine's BUILTIN_THEMES. */
+const THEMES = [
+  ["Office", "Office", "Office"],
+  ["Office 2013 - 2022", "Office 2013 - 2022", "Office 2013 - 2022"],
+  ["Office 2007 - 2010", "Office 2007 - 2010", "Office 2007 - 2010"],
+  ["Slate", "Grayscale", "Arial"],
+  ["Ocean", "Blue", "Century Gothic"],
+  ["Harbor", "Blue Green", "Tw Cen MT"],
+  ["Forest", "Green", "Gill Sans MT"],
+  ["Meadow", "Green Yellow", "Candara"],
+  ["Sunset", "Orange Red", "Trebuchet MS"],
+  ["Berry", "Red Violet", "Georgia"],
+  ["Dusk", "Violet II", "Corbel"],
+  ["Median", "Median", "Tw Cen MT"],
+  ["Paper", "Paper", "Garamond"],
+  ["Marquee", "Marquee", "Franklin Gothic"],
+  ["Slipstream", "Slipstream", "Verdana"],
+  ["Aspect", "Aspect", "Cambria"],
+];
+const THEMES_MENU = THEMES.map(([name, colors, fonts]) =>
+  it(`design.theme=${JSON.stringify({ theme: name })}`, "fontColor", name, `Theme ${name}: ${colors} colours, ${fonts} fonts`, {
+    cs: (COLOR_SCHEMES.find(([n]) => n === colors) || []).slice(1),
+    tid: `design.theme-${slug(name)}`,
+  }),
+);
 /** A Table Design style item: the engine takes the built-in style by name and the chrome reports the current one (`ptstyle`). */
 const tableStyle = (name, label) => it(`tabledesign.style=${name}`, "table", label || name, `Table style: ${name}`, { chk: "ptstyle", v: name });
 /** PowerPoint's Table Styles gallery, one submenu per family: the plain style (where there is one), then each accent. */
@@ -1084,9 +1191,23 @@ const TABLE_STYLES_MENU = [
   it("tabledesign.style=clear", "tableDel", "Clear Table", "Clear the table style (No Style, No Grid)"),
 ];
 
+/** Table Design > Borders: the edges PowerPoint's menu sets on the selected cells, drawn with a 1 pt black pen. */
+const TABLE_BORDERS_MENU = [
+  ["none", "borderNone", "No Border"],
+  ["all", "borderAll", "All Borders"],
+  ["outside", "borderOutside", "Outside Borders"],
+  ["inside", "borderAll", "Inside Borders"],
+  ["top", "borderTop", "Top Border"],
+  ["bottom", "borderBottom", "Bottom Border"],
+  ["left", "borderLeft", "Left Border"],
+  ["right", "borderRight", "Right Border"],
+  ["inside-horizontal", "borderTopBottom", "Inside Horizontal Border"],
+  ["inside-vertical", "borderAll", "Inside Vertical Border"],
+].map(([v, i, l]) => it(`tabledesign.borders=${v}`, i, l, `${l} on the selected cells`));
+
 /**
- * PowerPoint's Table Design tab (#1427): the Table Style Options checks (`pck` reads each off the engine's chrome) and
- * the Table Styles gallery. Shading, borders and effects per cell are not here yet.
+ * PowerPoint's Table Design tab (#1427): the Table Style Options checks (`pck` reads each off the engine's chrome), the
+ * Table Styles gallery, and Shading and Borders for the cells selected (the caret's cell, else the whole table).
  */
 const PPTX_TABLE_DESIGN = [
   {
@@ -1104,7 +1225,14 @@ const PPTX_TABLE_DESIGN = [
       ],
     ],
   },
-  { g: "Table Styles", big: [{ ...menu("table", "Table Styles", TABLE_STYLES_MENU, "Pick a style for the table"), tid: "tabledesign.styles" }] },
+  {
+    g: "Table Styles",
+    big: [{ ...menu("table", "Table Styles", TABLE_STYLES_MENU, "Pick a style for the table"), tid: "tabledesign.styles" }],
+    rows: [
+      colorSplit("tabledesign.shading", "fill", "Shading", "shading", { lbl: 1 }),
+      [{ ...menu("borderAll", "Borders", TABLE_BORDERS_MENU, "Borders on the selected cells"), tid: "tabledesign.borders", lbl: 1 }],
+    ],
+  },
 ];
 
 /**
@@ -1255,11 +1383,28 @@ const PPTX_TABLE_LAYOUT = [
     ],
   },
   {
+    // Cell Size (#1427): the boxes show the picked cell's row height and column width (`data-ptch` / `data-ptcw`).
+    g: "Cell Size",
+    rows: [
+      [it("tablelayout.height", "sizeHeight", "Height", "Table Row Height: the height of the selected rows", { sz: "cellh" }), it("tablelayout.distribute-rows", "distributeV", "Distribute Rows", "Make the selected rows (all rows with only one picked) the same height", { lbl: 1 })],
+      [it("tablelayout.width", "sizeWidth", "Width", "Table Column Width: the width of the selected columns", { sz: "cellw" }), it("tablelayout.distribute-columns", "distributeH", "Distribute Columns", "Make the selected columns (all columns with only one picked) the same width", { lbl: 1 })],
+    ],
+  },
+  {
     g: "Alignment",
     big: [
       it("tablelayout.anchor-top", "alignTop", "Align Top", "Align the text to the top of the cell", { p: 1 }),
       it("tablelayout.anchor-middle", "alignMiddle", "Center Vertically", "Center the text between the top and bottom of the cell", { p: 1 }),
       it("tablelayout.anchor-bottom", "alignBottom", "Align Bottom", "Align the text to the bottom of the cell", { p: 1 }),
+      {
+        ...menu("moderateMargins", "Cell Margins", [
+          it("tablelayout.margins=normal", "moderateMargins", "Normal", "Cell margins: 0.1\" left and right, 0.05\" top and bottom"),
+          it("tablelayout.margins=none", "narrowMargins", "None", "Cell margins: none"),
+          it("tablelayout.margins=narrow", "narrowMargins", "Narrow", "Cell margins: 0.05\" on every side"),
+          it("tablelayout.margins=wide", "moderateMargins", "Wide", "Cell margins: 0.15\" on every side"),
+        ], "Cell Margins: the space between the cell's border and its text"),
+        tid: "tablelayout.margins",
+      },
     ],
   },
 ];
@@ -1302,12 +1447,38 @@ const CROP_MENU = [
   ["2:3", "Portrait 2:3"],
   ["9:16", "Portrait 9:16"],
 ].map(([v, l]) => it("picture.crop-aspect=" + v, "crop", l, "Crop to aspect ratio " + v));
+/**
+ * Picture Format > Adjust: Corrections (brightness and contrast, PowerPoint's -40% to +40% steps), Color (No Recolor,
+ * Grayscale, Washout, Black and White) and Transparency. Each acts on every selected picture, one undo step.
+ */
+const STEPS = [-40, -20, 0, 20, 40];
+const sign = (p) => (p > 0 ? `+${p}%` : `${p}%`);
+const CORRECTIONS_MENU = [
+  ...STEPS.map((p) => it(`picture.corrections={"brightness":${p}}`, "sun", `Brightness: ${sign(p)}`, `Brightness ${sign(p)}`, { grp: "brightness" })),
+  ...STEPS.map((p) => it(`picture.corrections={"contrast":${p}}`, "sun", `Contrast: ${sign(p)}`, `Contrast ${sign(p)}`, { grp: "contrast" })),
+];
+const COLOR_MENU = [
+  ["color", "No Recolor"],
+  ["grayscale", "Grayscale"],
+  ["washout", "Washout"],
+  ["blackwhite", "Black and White: 50%"],
+].map(([v, l]) => it(`picture.color=${v}`, "picColor", l, `Recolor: ${l}`));
+const PICTURE_TRANSPARENCY = [0, 15, 30, 50, 65, 80, 95].map((p) => it(`picture.transparency=${p}`, "picTransp", `${p}%`, `Picture transparency: ${p}%`));
+// Three labelled rows, not big buttons, so the shared Shape Format tab keeps its width.
+const ADJUST_GROUP = {
+  g: "Adjust",
+  rows: [
+    [{ ...menu("sun", "Corrections", CORRECTIONS_MENU, "Corrections: brightness and contrast of the picture"), tid: "picture-corrections", lbl: 1 }],
+    [{ ...menu("picColor", "Color", COLOR_MENU, "Color: show the picture in grayscale, washed out or black and white"), tid: "picture-color", lbl: 1 }],
+    [{ ...menu("picTransp", "Transparency", PICTURE_TRANSPARENCY, "Transparency: how much of what is behind the picture shows through"), tid: "picture-transparency", lbl: 1 }],
+  ],
+};
 const PICTURE_GROUP = {
   g: "Picture",
   big: [
     it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
     { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
-    it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop"),
+    it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop and the color and brightness changes"),
     { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" },
   ],
 };
@@ -1316,12 +1487,140 @@ const PICTURE_GROUP = {
  * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
  * Table Layout). Typed sizes act on every selected shape as one undo step.
  */
+/** Insert > Chart and Chart Design > Change Chart Type (#1434): the chart types the engine writes. */
+const SLIDE_CHART_TYPES = [
+  ["column", "Column"],
+  ["bar", "Bar"],
+  ["line", "Line"],
+  ["pie", "Pie"],
+  ["doughnut", "Doughnut"],
+  ["area", "Area"],
+];
+/** Insert > Illustrations > Chart: each type goes in with PowerPoint's sample data, ready for Edit Data. */
+const chartMenu = menu(
+  "chart",
+  "Chart",
+  SLIDE_CHART_TYPES.map(([k, l]) => it("insert.chart=" + k, "chart", l, `${l} chart`)),
+  "Chart: insert a chart with sample data, then change it with Edit Data",
+);
+/** PowerPoint's Chart Design tab (contextual), for a chart made with Insert > Chart. */
+const PPTX_CHART_DESIGN = [
+  { g: "Type", big: [menu("chart", "Change Chart Type", SLIDE_CHART_TYPES.map(([k, l]) => it("chart.type=" + k, "chart", l, `Change to a ${l.toLowerCase()} chart`)), "Change Chart Type")] },
+  { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
+];
+/**
+ * Shape Format > Shape Styles (#1285): PowerPoint's Theme Styles gallery, six rows by seven theme colours. A pick sets
+ * fill, outline, text colour and shadow in theme colours (so they follow a theme change), one undo step. `ss` is the
+ * cell's look with the Office theme: fill, outline, text, shadow.
+ */
+const SHAPE_STYLE_COLOURS = [["dark", "Black, Dark 1"], ...[1, 2, 3, 4, 5, 6].map((n) => [`accent${n}`, `Accent ${n}`])];
+const shade = (hex, s) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - s)).toString(16).padStart(2, "0")).join("");
+const SHAPE_STYLE_ROWS = [
+  ["outline", "Colored Outline", (c) => ["#FFFFFF", c, "#000000", 0]],
+  ["fill", "Colored Fill", (c) => [c, shade(c, 0.5), "#FFFFFF", 0]],
+  ["light-outline", "Light 1 Outline, Colored Fill", (c) => [c, "#FFFFFF", "#FFFFFF", 0]],
+  ["subtle", "Subtle Effect", (c) => [tint(c, 0.8), c, shade(c, 0.25), 0]],
+  ["moderate", "Moderate Effect", (c) => [c, "transparent", "#FFFFFF", 1]],
+  ["intense", "Intense Effect", (c) => [shade(c, 0.25), "transparent", "#FFFFFF", 1]],
+];
+const SHAPE_STYLES = SHAPE_STYLE_ROWS.flatMap(([row, rl, look]) =>
+  SHAPE_STYLE_COLOURS.map(([col, cl], n) =>
+    it(`format.shape-style=${row}:${col}`, "fill", `${rl} - ${cl}`, `Shape style: ${rl} - ${cl}`, { grp: row, ss: look(TABLE_ACCENTS[n]) }),
+  ),
+);
+/** Shape Effects > Shadow (#1285): No Shadow, then PowerPoint's Outer and Inner presets. */
+const SHADOW_PRESETS = [
+  ["none", "No Shadow", ""],
+  ...[
+    ["bottom-right", "Bottom Right"],
+    ["bottom", "Bottom"],
+    ["bottom-left", "Bottom Left"],
+    ["right", "Right"],
+    ["center", "Center"],
+    ["left", "Left"],
+    ["top-right", "Top Right"],
+    ["top", "Top"],
+    ["top-left", "Top Left"],
+  ].map(([v, l]) => [`outer-${v}`, `Offset: ${l}`, "outer"]),
+  ...[
+    ["top-left", "Top Left"],
+    ["top", "Top"],
+    ["top-right", "Top Right"],
+    ["left", "Left"],
+    ["center", "Center"],
+    ["right", "Right"],
+    ["bottom-left", "Bottom Left"],
+    ["bottom", "Bottom"],
+    ["bottom-right", "Bottom Right"],
+  ].map(([v, l]) => [`inner-${v}`, `Inside: ${l}`, "inner"]),
+].map(([v, l, grp]) => it(`format.shadow=${v}`, "shadow", l, `Shadow: ${l}`, grp ? { grp } : {}));
+/**
+ * WordArt (#1434): the engine's ten styles (nitro_xml_pptx::edit::effects::WORDART_STYLES), each a text fill, outline
+ * and shadow in theme colours. `wa` is the swatch with the Office theme: fill, outline (or ""), shadow.
+ */
+const WORDART = [
+  ["text1-shadow", "Fill: Black, Text color 1; Shadow", ["#000000", "", 1]],
+  ["accent1-shadow", "Fill: Blue, Accent color 1; Shadow", ["#4472C4", "", 1]],
+  ["accent2-shadow", "Fill: Orange, Accent color 2; Shadow", ["#ED7D31", "", 1]],
+  ["accent4-shadow", "Fill: Gold, Accent color 4; Shadow", ["#FFC000", "", 1]],
+  ["white-outline-accent1", "Fill: White; Outline: Blue, Accent color 1", ["#FFFFFF", "#4472C4", 0]],
+  ["white-outline-accent2-shadow", "Fill: White; Outline: Orange, Accent color 2; Shadow", ["#FFFFFF", "#ED7D31", 1]],
+  ["accent1-outline-white", "Fill: Blue, Accent color 1; Outline: White", ["#4472C4", "#FFFFFF", 1]],
+  ["accent6-outline-dark", "Fill: Green, Accent color 6; Outline: Dark Green", ["#70AD47", "#385723", 0]],
+  ["gray-inner-shadow", "Fill: Gray, Background color 2; Inner Shadow", ["#AEABAB", "", 0]],
+  ["white-outline-text1", "Fill: White; Outline: Black, Text color 1", ["#FFFFFF", "#000000", 0]],
+];
+const wordartItems = (cmd, how) => WORDART.map(([v, l, wa]) => it(`${cmd}=${v}`, "wordart", l, `${how}: ${l}`, { wa }));
+/** Insert > Text > WordArt: a pick adds a text box in that style on the slide, selected with its text ready to replace. */
+const WORDART_INSERT = { ...menu("wordart", "WordArt", wordartItems("insert.wordart", "Insert WordArt"), "WordArt: add decorative text"), tid: "insert-wordart" };
+/** Text Effects > Shadow: the shape shadow presets, put on the letters (`a:effectLst` in each run). */
+const TEXT_SHADOW_PRESETS = SHADOW_PRESETS.map((m) => ({ ...m, c: m.c.replace("format.shadow=", "format.text-shadow="), t: `Text ${m.t}` }));
+const TEXT_OUTLINE_WEIGHTS = OUTLINE_WEIGHTS.map((m) => ({ ...m, c: m.c.replace("home.shape-outline=", "format.text-outline=") }));
+/** Shape Format > WordArt Styles (#1434): Quick Styles, Text Fill, Text Outline and Text Effects > Shadow on the selected text. */
+const WORDART_GROUP = {
+  g: "WordArt Styles",
+  big: [{ ...menu("wordart", "Quick Styles", wordartItems("format.wordart-style", "WordArt style"), "Quick Styles: text fill, outline and shadow in theme colours"), tid: "format-wordart-styles" }],
+  rows: [
+    // The same command as Font Color, so the test ids say which tab's button it is.
+    colorSplit("home.font-color", "textFill", "Text Fill", "font", { lbl: 1, tid: "format-text-fill" }).map((b, n) => (n ? { ...b, tid: "format-text-fill-options" } : b)),
+    colorSplit("format.text-outline", "textOutline", "Text Outline", "textOutline", { lbl: 1 }, TEXT_OUTLINE_WEIGHTS),
+    [
+      {
+        ...menu("textEffects", "Text Effects", [{ ...menu("shadow", "Shadow", TEXT_SHADOW_PRESETS, "Text shadow"), tid: "format-text-shadow" }], "Text Effects: shadow"),
+        tid: "format-text-effects",
+        lbl: 1,
+      },
+    ],
+  ],
+};
+const SHAPE_STYLES_GROUP = {
+  g: "Shape Styles",
+  big: [{ ...menu("shapeStyle", "Shape Styles", SHAPE_STYLES, "Shape Styles: fill, outline, text colour and shadow in theme colours"), tid: "format-shape-styles" }],
+  rows: [
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }, FILL_SUBMENUS),
+    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES, ...OUTLINE_ARROWS]),
+    [
+      {
+        ...menu(
+          "shadow",
+          "Shape Effects",
+          [{ ...menu("shadow", "Shadow", SHADOW_PRESETS, "Shadow"), tid: "format-shadow" }],
+          "Shape Effects: shadow",
+        ),
+        tid: "format-shape-effects",
+        lbl: 1,
+      },
+    ],
+  ],
+};
 const PPTX_SHAPE_FORMAT = [
   {
     // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
     g: "Insert Shapes",
     big: [{ ...menu("shape", "Change Shape", [], "Change Shape: give the selected shapes another shape, keeping their text and formatting"), c: "format.change-shape", shg: 1, chg: 1, tid: "change-shape" }],
   },
+  SHAPE_STYLES_GROUP,
+  WORDART_GROUP,
   {
     g: "Arrange",
     big: [
@@ -1329,6 +1628,7 @@ const PPTX_SHAPE_FORMAT = [
       it("home.send-backward", "back", "Send Backward"),
       it("home.group", "group", "Group", "Group the selected shapes"),
       it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
+      SELECTION_PANE,
       {
         ...menu(
           "alignLeft",
@@ -1359,6 +1659,7 @@ const PPTX_SHAPE_FORMAT = [
     g: "Text",
     big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
   },
+  ADJUST_GROUP,
   PICTURE_GROUP,
   {
     // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
@@ -1377,8 +1678,30 @@ const COMMENT_NAV = [
   { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
 ];
 
+/**
+ * PowerPoint Review > Comments (#1432). New Comment opens a draft in the pane (lazy/pptx-comments.js) pinned to the
+ * selected shape, or to the slide; Delete removes the current thread, this slide's or the whole deck's.
+ */
+const PPTX_REVIEW = [
+  {
+    g: "Comments",
+    big: [
+      { i: "commentNew", l: "New Comment", t: "New Comment (Ctrl+Alt+M): on the selected shape, or on the slide", cm: "new" },
+      {
+        ...menu("commentDel", "Delete", [
+          { i: "commentDel", l: "Delete", t: "Delete the current comment thread", cm: "delete" },
+          it("review.comment-delete-slide", "commentDel", "Delete All Comments on This Slide"),
+          it("review.comment-delete-all", "commentDel", "Delete All Comments in This Presentation"),
+        ], "Delete comments: the current thread, this slide's or the whole presentation's"),
+        tid: "review.comment-delete",
+      },
+      ...COMMENT_NAV,
+    ],
+  },
+];
+
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Chart Design": "chart" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -1406,6 +1729,7 @@ export function tabsFor(format, unit, edit) {
       },
     ];
   }
+  if (format === "pptx" && !edit) viewOnly.Review = [{ g: "Comments", big: [...COMMENT_NAV] }];
   const tabs =
     format === "xlsx" && edit
       ? {
@@ -1436,13 +1760,37 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Illustrations",
-                big: [shapesMenu("Shapes")],
+                big: [shapesMenu("Shapes"), { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" }, chartMenu],
+              },
+              {
+                g: "Links",
+                // Insert > Link (#558): the dialog asks for the address; Remove Link takes it off the selected text.
+                big: [
+                  menu("link", "Link", [
+                    it("insert.link", "link", "Insert Link…", "Link: the selected text opens a web page or an email (Ctrl+K)", { dlg: "link", tid: "insert.link-dialog" }),
+                    it('insert.link={"remove":true}', "link", "Remove Link", "Remove Link: the selected text stops linking", { tid: "insert.link-remove" }),
+                  ], "Link (Ctrl+K): link the selected text to a web page or an email address"),
+                ],
+              },
+              {
+                g: "Comments",
+                big: [{ i: "commentNew", l: "Comment", t: "Comment (Ctrl+Alt+M): add a comment on the selected shape, or on the slide", cm: "new" }],
               },
               {
                 g: "Text",
                 big: [
                   { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
                   { c: "insert.header-footer", dlg: "headerfooter", i: "headerFooter", l: "Header & Footer", t: "Header & Footer: date, slide number and footer on this slide or all slides" },
+                  WORDART_INSERT,
+                ],
+              },
+              SYMBOLS,
+              {
+                // Insert > Media (#1434): each opens a file picker (host-ribbon.js); the file goes in as one undo step.
+                g: "Media",
+                big: [
+                  it("insert.media=video", "video", "Video", "Video: insert an MP4, M4V or MOV video from this device"),
+                  it("insert.media=audio", "audio", "Audio", "Audio: insert an MP3, M4A or WAV sound from this device"),
                 ],
               },
             ],
@@ -1471,6 +1819,7 @@ export function tabsFor(format, unit, edit) {
                   g: "Pictures",
                   big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
                 },
+                SYMBOLS,
               ],
               Layout: [
                 {
@@ -1547,6 +1896,8 @@ export function tabsFor(format, unit, edit) {
           { c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" },
         ],
       },
+      // Themes (#1429): a colour set and a font set together, for every slide at once.
+      { g: "Themes", big: [{ ...menu("fontColor", "Themes", THEMES_MENU, "Themes: change the colours and fonts of every slide together"), tid: "design.theme" }] },
       // Variants (#1429): the theme's colours and fonts, for every slide at once.
       {
         g: "Variants",
@@ -1558,7 +1909,15 @@ export function tabsFor(format, unit, edit) {
     ];
   if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;
   if (format === "pptx" && edit) tabs.Animations = PPTX_ANIMATIONS;
-  if (format === "pptx") tabs["Slide Show"] = slideShow;
+  // Set Up changes the file, so a read-only viewer keeps only the start buttons.
+  if (format === "pptx") tabs["Slide Show"] = edit ? slideShow : slideShow.filter((g) => g.g !== "Set Up");
+  // PowerPoint's order: Slide Show, Review, View. The read-only viewer's Review was set above, before Home's tabs.
+  if (format === "pptx" && edit) tabs.Review = PPTX_REVIEW;
+  else if (format === "pptx" && tabs.Review) {
+    const r = tabs.Review;
+    delete tabs.Review;
+    tabs.Review = r;
+  }
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
@@ -1566,6 +1925,7 @@ export function tabsFor(format, unit, edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
     tabs["Table Design"] = PPTX_TABLE_DESIGN;
     tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
+    tabs["Chart Design"] = PPTX_CHART_DESIGN;
   }
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;

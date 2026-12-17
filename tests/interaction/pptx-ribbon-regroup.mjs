@@ -165,18 +165,23 @@ try {
 		['Slides', ['New Slide']],
 		['Tables', ['Table']],
 		['Images', ['Pictures']],
-		['Illustrations', ['Shapes']],
-		['Text', ['Text Box', 'Header & Footer']],
+		['Illustrations', ['Shapes', 'Icons', 'Chart']],
+		['Links', ['Link']],
+		['Comments', ['Comment']],
+		['Text', ['Text Box', 'Header & Footer', 'WordArt']],
+		['Symbols', ['Symbol']],
+		['Media', ['Video', 'Audio']],
 	]);
 	// Catches: Presenter View sitting in Start Slide Show (PowerPoint puts it under Monitors).
 	await tabGroups('Slide Show', [
 		['Start Slide Show', ['From Beginning', 'From Current Slide']],
 		['Monitors', ['Use Presenter View']],
+		['Set Up', ['Set Up Slide Show', 'Hide Slide', 'Use Timings']],
 	]);
 	// Catches: Zoom listed before Show (PowerPoint reads Presentation Views, Show, Zoom), or Notes missing from Show.
 	await tabGroups('View', [
 		['Presentation Views', ['Normal', 'Slide Sorter']],
-		['Show', ['Notes', 'Slide pane']],
+		['Show', ['Notes', 'Slide pane', 'Gridlines']],
 		['Zoom', ['Zoom out', 'Zoom in', '100%', 'Fit to Window']],
 		['Slides', ['Previous', 'Next']],
 	]);
@@ -193,7 +198,7 @@ try {
 
 	// ---- Table Layout: offered while a table or a caret in one is active ----
 	// Catches: Table Layout showing with no table selected.
-	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'View']), `tabs with nothing selected: ${await tabNames()}`);
+	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'Review', 'View']), `tabs with nothing selected: ${await tabNames()}`);
 	await clickCell(1, 0);
 	// Catches: the contextual tab not appearing when the caret is put in a table cell.
 	check(await until(tabNames, (t) => t.includes('Table Layout')), `no Table Layout tab with the caret in a cell: ${await tabNames()}`);
@@ -213,7 +218,8 @@ try {
 		['Rows & Columns', ['Insert Above', 'Insert Below', 'Insert Left', 'Insert Right']],
 		['Delete', ['Delete Columns', 'Delete Rows', 'Delete Table']],
 		['Merge', ['Merge Cells', 'Split Cells']],
-		['Alignment', ['Align Top', 'Center Vertically', 'Align Bottom']],
+		['Cell Size', ['Table Row Height: the height of the selected rows', 'Distribute Rows', 'Table Column Width: the width of the selected columns', 'Distribute Columns']],
+		['Alignment', ['Align Top', 'Center Vertically', 'Align Bottom', 'Cell Margins']],
 	]);
 	// Catches: the open Table Layout tab going when its context ends but leaving the ribbon on no tab (it must fall back to Home).
 	await clickEmptySlide();
@@ -294,7 +300,7 @@ try {
 	check(count(xml, 'marT="45720"') === 9, `the inserted cells lost their cell properties: ${count(xml, 'marT="45720"')} of 9 cells keep them`);
 	check(JSON.stringify(cellTexts(xml)) === JSON.stringify([['Name', 'Value', ''], ['Alpha', '42', ''], ['', '', '']]), `the reopened table holds ${JSON.stringify(cellTexts(xml))}`);
 	check(count(xml, 'sz="1200"') === 13, `the inserted cells lost the text size of the cells they were copied from: ${count(xml, 'sz="1200"')}`);
-	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'View']), `a reopened deck shows Table Layout with nothing selected: ${await tabNames()}`);
+	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'Review', 'View']), `a reopened deck shows Table Layout with nothing selected: ${await tabNames()}`);
 	await clickCell(2, 2);
 	check(await until(tabNames, (t) => t.includes('Table Layout')), 'no Table Layout tab with the caret in a cell of the reopened table');
 

@@ -112,3 +112,128 @@ fn catches_deleted_slides_still_listed_in_a_section() {
     assert_consistent(&moved, &sections);
     assert_eq!(sections.len(), 1);
 }
+
+/// Two slides, no sections.
+const PLAIN: &[u8] = include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx");
+
+/// The section names and how many slides each holds, as the editor sees them.
+fn runs(ed: &PptxEditor) -> Vec<(String, usize, usize)> {
+    ed.session
+        .host
+        .section_runs()
+        .into_iter()
+        .map(|(s, first, n)| (s.name.clone(), first, n))
+        .collect()
+}
+
+#[test]
+fn catches_section_edits_not_saved() {
+    // Catches: Add Section not putting the slides before it in Default Section, a rename or move not reaching the
+    // saved sectionLst, slides not following their section on Move Section, a section id PowerPoint cannot read, or
+    // Remove All leaving an empty extension behind.
+    let mut ed = PptxEditor::open(PLAIN).expect("open");
+    run(&mut ed, "insert.slide", Value::Null);
+    ed.set_slide(1).expect("slide 2");
+    run(&mut ed, "home.section-add", json!({ "name": "Results" }));
+    assert_eq!(
+        runs(&ed),
+        [("Default Section".into(), 0, 1), ("Results".into(), 1, 2)]
+    );
+    let saved = ed.save().expect("save");
+    let (slides, sections) = deck(&saved);
+    assert_consistent(&slides, &sections);
+    assert_eq!(sections.len(), 2);
+    let xml = {
+        let mut pkg = Package::open(&saved).expect("package");
+        pkg.text("ppt/presentation.xml")
+            .unwrap()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        xml.contains(r#"uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}""#),
+        "{xml}"
+    );
+    let at = xml.find("<p:extLst>").expect("extLst");
+    assert!(
+        xml[at..]
+            .trim_end()
+            .ends_with("</p:extLst></p:presentation>"),
+        "extLst is last"
+    );
+
+    // Reopened, the sections read back; rename and move them.
+    let mut ed = PptxEditor::open(&saved).expect("reopen");
+    assert_eq!(runs(&ed).len(), 2);
+    let first_slide = ed.session.host.slides[0].id.clone();
+    ed.set_slide(0).expect("slide 1");
+    run(
+        &mut ed,
+        "home.section-rename",
+        json!({ "name": "Intro & Goals" }),
+    );
+    run(&mut ed, "home.section-move-down", Value::Null);
+    assert_eq!(
+        runs(&ed),
+        [("Results".into(), 0, 2), ("Intro & Goals".into(), 2, 1)]
+    );
+    assert_eq!(
+        ed.session.host.slides[2].id, first_slide,
+        "the slides follow their section"
+    );
+    let (slides, sections) = deck(&ed.save().expect("save"));
+    assert_consistent(&slides, &sections);
+    assert_eq!(sections[1].0, "Intro &amp; Goals");
+
+    // A slide added inside a section stays there when the slide before it is deleted.
+    ed.set_slide(0).expect("slide 1");
+    run(&mut ed, "home.section-remove", json!({ "section": 1 }));
+    assert_eq!(runs(&ed), [("Results".into(), 0, 3)]);
+    run(&mut ed, "home.section-remove-all", Value::Null);
+    let saved = ed.save().expect("save");
+    let xml = {
+        let mut pkg = Package::open(&saved).expect("package");
+        pkg.text("ppt/presentation.xml")
+            .unwrap()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        !xml.contains("sectionLst") && !xml.contains("<p:extLst></p:extLst>"),
+        "{xml}"
+    );
+
+    for _ in 0..4 {
+        run(&mut ed, "edit.undo", Value::Null);
+    }
+    assert_eq!(runs(&ed).len(), 2, "undo brings the sections back");
+}
+
+#[test]
+fn catches_bad_section_args_accepted() {
+    // Catches: section commands on a deck without sections, or an index past the end, changing anything.
+    let mut ed = PptxEditor::open(PLAIN).expect("open");
+    for (id, args) in [
+        ("home.section-rename", json!({ "name": "x" })),
+        ("home.section-remove", Value::Null),
+        ("home.section-move-up", Value::Null),
+    ] {
+        let e = ed
+            .dispatch_command(id, &args)
+            .expect_err("refused")
+            .to_string();
+        assert!(e.contains("section_none"), "{e}");
+    }
+    run(&mut ed, "home.section-add", Value::Null);
+    assert_eq!(runs(&ed), [("Untitled Section".into(), 0, 2)]);
+    let e = ed
+        .dispatch_command("home.section-remove", &json!({ "section": 3 }))
+        .expect_err("refused")
+        .to_string();
+    assert!(e.contains("section_args"), "{e}");
+    let e = ed
+        .dispatch_command("home.section-move-up", &Value::Null)
+        .expect_err("refused")
+        .to_string();
+    assert!(e.contains("section_args"), "{e}");
+}

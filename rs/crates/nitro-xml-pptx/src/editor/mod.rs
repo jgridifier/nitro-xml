@@ -12,8 +12,9 @@ mod shortcuts;
 pub use commands::{
     command_applies, hidden_slide_indexes, pressed_commands, pressed_commands_for,
     pressed_commands_many, shape_char_spacing_state, shape_font_state, shape_line_spacing_state,
-    shape_paragraph_state, shape_text_body_state, step_shape_font_px, table_look_state,
-    CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS, SELECTION_COMMANDS,
+    shape_link_state, shape_paragraph_state, shape_text_body_state, step_shape_font_px,
+    table_look_state, CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
+    SELECTION_COMMANDS,
 };
 pub use ribbon::{ribbon_html, slide_nav_html};
 pub use selection::SelectionState;
@@ -434,6 +435,9 @@ mod tests {
                 transition_dirty: false,
                 animations: Vec::new(),
                 animations_dirty: false,
+                section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
@@ -444,6 +448,11 @@ mod tests {
             opened_emu: (9_144_000, 5_143_500),
             page: None,
             theme_variant: None,
+            sections: Vec::new(),
+            sections_dirty: false,
+            orig_show_setup: Default::default(),
+            show_setup: None,
+            media_store: Default::default(),
         };
         PptxEditor::from_host(host)
     }

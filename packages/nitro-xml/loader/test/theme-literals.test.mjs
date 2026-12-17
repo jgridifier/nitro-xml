@@ -23,6 +23,7 @@ const SHEETS = {
 /** Explicit exceptions: [sheet, exact snippet, why]. Keep this short. */
 const ALLOW = [
   ["ribbon/style.js", ".pane button .th[data-live]{background:#fff}", "a painted slide thumbnail is document paper and stays white in every theme"],
+  ["ribbon/style.js", ".ic-grid .ic{background:#fff}", "Insert > Icons previews black icons as they land on a slide, so the tile stays white in every theme"],
 ];
 
 /** Drop every `var(--x, fallback)`: a fallback is the unthemed default, the one place a literal may live. */

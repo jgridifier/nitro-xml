@@ -33,23 +33,34 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | arrange.flip-vertical | Flip Vertical | — | no |
 | arrange.rotate-left | Rotate Left 90° | — | no |
 | arrange.rotate-right | Rotate Right 90° | — | no |
+| chart.edit-data | Edit Data | — | no |
+| chart.type | Change Chart Type | — | no |
 | design.background | Format Background | — | no |
 | design.colors | Colors | — | no |
 | design.fonts | Fonts | — | no |
 | design.slide-size | Slide Size | — | no |
+| design.theme | Themes | — | no |
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
 | file.save | Save | — | no |
 | format.alt-text | Alt Text | — | no |
 | format.autofit | AutoFit Text | — | no |
 | format.change-shape | Change Shape | — | no |
+| format.gradient | Gradient Fill | — | no |
 | format.height | Shape Height | — | no |
 | format.height-step | Step Shape Height | — | no |
 | format.lock-aspect | Lock Aspect Ratio | — | no |
+| format.picture-fill | Picture Fill | — | no |
 | format.rotation | Shape Rotation | — | no |
+| format.shadow | Shadow | — | no |
+| format.shape-style | Shape Styles | — | no |
 | format.text-margins | Text Box Margins | — | no |
+| format.text-outline | Text Outline | — | no |
+| format.text-shadow | Text Shadow | — | no |
+| format.transparency | Fill Transparency | — | no |
 | format.width | Shape Width | — | no |
 | format.width-step | Step Shape Width | — | no |
+| format.wordart-style | WordArt Styles | — | no |
 | format.wrap-text | Wrap Text in Shape | — | no |
 | home.align-center | Center | — | no |
 | home.align-justify | Justify | — | no |
@@ -64,6 +75,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.change-case | Change Case | — | no |
 | home.char-spacing | Character Spacing | — | no |
 | home.clear-format | Clear All Formatting | — | no |
+| home.columns | Columns | — | no |
 | home.copy-slide | Copy Slide | — | yes |
 | home.copy-slides | Copy Slides | — | yes |
 | home.cut-slide | Cut Slide | — | no |
@@ -89,12 +101,21 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.outdent | Decrease Indent | — | no |
 | home.paragraph | Paragraph | — | no |
 | home.paste-slides | Paste Slides | — | no |
+| home.reset-slide | Reset | — | no |
+| home.section-add | Add Section | — | no |
+| home.section-move-down | Move Section Down | — | no |
+| home.section-move-up | Move Section Up | — | no |
+| home.section-remove | Remove Section | — | no |
+| home.section-remove-all | Remove All Sections | — | no |
+| home.section-rename | Rename Section | — | no |
 | home.select-all | Select All | — | yes |
 | home.send-backward | Send Backward | — | no |
 | home.send-to-back | Send to Back | — | no |
 | home.shape-dash | Dashed Outline | — | no |
 | home.shape-fill | Shape Fill | — | no |
 | home.shape-outline | Shape Outline | — | no |
+| home.shape-rename | Rename Shape | — | no |
+| home.shape-visibility | Show or Hide Shape | — | no |
 | home.shrink-font | Shrink Font | — | no |
 | home.small-caps | Small Caps | — | no |
 | home.strikethrough | Strikethrough | — | no |
@@ -103,9 +124,16 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.text-direction | Text Direction | — | no |
 | home.underline | Underline | — | no |
 | home.ungroup | Ungroup | — | no |
+| insert.chart | Chart | — | no |
+| insert.chart-bar | Bar Chart | — | no |
+| insert.chart-column | Column Chart | — | no |
+| insert.chart-line | Line Chart | — | no |
+| insert.chart-pie | Pie Chart | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
 | insert.duplicate-slides | Duplicate Slides | — | no |
 | insert.header-footer | Header & Footer | — | no |
+| insert.link | Link | — | no |
+| insert.media | Video or Audio | — | no |
 | insert.move-slide-down | Move Slide Down | — | no |
 | insert.move-slide-to | Move Slide To | — | no |
 | insert.move-slide-up | Move Slide Up | — | no |
@@ -115,10 +143,23 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.slide | New Slide | — | no |
 | insert.table | Table | — | no |
 | insert.text-box | Text Box | — | no |
+| insert.wordart | WordArt | — | no |
 | picture.change | Change Picture | — | no |
+| picture.color | Color | — | no |
+| picture.corrections | Corrections | — | no |
 | picture.crop | Crop | — | no |
 | picture.crop-aspect | Crop to Aspect Ratio | — | no |
 | picture.reset | Reset Picture | — | no |
+| picture.transparency | Picture Transparency | — | no |
+| review.comment-delete | Delete Comment | — | no |
+| review.comment-delete-all | Delete All Comments in This Presentation | — | no |
+| review.comment-delete-slide | Delete All Comments on Slide | — | no |
+| review.comment-edit | Edit Comment | — | no |
+| review.comment-new | New Comment | — | no |
+| review.comment-reply | Reply to Comment | — | no |
+| review.comment-resolve | Resolve Comment | — | no |
+| slideshow.setup | Set Up Slide Show | — | no |
+| slideshow.use-timings | Use Timings | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |
@@ -126,9 +167,11 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | table.insert-row | Insert Row | — | no |
 | tabledesign.banded-columns | Banded Columns | — | no |
 | tabledesign.banded-rows | Banded Rows | — | no |
+| tabledesign.borders | Borders | — | no |
 | tabledesign.first-column | First Column | — | no |
 | tabledesign.header-row | Header Row | — | no |
 | tabledesign.last-column | Last Column | — | no |
+| tabledesign.shading | Shading | — | no |
 | tabledesign.style | Table Styles | — | no |
 | tabledesign.total-row | Total Row | — | no |
 | tablelayout.anchor-bottom | Align Bottom | — | no |
@@ -138,10 +181,15 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | tablelayout.col-right | Insert Right | — | no |
 | tablelayout.delete-column | Delete Columns | — | no |
 | tablelayout.delete-row | Delete Rows | — | no |
+| tablelayout.distribute-columns | Distribute Columns | — | no |
+| tablelayout.distribute-rows | Distribute Rows | — | no |
+| tablelayout.height | Table Row Height | — | no |
+| tablelayout.margins | Cell Margins | — | no |
 | tablelayout.merge | Merge Cells | — | no |
 | tablelayout.row-above | Insert Above | — | no |
 | tablelayout.row-below | Insert Below | — | no |
 | tablelayout.split | Split Cells | — | no |
+| tablelayout.width | Table Column Width | — | no |
 | transitions.after | Advance After | — | no |
 | transitions.apply-all | Apply To All | — | no |
 | transitions.duration | Transition Duration | — | no |

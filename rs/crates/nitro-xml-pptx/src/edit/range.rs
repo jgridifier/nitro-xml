@@ -47,6 +47,43 @@ pub(super) fn width(seg: &TextSegmentSnap) -> usize {
     }
 }
 
+/// The address Insert > Link starts from (#558): with `range` (text being edited), the link on the run the
+/// caret is in, or the one link every selected run shares; else the shape's own link. An edit made this session
+/// wins over the file's; `None` when there is no link.
+pub fn current_link(el: &EditableElement, range: Option<(usize, usize)>) -> Option<String> {
+    let live = |edited: &Option<String>, file: &Option<String>| match edited {
+        Some(url) => Some(url.clone()).filter(|u| !u.is_empty()),
+        None => file.clone(),
+    };
+    let Some((from, to)) = range else {
+        return live(&el.shape_link, &el.orig_shape_link);
+    };
+    let mut seen: Vec<Option<String>> = Vec::new();
+    let mut pos = 0;
+    for seg in &el.text_segments {
+        let width = width(seg);
+        let (start, end) = (pos, pos + width);
+        pos = end;
+        if !is_styled_text(seg) {
+            continue;
+        }
+        // A caret reads the run before it (the one typing would extend), or the first one at the start.
+        let hit = if from == to {
+            (start < from && from <= end) || (from == 0 && start == 0)
+        } else {
+            start < to && end > from
+        };
+        if hit {
+            seen.push(live(&seg.link, &seg.file_link));
+            if from == to {
+                break;
+            }
+        }
+    }
+    let first = seen.first()?.clone();
+    seen.iter().all(|l| *l == first).then_some(first).flatten()
+}
+
 /// How many code points the shape's flat text has.
 pub fn text_len(el: &EditableElement) -> usize {
     el.text_segments.iter().map(width).sum()
@@ -208,6 +245,9 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
     if let Some(v) = patch.highlight {
         seg.highlight = (!v.is_empty()).then(|| v.to_owned());
     }
+    if let Some(v) = patch.link {
+        seg.link = Some(v.to_owned());
+    }
     if let Some(v) = patch.bold {
         seg.bold = v;
     }
@@ -265,6 +305,7 @@ pub(super) fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
             .and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok()),
         highlight: args.get("highlight").and_then(Value::as_str),
+        link: args.get("link").and_then(Value::as_str),
         clear: arg_bool_opt(args, "clear").unwrap_or(false),
     }
 }

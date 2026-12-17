@@ -5,11 +5,14 @@
 mod animation_xml;
 mod cell_format_xml;
 pub(crate) mod clones;
+mod comments_xml;
 mod notes;
 pub(crate) mod page_size;
 mod pictures;
 mod prepass;
+mod show_setup_xml;
 pub(crate) mod slide_xml;
+pub use slide_xml::link_rel_id;
 mod structure;
 mod table_cells;
 mod theme_scheme;
@@ -26,7 +29,9 @@ use crate::edit::host::{EditableSlide, PptxHost};
 
 use self::clones::CloneSources;
 use self::notes::NotesWriter;
-use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
+use self::pictures::{
+    add_link_rels, attach_pictures, plan_pictures, rels_xml, retarget_slide_layout,
+};
 use self::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 /// Options for [`save_pptx_with_options`].
@@ -100,6 +105,22 @@ pub fn save_pptx_with_sources(
 }
 
 fn save_impl(
+    host: &PptxHost,
+    original: &[u8],
+    options: &PptxSaveOptions,
+    sources: &[u8],
+    report: Option<&mut Option<SaveIds>>,
+) -> Result<Vec<u8>, String> {
+    let bytes = save_slides(host, original, options, sources, report)?;
+    if options.skip_slide_rewrite {
+        return Ok(bytes);
+    }
+    // Comments (#1432) are written over the saved package, whichever way the slides were saved.
+    let bytes = comments_xml::apply_comments(bytes, host)?;
+    show_setup_xml::apply_show_setup(bytes, host)
+}
+
+fn save_slides(
     host: &PptxHost,
     original: &[u8],
     options: &PptxSaveOptions,
@@ -194,7 +215,8 @@ fn save_impl(
                 clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
-            let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
+            rels_changed |= add_link_rels(slide, &mut current);
+            let (map, planned) = plan_pictures(slide, &current, &mut used_parts, &host.media_store);
             pic_plans.insert(
                 slide.path.clone(),
                 (current.clone(), map, planned, clone_sources),
@@ -265,7 +287,12 @@ fn save_impl(
 /// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
-    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image.is_some()) {
+    if slide.layout_target.is_some()
+        || slide
+            .elements
+            .iter()
+            .any(|el| el.image.is_some() || el.new_chart.is_some())
+    {
         return false;
     }
     let own = slide.origin_part();

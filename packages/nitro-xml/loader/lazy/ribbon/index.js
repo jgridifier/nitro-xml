@@ -165,8 +165,9 @@ ${
 <div class="body" role="main" aria-label="${esc(app.name)} document">
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
-  <div class="stage"><div class="over" hidden></div></div>
+  <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -389,6 +390,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
+  // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
+  let pcmSync = null;
+  // PowerPoint's Selection Pane (lazy/pptx-selection-pane.js), once opened.
+  let selPane = null;
   // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
   const showRedlines = () =>
     Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
@@ -452,10 +457,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
       // ... and Shape Format while shapes, pictures, lines or groups are (a table has Table Layout).
       setContext("shape", ch()?.querySelector("[data-pformat]")?.dataset.pformat === "1");
+      // ... and Chart Design while a chart made with Insert > Chart is (#1434).
+      setContext("chart", !!ch()?.querySelector("[data-pchart]")?.dataset.pchart);
     }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
+    if (pcmSync) pcmSync(at);
+    if (selPane) selPane.sync();
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     pzTry();
@@ -497,14 +506,17 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
         const m = rd(it.c);
+        // A button that picks a value (`insert.media=video`) is there and enabled as its command is; only its pressed
+        // state is its own.
+        const cmd = it.c.includes("=") ? rd(it.c.slice(0, it.c.indexOf("="))) : m;
         dis =
           dis ||
           !ready(ch()) ||
-          m.dis ||
+          cmd.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn);
-        b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
+        b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
@@ -517,6 +529,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
       else if (it.cp) on = !($(".cm-pane")?.hidden ?? true);
+      else if (it.sel) on = !($(".sel-pane")?.hidden ?? true);
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
@@ -526,7 +539,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       } else if (it.nt) {
         on = notesBtn?.getAttribute("aria-pressed") === "true";
         dis = dis || !notesBtn || notesBtn.disabled;
-      } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
+      } else if (it.gl) on = o.el.hasAttribute("data-gridlines");
+      else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
@@ -583,12 +597,23 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       // Slides hidden from the show are dimmed, as PowerPoint draws them (`data-phidden` on the chrome lists their indexes).
       const hid = (ch()?.querySelector("[data-phidden]")?.dataset.phidden || "").split(",");
+      // Sections (#1433): the first slide of each section carries its header (`data-sec`, drawn above the thumbnail).
+      const heads = new Map();
+      try {
+        for (const [name, first, count] of JSON.parse(ch()?.querySelector("[data-psections]")?.dataset.psections || "[]")) if (count) heads.set(first, name);
+      } catch (e) {
+        // The engine wrote the list; one that does not parse is a bug to report, and the rail draws without headers.
+        o.el._emitError && o.el._emitError(e);
+      }
       // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
       [...pane.children].forEach((b, i) => {
         const hidden = hid.includes(String(i));
         b.toggleAttribute("data-hidden", hidden);
         b.dataset.lb ||= b.getAttribute("aria-label");
-        b.setAttribute("aria-label", hidden ? `${b.dataset.lb} (hidden)` : b.dataset.lb);
+        const head = heads.get(i);
+        if (head != null) b.dataset.sec = head;
+        else delete b.dataset.sec;
+        b.setAttribute("aria-label", `${head != null ? `Section ${head}, ` : ""}${b.dataset.lb}${hidden ? " (hidden)" : ""}`);
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
         b.setAttribute("aria-selected", String(i === at));
@@ -756,16 +781,22 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), opener, ch(), m.v), fail);
       if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
         return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), opener, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
+      if (m && m.dlg === "bullets") return void import("./bullets-dialog.js").then((d) => d.openBulletsDialog(root, (id) => act("cmd", id), opener, m.v), fail);
       if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener, ch()), fail);
-      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg), fail);
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg, ch()), fail);
+      if (m && m.sel) return void toggleSelectionPane();
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), t, ch()), fail));
+      if (it.dlg === "symbol") return void (group(null), import("./symbol-dialog.js").then((d) => d.openSymbolDialog(root, o.el, t, fail), fail));
+      if (it.dlg === "icons") return void (group(null), import("./icon-dialog.js").then((d) => d.openIconDialog(root, o.el, t, fail), fail));
+      if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), t, o.el), fail));
+      if (it.dlg === "showsetup") return void (group(null), import("./show-setup-dialog.js").then((d) => d.openShowSetupDialog(root, (id) => act("cmd", id), t, ch()), fail));
       if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), t, ch()), fail));
-      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg), fail));
+      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg, ch()), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
@@ -777,12 +808,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
       if (it.cp) return void toggleCommentsPane();
+      if (it.sel) return void (group(null), toggleSelectionPane());
       if (it.cs) return void stepComments(it.cs);
       if (it.cm) return void commentCommand(it.cm);
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.nt) return void toggleNotes();
+      if (it.gl) return void (o.el.toggleAttribute("data-gridlines"), sync());
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
@@ -896,7 +929,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.l;
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.cs ? `<i class="csw" aria-hidden="true">${m.cs.map((c) => `<b style="background:#${c}"></b>`).join("")}</i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.ss ? `<i class="ssw" aria-hidden="true" style="background:${m.ss[0]};border-color:${m.ss[1]};color:${m.ss[2]}${m.ss[3] ? ";box-shadow:2px 2px 2px rgba(0,0,0,.4)" : ""}">Abc</i>` : m.wa ? `<i class="wsw" aria-hidden="true" style="color:${m.wa[0]}${m.wa[1] ? `;-webkit-text-stroke:1px ${m.wa[1]}` : ""}${m.wa[2] ? ";text-shadow:2px 2px 2px rgba(0,0,0,.45)" : ""}">A</i>` : m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.cs ? `<i class="csw" aria-hidden="true">${m.cs.map((c) => `<b style="background:#${c}"></b>`).join("")}</i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
@@ -969,10 +1002,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     sync();
   }
-  // ---- comments (lazy/docx-comments.js) ----
+  // ---- comments (lazy/docx-comments.js; PowerPoint: lazy/pptx-comments.js) ----
   let comments = null;
   const fail = (e) => o.el._emitError && o.el._emitError(e);
+  const pptxCm = o.format === "pptx";
   async function commentsModule() {
+    if (pptxCm) {
+      const m = await import("../pptx-comments.js");
+      const cp = $(".cm-pane");
+      if (!comments && cp) {
+        comments = m.mountPane({ pane: cp, marks: $(".cm-marks"), el: o.el, edit, root, send: act, slide: () => Math.max(0, page.at) });
+        o.el._pcmDraft = () => comments.draft();
+      }
+      return m;
+    }
     const m = await import("../docx-comments.js");
     const cp = $(".cm-pane");
     if (!comments && cp) comments = m.mountCommentsPane({ pane: cp, el: o.el, edit, root });
@@ -980,6 +1023,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
   // New Comment from the keyboard can arrive before the pane was ever opened; it mounts it first.
   if (o.format === "docx" && full) o.el._cmMount = () => commentsModule();
+  // PowerPoint: Ctrl+Alt+M (and a bare `review.comment-new`) opens the draft through the element (pptx-comments.js).
+  if (pptxCm && full && edit) o.el._pcmDraft = async () => (await commentsModule(), comments.draft());
   async function toggleCommentsPane() {
     const cp = $(".cm-pane");
     if (!cp) return;
@@ -992,9 +1037,26 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     sync();
   }
+  async function toggleSelectionPane() {
+    const sp = $(".sel-pane");
+    if (!sp) return;
+    try {
+      if (!selPane) {
+        const m = await import("../pptx-selection-pane.js");
+        selPane = m.mountSelectionPane({ pane: sp, el: o.el, edit, root, send: act });
+      }
+      sp.hidden = !sp.hidden;
+      if (!sp.hidden) await selPane.refresh(true);
+    } catch (e) {
+      fail(e);
+    }
+    sync();
+  }
+  root.addEventListener("nitro-selection-pane", () => sync());
   async function stepComments(delta) {
     try {
       const m = await commentsModule();
+      if (pptxCm) return void (await comments.step(delta));
       await m.stepComment(o.el, delta);
     } catch (e) {
       fail(e);
@@ -1003,9 +1065,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function commentCommand(what) {
     try {
       const m = await commentsModule();
+      if (pptxCm && what === "new") return await comments.draft();
       if (what === "new") return await m.newComment(o.el);
       const id = comments.active;
       if (!id) throw Object.assign(new Error("select a comment first"), { name: "NitroError", code: "comment_not_found" });
+      if (pptxCm) return void (await act("cmd", `review.comment-delete=${JSON.stringify({ id })}`), await comments.refresh(true));
       if (what === "delete") await o.el.deleteComment(id);
       else {
         const t = (await o.el.getComments()).comments.find((c) => c.id === id);
@@ -1030,6 +1094,36 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         await comments.refresh();
       }
       sync();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  // PowerPoint: the pane follows the slide and the engine's comment data. A deck that has comments mounts it (its
+  // markers show on the slide) and, when there is room, opens it, once per load.
+  let pcmTried = false;
+  if (pptxCm && full) {
+    pcmSync = (at) => {
+      const d = ch()?.querySelector("[data-pcmslides]");
+      const key = `${at}|${d ? d.dataset.pcmslides + d.dataset.pcomments : ""}`;
+      if (comments) return comments.sync(key);
+      if (!pcmTried && d && d.dataset.pcmslides) {
+        pcmTried = true;
+        void openPptxComments();
+      }
+    };
+    o.el.addEventListener("nitro-load", () => {
+      pcmTried = false;
+      if (o.el._readonly) void openPptxComments();
+    });
+  }
+  async function openPptxComments() {
+    try {
+      await commentsModule();
+      const n = await comments.refresh(true);
+      if (n && root.clientWidth >= 900 && $(".cm-pane").hidden) {
+        $(".cm-pane").hidden = false;
+        sync();
+      }
     } catch (e) {
       fail(e);
     }

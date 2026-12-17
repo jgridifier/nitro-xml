@@ -43,6 +43,7 @@ const TABLE_TEXT_COMMANDS: &[&str] = &[
     "home.char-spacing",
     "home.change-case",
     "home.clear-format",
+    "insert.link",
 ];
 
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
@@ -139,6 +140,8 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
         "home.shape-fill",
         "home.shape-outline",
         "home.shape-dash",
+        "tabledesign.shading",
+        "format.text-outline",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -265,7 +268,11 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.autofit",
         "format.wrap-text",
         "format.text-margins",
+        "home.columns",
         "picture.crop-aspect",
+        "picture.corrections",
+        "picture.color",
+        "picture.transparency",
         "format.alt-text",
         "home.bullets",
         "home.numbering",
@@ -282,16 +289,39 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "animations.start",
         "animations.duration",
         "animations.delay",
+        "home.section-add",
+        "home.section-rename",
         "tabledesign.header-row",
         "tabledesign.total-row",
         "tabledesign.banded-rows",
         "tabledesign.first-column",
         "tabledesign.last-column",
         "tabledesign.banded-columns",
+        "tabledesign.borders",
+        "tablelayout.height",
+        "tablelayout.width",
+        "tablelayout.margins",
+        "format.shadow",
+        "format.transparency",
+        "format.shape-style",
+        "format.gradient",
+        "format.text-shadow",
+        "format.wordart-style",
+        "insert.wordart",
+        "insert.link",
+        "home.shape-visibility",
+        "home.shape-rename",
+        "slideshow.setup",
+        "slideshow.use-timings",
     ]
     .into_iter()
     .find(|b| *b == base)?;
-    Some((base, serde_json::json!({ "value": value })))
+    // A dialog's answer is a JSON object (the Bullets and Numbering dialog: `{"value":"filled-square","size":120}`);
+    // anything else is the picked value.
+    match serde_json::from_str::<Value>(value) {
+        Ok(v @ Value::Object(_)) => Some((base, v)),
+        _ => Some((base, serde_json::json!({ "value": value }))),
+    }
 }
 
 /// `home.paragraph=<key>:<points>;...` from the Paragraph dialog (#1426): `before`, `after`, `exact` (line spacing in
@@ -327,8 +357,9 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
 
 /// `<id>=<json object>` from a dialog: the object is the command's args. The Header & Footer dialog (#1428) sends
 /// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
-/// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`); Slide Size (#1429) sends
-/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`); Variants sends `design.colors` /
+/// (#1429) sends `design.background` (`color`, `gradient`, `data`, `reset`, `hideGraphics`, `applyTo`); Shape Fill >
+/// Picture sends `format.picture-fill` (`data`); Slide Size (#1429) sends
+/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`); Themes sends `design.theme` (`theme`); Variants sends `design.colors` /
 /// `design.fonts` (`scheme`, or custom `colors` / `heading` + `body`). Text that is not an object goes to
 /// the engine as `value`, which refuses it.
 fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
@@ -336,17 +367,31 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
     let base = [
         "insert.header-footer",
         "design.background",
+        "format.picture-fill",
         "design.slide-size",
+        "design.theme",
         "design.colors",
         "design.fonts",
+        "insert.chart",
+        "chart.edit-data",
+        "chart.type",
         "transitions.set",
+        "review.comment-new",
+        "review.comment-reply",
+        "review.comment-edit",
+        "review.comment-resolve",
+        "review.comment-delete",
     ]
     .into_iter()
     .find(|b| *b == base)?;
-    let args = match serde_json::from_str::<Value>(value) {
+    let mut args = match serde_json::from_str::<Value>(value) {
         Ok(v @ Value::Object(_)) => v,
         _ => serde_json::json!({ "value": value }),
     };
+    // Comments (#1432): a new thread or reply is dated now unless the caller gave a time.
+    if base.starts_with("review.comment-") && args.get("created").is_none() {
+        args["created"] = Value::from(crate::docx_review::now_iso());
+    }
     Some((base, args))
 }
 
@@ -639,6 +684,26 @@ impl PptxState {
             };
         }
         self.sync_editor_selection();
+        // The Selection Pane names shapes by their painted ids (as `pptx-shapes` lists them); the session has its own.
+        if matches!(id, "home.shape-visibility" | "home.shape-rename") {
+            let slide = self.active;
+            if let Some(list) = font_args.get("ids").and_then(Value::as_array).cloned() {
+                let painted: Vec<String> = list
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+                if painted.len() == list.len() {
+                    font_args["ids"] = serde_json::json!(self.editor_ids(slide, &painted, true));
+                }
+            }
+            if let Some(one) = font_args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                font_args["id"] = Value::from(self.host_shape_id(slide, &one));
+            }
+        }
         // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
         // selected as a whole and no cell picked there is no text to format: refuse out loud rather than failing on a
         // missing text body (before any text range is looked up).
@@ -660,21 +725,33 @@ impl PptxState {
                 font_args["toParagraph"] = Value::from(to);
             }
         }
-        // Table Layout acts on the cell the caret is in; with none (the table selected as a whole) the engine takes the
-        // whole table.
-        let mut layout_cell = if id.starts_with("tablelayout.") {
+        // Table Layout, Shading and Borders act on the cell the caret is in; with none (the table selected as a whole)
+        // the engine takes the whole table.
+        // These act on the picked cells and leave them picked.
+        let cell_design = matches!(
+            id,
+            "tabledesign.shading"
+                | "tabledesign.borders"
+                | "tablelayout.height"
+                | "tablelayout.width"
+                | "tablelayout.distribute-rows"
+                | "tablelayout.distribute-columns"
+                | "tablelayout.margins"
+        );
+        let mut layout_cell = if id.starts_with("tablelayout.") || cell_design {
             self.caret_cell_of_selected_table()
         } else {
             None
         };
-        // Merge Cells and the cell alignments act on the cells selected as a range, when there is one.
-        let ranged = matches!(
-            id,
-            "tablelayout.merge"
-                | "tablelayout.anchor-top"
-                | "tablelayout.anchor-middle"
-                | "tablelayout.anchor-bottom"
-        );
+        // Merge Cells, the cell alignments, Shading and Borders act on the cells selected as a range, when there is one.
+        let ranged = cell_design
+            || matches!(
+                id,
+                "tablelayout.merge"
+                    | "tablelayout.anchor-top"
+                    | "tablelayout.anchor-middle"
+                    | "tablelayout.anchor-bottom"
+            );
         let range = if ranged {
             self.selected_cell_range().cloned()
         } else {
@@ -682,8 +759,20 @@ impl PptxState {
         };
         if let Some(range) = &range {
             let (r0, c0, r1, c1) = range.bounds();
-            font_args =
-                serde_json::json!({ "fromRow": r0, "fromCol": c0, "toRow": r1, "toCol": c1 });
+            // The range goes next to the choice (a Shading colour, a Borders set).
+            let mut args = match font_args.take() {
+                Value::Object(args) => args,
+                _ => serde_json::Map::new(),
+            };
+            for (key, v) in [
+                ("fromRow", r0),
+                ("fromCol", c0),
+                ("toRow", r1),
+                ("toCol", c1),
+            ] {
+                args.insert(key.to_owned(), Value::from(v));
+            }
+            font_args = Value::Object(args);
             layout_cell = u32::try_from(r0).ok().zip(u32::try_from(c0).ok());
         } else if let Some((row, col)) = layout_cell {
             let mut args = match font_args.take() {
@@ -740,8 +829,9 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
-        // An edit ends a cell range, which names cells as they were; the alignments leave the cells selected.
-        if !id.starts_with("tablelayout.anchor-") {
+        // An edit ends a cell range, which names cells as they were; the alignments, Shading, Borders, Cell Size and
+        // Cell Margins leave the cells selected.
+        if !id.starts_with("tablelayout.anchor-") && !cell_design {
             self.cell_range = None;
         }
         if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
@@ -853,6 +943,7 @@ impl PptxState {
                 | "home.char-spacing"
                 | "home.change-case"
                 | "home.clear-format"
+                | "insert.link"
         );
         if !characters
             && !matches!(
@@ -1534,7 +1625,17 @@ impl PptxState {
             None => Some(slide),
         };
         let notes = self.notes_text(slide)?.unwrap_or_default();
-        let mut out = serde_json::json!({ "slide": slide, "notes": notes, "targets": {} });
+        // Set Up Slide Show (#1443): how the player runs the show (loop, kiosk, timings, animations, range).
+        let setup = match self.edit.as_ref() {
+            Some(edit) => edit.session.host.current_show_setup().clone(),
+            None => self.pres.show_setup(),
+        };
+        let mut out = serde_json::json!({
+            "slide": slide,
+            "notes": notes,
+            "targets": {},
+            "setup": setup,
+        });
         let Some(idx) = source else {
             out["transition"] = serde_json::Value::Null;
             out["steps"] = serde_json::json!([]);
@@ -2355,6 +2456,10 @@ impl PptxState {
         toggles.push(("arrange.align-to-selection", !to_slide));
         let hidden = nitro_xml_pptx::editor::hidden_slide_indexes(&edit.session);
         toggles.push(("home.hide-slide", hidden.contains(&self.active)));
+        toggles.push((
+            "slideshow.use-timings",
+            edit.session.host.current_show_setup().timings,
+        ));
         // Merge Cells needs a range of more than one cell; Split Cells needs the caret in a merged cell.
         let merge_enabled = self.selected_cell_range().is_some_and(|r| r.is_multi());
         let split_span = self.caret_merge_span();
@@ -2547,6 +2652,56 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "format.shadow",
+                label: "Shadow",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.transparency",
+                label: "Transparency",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.shape-style",
+                label: "Shape Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.gradient",
+                label: "Gradient",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.picture-fill",
+                label: "Picture Fill",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.text-outline",
+                label: "Text Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.text-shadow",
+                label: "Text Shadow",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.wordart-style",
+                label: "WordArt Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.link",
+                label: "Link",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.columns",
+                label: "Columns",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "home.shape-dash",
                 label: "Dashed Outline",
                 enabled: true,
@@ -2557,6 +2712,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "home.reset-slide",
+                label: "Reset",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "insert.shape",
                 label: "Shape",
                 enabled: true,
@@ -2564,6 +2724,11 @@ impl PptxState {
             RibbonItem {
                 id: "insert.text-box",
                 label: "Text Box",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.wordart",
+                label: "WordArt",
                 enabled: true,
             },
             RibbonItem {
@@ -2732,6 +2897,21 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "picture.corrections",
+                label: "Corrections",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.color",
+                label: "Color",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.transparency",
+                label: "Picture Transparency",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "format.alt-text",
                 label: "Alt Text",
                 enabled: true,
@@ -2759,6 +2939,21 @@ impl PptxState {
             RibbonItem {
                 id: "insert.picture",
                 label: "Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.chart",
+                label: "Chart",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.edit-data",
+                label: "Edit Data",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.type",
+                label: "Change Chart Type",
                 enabled: true,
             },
             RibbonItem {
@@ -2837,8 +3032,23 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "tabledesign.shading",
+                label: "Shading",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.borders",
+                label: "Borders",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tabledesign.style",
                 label: "Table Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.media",
+                label: "Video or Audio",
                 enabled: true,
             },
             RibbonItem {
@@ -2854,6 +3064,11 @@ impl PptxState {
             RibbonItem {
                 id: "design.slide-size",
                 label: "Slide Size",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "design.theme",
+                label: "Themes",
                 enabled: true,
             },
             RibbonItem {
@@ -2952,6 +3167,71 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "review.comment-new",
+                label: "New Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-reply",
+                label: "Reply to Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-edit",
+                label: "Edit Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-resolve",
+                label: "Resolve Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-delete",
+                label: "Delete Comment",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-delete-slide",
+                label: "Delete All Comments on Slide",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "review.comment-delete-all",
+                label: "Delete All Comments in This Presentation",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-add",
+                label: "Add Section",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-rename",
+                label: "Rename Section",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-remove",
+                label: "Remove Section",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-remove-all",
+                label: "Remove All Sections",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-move-up",
+                label: "Move Section Up",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-move-down",
+                label: "Move Section Down",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -2984,6 +3264,31 @@ impl PptxState {
             RibbonItem {
                 id: "tablelayout.anchor-bottom",
                 label: "Align Bottom",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.height",
+                label: "Height",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.width",
+                label: "Width",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.distribute-rows",
+                label: "Distribute Rows",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.distribute-columns",
+                label: "Distribute Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.margins",
+                label: "Cell Margins",
                 enabled: true,
             },
             RibbonItem {
@@ -3032,6 +3337,16 @@ impl PptxState {
                 label: "Hide Slide",
                 enabled: true,
             },
+            RibbonItem {
+                id: "slideshow.setup",
+                label: "Set Up Slide Show",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "slideshow.use-timings",
+                label: "Use Timings",
+                enabled: true,
+            },
         ];
         // A shape command needs a selected shape that can take it: with nothing selected, or only shapes
         // that cannot (a picture has no text), its button is disabled, the same rule the editor refuses by.
@@ -3044,6 +3359,32 @@ impl PptxState {
                     &ids,
                     item.id,
                 );
+            }
+        }
+        // Section menu (#1433): Rename, Remove and Move need a section; Move Up and Down need one above or below.
+        {
+            let host = &edit.session.host;
+            let count = host.sections.len();
+            let current = host.slide_sections().get(self.active).copied().flatten();
+            for item in &mut items {
+                match item.id {
+                    "home.section-rename" | "home.section-remove" | "home.section-remove-all" => {
+                        item.enabled = count > 0;
+                    }
+                    "home.section-move-up" => item.enabled = current.is_some_and(|i| i > 0),
+                    "review.comment-delete-slide" => {
+                        item.enabled = host
+                            .comments(self.active as u32)
+                            .is_some_and(|c| !c.is_empty());
+                    }
+                    "review.comment-delete-all" => {
+                        item.enabled = host.slides.iter().any(|s| !s.comments.is_empty());
+                    }
+                    "home.section-move-down" => {
+                        item.enabled = current.is_some_and(|i| i + 1 < count);
+                    }
+                    _ => {}
+                }
             }
         }
         // Table Layout > Alignment: the button for where the caret's cell sits its text is pressed.
@@ -3090,6 +3431,14 @@ impl PptxState {
             &ids,
             self.touched_text_range(),
         );
+        // Insert > Link starts from the link the caret or the selected shape already has (#558).
+        let link = esc(&nitro_xml_pptx::editor::shape_link_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            self.touched_text_range(),
+        )
+        .unwrap_or_default());
         // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
         let hidden_list = hidden
             .iter()
@@ -3125,6 +3474,20 @@ impl PptxState {
         } else {
             ""
         };
+        // Chart Design (#1434): the type of the selected chart made with Insert > Chart; empty for anything else, a
+        // chart from the file included (its data stays as authored).
+        let chart = host_ids
+            .first()
+            .and_then(|id| {
+                host.slide(self.active as u32).ok().and_then(|s| {
+                    s.elements
+                        .iter()
+                        .find(|e| e.id == *id)
+                        .and_then(|e| e.new_chart.as_ref())
+                        .map(|c| c.kind.clone())
+                })
+            })
+            .unwrap_or_default();
         // The Align Text, Text Direction, AutoFit and Wrap checks (#1423).
         let [p_anchor, p_vert, p_fit, p_wrap] =
             nitro_xml_pptx::editor::shape_text_body_state(&edit.session, self.active as u32, &ids);
@@ -3156,6 +3519,45 @@ impl PptxState {
                 )
             }
             None => String::new(),
+        };
+        // Table Layout > Cell Size (#1427): the height of the picked cell's row and the width of its column, in inches
+        // (the caret's cell, else the first of a cell range, else the first cell).
+        let table_look = match self
+            .selected_table()
+            .and_then(|el| Some((el, el.table.as_ref()?)))
+        {
+            Some((el, t)) if !t.rows.is_empty() && !t.column_widths.is_empty() => {
+                let (row, col) = self
+                    .caret_cell_of_selected_table()
+                    .map(|(r, c)| (r as usize, c as usize))
+                    .or_else(|| {
+                        self.selected_cell_range()
+                            .map(|r| (r.bounds().0, r.bounds().1))
+                    })
+                    .unwrap_or((0, 0));
+                let row = row.min(t.rows.len() - 1);
+                let col = col.min(t.column_widths.len() - 1);
+                let h = t.rows[row]
+                    .height
+                    .filter(|h| *h > 0.0)
+                    .unwrap_or(nitro_xml_pptx::edit::table::DEFAULT_ROW_PX);
+                let sum: f64 = t.column_widths.iter().sum();
+                let w = if sum > 0.0 {
+                    t.column_widths[col] / sum * el.width
+                } else {
+                    0.0
+                };
+                let inch = |px: f64| {
+                    let s = format!("{:.2}", px / 96.0);
+                    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                };
+                format!(
+                    "{table_look} data-ptch=\"{}\" data-ptcw=\"{}\"",
+                    inch(h),
+                    inch(w)
+                )
+            }
+            _ => table_look,
         };
         // What the Header & Footer dialog opens with for this slide (#1428): date (`auto`, `fixed` with its text),
         // slide number, footer (with its text).
@@ -3248,6 +3650,64 @@ impl PptxState {
                 t.after_ms.map(secs).unwrap_or_default()
             )
         };
+        // Sections (#1433): `[name, first slide, slide count]` per section in deck order for the rail's headers, and the
+        // current slide's section for the Section menu.
+        let sections = if host.sections.is_empty() {
+            String::new()
+        } else {
+            let runs: Vec<(&str, usize, usize)> = host
+                .section_runs()
+                .into_iter()
+                .map(|(s, first, count)| (s.name.as_str(), first, count))
+                .collect();
+            let current = host
+                .slide_sections()
+                .get(self.active)
+                .copied()
+                .flatten()
+                .map(|i| i.to_string())
+                .unwrap_or_default();
+            format!(
+                " data-psections=\"{}\" data-psec=\"{current}\"",
+                esc(&serde_json::to_string(&runs).unwrap_or_default())
+            )
+        };
+        // Set Up Slide Show (#1443): the dialog's starting values and the Use Timings box.
+        let show = {
+            let setup = host.current_show_setup();
+            let json = serde_json::json!({
+                "kind": setup.kind,
+                "loop": setup.loop_,
+                "timings": setup.timings,
+                "animations": setup.animations,
+                "from": setup.range.map(|r| r.0),
+                "to": setup.range.map(|r| r.1),
+                "count": host.slides.len(),
+            });
+            format!(
+                " data-pstime=\"{}\" data-pshow=\"{}\"",
+                if setup.timings { "1" } else { "0" },
+                esc(&json.to_string())
+            )
+        };
+        // Comments (#1432): the current slide's threads for the comments pane and the markers, and the slides that
+        // have comments (`index:count`) for Previous and Next.
+        let comments = {
+            let list = host.comments(self.active as u32).unwrap_or_default();
+            let view: Vec<Value> = list.iter().map(comment_json).collect();
+            let on: Vec<String> = host
+                .slides
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.comments.is_empty())
+                .map(|(i, s)| format!("{i}:{}", s.comments.len()))
+                .collect();
+            format!(
+                " data-pcomments=\"{}\" data-pcmslides=\"{}\"",
+                esc(&serde_json::to_string(&view).unwrap_or_default()),
+                on.join(",")
+            )
+        };
         // Animations tab (#1431): the first selected shape's first effect (`class:name`, `custom` for one the gallery
         // does not offer), its direction, start, duration and delay, and its place among the slide's effects.
         let animation = {
@@ -3277,7 +3737,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3740,6 +4200,151 @@ impl PptxState {
     }
 }
 
+/// One comment thread as the pane and `getComments()` read it (#1432). `pos` is in EMU from the slide's top left,
+/// or null for a comment on the whole slide.
+pub(crate) fn comment_json(c: &nitro_xml_pptx::edit::comments::SlideComment) -> Value {
+    serde_json::json!({
+        "id": c.id,
+        "author": c.author,
+        "initials": c.initials,
+        "created": c.created,
+        "text": c.text,
+        "resolved": c.resolved,
+        "pos": c.pos.map(|(x, y)| [x, y]),
+        "replies": c.replies.iter().map(|r| serde_json::json!({
+            "id": r.id,
+            "author": r.author,
+            "initials": r.initials,
+            "created": r.created,
+            "text": r.text,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+impl PptxState {
+    /// Every slide's comment threads, `{ schema: 1, comments: [{ slide, ...thread }] }` in slide order: from the
+    /// editor when there is one (so unsaved edits show), else read from the package.
+    /// The selected chart's data for Edit Data (#1434): `{schema, chart: {kind, title, categories, series}}`, with
+    /// `chart` null unless the selection is a chart made with Insert > Chart.
+    pub fn chart_json(&mut self) -> Value {
+        let ids = self.selected_session_ids();
+        let chart = self.edit.as_ref().and_then(|ed| {
+            let slide = ed.session.host.slide(self.active as u32).ok()?;
+            let id = ids.first()?;
+            slide
+                .elements
+                .iter()
+                .find(|e| e.id == *id)?
+                .new_chart
+                .as_ref()
+                .and_then(|c| serde_json::to_value(c).ok())
+        });
+        serde_json::json!({ "schema": 1, "chart": chart })
+    }
+
+    /// Painted ids of the shapes on `slide` hidden in the Selection Pane, as the edit session has them (a Hide since the
+    /// last repaint included) or, read-only, as the file has them.
+    pub(crate) fn hidden_painted_ids(&mut self, slide: usize) -> Vec<String> {
+        let host: Vec<String> = match self.edit.as_ref() {
+            Some(ed) => ed
+                .session
+                .host
+                .slide(slide as u32)
+                .map(|s| {
+                    s.elements
+                        .iter()
+                        .filter(|e| e.hidden)
+                        .map(|e| e.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => {
+                return self
+                    .pres
+                    .slide(slide)
+                    .map(|s| {
+                        s.elements
+                            .iter()
+                            .filter(|e| e.hidden)
+                            .map(|e| e.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        };
+        self.editor_ids(slide, &host, false)
+    }
+
+    /// The current slide's shapes for the Selection Pane, front to back (the top of the pane is the front of the
+    /// slide), by their painted ids: `{ schema: 1, slide, shapes: [{ id, name, type, hidden, selected }] }`.
+    pub fn shapes_json(&mut self) -> Value {
+        let slide = self.active;
+        let selected = self.selected_ids.clone();
+        let mut shapes: Vec<Value> = Vec::new();
+        let rows: Vec<(String, Option<String>, String, bool)> = match self.edit.as_ref() {
+            Some(ed) => ed
+                .session
+                .host
+                .slide(slide as u32)
+                .map(|s| {
+                    s.elements
+                        .iter()
+                        .map(|e| (e.id.clone(), e.name.clone(), e.type_.clone(), e.hidden))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => self
+                .pres
+                .slide(slide)
+                .map(|s| {
+                    s.elements
+                        .iter()
+                        .map(|e| (e.id.clone(), e.name.clone(), e.type_.clone(), e.hidden))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let edit = self.edit.is_some();
+        for (id, name, type_, hidden) in rows.into_iter().rev() {
+            let painted = if edit {
+                self.painted_shape_id(slide, &id)
+            } else {
+                id
+            };
+            shapes.push(serde_json::json!({
+                "id": painted,
+                "name": name,
+                "type": type_,
+                "hidden": hidden,
+                "selected": selected.contains(&painted),
+            }));
+        }
+        serde_json::json!({ "schema": 1, "slide": slide, "shapes": shapes })
+    }
+
+    pub fn comments_json(&mut self) -> Value {
+        let mut out = Vec::new();
+        if let Some(ed) = self.edit.as_ref() {
+            for (i, s) in ed.session.host.slides.iter().enumerate() {
+                for c in &s.comments {
+                    let mut v = comment_json(c);
+                    v["slide"] = i.into();
+                    out.push(v);
+                }
+            }
+        } else {
+            for i in 0..self.pres.slide_count() {
+                for c in self.pres.slide_comments(i) {
+                    let mut v = comment_json(&c);
+                    v["slide"] = i.into();
+                    out.push(v);
+                }
+            }
+        }
+        serde_json::json!({ "schema": 1, "comments": out })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3893,6 +4498,94 @@ mod tests {
     }
 
     #[test]
+    fn catches_comments_not_reaching_the_pane() {
+        // Catches: the comments pane's `review.comment-*=<json>` ids not reaching the engine (or reaching it undated),
+        // the chrome not listing the slide's threads for the pane, or Delete All on Slide enabled with nothing to
+        // delete.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        assert!(state
+            .ribbon_html()
+            .contains(r#"aria-label="Delete All Comments on Slide" disabled"#));
+        state
+            .dispatch_chrome(r#"review.comment-new={"text":"Shorter title?","author":"Ann Lee"}"#)
+            .expect("new comment");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(html.contains(r#"data-pcmslides="0:1""#), "{html}");
+        assert!(
+            html.contains(r#"&quot;author&quot;:&quot;Ann Lee&quot;"#)
+                && html.contains(r#"&quot;text&quot;:&quot;Shorter title?&quot;"#)
+                && html.contains(r#"&quot;initials&quot;:&quot;AL&quot;"#),
+            "{html}"
+        );
+        assert!(!html.contains(r#"aria-label="Delete All Comments on Slide" disabled"#));
+        let created = &state.edit.as_ref().unwrap().session.host.slides[0].comments[0].created;
+        assert!(!created.is_empty(), "dated by the app");
+        let id = state.edit.as_ref().unwrap().session.host.slides[0].comments[0]
+            .id
+            .clone();
+        state
+            .dispatch_chrome(&format!(
+                r#"review.comment-reply={{"id":"{id}","text":"Yes","author":"Bo"}}"#
+            ))
+            .expect("reply");
+        // getComments(): every slide's threads, with their slide, unsaved edits included.
+        let all = state.comments_json();
+        assert_eq!(all["comments"].as_array().map(Vec::len), Some(1), "{all}");
+        assert_eq!(all["comments"][0]["slide"], 0, "{all}");
+        assert_eq!(all["comments"][0]["replies"][0]["text"], "Yes", "{all}");
+        state
+            .dispatch_chrome("review.comment-delete-slide")
+            .expect("delete on slide");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state
+            .ribbon_html()
+            .contains(r#"data-pcomments="[]" data-pcmslides="""#));
+    }
+
+    #[test]
+    fn catches_sections_not_reaching_the_rail_or_the_menu() {
+        // Catches: the Section dialog's `home.section-add=<name>` / `home.section-rename=<name>` ids not reaching the
+        // engine, the chrome not listing the sections for the rail's headers, or the Section menu offering Rename and
+        // Move on a deck with no sections (or Move Up on the first section).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let html = state.ribbon_html();
+        assert!(!html.contains("data-psections"), "no sections yet");
+        assert!(
+            html.contains(r#"data-g="home.section-rename" aria-label="Rename Section" disabled"#)
+        );
+        state.active = 2;
+        state
+            .dispatch_chrome("home.section-add=Results")
+            .expect("add section");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-psections="[[&quot;Default Section&quot;,0,2],[&quot;Results&quot;,2,3]]" data-psec="1""#),
+            "{html}"
+        );
+        assert!(!html.contains(r#"aria-label="Move Section Up" disabled"#));
+        assert!(html.contains(r#"aria-label="Move Section Down" disabled"#));
+        state
+            .dispatch_chrome("home.section-rename=Findings")
+            .expect("rename");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains("[&quot;Findings&quot;,2,3]"));
+        assert!(
+            state.dispatch_chrome("home.section-rename= ").is_err(),
+            "a blank name is refused"
+        );
+    }
+
+    #[test]
     fn catches_header_footer_dialog_id_not_reaching_the_engine() {
         // Catches: the Header & Footer dialog's `insert.header-footer=<json>` id not being parsed into the command's
         // args (or the chrome not reporting the slide's footer back), so Apply does nothing or the dialog opens empty.
@@ -3966,6 +4659,18 @@ mod tests {
             "{}",
             state.ribbon_html()
         );
+        // Themes (#1429): one pick sets both, and the chrome names the theme's colour and font sets.
+        state
+            .dispatch_chrome(r#"design.theme={"theme":"Forest"}"#)
+            .expect("theme");
+        state.refresh_view(&original).expect("refresh after theme");
+        assert!(
+            state
+                .ribbon_html()
+                .contains(r#"data-pthc="Green" data-pthf="Gill Sans MT""#),
+            "{}",
+            state.ribbon_html()
+        );
         state
             .dispatch_chrome(r#"design.background={"reset":true}"#)
             .expect("background after resize");
@@ -3973,6 +4678,107 @@ mod tests {
         let saved = state.save_bytes(&original).expect("save");
         let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
         assert_eq!(again.session.host.slide_size_emu(), (9_144_000, 6_858_000));
+    }
+
+    #[test]
+    fn catches_set_up_slide_show_not_reaching_the_chrome_or_the_player() {
+        // Catches: the Set Up Show dialog's JSON (`slideshow.setup={...}`) not reaching the engine, the chrome not
+        // giving the dialog and the Use Timings box their starting values, or the player's snapshot missing the setup.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        assert_eq!(
+            state.slide_show(0).expect("show")["setup"]["kind"],
+            "speaker"
+        );
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-pstime="1""#));
+        state
+            .dispatch_chrome(r#"slideshow.setup={"kind":"kiosk","from":1,"to":1}"#)
+            .expect("setup");
+        state
+            .dispatch_chrome("slideshow.use-timings")
+            .expect("timings");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(html.contains(r#"data-pstime="0""#), "{html}");
+        assert!(
+            html.contains("&quot;kind&quot;:&quot;kiosk&quot;"),
+            "{html}"
+        );
+        assert!(html.contains("&quot;from&quot;:1"), "{html}");
+        let show = state.slide_show(0).expect("show");
+        assert_eq!(show["setup"]["kind"], "kiosk");
+        assert_eq!(show["setup"]["timings"], false);
+        assert_eq!(show["setup"]["range"], serde_json::json!([1, 1]));
+        assert!(state
+            .dispatch_chrome(r#"slideshow.setup={"kind":"cinema"}"#)
+            .is_err());
+    }
+
+    #[test]
+    fn catches_insert_link_dialog_with_no_current_link_in_the_chrome() {
+        // Catches: the chrome not naming the selected shape's link (`data-plink`), so Insert Hyperlink opens blank
+        // over a linked shape, or a removed link still offered.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.dispatch_chrome("insert.text-box").expect("text box");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-plink="""#));
+        state
+            .dispatch_chrome(r#"insert.link={"url":"https://example.com/c?a=1&b=2"}"#)
+            .expect("link");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-plink="https://example.com/c?a=1&amp;b=2""#),
+            "{html}"
+        );
+        state
+            .dispatch_chrome(r#"insert.link={"remove":true}"#)
+            .expect("remove");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-plink="""#));
+    }
+
+    #[test]
+    fn catches_inserted_chart_without_chart_design_state() {
+        // Catches: Insert > Chart from the ribbon not reaching the engine, the chrome not naming the selected chart's
+        // type (no Chart Design tab), Edit Data's read (`pptx-chart`) empty, or a type change from the ribbon lost.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state
+            .dispatch_chrome("insert.chart=bar")
+            .expect("insert chart");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(html.contains(r#"data-pchart="bar""#), "{html}");
+        let data = state.chart_json();
+        assert_eq!(
+            data["chart"]["series"].as_array().map(Vec::len),
+            Some(3),
+            "{data}"
+        );
+        state
+            .dispatch_chrome(
+                r#"chart.edit-data={"categories":["A"],"series":[{"name":"S","values":[1]}]}"#,
+            )
+            .expect("edit data");
+        state.dispatch_chrome("chart.type=line").expect("type");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-pchart="line""#));
+        assert_eq!(
+            state.chart_json()["chart"]["categories"],
+            serde_json::json!(["A"])
+        );
     }
 
     #[test]
@@ -5249,6 +6055,134 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    #[test]
+    fn catches_columns_from_the_ribbon_not_reaching_the_selected_shape() {
+        // Catches: Home > Columns (`home.columns=<n>`) or More Columns… (`home.columns={"value":..,"spacing":..}`) not
+        // reaching the engine, or the spacing in points not landing as EMU.
+        let (mut state, shape_id) = deck_state();
+        state.selected_ids = vec![shape_id.to_owned()];
+        state
+            .dispatch_chrome("home.columns=2")
+            .expect("two columns");
+        state
+            .dispatch_chrome(r#"home.columns={"value":"3","spacing":9}"#)
+            .expect("more columns");
+        let edit = state.edit.as_ref().expect("edit");
+        let body = &edit.session.host.slide(0).expect("slide").elements[0].body;
+        assert_eq!((body.columns, body.column_gap), (Some(3), Some(114_300)));
+    }
+
+    #[test]
+    fn catches_the_selection_pane_listing_or_acting_on_the_wrong_shapes() {
+        // Catches: the Selection Pane list (`pptx-shapes`) not front to back, naming session ids the painted deck
+        // doesn't use, or Hide / Rename by a painted id (`home.shape-visibility={"ids":[..]}`) missing the shape.
+        let (mut state, shape_id) = deck_state();
+        state.selected_ids.clear();
+        let list = state.shapes_json();
+        let shapes = list["shapes"].as_array().expect("shapes");
+        assert!(shapes.len() > 1, "a slide with several shapes");
+        let painted: Vec<String> = state
+            .pres
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        let listed: Vec<String> = shapes
+            .iter()
+            .map(|s| s["id"].as_str().expect("id").to_owned())
+            .collect();
+        assert_eq!(
+            listed,
+            painted.iter().rev().cloned().collect::<Vec<_>>(),
+            "front to back, painted ids"
+        );
+        assert!(shapes.iter().all(|s| s["hidden"] == false));
+        state
+            .dispatch_chrome(&format!(
+                r#"home.shape-visibility={{"ids":["{shape_id}"],"hidden":true}}"#
+            ))
+            .expect("hide");
+        let edit = state.edit.as_ref().expect("edit");
+        assert!(edit.session.host.slide(0).expect("slide").elements[0].hidden);
+        let row = |state: &mut PptxState| {
+            state.shapes_json()["shapes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == shape_id)
+                .cloned()
+                .expect("listed")
+        };
+        assert_eq!(row(&mut state)["hidden"], true);
+        // Tab passes the hidden shape over, as PowerPoint does.
+        state.selected_ids.clear();
+        let tabbed = state
+            .select_adjacent_shape(false)
+            .expect("tab")
+            .expect("a shape")
+            .0;
+        assert_eq!(tabbed, painted[1], "Tab landed on the hidden shape");
+        state
+            .dispatch_chrome(&format!(
+                r#"home.shape-rename={{"id":"{shape_id}","name":"Deck title"}}"#
+            ))
+            .expect("rename");
+        assert_eq!(row(&mut state)["name"], "Deck title");
+    }
+
+    #[test]
+    fn catches_ctrl_k_with_the_caret_in_a_word_not_linking_that_word_or_the_link_not_saved() {
+        // Catches: Insert > Link from the ribbon (`insert.link=<address>@at:<from>:<to>`, #558) not reaching the engine,
+        // a caret inside a word linking the whole title instead of the word, a caret between words taken (nothing to
+        // link), or the saved slide missing the a:hlinkClick or its hyperlink rel.
+        let (mut state, shape_id) = deck_state();
+        let before = done_len(&state);
+        state.set_text_caret(shape_id, 3);
+        state
+            .dispatch_chrome("insert.link=https://example.com/a@at:3:3")
+            .expect("link");
+        assert_eq!(
+            title_mask(&state, 'L', |s| s
+                .link
+                .as_deref()
+                .is_some_and(|l| !l.is_empty())),
+            "LLLLL ---",
+            "only the word under the caret links"
+        );
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        let between = state.dispatch_chrome("insert.link=https://example.com/a@at:5:5");
+        assert!(
+            matches!(&between, Err(e) if e.starts_with("link_needs_text")),
+            "a caret at a word's end links nothing: {between:?}"
+        );
+        assert_eq!(done_len(&state), before + 1);
+        let original = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+        )
+        .expect("deck.pptx");
+        let saved = state.save_bytes(&original).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        let rels = String::from_utf8(
+            zip.read("ppt/slides/_rels/slide1.xml.rels")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let id = nitro_xml_pptx::write::link_rel_id("https://example.com/a");
+        assert!(
+            xml.contains(&format!(r#"<a:hlinkClick r:id="{id}"/>"#)),
+            "{xml}"
+        );
+        assert!(
+            rels.contains(&format!(r#"Id="{id}""#))
+                && rels.contains(r#"Target="https://example.com/a" TargetMode="External""#),
+            "{rels}"
+        );
     }
 
     /// The deck's title is bold throughout; unbold "XML" so the next steps have a plain word at the end.

@@ -181,7 +181,7 @@ export async function runPptxContextMenuChecks() {
 		const slides0 = await slideCount(page);
 		check((await railCount(page)) === slides0, `rail lists ${await railCount(page)} thumbnails for ${slides0} slides`);
 		m = await rightClick(await thumb(2));
-		check(!!m && m.label === 'Slide' && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(['Cut', 'Copy', 'Paste', 'New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout']), `thumbnail menu: ${JSON.stringify(m)}`);
+		check(!!m && m.label === 'Slide' && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(['Cut', 'Copy', 'Paste', 'New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout', 'Add Section']), `thumbnail menu: ${JSON.stringify(m)}`);
 		check((await current(page)) === 2, `right-click on thumbnail 3 made slide ${(await current(page)) + 1} current`);
 		// Paste is off until a slide is copied, as in PowerPoint; every other row is on.
 		check(m && m.rows.every((x) => x.disabled === (x.label === 'Paste')), `thumbnail menu has a disabled row, or Paste is on with nothing copied: ${m && JSON.stringify(m.rows)}`);

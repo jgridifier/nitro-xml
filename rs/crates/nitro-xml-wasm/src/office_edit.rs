@@ -595,6 +595,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_bullets_dialog_answer_read_as_a_style_name() {
+        // Catches: the Bullets and Numbering dialog's JSON answer (`home.bullets={...}`) sent to the engine as the style
+        // name, so it is refused, or its Size and Color dropped on the way (#1425).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
+        h.shell_action(
+            "cmd",
+            r#"home.bullets={"value":"arrow","size":120,"color":"00B050"}"#,
+        )
+        .expect("bullets dialog");
+        let saved = h.save_document().expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(
+            zip.read("ppt/slides/slide1.xml")
+                .expect("read")
+                .expect("slide"),
+        )
+        .expect("utf-8");
+        assert!(
+            xml.contains(
+                r#"<a:buClr><a:srgbClr val="00B050"/></a:buClr><a:buSzPct val="120000"/>"#
+            ),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:buChar char="➢"/>"#), "{xml}");
+    }
+
+    #[test]
     fn catches_docx_justify_missing_after_reopen() {
         // Catches: Word Justify never writing w:jc w:val="both", so reopen loses the alignment.
         let mut h = open_editable(DOCX, "pages.docx");
@@ -776,6 +804,245 @@ mod tests {
         pptx.shell_action("cmd", "insert.table").expect("table");
         let now = strip(&pptx);
         assert!(now.contains("data-ptable=\"1\""), "{now}");
+    }
+
+    #[test]
+    fn catches_table_shading_and_borders_from_the_ribbon_missing_the_cell_range() {
+        // Catches: Table Design > Shading and Borders from the ribbon not reaching the engine, the picked colour or set
+        // replaced by the selected cell range (so the engine refuses a pick with no colour), the range ignored (every
+        // cell shaded), or the range dropped after the edit so a second pick has nothing to act on (#1427).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let table = {
+            let state = pptx.pptx.as_ref().unwrap();
+            let edit = state.edit.as_ref().unwrap();
+            edit.selection
+                .primary_id()
+                .expect("the new table is selected")
+                .to_owned()
+        };
+        pptx.shell_action("pptx-cell-range", &format!("{table}:0:0:0:1"))
+            .expect("range");
+        pptx.shell_action("cmd", "tabledesign.shading=C00000")
+            .expect("shading");
+        pptx.shell_action("cmd", "tabledesign.borders=outside")
+            .expect("borders");
+        assert!(
+            pptx.pptx.as_ref().unwrap().cell_range.is_some(),
+            "the range ended after Shading"
+        );
+        let saved = pptx.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let xml = {
+            let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+            let slide = again.session.host.slides[0].path.clone();
+            String::from_utf8(
+                zip.read(slide.trim_start_matches('/'))
+                    .expect("read")
+                    .expect("slide"),
+            )
+            .expect("utf-8")
+        };
+        assert_eq!(
+            xml.matches(r#"<a:srgbClr val="C00000"/>"#).count(),
+            2,
+            "the two cells of the range are not the ones shaded: {xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:lnT w="12700""#),
+            "Borders not saved: {xml}"
+        );
+    }
+
+    #[test]
+    fn catches_cell_size_from_the_ribbon_not_shown_or_not_saved() {
+        // Catches: Table Layout > Cell Size boxes showing nothing for the picked cell, a typed height (`1"`) not reaching
+        // the engine with the cell range, the box not showing the new height, or the row height lost on save (#1427).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let table = {
+            let state = pptx.pptx.as_ref().unwrap();
+            let edit = state.edit.as_ref().unwrap();
+            edit.selection
+                .primary_id()
+                .expect("the new table is selected")
+                .to_owned()
+        };
+        pptx.shell_action("pptx-cell-range", &format!("{table}:1:0:1:1"))
+            .expect("range");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptch=\"0.42\""),
+            "the Height box shows no row height: {}",
+            &strip[strip.find("data-ptable").unwrap_or(0)..]
+        );
+        pptx.shell_action("cmd", "tablelayout.height=1\"")
+            .expect("height");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptch=\"1\""),
+            "the Height box does not show the new height"
+        );
+        let saved = pptx.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let xml = {
+            let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+            let slide = again.session.host.slides[0].path.clone();
+            String::from_utf8(
+                zip.read(slide.trim_start_matches('/'))
+                    .expect("read")
+                    .expect("slide"),
+            )
+            .expect("utf-8")
+        };
+        assert_eq!(
+            xml.matches(r#"<a:tr h="914400""#).count(),
+            1,
+            "only the picked row is 1 in tall: {xml}"
+        );
+    }
+
+    #[test]
+    fn catches_inserted_video_painted_as_a_still_picture() {
+        // Catches: Insert > Video leaving the live slide showing only the poster (no player) until the deck is saved
+        // and reopened, or the player with no file to play (#1434).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let mut video = vec![0, 0, 0, 0x18];
+        video.extend_from_slice(b"ftypisom\0\0\x02\0isomiso2");
+        video.extend(std::iter::repeat_n(7u8, 512));
+        let data = nitro_xml_pptx::edit::picture::encode_base64(&video);
+        let poster = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.media","data":"{data}","poster":"{poster}"}}"#
+        ))
+        .expect("video");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let slide = pptx.pres.slide(active).expect("slide");
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.is_media)
+            .expect("the slide shows a video");
+        assert_eq!(el.media_type.as_deref(), Some("video"));
+        assert!(el.media_rel_id.is_some(), "the video names no file");
+    }
+
+    #[test]
+    fn catches_shape_effects_from_the_ribbon_not_painted_on_the_live_slide() {
+        // Catches: Shape Styles, Shadow, Transparency or Gradient from the ribbon (`format.shape-style=<row>:<colour>`
+        // and the rest) not reaching the engine, or the live slide not showing the shadow, the see-through fill or the
+        // gradient until the deck is saved and reopened (#1285).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        h.shell_action("cmd", "format.shape-style=fill:accent2")
+            .expect("style");
+        h.shell_action("cmd", "format.shadow=outer-bottom-right")
+            .expect("shadow");
+        h.shell_action("cmd", "format.transparency=50")
+            .expect("transparency");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let slide = pptx.pres.slide(active).expect("slide");
+        // The painted deck names shapes by part and order: the new shape is the last one.
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(el.box_shadow.is_some(), "no shadow painted");
+        let fill = el.fill_color.as_deref().unwrap_or_default();
+        assert!(
+            fill.starts_with("rgba(") && fill.contains("0.5"),
+            "fill {fill}"
+        );
+        h.shell_action("cmd", "format.gradient=light-down")
+            .expect("gradient");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(
+            el.fill_gradient
+                .as_deref()
+                .is_some_and(|g| g.contains("gradient")),
+            "no gradient painted: {:?} {:?}",
+            el.fill_gradient,
+            el.fill_color
+        );
+    }
+
+    #[test]
+    fn catches_wordart_from_the_ribbon_not_painted_on_the_live_slide() {
+        // Catches: Insert > WordArt, WordArt Styles, Text Outline or Text Effects > Shadow from the ribbon
+        // (`insert.wordart=<style>`, `format.text-outline=<colour>` and the rest) not reaching the engine, or the live
+        // slide showing plain text until the deck is saved and reopened (#1434).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.wordart=accent1-shadow")
+            .expect("wordart");
+        h.shell_action("cmd", "format.text-outline=C00000")
+            .expect("text outline");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the WordArt is painted");
+        assert!(el.text_stroke_width_px.is_some(), "no text outline painted");
+        assert!(el.text_shadow.is_some(), "no text shadow painted");
+        h.shell_action("cmd", "format.text-shadow=none")
+            .expect("text shadow");
+        h.shell_action("cmd", "format.wordart-style=white-outline-accent1")
+            .expect("wordart style");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the WordArt is painted");
+        assert!(
+            el.text_stroke_width_px.is_some(),
+            "the style's outline is not painted"
+        );
+    }
+
+    #[test]
+    fn catches_picture_fill_or_picture_background_not_painted_on_the_live_slide() {
+        // Catches: Shape Fill > Picture or Format Background's Picture fill reaching the engine but the live slide
+        // showing no image until the deck is saved and reopened (the image part missing from the painted package), or a
+        // Gradient background not painted (#1285, #1429).
+        use nitro_xml_pptx::edit::picture::{encode_base64, INSERTED_PNG};
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        let data = encode_base64(INSERTED_PNG);
+        h.shell_action(
+            "cmd",
+            &format!(r#"format.picture-fill={{"data":"{data}"}}"#),
+        )
+        .expect("picture fill");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(
+            el.image_src
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png")),
+            "no picture painted in the shape: {:?}",
+            el.image_src.as_deref().map(|s| &s[..s.len().min(40)])
+        );
+        h.shell_action(
+            "cmd",
+            r#"design.background={"color":"1F4E79","gradient":"dark-center"}"#,
+        )
+        .expect("gradient background");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        assert!(
+            slide.background_gradient.is_some(),
+            "no gradient background painted"
+        );
+        h.shell_action("cmd", &format!(r#"design.background={{"data":"{data}"}}"#))
+            .expect("picture background");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        assert!(
+            slide
+                .background_image
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png")),
+            "no picture background painted"
+        );
     }
 
     #[test]

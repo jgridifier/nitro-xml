@@ -245,6 +245,43 @@ pub const BUILTIN_FONTS: &[(&str, &str, &str)] = &[
     ("Arial-Times New Roman", "Arial", "Times New Roman"),
 ];
 
+/// Design > Themes (#1429): each theme pairs a built-in colour set with a built-in font set, applied together. The
+/// first three are Office's own pairings; the rest are this package's.
+pub const BUILTIN_THEMES: &[(&str, &str, &str)] = &[
+    ("Office", "Office", "Office"),
+    (
+        "Office 2013 - 2022",
+        "Office 2013 - 2022",
+        "Office 2013 - 2022",
+    ),
+    (
+        "Office 2007 - 2010",
+        "Office 2007 - 2010",
+        "Office 2007 - 2010",
+    ),
+    ("Slate", "Grayscale", "Arial"),
+    ("Ocean", "Blue", "Century Gothic"),
+    ("Harbor", "Blue Green", "Tw Cen MT"),
+    ("Forest", "Green", "Gill Sans MT"),
+    ("Meadow", "Green Yellow", "Candara"),
+    ("Sunset", "Orange Red", "Trebuchet MS"),
+    ("Berry", "Red Violet", "Georgia"),
+    ("Dusk", "Violet II", "Corbel"),
+    ("Median", "Median", "Tw Cen MT"),
+    ("Paper", "Paper", "Garamond"),
+    ("Marquee", "Marquee", "Franklin Gothic"),
+    ("Slipstream", "Slipstream", "Verdana"),
+    ("Aspect", "Aspect", "Cambria"),
+];
+
+/// A built-in theme's colour and font sets, by name (any case).
+pub fn builtin_theme(name: &str) -> Option<(&'static str, ColorScheme, FontScheme)> {
+    let want = fold(name);
+    BUILTIN_THEMES.iter().find_map(|(n, c, f)| {
+        (fold(n) == want).then(|| Some((*n, builtin_colors(c)?, builtin_fonts(f)?)))?
+    })
+}
+
 fn fold(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_alphanumeric())

@@ -749,6 +749,8 @@ const PPTX_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+A"], "Select All", "home.select-all"),
     cmd(&["Mod+G"], "Group", "home.group"),
     cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
+    // Opens a draft in the comments pane (lazy/pptx-comments.js); the engine command needs its text.
+    cmd(&["Mod+Alt+M"], "New Comment", "review.comment-new"),
     cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
     cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
     cmd(&["Mod+E"], "Center", "home.align-center"),

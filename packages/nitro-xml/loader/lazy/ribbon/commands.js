@@ -1333,7 +1333,11 @@ const PPTX_ANIMATIONS = [
   },
   {
     g: "Advanced Animation",
-    big: [{ ...menu("animation", "Add Animation", ANIMATION_CLASSES.flatMap(([cls, l]) => animationMenu(cls, l, "animations.add")), "Add another effect to the selected shapes"), tid: "animations.add" }],
+    big: [
+      { ...menu("animation", "Add Animation", ANIMATION_CLASSES.flatMap(([cls, l]) => animationMenu(cls, l, "animations.add")), "Add another effect to the selected shapes"), tid: "animations.add" },
+      // The slide's effects in play order, to pick, retime, reorder or remove one (lazy/pptx-animation-pane.js).
+      { i: "animPane", l: "Animation Pane", t: "Animation Pane: list the slide's effects in play order to reorder, retime or remove one", ap: 1, p: 1, tid: "animation-pane" },
+    ],
   },
   {
     g: "Timing",

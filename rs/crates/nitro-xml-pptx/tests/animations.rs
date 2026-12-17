@@ -238,3 +238,80 @@ fn catches_bad_animation_args_accepted() {
     let saved = ed.save().expect("save");
     assert!(!slide_xml(&saved, 1).contains("<p:timing"));
 }
+
+#[test]
+fn catches_animation_pane_edits_reaching_the_wrong_effect() {
+    // Catches: an Animation Pane row (an effect named by its place in the play order) changing every effect of its
+    // shape or of the selection, a drag that saves in another order than it shows, an index past the list taken as
+    // "the last one", and a pane edit that undo cannot take back in one step.
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    let shapes = ids(&ed, 0);
+    ed.select_elements([shapes[0].clone()]);
+    run(&mut ed, "animations.effect", json!({ "value": "fade" })).expect("fade");
+    run(&mut ed, "animations.add", json!({ "value": "spin" })).expect("spin");
+    ed.select_elements([shapes[1].clone()]);
+    run(&mut ed, "animations.effect", json!({ "value": "zoom" })).expect("zoom");
+    // [fade a, spin a, zoom b]; shape b is selected, the rows name effects of a.
+    run(
+        &mut ed,
+        "animations.start",
+        json!({ "value": "with", "index": 1 }),
+    )
+    .expect("row start");
+    run(
+        &mut ed,
+        "animations.duration",
+        json!({ "value": "2", "index": 0 }),
+    )
+    .expect("row dur");
+    run(
+        &mut ed,
+        "animations.reorder",
+        json!({ "index": 2, "to": 0 }),
+    )
+    .expect("drag");
+    let list = &ed.session.host.slides[0].animations;
+    let rows: Vec<_> = list
+        .iter()
+        .map(|a| (a.effect.as_str(), a.start.as_str(), a.duration_ms))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("zoom", "click", 500),
+            ("fade", "click", 2000),
+            ("spin", "with", 2000)
+        ]
+    );
+    let saved = ed.save().expect("save");
+    let back = PptxEditor::open(&saved).expect("reopen");
+    let reread: Vec<_> = back.session.host.slides[0]
+        .animations
+        .iter()
+        .map(|a| (a.effect.as_str(), a.start.as_str()))
+        .collect();
+    assert_eq!(
+        reread,
+        [("zoom", "click"), ("fade", "click"), ("spin", "with")]
+    );
+
+    run(&mut ed, "animations.remove", json!({ "index": 1 })).expect("row remove");
+    assert_eq!(ed.session.host.slides[0].animations.len(), 2);
+    for (id, args) in [
+        ("animations.remove", json!({ "index": 2 })),
+        ("animations.reorder", json!({ "index": 0 })),
+        ("animations.reorder", json!({ "to": 1 })),
+        ("animations.move-earlier", json!({ "index": 0 })),
+        ("animations.start", json!({ "value": "with", "index": -1 })),
+    ] {
+        let err = run(&mut ed, id, args.clone()).expect_err(&format!("{id} {args}"));
+        assert!(
+            err.contains("animation_index") || err.contains("index"),
+            "{id}: {err}"
+        );
+    }
+    run(&mut ed, "edit.undo", json!({})).expect("undo remove");
+    assert_eq!(ed.session.host.slides[0].animations.len(), 3);
+    run(&mut ed, "edit.undo", json!({})).expect("undo drag");
+    assert_eq!(ed.session.host.slides[0].animations[0].effect, "fade");
+}

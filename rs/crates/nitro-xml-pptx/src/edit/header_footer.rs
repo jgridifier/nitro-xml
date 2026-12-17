@@ -189,4 +189,85 @@ impl PptxHost {
         self.touch(slide_index)?;
         Ok(placed)
     }
+
+    /// A slide just added at `new_index` shows the date, slide number and footer the deck shows, as PowerPoint's New
+    /// Slide does after Header & Footer > Apply to All: it takes them from the nearest other slide of its own kind
+    /// (a title slide from a title slide, so Don't show on title slide carries over), else from the nearest slide.
+    /// A deck that shows none of them leaves the slide as its layout made it. Returns how many it placed.
+    pub fn follow_header_footer(&mut self, new_index: u32) -> Result<usize, String> {
+        let n = self.slides.len() as u32;
+        let title = self.is_title_slide(new_index);
+        // Nearest first: the slide before, the slide after, then further out.
+        let mut order: Vec<u32> = Vec::new();
+        for d in 1..n {
+            if let Some(i) = new_index.checked_sub(d) {
+                order.push(i);
+            }
+            if new_index + d < n {
+                order.push(new_index + d);
+            }
+        }
+        let from = order
+            .iter()
+            .copied()
+            .find(|&i| self.is_title_slide(i) == title)
+            .or_else(|| order.first().copied());
+        let Some(from) = from else {
+            return Ok(0);
+        };
+        let state = self.header_footer_state(from)?;
+        if state == HeaderFooterState::default() {
+            return Ok(0);
+        }
+        self.set_header_footer(
+            new_index,
+            &HeaderFooter {
+                date: state.date,
+                slide_number: state.slide_number,
+                footer: state.footer,
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::editor::PptxEditor;
+    use serde_json::json;
+
+    const DECK: &[u8] = include_bytes!("../../../../../fixtures/agent-generated/python-pptx.pptx");
+
+    // Catches: New Slide after Header & Footer > Apply to All coming up without the slide number and footer every
+    // other slide shows (PowerPoint's new slides follow the deck), and a deck with no footers gaining any.
+    #[test]
+    fn catches_new_slide_without_the_decks_footer() {
+        let mut ed = PptxEditor::open(DECK).expect("open");
+        let n = ed.session.host.slides.len();
+        ed.dispatch_command("insert.slide", &json!({}))
+            .expect("plain new slide");
+        let plain = ed.session.host.header_footer_state(1).expect("state");
+        assert_eq!(
+            plain,
+            super::HeaderFooterState::default(),
+            "a deck without footers gains none"
+        );
+        ed.dispatch_command("edit.undo", &json!(null))
+            .expect("undo");
+        assert_eq!(ed.session.host.slides.len(), n);
+        ed.dispatch_command(
+            "insert.header-footer",
+            &json!({ "applyTo": "all", "slideNumber": true, "footer": "Q3 review" }),
+        )
+        .expect("apply to all");
+        let want = ed.session.host.header_footer_state(0).expect("state");
+        assert!(want.slide_number && want.footer.is_some(), "{want:?}");
+        ed.dispatch_command("insert.slide", &json!({}))
+            .expect("new slide");
+        let got = ed.session.host.header_footer_state(1).expect("state");
+        assert_eq!(got, want);
+        // One undo takes the slide away, footers and all.
+        ed.dispatch_command("edit.undo", &json!(null))
+            .expect("undo");
+        assert_eq!(ed.session.host.slides.len(), n);
+    }
 }

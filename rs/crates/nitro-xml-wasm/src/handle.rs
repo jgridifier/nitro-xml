@@ -933,6 +933,15 @@ impl Handle {
                 );
             return Ok(shapes.to_string());
         }
+        // The current slide's effects in play order, for the Animation Pane (#1431).
+        if op == "pptx-animations" {
+            let effects = self
+                .pptx
+                .as_mut()
+                .map(|p| p.animations_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "slide": 0, "effects": [] }));
+            return Ok(effects.to_string());
+        }
         // The selected inserted chart's data, for Chart Design > Edit Data (#1434).
         if op == "pptx-chart" {
             let chart = self

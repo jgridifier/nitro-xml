@@ -1108,6 +1108,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("design.slide-size", "Slide Size", None, true),
+    pptx_cmd!("design.colors", "Colors", None, true),
+    pptx_cmd!("design.fonts", "Fonts", None, true),
     pptx_cmd!("format.change-shape", "Change Shape", None, true),
     pptx_cmd!("transitions.effect", "Transition to This Slide", None, true),
     pptx_cmd!("transitions.options", "Effect Options", None, true),
@@ -2328,6 +2330,7 @@ impl PptxCommandSurface {
             "insert.header-footer" => dispatch_header_footer(id, args, selection, session),
             "design.background" => dispatch_background(id, args, selection, session),
             "design.slide-size" => dispatch_slide_size(id, args, session),
+            "design.colors" | "design.fonts" => dispatch_theme_variant(id, args, session),
             "format.change-shape" => dispatch_change_shape(id, args, selection, session),
             "transitions.effect"
             | "transitions.options"
@@ -4391,6 +4394,129 @@ fn dispatch_slide_size(
     Ok(())
 }
 
+/// Design > Variants > Colors / Fonts (#1429): a built-in scheme by name (`scheme`), or a custom one:
+/// `colors` (slot -> hex, any of the twelve) with an optional `name` for Colors, `heading` and `body`
+/// faces with an optional `name` for Fonts. One undo step; choosing what is already applied is a no-op.
+fn dispatch_theme_variant(
+    id: &str,
+    args: &Value,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::theme_variant::{
+        builtin_colors, builtin_fonts, color_slot, hex_color, ColorScheme, FontScheme, ThemeVariant,
+    };
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let obj = args.as_object().cloned().unwrap_or_default();
+    let fonts = id == "design.fonts";
+    let accepted: &[&str] = if fonts {
+        &["scheme", "heading", "body", "name"]
+    } else {
+        &["scheme", "colors", "name"]
+    };
+    if let Some(key) = obj.keys().find(|k| !accepted.contains(&k.as_str())) {
+        return Err(refuse(
+            "theme_variant_args",
+            format!("{id}: argument `{key}` is not accepted"),
+        ));
+    }
+    let scheme = obj.get("scheme").and_then(Value::as_str);
+    let custom_name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned);
+    let mut next: ThemeVariant = session.host.theme_variant.clone().unwrap_or_default();
+    if fonts {
+        let chosen = match scheme {
+            Some(name) => builtin_fonts(name).ok_or_else(|| {
+                refuse(
+                    "theme_font_scheme",
+                    format!("{id}: `{name}` is not a built-in font scheme"),
+                )
+            })?,
+            None => {
+                let face = |key: &str| {
+                    obj.get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty() && f.len() <= 31)
+                        .map(str::to_owned)
+                };
+                let (Some(major), Some(minor)) = (face("heading"), face("body")) else {
+                    return Err(refuse(
+                        "theme_variant_args",
+                        format!("{id}: give a `scheme`, or `heading` and `body` font names (up to 31 characters)"),
+                    ));
+                };
+                FontScheme {
+                    name: custom_name.unwrap_or_else(|| "Custom".to_owned()),
+                    major,
+                    minor,
+                }
+            }
+        };
+        next.fonts = Some(chosen);
+    } else {
+        let chosen = match (scheme, obj.get("colors")) {
+            (Some(name), None) => builtin_colors(name).ok_or_else(|| {
+                refuse(
+                    "theme_color_scheme",
+                    format!("{id}: `{name}` is not a built-in colour scheme"),
+                )
+            })?,
+            (None, Some(Value::Object(map))) if !map.is_empty() => {
+                let mut colors = std::collections::BTreeMap::new();
+                for (key, value) in map {
+                    let slot = color_slot(key).ok_or_else(|| {
+                        refuse(
+                            "theme_color_slot",
+                            format!("{id}: `{key}` is not a theme colour (dk1, lt1, dk2, lt2, accent1..accent6, hlink, folHlink)"),
+                        )
+                    })?;
+                    let hex = value.as_str().and_then(hex_color).ok_or_else(|| {
+                        refuse(
+                            "theme_color_value",
+                            format!("{id}: `{key}` needs a colour like #4472C4"),
+                        )
+                    })?;
+                    colors.insert(slot.to_owned(), hex);
+                }
+                // A custom set starts from the colours chosen so far.
+                if let Some(prev) = &next.colors {
+                    for (slot, hex) in &prev.colors {
+                        colors.entry(slot.clone()).or_insert_with(|| hex.clone());
+                    }
+                }
+                ColorScheme {
+                    name: custom_name.unwrap_or_else(|| "Custom".to_owned()),
+                    colors,
+                }
+            }
+            _ => {
+                return Err(refuse(
+                    "theme_variant_args",
+                    format!("{id}: give a `scheme` name or a `colors` object, not both"),
+                ))
+            }
+        };
+        next.colors = Some(chosen);
+    }
+    if session.host.theme_variant.as_ref() == Some(&next) {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.theme_variant = Some(next.clone());
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// The style a table takes from Clear Table (`tabledesign.style` with `clear` or `none`): No Style, No Grid.
 const CLEAR_TABLE_STYLE: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
 
@@ -5233,6 +5359,7 @@ mod tests {
             slide_px: (960.0, 540.0),
             opened_emu: (9_144_000, 5_143_500),
             page: None,
+            theme_variant: None,
         };
         EditSession::new(host, EditHistory::new())
     }

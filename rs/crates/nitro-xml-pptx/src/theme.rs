@@ -49,6 +49,11 @@ pub struct Theme {
     /// Style matrix for `a:fillRef` / `a:lnRef` / `a:bgRef`. Not part of the issue-24 dump.
     #[serde(skip)]
     pub format_scheme: Option<ThemeFormatScheme>,
+    /// `a:clrScheme@name` and `a:fontScheme@name` (Design > Variants shows the current ones).
+    #[serde(skip)]
+    pub color_scheme_name: Option<String>,
+    #[serde(skip)]
+    pub font_scheme_name: Option<String>,
 }
 
 /// Office defaults used when a theme slot is absent (matches upstream pptx loader).
@@ -79,7 +84,19 @@ pub fn parse_theme_part(root: &Element) -> Theme {
         child_local(root, "theme", ns::A).unwrap_or(root)
     };
     let drawing = parse_theme(theme_root);
-    theme_from_drawing(drawing)
+    let mut theme = theme_from_drawing(drawing);
+    let elements = child_local(theme_root, "themeElements", ns::A);
+    let name = |local: &str| {
+        elements
+            .and_then(|e| child_local(e, local, ns::A))
+            .and_then(|e| crate::inheritance::attr(e, "name"))
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+    };
+    theme.color_scheme_name = name("clrScheme");
+    theme.font_scheme_name = name("fontScheme");
+    theme
 }
 
 fn theme_from_drawing(drawing: DrawingTheme) -> Theme {
@@ -120,6 +137,8 @@ fn theme_from_drawing(drawing: DrawingTheme) -> Theme {
         color_scheme: Some(color_map),
         font_scheme,
         format_scheme: drawing.format_scheme,
+        color_scheme_name: None,
+        font_scheme_name: None,
     }
 }
 

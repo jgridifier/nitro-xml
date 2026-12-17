@@ -20,6 +20,7 @@ pub mod slide_size;
 pub mod slides;
 pub mod table;
 pub mod text;
+pub mod theme_variant;
 pub mod transition;
 
 pub use host::PptxHost;

@@ -650,6 +650,15 @@ impl<'a> Presentation<'a> {
             .filter(|f| !f.trim().is_empty())
     }
 
+    /// The names of the theme's colour scheme and font scheme (Design > Variants > Colors / Fonts).
+    pub fn theme_scheme_names(&self) -> (Option<&str>, Option<&str>) {
+        let theme = self.theme.as_ref();
+        (
+            theme.and_then(|t| t.color_scheme_name.as_deref()),
+            theme.and_then(|t| t.font_scheme_name.as_deref()),
+        )
+    }
+
     /// Slide size in EMU (`p:sldSz`).
     pub fn slide_size_emu(&self) -> (i64, i64) {
         (self.width_emu, self.height_emu)

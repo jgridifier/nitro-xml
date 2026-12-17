@@ -441,6 +441,7 @@ mod tests {
             slide_px: (960.0, 540.0),
             opened_emu: (9_144_000, 5_143_500),
             page: None,
+            theme_variant: None,
         };
         PptxEditor::from_host(host)
     }

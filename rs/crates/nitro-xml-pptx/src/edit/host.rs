@@ -455,6 +455,12 @@ pub struct EditableElement {
     /// `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_link: Option<String>,
+    /// Picture Format > Adjust: Corrections, Color and Transparency on the picture's `a:blip`. Save rewrites them only
+    /// when they differ from `orig_picture_adjust`, as parsed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     /// `p:cNvPr/@hidden`: hidden in the Selection Pane. Select All passes it over, as PowerPoint does; Hide / Show
     /// in the pane change it, and the writer puts it on `p:cNvPr` when it differs from `orig_hidden`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -578,6 +584,8 @@ impl EditableElement {
             alt_text: None,
             orig_alt_text: None,
             shape_link: None,
+            picture_adjust: None,
+            orig_picture_adjust: None,
             hidden: false,
             orig_hidden: false,
             name: None,
@@ -1015,6 +1023,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         alt_text: el.alt_text.clone(),
         orig_alt_text: el.alt_text.clone(),
         shape_link: None,
+        picture_adjust: el.picture_adjust,
+        orig_picture_adjust: el.picture_adjust,
         hidden: el.hidden,
         orig_hidden: el.hidden,
         name: el.name.clone(),
@@ -1661,6 +1671,29 @@ impl PptxHost {
         }
         self.media_store
             .insert(key, std::sync::Arc::new(media.to_vec()));
+        self.touch(slide_index)
+    }
+
+    /// Picture Format > Adjust: replace the picture's Corrections, Color and Transparency.
+    pub fn set_picture_adjust(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        adjust: crate::picture_adjust::PictureAdjust,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("element {element_id} is not a picture"));
+            }
+            el.picture_adjust =
+                (adjust != crate::picture_adjust::PictureAdjust::default()).then_some(adjust);
+        }
         self.touch(slide_index)
     }
 

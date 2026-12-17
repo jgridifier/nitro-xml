@@ -17,6 +17,7 @@ mod marker_style;
 pub mod merge3;
 mod outer_shadow;
 mod paragraph_trailing_space;
+pub mod picture_adjust;
 mod placeholder_defaults;
 mod presentation;
 mod slide;

@@ -70,6 +70,9 @@ describe("Office ribbon manifests", () => {
       "picture.change",
       "picture.crop-aspect",
       "picture.reset",
+      "picture.corrections",
+      "picture.color",
+      "picture.transparency",
       "format.alt-text",
       // Line Spacing Options…: the Paragraph dialog writes a:spcBef / a:spcAft / a:lnSpc / marL / indent.
       "home.paragraph",

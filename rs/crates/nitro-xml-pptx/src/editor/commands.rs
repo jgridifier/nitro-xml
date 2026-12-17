@@ -1110,6 +1110,99 @@ fn apply_chart_args(
     Ok(())
 }
 
+/// How a Picture Format > Adjust command changes one picture's adjustments; a bad argument is refused up front.
+fn picture_adjust_change(
+    id: &str,
+    args: &Value,
+) -> Result<
+    Box<dyn Fn(crate::picture_adjust::PictureAdjust) -> crate::picture_adjust::PictureAdjust>,
+    EditError,
+> {
+    use crate::picture_adjust::WASHOUT;
+    let bad = |msg: String| EditError::refused("picture_adjust_invalid", msg);
+    // A number, or text holding one ("20", "20%"); `args` itself when the command is `id=<n>`.
+    let number = |v: &Value| -> Option<f64> {
+        match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(t) => t.trim().trim_end_matches('%').trim().parse::<f64>().ok(),
+            _ => None,
+        }
+        .filter(|n| n.is_finite())
+    };
+    let pct = |k: &str, lo: f64, hi: f64| -> Result<Option<i32>, EditError> {
+        let v = match args.get(k) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(v) => v,
+        };
+        let n = number(v).ok_or_else(|| bad(format!("{id}: `{k}` must be a number of percent")))?;
+        if !(lo..=hi).contains(&n) {
+            return Err(bad(format!("{id}: `{k}` must be {lo}% to {hi}%")));
+        }
+        Ok(Some((n * 1000.0).round() as i32))
+    };
+    match id {
+        "picture.corrections" => {
+            let bright = pct("brightness", -100.0, 100.0)?;
+            let contrast = pct("contrast", -100.0, 100.0)?;
+            if bright.is_none() && contrast.is_none() {
+                return Err(bad(format!(
+                    "{id} needs `brightness` or `contrast`, in percent"
+                )));
+            }
+            Ok(Box::new(move |mut a| {
+                if let Some(b) = bright {
+                    a.bright = b;
+                }
+                if let Some(c) = contrast {
+                    a.contrast = c;
+                }
+                a
+            }))
+        }
+        "picture.color" => {
+            let mode = args
+                .get("value")
+                .or(Some(args))
+                .and_then(Value::as_str)
+                .map(|m| m.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let mode = match mode.as_str() {
+                "color" | "none" | "no-recolor" => 0,
+                "grayscale" => 1,
+                "washout" => 2,
+                "blackwhite" | "black-and-white" => 3,
+                _ => {
+                    return Err(bad(format!(
+                        "{id} takes `value`: color, grayscale, washout or blackwhite"
+                    )))
+                }
+            };
+            Ok(Box::new(move |mut a| {
+                let was_washout = a.is_washout();
+                a.grayscale = mode == 1;
+                a.bilevel = (mode == 3).then_some(50_000);
+                if mode == 2 {
+                    (a.bright, a.contrast) = WASHOUT;
+                } else if was_washout {
+                    (a.bright, a.contrast) = (0, 0);
+                }
+                a
+            }))
+        }
+        _ => {
+            let v = args.get("value").unwrap_or(args);
+            let n = number(v)
+                .filter(|n| (0.0..=100.0).contains(n))
+                .ok_or_else(|| bad(format!("{id} takes `value`, 0% to 100%")))?;
+            let amt = 100_000 - (n * 1000.0).round() as i32;
+            Ok(Box::new(move |mut a| {
+                a.alpha = (amt < 100_000).then_some(amt);
+                a
+            }))
+        }
+    }
+}
+
 fn picture_targets(
     session: &EditSession<PptxHost, EditHistory>,
     selection: &SelectionState,
@@ -1501,6 +1594,11 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("picture.crop", "Crop", None, true),
     pptx_cmd!("picture.crop-aspect", "Crop to Aspect Ratio", None, true),
     pptx_cmd!("picture.reset", "Reset Picture", None, true),
+    // Picture Format > Adjust: `{brightness?, contrast?}` in percent (-100..100), `{value: color|grayscale|washout|
+    // blackwhite}`, and `{value}` transparency in percent (0..100). Every selected picture, one undo step.
+    pptx_cmd!("picture.corrections", "Corrections", None, true),
+    pptx_cmd!("picture.color", "Color", None, true),
+    pptx_cmd!("picture.transparency", "Picture Transparency", None, true),
     pptx_cmd!("format.alt-text", "Alt Text", None, true),
     pptx_cmd!("home.paragraph", "Paragraph", None, true),
     pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
@@ -2969,6 +3067,44 @@ impl PptxCommandSurface {
                 session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
                     for (t, crop) in targets.iter().zip(&crops) {
                         host.set_picture_crop(slide, t, *crop)
+                            .map_err(|message| EditError::Other { message })?;
+                        // Reset Picture also drops the Corrections, Color and Transparency, as PowerPoint does.
+                        if id == "picture.reset" {
+                            host.set_picture_adjust(slide, t, Default::default())
+                                .map_err(|message| EditError::Other { message })?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                Ok(())
+            }
+            "picture.corrections" | "picture.color" | "picture.transparency" => {
+                let targets = picture_targets(session, selection, id)?;
+                let slide = selection.slide_index;
+                let change = picture_adjust_change(id, args)?;
+                let s = session
+                    .host
+                    .slide(slide)
+                    .map_err(|message| EditError::Other { message })?;
+                let mut next = Vec::with_capacity(targets.len());
+                for t in &targets {
+                    let current = s
+                        .elements
+                        .iter()
+                        .find(|e| e.id == *t)
+                        .and_then(|e| e.picture_adjust)
+                        .unwrap_or_default();
+                    let wanted = change(current);
+                    if wanted != current {
+                        next.push((t.clone(), wanted));
+                    }
+                }
+                if next.is_empty() {
+                    return Ok(());
+                }
+                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                    for (t, adjust) in &next {
+                        host.set_picture_adjust(slide, t, *adjust)
                             .map_err(|message| EditError::Other { message })?;
                     }
                     Ok(())

@@ -292,6 +292,7 @@ mod tests {
             alt_decorative: false,
             hidden: false,
             shape_link: None,
+            picture_adjust: None,
             placeholder_type: None,
             placeholder_sz: None,
             placeholder_idx: None,

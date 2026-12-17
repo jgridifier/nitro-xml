@@ -145,9 +145,12 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.text-box | Text Box | — | no |
 | insert.wordart | WordArt | — | no |
 | picture.change | Change Picture | — | no |
+| picture.color | Color | — | no |
+| picture.corrections | Corrections | — | no |
 | picture.crop | Crop | — | no |
 | picture.crop-aspect | Crop to Aspect Ratio | — | no |
 | picture.reset | Reset Picture | — | no |
+| picture.transparency | Picture Transparency | — | no |
 | review.comment-delete | Delete Comment | — | no |
 | review.comment-delete-all | Delete All Comments in This Presentation | — | no |
 | review.comment-delete-slide | Delete All Comments on Slide | — | no |

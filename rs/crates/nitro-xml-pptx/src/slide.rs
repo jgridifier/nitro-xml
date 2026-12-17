@@ -293,6 +293,10 @@ pub struct DumpElement {
     /// CSS `filter` from `a:effectLst/a:glow` (and legacy metal+bevel compensation). Not in the issue-24 dump.
     #[serde(skip)]
     pub effect_filter: Option<String>,
+    /// Picture Format > Adjust (`a:blip` `a:lum`, `a:grayscl`, `a:biLevel`, `a:alphaModFix`); painted through
+    /// `effect_filter`. `None` when the picture has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     /// `a:scene3d/a:camera/@prst` (paint only).
     #[serde(skip)]
     pub scene_3d_camera_preset: Option<String>,
@@ -1339,6 +1343,17 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
     }
     extras.box_shadow = crate::outer_shadow::box_shadow_from_sp_pr(&effective_sp_pr, &theme, rot);
     extras.effect_filter = crate::outer_shadow::effect_filter_from_sp_pr(&effective_sp_pr, &theme);
+    if let Some(blip) = child_path(pic, &[("blipFill", ns::P), ("blip", ns::A)]) {
+        let adjust = crate::picture_adjust::PictureAdjust::read(blip);
+        if adjust != crate::picture_adjust::PictureAdjust::default() {
+            // The colour adjustments come first, then any glow drawn around the result.
+            extras.effect_filter = crate::outer_shadow::merge_effect_filters(
+                adjust.css_filter(),
+                extras.effect_filter.take(),
+            );
+            extras.picture_adjust = Some(adjust);
+        }
+    }
     build_dump(
         "picture",
         id,
@@ -2188,6 +2203,7 @@ fn build_dump(
         material_overlay: extras.material_overlay,
         text_shadow: extras.text_shadow,
         effect_filter: extras.effect_filter,
+        picture_adjust: extras.picture_adjust,
         scene_3d_camera_preset: extras.scene_3d_camera_preset,
         scene_3d_camera_rot_x: extras.scene_3d_camera_rot_x,
         scene_3d_camera_rot_y: extras.scene_3d_camera_rot_y,
@@ -2556,6 +2572,7 @@ struct PaintExtras {
     material_overlay: Option<String>,
     text_shadow: Option<String>,
     effect_filter: Option<String>,
+    picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     scene_3d_camera_preset: Option<String>,
     scene_3d_camera_rot_x: Option<i32>,
     scene_3d_camera_rot_y: Option<i32>,

@@ -1431,12 +1431,38 @@ const CROP_MENU = [
   ["2:3", "Portrait 2:3"],
   ["9:16", "Portrait 9:16"],
 ].map(([v, l]) => it("picture.crop-aspect=" + v, "crop", l, "Crop to aspect ratio " + v));
+/**
+ * Picture Format > Adjust: Corrections (brightness and contrast, PowerPoint's -40% to +40% steps), Color (No Recolor,
+ * Grayscale, Washout, Black and White) and Transparency. Each acts on every selected picture, one undo step.
+ */
+const STEPS = [-40, -20, 0, 20, 40];
+const sign = (p) => (p > 0 ? `+${p}%` : `${p}%`);
+const CORRECTIONS_MENU = [
+  ...STEPS.map((p) => it(`picture.corrections={"brightness":${p}}`, "sun", `Brightness: ${sign(p)}`, `Brightness ${sign(p)}`, { grp: "brightness" })),
+  ...STEPS.map((p) => it(`picture.corrections={"contrast":${p}}`, "sun", `Contrast: ${sign(p)}`, `Contrast ${sign(p)}`, { grp: "contrast" })),
+];
+const COLOR_MENU = [
+  ["color", "No Recolor"],
+  ["grayscale", "Grayscale"],
+  ["washout", "Washout"],
+  ["blackwhite", "Black and White: 50%"],
+].map(([v, l]) => it(`picture.color=${v}`, "picColor", l, `Recolor: ${l}`));
+const PICTURE_TRANSPARENCY = [0, 15, 30, 50, 65, 80, 95].map((p) => it(`picture.transparency=${p}`, "picTransp", `${p}%`, `Picture transparency: ${p}%`));
+// Three labelled rows, not big buttons, so the shared Shape Format tab keeps its width.
+const ADJUST_GROUP = {
+  g: "Adjust",
+  rows: [
+    [{ ...menu("sun", "Corrections", CORRECTIONS_MENU, "Corrections: brightness and contrast of the picture"), tid: "picture-corrections", lbl: 1 }],
+    [{ ...menu("picColor", "Color", COLOR_MENU, "Color: show the picture in grayscale, washed out or black and white"), tid: "picture-color", lbl: 1 }],
+    [{ ...menu("picTransp", "Transparency", PICTURE_TRANSPARENCY, "Transparency: how much of what is behind the picture shows through"), tid: "picture-transparency", lbl: 1 }],
+  ],
+};
 const PICTURE_GROUP = {
   g: "Picture",
   big: [
     it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
     { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
-    it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop"),
+    it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop and the color and brightness changes"),
     { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" },
   ],
 };
@@ -1617,6 +1643,7 @@ const PPTX_SHAPE_FORMAT = [
     g: "Text",
     big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
   },
+  ADJUST_GROUP,
   PICTURE_GROUP,
   {
     // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.

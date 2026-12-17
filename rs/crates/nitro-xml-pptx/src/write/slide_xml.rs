@@ -724,6 +724,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_text_effects(shape, el);
     apply_body_props(shape, el)?;
     apply_crop(shape, el);
+    apply_picture_adjust(shape, el);
     apply_shape_geometry(shape, el);
     apply_alt_text(shape, el);
     apply_shape_link(shape, el);
@@ -769,6 +770,18 @@ fn apply_shape_geometry(shape: &mut Element, el: &EditableElement) {
             sp_pr.children.insert(after, Node::Element(geom));
         }
     }
+}
+
+/// Picture Format > Adjust on `p:blipFill/a:blip`, written only when an edit changed it.
+fn apply_picture_adjust(shape: &mut Element, el: &EditableElement) {
+    if el.picture_adjust == el.orig_picture_adjust || shape.local != "pic" {
+        return;
+    }
+    let Some(blip) = child_mut(shape, "blipFill", ns::P).and_then(|f| child_mut(f, "blip", ns::A))
+    else {
+        return;
+    };
+    el.picture_adjust.unwrap_or_default().write(blip);
 }
 
 fn apply_crop(shape: &mut Element, el: &EditableElement) {
@@ -2852,6 +2865,7 @@ fn without_baseline(el: &EditableElement) -> EditableElement {
     fresh.orig_text_style = None;
     fresh.orig_body = Default::default();
     fresh.orig_crop = None;
+    fresh.orig_picture_adjust = None;
     fresh.orig_alt_text = None;
     fresh.orig_table_look = None;
     fresh.orig_hidden = false;

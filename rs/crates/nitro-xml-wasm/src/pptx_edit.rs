@@ -270,6 +270,9 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.text-margins",
         "home.columns",
         "picture.crop-aspect",
+        "picture.corrections",
+        "picture.color",
+        "picture.transparency",
         "format.alt-text",
         "home.bullets",
         "home.numbering",
@@ -2875,6 +2878,21 @@ impl PptxState {
             RibbonItem {
                 id: "picture.reset",
                 label: "Reset Picture",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.corrections",
+                label: "Corrections",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.color",
+                label: "Color",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "picture.transparency",
+                label: "Picture Transparency",
                 enabled: true,
             },
             RibbonItem {

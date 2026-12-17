@@ -2,6 +2,7 @@
 //! Shape Effects > Shadow, Shape Fill > Transparency and the Shape Styles gallery (#1285): saved the way PowerPoint
 //! writes them, on every selected shape, as one undo step.
 use nitro_xml_opc::opc::Package;
+use nitro_xml_pptx::edit::picture::{encode_base64, INSERTED_PNG};
 use nitro_xml_pptx::editor::PptxEditor;
 use serde_json::{json, Value};
 
@@ -248,4 +249,73 @@ fn catches_gradient_not_made_from_the_fill_colour_or_no_gradient_not_going_back(
         .dispatch_command("format.gradient", &json!({ "value": "rainbow" }))
         .expect_err("unknown gradient");
     assert!(err.to_string().contains("gradient_unknown"), "{err}");
+}
+
+#[test]
+fn catches_picture_fill_without_its_image_part_or_left_behind_by_a_colour() {
+    // Catches: Shape Fill > Picture saved without `a:blipFill` on each selected shape, the blip naming no image
+    // relationship (PowerPoint repairs the file), the image bytes not written, a solid fill left beside it, or a later
+    // colour pick keeping the picture (and its now-unused image part).
+    let mut ed = two_shapes();
+    run(
+        &mut ed,
+        "format.picture-fill",
+        json!({ "data": encode_base64(INSERTED_PNG) }),
+    );
+    let saved = ed.save().expect("save");
+    let mut pkg = Package::open(&saved).expect("package");
+    let xml = pkg
+        .text("ppt/slides/slide1.xml")
+        .unwrap()
+        .unwrap()
+        .to_owned();
+    let rels = pkg
+        .text("ppt/slides/_rels/slide1.xml.rels")
+        .unwrap()
+        .unwrap()
+        .to_owned();
+    for shape in added(&xml) {
+        let sp_pr = &shape[shape.find("<p:spPr").unwrap()..shape.find("</p:spPr>").unwrap()];
+        let at = sp_pr
+            .find("<a:blipFill")
+            .unwrap_or_else(|| panic!("{sp_pr}"));
+        assert!(
+            !sp_pr.contains("<a:solidFill>") || sp_pr.find("<a:solidFill>") > sp_pr.find("<a:ln"),
+            "{sp_pr}"
+        );
+        let embed = &sp_pr[at..];
+        let a = embed.find("r:embed=\"").unwrap() + 9;
+        let rid = &embed[a..a + embed[a..].find('"').unwrap()];
+        let rel_at = rels
+            .find(&format!("Id=\"{rid}\""))
+            .unwrap_or_else(|| panic!("{rid} in {rels}"));
+        let rel = &rels[rels[..rel_at].rfind('<').unwrap()..];
+        let t = rel.find("Target=\"").unwrap() + 8;
+        let target = &rel[t..t + rel[t..].find('"').unwrap()];
+        assert!(rel[..rel.find("/>").unwrap()].contains("/image\""), "{rel}");
+        let part = format!("ppt/slides/{target}");
+        let part = part.replace("ppt/slides/../", "ppt/");
+        assert_eq!(
+            pkg.read(&part).unwrap().map(|b| b.to_vec()).as_deref(),
+            Some(INSERTED_PNG),
+            "{part}"
+        );
+        assert!(
+            embed.contains("<a:stretch><a:fillRect/></a:stretch>"),
+            "{embed}"
+        );
+    }
+    run(&mut ed, "home.shape-fill", json!({ "color": "336699" }));
+    let xml = slide1(&mut ed);
+    for shape in added(&xml) {
+        assert!(!shape.contains("blipFill"), "{shape}");
+        assert!(shape.contains(r#"<a:srgbClr val="336699"/>"#), "{shape}");
+    }
+    let err = ed
+        .dispatch_command(
+            "format.picture-fill",
+            &json!({ "data": "bm90IGFuIGltYWdl" }),
+        )
+        .expect_err("not an image");
+    assert!(!err.to_string().is_empty());
 }

@@ -583,9 +583,12 @@ impl EditableElement {
     }
 
     pub fn patch_fill(&mut self, color: Option<Option<String>>, mode: Option<&str>) {
-        // A solid colour or No Fill replaces a gradient, as in PowerPoint.
+        // A solid colour or No Fill replaces a gradient or a picture fill, as in PowerPoint.
         if color.is_some() || mode.is_some() {
             self.fill_gradient = None;
+            if self.type_ != "picture" && mode != Some("picture") {
+                self.image = None;
+            }
         }
         patch_shape_fill(&mut self.fill_color, &mut self.fill_mode, color, mode);
     }
@@ -1708,6 +1711,39 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Shape Fill > Picture (#1285): fill each of `ids` (shapes and text boxes) with the image `bytes`, stretched to the
+    /// shape as PowerPoint does. A gradient the shape had goes.
+    pub fn set_picture_fill(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let el = slide
+                    .elements
+                    .iter_mut()
+                    .find(|e| e.id == *id)
+                    .ok_or_else(|| format!("element {id} missing"))?;
+                if !matches!(el.type_.as_str(), "shape" | "text") {
+                    return Err(format!("picture fill: {id} cannot take a fill"));
+                }
+                el.fill_mode = Some("picture".to_owned());
+                el.fill_gradient = None;
+                el.image = Some(super::picture::PictureData {
+                    format: info.format,
+                    bytes: bytes.to_vec(),
+                    svg: None,
+                    media: None,
+                });
+            }
+        }
+        self.touch(slide_index)
+    }
+
     /// Alt Text (#1424) on each of `ids`: `p:cNvPr/@descr`, the text a screen reader reads. Empty text removes it.
     pub fn set_alt_text(
         &mut self,
@@ -1985,6 +2021,11 @@ impl PptxHost {
         }
         if let Some(name) = gradient {
             el.fill_gradient = Some(name.to_owned());
+            // A gradient replaces a picture fill; it is made from the style's colour then.
+            if el.fill_mode.as_deref() == Some("picture") {
+                el.fill_mode = None;
+                el.image = None;
+            }
         }
         self.touch(slide_index)
     }

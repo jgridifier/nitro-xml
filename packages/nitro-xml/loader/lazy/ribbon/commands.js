@@ -146,7 +146,9 @@ const FILL_GRADIENTS = [
 ];
 /** Shape Fill > Transparency (#1285): how much of what is behind shows through the selected shapes' fill. */
 const FILL_TRANSPARENCY = [0, 15, 25, 50, 75].map((p) => it(`format.transparency=${p}`, "fill", `${p}%`, `Fill transparency: ${p}%`, { grp: "transparency" }));
-const FILL_SUBMENUS = [...FILL_GRADIENTS, ...FILL_TRANSPARENCY];
+/** Shape Fill > Picture (#1285): the picked image fills the selected shapes, stretched to each. */
+const FILL_PICTURE = [it("format.picture-fill", "picture", "Picture…", "Picture: fill the selected shapes with an image from this device", { grp: "direct" })];
+const FILL_SUBMENUS = [...FILL_PICTURE, ...FILL_GRADIENTS, ...FILL_TRANSPARENCY];
 const pptxDrawing = {
   g: "Drawing",
   big: [

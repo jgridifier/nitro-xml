@@ -245,6 +245,8 @@ export function attachColorPickers(o) {
     const none = KIND[k].none;
     if (none) h += item(none[0], none[1], `data-v="${none[2] || "none"}"`);
     h += item("More Colors…", "color-more", 'data-more="1"');
+    // Plain entries under the swatches (Shape Fill > Picture…): each sends its own command.
+    for (const m of (it.m || []).filter((m) => m.grp === "direct")) h += `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${esc(o.testId(m))}" data-c="${esc(m.c)}"><span>${esc(m.l)}</span></button>`;
     // The flyouts under the swatches: Shape Outline's Weight, Dashes and Arrows, Shape Fill's Gradient and Transparency.
     const subs = SUBMENUS[k] ? SUBMENUS[k].filter(([grp]) => (it.m || []).some((m) => m.grp === grp)) : [];
     if (subs.length) {

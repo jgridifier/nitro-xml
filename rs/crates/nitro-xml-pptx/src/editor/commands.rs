@@ -735,6 +735,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.transparency",
     "format.shape-style",
     "format.gradient",
+    "format.picture-fill",
     "home.duplicate",
     "home.delete",
     "home.bring-forward",
@@ -1087,9 +1088,11 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "format.autofit"
         | "format.wrap-text"
         | "format.text-margins" => Needs::Text,
-        "home.shape-fill" | "format.transparency" | "format.shape-style" | "format.gradient" => {
-            Needs::Fill
-        }
+        "home.shape-fill"
+        | "format.transparency"
+        | "format.shape-style"
+        | "format.gradient"
+        | "format.picture-fill" => Needs::Fill,
         "format.shadow" => Needs::Shadow,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
@@ -1280,6 +1283,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("format.gradient", "Gradient Fill", None, true),
+    // Shape Fill > Picture: `data` is the image file as base64; every selected shape takes it, one undo step.
+    pptx_cmd!("format.picture-fill", "Picture Fill", None, true),
     pptx_cmd!("home.shape-dash", "Dashed Outline", None, true),
     pptx_cmd!("home.layout", "Layout", None, true),
     pptx_cmd!("home.duplicate", "Duplicate", Some("Ctrl+D"), true),
@@ -1589,6 +1594,29 @@ impl PptxCommandSurface {
         // Shape Format > Size acts on every selected shape that can be sized, as one undo step.
         if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
             return crate::editor::format::dispatch_format(id, args, selection, session);
+        }
+
+        if id == "format.picture-fill" {
+            let data = match args.get("data") {
+                Some(Value::String(data)) => data,
+                _ => {
+                    return Err(EditError::refused(
+                        "picture_data_missing",
+                        "format.picture-fill needs `data`: the image file as base64",
+                    ))
+                }
+            };
+            let bytes = crate::edit::picture::decode_base64(data)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            crate::edit::picture::sniff(&bytes)
+                .map_err(|e| EditError::refused(e.code, e.message))?;
+            let targets = command_targets(session, selection, id, Needs::Fill)?;
+            let slide = selection.slide_index;
+            session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
+                host.set_picture_fill(slide, &targets, &bytes)
+                    .map_err(|message| EditError::Other { message })
+            })?;
+            return Ok(());
         }
 
         // Shadow, Transparency and Shape Styles go to every selected shape that can take them, one shape or many.

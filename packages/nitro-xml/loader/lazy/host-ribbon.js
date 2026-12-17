@@ -403,8 +403,9 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
-      if (id === "picture.change" && el.localName === "nitro-pptx") {
-        // Change Picture (#1424): the picked file replaces the selected picture, as one undo step.
+      if ((id === "picture.change" || id === "format.picture-fill") && el.localName === "nitro-pptx") {
+        // Change Picture (#1424): the picked file replaces the selected picture; Shape Fill > Picture (#1285) fills the
+        // selected shapes with it. One undo step either way.
         const loaded = import("./pptx-picture.js");
         const input = document.createElement("input");
         input.type = "file";
@@ -413,7 +414,7 @@ export function attachRibbon(el) {
         input.addEventListener("change", () => {
           const file = input.files[0];
           if (!file) return executed();
-          loaded.then((m) => m.changeImageFile(el, file)).catch((err) => el._emitError(err)).then(executed);
+          loaded.then((m) => m.changeImageFile(el, file, id)).catch((err) => el._emitError(err)).then(executed);
         });
         input.addEventListener("cancel", executed);
         el._pickInput = input;

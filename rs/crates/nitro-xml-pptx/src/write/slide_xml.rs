@@ -532,6 +532,7 @@ fn grouped_child(
         if idx < nodes.len() && nodes[idx].local != "grpSp" {
             let mut shape = nodes[idx].clone();
             apply_element(&mut shape, child)?;
+            retarget_blip(&mut shape, child, pic_rels);
             return Ok(shape);
         }
     }
@@ -552,6 +553,7 @@ fn push_fresh(
     let el = &without_baseline(el);
     let mut shape = new_shape_xml(el, id, pic_rels)?;
     apply_element(&mut shape, el)?;
+    retarget_blip(&mut shape, el, pic_rels);
     nodes.push(shape);
     order.push(nodes.len() - 1);
     Ok(())
@@ -602,7 +604,8 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     apply_xfrm(shape, el);
     apply_aspect_lock(shape, el);
-    if let Some(mode) = el.fill_mode.as_deref() {
+    // A picture fill is written with its relationship, in `retarget_blip`.
+    if let Some(mode) = el.fill_mode.as_deref().filter(|m| *m != "picture") {
         apply_fill(shape, mode, el.fill_color.as_deref());
     }
     if el.stroke_color.is_some() || el.stroke_width.is_some() || el.stroke_dash.is_some() {
@@ -802,6 +805,12 @@ fn apply_alt_text(shape: &mut Element, el: &EditableElement) {
 /// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
 /// image's relationship.
 fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<String, String>) {
+    if el.image.is_some() && shape.local == "sp" && el.fill_mode.as_deref() == Some("picture") {
+        if let Some(rel) = pic_rels.get(&el.id) {
+            apply_picture_fill(shape, rel);
+        }
+        return;
+    }
     if el.image.is_none() || shape.local != "pic" {
         return;
     }
@@ -824,6 +833,41 @@ fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<S
             value: rel.clone(),
         }),
     }
+}
+
+/// Shape Fill > Picture (#1285): `a:blipFill` naming the image by `rel`, stretched to the shape, in place of any other
+/// fill, as PowerPoint writes it.
+fn apply_picture_fill(shape: &mut Element, rel: &str) {
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    remove_children(
+        sp_pr,
+        ns::A,
+        &[
+            "solidFill",
+            "noFill",
+            "gradFill",
+            "pattFill",
+            "blipFill",
+            "grpFill",
+        ],
+    );
+    let mut fill = elem(ns::A, "blipFill");
+    set_attr(&mut fill, "dpi", "0");
+    set_attr(&mut fill, "rotWithShape", "1");
+    let mut blip = elem(ns::A, "blip");
+    blip.attrs.push(Attr {
+        ns: Some(ns::R.into()),
+        local: "embed".to_owned(),
+        value: rel.to_owned(),
+    });
+    fill.children.push(Node::Element(blip));
+    fill.children.push(Node::Element(elem(ns::A, "srcRect")));
+    let mut stretch = elem(ns::A, "stretch");
+    stretch
+        .children
+        .push(Node::Element(elem(ns::A, "fillRect")));
+    fill.children.push(Node::Element(stretch));
+    insert_before_line(sp_pr, fill);
 }
 
 /// Write the `a:bodyPr` settings an edit changed (#1423): Align Text (`@anchor`), Text Direction (`@vert`), Wrap text in

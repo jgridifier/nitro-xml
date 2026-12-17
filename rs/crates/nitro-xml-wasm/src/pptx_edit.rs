@@ -2620,6 +2620,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "format.picture-fill",
+                label: "Picture Fill",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "home.shape-dash",
                 label: "Dashed Outline",
                 enabled: true,

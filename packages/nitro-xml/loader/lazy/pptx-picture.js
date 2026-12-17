@@ -131,9 +131,12 @@ export async function insertMediaFile(el, file, at) {
   await send(el, spec);
 }
 
-/** Change Picture (#1424): `file` replaces the selected picture's image, fitted in its box, as one undoable edit. */
-export async function changeImageFile(el, file) {
-  const spec = { command: "picture.change", data: base64(new Uint8Array(await file.arrayBuffer())) };
+/**
+ * Change Picture (#1424): `file` replaces the selected picture's image, fitted in its box, as one undoable edit. With
+ * `command` `format.picture-fill` (Shape Fill > Picture, #1285) it fills the selected shapes instead.
+ */
+export async function changeImageFile(el, file, command = "picture.change") {
+  const spec = { command, data: base64(new Uint8Array(await file.arrayBuffer())) };
   el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
   const patch = await el._d.applyEdit(JSON.stringify(spec));
   patch && el._ch && applyChromePatch(el._ch, JSON.parse(patch));

@@ -21,6 +21,7 @@ pub mod range;
 pub mod sections;
 pub mod shape_gallery;
 pub mod shapes;
+pub mod show_setup;
 pub mod slide_size;
 pub mod slides;
 pub mod table;

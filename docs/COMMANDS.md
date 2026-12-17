@@ -158,6 +158,8 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | review.comment-new | New Comment | — | no |
 | review.comment-reply | Reply to Comment | — | no |
 | review.comment-resolve | Resolve Comment | — | no |
+| slideshow.setup | Set Up Slide Show | — | no |
+| slideshow.use-timings | Use Timings | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |

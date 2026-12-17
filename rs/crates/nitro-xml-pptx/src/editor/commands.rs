@@ -1742,6 +1742,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.cut-slide", "Cut Slide", None, true),
     pptx_cmd!("home.cut-slides", "Cut Slides", None, true),
     pptx_cmd!("home.paste-slides", "Paste Slides", None, true),
+    // Slide Show > Set Up Slide Show (#1443): the show type, looping, timings, animations and the slides to play,
+    // saved in the deck's presentation properties. Use Timings toggles the "advance by saved times" setting alone.
+    pptx_cmd!("slideshow.setup", "Set Up Slide Show", None, true),
+    pptx_cmd!("slideshow.use-timings", "Use Timings", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -3239,6 +3243,7 @@ impl PptxCommandSurface {
             | "home.section-remove-all"
             | "home.section-move-up"
             | "home.section-move-down" => dispatch_section(id, args, selection, session),
+            "slideshow.setup" | "slideshow.use-timings" => dispatch_show_setup(id, args, session),
             "animations.effect"
             | "animations.add"
             | "animations.options"
@@ -5632,6 +5637,100 @@ fn dispatch_section(
     Ok(())
 }
 
+/// Slide Show > Set Up Slide Show (#1443), one undo step when something changes. Arguments of `slideshow.setup`,
+/// each optional (an omitted one keeps its value):
+///
+/// - `kind` (or `type`): `speaker`, `browse` or `kiosk`.
+/// - `loop`, `timings`, `animations`: booleans.
+/// - `from` and `to`: the first and last slide to show, 1-based; `all: true` shows every slide.
+///
+/// `slideshow.use-timings` takes `value` (boolean; omitted toggles). Refused with `show_setup_args` for an unknown
+/// kind, a value of the wrong type, or a range outside the deck.
+fn dispatch_show_setup(
+    id: &str,
+    args: &Value,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let refuse = |message: String| EditError::refused("show_setup_args", message);
+    let host = &session.host;
+    let mut next = host.current_show_setup().clone();
+    let flag = |key: &str| -> Result<Option<bool>, EditError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| refuse(format!("{id}: `{key}` is true or false"))),
+        }
+    };
+    if id == "slideshow.use-timings" {
+        next.timings = flag("value")?.unwrap_or(!next.timings);
+    } else {
+        if let Some(kind) = args.get("kind").or_else(|| args.get("type")) {
+            let kind = kind
+                .as_str()
+                .filter(|k| crate::edit::show_setup::KINDS.contains(k))
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "{id}: `kind` is one of {}",
+                        crate::edit::show_setup::KINDS.join(", ")
+                    ))
+                })?;
+            next.kind = kind.to_owned();
+        }
+        if let Some(b) = flag("loop")? {
+            next.loop_ = b;
+        }
+        if let Some(b) = flag("timings")? {
+            next.timings = b;
+        }
+        if let Some(b) = flag("animations")? {
+            next.animations = b;
+        }
+        if flag("all")? == Some(true) {
+            next.range = None;
+            next.custom = false;
+        }
+        let num = |key: &str| -> Result<Option<u32>, EditError> {
+            match args.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or_else(|| refuse(format!("{id}: `{key}` is a slide number"))),
+            }
+        };
+        let (from, to) = (num("from")?, num("to")?);
+        if from.is_some() || to.is_some() {
+            let count = host.slides.len() as u32;
+            let (old_from, old_to) = next.range.unwrap_or((1, count));
+            let from = from.unwrap_or(old_from);
+            let to = to.unwrap_or(old_to);
+            if from < 1 || to < from || to > count {
+                return Err(refuse(format!(
+                    "{id}: slides {from} to {to} are not within the deck's 1 to {count}"
+                )));
+            }
+            next.range = Some((from, to));
+            next.custom = false;
+        }
+    }
+    if next == *host.current_show_setup() {
+        return Ok(());
+    }
+    session.run(
+        id,
+        ChangeKind::Format,
+        vec![EditScope::Workbook],
+        move |host| {
+            host.show_setup = Some(next.clone());
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 /// Comments (#1432): the Review tab's comment threads, one undo step per change. Arguments:
 ///
 /// - `review.comment-new`: `text`; optional `x` and `y` (EMU from the slide's top-left) for its marker. On the current
@@ -7345,6 +7444,8 @@ mod tests {
             theme_variant: None,
             sections: Vec::new(),
             sections_dirty: false,
+            orig_show_setup: Default::default(),
+            show_setup: None,
             media_store: Default::default(),
         };
         EditSession::new(host, EditHistory::new())

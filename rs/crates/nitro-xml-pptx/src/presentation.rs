@@ -501,6 +501,8 @@ pub struct SlideMasterInfo {
 pub(crate) const MODERN_COMMENTS_REL: &str =
     "http://schemas.microsoft.com/office/2018/10/relationships/comments";
 /// The modern comments' author list of the presentation.
+pub(crate) const PRES_PROPS_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps";
 pub(crate) const AUTHORS_REL: &str =
     "http://schemas.microsoft.com/office/2018/10/relationships/authors";
 /// The legacy comments' author list of the presentation.
@@ -607,6 +609,20 @@ impl<'a> Presentation<'a> {
     /// The deck's sections (#1433) with the indexes of their slides; empty when it has none.
     pub fn sections(&self) -> Vec<(crate::edit::sections::DeckSection, Vec<usize>)> {
         self.sections.clone()
+    }
+
+    /// Slide Show > Set Up Slide Show (#1443): `p:showPr` from the deck's presentation properties part; the
+    /// defaults when there is none.
+    pub fn show_setup(&mut self) -> crate::edit::show_setup::ShowSetup {
+        let rel = self
+            .package
+            .rels("ppt/presentation.xml")
+            .ok()
+            .and_then(|r| r.values().find(|r| r.type_ == PRES_PROPS_REL).cloned());
+        let xml = rel
+            .and_then(|rel| self.package.target("ppt/presentation.xml", &rel))
+            .and_then(|path| self.package.text(&path).ok().flatten().map(str::to_owned));
+        crate::edit::show_setup::read(xml.as_deref())
     }
 
     /// Comments (#1432): the comment threads of slide `index`, from its modern and legacy comment parts. A part

@@ -436,7 +436,11 @@ editor.setAttribute('readonly', 'true');
   and `await el.endSlideShow()`. The show is the editor's own slide paint scaled to the viewport, full-screen via the
   Fullscreen API with a full-viewport overlay fallback when the browser refuses (`data-slideshow="fullscreen" | "overlay"`).
 - Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number then Enter; Esc exits on the slide shown.
-- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError? }>` bubbles and is composed.
+- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError?; setup? }>` bubbles and is composed.
+- The show follows the deck's Set Up Slide Show (#1443; Slide Show > Set Up, or `slideshow.setup` with `kind`, `loop`,
+  `timings`, `animations`, `from`/`to` or `all`): a loop starts again after the last slide, a kiosk loops and takes
+  only Esc and links, "browsed by an individual" stays in the window, timings off ignores saved "After" times,
+  animations off shows every slide finished, and a slide range bounds the show (From Beginning starts at its first slide).
 
 ### Font supply without Google Fonts (`fonts`, `fontSource`) — #566
 

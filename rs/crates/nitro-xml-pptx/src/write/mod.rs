@@ -10,6 +10,7 @@ mod notes;
 pub(crate) mod page_size;
 mod pictures;
 mod prepass;
+mod show_setup_xml;
 pub(crate) mod slide_xml;
 pub use slide_xml::link_rel_id;
 mod structure;
@@ -115,7 +116,8 @@ fn save_impl(
         return Ok(bytes);
     }
     // Comments (#1432) are written over the saved package, whichever way the slides were saved.
-    comments_xml::apply_comments(bytes, host)
+    let bytes = comments_xml::apply_comments(bytes, host)?;
+    show_setup_xml::apply_show_setup(bytes, host)
 }
 
 fn save_slides(

@@ -1080,6 +1080,15 @@ const slideShow = [
     g: "Monitors",
     big: [{ i: "slideShowPresenter", l: "Use Presenter View", t: "Start the slide show with Presenter View: notes, next slide and a timer in a second window (Alt+F5: in this window)", tid: "presenter-view", ss: "presenter" }],
   },
+  {
+    // Set Up Slide Show (#1443): the show type, looping, timings, animations and the slides to play, saved in the file.
+    g: "Set Up",
+    big: [
+      it("slideshow.setup", "slideShowSetup", "Set Up Slide Show", "Set up the slide show: presented by a speaker, browsed in a window or a kiosk; looping, timings and which slides", { dlg: "showsetup" }),
+      it("home.hide-slide", "hideSlide", "Hide Slide", "Hide the current slide from the slide show"),
+    ],
+    rows: [[it("slideshow.use-timings", "accept", "Use Timings", "Advance slides by their saved timings during the show", { cb: 1, pck: "pstime" })]],
+  },
 ];
 /**
  * @param {'xlsx'|'docx'|'pptx'} format
@@ -1900,7 +1909,8 @@ export function tabsFor(format, unit, edit) {
     ];
   if (format === "pptx" && edit) tabs.Transitions = PPTX_TRANSITIONS;
   if (format === "pptx" && edit) tabs.Animations = PPTX_ANIMATIONS;
-  if (format === "pptx") tabs["Slide Show"] = slideShow;
+  // Set Up changes the file, so a read-only viewer keeps only the start buttons.
+  if (format === "pptx") tabs["Slide Show"] = edit ? slideShow : slideShow.filter((g) => g.g !== "Set Up");
   // PowerPoint's order: Slide Show, Review, View. The read-only viewer's Review was set above, before Home's tabs.
   if (format === "pptx" && edit) tabs.Review = PPTX_REVIEW;
   else if (format === "pptx" && tabs.Review) {

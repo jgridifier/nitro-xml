@@ -36,7 +36,7 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn resolve(owner: &str, target: &str) -> String {
+pub(super) fn resolve(owner: &str, target: &str) -> String {
     if let Some(abs) = target.strip_prefix('/') {
         return abs.to_owned();
     }
@@ -372,7 +372,7 @@ fn comment_part_name(sld_id: u32, seed: &str, taken: &HashSet<String>) -> String
 }
 
 /// A relationship id the part's relationships do not use.
-fn fresh_rid(rels: &IndexMap<String, Relationship>) -> String {
+pub(super) fn fresh_rid(rels: &IndexMap<String, Relationship>) -> String {
     let mut n = rels.len() + 1;
     while rels.contains_key(&format!("rId{n}")) {
         n += 1;

@@ -311,6 +311,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "insert.link",
         "home.shape-visibility",
         "home.shape-rename",
+        "slideshow.setup",
+        "slideshow.use-timings",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -1623,7 +1625,17 @@ impl PptxState {
             None => Some(slide),
         };
         let notes = self.notes_text(slide)?.unwrap_or_default();
-        let mut out = serde_json::json!({ "slide": slide, "notes": notes, "targets": {} });
+        // Set Up Slide Show (#1443): how the player runs the show (loop, kiosk, timings, animations, range).
+        let setup = match self.edit.as_ref() {
+            Some(edit) => edit.session.host.current_show_setup().clone(),
+            None => self.pres.show_setup(),
+        };
+        let mut out = serde_json::json!({
+            "slide": slide,
+            "notes": notes,
+            "targets": {},
+            "setup": setup,
+        });
         let Some(idx) = source else {
             out["transition"] = serde_json::Value::Null;
             out["steps"] = serde_json::json!([]);
@@ -2444,6 +2456,10 @@ impl PptxState {
         toggles.push(("arrange.align-to-selection", !to_slide));
         let hidden = nitro_xml_pptx::editor::hidden_slide_indexes(&edit.session);
         toggles.push(("home.hide-slide", hidden.contains(&self.active)));
+        toggles.push((
+            "slideshow.use-timings",
+            edit.session.host.current_show_setup().timings,
+        ));
         // Merge Cells needs a range of more than one cell; Split Cells needs the caret in a merged cell.
         let merge_enabled = self.selected_cell_range().is_some_and(|r| r.is_multi());
         let split_span = self.caret_merge_span();
@@ -3321,6 +3337,16 @@ impl PptxState {
                 label: "Hide Slide",
                 enabled: true,
             },
+            RibbonItem {
+                id: "slideshow.setup",
+                label: "Set Up Slide Show",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "slideshow.use-timings",
+                label: "Use Timings",
+                enabled: true,
+            },
         ];
         // A shape command needs a selected shape that can take it: with nothing selected, or only shapes
         // that cannot (a picture has no text), its button is disabled, the same rule the editor refuses by.
@@ -3646,6 +3672,24 @@ impl PptxState {
                 esc(&serde_json::to_string(&runs).unwrap_or_default())
             )
         };
+        // Set Up Slide Show (#1443): the dialog's starting values and the Use Timings box.
+        let show = {
+            let setup = host.current_show_setup();
+            let json = serde_json::json!({
+                "kind": setup.kind,
+                "loop": setup.loop_,
+                "timings": setup.timings,
+                "animations": setup.animations,
+                "from": setup.range.map(|r| r.0),
+                "to": setup.range.map(|r| r.1),
+                "count": host.slides.len(),
+            });
+            format!(
+                " data-pstime=\"{}\" data-pshow=\"{}\"",
+                if setup.timings { "1" } else { "0" },
+                esc(&json.to_string())
+            )
+        };
         // Comments (#1432): the current slide's threads for the comments pane and the markers, and the slides that
         // have comments (`index:count`) for Previous and Next.
         let comments = {
@@ -3693,7 +3737,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{comments}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -4634,6 +4678,44 @@ mod tests {
         let saved = state.save_bytes(&original).expect("save");
         let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
         assert_eq!(again.session.host.slide_size_emu(), (9_144_000, 6_858_000));
+    }
+
+    #[test]
+    fn catches_set_up_slide_show_not_reaching_the_chrome_or_the_player() {
+        // Catches: the Set Up Show dialog's JSON (`slideshow.setup={...}`) not reaching the engine, the chrome not
+        // giving the dialog and the Use Timings box their starting values, or the player's snapshot missing the setup.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        assert_eq!(
+            state.slide_show(0).expect("show")["setup"]["kind"],
+            "speaker"
+        );
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-pstime="1""#));
+        state
+            .dispatch_chrome(r#"slideshow.setup={"kind":"kiosk","from":1,"to":1}"#)
+            .expect("setup");
+        state
+            .dispatch_chrome("slideshow.use-timings")
+            .expect("timings");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(html.contains(r#"data-pstime="0""#), "{html}");
+        assert!(
+            html.contains("&quot;kind&quot;:&quot;kiosk&quot;"),
+            "{html}"
+        );
+        assert!(html.contains("&quot;from&quot;:1"), "{html}");
+        let show = state.slide_show(0).expect("show");
+        assert_eq!(show["setup"]["kind"], "kiosk");
+        assert_eq!(show["setup"]["timings"], false);
+        assert_eq!(show["setup"]["range"], serde_json::json!([1, 1]));
+        assert!(state
+            .dispatch_chrome(r#"slideshow.setup={"kind":"cinema"}"#)
+            .is_err());
     }
 
     #[test]

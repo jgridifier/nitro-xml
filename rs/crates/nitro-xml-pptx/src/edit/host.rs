@@ -713,6 +713,16 @@ pub struct PptxHost {
     /// Sections were edited: the save writes `p14:sectionLst` from [`Self::sections`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sections_dirty: bool,
+    /// Slide Show > Set Up Slide Show (#1443) as the file has it. Part of an undo snapshot (a restore replaces the
+    /// whole host); omitted while it is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "super::show_setup::ShowSetup::is_default"
+    )]
+    pub orig_show_setup: super::show_setup::ShowSetup,
+    /// The setup as edited since open; `None` leaves the file's alone. The save writes it when it differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_setup: Option<super::show_setup::ShowSetup>,
     /// Video and sound files inserted this session (#1434), by [`super::picture::MediaRef::key`]. Not part of an undo
     /// snapshot (a restore keeps the store, which only grows), so a large video is not copied on every edit.
     #[serde(skip)]
@@ -816,6 +826,8 @@ impl PptxHost {
             theme_variant: None,
             sections,
             sections_dirty: false,
+            orig_show_setup: pres.show_setup(),
+            show_setup: None,
             media_store: BTreeMap::new(),
         })
     }
@@ -830,6 +842,19 @@ impl PptxHost {
             || self.page.is_some()
             || self.theme_variant.is_some()
             || self.slides.iter().any(|s| s.comments_dirty)
+            || self.show_setup_changed()
+    }
+
+    /// The show setup the deck has now: the edited one, else the file's.
+    pub fn current_show_setup(&self) -> &super::show_setup::ShowSetup {
+        self.show_setup.as_ref().unwrap_or(&self.orig_show_setup)
+    }
+
+    /// Whether Set Up Slide Show changed the file's setup (the save writes `p:showPr`).
+    pub fn show_setup_changed(&self) -> bool {
+        self.show_setup
+            .as_ref()
+            .is_some_and(|s| *s != self.orig_show_setup)
     }
 
     pub(crate) fn touch(&mut self, slide_index: u32) -> Result<(), String> {

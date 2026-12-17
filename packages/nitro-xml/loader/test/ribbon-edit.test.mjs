@@ -226,6 +226,10 @@ describe("Office ribbon manifests", () => {
       "insert.move-slide-up",
       "insert.move-slide-down",
       "home.delete-slide",
+      // Set Up Slide Show (#1443) writes p:showPr in presProps.xml; Hide Slide writes p:sld/@show.
+      "slideshow.setup",
+      "slideshow.use-timings",
+      "home.hide-slide",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected pptx command ${id}`);
     for (const id of [
@@ -596,7 +600,7 @@ describe("Office ribbon manifests", () => {
     assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Links", "Comments", "Text", "Symbols", "Media"]);
     const pictures = tabs.Insert.find((g) => g.g === "Images");
     assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
-    assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
+    assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors", "Set Up"]);
     assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
     assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Cell Size", "Alignment"]);
     assert.deepEqual(tabs["Table Design"].map((g) => g.g), ["Table Style Options", "Table Styles"]);

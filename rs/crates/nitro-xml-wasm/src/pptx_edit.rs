@@ -292,6 +292,9 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "tabledesign.last-column",
         "tabledesign.banded-columns",
         "tabledesign.borders",
+        "tablelayout.height",
+        "tablelayout.width",
+        "tablelayout.margins",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -683,7 +686,17 @@ impl PptxState {
         }
         // Table Layout, Shading and Borders act on the cell the caret is in; with none (the table selected as a whole)
         // the engine takes the whole table.
-        let cell_design = matches!(id, "tabledesign.shading" | "tabledesign.borders");
+        // These act on the picked cells and leave them picked.
+        let cell_design = matches!(
+            id,
+            "tabledesign.shading"
+                | "tabledesign.borders"
+                | "tablelayout.height"
+                | "tablelayout.width"
+                | "tablelayout.distribute-rows"
+                | "tablelayout.distribute-columns"
+                | "tablelayout.margins"
+        );
         let mut layout_cell = if id.starts_with("tablelayout.") || cell_design {
             self.caret_cell_of_selected_table()
         } else {
@@ -775,8 +788,8 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
-        // An edit ends a cell range, which names cells as they were; the alignments, Shading and Borders leave the
-        // cells selected.
+        // An edit ends a cell range, which names cells as they were; the alignments, Shading, Borders, Cell Size and
+        // Cell Margins leave the cells selected.
         if !id.starts_with("tablelayout.anchor-") && !cell_design {
             self.cell_range = None;
         }
@@ -3113,6 +3126,31 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "tablelayout.height",
+                label: "Height",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.width",
+                label: "Width",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.distribute-rows",
+                label: "Distribute Rows",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.distribute-columns",
+                label: "Distribute Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tablelayout.margins",
+                label: "Cell Margins",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "insert.slide",
                 label: "New Slide",
                 enabled: true,
@@ -3322,6 +3360,45 @@ impl PptxState {
                 )
             }
             None => String::new(),
+        };
+        // Table Layout > Cell Size (#1427): the height of the picked cell's row and the width of its column, in inches
+        // (the caret's cell, else the first of a cell range, else the first cell).
+        let table_look = match self
+            .selected_table()
+            .and_then(|el| Some((el, el.table.as_ref()?)))
+        {
+            Some((el, t)) if !t.rows.is_empty() && !t.column_widths.is_empty() => {
+                let (row, col) = self
+                    .caret_cell_of_selected_table()
+                    .map(|(r, c)| (r as usize, c as usize))
+                    .or_else(|| {
+                        self.selected_cell_range()
+                            .map(|r| (r.bounds().0, r.bounds().1))
+                    })
+                    .unwrap_or((0, 0));
+                let row = row.min(t.rows.len() - 1);
+                let col = col.min(t.column_widths.len() - 1);
+                let h = t.rows[row]
+                    .height
+                    .filter(|h| *h > 0.0)
+                    .unwrap_or(nitro_xml_pptx::edit::table::DEFAULT_ROW_PX);
+                let sum: f64 = t.column_widths.iter().sum();
+                let w = if sum > 0.0 {
+                    t.column_widths[col] / sum * el.width
+                } else {
+                    0.0
+                };
+                let inch = |px: f64| {
+                    let s = format!("{:.2}", px / 96.0);
+                    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                };
+                format!(
+                    "{table_look} data-ptch=\"{}\" data-ptcw=\"{}\"",
+                    inch(h),
+                    inch(w)
+                )
+            }
+            _ => table_look,
         };
         // What the Header & Footer dialog opens with for this slide (#1428): date (`auto`, `fixed` with its text),
         // slide number, footer (with its text).

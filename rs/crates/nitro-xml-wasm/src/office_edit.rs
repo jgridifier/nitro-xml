@@ -855,6 +855,54 @@ mod tests {
     }
 
     #[test]
+    fn catches_cell_size_from_the_ribbon_not_shown_or_not_saved() {
+        // Catches: Table Layout > Cell Size boxes showing nothing for the picked cell, a typed height (`1"`) not reaching
+        // the engine with the cell range, the box not showing the new height, or the row height lost on save (#1427).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let table = {
+            let state = pptx.pptx.as_ref().unwrap();
+            let edit = state.edit.as_ref().unwrap();
+            edit.selection
+                .primary_id()
+                .expect("the new table is selected")
+                .to_owned()
+        };
+        pptx.shell_action("pptx-cell-range", &format!("{table}:1:0:1:1"))
+            .expect("range");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptch=\"0.42\""),
+            "the Height box shows no row height: {}",
+            &strip[strip.find("data-ptable").unwrap_or(0)..]
+        );
+        pptx.shell_action("cmd", "tablelayout.height=1\"")
+            .expect("height");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptch=\"1\""),
+            "the Height box does not show the new height"
+        );
+        let saved = pptx.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let xml = {
+            let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+            let slide = again.session.host.slides[0].path.clone();
+            String::from_utf8(
+                zip.read(slide.trim_start_matches('/'))
+                    .expect("read")
+                    .expect("slide"),
+            )
+            .expect("utf-8")
+        };
+        assert_eq!(
+            xml.matches(r#"<a:tr h="914400""#).count(),
+            1,
+            "only the picked row is 1 in tall: {xml}"
+        );
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");

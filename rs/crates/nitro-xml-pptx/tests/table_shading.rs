@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Table Design's Shading and Borders (#1427): what each does to the model, to the saved `a:tcPr`, and to undo.
+//! Table Design's Shading and Borders and Table Layout's Cell Size, Distribute and Cell Margins (#1427): what each does
+//! to the model, to the saved table, and to undo.
 use nitro_xml_opc::edit::EditError;
 use nitro_xml_opc::opc::Package;
 use nitro_xml_pptx::edit::table::{CellEdge, CellFill, TableModel};
@@ -285,4 +286,138 @@ fn catches_borders_set_on_the_wrong_edges_or_out_of_schema_order() {
         "tabledesign.borders",
         &json!({ "which": "all", "none": true }),
     ));
+}
+
+/// `(cx, cy)` of the table's `a:ext` and the `w` of each `a:gridCol` and `h` of each `a:tr`, in EMU.
+fn table_sizes(xml: &str) -> ((i64, i64), Vec<i64>, Vec<i64>) {
+    let num = |rest: &str, key: &str| -> i64 {
+        let v = rest.split(&format!("{key}=\"")).nth(1).expect(key);
+        v.split('"').next().unwrap().parse().expect("a number")
+    };
+    let frame = &xml[xml.find("<p:graphicFrame").expect("frame")..];
+    let ext = &frame[frame.find("<a:ext ").expect("ext")..];
+    let cols = xml
+        .split("<a:gridCol ")
+        .skip(1)
+        .map(|r| num(r, "w"))
+        .collect();
+    let rows = xml.split("<a:tr ").skip(1).map(|r| num(r, "h")).collect();
+    ((num(ext, "cx"), num(ext, "cy")), cols, rows)
+}
+
+#[test]
+fn catches_cell_size_not_moving_the_frame_or_distribute_leaving_rows_uneven() {
+    // Catches: Table Layout's Width box changing the grid but not the frame (PowerPoint stretches the table back), or
+    // every column; Height changing the row but not the frame's height; Distribute Rows / Columns with only the caret
+    // in a cell spreading nothing (PowerPoint spreads them all); a size given in cm read as inches; undo leaving it.
+    let (mut ed, _) = open(PLAIN);
+    let before = slide_xml(&save_pptx(&ed.session.host, PLAIN).expect("save"));
+    let ((cx0, cy0), cols0, rows0) = table_sizes(&before);
+    ed.dispatch_command(
+        "tablelayout.width",
+        &with(cell(0, 0), json!({ "value": "2.54 cm" })),
+    )
+    .expect("width");
+    ed.dispatch_command(
+        "tablelayout.height",
+        &with(cell(1, 0), json!({ "value": 0.75 })),
+    )
+    .expect("height");
+    let xml = slide_xml(&save_pptx(&ed.session.host, PLAIN).expect("save"));
+    let ((cx, cy), cols, rows) = table_sizes(&xml);
+    assert!(
+        (cols[0] - 914_400).abs() <= 2,
+        "column 1 is not 1 in: {cols:?}"
+    );
+    assert!(
+        (cols[1] - cols0[1]).abs() <= 2,
+        "column 2 moved: {cols0:?} -> {cols:?}"
+    );
+    assert!(
+        (cx - cols.iter().sum::<i64>()).abs() <= 2,
+        "the frame is {cx} wide, the grid {cols:?}"
+    );
+    assert!(
+        (cx - (cx0 - cols0[0] + 914_400)).abs() <= 2,
+        "the frame did not move by the column's change"
+    );
+    assert_eq!(rows[1], 685_800, "row 2 is not 0.75 in: {rows:?}");
+    assert_eq!(rows[0], rows0[0], "row 1 moved");
+    assert!(
+        (cy - (cy0 + 685_800 - rows0[1])).abs() <= 2,
+        "the frame's height did not follow the row: {cy0} -> {cy}"
+    );
+
+    ed.dispatch_command("tablelayout.distribute-rows", &cell(0, 0))
+        .expect("distribute rows");
+    ed.dispatch_command("tablelayout.distribute-columns", &cell(0, 0))
+        .expect("distribute columns");
+    let xml = slide_xml(&save_pptx(&ed.session.host, PLAIN).expect("save"));
+    let ((cx2, _), cols, rows) = table_sizes(&xml);
+    assert!((rows[0] - rows[1]).abs() <= 1, "rows not even: {rows:?}");
+    assert!((cols[0] - cols[1]).abs() <= 2, "columns not even: {cols:?}");
+    assert!(
+        (cx2 - cx).abs() <= 2,
+        "distributing columns changed the table's width"
+    );
+
+    for _ in 0..4 {
+        ed.dispatch_command("edit.undo", &Value::Null)
+            .expect("undo");
+    }
+    let undone = slide_xml(&save_pptx(&ed.session.host, PLAIN).expect("save"));
+    assert_eq!(
+        table_sizes(&undone),
+        table_sizes(&before),
+        "undo left a size"
+    );
+    refused(ed.dispatch_command(
+        "tablelayout.width",
+        &with(cell(0, 0), json!({ "value": "wide" })),
+    ));
+    refused(ed.dispatch_command(
+        "tablelayout.height",
+        &with(cell(0, 0), json!({ "value": -1 })),
+    ));
+}
+
+#[test]
+fn catches_cell_margins_not_saved_or_given_to_every_cell() {
+    // Catches: Cell Margins changing nothing in `a:tcPr` (the text keeps the old inset), the preset's numbers wrong
+    // (Narrow is 0.05 in on every side, 45720 EMU), a cell outside the selection changed, or custom sides lost.
+    let (mut ed, _) = open(PLAIN);
+    ed.dispatch_command(
+        "tablelayout.margins",
+        &with(cell(0, 0), json!({ "value": "narrow" })),
+    )
+    .expect("narrow");
+    ed.dispatch_command(
+        "tablelayout.margins",
+        &with(cell(1, 1), json!({ "left": 0, "top": "0.2 in" })),
+    )
+    .expect("custom");
+    let xml = slide_xml(&save_pptx(&ed.session.host, PLAIN).expect("save"));
+    let tcs = cells_xml(&xml);
+    assert!(
+        tcs[0].contains(r#"marL="45720""#)
+            && tcs[0].contains(r#"marR="45720""#)
+            && tcs[0].contains(r#"marT="45720""#)
+            && tcs[0].contains(r#"marB="45720""#),
+        "Narrow not saved: {}",
+        tcs[0]
+    );
+    assert!(
+        tcs[1].contains(r#"marL="91440""#),
+        "a cell outside the pick changed: {}",
+        tcs[1]
+    );
+    assert!(
+        tcs[3].contains(r#"marL="0""#)
+            && tcs[3].contains(r#"marT="182880""#)
+            && tcs[3].contains(r#"marR="91440""#),
+        "custom sides not saved: {}",
+        tcs[3]
+    );
+    refused(ed.dispatch_command("tablelayout.margins", &json!({ "value": "roomy" })));
+    refused(ed.dispatch_command("tablelayout.margins", &json!({})));
 }

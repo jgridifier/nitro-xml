@@ -1095,7 +1095,9 @@ pub fn command_applies(
 }
 use crate::edit::host::EditableElement;
 use crate::edit::shapes::register_shape_commands;
-use crate::edit::table::{register_table_commands, BorderSet, CellAnchor, CellEdge, CellFill};
+use crate::edit::table::{
+    register_table_commands, BorderSet, CellAnchor, CellEdge, CellFill, CellSize,
+};
 use crate::edit::text::register_text_commands;
 use crate::editor::selection::SelectionState;
 
@@ -1300,6 +1302,16 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("tablelayout.anchor-top", "Align Top", None, true),
     pptx_cmd!("tablelayout.anchor-middle", "Center Vertically", None, true),
     pptx_cmd!("tablelayout.anchor-bottom", "Align Bottom", None, true),
+    pptx_cmd!("tablelayout.height", "Table Row Height", None, true),
+    pptx_cmd!("tablelayout.width", "Table Column Width", None, true),
+    pptx_cmd!("tablelayout.distribute-rows", "Distribute Rows", None, true),
+    pptx_cmd!(
+        "tablelayout.distribute-columns",
+        "Distribute Columns",
+        None,
+        true
+    ),
+    pptx_cmd!("tablelayout.margins", "Cell Margins", None, true),
     pptx_cmd!("insert.slide", "New Slide", Some("Ctrl+M"), true),
     pptx_cmd!("insert.duplicate-slide", "Duplicate Slide", None, true),
     pptx_cmd!("insert.move-slide-up", "Move Slide Up", None, true),
@@ -2761,7 +2773,12 @@ impl PptxCommandSurface {
             | "tablelayout.anchor-middle"
             | "tablelayout.anchor-bottom"
             | "tabledesign.shading"
-            | "tabledesign.borders" => dispatch_table_cells(id, args, selection, session),
+            | "tabledesign.borders"
+            | "tablelayout.height"
+            | "tablelayout.width"
+            | "tablelayout.distribute-rows"
+            | "tablelayout.distribute-columns"
+            | "tablelayout.margins" => dispatch_table_cells(id, args, selection, session),
             "table.insert-row"
             | "table.delete-row"
             | "table.insert-column"
@@ -5588,6 +5605,8 @@ fn dispatch_table_cells(
         Anchor(Vec<(usize, usize)>, CellAnchor),
         Shade(Vec<(usize, usize)>, CellFill),
         Border(Vec<(usize, usize)>, BorderSet, CellEdge),
+        Size(CellSize),
+        Margins(Vec<(usize, usize)>, [i64; 4]),
     }
     let (kind, edit) = match id {
         "tablelayout.merge" => {
@@ -5634,6 +5653,43 @@ fn dispatch_table_cells(
             };
             let cells = named.unwrap_or(all_cells);
             (ChangeKind::Format, CellsEdit::Shade(cells, fill))
+        }
+        "tablelayout.height" | "tablelayout.width" => {
+            let px = cell_length_arg(id, args)?;
+            let cells = named.unwrap_or_else(|| all_cells.clone());
+            let size = if id == "tablelayout.height" {
+                CellSize::Height(distinct(cells.iter().map(|c| c.0)), px)
+            } else {
+                CellSize::Width(distinct(cells.iter().map(|c| c.1)), px)
+            };
+            (ChangeKind::Structure, CellsEdit::Size(size))
+        }
+        "tablelayout.distribute-rows" | "tablelayout.distribute-columns" => {
+            // One row (or column) picked spreads them all, as PowerPoint does with only the caret in a cell.
+            let rows_of = |cells: &[(usize, usize)]| distinct(cells.iter().map(|c| c.0));
+            let cols_of = |cells: &[(usize, usize)]| distinct(cells.iter().map(|c| c.1));
+            let picked = named.unwrap_or_else(|| all_cells.clone());
+            let size = if id == "tablelayout.distribute-rows" {
+                let rows = rows_of(&picked);
+                CellSize::DistributeRows(if rows.len() > 1 {
+                    rows
+                } else {
+                    rows_of(&all_cells)
+                })
+            } else {
+                let cols = cols_of(&picked);
+                CellSize::DistributeColumns(if cols.len() > 1 {
+                    cols
+                } else {
+                    cols_of(&all_cells)
+                })
+            };
+            (ChangeKind::Structure, CellsEdit::Size(size))
+        }
+        "tablelayout.margins" => {
+            let margins = cell_margins_arg(id, args)?;
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Margins(cells, margins))
         }
         "tabledesign.borders" => {
             let which = args
@@ -5698,10 +5754,86 @@ fn dispatch_table_cells(
                 CellsEdit::Border(cells, set, line) => {
                     host.border_slide_cells(slide, el, cells, *set, line.clone())
                 }
+                CellsEdit::Size(size) => host.resize_slide_table(slide, el, size),
+                CellsEdit::Margins(cells, margins) => {
+                    host.margin_slide_cells(slide, el, cells, *margins)
+                }
             }
         },
     )?;
     Ok(())
+}
+
+/// The distinct values of `it`, in order.
+fn distinct(it: impl Iterator<Item = usize>) -> Vec<usize> {
+    let mut out: Vec<usize> = it.collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Table Layout's Height / Width box: `value`, a length as the size boxes take it (a bare number is inches).
+fn cell_length_arg(id: &str, args: &Value) -> Result<f64, EditError> {
+    let text = match args.get("value") {
+        Some(Value::String(t)) => t.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => {
+            return Err(EditError::refused(
+                "size_invalid",
+                format!("{id}: `value` is a length such as 0.5 in or 2 cm"),
+            ))
+        }
+    };
+    crate::editor::format::parse_length_px(id, &text)
+}
+
+/// Table Layout > Cell Margins: `value` is a preset (normal, none, narrow, wide), or `left`, `right`, `top` and
+/// `bottom` are lengths (inches when bare); a side not named keeps the Normal preset's.
+fn cell_margins_arg(id: &str, args: &Value) -> Result<[i64; 4], EditError> {
+    if let Some(name) = args.get("value").and_then(Value::as_str) {
+        return crate::edit::table::margin_preset(name).ok_or_else(|| {
+            EditError::refused(
+                "table_margins_invalid",
+                format!("{id}: `{name}` is not normal, none, narrow or wide"),
+            )
+        });
+    }
+    let mut out = crate::edit::table::margin_preset("normal").unwrap_or_default();
+    let mut any = false;
+    for (i, key) in ["left", "right", "top", "bottom"].iter().enumerate() {
+        let text = match args.get(*key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(t)) => t.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(_) => {
+                return Err(EditError::refused(
+                    "table_margins_invalid",
+                    format!("{id}: `{key}` is a length"),
+                ))
+            }
+        };
+        any = true;
+        // Zero is a margin (None), which the size parser refuses as a size.
+        let px = if text
+            .trim()
+            .trim_end_matches(|c: char| c.is_alphabetic() || c == '"')
+            .trim()
+            .parse::<f64>()
+            == Ok(0.0)
+        {
+            0.0
+        } else {
+            crate::editor::format::parse_length_px(id, &text)?
+        };
+        out[i] = (px * 9525.0).round() as i64;
+    }
+    if !any {
+        return Err(EditError::refused(
+            "table_margins_invalid",
+            format!("{id}: give a preset as `value`, or `left`, `right`, `top` and `bottom`"),
+        ));
+    }
+    Ok(out)
 }
 
 /// Table Design > Borders' pen: a colour and a weight, no dash or arrows.

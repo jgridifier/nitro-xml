@@ -159,6 +159,12 @@ describe("Office ribbon manifests", () => {
       // tabledesign.borders=<edges>.
       "tabledesign.shading",
       "tabledesign.borders",
+      // Table Layout > Cell Size and Cell Margins (#1427).
+      "tablelayout.height",
+      "tablelayout.width",
+      "tablelayout.distribute-rows",
+      "tablelayout.distribute-columns",
+      "tablelayout.margins",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",
@@ -567,7 +573,7 @@ describe("Office ribbon manifests", () => {
     assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
     assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);
     assert.deepEqual(tabs.View.map((g) => g.g), ["Presentation Views", "Show", "Zoom", "Slides"]);
-    assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Alignment"]);
+    assert.deepEqual(tabs["Table Layout"].map((g) => g.g), ["Rows & Columns", "Delete", "Merge", "Cell Size", "Alignment"]);
     assert.deepEqual(tabs["Table Design"].map((g) => g.g), ["Table Style Options", "Table Styles"]);
     assert.ok(!homeOps.has("nav-prev"), "nav-prev must not be on PowerPoint Home");
     assert.ok(viewOps.has("nav-prev"), "nav-prev must be on PowerPoint View");

@@ -160,10 +160,15 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | tablelayout.col-right | Insert Right | — | no |
 | tablelayout.delete-column | Delete Columns | — | no |
 | tablelayout.delete-row | Delete Rows | — | no |
+| tablelayout.distribute-columns | Distribute Columns | — | no |
+| tablelayout.distribute-rows | Distribute Rows | — | no |
+| tablelayout.height | Table Row Height | — | no |
+| tablelayout.margins | Cell Margins | — | no |
 | tablelayout.merge | Merge Cells | — | no |
 | tablelayout.row-above | Insert Above | — | no |
 | tablelayout.row-below | Insert Below | — | no |
 | tablelayout.split | Split Cells | — | no |
+| tablelayout.width | Table Column Width | — | no |
 | transitions.after | Advance After | — | no |
 | transitions.apply-all | Apply To All | — | no |
 | transitions.duration | Transition Duration | — | no |

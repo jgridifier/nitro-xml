@@ -1032,6 +1032,29 @@ fn retarget_placeholder(shape: &mut Element, ph: &crate::edit::host::Placeholder
 /// Write `a:off` / `a:ext` with [`resolve_xfrm_emu`]. An explicit geometry edit
 /// materializes a missing transform; unrelated edits preserve inherited geometry.
 fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
+    // A table or chart frame keeps its transform as `p:xfrm` with no `p:spPr`: a move, or a table whose rows or
+    // columns were resized, writes its offset and size there (frames take no rotation or flip).
+    if shape.local == "graphicFrame" {
+        let Some(xfrm) = child_mut(shape, "xfrm", ns::P) else {
+            return;
+        };
+        let emu = EMU_PER_PIXEL as f64;
+        let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
+        let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
+        let cx = resolve_xfrm_emu(el.width, el.width_emu, emu);
+        let cy = resolve_xfrm_emu(el.height, el.height_emu, emu);
+        if !(axis_is(xfrm, "off", "x", x)
+            && axis_is(xfrm, "off", "y", y)
+            && axis_is(xfrm, "ext", "cx", cx)
+            && axis_is(xfrm, "ext", "cy", cy))
+        {
+            set_axis(xfrm, "off", "x", x);
+            set_axis(xfrm, "off", "y", y);
+            set_axis(xfrm, "ext", "cx", cx);
+            set_axis(xfrm, "ext", "cy", cy);
+        }
+        return;
+    }
     let Some(sp_pr) = child_mut(shape, "spPr", ns::P) else {
         return;
     };

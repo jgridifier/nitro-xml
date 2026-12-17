@@ -251,9 +251,10 @@ fn solid(color: &str) -> Element {
     super::slide_xml::solid_fill_of(color)
 }
 
-/// Table Design's Shading and Borders (#1427): what an edit set on the cell, written into its `a:tcPr`.
+/// Table Design's Shading and Borders and Table Layout's Cell Margins (#1427): what an edit set on the cell, written
+/// into its `a:tcPr`.
 fn set_borders_and_fill(tc: &mut Element, cell: &TableCellModel) {
-    if cell.fill.is_none() && cell.edges.iter().all(Option::is_none) {
+    if cell.fill.is_none() && cell.edges.iter().all(Option::is_none) && cell.margins.is_none() {
         return;
     }
     if child_ref(tc, "tcPr", ns::A).is_none() {
@@ -267,6 +268,11 @@ fn set_borders_and_fill(tc: &mut Element, cell: &TableCellModel) {
     let Some(pr) = child_mut(tc, "tcPr", ns::A) else {
         return;
     };
+    if let Some(margins) = cell.margins {
+        for (emu, name) in margins.iter().zip(["marL", "marR", "marT", "marB"]) {
+            set_attr(pr, name, &emu.max(&0).to_string());
+        }
+    }
     for (edge, name) in cell.edges.iter().zip(["lnL", "lnR", "lnT", "lnB"]) {
         let Some(edge) = edge else { continue };
         let mut ln = elem(ns::A, name);

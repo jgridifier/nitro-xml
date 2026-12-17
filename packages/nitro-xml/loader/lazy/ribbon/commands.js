@@ -1302,11 +1302,28 @@ const PPTX_TABLE_LAYOUT = [
     ],
   },
   {
+    // Cell Size (#1427): the boxes show the picked cell's row height and column width (`data-ptch` / `data-ptcw`).
+    g: "Cell Size",
+    rows: [
+      [it("tablelayout.height", "sizeHeight", "Height", "Table Row Height: the height of the selected rows", { sz: "cellh" }), it("tablelayout.distribute-rows", "distributeV", "Distribute Rows", "Make the selected rows (all rows with only one picked) the same height", { lbl: 1 })],
+      [it("tablelayout.width", "sizeWidth", "Width", "Table Column Width: the width of the selected columns", { sz: "cellw" }), it("tablelayout.distribute-columns", "distributeH", "Distribute Columns", "Make the selected columns (all columns with only one picked) the same width", { lbl: 1 })],
+    ],
+  },
+  {
     g: "Alignment",
     big: [
       it("tablelayout.anchor-top", "alignTop", "Align Top", "Align the text to the top of the cell", { p: 1 }),
       it("tablelayout.anchor-middle", "alignMiddle", "Center Vertically", "Center the text between the top and bottom of the cell", { p: 1 }),
       it("tablelayout.anchor-bottom", "alignBottom", "Align Bottom", "Align the text to the bottom of the cell", { p: 1 }),
+      {
+        ...menu("moderateMargins", "Cell Margins", [
+          it("tablelayout.margins=normal", "moderateMargins", "Normal", "Cell margins: 0.1\" left and right, 0.05\" top and bottom"),
+          it("tablelayout.margins=none", "narrowMargins", "None", "Cell margins: none"),
+          it("tablelayout.margins=narrow", "narrowMargins", "Narrow", "Cell margins: 0.05\" on every side"),
+          it("tablelayout.margins=wide", "moderateMargins", "Wide", "Cell margins: 0.15\" on every side"),
+        ], "Cell Margins: the space between the cell's border and its text"),
+        tid: "tablelayout.margins",
+      },
     ],
   },
 ];

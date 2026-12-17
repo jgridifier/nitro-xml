@@ -500,6 +500,22 @@ pub fn shape_char_spacing_state(
     seen.map(|v| f64::from(v) / 100.0)
 }
 
+/// The address the Insert Hyperlink dialog starts from (#558): the link the caret or selected text is in while text
+/// is edited (`range`), else the selected shape's own link. One shape only; `None` when there is no link.
+pub fn shape_link_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    range: Option<(usize, usize)>,
+) -> Option<String> {
+    let [id] = ids else {
+        return None;
+    };
+    let s = session.host.slide(slide).ok()?;
+    let el = s.elements.iter().find(|e| e.id == *id)?;
+    crate::edit::range::current_link(el, range)
+}
+
 /// Indexes of the slides hidden from the show (`p:sld/@show="0"`), for the rail's dimming.
 pub fn hidden_slide_indexes(session: &EditSession<PptxHost, EditHistory>) -> Vec<usize> {
     session

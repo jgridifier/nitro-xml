@@ -116,6 +116,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 baseline: xml_runs.get(ri).and_then(|el| run_baseline(el)),
                 spacing: xml_runs.get(ri).and_then(|el| run_spacing(el)),
                 highlight: xml_runs.get(ri).and_then(|el| run_highlight(el)),
+                file_link: xml_runs.get(ri).and_then(|el| run_link_id(el)),
                 typeface: run.typeface.clone(),
                 is_line_break: line_break,
                 field: field.filter(|_| !run.text.is_empty()),
@@ -215,6 +216,17 @@ fn run_highlight(run: &Element) -> Option<String> {
     let clr = child_local(hl, "srgbClr", ns::A)?;
     let val = attr(clr, "val")?;
     (val.len() == 6 && val.bytes().all(|b| b.is_ascii_hexdigit())).then(|| val.to_ascii_uppercase())
+}
+
+/// `a:rPr/a:hlinkClick/@r:id`: the relationship the run links through (resolved to its address by the package).
+fn run_link_id(run: &Element) -> Option<String> {
+    let rpr = child_local(run, "rPr", ns::A)?;
+    let link = child_local(rpr, "hlinkClick", ns::A)?;
+    link.attrs
+        .iter()
+        .find(|a| a.local == "id" && a.ns.as_deref() == Some(ns::R))
+        .map(|a| a.value.clone())
+        .filter(|s| !s.is_empty())
 }
 
 fn paragraph_indent_emu(p_pr: Option<&Element>) -> Option<i64> {

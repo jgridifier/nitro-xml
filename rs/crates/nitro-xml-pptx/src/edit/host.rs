@@ -455,6 +455,9 @@ pub struct EditableElement {
     /// `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_link: Option<String>,
+    /// The shape's own link as read from the file (`p:cNvPr/a:hlinkClick`, resolved), where Insert > Link starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_shape_link: Option<String>,
     /// Picture Format > Adjust: Corrections, Color and Transparency on the picture's `a:blip`. Save rewrites them only
     /// when they differ from `orig_picture_adjust`, as parsed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -584,6 +587,7 @@ impl EditableElement {
             alt_text: None,
             orig_alt_text: None,
             shape_link: None,
+            orig_shape_link: None,
             picture_adjust: None,
             orig_picture_adjust: None,
             hidden: false,
@@ -1023,6 +1027,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         alt_text: el.alt_text.clone(),
         orig_alt_text: el.alt_text.clone(),
         shape_link: None,
+        orig_shape_link: el.shape_link.clone(),
         picture_adjust: el.picture_adjust,
         orig_picture_adjust: el.picture_adjust,
         hidden: el.hidden,

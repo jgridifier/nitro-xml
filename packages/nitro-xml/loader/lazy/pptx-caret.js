@@ -1680,7 +1680,7 @@ export function attach(el) {
     // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
     const ribbon = op === "cmd" && arg === "insert.link" && editable() && el.closest?.(".ox");
     if (ribbon) {
-      void import("./ribbon/spacing-dialog.js").then((d) => d.openSpacingDialog(ribbon, (id) => el.shellAction("cmd", id), null, "link"), (e) => el._emitError(e));
+      void import("./ribbon/spacing-dialog.js").then((d) => d.openSpacingDialog(ribbon, (id) => el.shellAction("cmd", id), null, "link", el._ch), (e) => el._emitError(e));
       return {};
     }
     // Paragraph commands (list level, alignment, bullets, numbering, line spacing) act on the paragraphs the caret or

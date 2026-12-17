@@ -1639,6 +1639,22 @@ impl<'a> Presentation<'a> {
                     .filter(|rel| nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store)
                     .map(|rel| rel.target.clone());
             }
+            // The editor's own copy of the runs, so Insert > Link starts from the link the caret is in.
+            if let Some(editor) = &mut el.editor_text {
+                for seg in &mut editor.segments {
+                    if let Some(id) = seg.file_link.take() {
+                        seg.file_link = self
+                            .package
+                            .rels(owner)
+                            .ok()
+                            .and_then(|rels| rels.get(&id))
+                            .filter(|rel| {
+                                nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store
+                            })
+                            .map(|rel| rel.target.clone());
+                    }
+                }
+            }
             if let Some(paragraphs) = &mut el.text_paint_paragraphs {
                 for run in paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
                     if let Some(id) = run.hyperlink_target.take() {

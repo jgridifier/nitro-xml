@@ -8,8 +8,9 @@ const KINDS = {
   alt: { title: "Alt Text", field: '<label>Describe this object for someone who cannot see it<textarea rows="3" data-testid="alt-text-value"></textarea></label>', id: "format.alt-text=", blank: true },
   // Sections (#1433): Add Section asks for the new section's name, as PowerPoint does; Rename starts from the current name.
   "section-add": { title: "Add Section", field: '<label>Section name<input type="text" maxlength="255" value="Untitled Section" data-testid="section-name" autocomplete="off"></label>', id: "home.section-add=", blank: false },
-  // Insert > Link (#558): a web or mail address for the selected text (a bare `www.` address gets https://).
-  link: { title: "Insert Hyperlink", field: '<label>Address<input type="text" spellcheck="false" autocomplete="off" placeholder="https://" data-testid="link-address"></label>', id: "insert.link=", blank: false },
+  // Insert > Link (#558): a web or mail address for the selected text (a bare `www.` address gets https://). It starts
+  // from the link the caret or the selected shape already has (`data-plink`), so Edit Link reads what is there.
+  link: { title: "Insert Hyperlink", field: '<label>Address<input type="text" spellcheck="false" autocomplete="off" placeholder="https://" data-testid="link-address"></label>', id: "insert.link=", blank: false, start: linkAddress },
   // Home > Columns > More Columns…: how many columns and the space between them, in inches (sent in points).
   columns: {
     title: "Columns",
@@ -23,6 +24,11 @@ const KINDS = {
   },
   section: { title: "Rename Section", field: '<label>Section name<input type="text" maxlength="255" data-testid="section-name" autocomplete="off"></label>', id: "home.section-rename=", blank: false, start: sectionName },
 };
+
+/** The link the caret or the selected shape already has, from the chrome's `data-plink` (blank when none). */
+export function linkAddress(chrome) {
+  return (chrome && chrome.querySelector("[data-plink]")?.dataset.plink) || "";
+}
 
 /** The current slide's section name from the chrome (`data-psections` lists `[name, first, count]`, `data-psec` the index). */
 function sectionName(chrome) {

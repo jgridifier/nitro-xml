@@ -3405,6 +3405,14 @@ impl PptxState {
             &ids,
             self.touched_text_range(),
         );
+        // Insert > Link starts from the link the caret or the selected shape already has (#558).
+        let link = esc(&nitro_xml_pptx::editor::shape_link_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            self.touched_text_range(),
+        )
+        .unwrap_or_default());
         // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
         let hidden_list = hidden
             .iter()
@@ -3685,7 +3693,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{comments}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -4626,6 +4634,34 @@ mod tests {
         let saved = state.save_bytes(&original).expect("save");
         let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
         assert_eq!(again.session.host.slide_size_emu(), (9_144_000, 6_858_000));
+    }
+
+    #[test]
+    fn catches_insert_link_dialog_with_no_current_link_in_the_chrome() {
+        // Catches: the chrome not naming the selected shape's link (`data-plink`), so Insert Hyperlink opens blank
+        // over a linked shape, or a removed link still offered.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.dispatch_chrome("insert.text-box").expect("text box");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-plink="""#));
+        state
+            .dispatch_chrome(r#"insert.link={"url":"https://example.com/c?a=1&b=2"}"#)
+            .expect("link");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-plink="https://example.com/c?a=1&amp;b=2""#),
+            "{html}"
+        );
+        state
+            .dispatch_chrome(r#"insert.link={"remove":true}"#)
+            .expect("remove");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains(r#"data-plink="""#));
     }
 
     #[test]

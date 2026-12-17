@@ -233,6 +233,10 @@ pub struct TextSegmentSnap {
     /// has. A link read from the file is not here; the writer keeps it as authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// The address the opened file links this run to (`a:rPr/a:hlinkClick`, the relationship id until the package
+    /// resolves it), so Insert > Link starts from it. Read only: the writer keeps the file's link and writes `link`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_link: Option<String>,
     /// Clear All Formatting ran on this run: the writer drops its direct `a:rPr` formatting (all but `lang`, `dirty`
     /// and `err`) before writing the style above. Not part of the file; omitted when unset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

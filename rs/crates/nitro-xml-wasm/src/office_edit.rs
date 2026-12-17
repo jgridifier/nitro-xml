@@ -970,6 +970,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_wordart_from_the_ribbon_not_painted_on_the_live_slide() {
+        // Catches: Insert > WordArt, WordArt Styles, Text Outline or Text Effects > Shadow from the ribbon
+        // (`insert.wordart=<style>`, `format.text-outline=<colour>` and the rest) not reaching the engine, or the live
+        // slide showing plain text until the deck is saved and reopened (#1434).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.wordart=accent1-shadow")
+            .expect("wordart");
+        h.shell_action("cmd", "format.text-outline=C00000")
+            .expect("text outline");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the WordArt is painted");
+        assert!(el.text_stroke_width_px.is_some(), "no text outline painted");
+        assert!(el.text_shadow.is_some(), "no text shadow painted");
+        h.shell_action("cmd", "format.text-shadow=none")
+            .expect("text shadow");
+        h.shell_action("cmd", "format.wordart-style=white-outline-accent1")
+            .expect("wordart style");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the WordArt is painted");
+        assert!(
+            el.text_stroke_width_px.is_some(),
+            "the style's outline is not painted"
+        );
+    }
+
+    #[test]
     fn catches_picture_fill_or_picture_background_not_painted_on_the_live_slide() {
         // Catches: Shape Fill > Picture or Format Background's Picture fill reaching the engine but the live slide
         // showing no image until the deck is saved and reopened (the image part missing from the painted package), or a

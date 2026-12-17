@@ -1497,6 +1497,45 @@ const SHADOW_PRESETS = [
     ["bottom-right", "Bottom Right"],
   ].map(([v, l]) => [`inner-${v}`, `Inside: ${l}`, "inner"]),
 ].map(([v, l, grp]) => it(`format.shadow=${v}`, "shadow", l, `Shadow: ${l}`, grp ? { grp } : {}));
+/**
+ * WordArt (#1434): the engine's ten styles (nitro_xml_pptx::edit::effects::WORDART_STYLES), each a text fill, outline
+ * and shadow in theme colours. `wa` is the swatch with the Office theme: fill, outline (or ""), shadow.
+ */
+const WORDART = [
+  ["text1-shadow", "Fill: Black, Text color 1; Shadow", ["#000000", "", 1]],
+  ["accent1-shadow", "Fill: Blue, Accent color 1; Shadow", ["#4472C4", "", 1]],
+  ["accent2-shadow", "Fill: Orange, Accent color 2; Shadow", ["#ED7D31", "", 1]],
+  ["accent4-shadow", "Fill: Gold, Accent color 4; Shadow", ["#FFC000", "", 1]],
+  ["white-outline-accent1", "Fill: White; Outline: Blue, Accent color 1", ["#FFFFFF", "#4472C4", 0]],
+  ["white-outline-accent2-shadow", "Fill: White; Outline: Orange, Accent color 2; Shadow", ["#FFFFFF", "#ED7D31", 1]],
+  ["accent1-outline-white", "Fill: Blue, Accent color 1; Outline: White", ["#4472C4", "#FFFFFF", 1]],
+  ["accent6-outline-dark", "Fill: Green, Accent color 6; Outline: Dark Green", ["#70AD47", "#385723", 0]],
+  ["gray-inner-shadow", "Fill: Gray, Background color 2; Inner Shadow", ["#AEABAB", "", 0]],
+  ["white-outline-text1", "Fill: White; Outline: Black, Text color 1", ["#FFFFFF", "#000000", 0]],
+];
+const wordartItems = (cmd, how) => WORDART.map(([v, l, wa]) => it(`${cmd}=${v}`, "wordart", l, `${how}: ${l}`, { wa }));
+/** Insert > Text > WordArt: a pick adds a text box in that style on the slide, selected with its text ready to replace. */
+const WORDART_INSERT = { ...menu("wordart", "WordArt", wordartItems("insert.wordart", "Insert WordArt"), "WordArt: add decorative text"), tid: "insert-wordart" };
+/** Text Effects > Shadow: the shape shadow presets, put on the letters (`a:effectLst` in each run). */
+const TEXT_SHADOW_PRESETS = SHADOW_PRESETS.map((m) => ({ ...m, c: m.c.replace("format.shadow=", "format.text-shadow="), t: `Text ${m.t}` }));
+const TEXT_OUTLINE_WEIGHTS = OUTLINE_WEIGHTS.map((m) => ({ ...m, c: m.c.replace("home.shape-outline=", "format.text-outline=") }));
+/** Shape Format > WordArt Styles (#1434): Quick Styles, Text Fill, Text Outline and Text Effects > Shadow on the selected text. */
+const WORDART_GROUP = {
+  g: "WordArt Styles",
+  big: [{ ...menu("wordart", "Quick Styles", wordartItems("format.wordart-style", "WordArt style"), "Quick Styles: text fill, outline and shadow in theme colours"), tid: "format-wordart-styles" }],
+  rows: [
+    // The same command as Font Color, so the test ids say which tab's button it is.
+    colorSplit("home.font-color", "textFill", "Text Fill", "font", { lbl: 1, tid: "format-text-fill" }).map((b, n) => (n ? { ...b, tid: "format-text-fill-options" } : b)),
+    colorSplit("format.text-outline", "textOutline", "Text Outline", "textOutline", { lbl: 1 }, TEXT_OUTLINE_WEIGHTS),
+    [
+      {
+        ...menu("textEffects", "Text Effects", [{ ...menu("shadow", "Shadow", TEXT_SHADOW_PRESETS, "Text shadow"), tid: "format-text-shadow" }], "Text Effects: shadow"),
+        tid: "format-text-effects",
+        lbl: 1,
+      },
+    ],
+  ],
+};
 const SHAPE_STYLES_GROUP = {
   g: "Shape Styles",
   big: [{ ...menu("shapeStyle", "Shape Styles", SHAPE_STYLES, "Shape Styles: fill, outline, text colour and shadow in theme colours"), tid: "format-shape-styles" }],
@@ -1524,6 +1563,7 @@ const PPTX_SHAPE_FORMAT = [
     big: [{ ...menu("shape", "Change Shape", [], "Change Shape: give the selected shapes another shape, keeping their text and formatting"), c: "format.change-shape", shg: 1, chg: 1, tid: "change-shape" }],
   },
   SHAPE_STYLES_GROUP,
+  WORDART_GROUP,
   {
     g: "Arrange",
     big: [
@@ -1672,6 +1712,7 @@ export function tabsFor(format, unit, edit) {
                 big: [
                   { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
                   { c: "insert.header-footer", dlg: "headerfooter", i: "headerFooter", l: "Header & Footer", t: "Header & Footer: date, slide number and footer on this slide or all slides" },
+                  WORDART_INSERT,
                 ],
               },
               SYMBOLS,

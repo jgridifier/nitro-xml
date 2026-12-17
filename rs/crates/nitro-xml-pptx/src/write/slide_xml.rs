@@ -721,6 +721,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_paragraph_spaces(shape, el)?;
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
+    apply_text_effects(shape, el);
     apply_body_props(shape, el)?;
     apply_crop(shape, el);
     apply_shape_geometry(shape, el);
@@ -1479,24 +1480,7 @@ fn apply_shadow(shape: &mut Element, name: &str) {
     let Some(p) = preset else {
         return;
     };
-    let mut shdw = elem(ns::A, if p.outer { "outerShdw" } else { "innerShdw" });
-    set_attr(&mut shdw, "blurRad", &p.blur.to_string());
-    set_attr(&mut shdw, "dist", &p.dist.to_string());
-    set_attr(&mut shdw, "dir", &p.dir.to_string());
-    if p.outer {
-        if p.size != 100000 {
-            set_attr(&mut shdw, "sx", &p.size.to_string());
-            set_attr(&mut shdw, "sy", &p.size.to_string());
-        }
-        set_attr(&mut shdw, "algn", p.algn);
-        set_attr(&mut shdw, "rotWithShape", "0");
-    }
-    let mut clr = elem(ns::A, "prstClr");
-    set_attr(&mut clr, "val", "black");
-    let mut alpha = elem(ns::A, "alpha");
-    set_attr(&mut alpha, "val", &p.alpha.to_string());
-    clr.children.push(Node::Element(alpha));
-    shdw.children.push(Node::Element(clr));
+    let shdw = shadow_element(p);
     // CT_EffectList order: blur, fillOverlay, glow, innerShdw, outerShdw, prstShdw, reflection, softEdge.
     let rank = |local: &str| match local {
         "blur" => 0,
@@ -1516,6 +1500,101 @@ fn apply_shadow(shape: &mut Element, name: &str) {
         .position(|c| matches!(c, Node::Element(e) if rank(&e.local) > mine))
         .unwrap_or(lst.children.len());
     lst.children.insert(at, Node::Element(shdw));
+}
+
+/// The `a:outerShdw` / `a:innerShdw` of a Shadow preset, in black at the preset's transparency.
+fn shadow_element(p: &crate::edit::effects::ShadowPreset) -> Element {
+    let mut shdw = elem(ns::A, if p.outer { "outerShdw" } else { "innerShdw" });
+    set_attr(&mut shdw, "blurRad", &p.blur.to_string());
+    set_attr(&mut shdw, "dist", &p.dist.to_string());
+    set_attr(&mut shdw, "dir", &p.dir.to_string());
+    if p.outer {
+        if p.size != 100000 {
+            set_attr(&mut shdw, "sx", &p.size.to_string());
+            set_attr(&mut shdw, "sy", &p.size.to_string());
+        }
+        set_attr(&mut shdw, "algn", p.algn);
+        set_attr(&mut shdw, "rotWithShape", "0");
+    }
+    let mut clr = elem(ns::A, "prstClr");
+    set_attr(&mut clr, "val", "black");
+    let mut alpha = elem(ns::A, "alpha");
+    set_attr(&mut alpha, "val", &p.alpha.to_string());
+    clr.children.push(Node::Element(alpha));
+    shdw.children.push(Node::Element(clr));
+    shdw
+}
+
+/// WordArt Styles (#1434): the text outline (`a:ln` first in `a:rPr`) and text shadow (`a:effectLst` after the fill) on
+/// every run, field and paragraph end of the shape's text, so text typed later takes them too.
+fn apply_text_effects(shape: &mut Element, el: &EditableElement) {
+    if el.text_outline.is_none() && el.text_shadow.is_none() {
+        return;
+    }
+    let Some(body) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let outline = el.text_outline.as_deref().map(|o| {
+        let mut ln = elem(ns::A, "ln");
+        match o.split_once(':') {
+            Some((w, colour)) if o != "none" => {
+                set_attr(&mut ln, "w", w);
+                ln.children.push(Node::Element(solid_fill_of(colour)));
+            }
+            _ => ln.children.push(Node::Element(elem(ns::A, "noFill"))),
+        }
+        ln
+    });
+    let shadow = el.text_shadow.as_deref().map(|name| {
+        let mut lst = elem(ns::A, "effectLst");
+        if let Some(p) = crate::edit::effects::shadow_preset(name) {
+            lst.children.push(Node::Element(shadow_element(p)));
+        }
+        lst
+    });
+    for para in body.children.iter_mut() {
+        let Node::Element(para) = para else { continue };
+        if para.local != "p" || para.ns.as_deref() != Some(ns::A) {
+            continue;
+        }
+        for child in para.children.iter_mut() {
+            let Node::Element(run) = child else { continue };
+            if run.ns.as_deref() != Some(ns::A) {
+                continue;
+            }
+            let props = match run.local.as_str() {
+                "r" | "fld" => {
+                    if child_index(run, "rPr", ns::A).is_none() {
+                        let mut rpr = elem(ns::A, "rPr");
+                        set_attr(&mut rpr, "lang", "en-US");
+                        set_attr(&mut rpr, "dirty", "0");
+                        run.children.insert(0, Node::Element(rpr));
+                    }
+                    child_mut(run, "rPr", ns::A)
+                }
+                "endParaRPr" => Some(run),
+                _ => None,
+            };
+            let Some(rpr) = props else { continue };
+            if let Some(ln) = &outline {
+                remove_children(rpr, ns::A, &["ln"]);
+                rpr.children.insert(0, Node::Element(ln.clone()));
+            }
+            if let Some(lst) = &shadow {
+                remove_children(rpr, ns::A, &["effectLst", "effectDag"]);
+                // CT_TextCharacterProperties: ln, a fill, then the effects.
+                let at = rpr
+                    .children
+                    .iter()
+                    .position(|c| {
+                        matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A)
+                            && !matches!(e.local.as_str(), "ln" | "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill"))
+                    })
+                    .unwrap_or(rpr.children.len());
+                rpr.children.insert(at, Node::Element(lst.clone()));
+            }
+        }
+    }
 }
 
 /// `a:srgbClr` for a plain hex colour, or `a:schemeClr` with its `a:lumMod` / `a:lumOff` children for a theme colour

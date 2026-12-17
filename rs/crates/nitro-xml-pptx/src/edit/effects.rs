@@ -169,3 +169,93 @@ pub fn gradient_stops(dark: bool) -> [(i64, &'static str, i64, i64); 3] {
         ]
     }
 }
+
+/// One WordArt style (#1434): the text's fill, an optional outline (colour, width in EMU) and an optional shadow preset.
+/// Colours use the `edit::color` encoding, so a theme colour is saved as `a:schemeClr`.
+#[derive(Debug, Clone, Copy)]
+pub struct WordArtStyle {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub fill: &'static str,
+    pub outline: Option<(&'static str, u32)>,
+    pub shadow: Option<&'static str>,
+}
+
+/// Insert > WordArt and Shape Format > WordArt Styles.
+pub const WORDART_STYLES: &[WordArtStyle] = &[
+    WordArtStyle {
+        name: "text1-shadow",
+        label: "Fill: Black, Text color 1; Shadow",
+        fill: "scheme:tx1",
+        outline: None,
+        shadow: Some("outer-bottom-right"),
+    },
+    WordArtStyle {
+        name: "accent1-shadow",
+        label: "Fill: Blue, Accent color 1; Shadow",
+        fill: "scheme:accent1",
+        outline: None,
+        shadow: Some("outer-bottom-right"),
+    },
+    WordArtStyle {
+        name: "accent2-shadow",
+        label: "Fill: Orange, Accent color 2; Shadow",
+        fill: "scheme:accent2",
+        outline: None,
+        shadow: Some("outer-bottom-right"),
+    },
+    WordArtStyle {
+        name: "accent4-shadow",
+        label: "Fill: Gold, Accent color 4; Shadow",
+        fill: "scheme:accent4",
+        outline: None,
+        shadow: Some("outer-bottom-right"),
+    },
+    WordArtStyle {
+        name: "white-outline-accent1",
+        label: "Fill: White; Outline: Blue, Accent color 1",
+        fill: "scheme:bg1",
+        outline: Some(("scheme:accent1", 12_700)),
+        shadow: None,
+    },
+    WordArtStyle {
+        name: "white-outline-accent2-shadow",
+        label: "Fill: White; Outline: Orange, Accent color 2; Shadow",
+        fill: "scheme:bg1",
+        outline: Some(("scheme:accent2", 12_700)),
+        shadow: Some("outer-bottom-right"),
+    },
+    WordArtStyle {
+        name: "accent1-outline-white",
+        label: "Fill: Blue, Accent color 1; Outline: White",
+        fill: "scheme:accent1",
+        outline: Some(("scheme:bg1", 12_700)),
+        shadow: Some("outer-center"),
+    },
+    WordArtStyle {
+        name: "accent6-outline-dark",
+        label: "Fill: Green, Accent color 6; Outline: Dark Green",
+        fill: "scheme:accent6",
+        outline: Some(("scheme:accent6;lumMod=50000", 9_525)),
+        shadow: None,
+    },
+    WordArtStyle {
+        name: "gray-inner-shadow",
+        label: "Fill: Gray, Background color 2; Inner Shadow",
+        fill: "scheme:bg2;lumMod=75000",
+        outline: None,
+        shadow: Some("inner-top-left"),
+    },
+    WordArtStyle {
+        name: "white-outline-text1",
+        label: "Fill: White; Outline: Black, Text color 1",
+        fill: "scheme:bg1",
+        outline: Some(("scheme:tx1", 9_525)),
+        shadow: None,
+    },
+];
+
+/// A WordArt style by name.
+pub fn wordart_style(name: &str) -> Option<&'static WordArtStyle> {
+    WORDART_STYLES.iter().find(|s| s.name == name)
+}

@@ -140,6 +140,7 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
         "home.shape-outline",
         "home.shape-dash",
         "tabledesign.shading",
+        "format.text-outline",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -299,6 +300,9 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.transparency",
         "format.shape-style",
         "format.gradient",
+        "format.text-shadow",
+        "format.wordart-style",
+        "insert.wordart",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -2628,6 +2632,21 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "format.text-outline",
+                label: "Text Outline",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.text-shadow",
+                label: "Text Shadow",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "format.wordart-style",
+                label: "WordArt Styles",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "home.shape-dash",
                 label: "Dashed Outline",
                 enabled: true,
@@ -2645,6 +2664,11 @@ impl PptxState {
             RibbonItem {
                 id: "insert.text-box",
                 label: "Text Box",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.wordart",
+                label: "WordArt",
                 enabled: true,
             },
             RibbonItem {

@@ -174,6 +174,11 @@ describe("Office ribbon manifests", () => {
       "format.transparency",
       "format.gradient",
       "format.picture-fill",
+      // Insert > WordArt and Shape Format > WordArt Styles, Text Outline, Text Effects > Shadow (#1434).
+      "insert.wordart",
+      "format.wordart-style",
+      "format.text-outline",
+      "format.text-shadow",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

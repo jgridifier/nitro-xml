@@ -345,6 +345,14 @@ pub struct EditableElement {
     /// which also turns off a shadow the shape's style gives it). `None` keeps what the file has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
+    /// WordArt Styles > Text Outline (#1434): `none` (no outline) or `<width EMU>:<colour>` on every run of the text.
+    /// `None` keeps what the file has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_outline: Option<String>,
+    /// WordArt Styles > Text Effects > Shadow (#1434): a [`super::effects::SHADOW_PRESETS`] name or `none`, on every run
+    /// of the text. `None` keeps what the file has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_shadow: Option<String>,
     /// Shape Fill > Gradient (#1285): a [`super::effects::GRADIENT_PRESETS`] name, made from the shape's fill colour, or
     /// `none` (No Gradient: a solid fill of the gradient's colour). `None` keeps what the file has; a new fill clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,6 +532,8 @@ impl EditableElement {
             stroke_dash: None,
             fill_transparency: None,
             shadow: None,
+            text_outline: None,
+            text_shadow: None,
             fill_gradient: None,
             head_end: None,
             tail_end: None,
@@ -940,6 +950,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_dash: None,
         fill_transparency: None,
         shadow: None,
+        text_outline: None,
+        text_shadow: None,
         fill_gradient: None,
         head_end: None,
         tail_end: None,
@@ -1987,6 +1999,38 @@ impl PptxHost {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
         slide.elements[idx].patch_fill(color, mode);
+        self.touch(slide_index)
+    }
+
+    /// WordArt Styles (#1434): set the text outline (`Some("none")` or `Some("<emu>:<colour>")`) and the text shadow (a
+    /// shadow preset or `none`) of a shape's text; `None` leaves each as it is.
+    pub fn set_text_effects(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        outline: Option<String>,
+        shadow: Option<String>,
+    ) -> Result<(), String> {
+        if let Some(name) = shadow.as_deref() {
+            if name != "none" && super::effects::shadow_preset(name).is_none() {
+                return Err(format!("text shadow: unknown preset {name}"));
+            }
+        }
+        let slide = self.slide_mut(slide_index)?;
+        let el = slide
+            .elements
+            .iter_mut()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        if !matches!(el.type_.as_str(), "shape" | "text") {
+            return Err(format!("text effects: {element_id} has no text"));
+        }
+        if outline.is_some() {
+            el.text_outline = outline;
+        }
+        if shadow.is_some() {
+            el.text_shadow = shadow;
+        }
         self.touch(slide_index)
     }
 

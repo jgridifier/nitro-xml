@@ -176,6 +176,11 @@ export const ICONS = {
   // Insert > Video and Audio (#1434): a film frame with a play mark; a speaker.
   video: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path class="a" d="M10 9v6l5-3z"/>',
   audio: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path class="a" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/>',
+  // Insert > WordArt and Shape Format > WordArt Styles (#1434): an outlined A; its fill, outline and effects.
+  wordart: '<path d="M5 20L12 4l7 16"/><path class="a" d="M8 14h8"/>',
+  textFill: '<path d="M7 16L12 4l5 12M8.7 12h6.6"/><path class="a" d="M4 20h16"/>',
+  textOutline: '<path class="a" d="M7 16L12 4l5 12M8.7 12h6.6"/><path d="M4 20h16"/>',
+  textEffects: '<path d="M6 17L11 5l5 12M7.7 13h6.6"/><path class="a" d="M13 20l5-12 2 5"/>',
   // Insert > Symbol: an omega.
   shadow: '<rect x="3" y="3" width="13" height="13" rx="1.5"/><path class="a" d="M19 8v11H8"/>',
   shapeStyle: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M7 12h10"/>',

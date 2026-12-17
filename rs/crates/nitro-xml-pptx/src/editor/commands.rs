@@ -599,6 +599,9 @@ const SHAPE_OUTLINE_PX: f64 = 1.5;
 
 /// Shape Effects > Shadow, Shape Fill > Transparency and Shape Styles (#1285): planned shape by shape, one undo step.
 const EFFECT_COMMANDS: &[&str] = &[
+    "format.text-outline",
+    "format.text-shadow",
+    "format.wordart-style",
     "format.shadow",
     "format.transparency",
     "format.shape-style",
@@ -698,6 +701,87 @@ fn effect_value(id: &str, args: &Value, key: &str) -> Result<String, EditError> 
         })
 }
 
+/// A WordArt style by name, or the refusal that lists them.
+fn wordart_of(
+    id: &str,
+    name: &str,
+) -> Result<&'static crate::edit::effects::WordArtStyle, EditError> {
+    crate::edit::effects::wordart_style(name).ok_or_else(|| {
+        EditError::refused(
+            "wordart_unknown",
+            format!(
+                "{id}: no WordArt style called {name} (one of {})",
+                crate::edit::effects::WORDART_STYLES
+                    .iter()
+                    .map(|s| s.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+    })
+}
+
+/// A WordArt style's outline as the element's `text_outline` value.
+fn wordart_outline(style: &crate::edit::effects::WordArtStyle) -> String {
+    style
+        .outline
+        .map_or_else(|| "none".to_owned(), |(c, w)| format!("{w}:{c}"))
+}
+
+/// An encoded colour as a colour command's arguments (`color`, or `scheme` with `lumMod` / `lumOff`).
+fn color_args_of(encoded: &str) -> Value {
+    match color::scheme_parts(encoded) {
+        Some((name, lum_mod, lum_off)) => {
+            let mut v = json!({ "scheme": name });
+            if let Some(m) = lum_mod {
+                v["lumMod"] = json!(m);
+            }
+            if let Some(o) = lum_off {
+                v["lumOff"] = json!(o);
+            }
+            v
+        }
+        None => json!({ "color": encoded }),
+    }
+}
+
+/// WordArt Styles > Text Outline: `none`, or a colour with an optional `weight` in points (default 3/4 pt), as the
+/// element's `text_outline` value (`<width EMU>:<colour>`). A weight alone (the Weight submenu) keeps the outline's
+/// colour, or outlines in the text colour 1 where there is none yet.
+fn text_outline_of(id: &str, args: &Value, current: Option<&str>) -> Result<String, EditError> {
+    let parsed = color::parse(id, args, color::SHAPE_OUTLINE)?.ok_or_else(|| {
+        EditError::refused(
+            "text_outline_args",
+            format!("{id}: give a colour (color or scheme) or none, and optionally a weight"),
+        )
+    })?;
+    match parsed.paint {
+        Some(color::Paint::None) => Ok("none".to_owned()),
+        Some(color::Paint::Color(c)) => {
+            // The weight is in CSS px here (1 pt = 4/3 px); 9525 EMU = 3/4 pt.
+            let emu = parsed
+                .weight_px
+                .map_or(9_525, |px| (px * 9_525.0).round().max(1.0) as u32);
+            Ok(format!("{emu}:{c}"))
+        }
+        None => match parsed.weight_px {
+            Some(px) => {
+                let colour = current
+                    .and_then(|c| c.split_once(':'))
+                    .map_or("scheme:tx1", |(_, c)| c);
+                Ok(format!(
+                    "{}:{colour}",
+                    (px * 9_525.0).round().max(1.0) as u32
+                ))
+            }
+            None => Err(EditError::refused(
+                "text_outline_args",
+                format!("{id}: give a colour (color or scheme) or none"),
+            )),
+        },
+    }
+}
+
 /// The commands that act on the selected shapes. With nothing selected they are refused (never aimed at the slide's
 /// first shape), and the ribbon disables them.
 pub const SELECTION_COMMANDS: &[&str] = &[
@@ -731,6 +815,9 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "home.shape-fill",
     "home.shape-outline",
     "home.shape-dash",
+    "format.text-outline",
+    "format.text-shadow",
+    "format.wordart-style",
     "format.shadow",
     "format.transparency",
     "format.shape-style",
@@ -1094,6 +1181,7 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "format.gradient"
         | "format.picture-fill" => Needs::Fill,
         "format.shadow" => Needs::Shadow,
+        "format.text-outline" | "format.text-shadow" | "format.wordart-style" => Needs::Text,
         "home.shape-outline" | "home.shape-dash" => {
             let accepts = if id == "home.shape-dash" {
                 color::SHAPE_DASH
@@ -1280,6 +1368,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     // Shape Effects > Shadow, Shape Fill > Transparency and the Shape Styles gallery (#1285): every selected shape
     // that can take them, one undo step.
     pptx_cmd!("format.shadow", "Shadow", None, true),
+    pptx_cmd!("format.text-outline", "Text Outline", None, true),
+    pptx_cmd!("format.text-shadow", "Text Shadow", None, true),
+    pptx_cmd!("format.wordart-style", "WordArt Styles", None, true),
+    pptx_cmd!("insert.wordart", "WordArt", None, true),
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("format.gradient", "Gradient Fill", None, true),
@@ -2457,6 +2549,78 @@ impl PptxCommandSurface {
                 selection.select(std::iter::once(id));
                 Ok(())
             }
+            "insert.wordart" => {
+                let name = match args.get("style").or_else(|| args.get("value")) {
+                    None | Some(Value::Null) => {
+                        crate::edit::effects::WORDART_STYLES[0].name.to_owned()
+                    }
+                    Some(Value::String(n)) => n.clone(),
+                    Some(other) => {
+                        return Err(EditError::refused(
+                            "wordart_unknown",
+                            format!("{id}: `style` names a WordArt style, not {other}"),
+                        ))
+                    }
+                };
+                let style = wordart_of(id, &name)?;
+                let slide = selection.slide_index;
+                let (x, y, width, height) = placement(args, (120.0, 160.0, 720.0, 110.0));
+                let id_new = unused_id(session, slide, "wordart");
+                let text = args
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Your text here")
+                    .to_owned();
+                let fill = style.fill;
+                let outline = wordart_outline(style);
+                let shadow = style.shadow.unwrap_or("none").to_owned();
+                session.run(
+                    "insert.wordart",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        let other = |e: String| EditError::Other { message: e };
+                        host.add_text_box(slide, &id_new, x, y, width, height)
+                            .map_err(other)?;
+                        host.set_shape_text(slide, Some(&id_new), None, &text)
+                            .map_err(other)?;
+                        host.set_text_style(
+                            slide,
+                            Some(&id_new),
+                            None,
+                            crate::edit::host::TextStylePatch {
+                                // 54 pt, as PowerPoint inserts WordArt (the model counts CSS px).
+                                font_size: Some(72.0),
+                                color: Some(fill),
+                                ..Default::default()
+                            },
+                        )
+                        .map_err(other)?;
+                        host.set_text_effects(
+                            slide,
+                            &id_new,
+                            Some(outline.clone()),
+                            Some(shadow.clone()),
+                        )
+                        .map_err(other)?;
+                        // The size goes on the run too: a new box's run takes its size from the segment.
+                        if let Some(el) = host
+                            .slide_mut(slide)
+                            .map_err(other)?
+                            .elements
+                            .iter_mut()
+                            .find(|e| e.id == id_new)
+                        {
+                            for seg in &mut el.text_segments {
+                                seg.font_size = Some(72.0);
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                selection.select(std::iter::once(id_new));
+                Ok(())
+            }
             "insert.table" => {
                 let slide = selection.slide_index;
                 let n = session
@@ -3590,6 +3754,45 @@ impl PptxCommandSurface {
                     patch["fillTransparency"] = json!(pct.round() as u64);
                     ops.push(("setShapeEffects", patch));
                 }
+            }
+            "format.text-outline" => {
+                for el in &els {
+                    let outline = text_outline_of(id, args, el.text_outline.as_deref())?;
+                    let mut patch = at(el);
+                    patch["textOutline"] = json!(outline);
+                    ops.push(("setTextEffects", patch));
+                }
+            }
+            "format.text-shadow" => {
+                let name = effect_value(id, args, "preset")?;
+                if name != "none" && crate::edit::effects::shadow_preset(&name).is_none() {
+                    return Err(EditError::refused(
+                        "shadow_unknown",
+                        format!("{id}: no shadow called {name}"),
+                    ));
+                }
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["textShadow"] = json!(name);
+                    ops.push(("setTextEffects", patch));
+                }
+            }
+            "format.wordart-style" => {
+                let name = effect_value(id, args, "style")?;
+                let style = wordart_of(id, &name)?;
+                for el in &els {
+                    let mut patch = at(el);
+                    patch["textOutline"] = json!(wordart_outline(style));
+                    patch["textShadow"] = json!(style.shadow.unwrap_or("none"));
+                    ops.push(("setTextEffects", patch));
+                }
+                ops.extend(Self::plan_each(
+                    "home.font-color",
+                    &color_args_of(style.fill),
+                    targets,
+                    slide,
+                    session,
+                )?);
             }
             "format.shape-style" => {
                 let raw = effect_value(id, args, "style")?;
@@ -6338,6 +6541,7 @@ fn kind_for_op(id: &str) -> ChangeKind {
     match id {
         "setShapeFill"
         | "setShapeEffects"
+        | "setTextEffects"
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeRangeStyle"

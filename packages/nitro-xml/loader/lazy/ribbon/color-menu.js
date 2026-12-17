@@ -64,7 +64,7 @@ export const HIGHLIGHTS = [
   ["000000", "Black"],
 ];
 /** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1, the highlighter is yellow, table Shading starts from Accent 1 like Shape Fill. */
-const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00", shading: "scheme:accent1" };
+const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00", shading: "scheme:accent1", textOutline: "scheme:tx1" };
 
 const NAMES = [
   ["Black", "000000"], ["Dark Gray", "404040"], ["Gray", "808080"], ["Light Gray", "BFBFBF"], ["White", "FFFFFF"],
@@ -137,6 +137,7 @@ export function swatchHex(value, base) {
 const SUBMENUS = {
   outline: [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"], ["arrows", "Arrows", "color-arrows"]],
   fill: [["gradient", "Gradient", "color-gradient"], ["transparency", "Transparency", "color-transparency"]],
+  textOutline: [["weight", "Weight", "color-text-weight"]],
 };
 const DASH_ARRAYS = { solid: "", sysDot: "2 2", sysDash: "4 2", dash: "8 3", dashDot: "8 3 2 3", lgDash: "12 3", lgDashDot: "12 3 2 3", lgDashDotDot: "12 3 2 3 2 3" };
 const preview = (w, dash) =>
@@ -148,6 +149,8 @@ const KIND = {
   outline: { cmd: "home.shape-outline", label: "Shape Outline", none: ["No Outline", "color-no-outline"] },
   highlight: { cmd: "home.highlight", label: "Text Highlight Color", none: ["No Highlight", "color-no-highlight"], palette: HIGHLIGHTS },
   shading: { cmd: "tabledesign.shading", label: "Shading", none: ["No Fill", "color-no-shading"] },
+  // Shape Format > WordArt Styles > Text Outline (#1434): the outline round the letters, not the shape's.
+  textOutline: { cmd: "format.text-outline", label: "Text Outline", none: ["No Outline", "color-no-text-outline"] },
 };
 
 /**

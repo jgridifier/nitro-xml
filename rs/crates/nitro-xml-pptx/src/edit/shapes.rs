@@ -1366,6 +1366,18 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         }),
     );
     registry.register(
+        Command::stub("setTextEffects", "setTextEffects").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let id = arg_id(args)
+                .ok_or_else(|| map_err("setTextEffects needs an elementId".to_owned()))?;
+            let text = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+            h.set_text_effects(slide, id, text("textOutline"), text("textShadow"))
+                .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Format, "setTextEffects"))
+        }),
+    );
+    registry.register(
         Command::stub("setShapeLine", "setShapeLine").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;

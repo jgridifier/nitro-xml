@@ -167,7 +167,7 @@ try {
 		['Images', ['Pictures']],
 		['Illustrations', ['Shapes', 'Icons', 'Chart']],
 		['Comments', ['Comment']],
-		['Text', ['Text Box', 'Header & Footer']],
+		['Text', ['Text Box', 'Header & Footer', 'WordArt']],
 		['Symbols', ['Symbol']],
 		['Media', ['Video', 'Audio']],
 	]);

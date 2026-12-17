@@ -55,9 +55,12 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | format.shadow | Shadow | — | no |
 | format.shape-style | Shape Styles | — | no |
 | format.text-margins | Text Box Margins | — | no |
+| format.text-outline | Text Outline | — | no |
+| format.text-shadow | Text Shadow | — | no |
 | format.transparency | Fill Transparency | — | no |
 | format.width | Shape Width | — | no |
 | format.width-step | Step Shape Width | — | no |
+| format.wordart-style | WordArt Styles | — | no |
 | format.wrap-text | Wrap Text in Shape | — | no |
 | home.align-center | Center | — | no |
 | home.align-justify | Justify | — | no |
@@ -135,6 +138,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.slide | New Slide | — | no |
 | insert.table | Table | — | no |
 | insert.text-box | Text Box | — | no |
+| insert.wordart | WordArt | — | no |
 | picture.change | Change Picture | — | no |
 | picture.crop | Crop | — | no |
 | picture.crop-aspect | Crop to Aspect Ratio | — | no |

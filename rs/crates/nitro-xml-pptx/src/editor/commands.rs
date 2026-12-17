@@ -3526,12 +3526,15 @@ impl PptxCommandSurface {
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        match layout {
+                        let added = match layout {
                             Some(layout) => host.add_slide_with_layout(Some(at), layout),
                             None => host.add_slide(Some(at)),
                         }
-                        .map(|_| ())
-                        .map_err(|e| EditError::Other { message: e })
+                        .map_err(|e| EditError::Other { message: e })?;
+                        // The new slide shows the date, slide number and footer the deck shows.
+                        host.follow_header_footer(added)
+                            .map(|_| ())
+                            .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 let last = (session.host.slides.len() as u32).saturating_sub(1);

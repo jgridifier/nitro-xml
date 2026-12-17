@@ -160,6 +160,11 @@ impl IncrView {
             self.miss = Some("slide size changed");
             return Ok(None);
         }
+        if host.theme_variant.is_some() {
+            // Variants rewrite the theme every slide draws with: only the full refresh rebuilds that.
+            self.miss = Some("theme colours or fonts changed");
+            return Ok(None);
+        }
         if host.structure_dirty
             || self.base_structure
             || self.shadow.len() != n

@@ -322,7 +322,8 @@ fn paragraph_args(id: &str) -> Option<(&'static str, Value)> {
 /// `<id>=<json object>` from a dialog: the object is the command's args. The Header & Footer dialog (#1428) sends
 /// `insert.header-footer` (`date`, `dateText`, `footer`, `slideNumber`, `applyTo`, `notOnTitle`); Format Background
 /// (#1429) sends `design.background` (`color`, `reset`, `hideGraphics`, `applyTo`); Slide Size (#1429) sends
-/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`). Text that is not an object goes to
+/// `design.slide-size` (`size` or `width`/`height`/`unit`, `scale`); Variants sends `design.colors` /
+/// `design.fonts` (`scheme`, or custom `colors` / `heading` + `body`). Text that is not an object goes to
 /// the engine as `value`, which refuses it.
 fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
     let (base, value) = id.split_once('=')?;
@@ -330,6 +331,8 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
         "insert.header-footer",
         "design.background",
         "design.slide-size",
+        "design.colors",
+        "design.fonts",
         "transitions.set",
     ]
     .into_iter()
@@ -2848,6 +2851,16 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "design.colors",
+                label: "Colors",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "design.fonts",
+                label: "Fonts",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "format.change-shape",
                 label: "Change Shape",
                 enabled: true,
@@ -3158,6 +3171,15 @@ impl PptxState {
                 |emu: i64| ((emu as f64 / 914_400.0 * 1000.0).round() / 1000.0).to_string();
             format!(" data-pssw=\"{}\" data-pssh=\"{}\"", inches(cx), inches(cy))
         };
+        // Variants (#1429): the theme's colour scheme and font scheme names, for the Colors and Fonts menu checks.
+        let variants = {
+            let (colors, fonts) = self.pres.theme_scheme_names();
+            format!(
+                " data-pthc=\"{}\" data-pthf=\"{}\"",
+                esc(colors.unwrap_or("")),
+                esc(fonts.unwrap_or(""))
+            )
+        };
         // Transitions tab (#1431): the slide's transition, its option, duration and advance, for the gallery checks and
         // the Timing group.
         let transition = {
@@ -3185,7 +3207,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{transition}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3815,6 +3837,23 @@ mod tests {
             state
                 .ribbon_html()
                 .contains(r#"data-pssw="10" data-pssh="7.5""#),
+            "{}",
+            state.ribbon_html()
+        );
+        // Variants (#1429): a colour and font scheme reach the saved theme and the chrome names them.
+        state
+            .dispatch_chrome(r#"design.colors={"scheme":"Green"}"#)
+            .expect("colors");
+        state
+            .dispatch_chrome(r#"design.fonts={"scheme":"Georgia"}"#)
+            .expect("fonts");
+        state
+            .refresh_view(&original)
+            .expect("refresh after variants");
+        assert!(
+            state
+                .ribbon_html()
+                .contains(r#"data-pthc="Green" data-pthf="Georgia""#),
             "{}",
             state.ribbon_html()
         );

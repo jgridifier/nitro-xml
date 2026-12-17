@@ -15,6 +15,7 @@
 //   nf Number format box: its face shows the active cell's format category · c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
 //   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style · gal: named style-gallery tile (label shown, previewed in that style)
 import { DEFAULT_FONT_NAMES } from "../font-names.js";
+import { COLOR_SCHEMES, FONT_SCHEMES } from "./theme-variants.js";
 const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
 const nav = (unit) => ({
@@ -1045,6 +1046,21 @@ const TABLE_LAYOUT = [
   },
 ];
 
+/** Design > Variants > Colors: a built-in scheme (checked against the chrome's `pthc`) with its swatch strip. */
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const THEME_COLORS_MENU = [
+  ...COLOR_SCHEMES.map(([name, ...hex]) =>
+    it(`design.colors=${JSON.stringify({ scheme: name })}`, "fontColor", name, `Theme colours: ${name}`, { chk: "pthc", v: name, cs: hex, tid: `design.colors-${slug(name)}` }),
+  ),
+  it("design.colors", "fontColor", "Customize Colors…", "Pick each theme colour", { dlg: "themecolors", tid: "design.colors-custom" }),
+];
+/** Design > Variants > Fonts: a built-in heading and body pair (checked against the chrome's `pthf`). */
+const THEME_FONTS_MENU = [
+  ...FONT_SCHEMES.map(([name, major, minor]) =>
+    it(`design.fonts=${JSON.stringify({ scheme: name })}`, "font", name, `Headings: ${major}. Body: ${minor}`, { chk: "pthf", v: name, tid: `design.fonts-${slug(name)}` }),
+  ),
+  it("design.fonts", "font", "Customize Fonts…", "Pick the heading and body fonts", { dlg: "themefonts", tid: "design.fonts-custom" }),
+];
 /** A Table Design style item: the engine takes the built-in style by name and the chrome reports the current one (`ptstyle`). */
 const tableStyle = (name, label) => it(`tabledesign.style=${name}`, "table", label || name, `Table style: ${name}`, { chk: "ptstyle", v: name });
 /** PowerPoint's Table Styles gallery, one submenu per family: the plain style (where there is one), then each accent. */
@@ -1469,6 +1485,14 @@ export function tabsFor(format, unit, edit) {
             it("design.slide-size", "fitPage", "Custom Slide Size…", "Set a custom width and height", { dlg: "slidesize" }),
           ], "Slide Size: change the size of every slide, scaling the content to fit"),
           { c: "design.background", dlg: "background", i: "slide", l: "Format Background", t: "Format Background: a solid colour for this slide or all slides, or hide background graphics" },
+        ],
+      },
+      // Variants (#1429): the theme's colours and fonts, for every slide at once.
+      {
+        g: "Variants",
+        big: [
+          { ...menu("fontColor", "Colors", THEME_COLORS_MENU, "Colors: change the theme colours of every slide"), tid: "design.colors" },
+          { ...menu("font", "Fonts", THEME_FONTS_MENU, "Fonts: change the theme's heading and body fonts"), tid: "design.fonts" },
         ],
       },
     ];

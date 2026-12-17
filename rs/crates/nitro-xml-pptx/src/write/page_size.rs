@@ -9,9 +9,6 @@
 //! new size. The model (see `edit::slide_size`) is scaled with the same rounding, so an edited
 //! slide written over the scaled part agrees with it.
 
-use std::cell::RefCell;
-use std::sync::Arc;
-
 use nitro_xml_opc::opc::Package;
 use nitro_xml_opc::write::PackageWriter;
 
@@ -25,38 +22,6 @@ fn is_scaled_part(name: &str) -> bool {
             .is_some_and(|rest| !rest.contains('/') && rest.ends_with(".xml"))
     };
     in_dir("ppt/slides/") || in_dir("ppt/slideLayouts/") || in_dir("ppt/slideMasters/")
-}
-
-/// A scaled package: the fingerprint of the package it came from, the transform, the bytes.
-type Scaled = (u64, PageTransform, Arc<[u8]>);
-
-thread_local! {
-    /// The last package scaled: a save after every edit (the view refresh) reuses it.
-    static LAST: RefCell<Option<Scaled>> = const { RefCell::new(None) };
-}
-
-fn fingerprint(bytes: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.len().hash(&mut h);
-    bytes.hash(&mut h);
-    h.finish()
-}
-
-/// `bytes` scaled to `page`, from a one-entry cache when the same package was scaled the same way.
-pub fn scaled_package(bytes: &[u8], page: &PageTransform) -> Result<Arc<[u8]>, String> {
-    let key = fingerprint(bytes);
-    if let Some(hit) = LAST.with(|last| {
-        last.borrow()
-            .as_ref()
-            .filter(|(k, p, _)| *k == key && p == page)
-            .map(|(_, _, out)| Arc::clone(out))
-    }) {
-        return Ok(hit);
-    }
-    let out: Arc<[u8]> = Arc::from(scale_package(bytes, page)?);
-    LAST.with(|last| *last.borrow_mut() = Some((key, *page, Arc::clone(&out))));
-    Ok(out)
 }
 
 /// Scale every slide, layout and master of `bytes` and set `p:sldSz` (see the module docs).
@@ -257,7 +222,7 @@ pub fn scale_part(xml: &str, page: &PageTransform, size: Option<(i64, i64)>) -> 
 }
 
 /// Length of the tag at the start of `s` (through its `>`), skipping `>` inside quoted values.
-fn tag_end(s: &str) -> usize {
+pub(super) fn tag_end(s: &str) -> usize {
     let mut quote: Option<u8> = None;
     for (at, b) in s.bytes().enumerate() {
         match (quote, b) {
@@ -272,7 +237,7 @@ fn tag_end(s: &str) -> usize {
 }
 
 /// The attributes of `tag` as (name, value range).
-fn attrs(tag: &str) -> Vec<(&str, std::ops::Range<usize>)> {
+pub(super) fn attrs(tag: &str) -> Vec<(&str, std::ops::Range<usize>)> {
     let b = tag.as_bytes();
     let mut at = tag[1..]
         .find(|c: char| c.is_whitespace() || c == '/' || c == '>')

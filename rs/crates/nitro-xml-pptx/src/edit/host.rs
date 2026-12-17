@@ -613,6 +613,10 @@ pub struct PptxHost {
     /// snapshot; omitted when unset so unedited hosts stay the same shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<super::slide_size::PageTransform>,
+    /// Design > Variants > Colors and Fonts since open (#1429): the save rewrites the master
+    /// themes with it. Part of an undo snapshot; omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_variant: Option<super::theme_variant::ThemeVariant>,
 }
 
 impl PptxHost {
@@ -672,6 +676,7 @@ impl PptxHost {
             slide_px: pres.canvas_size(),
             opened_emu: pres.slide_size_emu(),
             page: None,
+            theme_variant: None,
         })
     }
 
@@ -683,6 +688,7 @@ impl PptxHost {
             || !self.notes_dirty.is_empty()
             || self.slides.iter().any(|s| s.layout_target.is_some())
             || self.page.is_some()
+            || self.theme_variant.is_some()
     }
 
     pub(crate) fn touch(&mut self, slide_index: u32) -> Result<(), String> {

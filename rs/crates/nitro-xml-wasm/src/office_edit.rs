@@ -779,6 +779,54 @@ mod tests {
     }
 
     #[test]
+    fn catches_table_shading_and_borders_from_the_ribbon_missing_the_cell_range() {
+        // Catches: Table Design > Shading and Borders from the ribbon not reaching the engine, the picked colour or set
+        // replaced by the selected cell range (so the engine refuses a pick with no colour), the range ignored (every
+        // cell shaded), or the range dropped after the edit so a second pick has nothing to act on (#1427).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let table = {
+            let state = pptx.pptx.as_ref().unwrap();
+            let edit = state.edit.as_ref().unwrap();
+            edit.selection
+                .primary_id()
+                .expect("the new table is selected")
+                .to_owned()
+        };
+        pptx.shell_action("pptx-cell-range", &format!("{table}:0:0:0:1"))
+            .expect("range");
+        pptx.shell_action("cmd", "tabledesign.shading=C00000")
+            .expect("shading");
+        pptx.shell_action("cmd", "tabledesign.borders=outside")
+            .expect("borders");
+        assert!(
+            pptx.pptx.as_ref().unwrap().cell_range.is_some(),
+            "the range ended after Shading"
+        );
+        let saved = pptx.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let xml = {
+            let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+            let slide = again.session.host.slides[0].path.clone();
+            String::from_utf8(
+                zip.read(slide.trim_start_matches('/'))
+                    .expect("read")
+                    .expect("slide"),
+            )
+            .expect("utf-8")
+        };
+        assert_eq!(
+            xml.matches(r#"<a:srgbClr val="C00000"/>"#).count(),
+            2,
+            "the two cells of the range are not the ones shaded: {xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:lnT w="12700""#),
+            "Borders not saved: {xml}"
+        );
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");

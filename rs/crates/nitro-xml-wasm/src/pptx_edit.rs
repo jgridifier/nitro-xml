@@ -139,6 +139,7 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
         "home.shape-fill",
         "home.shape-outline",
         "home.shape-dash",
+        "tabledesign.shading",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -290,6 +291,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "tabledesign.first-column",
         "tabledesign.last-column",
         "tabledesign.banded-columns",
+        "tabledesign.borders",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -674,21 +676,23 @@ impl PptxState {
                 font_args["toParagraph"] = Value::from(to);
             }
         }
-        // Table Layout acts on the cell the caret is in; with none (the table selected as a whole) the engine takes the
-        // whole table.
-        let mut layout_cell = if id.starts_with("tablelayout.") {
+        // Table Layout, Shading and Borders act on the cell the caret is in; with none (the table selected as a whole)
+        // the engine takes the whole table.
+        let cell_design = matches!(id, "tabledesign.shading" | "tabledesign.borders");
+        let mut layout_cell = if id.starts_with("tablelayout.") || cell_design {
             self.caret_cell_of_selected_table()
         } else {
             None
         };
-        // Merge Cells and the cell alignments act on the cells selected as a range, when there is one.
-        let ranged = matches!(
-            id,
-            "tablelayout.merge"
-                | "tablelayout.anchor-top"
-                | "tablelayout.anchor-middle"
-                | "tablelayout.anchor-bottom"
-        );
+        // Merge Cells, the cell alignments, Shading and Borders act on the cells selected as a range, when there is one.
+        let ranged = cell_design
+            || matches!(
+                id,
+                "tablelayout.merge"
+                    | "tablelayout.anchor-top"
+                    | "tablelayout.anchor-middle"
+                    | "tablelayout.anchor-bottom"
+            );
         let range = if ranged {
             self.selected_cell_range().cloned()
         } else {
@@ -696,8 +700,20 @@ impl PptxState {
         };
         if let Some(range) = &range {
             let (r0, c0, r1, c1) = range.bounds();
-            font_args =
-                serde_json::json!({ "fromRow": r0, "fromCol": c0, "toRow": r1, "toCol": c1 });
+            // The range goes next to the choice (a Shading colour, a Borders set).
+            let mut args = match font_args.take() {
+                Value::Object(args) => args,
+                _ => serde_json::Map::new(),
+            };
+            for (key, v) in [
+                ("fromRow", r0),
+                ("fromCol", c0),
+                ("toRow", r1),
+                ("toCol", c1),
+            ] {
+                args.insert(key.to_owned(), Value::from(v));
+            }
+            font_args = Value::Object(args);
             layout_cell = u32::try_from(r0).ok().zip(u32::try_from(c0).ok());
         } else if let Some((row, col)) = layout_cell {
             let mut args = match font_args.take() {
@@ -754,8 +770,9 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
-        // An edit ends a cell range, which names cells as they were; the alignments leave the cells selected.
-        if !id.starts_with("tablelayout.anchor-") {
+        // An edit ends a cell range, which names cells as they were; the alignments, Shading and Borders leave the
+        // cells selected.
+        if !id.starts_with("tablelayout.anchor-") && !cell_design {
             self.cell_range = None;
         }
         if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
@@ -2863,6 +2880,16 @@ impl PptxState {
             RibbonItem {
                 id: "tabledesign.banded-columns",
                 label: "Banded Columns",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.shading",
+                label: "Shading",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "tabledesign.borders",
+                label: "Borders",
                 enabled: true,
             },
             RibbonItem {

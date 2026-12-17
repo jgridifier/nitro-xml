@@ -77,6 +77,61 @@ pub struct TableColumnModel {
     pub fresh_col_id: bool,
 }
 
+/// A cell's shading (Table Design > Shading, #1427): a solid colour (`RRGGBB`) or no fill.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum CellFill {
+    None,
+    Solid { color: String },
+}
+
+/// One edge of a cell (Table Design > Borders): a line `width` EMU wide in `color` (`RRGGBB`), or no line when
+/// `color` is `None`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CellEdge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub width: i64,
+}
+
+/// Which edges Table Design > Borders sets on the selected cells, as PowerPoint's Borders menu names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderSet {
+    None,
+    All,
+    Outside,
+    Inside,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    InsideHorizontal,
+    InsideVertical,
+}
+
+impl BorderSet {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "none" => Self::None,
+            "all" => Self::All,
+            "outside" => Self::Outside,
+            "inside" => Self::Inside,
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "inside-horizontal" => Self::InsideHorizontal,
+            "inside-vertical" => Self::InsideVertical,
+            _ => return None,
+        })
+    }
+}
+
+fn no_edges(e: &[Option<CellEdge>; 4]) -> bool {
+    e.iter().all(Option::is_none)
+}
+
 /// Where a cell's text sits between its top and bottom edge (`a:tcPr@anchor`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum CellAnchor {
@@ -158,6 +213,12 @@ pub struct TableCellModel {
     /// the file names none (the text sits at the top), in which case the cell's `a:tcPr` is left as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<CellAnchor>,
+    /// Shading an edit set (`a:tcPr` fill); `None` keeps the cell's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<CellFill>,
+    /// Edges an edit set, left, right, top and bottom (`a:lnL` .. `a:lnB`); `None` keeps the cell's own.
+    #[serde(default, skip_serializing_if = "no_edges")]
+    pub edges: [Option<CellEdge>; 4],
 }
 
 fn span_is_one(n: &u32) -> bool {
@@ -177,6 +238,8 @@ impl TableCellModel {
             formats: Vec::new(),
             paragraph_formats: Vec::new(),
             anchor: None,
+            fill: None,
+            edges: Default::default(),
         }
     }
 
@@ -272,6 +335,8 @@ impl TableModel {
                             formats: super::cell_format::opened_formats(cell),
                             paragraph_formats: super::cell_format::opened_paragraph_formats(cell),
                             anchor: cell.rich.style.v_align.and_then(CellAnchor::from_css),
+                            fill: None,
+                            edges: Default::default(),
                         })
                         .collect(),
                     source_row: Some(ri),
@@ -901,6 +966,88 @@ pub fn set_cell_anchor(
     Ok(())
 }
 
+/// Table Design > Shading: `fill` on each cell of `cells` (a covered cell too, so a later split keeps the colour).
+pub fn set_cell_fill(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+    fill: CellFill,
+) -> Result<(), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    for &(r, c) in cells {
+        table.rows[r].cells[c].fill = Some(fill.clone());
+    }
+    Ok(())
+}
+
+/// Table Design > Borders: the edges `set` names on the rectangle `cells` spans get `line` (or no line). An edge two
+/// cells share is set on both, so neither cell's own line shows through.
+pub fn set_cell_borders(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+    set: BorderSet,
+    line: CellEdge,
+) -> Result<(), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    let Some(&(r0, c0)) = cells.iter().min() else {
+        return Ok(());
+    };
+    let r1 = cells.iter().map(|c| c.0).max().unwrap_or(r0);
+    let c1 = cells.iter().map(|c| c.1).max().unwrap_or(c0);
+    let (top, bottom, left, right) = (0usize, 1usize, 2usize, 3usize);
+    let none = CellEdge {
+        color: None,
+        width: line.width,
+    };
+    let put = |t: &mut TableModel, r: usize, c: usize, side: usize, edge: &CellEdge| {
+        // side: 0 top, 1 bottom, 2 left, 3 right; edges are stored left, right, top, bottom.
+        let (slot, nr, nc, nslot) = match side {
+            0 => (2, r.checked_sub(1), Some(c), 3),
+            1 => (3, Some(r + 1), Some(c), 2),
+            2 => (0, Some(r), c.checked_sub(1), 1),
+            _ => (1, Some(r), Some(c + 1), 0),
+        };
+        t.rows[r].cells[c].edges[slot] = Some(edge.clone());
+        if let (Some(nr), Some(nc)) = (nr, nc) {
+            if let Some(cell) = t.rows.get_mut(nr).and_then(|row| row.cells.get_mut(nc)) {
+                cell.edges[nslot] = Some(edge.clone());
+            }
+        }
+    };
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            for side in [top, bottom, left, right] {
+                let outer = match side {
+                    0 => r == r0,
+                    1 => r == r1,
+                    2 => c == c0,
+                    _ => c == c1,
+                };
+                let horizontal = side == top || side == bottom;
+                let on = match set {
+                    BorderSet::None | BorderSet::All => true,
+                    BorderSet::Outside => outer,
+                    BorderSet::Inside => !outer,
+                    BorderSet::Top => side == top && r == r0,
+                    BorderSet::Bottom => side == bottom && r == r1,
+                    BorderSet::Left => side == left && c == c0,
+                    BorderSet::Right => side == right && c == c1,
+                    BorderSet::InsideHorizontal => horizontal && !outer,
+                    BorderSet::InsideVertical => !horizontal && !outer,
+                };
+                if on {
+                    let edge = if set == BorderSet::None { &none } else { &line };
+                    put(table, r, c, side, edge);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn require_table(el: &mut EditableElement) -> Result<&mut TableModel, String> {
     if el.type_ != "table" {
         return Err("element is not a table".into());
@@ -1214,6 +1361,33 @@ impl PptxHost {
     ) -> Result<(), EditError> {
         self.edit_table_structure(slide_index, element_id, |table| {
             set_cell_anchor(table, cells, anchor)
+        })
+    }
+
+    /// Table Design > Shading on `cells` of the table.
+    pub fn shade_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+        fill: CellFill,
+    ) -> Result<(), EditError> {
+        self.edit_table_structure(slide_index, element_id, |table| {
+            set_cell_fill(table, cells, fill)
+        })
+    }
+
+    /// Table Design > Borders on `cells` of the table.
+    pub fn border_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+        set: BorderSet,
+        line: CellEdge,
+    ) -> Result<(), EditError> {
+        self.edit_table_structure(slide_index, element_id, |table| {
+            set_cell_borders(table, cells, set, line)
         })
     }
 

@@ -146,9 +146,11 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | table.insert-row | Insert Row | — | no |
 | tabledesign.banded-columns | Banded Columns | — | no |
 | tabledesign.banded-rows | Banded Rows | — | no |
+| tabledesign.borders | Borders | — | no |
 | tabledesign.first-column | First Column | — | no |
 | tabledesign.header-row | Header Row | — | no |
 | tabledesign.last-column | Last Column | — | no |
+| tabledesign.shading | Shading | — | no |
 | tabledesign.style | Table Styles | — | no |
 | tabledesign.total-row | Total Row | — | no |
 | tablelayout.anchor-bottom | Align Bottom | — | no |

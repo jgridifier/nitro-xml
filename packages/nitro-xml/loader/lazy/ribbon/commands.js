@@ -1101,9 +1101,23 @@ const TABLE_STYLES_MENU = [
   it("tabledesign.style=clear", "tableDel", "Clear Table", "Clear the table style (No Style, No Grid)"),
 ];
 
+/** Table Design > Borders: the edges PowerPoint's menu sets on the selected cells, drawn with a 1 pt black pen. */
+const TABLE_BORDERS_MENU = [
+  ["none", "borderNone", "No Border"],
+  ["all", "borderAll", "All Borders"],
+  ["outside", "borderOutside", "Outside Borders"],
+  ["inside", "borderAll", "Inside Borders"],
+  ["top", "borderTop", "Top Border"],
+  ["bottom", "borderBottom", "Bottom Border"],
+  ["left", "borderLeft", "Left Border"],
+  ["right", "borderRight", "Right Border"],
+  ["inside-horizontal", "borderTopBottom", "Inside Horizontal Border"],
+  ["inside-vertical", "borderAll", "Inside Vertical Border"],
+].map(([v, i, l]) => it(`tabledesign.borders=${v}`, i, l, `${l} on the selected cells`));
+
 /**
- * PowerPoint's Table Design tab (#1427): the Table Style Options checks (`pck` reads each off the engine's chrome) and
- * the Table Styles gallery. Shading, borders and effects per cell are not here yet.
+ * PowerPoint's Table Design tab (#1427): the Table Style Options checks (`pck` reads each off the engine's chrome), the
+ * Table Styles gallery, and Shading and Borders for the cells selected (the caret's cell, else the whole table).
  */
 const PPTX_TABLE_DESIGN = [
   {
@@ -1121,7 +1135,14 @@ const PPTX_TABLE_DESIGN = [
       ],
     ],
   },
-  { g: "Table Styles", big: [{ ...menu("table", "Table Styles", TABLE_STYLES_MENU, "Pick a style for the table"), tid: "tabledesign.styles" }] },
+  {
+    g: "Table Styles",
+    big: [{ ...menu("table", "Table Styles", TABLE_STYLES_MENU, "Pick a style for the table"), tid: "tabledesign.styles" }],
+    rows: [
+      colorSplit("tabledesign.shading", "fill", "Shading", "shading", { lbl: 1 }),
+      [{ ...menu("borderAll", "Borders", TABLE_BORDERS_MENU, "Borders on the selected cells"), tid: "tabledesign.borders", lbl: 1 }],
+    ],
+  },
 ];
 
 /**

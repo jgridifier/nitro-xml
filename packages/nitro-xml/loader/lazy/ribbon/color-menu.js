@@ -63,8 +63,8 @@ export const HIGHLIGHTS = [
   ["C0C0C0", "Gray-25%"],
   ["000000", "Black"],
 ];
-/** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1, the highlighter is yellow. */
-const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00" };
+/** Where a picker starts: PowerPoint's Font Color is red, shapes start from the theme's Accent 1, the highlighter is yellow, table Shading starts from Accent 1 like Shape Fill. */
+const DEFAULT_LAST = { font: "C00000", fill: "scheme:accent1", outline: "scheme:accent1", highlight: "FFFF00", shading: "scheme:accent1" };
 
 const NAMES = [
   ["Black", "000000"], ["Dark Gray", "404040"], ["Gray", "808080"], ["Light Gray", "BFBFBF"], ["White", "FFFFFF"],
@@ -142,6 +142,7 @@ const KIND = {
   fill: { cmd: "home.shape-fill", label: "Shape Fill", none: ["No Fill", "color-no-fill"] },
   outline: { cmd: "home.shape-outline", label: "Shape Outline", none: ["No Outline", "color-no-outline"] },
   highlight: { cmd: "home.highlight", label: "Text Highlight Color", none: ["No Highlight", "color-no-highlight"], palette: HIGHLIGHTS },
+  shading: { cmd: "tabledesign.shading", label: "Shading", none: ["No Fill", "color-no-shading"] },
 };
 
 /**

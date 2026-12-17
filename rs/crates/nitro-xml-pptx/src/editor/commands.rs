@@ -1051,7 +1051,7 @@ pub fn command_applies(
 }
 use crate::edit::host::EditableElement;
 use crate::edit::shapes::register_shape_commands;
-use crate::edit::table::{register_table_commands, CellAnchor};
+use crate::edit::table::{register_table_commands, BorderSet, CellAnchor, CellEdge, CellFill};
 use crate::edit::text::register_text_commands;
 use crate::editor::selection::SelectionState;
 
@@ -1243,6 +1243,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("tabledesign.last-column", "Last Column", None, true),
     pptx_cmd!("tabledesign.banded-columns", "Banded Columns", None, true),
     pptx_cmd!("tabledesign.style", "Table Styles", None, true),
+    pptx_cmd!("tabledesign.shading", "Shading", None, true),
+    pptx_cmd!("tabledesign.borders", "Borders", None, true),
     pptx_cmd!("tablelayout.row-above", "Insert Above", None, true),
     pptx_cmd!("tablelayout.row-below", "Insert Below", None, true),
     pptx_cmd!("tablelayout.col-left", "Insert Left", None, true),
@@ -2702,7 +2704,9 @@ impl PptxCommandSurface {
             | "tablelayout.split"
             | "tablelayout.anchor-top"
             | "tablelayout.anchor-middle"
-            | "tablelayout.anchor-bottom" => dispatch_table_cells(id, args, selection, session),
+            | "tablelayout.anchor-bottom"
+            | "tabledesign.shading"
+            | "tabledesign.borders" => dispatch_table_cells(id, args, selection, session),
             "table.insert-row"
             | "table.delete-row"
             | "table.insert-column"
@@ -5527,6 +5531,8 @@ fn dispatch_table_cells(
         Merge(Vec<(usize, usize)>),
         Split((usize, usize), (u32, u32)),
         Anchor(Vec<(usize, usize)>, CellAnchor),
+        Shade(Vec<(usize, usize)>, CellFill),
+        Border(Vec<(usize, usize)>, BorderSet, CellEdge),
     }
     let (kind, edit) = match id {
         "tablelayout.merge" => {
@@ -5559,6 +5565,54 @@ fn dispatch_table_cells(
             };
             (ChangeKind::Structure, CellsEdit::Split(at, split))
         }
+        "tabledesign.shading" => {
+            let fill = match color::parse(id, &colour_args(args, &[]), color::SHAPE_FILL)? {
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::Color(c)),
+                    ..
+                }) => CellFill::Solid { color: c },
+                Some(color::ColorArgs {
+                    paint: Some(color::Paint::None),
+                    ..
+                }) => CellFill::None,
+                _ => return Err(no_color(id)),
+            };
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Shade(cells, fill))
+        }
+        "tabledesign.borders" => {
+            let which = args
+                .get("which")
+                .or_else(|| args.get("value"))
+                .and_then(Value::as_str)
+                .and_then(BorderSet::parse)
+                .ok_or_else(|| {
+                    EditError::refused(
+                        "table_border_set",
+                        format!(
+                            "{id}: `which` must be one of none, all, outside, inside, top, bottom, left, right, \
+                             inside-horizontal, inside-vertical."
+                        ),
+                    )
+                })?;
+            let picked = color::parse(id, &colour_args(args, &["which", "value"]), BORDER_LINE)?
+                .unwrap_or_default();
+            let color = match picked.paint {
+                Some(color::Paint::Color(c)) => c,
+                Some(color::Paint::None) => return Err(no_color(id)),
+                None => "000000".to_owned(),
+            };
+            // `weight` is in points; the model keeps EMU (12,700 to the point). PowerPoint's default pen is 1 pt.
+            let width = picked
+                .weight_px
+                .map_or(12_700, |px| (px * 9_525.0).round() as i64);
+            let line = CellEdge {
+                color: Some(color),
+                width,
+            };
+            let cells = named.unwrap_or(all_cells);
+            (ChangeKind::Format, CellsEdit::Border(cells, which, line))
+        }
         _ => {
             let anchor = match id {
                 "tablelayout.anchor-top" => CellAnchor::Top,
@@ -5583,10 +5637,51 @@ fn dispatch_table_cells(
                 CellsEdit::Anchor(cells, anchor) => {
                     host.anchor_slide_cells(slide, el, cells, *anchor)
                 }
+                CellsEdit::Shade(cells, fill) => {
+                    host.shade_slide_cells(slide, el, cells, fill.clone())
+                }
+                CellsEdit::Border(cells, set, line) => {
+                    host.border_slide_cells(slide, el, cells, *set, line.clone())
+                }
             }
         },
     )?;
     Ok(())
+}
+
+/// Table Design > Borders' pen: a colour and a weight, no dash or arrows.
+const BORDER_LINE: color::Accepts = color::Accepts {
+    none: false,
+    weight: true,
+    dash: false,
+    paint: true,
+    arrows: false,
+};
+
+/// The colour arguments of a cell command: `args` without the keys that say which cells (see [`named_cells`]) and
+/// without `skip`, so the colour parser does not refuse a pick for naming its cells.
+fn colour_args(args: &Value, skip: &[&str]) -> Value {
+    const CELL_KEYS: &[&str] = &[
+        "cells",
+        "fromRow",
+        "fromCol",
+        "toRow",
+        "toCol",
+        "cellRow",
+        "cellCol",
+        "rangeFrom",
+        "rangeTo",
+        "caretAt",
+    ];
+    match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(k, _)| !CELL_KEYS.contains(&k.as_str()) && !skip.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn table_target(host: &PptxHost, selection: &SelectionState) -> Option<String> {

@@ -73,8 +73,14 @@ pub struct ImageInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PictureData {
     pub format: ImageFormat,
+    /// The raster image. For an SVG picture it is the PNG copy PowerPoint keeps beside the SVG; empty when the SVG
+    /// came without one, and the picture is saved SVG-only.
     #[serde(with = "b64")]
     pub bytes: Vec<u8>,
+    /// An SVG picture's own markup (Insert > Icons, an SVG file), saved as `ppt/media/imageN.svg` and named by
+    /// `asvg:svgBlip` under the blip, as PowerPoint saves one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
 }
 
 mod b64 {
@@ -201,7 +207,7 @@ pub fn sniff(bytes: &[u8]) -> Result<ImageInfo, PictureError> {
     if head.starts_with("<svg") || (head.starts_with("<?xml") && head.contains("<svg")) {
         return Err(PictureError::new(
             "picture_svg_unsupported",
-            "SVG pictures are not supported yet; insert a PNG, JPEG, GIF or BMP",
+            "an SVG goes in with Insert > Pictures or Icons; this takes a PNG, JPEG, GIF or BMP",
         ));
     }
     Err(PictureError::new(
@@ -306,6 +312,89 @@ pub fn placement(
     let x = (cx - w / 2.0).clamp(0.0, sw - w);
     let y = (cy - h / 2.0).clamp(0.0, sh - h);
     Ok((x, y, w, h))
+}
+
+/// The natural size of an SVG in pixels: its `width` and `height` (px, pt, in, cm, mm or unitless), else its
+/// `viewBox`, else 96 x 96 (PowerPoint's one-inch icon). Refuses text that has no `<svg` root.
+pub fn svg_size(svg: &str) -> Result<(f64, f64), PictureError> {
+    let head = svg.trim_start_matches('\u{feff}').trim_start();
+    let Some(start) = head.find("<svg") else {
+        return Err(PictureError::new(
+            "picture_svg_invalid",
+            "the SVG has no <svg> element",
+        ));
+    };
+    if !(head.starts_with("<svg") || head.starts_with("<?xml") || head.starts_with("<!")) {
+        return Err(PictureError::new(
+            "picture_svg_invalid",
+            "the SVG has no <svg> element",
+        ));
+    }
+    let rest = &head[start..];
+    let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+    let attr = |name: &str| -> Option<&str> {
+        let mut from = 0;
+        while let Some(i) = tag[from..].find(name) {
+            let at = from + i;
+            let before = tag[..at].chars().last();
+            let after = tag[at + name.len()..].trim_start();
+            if before.is_some_and(char::is_whitespace) && after.starts_with('=') {
+                let after = after[1..].trim_start();
+                let quote = after.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let body = &after[1..];
+                    return body.find(quote).map(|end| &body[..end]);
+                }
+            }
+            from = at + name.len();
+        }
+        None
+    };
+    let length = |v: &str| -> Option<f64> {
+        let v = v.trim();
+        let (num, unit) = v.split_at(
+            v.find(|c: char| c.is_ascii_alphabetic() || c == '%')
+                .unwrap_or(v.len()),
+        );
+        let n: f64 = num.trim().parse().ok()?;
+        let px = match unit.trim() {
+            "" | "px" => n,
+            "pt" => n * 96.0 / 72.0,
+            "in" => n * 96.0,
+            "cm" => n * 96.0 / 2.54,
+            "mm" => n * 96.0 / 25.4,
+            _ => return None,
+        };
+        (px.is_finite() && px > 0.0).then_some(px)
+    };
+    let view = attr("viewBox").and_then(|v| {
+        let n: Vec<f64> = v
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse().ok())
+            .collect();
+        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| (n[2], n[3]))
+    });
+    let (w, h) = (
+        attr("width").and_then(length),
+        attr("height").and_then(length),
+    );
+    Ok(match (w, h, view) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((vw, vh))) => (w, w * vh / vw),
+        (None, Some(h), Some((vw, vh))) => (h * vw / vh, h),
+        (None, None, Some((vw, vh))) => (vw, vh),
+        _ => (96.0, 96.0),
+    })
+}
+
+/// SVG text from file bytes: UTF-8 whose root is `<svg`.
+pub fn svg_text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    (head.starts_with("<svg")
+        || ((head.starts_with("<?xml") || head.starts_with("<!")) && head.contains("<svg")))
+    .then_some(text)
 }
 
 /// A 1×1 PNG for tests that need valid image bytes.
@@ -427,5 +516,32 @@ mod tests {
         for bad in ["aGk", "a$k=", "aG==aGk=", "aGk=\n"] {
             assert!(decode_base64(bad).is_err(), "{bad}");
         }
+    }
+
+    // Catches: an SVG's size read from the wrong attribute (`stroke-width` for `width`), units ignored, a lone side
+    // not following the viewBox's proportions, or a file with no <svg> taken as one.
+    #[test]
+    fn svg_size_reads_width_height_units_and_view_box() {
+        let svg = |a: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" {a}><g/></svg>"#);
+        assert_eq!(
+            svg_size(&svg(r#"stroke-width="2" width="48" height="24""#)).unwrap(),
+            (48.0, 24.0)
+        );
+        assert_eq!(
+            svg_size(&svg(r#"width="1in" height="72pt""#)).unwrap(),
+            (96.0, 96.0)
+        );
+        assert_eq!(
+            svg_size(&svg(r#"width="200" viewBox="0 0 100 50""#)).unwrap(),
+            (200.0, 100.0)
+        );
+        assert_eq!(
+            svg_size(&svg(r#"viewBox="0,0,24,12""#)).unwrap(),
+            (24.0, 12.0)
+        );
+        assert_eq!(svg_size(&svg(r#"width="100%""#)).unwrap(), (96.0, 96.0));
+        assert!(svg_size("<html/>").is_err());
+        assert!(svg_text(b"<?xml version=\"1.0\"?><svg/>").is_some());
+        assert!(svg_text(b"\x89PNG").is_none());
     }
 }

@@ -1497,7 +1497,7 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Illustrations",
-                big: [shapesMenu("Shapes"), chartMenu],
+                big: [shapesMenu("Shapes"), { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" }, chartMenu],
               },
               {
                 g: "Comments",

@@ -2,7 +2,8 @@
 // PowerPoint pictures from outside the deck: Insert > Picture (a file picker), Ctrl+V of an image and a
 // dropped image file. Each one sends the file's bytes to the engine as ONE undoable `insert.picture` edit; the
 // engine reads the kind and natural size from the file header, fits the picture on the slide and selects it.
-// A file that is not a PNG, JPEG, GIF or BMP, or a damaged one, comes back as a refusal on the element's error
+// An SVG (a file, or an icon from Insert > Icons) goes in with a PNG copy drawn here, the way PowerPoint saves one.
+// A file that is not a PNG, JPEG, GIF, BMP or SVG, or a damaged one, comes back as a refusal on the element's error
 // event (never dropped silently).
 import { applyChromePatch } from "./chrome-patch.js";
 
@@ -21,9 +22,57 @@ function base64(bytes) {
  * @param {{x:number,y:number}=} at slide pixel the picture is centred on (a drop point); omitted centres it on the slide
  */
 export async function insertImageFile(el, file, at) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const head = new TextDecoder().decode(bytes.subarray(0, 512)).trimStart();
+  if (file.type === "image/svg+xml" || /^(<\?xml|<!|<svg)/.test(head)) return insertSvg(el, new TextDecoder().decode(bytes), { at });
+  await send(el, { command: "insert.picture", data: base64(bytes), ...(at ? { x: at.x, y: at.y } : {}) });
+}
+
+/** The PNG copy PowerPoint keeps beside an SVG, drawn at twice `w` x `h` (at most 1024 a side); null where it can't be drawn. */
+async function svgPng(svg, w, h) {
+  if (typeof document === "undefined" || typeof Image === "undefined") return null;
+  const k = Math.min(2, 1024 / Math.max(w, h));
+  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  try {
+    const img = new Image();
+    img.width = Math.round(w * k);
+    img.height = Math.round(h * k);
+    await new Promise((ok, no) => ((img.onload = ok), (img.onerror = no), (img.src = url)));
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    return blob ? base64(new Uint8Array(await blob.arrayBuffer())) : null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Insert an SVG picture (Insert > Icons, an SVG file) as one undoable edit, with a PNG copy for older viewers.
+ * @param {HTMLElement} el the nitro-pptx element
+ * @param {string} svg the SVG markup
+ * @param {{at?: {x:number,y:number}, width?: number, height?: number}=} o box size in slide pixels (one side keeps the SVG's proportions) and centre
+ */
+export async function insertSvg(el, svg, o = {}) {
+  const spec = { command: "insert.picture", data: base64(new TextEncoder().encode(svg)) };
+  if (o.at) Object.assign(spec, { x: o.at.x, y: o.at.y });
+  if (o.width) spec.width = o.width;
+  if (o.height) spec.height = o.height;
+  const box = /viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(svg);
+  const ratio = box ? Number(box[2]) / Number(box[1]) || 1 : 1;
+  const w = o.width || (o.height ? o.height / ratio : box ? Number(box[1]) : 96);
+  const h = o.height || w * ratio;
+  const png = await svgPng(svg, w, h);
+  if (png) spec.fallback = png;
+  await send(el, spec);
+}
+
+async function send(el, spec) {
   if (!stageOf(el)) throw Object.assign(new Error("no slide to insert a picture on"), { name: "NitroError", code: "no_slide" });
-  const spec = { command: "insert.picture", data: base64(new Uint8Array(await file.arrayBuffer())) };
-  if (at) Object.assign(spec, { x: at.x, y: at.y });
   el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
   const patch = await el._d.applyEdit(JSON.stringify(spec));
   patch && el._ch && applyChromePatch(el._ch, JSON.parse(patch));

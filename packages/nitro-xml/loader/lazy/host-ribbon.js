@@ -426,7 +426,7 @@ export function attachRibbon(el) {
         const loaded = import("./pptx-picture.js");
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,image/svg+xml,.png,.jpg,.jpeg,.gif,.bmp,.svg";
         input.multiple = true;
         const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
         input.addEventListener("change", () => {

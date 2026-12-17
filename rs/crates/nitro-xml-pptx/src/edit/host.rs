@@ -1454,6 +1454,62 @@ impl PptxHost {
             el.image = Some(super::picture::PictureData {
                 format: info.format,
                 bytes: bytes.to_vec(),
+                svg: None,
+            });
+            slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Append an SVG picture (Insert > Icons, an SVG file): `svg` is the markup and `fallback` the PNG copy
+    /// PowerPoint keeps beside it (none saves the picture SVG-only). `size` is the box in pixels (one side may be
+    /// left out and follows the SVG's proportions); without it the SVG's own size, scaled down to fit the slide.
+    /// Centred on `centre` (the slide centre when `None`) and kept on the slide, with its aspect ratio locked.
+    pub fn add_svg_picture(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        svg: &str,
+        fallback: Option<&[u8]>,
+        centre: Option<(f64, f64)>,
+        size: (Option<f64>, Option<f64>),
+    ) -> Result<(), String> {
+        let (nw, nh) = super::picture::svg_size(svg).map_err(|e| e.to_string())?;
+        if let Some(png) = fallback {
+            let info = super::picture::sniff(png).map_err(|e| e.to_string())?;
+            if info.format != super::picture::ImageFormat::Png {
+                return Err("picture_fallback_invalid: an SVG's fallback is a PNG".to_owned());
+            }
+        }
+        let (w, h) = match size {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w * nh / nw),
+            (None, Some(h)) => (h * nw / nh, h),
+            (None, None) => (nw, nh),
+        };
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return Err("picture_size_invalid: width and height are more than 0".to_owned());
+        }
+        let (sw, sh) = self.slide_px;
+        let scale = (sw / w).min(sh / h).min(1.0);
+        let (w, h) = (w * scale, h * scale);
+        let (cx, cy) = centre.unwrap_or((sw / 2.0, sh / 2.0));
+        let x = (cx - w / 2.0).clamp(0.0, (sw - w).max(0.0));
+        let y = (cy - h / 2.0).clamp(0.0, (sh - h).max(0.0));
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+            let mut el = EditableElement::blank(id, "picture");
+            el.set_box(x, y, w, h, 0.0);
+            el.lock_aspect = Some(true);
+            el.image = Some(super::picture::PictureData {
+                format: super::picture::ImageFormat::Png,
+                bytes: fallback.map(<[u8]>::to_vec).unwrap_or_default(),
+                svg: Some(svg.to_owned()),
             });
             slide.elements.push(el);
         }
@@ -1552,6 +1608,7 @@ impl PptxHost {
             el.image = Some(super::picture::PictureData {
                 format: info.format,
                 bytes: bytes.to_vec(),
+                svg: None,
             });
         }
         self.touch(slide_index)

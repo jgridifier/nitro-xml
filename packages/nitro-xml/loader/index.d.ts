@@ -1421,6 +1421,12 @@ export class NitroPptxElement extends ShellViewerElement {
   getContent(opts?: NitroContentOptions): Promise<NitroPptxContent>;
   /** End the show started by `startSlideShow()` or F5; resolves when the editor is back. No-op when none is running. */
   endSlideShow(): Promise<void>;
+  /**
+   * Your own icons for Insert > Icons (#1434), listed before the built-in ones: `[group, [[name, searchWords, svg]]]`
+   * with `svg` a whole SVG document. Each goes on the slide as an SVG picture with a PNG copy, as PowerPoint saves
+   * one. From code, `applyEdit({command: "insert.picture", data, fallback?, width?, height?})` takes an SVG too.
+   */
+  iconSet?: Array<[string, Array<[string, string, string]>]>;
   /** Comments are written as this author (name; initials come from it). Default `"Author"`. */
   reviewAuthor?: string;
   /**

@@ -2608,10 +2608,63 @@ impl PptxCommandSurface {
                 };
                 let bytes = crate::edit::picture::decode_base64(data)
                     .map_err(|e| EditError::refused(e.code, e.message))?;
+                let slide = selection.slide_index;
+                // An SVG (Insert > Icons, an SVG file): optional `fallback`, the PNG copy as base64 that PowerPoint
+                // keeps beside it, and `width` / `height`, the box in pixels.
+                if let Some(svg) = crate::edit::picture::svg_text(&bytes) {
+                    let svg = svg.to_owned();
+                    let fallback = match args.get("fallback") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(f)) => Some(
+                            crate::edit::picture::decode_base64(f)
+                                .map_err(|e| EditError::refused(e.code, e.message))?,
+                        ),
+                        Some(_) => {
+                            return Err(refuse(
+                                "picture_fallback_invalid",
+                                "insert.picture `fallback` is a PNG as base64",
+                            ))
+                        }
+                    };
+                    let side = |key: &str| match args.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(v) => v
+                            .as_f64()
+                            .filter(|n| n.is_finite() && *n > 0.0)
+                            .map(Some)
+                            .ok_or_else(|| {
+                                refuse(
+                                    "picture_size_invalid",
+                                    "insert.picture `width` and `height` are pixels, more than 0",
+                                )
+                            }),
+                    };
+                    let size = (side("width")?, side("height")?);
+                    crate::edit::picture::svg_size(&svg)
+                        .map_err(|e| EditError::refused(e.code, e.message))?;
+                    let id = unused_id(session, slide, "picture");
+                    session.run(
+                        "insert.picture",
+                        ChangeKind::Structure,
+                        vec![EditScope::Workbook],
+                        |host| -> Result<(), EditError> {
+                            host.add_svg_picture(
+                                slide,
+                                &id,
+                                &svg,
+                                fallback.as_deref(),
+                                centre,
+                                size,
+                            )
+                            .map_err(|e| EditError::Other { message: e })
+                        },
+                    )?;
+                    selection.select(std::iter::once(id));
+                    return Ok(());
+                }
                 // Refuse before the edit runs, with the reason's own code, so nothing is recorded.
                 crate::edit::picture::sniff(&bytes)
                     .map_err(|e| EditError::refused(e.code, e.message))?;
-                let slide = selection.slide_index;
                 let id = unused_id(session, slide, "picture");
                 session.run(
                     "insert.picture",

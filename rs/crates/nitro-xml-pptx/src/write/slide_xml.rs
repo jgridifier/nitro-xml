@@ -2296,6 +2296,9 @@ fn new_shape_xml(
     if el.type_ == "picture" {
         let rel = pic_rels.get(&el.id).map(String::as_str).unwrap_or("");
         let mut pic = new_picture_xml(el, id, rel);
+        if let Some(svg_rel) = pic_rels.get(&super::pictures::svg_rel_key(&el.id)) {
+            add_svg_blip(&mut pic, svg_rel);
+        }
         apply_element(&mut pic, el)?;
         return Ok(pic);
     }
@@ -2503,6 +2506,32 @@ fn new_table_frame(el: &EditableElement, id: i64) -> Element {
     frame.children.push(Node::Element(graphic));
     frame
 }
+
+/// PowerPoint's SVG picture: `a:blip/a:extLst/a:ext[@uri=SVG_EXT]/asvg:svgBlip/@r:embed` names the `.svg` part; the
+/// blip's own `r:embed` is the PNG copy, left out when there is none.
+fn add_svg_blip(pic: &mut Element, svg_rel: &str) {
+    let Some(blip) = child_mut(pic, "blipFill", ns::P).and_then(|f| child_mut(f, "blip", ns::A))
+    else {
+        return;
+    };
+    blip.attrs
+        .retain(|a| !(a.local == "embed" && a.ns.as_deref() == Some(ns::R) && a.value.is_empty()));
+    let mut svg_blip = elem(SVG_NS, "svgBlip");
+    svg_blip.attrs.push(Attr {
+        ns: Some(ns::R.into()),
+        local: "embed".to_owned(),
+        value: svg_rel.to_owned(),
+    });
+    let mut ext = elem(ns::A, "ext");
+    set_attr(&mut ext, "uri", SVG_EXT_URI);
+    ext.children.push(Node::Element(svg_blip));
+    let mut ext_lst = elem(ns::A, "extLst");
+    ext_lst.children.push(Node::Element(ext));
+    blip.children.push(Node::Element(ext_lst));
+}
+
+const SVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
+const SVG_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
 /// A `p:graphicFrame` holding a chart inserted this session (#1434): `c:chart/@r:id` names the
 /// chart part `pic_rels` planned for it.
@@ -3213,6 +3242,7 @@ fn prefix(uri: Option<&str>, scope: &mut Vec<String>, decls: &mut String) -> Str
         "http://schemas.microsoft.com/office/drawing/2018/sketchyshapes" => "ask",
         "http://schemas.openxmlformats.org/drawingml/2006/diagram" => "dgm",
         "http://schemas.openxmlformats.org/drawingml/2006/chart" => "c",
+        "http://schemas.microsoft.com/office/drawing/2016/SVG/main" => "asvg",
         "http://schemas.openxmlformats.org/drawingml/2006/picture" => "pic",
         "urn:schemas-microsoft-com:vml" => "v",
         "urn:schemas-microsoft-com:office:office" => "o",

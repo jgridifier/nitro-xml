@@ -41,18 +41,35 @@ pub fn plan_pictures(
         let Some(image) = el.image.as_ref() else {
             continue;
         };
-        let rel_id = format!("rId{next}");
-        next += 1;
-        let part_name = alloc_media(used_parts, image.format.ext());
-        map.insert(el.id.clone(), rel_id.clone());
-        planned.push(PlannedPicture {
-            rel_id,
-            part_name,
-            bytes: image.bytes.clone(),
-            content_type: image.format.content_type(),
-            rel_type: IMAGE,
-            extra: Vec::new(),
-        });
+        // An SVG picture saved without a PNG copy has no raster part: its blip names only the SVG.
+        if !image.bytes.is_empty() {
+            let rel_id = format!("rId{next}");
+            next += 1;
+            let part_name = alloc_media(used_parts, image.format.ext());
+            map.insert(el.id.clone(), rel_id.clone());
+            planned.push(PlannedPicture {
+                rel_id,
+                part_name,
+                bytes: image.bytes.clone(),
+                content_type: image.format.content_type(),
+                rel_type: IMAGE,
+                extra: Vec::new(),
+            });
+        }
+        if let Some(svg) = image.svg.as_ref() {
+            let rel_id = format!("rId{next}");
+            next += 1;
+            let part_name = alloc_media(used_parts, "svg");
+            map.insert(svg_rel_key(&el.id), rel_id.clone());
+            planned.push(PlannedPicture {
+                rel_id,
+                part_name,
+                bytes: svg.as_bytes().to_vec(),
+                content_type: "image/svg+xml",
+                rel_type: IMAGE,
+                extra: Vec::new(),
+            });
+        }
     }
     // Charts inserted this session (#1434): `ppt/charts/chartN.xml`, its `.rels` and its embedded workbook.
     for el in &slide.elements {
@@ -93,6 +110,11 @@ pub fn plan_pictures(
         });
     }
     (map, planned)
+}
+
+/// The `pic_rels` key of an SVG picture's `.svg` part (the element's own id names its PNG copy).
+pub fn svg_rel_key(element_id: &str) -> String {
+    format!("{element_id}#svg")
 }
 
 /// `{stem}N{ext}` with the lowest `N` (from 1) no part uses.

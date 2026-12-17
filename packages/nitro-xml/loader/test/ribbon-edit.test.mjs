@@ -179,6 +179,9 @@ describe("Office ribbon manifests", () => {
       "format.wordart-style",
       "format.text-outline",
       "format.text-shadow",
+      // Insert > Link and Remove Link (#558).
+      "insert.link",
+      'insert.link={"remove":true}',
       "home.duplicate",
       "home.delete",
       "home.bring-forward",
@@ -582,7 +585,7 @@ describe("Office ribbon manifests", () => {
     assert.ok(insertCmds.has("insert.shape"), "Shape must stay on Insert");
     assert.ok(insertCmds.has("insert.text-box"), "Text Box must stay on Insert");
     // PowerPoint's Insert groups, in its order, for the controls the editor has.
-    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Comments", "Text", "Symbols", "Media"]);
+    assert.deepEqual(tabs.Insert.map((g) => g.g), ["Slides", "Tables", "Images", "Illustrations", "Links", "Comments", "Text", "Symbols", "Media"]);
     const pictures = tabs.Insert.find((g) => g.g === "Images");
     assert.ok(pictures && flatten(pictures).some((x) => x.c === "insert.picture"), "insert.picture must be in Images");
     assert.deepEqual(tabs["Slide Show"].map((g) => g.g), ["Start Slide Show", "Monitors"]);

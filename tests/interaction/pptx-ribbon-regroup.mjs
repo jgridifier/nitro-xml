@@ -166,6 +166,7 @@ try {
 		['Tables', ['Table']],
 		['Images', ['Pictures']],
 		['Illustrations', ['Shapes', 'Icons', 'Chart']],
+		['Links', ['Link']],
 		['Comments', ['Comment']],
 		['Text', ['Text Box', 'Header & Footer', 'WordArt']],
 		['Symbols', ['Symbol']],

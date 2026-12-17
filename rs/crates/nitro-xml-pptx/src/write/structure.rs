@@ -17,7 +17,8 @@ use crate::edit::host::{EditableSlide, PptxHost};
 use super::clones::CloneSources;
 use super::notes::NotesWriter;
 use super::pictures::{
-    attach_pictures, plan_pictures, rels_xml as relationships_xml, retarget_slide_layout,
+    add_link_rels, attach_pictures, plan_pictures, rels_xml as relationships_xml,
+    retarget_slide_layout,
 };
 use super::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
@@ -163,6 +164,7 @@ pub fn save_with_structure(
             super::clones::load_part(&mut source_pkg, part)
         })?;
         layout_changed |= added;
+        layout_changed |= add_link_rels(slide, &mut rels);
         let (pic_rels, planned) = plan_pictures(slide, &rels, &mut used_parts, &host.media_store);
         let rewritten =
             rewrite_slide_with_clones(&source_xml, slide, &mut next_id, &pic_rels, &clone_sources)?;

@@ -11,6 +11,7 @@ pub(crate) mod page_size;
 mod pictures;
 mod prepass;
 pub(crate) mod slide_xml;
+pub use slide_xml::link_rel_id;
 mod structure;
 mod table_cells;
 mod theme_scheme;
@@ -27,7 +28,9 @@ use crate::edit::host::{EditableSlide, PptxHost};
 
 use self::clones::CloneSources;
 use self::notes::NotesWriter;
-use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
+use self::pictures::{
+    add_link_rels, attach_pictures, plan_pictures, rels_xml, retarget_slide_layout,
+};
 use self::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 /// Options for [`save_pptx_with_options`].
@@ -210,6 +213,7 @@ fn save_slides(
                 clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
+            rels_changed |= add_link_rels(slide, &mut current);
             let (map, planned) = plan_pictures(slide, &current, &mut used_parts, &host.media_store);
             pic_plans.insert(
                 slide.path.clone(),

@@ -1649,9 +1649,9 @@ export function attach(el) {
   };
   const origAction = el.shellAction.bind(el);
   /** Commands that format characters; the font boxes and colour pickers append `=<choice>`. */
-  const CHARACTER_FORMATS = /^home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format)(=|$)/;
+  const CHARACTER_FORMATS = /^(home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format)|insert\.link)(=|$)/;
   /** Every format command: the selection the user made is still theirs afterwards. */
-  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
+  const KEEPS_SELECTION = /^insert\.link=|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
   /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
   const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+|=\{.*\})?|numbering(=\w+|=\{.*\})?|line-spacing(=[\d.]+)?|paragraph(=[\w.:;-]+)?)$/;
   // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
@@ -1677,6 +1677,12 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
+    const ribbon = op === "cmd" && arg === "insert.link" && editable() && el.closest?.(".ox");
+    if (ribbon) {
+      void import("./ribbon/spacing-dialog.js").then((d) => d.openSpacingDialog(ribbon, (id) => el.shellAction("cmd", id), null, "link"), (e) => el._emitError(e));
+      return {};
+    }
     // Paragraph commands (list level, alignment, bullets, numbering, line spacing) act on the paragraphs the caret or
     // selection touches, and only those; character formats act on the selected characters, or with only a caret on the
     // word the caret is inside, else on the next typed text (the engine decides). Say where they are. The shape selected

@@ -44,6 +44,42 @@ pub fn media_rel_keys(element_id: &str) -> (String, String) {
 /// The `pic_rels` key of the slide's picture background (Format Background, #1429).
 pub const BACKGROUND_REL_KEY: &str = "#background";
 
+/// Insert > Link (#558): an external hyperlink rel for every linked run on the slide that the rels don't name yet.
+/// The id comes from the address (`link_rel_id`), so the run's `a:hlinkClick` names it without a rels lookup.
+/// Returns whether a rel was added.
+pub fn add_link_rels(slide: &EditableSlide, rels: &mut IndexMap<String, Relationship>) -> bool {
+    fn walk(
+        els: &[crate::edit::host::EditableElement],
+        rels: &mut IndexMap<String, Relationship>,
+        added: &mut bool,
+    ) {
+        for el in els {
+            for seg in &el.text_segments {
+                let Some(url) = seg.link.as_deref().filter(|u| !u.is_empty()) else {
+                    continue;
+                };
+                let id = super::slide_xml::link_rel_id(url);
+                if !rels.contains_key(&id) {
+                    rels.insert(
+                        id.clone(),
+                        Relationship {
+                            id,
+                            type_: nitro_xml_opc::opc::rel_types::HYPERLINK.to_owned(),
+                            target: url.to_owned(),
+                            mode: RelMode::External,
+                        },
+                    );
+                    *added = true;
+                }
+            }
+            walk(&el.children, rels, added);
+        }
+    }
+    let mut added = false;
+    walk(&slide.elements, rels, &mut added);
+    added
+}
+
 /// Assign a fresh `rId` and `ppt/media/imageN.<ext>` for each element that carries image bytes.
 pub fn plan_pictures(
     slide: &EditableSlide,

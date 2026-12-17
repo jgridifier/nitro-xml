@@ -43,6 +43,7 @@ const TABLE_TEXT_COMMANDS: &[&str] = &[
     "home.char-spacing",
     "home.change-case",
     "home.clear-format",
+    "insert.link",
 ];
 
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
@@ -303,6 +304,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.text-shadow",
         "format.wordart-style",
         "insert.wordart",
+        "insert.link",
     ]
     .into_iter()
     .find(|b| *b == base)?;
@@ -913,6 +915,7 @@ impl PptxState {
                 | "home.char-spacing"
                 | "home.change-case"
                 | "home.clear-format"
+                | "insert.link"
         );
         if !characters
             && !matches!(
@@ -2644,6 +2647,11 @@ impl PptxState {
             RibbonItem {
                 id: "format.wordart-style",
                 label: "WordArt Styles",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.link",
+                label: "Link",
                 enabled: true,
             },
             RibbonItem {
@@ -5798,6 +5806,57 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    #[test]
+    fn catches_ctrl_k_with_the_caret_in_a_word_not_linking_that_word_or_the_link_not_saved() {
+        // Catches: Insert > Link from the ribbon (`insert.link=<address>@at:<from>:<to>`, #558) not reaching the engine,
+        // a caret inside a word linking the whole title instead of the word, a caret between words taken (nothing to
+        // link), or the saved slide missing the a:hlinkClick or its hyperlink rel.
+        let (mut state, shape_id) = deck_state();
+        let before = done_len(&state);
+        state.set_text_caret(shape_id, 3);
+        state
+            .dispatch_chrome("insert.link=https://example.com/a@at:3:3")
+            .expect("link");
+        assert_eq!(
+            title_mask(&state, 'L', |s| s
+                .link
+                .as_deref()
+                .is_some_and(|l| !l.is_empty())),
+            "LLLLL ---",
+            "only the word under the caret links"
+        );
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        let between = state.dispatch_chrome("insert.link=https://example.com/a@at:5:5");
+        assert!(
+            matches!(&between, Err(e) if e.starts_with("link_needs_text")),
+            "a caret at a word's end links nothing: {between:?}"
+        );
+        assert_eq!(done_len(&state), before + 1);
+        let original = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx"),
+        )
+        .expect("deck.pptx");
+        let saved = state.save_bytes(&original).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        let rels = String::from_utf8(
+            zip.read("ppt/slides/_rels/slide1.xml.rels")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let id = nitro_xml_pptx::write::link_rel_id("https://example.com/a");
+        assert!(
+            xml.contains(&format!(r#"<a:hlinkClick r:id="{id}"/>"#)),
+            "{xml}"
+        );
+        assert!(
+            rels.contains(&format!(r#"Id="{id}""#))
+                && rels.contains(r#"Target="https://example.com/a" TargetMode="External""#),
+            "{rels}"
+        );
     }
 
     /// The deck's title is bold throughout; unbold "XML" so the next steps have a plain word at the end.

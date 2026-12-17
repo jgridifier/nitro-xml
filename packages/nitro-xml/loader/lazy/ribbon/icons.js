@@ -177,6 +177,7 @@ export const ICONS = {
   video: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path class="a" d="M10 9v6l5-3z"/>',
   audio: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path class="a" d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/>',
   // Insert > WordArt and Shape Format > WordArt Styles (#1434): an outlined A; its fill, outline and effects.
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path class="a" d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   wordart: '<path d="M5 20L12 4l7 16"/><path class="a" d="M8 14h8"/>',
   textFill: '<path d="M7 16L12 4l5 12M8.7 12h6.6"/><path class="a" d="M4 20h16"/>',
   textOutline: '<path class="a" d="M7 16L12 4l5 12M8.7 12h6.6"/><path d="M4 20h16"/>',

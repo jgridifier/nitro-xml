@@ -208,6 +208,9 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
     if let Some(v) = patch.highlight {
         seg.highlight = (!v.is_empty()).then(|| v.to_owned());
     }
+    if let Some(v) = patch.link {
+        seg.link = Some(v.to_owned());
+    }
     if let Some(v) = patch.bold {
         seg.bold = v;
     }
@@ -265,6 +268,7 @@ pub(super) fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
             .and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok()),
         highlight: args.get("highlight").and_then(Value::as_str),
+        link: args.get("link").and_then(Value::as_str),
         clear: arg_bool_opt(args, "clear").unwrap_or(false),
     }
 }

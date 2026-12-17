@@ -1763,8 +1763,20 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
         typeface: seg.typeface.clone(),
         spacing: seg.spacing,
         highlight: seg.highlight.clone(),
+        link: seg.link.clone(),
         ..TextStyleSnap::default()
     }
+}
+
+/// Relationship id for an Insert > Link address (#558): derived from the address so the run's `a:hlinkClick` and the
+/// slide's rels agree without threading the rels map through the run writer. FNV-1a over the address bytes.
+pub fn link_rel_id(url: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in url.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("rIdL{h:016x}")
 }
 
 /// Clear All Formatting on one run: drop its direct `a:rPr` formatting, keeping the language and spell-check tags
@@ -2603,6 +2615,7 @@ fn style_authored(style: &TextStyleSnap) -> bool {
         || style.typeface.is_some()
         || style.spacing.is_some()
         || style.highlight.is_some()
+        || style.link.as_deref().is_some_and(|l| !l.is_empty())
         || style.font_size.is_some()
         || style.color.is_some()
 }
@@ -2721,6 +2734,21 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
                 set_rpr_child(rpr, &["highlight"], hl);
             }
             None => remove_children(rpr, ns::A, &["highlight"]),
+        }
+    }
+    if style.link != base.link {
+        match style.link.as_deref() {
+            Some("") => remove_children(rpr, ns::A, &["hlinkClick"]),
+            Some(url) => {
+                let mut link = elem(ns::A, "hlinkClick");
+                link.attrs.push(Attr {
+                    ns: Some(ns::R.into()),
+                    local: "id".to_owned(),
+                    value: link_rel_id(url),
+                });
+                set_rpr_child(rpr, &["hlinkClick"], link);
+            }
+            None => {}
         }
     }
     if style.color != base.color {

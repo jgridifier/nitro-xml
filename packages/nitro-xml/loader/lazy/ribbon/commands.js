@@ -1704,6 +1704,16 @@ export function tabsFor(format, unit, edit) {
                 big: [shapesMenu("Shapes"), { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" }, chartMenu],
               },
               {
+                g: "Links",
+                // Insert > Link (#558): the dialog asks for the address; Remove Link takes it off the selected text.
+                big: [
+                  menu("link", "Link", [
+                    it("insert.link", "link", "Insert Link…", "Link: the selected text opens a web page or an email (Ctrl+K)", { dlg: "link", tid: "insert.link-dialog" }),
+                    it('insert.link={"remove":true}', "link", "Remove Link", "Remove Link: the selected text stops linking", { tid: "insert.link-remove" }),
+                  ], "Link (Ctrl+K): link the selected text to a web page or an email address"),
+                ],
+              },
+              {
                 g: "Comments",
                 big: [{ i: "commentNew", l: "Comment", t: "Comment (Ctrl+Alt+M): add a comment on the selected shape, or on the slide", cm: "new" }],
               },

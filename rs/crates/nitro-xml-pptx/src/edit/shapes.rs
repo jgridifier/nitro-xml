@@ -97,6 +97,9 @@ pub struct TextStyleSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`. `Some("")` removes it; `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// `a:rPr/a:hlinkClick` to this address (Insert > Link). `Some("")` removes the link; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +223,10 @@ pub struct TextSegmentSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// The address Insert > Link put on this run (#558): `Some("")` removes the run's link, `None` keeps what the file
+    /// has. A link read from the file is not here; the writer keeps it as authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// Clear All Formatting ran on this run: the writer drops its direct `a:rPr` formatting (all but `lang`, `dirty`
     /// and `err`) before writing the style above. Not part of the file; omitted when unset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -427,6 +434,7 @@ impl TextSegmentSnap {
             typeface: self.typeface.clone(),
             spacing: self.spacing,
             highlight: self.highlight.clone(),
+            link: self.link.clone(),
             ..Self::default()
         }
     }
@@ -683,6 +691,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -711,6 +720,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -757,6 +767,7 @@ fn remap_paragraph(
                 typeface: orig_seg.typeface.clone(),
                 spacing: orig_seg.spacing,
                 highlight: orig_seg.highlight.clone(),
+                link: orig_seg.link.clone(),
                 format_cleared: orig_seg.format_cleared,
                 align: if i == 0 { orig_seg.align.clone() } else { None },
                 indent_left_emu: if i == 0 {
@@ -798,6 +809,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -1195,6 +1207,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                         .and_then(|v| v.as_i64())
                         .map(|n| n as i32),
                     highlight: args.get("highlight").and_then(|v| v.as_str()),
+                    link: args.get("link").and_then(|v| v.as_str()),
                     clear: false,
                 },
             )

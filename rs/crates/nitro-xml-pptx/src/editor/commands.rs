@@ -701,6 +701,51 @@ fn effect_value(id: &str, args: &Value, key: &str) -> Result<String, EditError> 
         })
 }
 
+/// The address Insert > Link (#558) writes: `url` (or `address` / `value`), or `""` for `remove`. Web and mail addresses
+/// only (`http`, `https`, `mailto`); a bare `www.` address gets `https://`. Anything else (`javascript:`, `file:`, a slide
+/// jump) is refused, so a deck never carries a link that runs code or reaches the reader's disk.
+fn link_arg(id: &str, args: &Value) -> Result<String, EditError> {
+    if args.get("remove").and_then(Value::as_bool) == Some(true) {
+        return Ok(String::new());
+    }
+    let raw = ["url", "address", "value"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_str))
+        .or_else(|| args.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Err(EditError::refused(
+            "link_address_missing",
+            format!("{id} needs an address (`url`), or `remove: true` to unlink"),
+        ));
+    }
+    if raw.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(EditError::refused(
+            "link_address_invalid",
+            format!("{id}: an address has no spaces or control characters"),
+        ));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let url = if lower.starts_with("www.") {
+        format!("https://{raw}")
+    } else {
+        raw.to_owned()
+    };
+    let lower = url.to_ascii_lowercase();
+    let ok = ["http://", "https://"]
+        .iter()
+        .any(|p| lower.starts_with(p) && lower.len() > p.len())
+        || (lower.starts_with("mailto:") && lower.len() > "mailto:".len());
+    if !ok {
+        return Err(EditError::refused(
+            "link_scheme",
+            format!("{id}: links go to web (http, https) or mail (mailto) addresses, not {raw}"),
+        ));
+    }
+    Ok(url)
+}
+
 /// A WordArt style by name, or the refusal that lists them.
 fn wordart_of(
     id: &str,
@@ -812,6 +857,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "home.char-spacing",
     "home.change-case",
     "home.clear-format",
+    "insert.link",
     "home.shape-fill",
     "home.shape-outline",
     "home.shape-dash",
@@ -1363,6 +1409,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.char-spacing", "Character Spacing", None, true),
     pptx_cmd!("home.change-case", "Change Case", None, true),
     pptx_cmd!("home.clear-format", "Clear All Formatting", None, true),
+    // Insert > Link (#558): the selected text (or all the shape's text) links to a web or mail address; `remove` unlinks.
+    pptx_cmd!("insert.link", "Link", Some("Ctrl+K"), true),
     pptx_cmd!("home.shape-fill", "Shape Fill", None, true),
     pptx_cmd!("home.shape-outline", "Shape Outline", None, true),
     // Shape Effects > Shadow, Shape Fill > Transparency and the Shape Styles gallery (#1285): every selected shape
@@ -1728,6 +1776,24 @@ impl PptxCommandSurface {
             && !PARAGRAPH_COMMANDS.contains(&id)
         {
             self.pending_run_format = None;
+        }
+
+        // Insert > Link (#558) needs text to link: a range or the selected shape, not a caret or a table cell.
+        if id == "insert.link" {
+            if cell_arg(id, args)?.is_some() {
+                return Err(EditError::refused(
+                    "link_in_cell",
+                    format!(
+                        "{id}: links work in text boxes and placeholders, not in table cells yet"
+                    ),
+                ));
+            }
+            if caret_at_arg(id, args)?.is_some() {
+                return Err(EditError::refused(
+                    "link_needs_text",
+                    format!("{id}: select the text to link"),
+                ));
+            }
         }
 
         // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text.
@@ -4453,6 +4519,7 @@ fn character_format_patch(
                 Some(_) => return Err(no_color(id)),
             };
         }
+        "insert.link" => patch["link"] = json!(link_arg(id, args)?),
         "home.grow-font" => patch["fontStep"] = json!("grow"),
         "home.shrink-font" => patch["fontStep"] = json!("shrink"),
         "home.highlight" => {
@@ -4580,6 +4647,7 @@ const RANGE_STYLE_COMMANDS: &[&str] = &[
     "home.char-spacing",
     "home.change-case",
     "home.clear-format",
+    "insert.link",
 ];
 
 /// The code-point range of text a command names (`rangeFrom` and `rangeTo` go together). `None` for a caret

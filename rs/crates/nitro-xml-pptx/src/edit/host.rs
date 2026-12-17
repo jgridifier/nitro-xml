@@ -152,6 +152,8 @@ pub struct TextStylePatch<'a> {
     pub spacing: Option<i32>,
     /// `RRGGBB` for `a:highlight`; `Some("")` removes it.
     pub highlight: Option<&'a str>,
+    /// The address Insert > Link puts on the text; `Some("")` removes the link.
+    pub link: Option<&'a str>,
     /// Clear All Formatting: drop the run's direct formatting before the other fields apply.
     pub clear: bool,
 }
@@ -893,6 +895,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             typeface: None,
             spacing: None,
             highlight: None,
+            link: None,
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
         })
@@ -1288,6 +1291,14 @@ impl PptxHost {
                     continue;
                 }
                 seg.highlight = (!highlight.is_empty()).then(|| highlight.to_owned());
+            }
+        }
+        if let Some(link) = patch.link {
+            for seg in &mut el.text_segments {
+                if seg.is_paragraph_break || seg.is_line_break || seg.is_list_marker {
+                    continue;
+                }
+                seg.link = Some(link.to_owned());
             }
         }
         if let Some(underline) = patch.underline {

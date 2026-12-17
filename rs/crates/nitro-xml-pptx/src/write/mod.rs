@@ -12,6 +12,7 @@ mod pictures;
 mod prepass;
 mod show_setup_xml;
 pub(crate) mod slide_xml;
+pub use prepass::prepared_package;
 pub use slide_xml::link_rel_id;
 mod structure;
 mod table_cells;

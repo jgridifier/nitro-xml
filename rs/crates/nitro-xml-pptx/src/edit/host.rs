@@ -455,6 +455,9 @@ pub struct EditableElement {
     /// `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_link: Option<String>,
+    /// `p:cNvPr/@hidden` as read: Select All passes it over, as PowerPoint does (read only; the file keeps it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     /// A table's Table Style Options and style (`a:tblPr`). `None` when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_look: Option<super::table::TableLook>,
@@ -567,6 +570,7 @@ impl EditableElement {
             alt_text: None,
             orig_alt_text: None,
             shape_link: None,
+            hidden: false,
             table_look: None,
             orig_table_look: None,
             table: None,
@@ -1000,6 +1004,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         alt_text: el.alt_text.clone(),
         orig_alt_text: el.alt_text.clone(),
         shape_link: None,
+        hidden: el.hidden,
         table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         orig_table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         table: el.table_data.as_ref().map(TableModel::from_parsed),

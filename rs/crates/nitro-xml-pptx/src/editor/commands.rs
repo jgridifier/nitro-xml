@@ -1902,7 +1902,14 @@ impl PptxCommandSurface {
                 let ids: Vec<String> = session
                     .host
                     .slide(slide)
-                    .map(|s| s.elements.iter().map(|e| e.id.clone()).collect())
+                    // A shape hidden in the Selection Pane is not selected, as in PowerPoint.
+                    .map(|s| {
+                        s.elements
+                            .iter()
+                            .filter(|e| !e.hidden)
+                            .map(|e| e.id.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 selection.select(ids);
                 Ok(())

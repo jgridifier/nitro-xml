@@ -398,6 +398,7 @@ mod tests {
             name: None,
             alt_text: None,
             alt_decorative: false,
+            hidden: false,
             placeholder_type: None,
             placeholder_sz: None,
             placeholder_idx: None,

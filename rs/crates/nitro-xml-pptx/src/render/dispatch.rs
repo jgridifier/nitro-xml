@@ -6,7 +6,7 @@ use super::connector;
 use super::connector_geometry::is_open_line_preset;
 use super::content_part;
 use super::context::{PaintContext, StringIntern};
-use super::dom::set_attr;
+use super::dom::{set_attr, set_style};
 use super::group;
 use super::ink;
 use super::ole;
@@ -27,6 +27,11 @@ pub fn paint_element<I: StringIntern>(
     let root = ctx.peek_next_id();
     paint_kind(ctx, el, parent);
     apply_a11y(ctx, el, root);
+    // Hidden in the Selection Pane: PowerPoint shows it neither in the editor nor in the show. The node stays so
+    // the element keeps its place.
+    if el.hidden {
+        set_style(ctx, root, "display", "none");
+    }
 }
 
 /// Screen-reader semantics from `p:cNvPr` (spTree order is already the DOM order, as in PowerPoint's

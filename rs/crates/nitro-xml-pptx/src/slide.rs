@@ -64,6 +64,10 @@ pub struct DumpElement {
     /// `adec:decorative val=1` on `p:cNvPr`: the shape is hidden from assistive tech (paint only).
     #[serde(skip)]
     pub alt_decorative: bool,
+    /// `p:cNvPr/@hidden`: hidden in the Selection Pane. PowerPoint neither shows nor plays it, and it can't be
+    /// clicked on the slide; it stays in the element list so ids and the file keep it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2069,6 +2073,7 @@ fn build_dump(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let alt_decorative = c_nv_pr.is_some_and(is_marked_decorative);
+    let hidden = c_nv_pr.is_some_and(|n| matches!(attr(n, "hidden"), Some("1" | "true")));
     Some(DumpElement {
         type_: type_.to_owned(),
         id,
@@ -2076,6 +2081,7 @@ fn build_dump(
         name,
         alt_text,
         alt_decorative,
+        hidden,
         placeholder_type: ph_info.as_ref().and_then(|p| p.type_.clone()),
         placeholder_sz: ph_info.as_ref().and_then(|p| p.sz.clone()),
         placeholder_idx: ph_info.as_ref().and_then(|p| p.idx.clone()),

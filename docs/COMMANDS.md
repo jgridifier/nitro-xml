@@ -75,6 +75,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.change-case | Change Case | — | no |
 | home.char-spacing | Character Spacing | — | no |
 | home.clear-format | Clear All Formatting | — | no |
+| home.columns | Columns | — | no |
 | home.copy-slide | Copy Slide | — | yes |
 | home.copy-slides | Copy Slides | — | yes |
 | home.cut-slide | Cut Slide | — | no |

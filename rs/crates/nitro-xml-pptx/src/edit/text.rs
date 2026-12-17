@@ -293,6 +293,8 @@ pub(crate) fn read_body_props(tx: &Element) -> super::shapes::TextBodyProps {
         inset_top: emu("tIns"),
         inset_right: emu("rIns"),
         inset_bottom: emu("bIns"),
+        columns: attr(body, "numCol").and_then(|v| v.trim().parse::<u32>().ok()),
+        column_gap: emu("spcCol"),
     }
 }
 
@@ -1056,10 +1058,15 @@ pub enum TextBodyChange {
     Wrap(bool),
     /// Internal margins in EMU (left, top, right, bottom); `None` keeps that side.
     Margins([Option<i64>; 4]),
+    /// Columns (Home > Paragraph > Columns): how many (1 to 16) and the gap between them in EMU (`None` keeps it).
+    Columns(u32, Option<i64>),
     /// AutoFit as `setShapeAutofit` names it: `none` (Do not Autofit), `normal` (Shrink text on overflow) or `shrink`
     /// (Resize shape to fit text).
     AutoFit(String),
 }
+
+/// The largest gap between text columns accepted, 4 inches.
+pub const MAX_COLUMN_GAP_EMU: i64 = 4 * 914_400;
 
 /// The largest internal margin accepted, 4 inches (PowerPoint caps each margin far below a slide's size).
 pub const MAX_TEXT_MARGIN_EMU: i64 = 4 * 914_400;
@@ -1093,6 +1100,12 @@ impl TextBodyChange {
             {
                 Err("text margins must be between 0 and 4 inches".to_owned())
             }
+            Self::Columns(n, _) if !(1..=16).contains(n) => {
+                Err(format!("columns must be 1 to 16, not {n}"))
+            }
+            Self::Columns(_, Some(gap)) if !(0..=MAX_COLUMN_GAP_EMU).contains(gap) => {
+                Err("the space between columns must be between 0 and 4 inches".to_owned())
+            }
             Self::AutoFit(mode) if !matches!(mode.as_str(), "none" | "normal" | "shrink") => Err(
                 format!("autofit must be none, shrink-text or resize-shape, not {mode}"),
             ),
@@ -1116,6 +1129,13 @@ impl TextBodyChange {
                     if let Some(v) = value {
                         *side = Some(*v);
                     }
+                }
+            }
+            Self::Columns(n, gap) => {
+                // One column states nothing, as PowerPoint writes it; the gap stays for the next time columns go back on.
+                el.body.columns = (*n > 1).then_some(*n);
+                if let Some(gap) = gap {
+                    el.body.column_gap = (*gap > 0).then_some(*gap);
                 }
             }
             Self::AutoFit(mode) => set_autofit(el, mode)?,

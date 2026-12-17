@@ -230,6 +230,7 @@ const TEXT_BODY_COMMANDS: &[&str] = &[
     "format.autofit",
     "format.wrap-text",
     "format.text-margins",
+    "home.columns",
 ];
 
 /// One point in EMU.
@@ -344,6 +345,25 @@ fn text_body_change(
                 }
                 C::Margins(sides)
             }
+        }
+        "home.columns" => {
+            let count = args
+                .get("count")
+                .and_then(Value::as_u64)
+                .or_else(|| value.as_deref().and_then(|v| v.parse::<u64>().ok()))
+                .ok_or_else(|| bad("columns is a number from 1 to 16 (`value`)".to_owned()))?;
+            let gap = match args.get("spacing") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let pt = v
+                        .as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+                        .filter(|n| n.is_finite())
+                        .ok_or_else(|| bad("spacing must be a number of points".to_owned()))?;
+                    Some((pt * EMU_PER_POINT).round() as i64)
+                }
+            };
+            C::Columns(u32::try_from(count).unwrap_or(u32::MAX), gap)
         }
         _ => return Err(bad("not a text box command".to_owned())),
     })
@@ -900,6 +920,7 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "format.autofit",
     "format.wrap-text",
     "format.text-margins",
+    "home.columns",
     "picture.change",
     "picture.crop",
     "picture.crop-aspect",
@@ -1220,7 +1241,8 @@ fn needs_of(id: &str, args: &Value) -> Result<Option<Needs>, EditError> {
         | "home.text-direction"
         | "format.autofit"
         | "format.wrap-text"
-        | "format.text-margins" => Needs::Text,
+        | "format.text-margins"
+        | "home.columns" => Needs::Text,
         "home.shape-fill"
         | "format.transparency"
         | "format.shape-style"
@@ -1469,6 +1491,8 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.autofit", "AutoFit Text", None, true),
     pptx_cmd!("format.wrap-text", "Wrap Text in Shape", None, true),
     pptx_cmd!("format.text-margins", "Text Box Margins", None, true),
+    // Home > Paragraph > Columns: `value` 1 to 16, `spacing` the gap in points (More Columns…).
+    pptx_cmd!("home.columns", "Columns", None, true),
     pptx_cmd!("picture.change", "Change Picture", None, true),
     pptx_cmd!("picture.crop", "Crop", None, true),
     pptx_cmd!("picture.crop-aspect", "Crop to Aspect Ratio", None, true),
@@ -2192,7 +2216,8 @@ impl PptxCommandSurface {
             | "home.text-direction"
             | "format.autofit"
             | "format.wrap-text"
-            | "format.text-margins" => {
+            | "format.text-margins"
+            | "home.columns" => {
                 let targets = command_targets(session, selection, id, Needs::Text)?;
                 let slide = selection.slide_index;
                 let wrapped = session

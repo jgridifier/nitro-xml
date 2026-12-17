@@ -401,6 +401,15 @@ const NUMBER_GALLERY = [
   ["romanLcPeriod", "i. ii. iii."],
 ].map(([v, l]) => it("home.numbering=" + v, "numbering", l, l === "None" ? "No numbering" : "Numbering " + l));
 NUMBER_GALLERY.push(bulletsDialog("numbered"));
+/** Home > Paragraph > Columns: text columns in the selected shapes (`a:bodyPr/@numCol`); More Columns… sets the spacing too. */
+const COLUMNS = [
+  ...[
+    ["1", "One Column"],
+    ["2", "Two Columns"],
+    ["3", "Three Columns"],
+  ].map(([v, l]) => it(`home.columns=${v}`, "columns", l, `Columns: ${l.toLowerCase()}`)),
+  { ...it("home.columns", "columns", "More Columns…", "Columns: number of columns and the space between them"), dlg: "columns", tid: "home.columns-dialog" },
+];
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
@@ -433,6 +442,7 @@ const pptxParagraph = {
       // tooltip and accessible name still say what they are.
       { ...menu("alignMiddle", "", ALIGN_TEXT, "Align Text: top, middle or bottom of the shape"), tid: "align-text" },
       { ...menu("rotateRight", "", TEXT_DIRECTIONS, "Text Direction"), tid: "text-direction" },
+      { ...menu("columns", "", COLUMNS, "Add or Remove Columns: split the text into columns"), tid: "columns" },
     ],
   ],
 };

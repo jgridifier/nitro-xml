@@ -894,7 +894,7 @@ fn picture_fill_of(rel: &str) -> Element {
 }
 
 /// Write the `a:bodyPr` settings an edit changed (#1423): Align Text (`@anchor`), Text Direction (`@vert`), Wrap text in
-/// shape (`@wrap`), the internal margins (`@lIns` ..) and the AutoFit choice (`a:noAutofit` / `a:normAutofit` /
+/// shape (`@wrap`), the internal margins (`@lIns` ..), Columns (`@numCol`, `@spcCol`) and the AutoFit choice (`a:noAutofit` / `a:normAutofit` /
 /// `a:spAutoFit`). A setting the edit did not touch keeps its bytes; one set back to `None` is removed so the shape
 /// inherits again.
 fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
@@ -918,7 +918,8 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
     let body = child_mut(tx, "bodyPr", ns::A).ok_or("bodyPr")?;
     let wrap = |w: &Option<bool>| w.map(|on| if on { "square" } else { "none" }.to_owned());
     let emu = |v: &Option<i64>| v.map(|n| n.to_string());
-    let pairs: [(&str, Option<String>, Option<String>); 7] = [
+    let count = |v: &Option<u32>| v.map(|n| n.to_string());
+    let pairs: [(&str, Option<String>, Option<String>); 9] = [
         ("anchor", now.anchor.clone(), was.anchor.clone()),
         ("vert", now.vert.clone(), was.vert.clone()),
         ("wrap", wrap(&now.wrap), wrap(&was.wrap)),
@@ -926,6 +927,8 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
         ("tIns", emu(&now.inset_top), emu(&was.inset_top)),
         ("rIns", emu(&now.inset_right), emu(&was.inset_right)),
         ("bIns", emu(&now.inset_bottom), emu(&was.inset_bottom)),
+        ("numCol", count(&now.columns), count(&was.columns)),
+        ("spcCol", emu(&now.column_gap), emu(&was.column_gap)),
     ];
     for (name, want, had) in pairs {
         if want == had {

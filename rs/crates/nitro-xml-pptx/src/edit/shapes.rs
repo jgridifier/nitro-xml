@@ -130,6 +130,12 @@ pub struct TextBodyProps {
     pub inset_right: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inset_bottom: Option<i64>,
+    /// `@numCol`: text columns (Home > Columns); `None` is one column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
+    /// `@spcCol` in EMU: the gap between text columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_gap: Option<i64>,
 }
 
 impl TextBodyProps {

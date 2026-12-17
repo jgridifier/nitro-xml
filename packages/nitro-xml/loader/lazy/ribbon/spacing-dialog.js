@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Small one-field modals: Character Spacing > More Spacing… (a spacing in points) and Alt Text (#1424, the text a
-// screen reader says), the Insert Hyperlink address (#558), and the section name for Add Section and Rename Section (#1433). They only build the command id (`home.char-spacing=<pt>`, `format.alt-text=<text>`); the engine
+// screen reader says), the Insert Hyperlink address (#558), More Columns, and the section name for Add Section and Rename Section (#1433). They only build the command id (`home.char-spacing=<pt>`, `format.alt-text=<text>`); the engine
 // validates the value and owns the refusal text.
 
 const KINDS = {
@@ -10,6 +10,17 @@ const KINDS = {
   "section-add": { title: "Add Section", field: '<label>Section name<input type="text" maxlength="255" value="Untitled Section" data-testid="section-name" autocomplete="off"></label>', id: "home.section-add=", blank: false },
   // Insert > Link (#558): a web or mail address for the selected text (a bare `www.` address gets https://).
   link: { title: "Insert Hyperlink", field: '<label>Address<input type="text" spellcheck="false" autocomplete="off" placeholder="https://" data-testid="link-address"></label>', id: "insert.link=", blank: false },
+  // Home > Columns > More Columns…: how many columns and the space between them, in inches (sent in points).
+  columns: {
+    title: "Columns",
+    field: '<label>Number<input type="number" min="1" max="16" step="1" value="2" data-testid="columns-number" autocomplete="off"></label><label>Spacing (in)<input type="number" min="0" step="0.01" value="0" data-testid="columns-spacing" autocomplete="off"></label>',
+    blank: false,
+    build: (el) => {
+      const [n, gap] = [...el.querySelectorAll("input")].map((i) => i.value.trim());
+      const pt = Math.round(Number(gap || 0) * 72 * 100) / 100;
+      return n ? `home.columns=${JSON.stringify({ value: n, spacing: pt })}` : "";
+    },
+  },
   section: { title: "Rename Section", field: '<label>Section name<input type="text" maxlength="255" data-testid="section-name" autocomplete="off"></label>', id: "home.section-rename=", blank: false, start: sectionName },
 };
 
@@ -36,7 +47,7 @@ export function openSpacingDialog(root, apply, opener, kind = "spacing", chrome 
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", k.title);
-  el.dataset.testid = kind === "alt" ? "alt-text-dialog" : kind === "link" ? "link-dialog" : kind.startsWith("section") ? "section-dialog" : "spacing-dialog";
+  el.dataset.testid = kind === "alt" ? "alt-text-dialog" : kind === "link" ? "link-dialog" : kind === "columns" ? "columns-dialog" : kind.startsWith("section") ? "section-dialog" : "spacing-dialog";
   el.innerHTML = `<div class="cfd-b">
   <h2>${k.title}</h2>
   ${k.field}
@@ -51,10 +62,10 @@ export function openSpacingDialog(root, apply, opener, kind = "spacing", chrome 
     opener?.focus();
   };
   const ok = async () => {
-    const v = input.value.trim();
+    const v = k.build ? k.build(el) : input.value.trim();
     if (!v && !k.blank) return;
     try {
-      const r = await apply(k.id + v);
+      const r = await apply(k.build ? v : k.id + v);
       if (r && r.pe) throw new Error(r.pe.message);
     } catch (e) {
       err.textContent = e && e.message ? e.message : String(e);

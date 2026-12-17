@@ -268,6 +268,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.autofit",
         "format.wrap-text",
         "format.text-margins",
+        "home.columns",
         "picture.crop-aspect",
         "format.alt-text",
         "home.bullets",
@@ -2652,6 +2653,11 @@ impl PptxState {
             RibbonItem {
                 id: "insert.link",
                 label: "Link",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.columns",
+                label: "Columns",
                 enabled: true,
             },
             RibbonItem {
@@ -5806,6 +5812,23 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    #[test]
+    fn catches_columns_from_the_ribbon_not_reaching_the_selected_shape() {
+        // Catches: Home > Columns (`home.columns=<n>`) or More Columns… (`home.columns={"value":..,"spacing":..}`) not
+        // reaching the engine, or the spacing in points not landing as EMU.
+        let (mut state, shape_id) = deck_state();
+        state.selected_ids = vec![shape_id.to_owned()];
+        state
+            .dispatch_chrome("home.columns=2")
+            .expect("two columns");
+        state
+            .dispatch_chrome(r#"home.columns={"value":"3","spacing":9}"#)
+            .expect("more columns");
+        let edit = state.edit.as_ref().expect("edit");
+        let body = &edit.session.host.slide(0).expect("slide").elements[0].body;
+        assert_eq!((body.columns, body.column_gap), (Some(3), Some(114_300)));
     }
 
     #[test]

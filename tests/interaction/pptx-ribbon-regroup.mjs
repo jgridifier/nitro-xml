@@ -165,8 +165,11 @@ try {
 		['Slides', ['New Slide']],
 		['Tables', ['Table']],
 		['Images', ['Pictures']],
-		['Illustrations', ['Shapes']],
+		['Illustrations', ['Shapes', 'Icons', 'Chart']],
+		['Comments', ['Comment']],
 		['Text', ['Text Box', 'Header & Footer']],
+		['Symbols', ['Symbol']],
+		['Media', ['Video', 'Audio']],
 	]);
 	// Catches: Presenter View sitting in Start Slide Show (PowerPoint puts it under Monitors).
 	await tabGroups('Slide Show', [
@@ -193,7 +196,7 @@ try {
 
 	// ---- Table Layout: offered while a table or a caret in one is active ----
 	// Catches: Table Layout showing with no table selected.
-	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'View']), `tabs with nothing selected: ${await tabNames()}`);
+	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'Review', 'View']), `tabs with nothing selected: ${await tabNames()}`);
 	await clickCell(1, 0);
 	// Catches: the contextual tab not appearing when the caret is put in a table cell.
 	check(await until(tabNames, (t) => t.includes('Table Layout')), `no Table Layout tab with the caret in a cell: ${await tabNames()}`);
@@ -294,7 +297,7 @@ try {
 	check(count(xml, 'marT="45720"') === 9, `the inserted cells lost their cell properties: ${count(xml, 'marT="45720"')} of 9 cells keep them`);
 	check(JSON.stringify(cellTexts(xml)) === JSON.stringify([['Name', 'Value', ''], ['Alpha', '42', ''], ['', '', '']]), `the reopened table holds ${JSON.stringify(cellTexts(xml))}`);
 	check(count(xml, 'sz="1200"') === 13, `the inserted cells lost the text size of the cells they were copied from: ${count(xml, 'sz="1200"')}`);
-	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'View']), `a reopened deck shows Table Layout with nothing selected: ${await tabNames()}`);
+	check(JSON.stringify(await tabNames()) === JSON.stringify(['Home', 'Insert', 'Design', 'Transitions', 'Animations', 'Slide Show', 'Review', 'View']), `a reopened deck shows Table Layout with nothing selected: ${await tabNames()}`);
 	await clickCell(2, 2);
 	check(await until(tabNames, (t) => t.includes('Table Layout')), 'no Table Layout tab with the caret in a cell of the reopened table');
 

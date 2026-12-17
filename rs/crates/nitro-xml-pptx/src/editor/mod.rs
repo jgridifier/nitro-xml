@@ -434,6 +434,7 @@ mod tests {
                 transition_dirty: false,
                 animations: Vec::new(),
                 animations_dirty: false,
+                section: None,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
@@ -444,6 +445,8 @@ mod tests {
             opened_emu: (9_144_000, 5_143_500),
             page: None,
             theme_variant: None,
+            sections: Vec::new(),
+            sections_dirty: false,
         };
         PptxEditor::from_host(host)
     }

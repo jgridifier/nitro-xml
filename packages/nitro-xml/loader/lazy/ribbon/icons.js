@@ -166,6 +166,7 @@ export const ICONS = {
   effectOptions: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path class="a" d="M8 12h8M13 9l3 3-3 3"/>',
   timer: '<circle cx="12" cy="13" r="7"/><path class="a" d="M12 9v4l3 2M10 3h4"/>',
   animation: '<path d="M14 4l1.9 3.9 4.3.6-3.1 3 .7 4.3-3.8-2-3.8 2 .7-4.3-3.1-3 4.3-.6z"/><path class="a" d="M2 15h5M3 19h6"/>',
+  section: '<rect x="7" y="10" width="13" height="4" rx="1"/><rect x="7" y="17" width="13" height="4" rx="1"/><path class="a" d="M3 4h18M3 4v14"/>',
   moveEarlier: '<rect x="4" y="13" width="16" height="6" rx="1"/><path class="a" d="M12 10V3M9 6l3-3 3 3"/>',
   moveLater: '<rect x="4" y="5" width="16" height="6" rx="1"/><path class="a" d="M12 14v7M9 18l3 3 3-3"/>',
   headerFooter: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path class="a" d="M6 16.5h7M16 16.5h2"/>',

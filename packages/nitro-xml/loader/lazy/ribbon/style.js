@@ -256,6 +256,8 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .pane[hidden]{display:none}
 .pane button{all:unset;box-sizing:border-box;display:flex;align-items:flex-start;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25);cursor:pointer}
 .pane button:hover{background:var(--hov)}
+.pane button[data-sec]{flex-wrap:wrap}
+.pane button[data-sec]::before{content:attr(data-sec);flex:0 0 100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-xs);font-weight:600;color:var(--mut);padding-bottom:calc(var(--sp) * 0.5)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
 .pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:var(--bg);color:var(--mut);border:1px solid var(--bd);border-radius:var(--r);font-size:var(--t-xs);overflow:hidden;white-space:nowrap;box-shadow:var(--sh1)}
 .pane button .th[data-live]{background:#fff}

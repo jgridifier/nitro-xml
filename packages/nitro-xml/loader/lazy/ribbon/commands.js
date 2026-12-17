@@ -421,7 +421,24 @@ const pptxSlides = {
       lay: "new",
     },
   ],
-  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })]],
+  rows: [
+    [it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })],
+    // Section (#1433): sections group the slides in the rail; every row acts on the current slide's section.
+    [
+      {
+        ...menu("section", "Section", [
+          { ...it("home.section-add", "section", "Add Section", "Start a new section at the current slide"), dlg: "section-add" },
+          { ...it("home.section-rename", "text", "Rename Section", "Rename the current slide's section"), dlg: "section" },
+          it("home.section-remove", "trash", "Remove Section", "Remove the section; its slides join the one above"),
+          it("home.section-move-up", "chevUp", "Move Section Up"),
+          it("home.section-move-down", "chevDown", "Move Section Down"),
+          it("home.section-remove-all", "trash", "Remove All Sections"),
+        ], "Section: organize slides into sections"),
+        tid: "home.section",
+        lbl: 1,
+      },
+    ],
+  ],
 };
 const pptxEditing = {
   g: "Editing",

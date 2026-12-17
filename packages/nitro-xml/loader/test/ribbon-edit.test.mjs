@@ -141,6 +141,13 @@ describe("Office ribbon manifests", () => {
       "animations.delay",
       "animations.move-earlier",
       "animations.move-later",
+      // Home > Slides > Section (#1433).
+      "home.section-add",
+      "home.section-rename",
+      "home.section-remove",
+      "home.section-remove-all",
+      "home.section-move-up",
+      "home.section-move-down",
       "home.duplicate",
       "home.delete",
       "home.bring-forward",

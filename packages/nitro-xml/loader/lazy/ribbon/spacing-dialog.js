@@ -1,18 +1,32 @@
 // SPDX-License-Identifier: MIT
 // Small one-field modals: Character Spacing > More Spacing… (a spacing in points) and Alt Text (#1424, the text a
-// screen reader says). They only build the command id (`home.char-spacing=<pt>`, `format.alt-text=<text>`); the engine
+// screen reader says), and the section name for Add Section and Rename Section (#1433). They only build the command id (`home.char-spacing=<pt>`, `format.alt-text=<text>`); the engine
 // validates the value and owns the refusal text.
 
 const KINDS = {
   spacing: { title: "Character Spacing", field: '<label>Spacing (pt)<input type="number" step="0.1" value="0" data-testid="spacing-value" autocomplete="off"></label>', id: "home.char-spacing=", blank: false },
   alt: { title: "Alt Text", field: '<label>Describe this object for someone who cannot see it<textarea rows="3" data-testid="alt-text-value"></textarea></label>', id: "format.alt-text=", blank: true },
+  // Sections (#1433): Add Section asks for the new section's name, as PowerPoint does; Rename starts from the current name.
+  "section-add": { title: "Add Section", field: '<label>Section name<input type="text" maxlength="255" value="Untitled Section" data-testid="section-name" autocomplete="off"></label>', id: "home.section-add=", blank: false },
+  section: { title: "Rename Section", field: '<label>Section name<input type="text" maxlength="255" data-testid="section-name" autocomplete="off"></label>', id: "home.section-rename=", blank: false, start: sectionName },
 };
+
+/** The current slide's section name from the chrome (`data-psections` lists `[name, first, count]`, `data-psec` the index). */
+function sectionName(chrome) {
+  const strip = chrome && chrome.querySelector("[data-psections]");
+  try {
+    const runs = strip ? JSON.parse(strip.dataset.psections) : [];
+    return (runs[Number(strip.dataset.psec)] || [""])[0];
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Open the dialog over `root`. `apply(id)` runs the command (a promise); focus returns to `opener` on close.
  * A refusal from the engine stays in the dialog as text and the form remains open.
  */
-export function openSpacingDialog(root, apply, opener, kind = "spacing") {
+export function openSpacingDialog(root, apply, opener, kind = "spacing", chrome = null) {
   const k = KINDS[kind] || KINDS.spacing;
   root.querySelector(".cfd")?.remove();
   const el = document.createElement("div");
@@ -20,7 +34,7 @@ export function openSpacingDialog(root, apply, opener, kind = "spacing") {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", k.title);
-  el.dataset.testid = kind === "alt" ? "alt-text-dialog" : "spacing-dialog";
+  el.dataset.testid = kind === "alt" ? "alt-text-dialog" : kind.startsWith("section") ? "section-dialog" : "spacing-dialog";
   el.innerHTML = `<div class="cfd-b">
   <h2>${k.title}</h2>
   ${k.field}
@@ -28,6 +42,7 @@ export function openSpacingDialog(root, apply, opener, kind = "spacing") {
   <div class="cfd-a"><button type="button" data-a="ok" data-testid="spacing-ok">OK</button><button type="button" data-a="cancel" data-testid="spacing-cancel">Cancel</button></div></div>`;
   root.appendChild(el);
   const input = el.querySelector("input,textarea");
+  if (k.start) input.value = k.start(chrome);
   const err = el.querySelector("[data-e]");
   const close = () => {
     el.remove();

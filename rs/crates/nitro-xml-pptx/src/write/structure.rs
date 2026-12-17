@@ -5,6 +5,7 @@
 //! edit also rewrites `ppt/presentation.xml` `p:sldIdLst`, the presentation
 //! relationships, `[Content_Types].xml` overrides, and the new or removed parts.
 
+use crate::edit::sections::DeckSection;
 use std::collections::{BTreeSet, HashMap};
 
 use nitro_xml_opc::opc::rel_types::{NOTES_SLIDE, SLIDE};
@@ -213,8 +214,13 @@ pub fn save_with_structure(
     }
 
     notes.commit(&mut writer);
+    // Sections edited this session (#1433) are written from the host; otherwise the file's own follow the slides.
+    let of = host.slide_sections();
+    let sections = host
+        .sections_dirty
+        .then_some((host.sections.as_slice(), of.as_slice()));
     let (pres_out, rels_out) =
-        rewrite_presentation(notes.pres_xml(), notes.pres_rels(), &assigned)?;
+        rewrite_presentation(notes.pres_xml(), notes.pres_rels(), &assigned, sections)?;
     writer.replace("ppt/presentation.xml", pres_out.into_bytes());
     // Reordering slides changes sldIdLst, but not the relationship set. Carry
     // the source XML when all relationships still resolve to the same targets.
@@ -254,10 +260,14 @@ fn slide_number(part: &str) -> Option<u32> {
     n.parse().ok()
 }
 
+/// The host's sections and each slide's section, when the save writes them.
+type SectionsOut<'a> = (&'a [DeckSection], &'a [Option<usize>]);
+
 fn rewrite_presentation(
     pres: &str,
     rels: &indexmap::IndexMap<String, Relationship>,
     slides: &[String],
+    sections: Option<SectionsOut<'_>>,
 ) -> Result<(String, String), String> {
     let mut target_to_rid: HashMap<String, String> = HashMap::new();
     let mut rid_to_sld = sld_id_by_rid(pres);
@@ -308,9 +318,99 @@ fn rewrite_presentation(
 
     let pres_out = replace_sld_id_list(pres, &sld_entries)?;
     let order: Vec<u32> = sld_entries.iter().map(|(id, _)| *id).collect();
-    let pres_out = sync_sections(&pres_out, &order);
+    let pres_out = match sections {
+        Some((list, of)) => write_sections(&pres_out, &order, list, of),
+        None => sync_sections(&pres_out, &order),
+    };
     let rels_out = write_rels(rels, &slide_rels);
     Ok((pres_out, rels_out))
+}
+
+const SECTION_EXT: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
+const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+
+fn esc_attr(v: &str) -> String {
+    v.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The sections the user edited (#1433), written as PowerPoint writes them: `p14:sectionLst` in its own `p:ext` of the
+/// presentation's extension list, each section listing its slides by `sldId`. No sections removes the extension.
+fn write_sections(pres: &str, order: &[u32], list: &[DeckSection], of: &[Option<usize>]) -> String {
+    // The presentation root's prefix (`p:`), for the extension list and extension we may add.
+    let root_prefix = pres
+        .find("presentation ")
+        .and_then(|i| {
+            let lt = pres[..i].rfind('<')?;
+            Some(pres[lt + 1..i].to_owned())
+        })
+        .unwrap_or_else(|| "p:".to_owned());
+    // The existing section list, if any: its p:ext from `<…ext` to `</…ext>`.
+    let existing = pres.find("sectionLst").and_then(|at| {
+        let ext_open = format!("<{root_prefix}ext ");
+        let ext_close = format!("</{root_prefix}ext>");
+        let start = pres[..at].rfind(&ext_open)?;
+        let end = at + pres[at..].find(&ext_close)? + ext_close.len();
+        Some((start, end))
+    });
+    let body = if list.is_empty() {
+        String::new()
+    } else {
+        let mut b =
+            format!("<{root_prefix}ext uri=\"{SECTION_EXT}\"><p14:sectionLst xmlns:p14=\"{P14}\">");
+        for (i, s) in list.iter().enumerate() {
+            b.push_str(&format!(
+                "<p14:section name=\"{}\" id=\"{}\">",
+                esc_attr(&s.name),
+                esc_attr(&s.id)
+            ));
+            let ids: Vec<u32> = order
+                .iter()
+                .zip(of)
+                .filter(|(_, sec)| **sec == Some(i))
+                .map(|(id, _)| *id)
+                .collect();
+            if ids.is_empty() {
+                b.push_str("<p14:sldIdLst/>");
+            } else {
+                b.push_str("<p14:sldIdLst>");
+                for id in ids {
+                    b.push_str(&format!("<p14:sldId id=\"{id}\"/>"));
+                }
+                b.push_str("</p14:sldIdLst>");
+            }
+            b.push_str("</p14:section>");
+        }
+        b.push_str(&format!("</p14:sectionLst></{root_prefix}ext>"));
+        b
+    };
+    if let Some((start, end)) = existing {
+        let mut out = format!("{}{body}{}", &pres[..start], &pres[end..]);
+        // An extension list left empty goes too.
+        let empty = format!("<{root_prefix}extLst></{root_prefix}extLst>");
+        if let Some(i) = out.find(&empty) {
+            out.replace_range(i..i + empty.len(), "");
+        }
+        return out;
+    }
+    if body.is_empty() {
+        return pres.to_owned();
+    }
+    let lst_close = format!("</{root_prefix}extLst>");
+    if let Some(i) = pres.rfind(&lst_close) {
+        return format!("{}{body}{}", &pres[..i], &pres[i..]);
+    }
+    let root_close = format!("</{root_prefix}presentation>");
+    match pres.rfind(&root_close) {
+        Some(i) => format!(
+            "{}<{root_prefix}extLst>{body}</{root_prefix}extLst>{}",
+            &pres[..i],
+            &pres[i..]
+        ),
+        None => pres.to_owned(),
+    }
 }
 
 /// Keep PowerPoint's sections (`p14:sectionLst` in the presentation's extension list) in step with the slide list

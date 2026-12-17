@@ -89,6 +89,12 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.outdent | Decrease Indent | — | no |
 | home.paragraph | Paragraph | — | no |
 | home.paste-slides | Paste Slides | — | no |
+| home.section-add | Add Section | — | no |
+| home.section-move-down | Move Section Down | — | no |
+| home.section-move-up | Move Section Up | — | no |
+| home.section-remove | Remove Section | — | no |
+| home.section-remove-all | Remove All Sections | — | no |
+| home.section-rename | Rename Section | — | no |
 | home.select-all | Select All | — | yes |
 | home.send-backward | Send Backward | — | no |
 | home.send-to-back | Send to Back | — | no |

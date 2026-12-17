@@ -15,6 +15,7 @@ pub mod painter;
 pub mod paste;
 pub mod picture;
 pub mod range;
+pub mod sections;
 pub mod shape_gallery;
 pub mod shapes;
 pub mod slide_size;

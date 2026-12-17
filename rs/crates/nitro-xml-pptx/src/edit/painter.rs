@@ -1177,6 +1177,7 @@ mod tests {
             transition_dirty: false,
             animations: Vec::new(),
             animations_dirty: false,
+            section: None,
         };
         let mut next_id = 100i64;
         crate::write::slide_xml::rewrite_slide_with_pics(

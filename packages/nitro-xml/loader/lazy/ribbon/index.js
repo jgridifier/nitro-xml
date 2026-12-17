@@ -583,12 +583,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       // Slides hidden from the show are dimmed, as PowerPoint draws them (`data-phidden` on the chrome lists their indexes).
       const hid = (ch()?.querySelector("[data-phidden]")?.dataset.phidden || "").split(",");
+      // Sections (#1433): the first slide of each section carries its header (`data-sec`, drawn above the thumbnail).
+      const heads = new Map();
+      try {
+        for (const [name, first, count] of JSON.parse(ch()?.querySelector("[data-psections]")?.dataset.psections || "[]")) if (count) heads.set(first, name);
+      } catch {}
       // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
       [...pane.children].forEach((b, i) => {
         const hidden = hid.includes(String(i));
         b.toggleAttribute("data-hidden", hidden);
         b.dataset.lb ||= b.getAttribute("aria-label");
-        b.setAttribute("aria-label", hidden ? `${b.dataset.lb} (hidden)` : b.dataset.lb);
+        const head = heads.get(i);
+        if (head != null) b.dataset.sec = head;
+        else delete b.dataset.sec;
+        b.setAttribute("aria-label", `${head != null ? `Section ${head}, ` : ""}${b.dataset.lb}${hidden ? " (hidden)" : ""}`);
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
         b.setAttribute("aria-selected", String(i === at));
@@ -757,7 +765,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
         return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), opener, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
       if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener, ch()), fail);
-      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg), fail);
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg, ch()), fail);
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
@@ -765,7 +773,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), t, ch()), fail));
       if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), t, ch()), fail));
-      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg), fail));
+      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg, ch()), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));

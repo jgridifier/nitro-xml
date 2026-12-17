@@ -282,6 +282,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "animations.start",
         "animations.duration",
         "animations.delay",
+        "home.section-add",
+        "home.section-rename",
         "tabledesign.header-row",
         "tabledesign.total-row",
         "tabledesign.banded-rows",
@@ -2952,6 +2954,36 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "home.section-add",
+                label: "Add Section",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-rename",
+                label: "Rename Section",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-remove",
+                label: "Remove Section",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-remove-all",
+                label: "Remove All Sections",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-move-up",
+                label: "Move Section Up",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "home.section-move-down",
+                label: "Move Section Down",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "tablelayout.delete-row",
                 label: "Delete Rows",
                 enabled: true,
@@ -3044,6 +3076,24 @@ impl PptxState {
                     &ids,
                     item.id,
                 );
+            }
+        }
+        // Section menu (#1433): Rename, Remove and Move need a section; Move Up and Down need one above or below.
+        {
+            let host = &edit.session.host;
+            let count = host.sections.len();
+            let current = host.slide_sections().get(self.active).copied().flatten();
+            for item in &mut items {
+                match item.id {
+                    "home.section-rename" | "home.section-remove" | "home.section-remove-all" => {
+                        item.enabled = count > 0;
+                    }
+                    "home.section-move-up" => item.enabled = current.is_some_and(|i| i > 0),
+                    "home.section-move-down" => {
+                        item.enabled = current.is_some_and(|i| i + 1 < count);
+                    }
+                    _ => {}
+                }
             }
         }
         // Table Layout > Alignment: the button for where the caret's cell sits its text is pressed.
@@ -3248,6 +3298,28 @@ impl PptxState {
                 t.after_ms.map(secs).unwrap_or_default()
             )
         };
+        // Sections (#1433): `[name, first slide, slide count]` per section in deck order for the rail's headers, and the
+        // current slide's section for the Section menu.
+        let sections = if host.sections.is_empty() {
+            String::new()
+        } else {
+            let runs: Vec<(&str, usize, usize)> = host
+                .section_runs()
+                .into_iter()
+                .map(|(s, first, count)| (s.name.as_str(), first, count))
+                .collect();
+            let current = host
+                .slide_sections()
+                .get(self.active)
+                .copied()
+                .flatten()
+                .map(|i| i.to_string())
+                .unwrap_or_default();
+            format!(
+                " data-psections=\"{}\" data-psec=\"{current}\"",
+                esc(&serde_json::to_string(&runs).unwrap_or_default())
+            )
+        };
         // Animations tab (#1431): the first selected shape's first effect (`class:name`, `custom` for one the gallery
         // does not offer), its direction, start, duration and delay, and its place among the slide's effects.
         let animation = {
@@ -3277,7 +3349,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -3889,6 +3961,44 @@ mod tests {
                 .as_array()
                 .is_some_and(|e| e.iter().any(|e| e["preset"] == 2 && e["sub"] == 8))),
             "{show}"
+        );
+    }
+
+    #[test]
+    fn catches_sections_not_reaching_the_rail_or_the_menu() {
+        // Catches: the Section dialog's `home.section-add=<name>` / `home.section-rename=<name>` ids not reaching the
+        // engine, the chrome not listing the sections for the rail's headers, or the Section menu offering Rename and
+        // Move on a deck with no sections (or Move Up on the first section).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let html = state.ribbon_html();
+        assert!(!html.contains("data-psections"), "no sections yet");
+        assert!(
+            html.contains(r#"data-g="home.section-rename" aria-label="Rename Section" disabled"#)
+        );
+        state.active = 2;
+        state
+            .dispatch_chrome("home.section-add=Results")
+            .expect("add section");
+        state.refresh_view(&original).expect("refresh");
+        let html = state.ribbon_html();
+        assert!(
+            html.contains(r#"data-psections="[[&quot;Default Section&quot;,0,2],[&quot;Results&quot;,2,3]]" data-psec="1""#),
+            "{html}"
+        );
+        assert!(!html.contains(r#"aria-label="Move Section Up" disabled"#));
+        assert!(html.contains(r#"aria-label="Move Section Down" disabled"#));
+        state
+            .dispatch_chrome("home.section-rename=Findings")
+            .expect("rename");
+        state.refresh_view(&original).expect("refresh");
+        assert!(state.ribbon_html().contains("[&quot;Findings&quot;,2,3]"));
+        assert!(
+            state.dispatch_chrome("home.section-rename= ").is_err(),
+            "a blank name is refused"
         );
     }
 

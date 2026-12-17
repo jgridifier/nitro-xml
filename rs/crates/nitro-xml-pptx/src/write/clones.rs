@@ -151,6 +151,7 @@ pub fn check_paste(
         transition_dirty: false,
         animations: Vec::new(),
         animations_dirty: false,
+        section: None,
     };
     for el in &mut probe.elements {
         el.clone_xml = el.clone_origin.is_some();

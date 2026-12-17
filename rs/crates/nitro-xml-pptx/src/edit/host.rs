@@ -215,6 +215,9 @@ pub struct EditableSlide {
     /// The writer rewrites the slide's main sequence from `animations`.
     #[serde(default)]
     pub animations_dirty: bool,
+    /// Sections (#1433): this slide's section, an index into [`PptxHost::sections`]; `None` follows the slide before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<u32>,
 }
 
 /// A slide background set from Format Background (#1429).
@@ -623,6 +626,12 @@ pub struct PptxHost {
     /// themes with it. Part of an undo snapshot; omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme_variant: Option<super::theme_variant::ThemeVariant>,
+    /// The deck's sections in order (#1433); empty when it has none. Part of an undo snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<super::sections::DeckSection>,
+    /// Sections were edited: the save writes `p14:sectionLst` from [`Self::sections`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sections_dirty: bool,
 }
 
 impl PptxHost {
@@ -638,6 +647,19 @@ impl PptxHost {
     pub fn from_presentation(pres: &mut Presentation) -> Result<Self, String> {
         pres.ensure_all_slides().map_err(|e| e.to_string())?;
         let count = pres.slide_count();
+        // Sections (#1433): each slide's section, from the deck's own list.
+        let (sections, section_of) = {
+            let read = pres.sections();
+            let mut of = vec![None; count];
+            for (i, (_, slides)) in read.iter().enumerate() {
+                for &s in slides {
+                    if let Some(slot) = of.get_mut(s) {
+                        slot.get_or_insert(i as u32);
+                    }
+                }
+            }
+            (read.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), of)
+        };
         let mut slides = Vec::with_capacity(count);
         for i in 0..count {
             let slide = pres.slide(i).map_err(|e| e.to_string())?;
@@ -690,6 +712,7 @@ impl PptxHost {
                 transition_dirty: false,
                 animations,
                 animations_dirty: false,
+                section: section_of.get(i).copied().flatten(),
             });
         }
         Ok(Self {
@@ -703,6 +726,8 @@ impl PptxHost {
             opened_emu: pres.slide_size_emu(),
             page: None,
             theme_variant: None,
+            sections,
+            sections_dirty: false,
         })
     }
 
@@ -1832,6 +1857,7 @@ impl PptxHost {
                 transition_dirty: false,
                 animations: Vec::new(),
                 animations_dirty: false,
+                section: None,
             },
         );
         self.structure_dirty = true;
@@ -1846,6 +1872,10 @@ impl PptxHost {
         let index = index as usize;
         if index >= self.slides.len() {
             return Err(format!("slide index {index} out of range"));
+        }
+        // Sections (#1433): the slides after it keep their section.
+        if !self.sections.is_empty() {
+            self.pin_sections();
         }
         self.slides.remove(index);
         self.structure_dirty = true;
@@ -1916,6 +1946,8 @@ impl PptxHost {
                 }
             };
             let mut copy = source.clone();
+            // Sections (#1433): a pasted slide joins the section it lands in.
+            copy.section = None;
             copy.id = id.clone();
             copy.path = id.clone();
             let prefix = format!("{id}-");
@@ -1940,7 +1972,12 @@ impl PptxHost {
         if from == to {
             return Ok(());
         }
-        let slide = self.slides.remove(from);
+        if !self.sections.is_empty() {
+            self.pin_sections();
+        }
+        let mut slide = self.slides.remove(from);
+        // Sections (#1433): the moved slide joins the section it lands in.
+        slide.section = None;
         self.slides.insert(to, slide);
         self.structure_dirty = true;
         Ok(())
@@ -1967,12 +2004,19 @@ impl PptxHost {
                 slides.len()
             ));
         }
+        // Sections (#1433): the slides left in place keep theirs; a moved slide joins the section it lands in.
+        if !self.sections.is_empty() {
+            self.pin_sections();
+        }
         let mut taken: Vec<_> = slides
             .iter()
             .rev()
             .map(|&i| self.slides.remove(i as usize))
             .collect();
         taken.reverse();
+        for s in &mut taken {
+            s.section = None;
+        }
         self.slides.splice(to..to, taken);
         self.structure_dirty = true;
         Ok(())

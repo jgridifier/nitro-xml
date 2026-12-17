@@ -508,6 +508,8 @@ pub struct Presentation<'a> {
     theme: Option<Theme>,
     slide_masters: Vec<SlideMasterInfo>,
     slide_paths: Vec<String>,
+    /// Sections (#1433): each section with the indexes of its slides, as `p14:sectionLst` lists them.
+    sections: Vec<(crate::edit::sections::DeckSection, Vec<usize>)>,
     slides: Vec<Option<Slide>>,
     layout_xml: HashMap<String, Document>,
     master_xml: HashMap<String, Document>,
@@ -559,6 +561,7 @@ impl<'a> Presentation<'a> {
             theme: None,
             slide_masters: Vec::new(),
             slide_paths: Vec::new(),
+            sections: Vec::new(),
             slides: Vec::new(),
             layout_xml: HashMap::new(),
             master_xml: HashMap::new(),
@@ -577,7 +580,9 @@ impl<'a> Presentation<'a> {
         pres.table_style_map = pres.load_table_styles()?;
         pres.theme = pres.load_theme()?;
         pres.slide_masters = pres.load_slide_masters()?;
-        pres.slide_paths = pres.load_slide_paths(&pres_doc.root)?;
+        let (paths, sld_ids) = pres.load_slide_paths(&pres_doc.root)?;
+        pres.slide_paths = paths;
+        pres.sections = load_sections(&pres_doc.root, &sld_ids);
         pres.slides.resize_with(pres.slide_paths.len(), || None);
         if !pres.slide_paths.is_empty() {
             pres.parse_slide_index(0)?;
@@ -587,6 +592,11 @@ impl<'a> Presentation<'a> {
 
     pub fn slide_paths(&self) -> &[String] {
         &self.slide_paths
+    }
+
+    /// The deck's sections (#1433) with the indexes of their slides; empty when it has none.
+    pub fn sections(&self) -> Vec<(crate::edit::sections::DeckSection, Vec<usize>)> {
+        self.sections.clone()
     }
 
     pub fn slide_count(&self) -> usize {
@@ -1190,17 +1200,24 @@ impl<'a> Presentation<'a> {
         out
     }
 
-    fn load_slide_paths(&mut self, pres_root: &Element) -> Result<Vec<String>, Error> {
+    /// The slide parts in deck order, and each one's `p:sldId/@id`.
+    fn load_slide_paths(&mut self, pres_root: &Element) -> Result<(Vec<String>, Vec<u32>), Error> {
         let presentation =
             presentation_root(pres_root).ok_or_else(|| missing_part("p:presentation"))?;
         let sld_id_lst = child_local(presentation, "sldIdLst", ns::P);
         let mut paths = Vec::new();
+        let mut ids = Vec::new();
         if let Some(lst) = sld_id_lst {
             for sld_id in children_local(lst, "sldId", ns::P) {
                 let rel_id = rel_attr(sld_id, "id");
                 if let Some(rid) = rel_id {
                     if let Some(target) = self.resolve_rel_target("ppt/presentation.xml", rid)? {
                         paths.push(target);
+                        ids.push(
+                            attr(sld_id, "id")
+                                .and_then(|v| v.trim().parse().ok())
+                                .unwrap_or(0),
+                        );
                     } else {
                         nitro_xml_opc::opc::repair::note(
                             "ppt/presentation.xml",
@@ -1217,7 +1234,7 @@ impl<'a> Presentation<'a> {
                 }
             }
         }
-        Ok(paths)
+        Ok((paths, ids))
     }
 
     fn parse_slide_index(&mut self, index: usize) -> Result<(), Error> {
@@ -2411,6 +2428,60 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
         out.push(TABLE[((n >> 6) & 63) as usize] as char);
         out.push('=');
+    }
+    out
+}
+
+/// `p14:sectionLst` in the presentation's extension list: each section's name and id, and the indexes of the slides it
+/// lists (by `sldId`; ids the deck does not have are skipped).
+fn load_sections(
+    pres_root: &Element,
+    sld_ids: &[u32],
+) -> Vec<(crate::edit::sections::DeckSection, Vec<usize>)> {
+    let Some(presentation) = presentation_root(pres_root) else {
+        return Vec::new();
+    };
+    let Some(ext_lst) = child_local(presentation, "extLst", ns::P) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ext in ext_lst.children.iter().filter_map(|n| match n {
+        Node::Element(e) if e.local == "ext" => Some(e),
+        _ => None,
+    }) {
+        for lst in ext.children.iter().filter_map(|n| match n {
+            Node::Element(e) if e.local == "sectionLst" => Some(e),
+            _ => None,
+        }) {
+            for sec in lst.children.iter().filter_map(|n| match n {
+                Node::Element(e) if e.local == "section" => Some(e),
+                _ => None,
+            }) {
+                let slides = sec
+                    .children
+                    .iter()
+                    .filter_map(|n| match n {
+                        Node::Element(e) if e.local == "sldIdLst" => Some(e),
+                        _ => None,
+                    })
+                    .flat_map(|l| l.children.iter())
+                    .filter_map(|n| match n {
+                        Node::Element(e) if e.local == "sldId" => {
+                            attr(e, "id").and_then(|v| v.trim().parse::<u32>().ok())
+                        }
+                        _ => None,
+                    })
+                    .filter_map(|id| sld_ids.iter().position(|x| *x == id))
+                    .collect();
+                out.push((
+                    crate::edit::sections::DeckSection {
+                        name: attr(sec, "name").unwrap_or("").to_owned(),
+                        id: attr(sec, "id").unwrap_or("").to_owned(),
+                    },
+                    slides,
+                ));
+            }
+        }
     }
     out
 }

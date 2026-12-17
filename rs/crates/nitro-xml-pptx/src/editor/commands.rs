@@ -1127,6 +1127,12 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("transitions.after", "Advance After", None, true),
     pptx_cmd!("transitions.apply-all", "Apply To All", None, true),
     pptx_cmd!("transitions.set", "Set Transition", None, true),
+    pptx_cmd!("home.section-add", "Add Section", None, true),
+    pptx_cmd!("home.section-rename", "Rename Section", None, true),
+    pptx_cmd!("home.section-remove", "Remove Section", None, true),
+    pptx_cmd!("home.section-remove-all", "Remove All Sections", None, true),
+    pptx_cmd!("home.section-move-up", "Move Section Up", None, true),
+    pptx_cmd!("home.section-move-down", "Move Section Down", None, true),
     pptx_cmd!("animations.effect", "Animation Styles", None, true),
     pptx_cmd!("animations.add", "Add Animation", None, true),
     pptx_cmd!("animations.options", "Animation Effect Options", None, true),
@@ -2357,6 +2363,12 @@ impl PptxCommandSurface {
             | "transitions.after"
             | "transitions.apply-all"
             | "transitions.set" => dispatch_transition(id, args, selection, session),
+            "home.section-add"
+            | "home.section-rename"
+            | "home.section-remove"
+            | "home.section-remove-all"
+            | "home.section-move-up"
+            | "home.section-move-down" => dispatch_section(id, args, selection, session),
             "animations.effect"
             | "animations.add"
             | "animations.options"
@@ -4227,6 +4239,116 @@ fn dispatch_change_shape(
     Ok(())
 }
 
+/// Sections (#1433): Home > Slides > Section and the slide rail's section menu, one undo step each.
+///
+/// - `home.section-add`: a section starting at the current slide; `name` (or `value`) names it, else `Untitled
+///   Section`. With no sections yet, the slides before it go into `Default Section`.
+/// - `home.section-rename`: `name` (or `value`), for `section` (an index; default: the current slide's section).
+/// - `home.section-remove`: `section` (default: the current slide's); its slides join the section before it.
+/// - `home.section-remove-all`.
+/// - `home.section-move-up` / `home.section-move-down`: `section` and its slides swap with the neighbouring section.
+///
+/// Refused with `section_args` for a missing or bad name or index, and `section_none` when the deck has no sections
+/// for a command that needs one.
+fn dispatch_section(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let slide = selection.slide_index;
+    let name = args
+        .get("name")
+        .or_else(|| args.get("value"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_owned());
+    let host = &session.host;
+    if id != "home.section-add" && host.sections.is_empty() {
+        return Err(refuse(
+            "section_none",
+            format!("{id}: the deck has no sections"),
+        ));
+    }
+    let section = match args.get("section") {
+        None | Some(Value::Null) => host
+            .slide_sections()
+            .get(slide as usize)
+            .copied()
+            .flatten()
+            .unwrap_or(0),
+        Some(v) => v
+            .as_u64()
+            .map(|n| n as usize)
+            .filter(|n| *n < host.sections.len())
+            .ok_or_else(|| {
+                refuse(
+                    "section_args",
+                    format!("{id}: section is an index below {}", host.sections.len()),
+                )
+            })?,
+    };
+    if let Some(n) = name.as_deref() {
+        if n.chars().count() > crate::edit::sections::MAX_NAME_CHARS {
+            return Err(refuse(
+                "section_args",
+                format!(
+                    "{id}: a section name has at most {} characters",
+                    crate::edit::sections::MAX_NAME_CHARS
+                ),
+            ));
+        }
+    }
+    match id {
+        "home.section-rename" => {
+            let n = name.clone().filter(|n| !n.is_empty()).ok_or_else(|| {
+                refuse("section_args", format!("{id} needs `name`: the new name"))
+            })?;
+            if host.sections[section].name == n {
+                return Ok(());
+            }
+        }
+        "home.section-move-up" if section == 0 => {
+            return Err(refuse(
+                "section_args",
+                format!("{id}: the section is already first"),
+            ));
+        }
+        "home.section-move-down" if section + 1 >= host.sections.len() => {
+            return Err(refuse(
+                "section_args",
+                format!("{id}: the section is already last"),
+            ));
+        }
+        _ => {}
+    }
+    let id_owned = id.to_owned();
+    let keep = host.slides.get(slide as usize).map(|s| s.id.clone());
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        move |host| {
+            let r = match id_owned.as_str() {
+                "home.section-add" => host.add_section(slide, name.as_deref()).map(|_| ()),
+                "home.section-rename" => {
+                    host.rename_section(section, name.as_deref().unwrap_or(""))
+                }
+                "home.section-remove" => host.remove_section(section),
+                "home.section-remove-all" => host.remove_all_sections(),
+                "home.section-move-up" => host.move_section(section, true),
+                _ => host.move_section(section, false),
+            };
+            r.map_err(|message| EditError::Other { message })
+        },
+    )?;
+    // The current slide stays the one the user was on, wherever its section moved it.
+    if let Some(pos) = keep.and_then(|k| session.host.slides.iter().position(|s| s.id == k)) {
+        selection.set_slide(pos as u32);
+    }
+    Ok(())
+}
+
 /// Animations tab (#1431): the selected shapes' effects in the slide's main sequence, one undo step per change.
 ///
 /// - `animations.effect`: `value` is an effect by name or label (`fade`, `Fly In`, `Disappear`) or `none`; `class`
@@ -5515,6 +5637,7 @@ mod tests {
                 transition_dirty: false,
                 animations: Vec::new(),
                 animations_dirty: false,
+                section: None,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
@@ -5525,6 +5648,8 @@ mod tests {
             opened_emu: (9_144_000, 5_143_500),
             page: None,
             theme_variant: None,
+            sections: Vec::new(),
+            sections_dirty: false,
         };
         EditSession::new(host, EditHistory::new())
     }

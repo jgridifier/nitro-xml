@@ -448,6 +448,7 @@ mod tests {
             opened_emu: (9_144_000, 5_143_500),
             page: None,
             theme_variant: None,
+            master_hf: None,
             sections: Vec::new(),
             sections_dirty: false,
             orig_show_setup: Default::default(),

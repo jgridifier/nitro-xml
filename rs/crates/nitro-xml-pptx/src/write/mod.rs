@@ -6,6 +6,7 @@ mod animation_xml;
 mod cell_format_xml;
 pub(crate) mod clones;
 mod comments_xml;
+mod master_hf_xml;
 mod notes;
 pub(crate) mod page_size;
 mod pictures;
@@ -118,7 +119,8 @@ fn save_impl(
     }
     // Comments (#1432) are written over the saved package, whichever way the slides were saved.
     let bytes = comments_xml::apply_comments(bytes, host)?;
-    show_setup_xml::apply_show_setup(bytes, host)
+    let bytes = show_setup_xml::apply_show_setup(bytes, host)?;
+    master_hf_xml::apply_master_hf(bytes, host)
 }
 
 fn save_slides(

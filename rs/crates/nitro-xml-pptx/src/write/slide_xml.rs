@@ -123,7 +123,18 @@ fn rewrite_document(
             order.push(nodes.len() - 1);
             continue;
         }
+        // A group read from the file keeps its authored XML (fills, styles, names, ids, effects of every child); only
+        // what the model changed is written into it. Rebuilding it from the model loses all of that.
         if el.type_ == "group" {
+            if let Some(idx) = el.source_sp_index.filter(|&i| i < nodes.len()) {
+                if nodes[idx].local == "grpSp" {
+                    if let Some(group) = source_group_xml(&nodes[idx], el, pic_rels, true)? {
+                        nodes[idx] = group;
+                        order.push(idx);
+                        continue;
+                    }
+                }
+            }
             let id = *next_id;
             *next_id += 1;
             let group = new_group_xml(&nodes, &id_to_node, el, id, next_id, pic_rels)?;
@@ -449,6 +460,131 @@ fn apply_transition(root: &mut Element, slide: &EditableSlide) {
     root.children.insert(at, Node::Element(alt));
 }
 
+/// A `p:grpSp` from the file with the model's edits written into it: the group's own frame (`top` only; a nested group
+/// keeps its frame, which is in its parent's child space), each child's text, format, picture and pane properties.
+/// Child boxes in the model are in slide space while the file's are in the group's child space, so a child's
+/// `a:xfrm` is left as authored. `None` when the children no longer line up with the source (rebuild instead).
+fn source_group_xml(
+    node: &Element,
+    el: &EditableElement,
+    pic_rels: &HashMap<String, String>,
+    top: bool,
+) -> Result<Option<Element>, String> {
+    let mut grp = node.clone();
+    let kids: Vec<usize> = grp
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, Node::Element(e) if is_shape(e)))
+        .map(|(i, _)| i)
+        .collect();
+    if kids.len() != el.children.len() {
+        return Ok(None);
+    }
+    for (&at, child) in kids.iter().zip(&el.children) {
+        let Node::Element(shape) = &grp.children[at] else {
+            continue;
+        };
+        let replaced = if shape.local == "grpSp" {
+            if child.type_ != "group" {
+                return Ok(None);
+            }
+            match source_group_xml(shape, child, pic_rels, false)? {
+                Some(g) => g,
+                None => return Ok(None),
+            }
+        } else {
+            let mut shape = shape.clone();
+            apply_keeping_frame(&mut shape, child)?;
+            retarget_blip(&mut shape, child, pic_rels);
+            shape
+        };
+        grp.children[at] = Node::Element(replaced);
+    }
+    if top {
+        set_group_frame(&mut grp, el);
+    }
+    apply_alt_text(&mut grp, el);
+    apply_pane_props(&mut grp, el);
+    Ok(Some(grp))
+}
+
+/// [`apply_element`] with the shape's authored frame (`a:xfrm` in `p:spPr`, or `p:xfrm` on a frame) put back after.
+fn apply_keeping_frame(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let holder_is_sppr = shape.local != "graphicFrame";
+    let take = |shape: &mut Element| -> Option<(usize, Node)> {
+        let holder = if holder_is_sppr {
+            child_mut(shape, "spPr", ns::P)?
+        } else {
+            shape
+        };
+        let xfrm_ns = if holder_is_sppr { ns::A } else { ns::P };
+        let at = child_index(holder, "xfrm", xfrm_ns)?;
+        Some((at, holder.children.remove(at)))
+    };
+    let saved = take(shape);
+    let mut el = el.clone();
+    el.geometry_dirty = false;
+    el.inherit_geometry = false;
+    let result = apply_element(shape, &el);
+    if let Some((at, xfrm)) = saved {
+        let holder = if holder_is_sppr {
+            child_mut(shape, "spPr", ns::P)
+        } else {
+            Some(&mut *shape)
+        };
+        if let Some(holder) = holder {
+            if holder_is_sppr {
+                // apply_element may have added an empty a:xfrm; the authored one wins.
+                if let Some(i) = child_index(holder, "xfrm", ns::A) {
+                    holder.children.remove(i);
+                }
+            }
+            let at = at.min(holder.children.len());
+            holder.children.insert(at, xfrm);
+        }
+    }
+    result
+}
+
+/// The group's own `a:off` / `a:ext` (and rotation, flips) from the model, written only when they changed. `chOff` and
+/// `chExt` stay, so a resized group scales its children as PowerPoint does.
+fn set_group_frame(group: &mut Element, el: &EditableElement) {
+    let Some(xfrm) = child_mut(group, "grpSpPr", ns::P).and_then(|p| child_mut(p, "xfrm", ns::A))
+    else {
+        return;
+    };
+    let emu = EMU_PER_PIXEL as f64;
+    let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
+    let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
+    let cx = resolve_xfrm_emu(el.width, el.width_emu, emu);
+    let cy = resolve_xfrm_emu(el.height, el.height_emu, emu);
+    let rot = (el.rotation * 60_000.0).round() as i64;
+    if axis_is(xfrm, "off", "x", x)
+        && axis_is(xfrm, "off", "y", y)
+        && axis_is(xfrm, "ext", "cx", cx)
+        && axis_is(xfrm, "ext", "cy", cy)
+        && rot_is(xfrm, rot)
+        && flip_is(xfrm, "flipH", el.flip_horizontal)
+        && flip_is(xfrm, "flipV", el.flip_vertical)
+    {
+        return;
+    }
+    set_axis(xfrm, "off", "x", x);
+    set_axis(xfrm, "off", "y", y);
+    if cx > 0 && cy > 0 {
+        set_axis(xfrm, "ext", "cx", cx);
+        set_axis(xfrm, "ext", "cy", cy);
+    }
+    if rot == 0 {
+        remove_attr(xfrm, "rot");
+    } else {
+        set_attr(xfrm, "rot", &rot.to_string());
+    }
+    set_flip(xfrm, "flipH", el.flip_horizontal);
+    set_flip(xfrm, "flipV", el.flip_vertical);
+}
+
 /// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
 fn move_group(group: &mut Element, el: &EditableElement) {
     let emu = EMU_PER_PIXEL as f64;
@@ -535,6 +671,14 @@ fn grouped_child(
     pic_rels: &HashMap<String, String>,
 ) -> Result<Element, String> {
     if child.type_ == "group" {
+        // A group from the file grouped again keeps its XML; its frame takes the model's (group-local) box.
+        if let Some(idx) = child.source_sp_index.filter(|&i| i < nodes.len()) {
+            if nodes[idx].local == "grpSp" {
+                if let Some(group) = source_group_xml(&nodes[idx], child, pic_rels, true)? {
+                    return Ok(group);
+                }
+            }
+        }
         let id = *next_id;
         *next_id += 1;
         return new_group_xml(nodes, id_to_node, child, id, next_id, pic_rels);

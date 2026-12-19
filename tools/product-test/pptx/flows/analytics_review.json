@@ -1,0 +1,278 @@
+{
+  "deck": "analytics_review.pptx",
+  "about": "An analyst updating last quarter's 4:3 business review for a widescreen board room.",
+  "steps": [
+    {
+      "name": "convert to 16:9",
+      "cmd": "design.slide-size",
+      "args": {
+        "size": "16:9"
+      }
+    },
+    {
+      "name": "retitle cover",
+      "slide": 0,
+      "select": {
+        "text": "Q3 2026 Business Review"
+      },
+      "cmd": "setShapeText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "text": "Q4 2026 Business Review"
+      }
+    },
+    {
+      "name": "update revenue KPI tile",
+      "slide": 1,
+      "select": {
+        "name": "KPI Revenue"
+      },
+      "cmd": "setShapeText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "text": "Revenue\n$191.8M\n\u25b2 +13.1% YoY"
+      }
+    },
+    {
+      "name": "KPI tiles: align tops",
+      "slide": 1,
+      "select": {
+        "name": "KPI Revenue"
+      },
+      "cmd": "arrange.align-top"
+    },
+    {
+      "name": "summary bullets: numbering",
+      "slide": 1,
+      "select": {
+        "text": "Revenue beat plan"
+      },
+      "cmd": "home.numbering",
+      "args": {
+        "value": "1."
+      }
+    },
+    {
+      "name": "detail table: edit a cell",
+      "slide": 5,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "setSlideCellText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "row": 1,
+        "col": 4,
+        "text": "12.9"
+      }
+    },
+    {
+      "name": "detail table: delete Mix column",
+      "slide": 5,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "table.delete-column",
+      "args": {
+        "cellRow": 0,
+        "cellCol": 7
+      }
+    },
+    {
+      "name": "detail table: total row style",
+      "slide": 5,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "tabledesign.total-row",
+      "args": {
+        "value": true
+      }
+    },
+    {
+      "name": "retention chart as columns",
+      "slide": 7,
+      "select": {
+        "type": "chart"
+      },
+      "cmd": "chart.type",
+      "args": {
+        "kind": "column"
+      },
+      "gap": "Change Chart Type works only on charts inserted in this session"
+    },
+    {
+      "name": "churn pie: commentary font colour",
+      "slide": 8,
+      "select": {
+        "text": "Price-driven"
+      },
+      "cmd": "home.font-color",
+      "args": {
+        "color": "C00000"
+      }
+    },
+    {
+      "name": "heatmap: picture transparency",
+      "slide": 11,
+      "select": {
+        "type": "picture"
+      },
+      "cmd": "picture.transparency",
+      "args": {
+        "value": 20
+      }
+    },
+    {
+      "name": "heatmap: swap picture",
+      "slide": 11,
+      "select": {
+        "type": "picture"
+      },
+      "cmd": "picture.change",
+      "args": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGNk6OlhIAUwkaR6VMOohiGlAQCLAQE4yw6SQAAAAABJRU5ErkJggg=="
+      }
+    },
+    {
+      "name": "new slide with a table",
+      "slide": 4,
+      "cmd": "insert.slide",
+      "args": {
+        "layout": "Title Only"
+      }
+    },
+    {
+      "name": "title it",
+      "slide": 5,
+      "select": {
+        "type": "text"
+      },
+      "cmd": "setShapeText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "text": "Pipeline by stage"
+      }
+    },
+    {
+      "name": "4x5 table",
+      "slide": 5,
+      "cmd": "insert.table",
+      "args": {
+        "rows": 5,
+        "cols": 4
+      }
+    },
+    {
+      "name": "fill table header",
+      "slide": 5,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "setSlideCellText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "row": 0,
+        "col": 0,
+        "text": "Stage"
+      }
+    },
+    {
+      "name": "column chart next to it",
+      "slide": 5,
+      "cmd": "insert.chart",
+      "args": {
+        "kind": "column"
+      }
+    },
+    {
+      "name": "move decisions slide to 2",
+      "cmd": "insert.move-slide-to",
+      "args": {
+        "from": 17,
+        "to": 1
+      }
+    },
+    {
+      "name": "methodology: change layout",
+      "slide": -1,
+      "cmd": "home.layout",
+      "args": {
+        "layout": "Title and Content"
+      }
+    },
+    {
+      "name": "hide methodology",
+      "cmd": "home.hide-slides",
+      "args": {
+        "slides": [
+          18
+        ]
+      }
+    },
+    {
+      "name": "notes on bookings",
+      "cmd": "setNotesText",
+      "args": {
+        "slideIndex": 4,
+        "text": "FX at budget rates: LATAM -2%."
+      }
+    },
+    {
+      "name": "footer, date, numbers on all",
+      "slide": 1,
+      "cmd": "insert.header-footer",
+      "args": {
+        "slideNumber": true,
+        "footer": "Board copy \u00b7 unaudited",
+        "date": "fixed",
+        "dateText": "January 14, 2027",
+        "applyTo": "all",
+        "notOnTitle": true
+      }
+    },
+    {
+      "name": "rename first section",
+      "slide": 0,
+      "cmd": "home.section-rename",
+      "args": {
+        "name": "Summary"
+      }
+    },
+    {
+      "name": "delete scatter slide",
+      "slide": 10,
+      "cmd": "home.delete-slide"
+    },
+    {
+      "name": "undo delete",
+      "cmd": "edit.undo"
+    },
+    {
+      "name": "push transition on section headers",
+      "slide": 7,
+      "cmd": "transitions.effect",
+      "args": {
+        "value": "push"
+      }
+    },
+    {
+      "name": "find and replace Q3 -> Q4 in a title",
+      "slide": 3,
+      "select": {
+        "text": "Revenue by region"
+      },
+      "cmd": "setShapeText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "text": "Revenue by region (Q4 update)"
+      }
+    }
+  ]
+}

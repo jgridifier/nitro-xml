@@ -292,6 +292,16 @@ impl PptxHost {
                     keep.push(el);
                 }
                 (Some(_), None) if is_empty_text(&el) => changed = true,
+                // A placeholder with content and no match on the new layout stays where it was, as in PowerPoint:
+                // its box is written out, because the layout it inherited it from no longer has that placeholder (it
+                // would otherwise fall back to the master's body box, on top of the new layout's content).
+                (Some(_), None) => {
+                    if !el.inherit_geometry && el.width > 0.0 && el.height > 0.0 {
+                        el.geometry_dirty = true;
+                        changed = true;
+                    }
+                    keep.push(el);
+                }
                 _ => keep.push(el),
             }
         }

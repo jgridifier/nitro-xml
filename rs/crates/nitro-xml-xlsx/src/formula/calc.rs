@@ -80,6 +80,34 @@ pub struct CalcSheetSeed {
     pub hidden_rows: Vec<u32>,
     /// The hidden rows an AutoFilter hid (see [`crate::edit::filter::filtered_rows`]).
     pub filtered_rows: Vec<u32>,
+    /// The sheet's Excel tables, so structured references (`Comps[EV]`, `Comps[[#This Row],[Price]]`) resolve in
+    /// an engine built from the live editor as they do in one loaded from the file.
+    pub tables: Vec<CalcTableSeed>,
+}
+
+/// One table of [`CalcSheetSeed::tables`].
+#[derive(Debug, Clone)]
+pub struct CalcTableSeed {
+    pub name: String,
+    pub display_name: String,
+    /// The whole table: header row, data rows and totals row.
+    pub range: CellRange,
+    pub header_row: bool,
+    pub totals_row: bool,
+    pub columns: Vec<String>,
+}
+
+impl From<CalcTableSeed> for TableMeta {
+    fn from(t: CalcTableSeed) -> Self {
+        TableMeta {
+            name: t.name,
+            display: t.display_name,
+            range: t.range,
+            header: t.header_row,
+            totals: t.totals_row,
+            columns: t.columns,
+        }
+    }
 }
 
 /// Workbook grid the editor installs after a structural edit the graph cannot follow.
@@ -1088,7 +1116,7 @@ impl CalcEngine {
         for (index, sheet) in seed.sheets.into_iter().enumerate() {
             let mut grid = SheetGrid::new(
                 sheet.merges,
-                Vec::new(),
+                sheet.tables.into_iter().map(TableMeta::from).collect(),
                 sheet.hidden_rows.into_iter().collect(),
             );
             grid.filtered = sheet.filtered_rows.into_iter().collect();

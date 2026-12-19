@@ -1,0 +1,11 @@
+{
+  "deck": "large_analytics.pptx",
+  "about": "Speed: a 324-slide reporting pack; a few edits spread across it.",
+  "steps": [
+    { "name": "retitle slide 2", "slide": 1, "select": { "text": "Executive summary" }, "cmd": "setShapeText", "args": { "slideIndex": "$slide", "id": "$id", "text": "Executive summary (final)" } },
+    { "name": "edit a table cell on slide 150", "slide": 149, "select": { "type": "table" }, "cmd": "setSlideCellText", "args": { "slideIndex": "$slide", "id": "$id", "row": 1, "col": 1, "text": "92.5" } },
+    { "name": "duplicate slide 300", "slide": 299, "cmd": "insert.duplicate-slide" },
+    { "name": "footer on all slides", "slide": 1, "cmd": "insert.header-footer", "args": { "slideNumber": true, "footer": "Board pack", "applyTo": "all", "notOnTitle": true } },
+    { "name": "delete the last slide", "slide": -1, "cmd": "home.delete-slide" }
+  ]
+}

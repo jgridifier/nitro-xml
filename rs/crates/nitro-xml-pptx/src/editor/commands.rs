@@ -4302,7 +4302,12 @@ impl PptxCommandSurface {
                 })
                 .collect()
         };
-        let moves = align::plan(op, &boxes, self.align_to_slide, self.canvas)
+        // The slide's current size: Slide Size changes it after the canvas was set, and a headless editor
+        // (agent kit, MCP server, scripts) never sets a canvas.
+        let slide_size = Some(session.host.slide_px)
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .or(self.canvas);
+        let moves = align::plan(op, &boxes, self.align_to_slide, slide_size)
             .map_err(|message| EditError::Other { message })?;
         session
             .run(
@@ -7620,6 +7625,8 @@ mod tests {
         let mut surface = PptxCommandSurface::new(false);
         surface.set_canvas(400.0, 300.0);
         let mut session = stub_session();
+        // The slide's own size wins over the canvas the view set (Slide Size changes it after).
+        session.host.slide_px = (400.0, 300.0);
         let mut selection = SelectionState::new(0);
         selection.select(vec!["el-a".into(), "el-b".into()]);
         for id in ["arrange.align-to-slide", "arrange.align-right"] {

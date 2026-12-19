@@ -1,0 +1,115 @@
+{
+  "model": "comps.xlsx",
+  "about": "An analyst refreshing a comps sheet: new prices, a new peer, re-sorted by multiple.",
+  "steps": [
+    {
+      "name": "update a share price",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!C5",
+        "text": "131.2"
+      }
+    },
+    {
+      "name": "insert a peer row inside the table",
+      "cmd": "insertRows",
+      "args": {
+        "sheet": "Comps",
+        "at": 8,
+        "count": 1
+      }
+    },
+    {
+      "name": "peer name",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!A9",
+        "text": "Nimbus Data"
+      }
+    },
+    {
+      "name": "peer ticker",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!B9",
+        "text": "NMB"
+      }
+    },
+    {
+      "name": "peer price",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!C9",
+        "text": "64"
+      }
+    },
+    {
+      "name": "peer shares",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!D9",
+        "text": "40"
+      }
+    },
+    {
+      "name": "peer debt",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!F9",
+        "text": "300"
+      }
+    },
+    {
+      "name": "peer cash",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!G9",
+        "text": "120"
+      }
+    },
+    {
+      "name": "peer revenue",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!I9",
+        "text": "900"
+      }
+    },
+    {
+      "name": "peer EBITDA",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!J9",
+        "text": "210"
+      }
+    },
+    {
+      "name": "peer EPS",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!K9",
+        "text": "2.1"
+      }
+    },
+    {
+      "name": "sort peers by EV/EBITDA, high to low",
+      "cmd": "sortRange",
+      "args": {
+        "sheet": "Comps",
+        "row": 4,
+        "col": 12,
+        "range": "A5:O17",
+        "header": false,
+        "ascending": false
+      }
+    },
+    {
+      "name": "change the target",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Comps!B30",
+        "text": "Granite AI"
+      }
+    }
+  ]
+}

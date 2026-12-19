@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::edit::host::XlsxHost;
 use crate::formula::{
-    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
-    CellPos, LineShift,
+    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalcTableSeed,
+    CalculatedCell, CellPos, LineShift,
 };
 use crate::model::{CellAddress, CellRange, DumpCell, DumpCellValue};
 
@@ -910,6 +910,19 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
                     .map(|(row, _)| *row)
                     .collect(),
                 filtered_rows: filtered_rows_of(host, index).into_iter().collect(),
+                tables: sheet
+                    .tables
+                    .iter()
+                    .filter(|t| !t.removed)
+                    .map(|t| CalcTableSeed {
+                        name: t.name.clone(),
+                        display_name: t.display_name.clone(),
+                        range: t.range.clone(),
+                        header_row: t.header_row,
+                        totals_row: t.totals_row,
+                        columns: t.columns.clone(),
+                    })
+                    .collect(),
                 cells: Vec::new(),
             })
             .collect(),

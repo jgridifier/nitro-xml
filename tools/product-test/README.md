@@ -21,7 +21,7 @@ Needs Python 3 with `python-pptx`, `openpyxl`, `lxml` and `Pillow`, and LibreOff
 | `fixtures/product-test/pptx/analytics_review.pptx` | 4:3 quarterly business review, 18 slides: KPI tiles, stacked / clustered / bar / line / area / pie / scatter / bubble charts, small multiples, 15x8 number table, heatmap picture, footnotes, every default layout |
 | `large_analytics.pptx` (generated, not committed) | the review repeated to 324 slides |
 | `fixtures/product-test/xlsx/three_statement.xlsx` | Assumptions / IS / BS / CF / Debt, circular interest with iterative calc, named ranges, balance check |
-| `fixtures/product-test/xlsx/dcf.xlsx` | WACC from CAPM, mid-year discounting, Gordon and exit-multiple terminal values, a 2-variable data table and the same grid by formula |
+| `fixtures/product-test/xlsx/dcf.xlsx` | WACC from CAPM, mid-year discounting, Gordon and exit-multiple terminal values, a two-input and a one-input data table, each next to the same values by formula (the flow's invariants check they match) |
 | `fixtures/product-test/xlsx/lbo.xlsx` | sources and uses, debt tranches with a cash sweep, CHOOSE / INDEX scenario switch, IRR, XIRR, MOIC |
 | `fixtures/product-test/xlsx/comps.xlsx` | trading comps as an Excel table with structured references, MEDIAN / QUARTILE / PERCENTILE, INDEX-MATCH, SUMPRODUCT, an array formula |
 | `large_model.xlsx` (generated, not committed) | 30 business units x 60 months (27,180 formulas) and a 3-D SUM consolidation |
@@ -56,4 +56,3 @@ The Rust drivers do the work and time it:
 ## Known gaps (Dec 2026)
 
 - PowerPoint: Change Chart Type works only on charts inserted in the session; Format > Size does not resize a group.
-- Excel: what-if data tables (`TABLE()`) are not calculated; the cached values are kept and a warning is shown.

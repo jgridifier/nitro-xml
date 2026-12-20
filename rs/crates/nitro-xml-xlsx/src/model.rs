@@ -1367,6 +1367,9 @@ pub struct ActiveWorksheet {
     /// Tables (`xl/tables/*`): painted with their built-in style, and created or converted to a
     /// range by the edit commands. Omitted from [`Self::to_json`].
     pub tables: Vec<crate::table::Table>,
+    /// What-If Analysis data tables (`<f t="dataTable">`, #1451): calculated by the engine and written
+    /// back on the top-left result cell. Omitted from [`Self::to_json`].
+    pub data_tables: Vec<crate::data_table::DataTable>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

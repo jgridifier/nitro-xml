@@ -769,6 +769,25 @@ fn shift_sheet_content(sheet: &mut ActiveWorksheet, shift: &AxisShift) -> Result
         .filter_map(|m| shift_range(m, shift))
         .filter(|m| !single_cell(m))
         .collect();
+    // Data tables (#1451) follow their cells; a table whose input cell was deleted shows #REF! as in Excel.
+    sheet.data_tables = sheet
+        .data_tables
+        .iter()
+        .filter_map(|table| {
+            let range = shift_range(&table.range, shift)?;
+            let mut next = table.clone();
+            next.range = range;
+            for input in [&mut next.row_input, &mut next.col_input] {
+                if let Some(at) = *input {
+                    match shift_address(at, shift) {
+                        Some(moved) => *input = Some(moved),
+                        None => next.deleted = true,
+                    }
+                }
+            }
+            Some(next)
+        })
+        .collect();
     sheet.hyperlinks = sheet
         .hyperlinks
         .iter()

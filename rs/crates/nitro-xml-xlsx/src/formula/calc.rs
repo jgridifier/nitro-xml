@@ -83,6 +83,8 @@ pub struct CalcSheetSeed {
     /// The sheet's Excel tables, so structured references (`Comps[EV]`, `Comps[[#This Row],[Price]]`) resolve in
     /// an engine built from the live editor as they do in one loaded from the file.
     pub tables: Vec<CalcTableSeed>,
+    /// What-If Analysis data tables (#1451), calculated after every recalculation.
+    pub data_tables: Vec<crate::data_table::DataTable>,
 }
 
 /// One table of [`CalcSheetSeed::tables`].
@@ -266,6 +268,8 @@ pub struct CalculatedCell {
     pub value: DumpCellValue,
     pub has_formula: bool,
     pub spill_anchor: Option<CellAddress>,
+    /// A result cell of a data table (#1451): a value with no formula of its own.
+    pub data_table: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -445,6 +449,12 @@ type BlockKey = (u32, u32, u32, usize, usize);
 
 /// Workbook-bound calc engine (prepare, recalculate, circular cells).
 pub struct CalcEngine {
+    /// What-If Analysis data tables by sheet (#1451).
+    data_tables: Vec<(u32, crate::data_table::DataTable)>,
+    /// Result cells of the data tables, reported by [`Self::take_changed`] like formula cells.
+    table_cells: HashSet<(u32, u32, u32)>,
+    /// A data table pass is running: its own recalculations don't start another.
+    in_data_tables: bool,
     sheet_names: Vec<String>,
     date1904: bool,
     iterate: Option<(f64, f64)>,
@@ -590,6 +600,17 @@ impl CalcEngine {
         engine.bounds_cache = vec![None; sheets.len()];
         engine.sheets = sheets;
         engine.formula_locs = formula_locs;
+        engine.set_data_tables(
+            parsed
+                .iter()
+                .enumerate()
+                .flat_map(|(i, ws)| {
+                    ws.iter()
+                        .flat_map(|ws| ws.data_tables.iter().cloned())
+                        .map(move |t| (i as u32, t))
+                })
+                .collect(),
+        );
         Ok(engine)
     }
 
@@ -626,6 +647,9 @@ impl CalcEngine {
             ranked: false,
             eval_active: false,
             iterating: false,
+            data_tables: Vec::new(),
+            table_cells: HashSet::new(),
+            in_data_tables: false,
             pending: FastSet::default(),
             in_progress: FastSet::default(),
             cycles: InsSet::default(),
@@ -1113,7 +1137,9 @@ impl CalcEngine {
             .collect();
         let mut sheets = Vec::with_capacity(seed.sheets.len());
         let mut formula_locs = Vec::new();
+        let mut data_tables = Vec::new();
         for (index, sheet) in seed.sheets.into_iter().enumerate() {
+            data_tables.extend(sheet.data_tables.into_iter().map(|t| (index as u32, t)));
             let mut grid = SheetGrid::new(
                 sheet.merges,
                 sheet.tables.into_iter().map(TableMeta::from).collect(),
@@ -1147,8 +1173,135 @@ impl CalcEngine {
         self.sheets = sheets;
         self.bounds_cache = vec![None; self.sheets.len()];
         self.formula_locs = formula_locs;
+        self.set_data_tables(data_tables);
         self.needs_full = true;
         self.fresh = false;
+    }
+
+    fn set_data_tables(&mut self, tables: Vec<(u32, crate::data_table::DataTable)>) {
+        self.table_cells.clear();
+        for (sheet, table) in &tables {
+            for row in table.range.start.row..=table.range.end.row {
+                for col in table.range.start.col..=table.range.end.col {
+                    self.table_cells.insert((*sheet, row, col));
+                }
+            }
+        }
+        self.data_tables = tables;
+    }
+
+    /// Calculate every What-If data table (#1451), as Excel does after each recalculation: for each result
+    /// cell, put its row and column values into the input cells, recalculate what reads them, take the
+    /// formula's value, and finally put the inputs back. Only the result cells (and what reads them) are
+    /// reported as changed; the substitutions leave no trace.
+    fn run_data_tables(&mut self) {
+        if self.data_tables.is_empty() || self.in_data_tables {
+            return;
+        }
+        self.in_data_tables = true;
+        let tracking = self.track_changes;
+        self.track_changes = false;
+        let tables = self.data_tables.clone();
+        let mut results: Vec<(u32, u32, u32, Scalar)> = Vec::new();
+        for (sheet, table) in &tables {
+            let sheet = *sheet;
+            let inputs: Vec<CellAddress> = [table.row_input, table.col_input]
+                .into_iter()
+                .flatten()
+                .collect();
+            let input_formula = inputs.iter().any(|at| {
+                self.sheets
+                    .get(sheet as usize)
+                    .and_then(|grid| grid.get(at.row, at.col))
+                    .is_some_and(|cell| cell.formula().is_some())
+            });
+            if table.deleted || inputs.is_empty() || input_formula {
+                let value = if table.deleted {
+                    Scalar::Error("#REF!".into())
+                } else {
+                    Scalar::Error("#VALUE!".into())
+                };
+                for row in table.range.start.row..=table.range.end.row {
+                    for col in table.range.start.col..=table.range.end.col {
+                        results.push((sheet, row, col, value.clone()));
+                    }
+                }
+                continue;
+            }
+            let saved: Vec<Option<Scalar>> = inputs
+                .iter()
+                .map(|at| {
+                    self.sheets
+                        .get(sheet as usize)
+                        .and_then(|grid| grid.get(at.row, at.col))
+                        .map(|cell| cell.value.to_scalar())
+                })
+                .collect();
+            for row in table.range.start.row..=table.range.end.row {
+                for col in table.range.start.col..=table.range.end.col {
+                    let Some((formula, subs)) = table.plan(row, col) else {
+                        continue;
+                    };
+                    let values: Vec<(CellAddress, Scalar)> = subs
+                        .iter()
+                        .map(|(input, from)| (*input, self.cell_scalar(sheet, from.row, from.col)))
+                        .collect();
+                    for (input, value) in &values {
+                        self.set_cell(sheet, input.row, input.col, value.clone());
+                    }
+                    self.recalc_inputs(sheet, &inputs);
+                    results.push((
+                        sheet,
+                        row,
+                        col,
+                        self.cell_scalar(sheet, formula.row, formula.col),
+                    ));
+                }
+            }
+            for (at, value) in inputs.iter().zip(saved) {
+                match value {
+                    Some(value) => self.set_cell(sheet, at.row, at.col, value),
+                    None => {
+                        if let Some(grid) = self.sheets.get_mut(sheet as usize) {
+                            grid.remove_at(at.row, at.col);
+                        }
+                    }
+                }
+            }
+            self.recalc_inputs(sheet, &inputs);
+        }
+        self.track_changes = tracking;
+        let mut moved = Vec::new();
+        for (sheet, row, col, value) in results {
+            if self.cell_scalar(sheet, row, col) != value {
+                self.set_cell(sheet, row, col, value);
+                moved.push((sheet, row, col));
+            }
+        }
+        // What reads a result cell (a MAX over the grid, a chart) follows it.
+        if !moved.is_empty() {
+            let mut found = InsSet::default();
+            for (sheet, row, col) in &moved {
+                self.reverse
+                    .dependents(*sheet, &cell_range(*row, *col), &mut found);
+            }
+            if !found.order.is_empty() {
+                self.run_rounds(found.order, false);
+            }
+        }
+        self.in_data_tables = false;
+    }
+
+    /// Recalculate the formulas that read the input cells of a data table.
+    fn recalc_inputs(&mut self, sheet: u32, inputs: &[CellAddress]) {
+        let mut found = InsSet::default();
+        for at in inputs {
+            self.reverse
+                .dependents(sheet, &cell_range(at.row, at.col), &mut found);
+        }
+        if !found.order.is_empty() {
+            self.run_rounds(found.order, false);
+        }
     }
 
     /// [`Self::replace_book`] after lines were inserted into or deleted from a sheet. The formulas that read
@@ -1291,7 +1444,8 @@ impl CalcEngine {
             else {
                 continue;
             };
-            if cell.formula().is_none() && cell.spill_anchor().is_none() {
+            let table = self.table_cells.contains(&(sheet, row, col));
+            if cell.formula().is_none() && cell.spill_anchor().is_none() && !table {
                 continue;
             }
             out.push(CalculatedCell {
@@ -1301,6 +1455,7 @@ impl CalcEngine {
                 value: scalar_to_dump(&cell.value.to_scalar()),
                 has_formula: cell.formula().is_some(),
                 spill_anchor: cell.spill_anchor(),
+                data_table: table && cell.formula().is_none(),
             });
         }
         out
@@ -1311,7 +1466,8 @@ impl CalcEngine {
         let mut out = Vec::new();
         for (sheet, grid) in self.sheets.iter().enumerate() {
             for (row, col, cell) in grid.iter() {
-                if cell.formula().is_none() && cell.spill_anchor().is_none() {
+                let table = self.table_cells.contains(&(sheet as u32, row, col));
+                if cell.formula().is_none() && cell.spill_anchor().is_none() && !table {
                     continue;
                 }
                 out.push(CalculatedCell {
@@ -1321,6 +1477,7 @@ impl CalcEngine {
                     value: scalar_to_dump(&cell.value.to_scalar()),
                     has_formula: cell.formula().is_some(),
                     spill_anchor: cell.spill_anchor(),
+                    data_table: table && cell.formula().is_none(),
                 });
             }
         }
@@ -1536,6 +1693,7 @@ impl CalcEngine {
         }
         self.run_rounds(seeds, everything);
         self.forget_blocks();
+        self.run_data_tables();
         if self.budget_hit {
             nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
                 "recalculation",

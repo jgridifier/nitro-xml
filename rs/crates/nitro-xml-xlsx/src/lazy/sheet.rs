@@ -275,6 +275,7 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         auto_filter: None,
         pivot_tables: Vec::new(),
         tables: Vec::new(),
+        data_tables: Vec::new(),
         dimension: Some(grid_extent(None, 0, 0, false)),
         ignored_errors: Vec::new(),
         page_layout: Default::default(),
@@ -492,6 +493,7 @@ fn worksheet_from_shell(
         auto_filter,
         pivot_tables,
         tables,
+        data_tables: Vec::new(),
         dimension: None,
         ignored_errors: crate::error_check::read_ignored_errors(
             by_name.get("ignoredErrors").copied(),

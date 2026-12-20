@@ -883,7 +883,8 @@ fn apply_stream_formula(
         return;
     }
     if kind == "dataTable" {
-        ctx.warn("What-if data table formulas are not supported; their cached values were kept.");
+        // The table itself is read from the part by `data_table::scan_worksheet` and calculated by the engine; the
+        // cell keeps its cached value.
         if let Some(idx) = cell_idx {
             store.clear_legacy_dynamic(idx);
         }
@@ -1162,7 +1163,8 @@ fn read_formula(
         return;
     }
     if kind == "dataTable" {
-        ctx.warn("What-if data table formulas are not supported; their cached values were kept.");
+        // The table itself is read from the part by `data_table::scan_worksheet` and calculated by the engine; the
+        // cell keeps its cached value.
         if let Some(idx) = cell_idx {
             store.clear_legacy_dynamic(idx);
         }

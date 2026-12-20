@@ -202,6 +202,7 @@ impl XlsxHost {
                         auto_filter: None,
                         pivot_tables: Vec::new(),
                         tables: Vec::new(),
+                        data_tables: Vec::new(),
                         dimension: None,
                         ignored_errors: Vec::new(),
                         page_layout: Default::default(),
@@ -1526,6 +1527,7 @@ impl XlsxHost {
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
                     "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
                     "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
+                    "dataTables": sh.data_tables.iter().map(crate::data_table::DataTable::to_json).collect::<Vec<_>>(),
                 })
             }).collect::<Vec<_>>(),
             "touched": self.touched.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
@@ -1696,6 +1698,7 @@ impl XlsxHost {
                     auto_filter: None,
                     pivot_tables: Vec::new(),
                     tables: Vec::new(),
+                    data_tables: Vec::new(),
                     dimension: None,
                     ignored_errors: Vec::new(),
                     page_layout: Default::default(),
@@ -1754,6 +1757,15 @@ impl XlsxHost {
                 .map(crate::table::Table::from_json)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("snapshot sheet {i}: {e}"))?;
+            ws.data_tables = sheet_v
+                .get("dataTables")
+                .and_then(Value::as_array)
+                .map(|all| {
+                    all.iter()
+                        .filter_map(crate::data_table::DataTable::from_json)
+                        .collect()
+                })
+                .unwrap_or_default();
             restored.push(ws);
         }
         self.workbook.styles = new_styles;

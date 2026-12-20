@@ -648,6 +648,29 @@ def large_model(units=30):
     return wb
 
 
+def add_large_table(path, n=10):
+    """A 10x10 two-input data table on BU01 (C31:L40): month-60 cash (BJ17) by opening revenue (B3, down the
+    side) and monthly growth (B4, across the top). Each of its 100 cells recalculates BU01's 900 formulas."""
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "xl/worksheets/sheet2.xml":
+                rows = ['<row r="30"><c r="B30"><f>BJ17</f></c>' + "".join(
+                    f'<c r="{L(3 + j)}30"><v>{0.002 * (j + 1):g}</v></c>' for j in range(n)) + "</row>"]
+                for i in range(n):
+                    r = 31 + i
+                    cells = f'<c r="B{r}"><v>{10 + 5 * i}</v></c>'
+                    for j in range(n):
+                        cells += (f'<c r="C{r}"><f t="dataTable" ref="C31:{L(2 + n)}{30 + n}" dt2D="1" dtr="1" '
+                                  f'r1="B4" r2="B3"/></c>') if (i, j) == (0, 0) else f'<c r="{L(3 + j)}{r}"/>'
+                    rows.append(f'<row r="{r}">{cells}</row>')
+                data = data.decode().replace("</sheetData>", "".join(rows) + "</sheetData>").encode()
+            item.date_time = (2026, 12, 19, 12, 0, 0)
+            zout.writestr(item, data)
+    os.replace(tmp, path)
+
+
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "fixtures", "product-test", "xlsx")
@@ -664,6 +687,8 @@ def main():
         p = os.path.join(out, nm + ".xlsx")
         make().save(p)
         fix_order(p)
+        if nm == "large_model":
+            add_large_table(p)
     for f in sorted(os.listdir(out)):
         print(f, os.path.getsize(os.path.join(out, f)))
 

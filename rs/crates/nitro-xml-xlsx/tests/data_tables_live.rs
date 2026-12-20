@@ -123,3 +123,57 @@ fn catches_data_table_dropped_on_save_and_lost_on_row_insert() {
     let xml = sheet_xml(&s.save_settled(DCF).expect("save"));
     assert!(xml.contains(r#"ref="C4:G8" dt2D="1" dtr="1" r1="B20" r2="B21""#));
 }
+
+#[test]
+fn catches_data_table_kept_stale_when_only_its_axis_or_an_unrelated_cell_is_edited() {
+    // Catches: data tables are skipped when an edit can't reach them (so a 10x10 table doesn't add a full
+    // table pass to every keystroke); a typed axis value reaches no formula, so a skip test that only looked at
+    // recalculated formulas would leave that column of the table at its old values.
+    let mut s = open(DCF);
+    let before = num(&s, 3, 6);
+    for (row, col, text) in [(2, 6, "4%"), (11, 6, "4%")] {
+        // Sensitivity!G3 (the table's axis) and G12 (the formula grid's axis).
+        s.apply_raw(
+            "setCellInput",
+            json!({"sheet": SENS, "row": row, "col": col, "text": text}),
+        )
+        .expect("axis");
+    }
+    assert_ne!(
+        num(&s, 3, 6),
+        before,
+        "the table column did not follow its axis value"
+    );
+    assert_tables_match_formulas(&s, 0, "axis edit");
+    // Undo puts the axis value back (and the formula grid's): the table follows.
+    for _ in 0..2 {
+        s.dispatch_chrome("edit.undo", &SelectionTarget::cell(SENS as u32, 0, 0))
+            .expect("undo axis");
+    }
+    assert!(
+        (num(&s, 3, 6) - before).abs() < 1e-9,
+        "undo of an axis value left the table column"
+    );
+    assert_tables_match_formulas(&s, 0, "undo of the axis edit");
+    for (row, col, text) in [(2, 6, "4%"), (11, 6, "4%")] {
+        s.apply_raw(
+            "setCellInput",
+            json!({"sheet": SENS, "row": row, "col": col, "text": text}),
+        )
+        .expect("axis again");
+    }
+    // A cell nothing reads: the tables keep their values.
+    s.apply_raw(
+        "setCellInput",
+        json!({"sheet": SENS, "row": 40, "col": 0, "text": "note"}),
+    )
+    .expect("note");
+    assert_tables_match_formulas(&s, 0, "unrelated edit");
+    // An input of the formulas both grids read, after an unrelated edit was skipped.
+    s.apply_raw(
+        "setCellInput",
+        json!({"sheet": 1, "row": 3, "col": 2, "text": "5200"}),
+    )
+    .expect("revenue");
+    assert_tables_match_formulas(&s, 0, "revenue after a skipped edit");
+}

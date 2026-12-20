@@ -455,6 +455,14 @@ pub struct CalcEngine {
     table_cells: HashSet<(u32, u32, u32)>,
     /// A data table pass is running: its own recalculations don't start another.
     in_data_tables: bool,
+    /// Every data table must be calculated on the next pass (opened, reloaded, recalculated in full).
+    tables_stale: bool,
+    /// Cells edited since the last data table pass (an axis value typed in moves its table).
+    table_edits: Vec<(u32, u32, u32)>,
+    /// Formulas evaluated by the current recalculation, recorded only while the workbook has data tables:
+    /// a table none of whose formulas were among them is left as it is.
+    run_seen: FastSet<u32>,
+    track_seen: bool,
     sheet_names: Vec<String>,
     date1904: bool,
     iterate: Option<(f64, f64)>,
@@ -650,6 +658,10 @@ impl CalcEngine {
             data_tables: Vec::new(),
             table_cells: HashSet::new(),
             in_data_tables: false,
+            tables_stale: true,
+            table_edits: Vec::new(),
+            run_seen: FastSet::default(),
+            track_seen: false,
             pending: FastSet::default(),
             in_progress: FastSet::default(),
             cycles: InsSet::default(),
@@ -738,6 +750,7 @@ impl CalcEngine {
         let all: Vec<u32> = (0..self.nodes.len() as u32)
             .filter(|id| self.nodes[*id as usize].alive)
             .collect();
+        self.tables_stale = true;
         self.run(all, true);
     }
 
@@ -769,6 +782,7 @@ impl CalcEngine {
             })
             .map(|(id, _)| id as u32)
             .collect();
+        self.tables_stale = true;
         self.run(seeds, false);
     }
 
@@ -856,6 +870,10 @@ impl CalcEngine {
                 sheet: change.sheet,
                 range: cell_range(change.row, change.col),
             });
+            if !self.data_tables.is_empty() {
+                self.table_edits
+                    .push((change.sheet, change.row, change.col));
+            }
             let mut anchors = InsSet::default();
             self.footprints.dependents_into(
                 change.sheet,
@@ -996,6 +1014,18 @@ impl CalcEngine {
             let mut found = InsSet::default();
             self.reverse.dependents(*sheet, range, &mut found);
             seeds.extend(found.order);
+            // An axis value put back by undo is read by no formula: its table is recalculated all the same.
+            if self.data_tables.iter().any(|(at, table)| {
+                *at == *sheet && {
+                    let r = &table.range;
+                    range.start.row <= r.end.row
+                        && range.end.row + 1 >= r.start.row
+                        && range.start.col <= r.end.col
+                        && range.end.col + 1 >= r.start.col
+                }
+            }) {
+                self.tables_stale = true;
+            }
         }
         for (id, node) in self.nodes.iter().enumerate() {
             if node.alive && (node.volatile || touched(&node.formula)) {
@@ -1187,6 +1217,26 @@ impl CalcEngine {
                 }
             }
         }
+        // Tables that only moved (rows or columns inserted or deleted around them, an undo that put back
+        // the workbook) keep their values: the recalculation that follows evaluates whatever changed, and
+        // [`Self::run_data_tables`] recalculates a table that reads any of it.
+        let shape = |list: &[(u32, crate::data_table::DataTable)]| -> Vec<_> {
+            list.iter()
+                .map(|(sheet, t)| {
+                    (
+                        *sheet,
+                        t.deleted,
+                        t.row_input.is_some(),
+                        t.col_input.is_some(),
+                        t.range.end.row - t.range.start.row,
+                        t.range.end.col - t.range.start.col,
+                    )
+                })
+                .collect()
+        };
+        if shape(&tables) != shape(&self.data_tables) {
+            self.tables_stale = true;
+        }
         self.data_tables = tables;
     }
 
@@ -1194,10 +1244,20 @@ impl CalcEngine {
     /// cell, put its row and column values into the input cells, recalculate what reads them, take the
     /// formula's value, and finally put the inputs back. Only the result cells (and what reads them) are
     /// reported as changed; the substitutions leave no trace.
+    ///
+    /// A table costs one recalculation of its inputs' dependents per result cell, so two things keep an edit
+    /// fast: a table whose formula reads nothing this recalculation evaluated (and whose axis values were not
+    /// typed in) keeps its values, and each substitution evaluates only the formulas between the inputs and the
+    /// table's formula, in one prepared list, instead of every dependent of the inputs.
     fn run_data_tables(&mut self) {
+        self.track_seen = false;
         if self.data_tables.is_empty() || self.in_data_tables {
             return;
         }
+        let stale = std::mem::take(&mut self.tables_stale);
+        let edits: HashSet<(u32, u32, u32)> =
+            std::mem::take(&mut self.table_edits).into_iter().collect();
+        let seen = std::mem::take(&mut self.run_seen);
         self.in_data_tables = true;
         let tracking = self.track_changes;
         self.track_changes = false;
@@ -1228,6 +1288,39 @@ impl CalcEngine {
                 }
                 continue;
             }
+            let mut plans = Vec::new();
+            for row in table.range.start.row..=table.range.end.row {
+                for col in table.range.start.col..=table.range.end.col {
+                    if let Some((formula, subs)) = table.plan(row, col) {
+                        plans.push((row, col, formula, subs));
+                    }
+                }
+            }
+            let mut formulas: Vec<CellAddress> = plans.iter().map(|p| p.2).collect();
+            formulas.sort_unstable_by_key(|at| (at.row, at.col));
+            formulas.dedup();
+            let reads = self.table_reads(sheet, &formulas);
+            if !stale {
+                let typed = plans.iter().any(|(_, _, formula, subs)| {
+                    std::iter::once(formula)
+                        .chain(subs.iter().map(|(_, from)| from))
+                        .any(|at| {
+                            edits.contains(&(sheet, at.row, at.col))
+                                || self
+                                    .by_cell
+                                    .get(&(sheet, at.row, at.col))
+                                    .is_some_and(|id| seen.contains(id))
+                        })
+                });
+                let read = match &reads {
+                    Some(reads) => reads.iter().any(|id| seen.contains(id)),
+                    None => true,
+                };
+                if !typed && !read {
+                    continue;
+                }
+            }
+            let cone = self.table_cone(sheet, &inputs, reads.as_ref());
             let saved: Vec<Option<Scalar>> = inputs
                 .iter()
                 .map(|at| {
@@ -1237,26 +1330,27 @@ impl CalcEngine {
                         .map(|cell| cell.value.to_scalar())
                 })
                 .collect();
-            for row in table.range.start.row..=table.range.end.row {
-                for col in table.range.start.col..=table.range.end.col {
-                    let Some((formula, subs)) = table.plan(row, col) else {
-                        continue;
-                    };
-                    let values: Vec<(CellAddress, Scalar)> = subs
-                        .iter()
-                        .map(|(input, from)| (*input, self.cell_scalar(sheet, from.row, from.col)))
-                        .collect();
-                    for (input, value) in &values {
-                        self.set_cell(sheet, input.row, input.col, value.clone());
-                    }
-                    self.recalc_inputs(sheet, &inputs);
-                    results.push((
-                        sheet,
-                        row,
-                        col,
-                        self.cell_scalar(sheet, formula.row, formula.col),
-                    ));
+            let mut fast = cone.is_some();
+            for (row, col, formula, subs) in &plans {
+                let values: Vec<(CellAddress, Scalar)> = subs
+                    .iter()
+                    .map(|(input, from)| (*input, self.cell_scalar(sheet, from.row, from.col)))
+                    .collect();
+                for (input, value) in &values {
+                    self.set_cell(sheet, input.row, input.col, value.clone());
                 }
+                if fast {
+                    fast = self.recalc_cone(cone.as_deref().unwrap_or(&[]));
+                }
+                if !fast {
+                    self.recalc_inputs(sheet, &inputs);
+                }
+                results.push((
+                    sheet,
+                    *row,
+                    *col,
+                    self.cell_scalar(sheet, formula.row, formula.col),
+                ));
             }
             for (at, value) in inputs.iter().zip(saved) {
                 match value {
@@ -1268,7 +1362,9 @@ impl CalcEngine {
                     }
                 }
             }
-            self.recalc_inputs(sheet, &inputs);
+            if !(fast && self.recalc_cone(cone.as_deref().unwrap_or(&[]))) {
+                self.recalc_inputs(sheet, &inputs);
+            }
         }
         self.track_changes = tracking;
         let mut moved = Vec::new();
@@ -1290,6 +1386,118 @@ impl CalcEngine {
             }
         }
         self.in_data_tables = false;
+    }
+
+    /// The formulas a data table's formula cells read, directly or through other formulas. `None` when that
+    /// can't be known from the graph alone (a volatile or dynamic reference, an unknown function, a formula not
+    /// parsed yet) or is too large to be worth knowing: the table is then always recalculated in full.
+    fn table_reads(&self, sheet: u32, formulas: &[CellAddress]) -> Option<FastSet<u32>> {
+        const LIMIT: usize = 250_000;
+        let mut out = FastSet::default();
+        let mut queue = Vec::new();
+        for at in formulas {
+            if let Some(id) = self.by_cell.get(&(sheet, at.row, at.col)).copied() {
+                if out.insert(id) {
+                    queue.push(id);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        while let Some(id) = queue.pop() {
+            let node = &self.nodes[id as usize];
+            if !node.alive {
+                continue;
+            }
+            if !node.parsed
+                || node.volatile
+                || node.unsupported
+                || !node.dynamic_deps.is_empty()
+                || out.len() > LIMIT
+            {
+                return None;
+            }
+            for dep in &node.deps {
+                found.clear();
+                self.columns.nodes_in(dep, &mut found);
+                let mut anchors = InsSet::default();
+                self.footprints
+                    .dependents_into(dep.sheet, &dep.range, &mut anchors);
+                for anchor in anchors.order {
+                    let other = &self.nodes[anchor as usize];
+                    if other.alive && (other.spill.is_some() || other.array_range.is_some()) {
+                        found.push(anchor);
+                    }
+                }
+                for next in &found {
+                    if out.insert(*next) {
+                        queue.push(*next);
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The formulas each substitution of a data table must evaluate: those that read the inputs, narrowed to
+    /// what the table's formulas read when that is known, in calculation order. `None` (recalculate every
+    /// dependent of the inputs each time) for a workbook with circular references, which need the full pass.
+    fn table_cone(
+        &self,
+        sheet: u32,
+        inputs: &[CellAddress],
+        reads: Option<&FastSet<u32>>,
+    ) -> Option<Vec<u32>> {
+        if self.iterate.is_some() || !self.cycles.order.is_empty() {
+            return None;
+        }
+        let mut found = InsSet::default();
+        for at in inputs {
+            self.reverse
+                .dependents(sheet, &cell_range(at.row, at.col), &mut found);
+        }
+        let seeds: HashSet<u32> = found.order.into_iter().collect();
+        let mut cone: Vec<u32> = self
+            .closure(&seeds)
+            .into_iter()
+            .filter(|id| self.nodes[*id as usize].alive && reads.is_none_or(|r| r.contains(id)))
+            .collect();
+        cone.sort_unstable_by_key(|id| {
+            let node = &self.nodes[*id as usize];
+            (if node.ranked { node.rank } else { u32::MAX }, *id)
+        });
+        Some(cone)
+    }
+
+    /// Evaluate a prepared [`Self::table_cone`] (a formula read before its turn is evaluated first). False, with
+    /// the values possibly half done, when the pass found what a plain recalculation handles in more rounds (a
+    /// spill that changed size, a circular reference): the caller then recalculates the usual way.
+    fn recalc_cone(&mut self, cone: &[u32]) -> bool {
+        if cone.is_empty() {
+            return true;
+        }
+        let cycles = self.cycles.order.len();
+        self.bounds_cache.fill(None);
+        self.pending.clear();
+        self.pending.extend(cone.iter().copied());
+        self.dynamic_hits.clear();
+        self.footprint_changes.clear();
+        self.eval_active = true;
+        for id in cone {
+            if self.budget_hit {
+                break;
+            }
+            if self.pending.contains(id) {
+                self.compute_from(*id);
+            }
+        }
+        self.eval_active = false;
+        self.pending.clear();
+        let ok = self.cycles.order.len() == cycles
+            && self.footprint_changes.is_empty()
+            && self.dynamic_hits.is_empty()
+            && !self.budget_hit;
+        self.footprint_changes.clear();
+        ok
     }
 
     /// Recalculate the formulas that read the input cells of a data table.
@@ -1691,6 +1899,7 @@ impl CalcEngine {
         if !self.ast_seen.is_empty() {
             self.ast_seen.clear();
         }
+        self.track_seen = !self.data_tables.is_empty() && !self.in_data_tables;
         self.run_rounds(seeds, everything);
         self.forget_blocks();
         self.run_data_tables();
@@ -2013,6 +2222,9 @@ impl CalcEngine {
         }
         self.evaluations += 1;
         self.evaluated_at.insert(id, self.evaluations);
+        if self.track_seen {
+            self.run_seen.insert(id);
+        }
         self.store_result(id, stored);
         Ok(())
     }

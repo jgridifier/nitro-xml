@@ -31,7 +31,8 @@ EXAMPLES = os.path.join(ROOT, "rs", "target", "release", "examples")
 KNOWN = {
     "dcf.xlsx": [(r"^Sensitivity!((C|D|E|F|G)[4-8]|J[5-9])$",
                   "Excel data table (TABLE()): LibreOffice does not import it; the flow's invariants check it instead")],
-    "large_model.xlsx": [(r"^Consolidated!", "3-D reference to a quoted sheet range ('BU01:BU30 Asia'!C3): LibreOffice's xlsx import gives #NAME?")],
+    "large_model.xlsx": [(r"^Consolidated!", "3-D reference to a quoted sheet range ('BU01:BU30 Asia'!C3): LibreOffice's xlsx import gives #NAME?"),
+                         (r"^BU01![C-L](3[1-9]|40)$", "Excel data table (TABLE()): LibreOffice does not import it")],
     "three_statement.xlsx": [(r"^(BS|CF|Debt|Income Statement|IS|Outputs)!", "circular interest: LibreOffice ignores the file's iterative-calc setting")],
 }
 

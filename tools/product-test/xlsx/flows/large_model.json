@@ -1,9 +1,9 @@
 {
   "model": "large_model.xlsx",
-  "about": "Speed: a planning model with 30 units x 60 months feeding a 3D consolidation.",
+  "about": "Speed: a planning model with 30 units x 60 months feeding a 3D consolidation, and a 10x10 data table on BU01 (month-60 cash by opening revenue and growth).",
   "steps": [
     {
-      "name": "BU01 opening revenue (ripples 60 months and the 3D SUM)",
+      "name": "BU01 opening revenue (ripples 60 months, the 3D SUM and the 10x10 data table)",
       "cmd": "setCellInput",
       "args": {
         "cell": "BU01!B3",
@@ -11,7 +11,7 @@
       }
     },
     {
-      "name": "BU17 growth",
+      "name": "BU17 growth (the data table can't change: it is skipped)",
       "cmd": "setCellInput",
       "args": {
         "cell": "BU17!B4",

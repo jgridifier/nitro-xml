@@ -89,6 +89,25 @@ fn warm(s: &mut EditorSession) -> f64 {
 fn values(s: &EditorSession) -> BTreeMap<String, Value> {
     let names: Vec<String> = s.host().sheets.iter().map(|sh| sh.name.clone()).collect();
     let mut out = BTreeMap::new();
+    // Data table results (#1451) are values, not formulas: dump them too.
+    for (i, sh) in s.host().sheets.iter().enumerate() {
+        for t in &sh.data_tables {
+            for c in &sh.cells {
+                if t.contains(c.row, c.col) {
+                    let key = format!("{}!{}{}", names[i], col_name(c.col), c.row + 1);
+                    let v = match &c.value {
+                        nitro_xml_xlsx::model::DumpCellValue::Number(n) => json!(n),
+                        nitro_xml_xlsx::model::DumpCellValue::NumberRaw(t) => t
+                            .parse::<f64>()
+                            .map(|n| json!(n))
+                            .unwrap_or(json!(t.to_string())),
+                        other => other.to_json(),
+                    };
+                    out.insert(key, v);
+                }
+            }
+        }
+    }
     if let Value::Array(cells) = formula_cells_json(s.host()) {
         for c in cells {
             let sheet = c["sheet"].as_u64().unwrap_or(0) as usize;

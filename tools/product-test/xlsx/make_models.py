@@ -264,9 +264,11 @@ def dcf():
         I.cell(r, 2).font = BOLD
     I.column_dimensions["A"].width = 28
     I.column_dimensions["B"].width = 14
-    for nm, ref in (("Shares", "$B$4"), ("NetDebt", "$B$5"), ("TaxRateDCF", "$B$10"),
-                    ("ExitMultiple", "$B$12"), ("ValDate", "$B$13")):
+    for nm, ref in (("Shares", "$B$4"), ("NetDebt", "$B$5"), ("TaxRateDCF", "$B$10"), ("ValDate", "$B$13")):
         name(wb, nm, f"Inputs!{ref}")
+    I["B12"] = "=Sensitivity!B23"
+    I["B12"].font = Font()
+    name(wb, "ExitMultiple", "Sensitivity!$B$23")
     # A data table's input cells must sit on its own sheet, so the valuation reads growth and WACC from there.
     I["B11"] = "=Sensitivity!B20"
     I["B11"].font = Font()
@@ -350,6 +352,17 @@ def dcf():
             pv = "+".join(f"DCF!{L(3 + t)}18/(1+{wc})^DCF!{L(3 + t)}19" for t in range(5))
             tv = f"DCF!G18*(1+{gc})/({wc}-{gc})/(1+{wc})^(DCF!G19+0.5)"
             S.cell(13 + j, 3 + k, f"=({pv}+{tv}-NetDebt)/Shares").number_format = '$0.00'
+    S["A23"], S["B23"] = "Exit multiple used", 11.0
+    S["B23"].number_format = MULT
+    S["B23"].font = BLUE
+    # One-input data table down a column: implied price (exit method) by exit multiple, J5:J9, input B23.
+    S["I3"] = "Exit price by exit multiple"
+    S["I3"].font = BOLD
+    S["J4"] = "=DCF!C32"
+    S["K4"] = "Same by formula"
+    for k, m in enumerate([9.0, 10.0, 11.0, 12.0, 13.0]):
+        S.cell(5 + k, 9, m).number_format = MULT
+        S.cell(5 + k, 11, f"=(DCF!$C$24+DCF!$G$10*I{5 + k}/(1+WACC)^(DCF!$G$19+0.5)-NetDebt)/Shares").number_format = '$0.00'
     S["A20"], S["B20"] = "Terminal growth used", 0.025
     S["A21"], S["B21"] = "WACC used (computed: Inputs!B18)", 0.085
     S["A22"], S["B22"] = "Computed WACC minus WACC used", "=Inputs!B18-B21"
@@ -363,6 +376,15 @@ def dcf():
                                                            end_type="max", end_color="63BE7B"))
     props(wb, "DCF")
     return wb
+
+
+def in_column_order(row_xml):
+    """Excel repairs a row whose cells are out of column order, so sort the cells after splicing new ones in."""
+    cells = re.findall(r'<c r="([A-Z]+)\d+"(?:[^>]*/>|.*?</c>)', row_xml)
+    parts = re.findall(r'<c r="[A-Z]+\d+"(?:[^>]*/>|.*?</c>)', row_xml)
+    assert "".join(parts) == row_xml, "unexpected row content"
+    key = lambda col: (len(col), col)
+    return "".join(x for _, x in sorted(zip(cells, parts), key=lambda t: key(t[0])))
 
 
 def add_data_table(path):
@@ -383,8 +405,11 @@ def add_data_table(path):
                         else:
                             row.append(f'<c r="{c}{r}"/>')
                     cells.append((r, "".join(row)))
+                cells.append((5, '<c r="J5"><f t="dataTable" ref="J5:J9" dt2D="0" dtr="0" r1="B23"/></c>'))
+                for r in range(6, 10):
+                    cells.append((r, f'<c r="J{r}"/>'))
                 for r, xml in cells:
-                    s = re.sub(rf'(<row r="{r}"[^>]*>)(.*?)(</row>)', lambda m: m.group(1) + m.group(2) + xml + m.group(3), s, count=1)
+                    s = re.sub(rf'(<row r="{r}"[^>]*>)(.*?)(</row>)', lambda m: m.group(1) + in_column_order(m.group(2) + xml) + m.group(3), s, count=1)
                 data = s.encode()
             item.date_time = (2026, 12, 19, 12, 0, 0)
             zout.writestr(item, data)

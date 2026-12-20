@@ -923,6 +923,7 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
                         columns: t.columns.clone(),
                     })
                     .collect(),
+                data_tables: sheet.data_tables.clone(),
                 cells: Vec::new(),
             })
             .collect(),
@@ -1024,6 +1025,17 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell], record: bool) {
                     sheet.cells[i].value = cell.value.clone();
                     changed = true;
                 }
+            }
+        } else if cell.data_table {
+            // A data table result (#1451): a value, kept on the cell that holds it or a new one.
+            if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
+                if sheet.cells[i].value != cell.value {
+                    sheet.cells[i].value = cell.value.clone();
+                    changed = true;
+                }
+            } else {
+                changed = true;
+                sheet.push_cell(DumpCell::plain(cell.row, cell.col, cell.value.clone()));
             }
         } else if cell.spill_anchor.is_some() {
             if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {

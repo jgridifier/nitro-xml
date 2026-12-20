@@ -75,6 +75,7 @@ fn cell_xml(
     dynamic_used: &mut bool,
     spills: &Spills,
     cell: &DumpCell,
+    table_f: Option<&String>,
 ) -> String {
     let addr = format_address(&CellAddress {
         row: cell.row,
@@ -109,6 +110,9 @@ fn cell_xml(
         } else {
             f = format!("<f>{formula}</f>");
         }
+    } else if let Some(table) = table_f {
+        // The data table (#1451) is stored on its top-left result cell.
+        f = table.clone();
     }
     let mut t: Option<&str> = None;
     let mut v = String::new();
@@ -205,6 +209,11 @@ pub fn sheet_data_xml(
     sheet: &ActiveWorksheet,
 ) -> String {
     let spills = spill_extents(sheet);
+    let tables: HashMap<(u32, u32), String> = sheet
+        .data_tables
+        .iter()
+        .map(|t| ((t.range.start.row, t.range.start.col), t.f_xml()))
+        .collect();
     let mut by_row: BTreeMap<u32, BTreeMap<u32, &DumpCell>> = BTreeMap::new();
     for cell in &sheet.cells {
         by_row.entry(cell.row).or_default().insert(cell.col, cell);
@@ -222,7 +231,18 @@ pub fn sheet_data_xml(
         let info = sheet.row_info.get(&row);
         let body = by_row.get(&row).map(|cols| {
             cols.values()
-                .map(|cell| cell_xml(strings, xf_of, dynamic_cm, dynamic_used, &spills, cell))
+                .map(|cell| {
+                    let table = tables.get(&(cell.row, cell.col));
+                    cell_xml(
+                        strings,
+                        xf_of,
+                        dynamic_cm,
+                        dynamic_used,
+                        &spills,
+                        cell,
+                        table,
+                    )
+                })
                 .collect::<String>()
         });
         let body = body.unwrap_or_default();

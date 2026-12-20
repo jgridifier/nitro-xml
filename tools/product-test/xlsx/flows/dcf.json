@@ -22,7 +22,7 @@
       "name": "exit multiple to 12x",
       "cmd": "setCellInput",
       "args": {
-        "cell": "Inputs!B12",
+        "cell": "Sensitivity!B23",
         "text": "12"
       }
     },
@@ -75,6 +75,18 @@
         "cell": "Inputs!B3",
         "text": "45"
       }
+    }
+  ],
+  "invariants": [
+    {
+      "cells": "Sensitivity!C4:G8",
+      "matches": "Sensitivity!C13:G17",
+      "why": "two-input data table equals the same grid written as formulas"
+    },
+    {
+      "cells": "Sensitivity!J5:J9",
+      "matches": "Sensitivity!K5:K9",
+      "why": "one-input data table equals the same column written as formulas"
     }
   ]
 }

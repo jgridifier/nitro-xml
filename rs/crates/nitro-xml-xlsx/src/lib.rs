@@ -11,6 +11,7 @@ pub mod builtin_formats;
 pub mod cells;
 pub mod cf;
 mod clock;
+pub mod data_table;
 pub mod dates;
 pub mod display_text;
 pub mod drawing;

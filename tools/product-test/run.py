@@ -29,7 +29,8 @@ EXAMPLES = os.path.join(ROOT, "rs", "target", "release", "examples")
 
 # Cells where LibreOffice is not a fair reference, with the reason.
 KNOWN = {
-    "dcf.xlsx": [(r"^Sensitivity!(C|D|E|F|G)[4-8]$", "Excel data table (TABLE()): LibreOffice does not import it")],
+    "dcf.xlsx": [(r"^Sensitivity!((C|D|E|F|G)[4-8]|J[5-9])$",
+                  "Excel data table (TABLE()): LibreOffice does not import it; the flow's invariants check it instead")],
     "large_model.xlsx": [(r"^Consolidated!", "3-D reference to a quoted sheet range ('BU01:BU30 Asia'!C3): LibreOffice's xlsx import gives #NAME?")],
     "three_statement.xlsx": [(r"^(BS|CF|Debt|Income Statement|IS|Outputs)!", "circular interest: LibreOffice ignores the file's iterative-calc setting")],
 }
@@ -161,10 +162,18 @@ def run_xlsx(out):
             ca, ra = re.match(r"([A-Z]+)(\d+)", a).groups()
             cb, rb = re.match(r"([A-Z]+)(\d+)", b).groups()
             from openpyxl.utils import column_index_from_string as ci, get_column_letter as gl
+            if "matches" in inv:  # same-shaped range elsewhere that must hold the same values
+                msheet, mstart = inv["matches"].split("!")
+                cm, rm = re.match(r"([A-Z]+)(\d+)", mstart).groups()
+                dc, dr = ci(cm) - ci(ca), int(rm) - int(ra)
             for c in range(ci(ca), ci(cb) + 1):
                 for r_ in range(int(ra), int(rb) + 1):
                     key = f"{sheet}!{gl(c)}{r_}"
-                    if not close(ours.get(key), inv["equals"]):
+                    if "matches" in inv:
+                        other = f"{msheet}!{gl(c + dc)}{r_ + dr}"
+                        if not isinstance(ours.get(key), (int, float)) or not close(ours.get(key), ours.get(other)):
+                            rep["invariants"].append(f"{key} = {ours.get(key)!r}, {other} = {ours.get(other)!r} ({inv['why']})")
+                    elif not close(ours.get(key), inv["equals"]):
                         rep["invariants"].append(f"{key} = {ours.get(key)!r}, expected {inv['equals']} ({inv['why']})")
         lo = libreoffice_values(saved)
         known = KNOWN.get(spec["model"], [])

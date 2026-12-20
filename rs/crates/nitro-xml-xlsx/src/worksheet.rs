@@ -260,6 +260,7 @@ pub fn parse_worksheet_prepared(
         );
     }
     let xml = xml_owned.unwrap();
+    let data_tables = crate::data_table::scan_worksheet(&xml);
     let rows_read = read_rows.is_some();
     let bounds = read_rows.or_else(|| sheet_data_bounds(&xml));
     let shell = match &bounds {
@@ -397,6 +398,7 @@ pub fn parse_worksheet_prepared(
         auto_filter,
         pivot_tables,
         tables,
+        data_tables,
         dimension: None,
         ignored_errors: crate::error_check::read_ignored_errors(
             by_name.get("ignoredErrors").copied(),
@@ -438,6 +440,7 @@ fn empty_worksheet(
         auto_filter: None,
         pivot_tables: Vec::new(),
         tables: Vec::new(),
+        data_tables: Vec::new(),
         dimension: None,
         ignored_errors: Vec::new(),
         page_layout: Default::default(),

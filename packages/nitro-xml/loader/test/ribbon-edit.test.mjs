@@ -402,6 +402,8 @@ describe("Office ribbon manifests", () => {
       "tablelayout.delete-row",
       "tablelayout.delete-column",
       "tablelayout.delete-table",
+      // Insert > Equation (#1441): puts an Office Math run at the caret.
+      "insert.equation",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected docx command ${id}`);
     assert.ok(bound.includes("insert.picture"));

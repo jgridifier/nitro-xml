@@ -39,6 +39,11 @@ const PPT_SYMBOLS = {
   g: "Symbols",
   big: [{ c: "insert.equation", i: "equation", l: "Equation", t: "Equation: type a mathematical equation, or edit the selected one", dlg: "equation" }, ...SYMBOLS.big],
 };
+/** Word's Insert > Symbols: Equation puts one at the caret, or edits the one beside it (#1441). */
+const DOC_SYMBOLS = {
+  g: "Symbols",
+  big: [{ c: "insert.equation", i: "equation", l: "Equation", t: "Equation: type a mathematical equation at the cursor, or edit the one beside it", dlg: "equation" }, ...SYMBOLS.big],
+};
 /**
  * The Shapes button (Home > Drawing, Insert > Illustrations). Its gallery is the engine's own list of the presets the
  * renderer draws, grouped like PowerPoint's (`pptx-shape-gallery`, shape-gallery.js), so the entries are not listed here;
@@ -1834,7 +1839,7 @@ export function tabsFor(format, unit, edit) {
                   g: "Pictures",
                   big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
                 },
-                SYMBOLS,
+                DOC_SYMBOLS,
               ],
               Layout: [
                 {

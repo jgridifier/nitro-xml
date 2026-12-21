@@ -30,27 +30,8 @@ fn yes() -> bool {
     true
 }
 
-/// The equations Insert > Equation offers, as PowerPoint's gallery names them, in linear text.
-pub const BUILT_IN: &[(&str, &str)] = &[
-    ("Area of Circle", "A=πr^2"),
-    ("Binomial Theorem", "(x+a)^n=∑_(k=0)^n▒(n¦k) x^k a^(n-k)"),
-    ("Expansion of a Sum", "(1+x)^n=1+nx/1!+(n(n-1) x^2)/2!+⋯"),
-    (
-        "Fourier Series",
-        "f(x)=a_0+∑_(n=1)^∞▒(a_n cos⁡〖nπx/L〗+b_n sin⁡〖nπx/L〗)",
-    ),
-    ("Pythagorean Theorem", "a^2+b^2=c^2"),
-    ("Quadratic Formula", "x=(-b±√(b^2-4ac))/2a"),
-    ("Taylor Expansion", "e^x=1+x/1!+x^2/2!+x^3/3!+⋯,  -∞<x<∞"),
-    (
-        "Trig Identity 1",
-        "sin⁡α±sin⁡β=2 sin⁡〖1/2(α±β)〗 cos⁡〖1/2(α∓β)〗",
-    ),
-    (
-        "Trig Identity 2",
-        "cos⁡α+cos⁡β=2 cos⁡〖1/2(α+β)〗 cos⁡〖1/2(α-β)〗",
-    ),
-];
+/// The equations Insert > Equation offers (shared with Word).
+pub use nitro_xml_render::math::BUILT_IN;
 
 /// A loaded equation shape shows its linear text as its text, unchanged, so the save keeps its XML until it is edited.
 pub(crate) fn show_as_linear(el: &mut EditableElement) {

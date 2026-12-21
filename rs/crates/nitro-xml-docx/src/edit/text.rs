@@ -11,14 +11,14 @@ use serde_json::{json, Value};
 
 use super::host::{make_run, CellPath, DocxHost};
 
-fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
+pub(super) fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
     host.downcast_mut::<DocxHost>()
         .ok_or_else(|| EditError::Other {
             message: "expected DocxHost".into(),
         })
 }
 
-fn block_index(args: &Value) -> Result<usize, EditError> {
+pub(super) fn block_index(args: &Value) -> Result<usize, EditError> {
     args.get("blockIndex")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
@@ -391,6 +391,18 @@ pub fn insert_break_run(
     offset: usize,
     kind: &str,
 ) -> Result<(), EditError> {
+    insert_atom_run(host, block_index, offset, "break", json!(kind)).map(|_| ())
+}
+
+/// Insert a run holding only `key: value` (a break, an equation) at a byte `offset`, after the text before it and
+/// with that text's formatting. Tracked, it is an insertion by the author. Returns the new run's index.
+pub(crate) fn insert_atom_run(
+    host: &mut DocxHost,
+    block_index: usize,
+    offset: usize,
+    key: &str,
+    value: Value,
+) -> Result<usize, EditError> {
     ensure_rewritable(host, block_index)?;
     let rev = host
         .tracking
@@ -435,23 +447,24 @@ pub fn insert_break_run(
             }
             let place = if at == 0 { i } else { i + 1 };
             fresh["text"] = json!("");
-            fresh["break"] = json!(kind);
+            fresh[key] = value;
             if let Some(rev) = rev {
                 fresh["revision"] = rev;
             }
             runs.insert(place, fresh);
             host.mark_touched(block_index);
-            return Ok(());
+            return Ok(place);
         }
     };
     brk["text"] = json!("");
-    brk["break"] = json!(kind);
+    brk[key] = value;
     if let Some(rev) = rev {
         brk["revision"] = rev;
     }
     runs.push(brk);
+    let place = runs.len() - 1;
     host.mark_touched(block_index);
-    Ok(())
+    Ok(place)
 }
 
 /// A run that holds something other than text (a picture, a break, a field character, a note
@@ -1006,7 +1019,7 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
     );
 }
 
-fn usize_arg(args: &Value, key: &str) -> Result<usize, EditError> {
+pub(super) fn usize_arg(args: &Value, key: &str) -> Result<usize, EditError> {
     args.get(key)
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
@@ -1015,7 +1028,7 @@ fn usize_arg(args: &Value, key: &str) -> Result<usize, EditError> {
         })
 }
 
-fn text_change(label: String) -> ChangeSet {
+pub(super) fn text_change(label: String) -> ChangeSet {
     let mut cs = ChangeSet::new(ChangeKind::Other, label);
     cs.dirty_parts = vec!["word/document.xml".into()];
     cs

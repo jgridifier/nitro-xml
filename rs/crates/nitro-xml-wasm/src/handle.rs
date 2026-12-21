@@ -964,6 +964,16 @@ impl Handle {
                 .unwrap_or_default());
         }
         // Linear text built up as MathML, for the equation editor's preview as the user types (#1441).
+        // The Equation dialog's state for whichever document is open: Word's equation beside the caret, else
+        // PowerPoint's selected one.
+        if op == "equation-info" || op == "docx-equation" {
+            let out = match (self.docx.as_mut(), self.pptx.as_ref()) {
+                (Some(d), _) => d.equation_json(),
+                (None, Some(p)) if op == "equation-info" => p.equation_json(),
+                _ => serde_json::json!({ "schema": 1, "selected": null, "builtin": [] }),
+            };
+            return Ok(out.to_string());
+        }
         if op == "math-preview" {
             let expr = nitro_xml_render::math::parse_linear(arg);
             return Ok(nitro_xml_render::math::to_mathml(&expr, true));

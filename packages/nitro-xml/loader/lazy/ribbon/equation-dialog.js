@@ -2,8 +2,9 @@
 // Insert > Equation (#1441): Office's equation editor in a dialog. You type the equation the way Office takes it
 // (x=(-b±√(b^2-4ac))/2a, \alpha, ∑_(k=0)^n▒k) and the preview builds it up as you type; the Symbols and Structures
 // rows put a character or a template at the caret, and the gallery starts from one of PowerPoint's built-in
-// equations. Insert adds it to the slide; with an equation selected the dialog opens on it and Update changes it, one
-// undo step either way. The worker builds the preview (`math-preview`) and reads the selection (`pptx-equation`); the
+// equations. Insert adds it to the slide (in Word, at the caret); with an equation selected the dialog opens on it and Update changes it, one
+// undo step either way. The worker builds the preview (`math-preview`) and reads the selection (`equation-info`: in
+// PowerPoint the selected equation, in Word the one beside the caret); the
 // engine checks the equation and owns the refusal text, which stays in the dialog.
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -63,7 +64,7 @@ export async function openEquationDialog(root, apply, opener, el) {
   d && d._events && d._events.flushNow && d._events.flushNow();
   let info = { selected: null, builtin: [] };
   try {
-    info = JSON.parse((await sa(el, "pptx-equation", "")) || "{}");
+    info = JSON.parse((await sa(el, "equation-info", "")) || "{}");
   } catch {
     // An engine without the op: the dialog still inserts typed equations.
     info = { selected: null, builtin: [] };

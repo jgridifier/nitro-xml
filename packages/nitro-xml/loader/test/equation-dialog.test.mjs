@@ -14,9 +14,9 @@ const find = (node, pred, out = []) => {
 };
 
 describe("PowerPoint Insert > Equation", () => {
-  it("is on Insert > Symbols before Symbol while editing PowerPoint, and not in Word or read-only", () => {
+  it("is on Insert > Symbols before Symbol while editing PowerPoint or Word, and not read-only", () => {
     // Catches: the button missing, sent straight to the engine (it opens the editor), or shown where nothing handles
-    // it (Word, read-only PowerPoint).
+    // it (a read-only document).
     const eq = find(tabsFor("pptx", "Slide", true), (n) => n.dlg === "equation");
     assert.equal(eq.length, 1);
     assert.equal(eq[0].c, "insert.equation");
@@ -26,7 +26,14 @@ describe("PowerPoint Insert > Equation", () => {
       ["Equation", "Symbol"],
     );
     assert.equal(find(tabsFor("pptx", "Slide", false), (n) => n.dlg === "equation").length, 0);
-    assert.equal(find(tabsFor("docx", "Page", true), (n) => n.dlg === "equation").length, 0);
+    const word = find(tabsFor("docx", "Page", true), (n) => n.dlg === "equation");
+    assert.equal(word.length, 1);
+    assert.equal(word[0].c, "insert.equation");
+    assert.deepEqual(
+      find(tabsFor("docx", "Page", true), (n) => n.g === "Symbols")[0].big.map((b) => b.l),
+      ["Equation", "Symbol"],
+    );
+    assert.equal(find(tabsFor("docx", "Page", false), (n) => n.dlg === "equation").length, 0);
   });
 
   it("builds the engine command as JSON, so text with = or quotes reaches it whole", () => {

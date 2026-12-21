@@ -53,7 +53,11 @@ separator) is drawn but kept as it is, not rewritten.
 
 Word documents show their equations built up on the page: fractions sit across the line, scripts and limits are set
 smaller, brackets grow with what they hold, and an equation on its own line (`m:oMathPara`) is centred unless the
-paragraph says otherwise. The equation is laid out by the engine's own typesetter (`typeset`, drawn as SVG), so the
+paragraph says otherwise. **Insert > Equation** works in Word too: it puts the equation at the cursor (on its own line,
+displayed, when the paragraph is empty; inline otherwise), and with the cursor beside an equation the dialog opens on
+it and Update changes it. From code: `insert.equation={"linear":"…"}` and `equation.edit={"linear":"…"}`, or the
+`insertEquation` / `editEquation` commands with `blockIndex` and `offset`. Typing around an equation keeps it in place
+when the document is saved. The equation is laid out by the engine's own typesetter (`typeset`, drawn as SVG), so the
 page reserves exactly the room it draws in, and assistive tech reads it as its linear text. One the reader cannot make
 sense of still shows as a marker, and the file keeps it as it was.
 

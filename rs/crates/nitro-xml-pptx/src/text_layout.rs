@@ -1049,9 +1049,8 @@ fn collect_paint_runs(
     let mut runs = Vec::new();
     for child in &p.children {
         if let Node::Element(el) = child {
-            if el.ns.as_deref() == Some(ns::M) && matches!(el.local.as_str(), "oMath" | "oMathPara")
-            {
-                if let Some(mathml) = crate::inline_equation::simple_omml_to_mathml(el) {
+            if crate::inline_equation::is_equation(el) {
+                if let Some(mathml) = crate::inline_equation::equation_mathml(el) {
                     runs.push(TextPaintRun {
                         text: String::new(),
                         rtl: None,

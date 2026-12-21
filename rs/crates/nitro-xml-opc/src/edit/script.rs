@@ -32,6 +32,10 @@ pub const SCHEMA_OP_IDS: &[&str] = &[
     "patchShapeGeometry",
     "setShapeTextStyle",
     "addShape",
+    "addEquation",
+    "setEquation",
+    "addSmartArt",
+    "setSmartArt",
     "deleteShape",
     "duplicateShape",
     "bringForward",
@@ -234,6 +238,78 @@ pub enum Op {
         height: f64,
         #[serde(default)]
         id: Option<String>,
+    },
+    #[serde(rename = "addEquation")]
+    AddEquation {
+        #[serde(rename = "slideIndex")]
+        slide_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linear: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        builtin: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    #[serde(rename = "setEquation")]
+    SetEquation {
+        #[serde(rename = "slideIndex")]
+        slide_index: u32,
+        #[serde(
+            default,
+            rename = "elementIndex",
+            skip_serializing_if = "Option::is_none"
+        )]
+        element_index: Option<u32>,
+        #[serde(default, rename = "elementId", skip_serializing_if = "Option::is_none")]
+        element_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linear: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        builtin: Option<String>,
+    },
+    #[serde(rename = "addSmartArt")]
+    AddSmartArt {
+        #[serde(rename = "slideIndex")]
+        slide_index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    #[serde(rename = "setSmartArt")]
+    SetSmartArt {
+        #[serde(rename = "slideIndex")]
+        slide_index: u32,
+        #[serde(
+            default,
+            rename = "elementIndex",
+            skip_serializing_if = "Option::is_none"
+        )]
+        element_index: Option<u32>,
+        #[serde(default, rename = "elementId", skip_serializing_if = "Option::is_none")]
+        element_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Vec<Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     #[serde(rename = "deleteShape")]
     DeleteShape {
@@ -528,6 +604,10 @@ impl Op {
             Self::PatchShapeGeometry { .. } => "patchShapeGeometry",
             Self::SetShapeTextStyle { .. } => "setShapeTextStyle",
             Self::AddShape { .. } => "addShape",
+            Self::AddEquation { .. } => "addEquation",
+            Self::SetEquation { .. } => "setEquation",
+            Self::AddSmartArt { .. } => "addSmartArt",
+            Self::SetSmartArt { .. } => "setSmartArt",
             Self::DeleteShape { .. } => "deleteShape",
             Self::DuplicateShape { .. } => "duplicateShape",
             Self::BringForward { .. } => "bringForward",

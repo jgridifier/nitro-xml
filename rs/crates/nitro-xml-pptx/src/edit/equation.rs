@@ -8,6 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use nitro_xml_opc::edit::{ChangeKind, Command, CommandRegistry, EditError};
+use serde_json::Value;
+
 use super::host::{EditableElement, PptxHost};
 
 /// The equation a shape is.
@@ -224,11 +227,111 @@ impl PptxHost {
             .find(|e| e.id == id)
             .ok_or_else(|| format!("element {id} missing"))?;
         let (w, h) = box_size(linear, 24.0);
-        let (x, y, cy) = (el.x, el.y, el.y + el.height / 2.0);
-        let _ = y;
-        let rot = el.rotation;
+        let (x, cy, rot) = (el.x, el.y + el.height / 2.0, el.rotation);
         el.set_box(x, cy - h / 2.0, w, h, rot);
         el.geometry_dirty = true;
         self.touch(slide_index)
     }
+}
+
+/// The equation an Insert or an edit asks for: a gallery equation by its `builtin` name, else `linear` (or `value`)
+/// text. Refused with `equation_builtin`, `equation_empty` or `equation_too_long` (over 4000 characters).
+pub fn requested_linear(id: &str, args: &Value) -> Result<String, EditError> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let linear = match text("builtin") {
+        Some(name) => BUILT_IN
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
+            .map(|(_, l)| (*l).to_owned())
+            .ok_or_else(|| {
+                EditError::refused(
+                    "equation_builtin",
+                    format!(
+                        "{id}: `builtin` is one of {}",
+                        BUILT_IN
+                            .iter()
+                            .map(|(n, _)| *n)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            })?,
+        None => text("linear")
+            .or_else(|| text("value"))
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+    };
+    if linear.is_empty() {
+        return Err(EditError::refused(
+            "equation_empty",
+            format!("{id}: give the equation as `linear` text, such as x=(-b±√(b^2-4ac))/2a"),
+        ));
+    }
+    if linear.chars().count() > MAX_LINEAR_CHARS {
+        return Err(EditError::refused(
+            "equation_too_long",
+            format!("{id}: an equation is at most {MAX_LINEAR_CHARS} characters"),
+        ));
+    }
+    Ok(linear)
+}
+
+/// The longest linear text an equation takes.
+pub const MAX_LINEAR_CHARS: usize = 4000;
+
+/// The agent ops: `addEquation` (a new equation centred at `x`, `y` px, the slide's centre when left out) and
+/// `setEquation` (change the equation shape `elementId` or `elementIndex` is).
+pub(super) fn register(registry: &mut CommandRegistry) {
+    use super::shapes::{arg_f64_opt, arg_id, arg_u32, arg_u32_opt, change, host_mut, map_err};
+    registry.register(
+        Command::stub("addEquation", "addEquation").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let linear = requested_linear("addEquation", args)?;
+            let (w, hgt) = h.slide_px;
+            let center = (
+                arg_f64_opt(args, "x").unwrap_or(w / 2.0),
+                arg_f64_opt(args, "y").unwrap_or(hgt / 2.0),
+            );
+            let id = match args.get("id").and_then(Value::as_str) {
+                Some(id) => id.to_owned(),
+                None => {
+                    let elements = &h.slide(slide).map_err(map_err)?.elements;
+                    super::host::unused_element_id(elements, &format!("equation-{slide}"))
+                }
+            };
+            if super::host::element_id_in_use(&h.slide(slide).map_err(map_err)?.elements, &id) {
+                return Err(EditError::refused(
+                    "id_in_use",
+                    format!("addEquation: id \"{id}\" is already on slide {slide}"),
+                ));
+            }
+            h.insert_equation(slide, &id, &linear, center)
+                .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Structure, "addEquation"))
+        }),
+    );
+    registry.register(
+        Command::stub("setEquation", "setEquation").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let linear = requested_linear("setEquation", args)?;
+            let target = {
+                let s = h.slide(slide).map_err(map_err)?;
+                let idx =
+                    PptxHost::resolve_index(s, arg_id(args), arg_u32_opt(args, "elementIndex"))
+                        .map_err(map_err)?;
+                s.elements[idx].id.clone()
+            };
+            if h.equation_of(slide, &target).is_none() {
+                return Err(EditError::refused(
+                    "equation_not_selected",
+                    format!("setEquation: shape {target} is not an equation"),
+                ));
+            }
+            h.set_equation(slide, &target, &linear).map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Structure, "setEquation"))
+        }),
+    );
 }

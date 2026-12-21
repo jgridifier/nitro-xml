@@ -7126,45 +7126,7 @@ fn dispatch_equation(
     selection: &mut SelectionState,
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
-    let builtin = args.get("builtin").and_then(Value::as_str);
-    let linear = match builtin {
-        Some(name) => crate::edit::equation::BUILT_IN
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
-            .map(|(_, l)| (*l).to_owned())
-            .ok_or_else(|| {
-                EditError::refused(
-                    "equation_builtin",
-                    format!(
-                        "{id}: `builtin` is one of {}",
-                        crate::edit::equation::BUILT_IN
-                            .iter()
-                            .map(|(n, _)| *n)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                )
-            })?,
-        None => args
-            .get("linear")
-            .or_else(|| args.get("value"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned(),
-    };
-    if linear.is_empty() {
-        return Err(EditError::refused(
-            "equation_empty",
-            format!("{id}: give the equation as `linear` text, such as x=(-b±√(b^2-4ac))/2a"),
-        ));
-    }
-    if linear.chars().count() > 4000 {
-        return Err(EditError::refused(
-            "equation_too_long",
-            format!("{id}: an equation is at most 4000 characters"),
-        ));
-    }
+    let linear = crate::edit::equation::requested_linear(id, args)?;
     let slide = selection.slide_index;
     let other = |e: String| EditError::Other { message: e };
     if id == "equation.edit" {
@@ -7216,82 +7178,21 @@ fn dispatch_smartart(
     selection: &mut SelectionState,
     session: &mut EditSession<PptxHost, EditHistory>,
 ) -> Result<(), EditError> {
-    use crate::edit::smartart::{parse_outline, SmartItem, SmartLayout, MAX_ITEMS, MAX_LEVEL};
+    use crate::edit::smartart::{default_frame, requested_items, requested_layout, SmartLayout};
     let refuse = |code: &'static str, message: String| EditError::refused(code, message);
     let layout_arg = if id == "smartart.layout" {
         args.get("value").or_else(|| args.get("layout"))
     } else {
         args.get("layout")
     };
-    let layout = match layout_arg.and_then(Value::as_str) {
-        None => None,
-        Some(name) => Some(SmartLayout::parse(name).ok_or_else(|| {
-            refuse(
-                "smartart_layout",
-                format!(
-                    "{id}: `layout` is one of {}",
-                    SmartLayout::ALL
-                        .iter()
-                        .map(|l| l.name())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            )
-        })?),
-    };
-    let items: Option<Vec<SmartItem>> = if let Some(text) = args.get("text").and_then(Value::as_str)
-    {
-        Some(parse_outline(text))
-    } else if let Some(list) = args.get("items").and_then(Value::as_array) {
-        let mut out: Vec<SmartItem> = Vec::new();
-        for v in list {
-            let (text, level) = match v {
-                Value::String(t) => (t.clone(), 0),
-                other => (
-                    other
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned(),
-                    other
-                        .get("level")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
-                        .min(u64::from(MAX_LEVEL)) as u8,
-                ),
-            };
-            let cap = out.last().map_or(0, |p| p.level + 1);
-            out.push(SmartItem {
-                text,
-                level: level.min(cap),
-            });
-        }
-        Some(out)
-    } else {
-        None
-    };
-    if let Some(items) = &items {
-        if items.is_empty() {
-            return Err(refuse(
-                "smartart_empty",
-                format!("{id}: give at least one item"),
-            ));
-        }
-        if items.len() > MAX_ITEMS {
-            return Err(refuse(
-                "smartart_too_many",
-                format!("{id}: a diagram takes at most {MAX_ITEMS} items"),
-            ));
-        }
-    }
+    let layout = requested_layout(id, layout_arg)?;
+    let items = requested_items(id, args)?;
     let slide = selection.slide_index;
     let other = |e: String| EditError::Other { message: e };
     if id == "insert.smartart" {
         let layout = layout.unwrap_or(SmartLayout::BlockList);
         let items = items.unwrap_or_else(|| layout.starter());
-        let (sw, sh) = session.host.slide_px;
-        let (w, h) = ((sw * 0.75).round(), (sh * 0.7).round());
-        let (x, y, w, h) = placement(args, ((sw - w) / 2.0, (sh - h) / 2.0, w, h));
+        let (x, y, w, h) = placement(args, default_frame(session.host.slide_px));
         let new_id = unused_id(session, slide, "smartart");
         session.run(
             id,
@@ -7382,11 +7283,10 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "setShapeParagraphLevel"
         | "setShapeLineSpacing"
         | "paintShapeFormat" => ChangeKind::Format,
-        "addShape" | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward"
-        | "bringToFront" | "sendToBack" | "groupShapes" | "ungroupShapes"
-        | "patchShapeGeometry" | "addSlide" | "deleteSlide" | "duplicateSlide" | "reorderSlide" => {
-            ChangeKind::Structure
-        }
+        "addShape" | "addEquation" | "setEquation" | "addSmartArt" | "setSmartArt"
+        | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward" | "bringToFront"
+        | "sendToBack" | "groupShapes" | "ungroupShapes" | "patchShapeGeometry" | "addSlide"
+        | "deleteSlide" | "duplicateSlide" | "reorderSlide" => ChangeKind::Structure,
         _ => ChangeKind::Other,
     }
 }
@@ -7451,7 +7351,7 @@ fn merge_selection_args(id: &str, args: &Value, selection: &SelectionState) -> V
     if !map.contains_key("elementId") {
         if let Some(eid) = selection.primary_id() {
             // Ops that create shapes don't need a selection id.
-            if !matches!(id, "addShape") {
+            if !matches!(id, "addShape" | "addEquation" | "addSmartArt") {
                 map.insert("elementId".into(), json!(eid));
             }
         }

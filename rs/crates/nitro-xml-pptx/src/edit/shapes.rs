@@ -1124,7 +1124,7 @@ fn string_list(args: &Value, key: &str) -> Result<Vec<String>, EditError> {
         .collect())
 }
 
-fn change(host: &PptxHost, slide: u32, kind: ChangeKind, label: &str) -> ChangeSet {
+pub(super) fn change(host: &PptxHost, slide: u32, kind: ChangeKind, label: &str) -> ChangeSet {
     let mut cs = ChangeSet::new(kind, label);
     if let Ok(slide) = host.slide(slide) {
         cs.dirty_parts.push(slide.path.clone());
@@ -1427,6 +1427,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             Ok(change(h, slide, ChangeKind::Format, "setShapeLine"))
         }),
     );
+    super::equation::register(registry);
+    super::smartart::register(registry);
 }
 
 #[cfg(test)]

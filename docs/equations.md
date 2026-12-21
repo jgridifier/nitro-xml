@@ -29,8 +29,18 @@ Anything the editor cannot build stays as typed text instead of becoming a wrong
   `x` and `y` for its centre), and selects it. `{"builtin":"Quadratic Formula"}` takes one of the gallery's equations.
 - `equation.edit={"linear":"E=mc^2"}` changes the selected equation.
 - An equation shape's text is its linear text: `set_shape_text` (agent kit) or typing in it changes the equation.
+- `applyEdit({ command: "addEquation", slideIndex: 0, linear: "e^(iπ)+1=0", x: 480, y: 270 })` adds one to any slide
+  without touching the selection (`x`, `y` are its centre in px; `builtin` works here too), and
+  `{ command: "setEquation", slideIndex, elementId, linear }` changes one. The agent kit has them as `add_equation` and
+  `set_equation`, and edit scripts take them as `addEquation` and `setEquation` ops.
 
-Refusals: `equation_empty`, `equation_too_long` (over 4000 characters), `equation_builtin`, `equation_not_selected`.
+SmartArt has the same pair: `addSmartArt` (`layout`: blockList, verticalBlockList, process, cycle, orgChart or venn;
+`items`: strings, or `{ text, level }` for sub-items; or `text` with a tab per level) and `setSmartArt` (new `items`,
+`text` or `layout` for an existing diagram), refused with `smartart_layout`, `smartart_empty`, `smartart_too_many` or
+`smartart_not_selected`.
+
+Refusals: `equation_empty`, `equation_too_long` (over 4000 characters), `equation_builtin`, `equation_not_selected`,
+and `id_in_use` when `addEquation` or `addSmartArt` is given an id the slide already has.
 
 ## In the file
 

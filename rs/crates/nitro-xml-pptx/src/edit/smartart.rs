@@ -11,7 +11,9 @@
 //! A diagram from a file is editable here when its layout is one of the six and its data is plain text in a tree
 //! ([`read_data`]); any other keeps painting from the drawing PowerPoint saved and is left as it is.
 
+use nitro_xml_opc::edit::{ChangeKind, Command, CommandRegistry, EditError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const EMU_PER_PX: f64 = 9525.0;
 
@@ -1017,6 +1019,160 @@ pub fn read_data(data_xml: &str) -> Option<SmartArtSnap> {
         items,
         dirty: false,
     })
+}
+
+/// The layout named by `args[key]`, if any. Refused with `smartart_layout` when it names none of the six.
+pub fn requested_layout(id: &str, value: Option<&Value>) -> Result<Option<SmartLayout>, EditError> {
+    match value.and_then(Value::as_str) {
+        None => Ok(None),
+        Some(name) => SmartLayout::parse(name).map(Some).ok_or_else(|| {
+            EditError::refused(
+                "smartart_layout",
+                format!(
+                    "{id}: `layout` is one of {}",
+                    SmartLayout::ALL
+                        .iter()
+                        .map(|l| l.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        }),
+    }
+}
+
+/// The outline an Insert or a Text Pane edit gives: `text` (a line an item, a tab per level) or `items` (strings, or
+/// `{text, level}`), each level at most one deeper than the item above. Refused with `smartart_empty` or
+/// `smartart_too_many` (over 60 items).
+pub fn requested_items(id: &str, args: &Value) -> Result<Option<Vec<SmartItem>>, EditError> {
+    let items = if let Some(text) = args.get("text").and_then(Value::as_str) {
+        parse_outline(text)
+    } else if let Some(list) = args.get("items").and_then(Value::as_array) {
+        let mut out: Vec<SmartItem> = Vec::with_capacity(list.len());
+        for v in list {
+            let (text, level) = match v {
+                Value::String(t) => (t.clone(), 0),
+                other => (
+                    other
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    other
+                        .get("level")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .min(u64::from(MAX_LEVEL)) as u8,
+                ),
+            };
+            let cap = out.last().map_or(0, |p| p.level + 1);
+            out.push(SmartItem {
+                text,
+                level: level.min(cap),
+            });
+        }
+        out
+    } else {
+        return Ok(None);
+    };
+    if items.is_empty() {
+        return Err(EditError::refused(
+            "smartart_empty",
+            format!("{id}: give at least one item"),
+        ));
+    }
+    if items.len() > MAX_ITEMS {
+        return Err(EditError::refused(
+            "smartart_too_many",
+            format!("{id}: a diagram takes at most {MAX_ITEMS} items"),
+        ));
+    }
+    Ok(Some(items))
+}
+
+/// The box Insert > SmartArt gives a diagram on a `slide_px` slide: three quarters of its width, 70% of its height,
+/// centred.
+pub fn default_frame(slide_px: (f64, f64)) -> (f64, f64, f64, f64) {
+    let (sw, sh) = slide_px;
+    let (w, h) = ((sw * 0.75).round(), (sh * 0.7).round());
+    ((sw - w) / 2.0, (sh - h) / 2.0, w, h)
+}
+
+/// The agent ops: `addSmartArt` (a new diagram, in the box `x`, `y`, `width`, `height` px or Insert's default) and
+/// `setSmartArt` (change the outline and, with `layout`, the layout of the diagram `elementId` or `elementIndex` is).
+pub(super) fn register(registry: &mut CommandRegistry) {
+    use super::shapes::{arg_f64_opt, arg_id, arg_u32, arg_u32_opt, change, host_mut, map_err};
+    registry.register(
+        Command::stub("addSmartArt", "addSmartArt").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let layout = requested_layout("addSmartArt", args.get("layout"))?
+                .unwrap_or(SmartLayout::BlockList);
+            let items = requested_items("addSmartArt", args)?.unwrap_or_else(|| layout.starter());
+            let d = default_frame(h.slide_px);
+            let num = |key: &str, fallback: f64| arg_f64_opt(args, key).unwrap_or(fallback);
+            let frame = (
+                num("x", d.0),
+                num("y", d.1),
+                num("width", d.2),
+                num("height", d.3),
+            );
+            if !(frame.2 > 0.0 && frame.3 > 0.0) {
+                return Err(EditError::refused(
+                    "smartart_size",
+                    "addSmartArt: `width` and `height` must be above 0".to_owned(),
+                ));
+            }
+            let id = match args.get("id").and_then(Value::as_str) {
+                Some(id) => id.to_owned(),
+                None => {
+                    let elements = &h.slide(slide).map_err(map_err)?.elements;
+                    super::host::unused_element_id(elements, &format!("smartart-{slide}"))
+                }
+            };
+            if super::host::element_id_in_use(&h.slide(slide).map_err(map_err)?.elements, &id) {
+                return Err(EditError::refused(
+                    "id_in_use",
+                    format!("addSmartArt: id \"{id}\" is already on slide {slide}"),
+                ));
+            }
+            h.insert_smartart(slide, &id, layout, items, frame)
+                .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Structure, "addSmartArt"))
+        }),
+    );
+    registry.register(
+        Command::stub("setSmartArt", "setSmartArt").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let layout = requested_layout("setSmartArt", args.get("layout"))?;
+            let items = requested_items("setSmartArt", args)?;
+            if layout.is_none() && items.is_none() {
+                return Err(EditError::refused(
+                    "smartart_empty",
+                    "setSmartArt: give `items`, `text` or `layout`".to_owned(),
+                ));
+            }
+            let target = {
+                let s = h.slide(slide).map_err(map_err)?;
+                let idx = super::host::PptxHost::resolve_index(
+                    s,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                )
+                .map_err(map_err)?;
+                s.elements[idx].id.clone()
+            };
+            if h.smartart_of(slide, &target).is_none() {
+                return Err(EditError::refused(
+                    "smartart_not_selected",
+                    format!("setSmartArt: shape {target} is not a SmartArt diagram this editor lays out"),
+                ));
+            }
+            h.set_smartart(slide, &target, items, layout).map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Structure, "setSmartArt"))
+        }),
+    );
 }
 
 impl super::host::PptxHost {

@@ -170,31 +170,33 @@ impl DocxState {
             .and_then(|e| e.session.host.cell_path(bi))
             .ok_or_else(|| "table_cell_not_found: the caret is not in a table".to_string())?;
         let (command, extra, after): (&str, serde_json::Value, Option<CellPath>) = match op {
+            // The caret goes into the new row or column (the same column or row it was in), as Word
+            // selects what it inserted: typing straight after Insert fills it in.
             "row-above" => (
                 "tableInsertRow",
                 serde_json::json!({ "below": false }),
+                Some(path),
+            ),
+            "row-below" => (
+                "tableInsertRow",
+                serde_json::json!({ "below": true }),
                 Some(CellPath {
                     row: path.row + 1,
                     ..path
                 }),
             ),
-            "row-below" => (
-                "tableInsertRow",
-                serde_json::json!({ "below": true }),
-                Some(path),
-            ),
             "col-left" => (
                 "tableInsertColumn",
                 serde_json::json!({ "right": false }),
-                Some(CellPath {
-                    col: path.col + 1,
-                    ..path
-                }),
+                Some(path),
             ),
             "col-right" => (
                 "tableInsertColumn",
                 serde_json::json!({ "right": true }),
-                Some(path),
+                Some(CellPath {
+                    col: path.col + 1,
+                    ..path
+                }),
             ),
             "delete-row" => ("tableDeleteRow", serde_json::json!({}), None),
             "delete-column" => ("tableDeleteColumn", serde_json::json!({}), None),
@@ -1390,10 +1392,22 @@ impl DocxState {
     /// paragraphs an edit changed when that is provably the same view (see `docx_refresh`);
     /// otherwise saves the package and opens it again.
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
-        if self.refresh_view_incremental()? {
-            return Ok(());
+        self.refresh_view_reporting(original).map(|_| ())
+    }
+
+    /// [`Self::refresh_view`], saying whether the incremental path did it.
+    pub(crate) fn refresh_view_reporting(&mut self, original: &[u8]) -> Result<bool, String> {
+        let result = match self.refresh_view_incremental() {
+            Ok(true) => Ok(true),
+            Ok(false) => self.refresh_view_full(original).map(|()| false),
+            Err(e) => Err(e),
+        };
+        if result.is_err() {
+            // The view no longer shows the host, and the edits since are not all recorded as hints: only
+            // a full rebuild can bring it back, so the incremental path must not trust the old record.
+            self.view_sync = None;
         }
-        self.refresh_view_full(original)
+        result
     }
 
     /// The view from the bytes a save would produce: the reference the incremental path matches.
@@ -2292,8 +2306,9 @@ mod tests {
 
     #[test]
     fn catches_table_layout_commands_moving_the_caret_or_taking_several_undo_steps() {
-        // Catches: a Table Layout command that jumps the caret out of its cell, is more than one
-        // undo step, or works with the caret outside a table instead of refusing with a code.
+        // Catches: Insert Row / Column leaving the caret in the old cell (typing then went into the
+        // old row instead of the new one), a command that is more than one undo step, or one that
+        // works with the caret outside a table instead of refusing with a code.
         let mut state = doc_state();
         let (ti, before) = table_cells(&state);
         let pid = cell_pid(&state, 0, 0);
@@ -2305,13 +2320,28 @@ mod tests {
         assert_eq!(table_cells(&state).1.len(), before.len() + 1);
         assert_eq!(
             caret_bid(&mut state),
-            cell_pid(&state, 1, 0),
-            "caret stays in its own cell"
+            cell_pid(&state, 0, 0),
+            "the caret is in the new row"
         );
+        assert_eq!(table_cells(&state).1[0][0], "", "the new row is empty");
         state
             .dispatch_chrome("tablelayout.col-right")
             .expect("column right");
         assert_eq!(table_cells(&state).1[0].len(), before[0].len() + 1);
+        assert_eq!(
+            caret_bid(&mut state),
+            cell_pid(&state, 0, 1),
+            "the caret is in the new column"
+        );
+        state
+            .dispatch_chrome("tablelayout.row-below")
+            .expect("row below");
+        assert_eq!(
+            caret_bid(&mut state),
+            cell_pid(&state, 1, 1),
+            "the caret is in the new row"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo row below");
         state
             .dispatch_chrome("tablelayout.delete-row")
             .expect("delete row");

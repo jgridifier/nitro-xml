@@ -1040,6 +1040,13 @@ pub(crate) fn parse_isolated_paragraph(node: &Element, id: String) -> Value {
     )
 }
 
+/// Parse one table element the way the whole-body parse does when no comment range, field or
+/// tracked move is open around it or inside it (see [`crate::view_refresh`], which checks those
+/// conditions before calling).
+pub(crate) fn parse_isolated_table(node: &Element, id: &str) -> Value {
+    ParseState { context: None }.parse_table(node, id, &HashMap::new())
+}
+
 struct DocumentPartsResult {
     sections: Option<Vec<Value>>,
     footnotes: Option<Vec<Value>>,

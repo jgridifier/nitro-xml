@@ -1,0 +1,79 @@
+{
+  "model": "lbo.xlsx",
+  "about": "A PE associate flipping scenarios and re-cutting the capital structure.",
+  "steps": [
+    {
+      "name": "upside scenario",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Transaction!B18",
+        "text": "2"
+      }
+    },
+    {
+      "name": "downside scenario",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Transaction!B18",
+        "text": "3"
+      }
+    },
+    {
+      "name": "back to base",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Transaction!B18",
+        "text": "1"
+      }
+    },
+    {
+      "name": "entry at 11.0x",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Transaction!B4",
+        "text": "11"
+      }
+    },
+    {
+      "name": "TLB at 4.5x",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Transaction!C9",
+        "text": "4.5"
+      }
+    },
+    {
+      "name": "add a dividend recap line",
+      "cmd": "insertRows",
+      "args": {
+        "sheet": "Operations",
+        "at": 8,
+        "count": 1
+      }
+    },
+    {
+      "name": "label it",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Operations!A9",
+        "text": "Memo: dividend capacity"
+      }
+    },
+    {
+      "name": "formula in it",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Operations!G9",
+        "text": "=MAX(0,G16-50)"
+      }
+    },
+    {
+      "name": "interim dividend in year 3",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Returns!E11",
+        "text": "150"
+      }
+    }
+  ]
+}

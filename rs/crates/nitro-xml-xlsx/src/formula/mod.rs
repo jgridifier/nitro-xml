@@ -22,8 +22,8 @@ pub use ast::{
 };
 pub(crate) use calc::{formula_reads_clock, lone_formula_value};
 pub use calc::{
-    load_calc_engine, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
-    CellPos, LineShift, CIRCULAR_REFERENCE_WARNING,
+    load_calc_engine, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalcTableSeed,
+    CalculatedCell, CellPos, LineShift, CIRCULAR_REFERENCE_WARNING,
 };
 pub use lexer::{join_tokens, number_literal, tokenize, Token, TokenKind, TokenValue};
 pub use parser::{parse_formula, parse_tokens, MAX_FUNCTION_NESTING};

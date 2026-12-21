@@ -65,9 +65,47 @@ pub struct DocxHost {
     pub(crate) local_edit: Option<usize>,
     /// What the last undo snapshot matched.
     pub(crate) snapshots: super::snapshot::SnapshotCell,
+    /// Per open-time block, whether the writer can rewrite it (see `write::paragraph_rewritable`),
+    /// worked out once per source document instead of on every tracked keystroke.
+    pub(crate) rewritable: RewritableCache,
 }
 
 /// A paragraph inside a table cell: table block index, row, cell, paragraph in the cell.
+/// The flags `write::paragraph_rewritable` reads, with the source document they came from (the
+/// `Arc` is never edited in place, only replaced).
+#[derive(Debug, Default)]
+pub(crate) struct RewritableCache(std::sync::Mutex<Option<RewritableFlags>>);
+
+/// A source document and its per-block flags.
+type RewritableFlags = (Arc<str>, Arc<Vec<bool>>);
+
+impl Clone for RewritableCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl RewritableCache {
+    pub(crate) fn get_or_build(
+        &self,
+        source: &Arc<str>,
+        build: impl FnOnce() -> Vec<bool>,
+    ) -> Arc<Vec<bool>> {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((from, flags)) = slot.as_ref() {
+            if Arc::ptr_eq(from, source) {
+                return Arc::clone(flags);
+            }
+        }
+        let flags = Arc::new(build());
+        *slot = Some((Arc::clone(source), Arc::clone(&flags)));
+        flags
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellPath {
     pub block: usize,
@@ -169,6 +207,7 @@ impl DocxHost {
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
+            rewritable: RewritableCache::default(),
         }
     }
 
@@ -227,6 +266,7 @@ impl DocxHost {
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
+            rewritable: RewritableCache::default(),
         }
     }
 
@@ -262,6 +302,7 @@ impl DocxHost {
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
+            rewritable: RewritableCache::default(),
         }
     }
 

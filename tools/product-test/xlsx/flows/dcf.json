@@ -1,0 +1,92 @@
+{
+  "model": "dcf.xlsx",
+  "about": "A banker stress-testing the valuation before a pitch.",
+  "steps": [
+    {
+      "name": "beta up to 1.30",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Inputs!B8",
+        "text": "1.3"
+      }
+    },
+    {
+      "name": "WACC used to 9%",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Sensitivity!B21",
+        "text": "9%"
+      }
+    },
+    {
+      "name": "exit multiple to 12x",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Sensitivity!B23",
+        "text": "12"
+      }
+    },
+    {
+      "name": "FY27 revenue override",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "DCF!C4",
+        "text": "5000"
+      }
+    },
+    {
+      "name": "growth axis: widen to 4%",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Sensitivity!G3",
+        "text": "4%"
+      }
+    },
+    {
+      "name": "same on the formula grid",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Sensitivity!G12",
+        "text": "4%"
+      }
+    },
+    {
+      "name": "insert a column before FY29 on DCF",
+      "cmd": "insertColumns",
+      "args": {
+        "sheet": "DCF",
+        "at": 4,
+        "count": 1
+      }
+    },
+    {
+      "name": "delete it again",
+      "cmd": "deleteColumns",
+      "args": {
+        "sheet": "DCF",
+        "at": 4,
+        "count": 1
+      }
+    },
+    {
+      "name": "share price to $45",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Inputs!B3",
+        "text": "45"
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "cells": "Sensitivity!C4:G8",
+      "matches": "Sensitivity!C13:G17",
+      "why": "two-input data table equals the same grid written as formulas"
+    },
+    {
+      "cells": "Sensitivity!J5:J9",
+      "matches": "Sensitivity!K5:K9",
+      "why": "one-input data table equals the same column written as formulas"
+    }
+  ]
+}

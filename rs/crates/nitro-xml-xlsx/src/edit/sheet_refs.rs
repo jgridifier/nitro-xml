@@ -29,6 +29,28 @@ pub fn quote_sheet(name: &str) -> String {
     }
 }
 
+/// The qualifier for one sheet or a 3-D range (`parts` = first and last sheet) with `old` renamed to `new`. A 3-D
+/// range is quoted as a whole, as Excel writes it (`'Jan:Dec 2026'!`, never `Jan:'Dec 2026'!`).
+fn qualifier(parts: &[&str], old: &str, new: &str) -> String {
+    let named: Vec<&str> = parts
+        .iter()
+        .map(|p| {
+            if p.to_lowercase() == old.to_lowercase() {
+                new
+            } else {
+                p
+            }
+        })
+        .collect();
+    if named.len() == 1 {
+        return quote_sheet(named[0]);
+    }
+    if named.iter().all(|p| !quote_sheet(p).starts_with('\'')) {
+        return named.join(":");
+    }
+    format!("'{}'", named.join(":").replace('\'', "''"))
+}
+
 /// `formula` with every `old!` / `'old'!` qualifier renamed to `new`; `None` when nothing matched.
 pub fn rename_sheet_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
     rewrite_qualifier(formula, old, Some(new))
@@ -91,10 +113,13 @@ fn rewrite_qualifier(formula: &str, old: &str, new: Option<&str>) -> Option<Stri
                 name.push(chars[j]);
                 j += 1;
             }
-            if j < chars.len() && chars.get(j + 1) == Some(&'!') && eq(&name, old) {
+            // A sheet name cannot hold `:`, so one in a quoted qualifier is a 3-D range (`'Jan:Dec 2026'!B3`).
+            let parts: Vec<&str> = name.split(':').collect();
+            if j < chars.len() && chars.get(j + 1) == Some(&'!') && parts.iter().any(|p| eq(p, old))
+            {
                 changed = true;
                 match new {
-                    Some(new) => out.push_str(&quote_sheet(new)),
+                    Some(new) => out.push_str(&qualifier(&parts, old, new)),
                     None => {
                         out.push_str("#REF!");
                         i = ref_end(&chars, j + 2);
@@ -119,6 +144,40 @@ fn rewrite_qualifier(formula: &str, old: &str, new: Option<&str>) -> Option<Stri
                 j += 1;
             }
             let word: String = chars[i..j].iter().collect();
+            // A 3-D qualifier `First:Last!B3`: both ends are sheet names, and the pair is written as one.
+            let mut last = None;
+            if chars.get(j) == Some(&':') {
+                let mut k = j + 1;
+                if chars.get(k).is_some_and(|c| c.is_alphabetic() || *c == '_') {
+                    while k < chars.len()
+                        && (chars[k].is_alphanumeric() || chars[k] == '_' || chars[k] == '.')
+                    {
+                        k += 1;
+                    }
+                    if chars.get(k) == Some(&'!') {
+                        last = Some((chars[j + 1..k].iter().collect::<String>(), k));
+                    }
+                }
+            }
+            if let Some((second, k)) = last {
+                if eq(&word, old) || eq(&second, old) {
+                    changed = true;
+                    match new {
+                        Some(new) => out.push_str(&qualifier(&[&word, &second], old, new)),
+                        None => {
+                            out.push_str("#REF!");
+                            i = ref_end(&chars, k + 1);
+                            continue;
+                        }
+                    }
+                } else {
+                    out.push_str(&word);
+                    out.push(':');
+                    out.push_str(&second);
+                }
+                i = k;
+                continue;
+            }
             if chars.get(j) == Some(&'!') && eq(&word, old) {
                 changed = true;
                 match new {
@@ -251,6 +310,31 @@ mod tests {
             "<hyperlinks><hyperlink ref=\"A1\" location=\"'My Data'!B2\" display=\"x\"/></hyperlinks>"
         );
         assert!(rename_in_xml("<c:f>Other!A1</c:f>", &renames).is_none());
+    }
+
+    #[test]
+    fn catches_3d_reference_renamed_into_an_invalid_qualifier() {
+        // Catches: renaming the last sheet of `SUM(BU01:BU30!C3)` to `BU30 Asia` writing `BU01:'BU30 Asia'!C3`
+        // (Excel rejects it; the engine gave #VALUE! on every consolidation cell), and renaming the first sheet of a
+        // 3-D range leaving the old name in place.
+        assert_eq!(
+            rename_sheet_in_formula("SUM(North:South!C3)", "South", "South Asia").as_deref(),
+            Some("SUM('North:South Asia'!C3)")
+        );
+        assert_eq!(
+            rename_sheet_in_formula("SUM(North:South!C3)", "North", "Americas").as_deref(),
+            Some("SUM(Americas:South!C3)")
+        );
+        assert_eq!(
+            rename_sheet_in_formula("SUM('North:South Asia'!C3)", "South Asia", "Asia").as_deref(),
+            Some("SUM(North:Asia!C3)")
+        );
+        // A name that reads as a cell (BU30) is quoted, and the 3-D pair with it.
+        assert_eq!(
+            rename_sheet_in_formula("SUM('Jan:Dec'!B2)+Jan!B2", "Jan", "BU01").as_deref(),
+            Some("SUM('BU01:Dec'!B2)+'BU01'!B2")
+        );
+        assert_eq!(rename_sheet_in_formula("SUM(A:B!C3)", "C", "D"), None);
     }
 
     #[test]

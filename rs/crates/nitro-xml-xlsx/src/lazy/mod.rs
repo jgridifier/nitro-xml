@@ -402,7 +402,7 @@ impl FirstView {
                 engine.recalculate_unvalued();
             }
             for cell in engine.export_calculated() {
-                if cell.has_formula {
+                if cell.has_formula || cell.data_table {
                     values.insert((cell.sheet, cell.row, cell.col), cell.value);
                 }
             }

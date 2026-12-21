@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::edit::host::XlsxHost;
 use crate::formula::{
-    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
-    CellPos, LineShift,
+    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalcTableSeed,
+    CalculatedCell, CellPos, LineShift,
 };
 use crate::model::{CellAddress, CellRange, DumpCell, DumpCellValue};
 
@@ -910,6 +910,20 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
                     .map(|(row, _)| *row)
                     .collect(),
                 filtered_rows: filtered_rows_of(host, index).into_iter().collect(),
+                tables: sheet
+                    .tables
+                    .iter()
+                    .filter(|t| !t.removed)
+                    .map(|t| CalcTableSeed {
+                        name: t.name.clone(),
+                        display_name: t.display_name.clone(),
+                        range: t.range.clone(),
+                        header_row: t.header_row,
+                        totals_row: t.totals_row,
+                        columns: t.columns.clone(),
+                    })
+                    .collect(),
+                data_tables: sheet.data_tables.clone(),
                 cells: Vec::new(),
             })
             .collect(),
@@ -1011,6 +1025,17 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell], record: bool) {
                     sheet.cells[i].value = cell.value.clone();
                     changed = true;
                 }
+            }
+        } else if cell.data_table {
+            // A data table result (#1451): a value, kept on the cell that holds it or a new one.
+            if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
+                if sheet.cells[i].value != cell.value {
+                    sheet.cells[i].value = cell.value.clone();
+                    changed = true;
+                }
+            } else {
+                changed = true;
+                sheet.push_cell(DumpCell::plain(cell.row, cell.col, cell.value.clone()));
             }
         } else if cell.spill_anchor.is_some() {
             if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {

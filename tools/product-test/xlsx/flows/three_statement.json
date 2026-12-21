@@ -1,0 +1,125 @@
+{
+  "model": "three_statement.xlsx",
+  "about": "An associate updating the operating case and adding a cost line before a model review.",
+  "steps": [
+    {
+      "name": "raise 2026 revenue growth to 15%",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Assumptions!F4",
+        "text": "15%"
+      }
+    },
+    {
+      "name": "cut tax rate to 21% (named range TaxRate)",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Assumptions!C13",
+        "text": "0.21"
+      }
+    },
+    {
+      "name": "raise debt rate (drives the circular interest)",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Assumptions!C14",
+        "text": "7.5%"
+      }
+    },
+    {
+      "name": "insert a row under SG&A",
+      "cmd": "insertRows",
+      "args": {
+        "sheet": "IS",
+        "at": 7,
+        "count": 1
+      }
+    },
+    {
+      "name": "label the new line",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "IS!A8",
+        "text": "Restructuring"
+      }
+    },
+    {
+      "name": "2026 restructuring charge",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "IS!F8",
+        "text": "-25"
+      }
+    },
+    {
+      "name": "EBITDA picks up the new line (2026)",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "IS!F9",
+        "text": "=F6+F7+F8"
+      }
+    },
+    {
+      "name": "rename IS to Income Statement",
+      "cmd": "renameSheet",
+      "args": {
+        "index": "IS",
+        "name": "Income Statement"
+      }
+    },
+    {
+      "name": "bold the balance check row",
+      "cmd": "applyStyle",
+      "args": {
+        "sheet": "BS",
+        "range": "A16:J16",
+        "patch": {
+          "font": {
+            "bold": true
+          }
+        }
+      }
+    },
+    {
+      "name": "number format on margins",
+      "cmd": "applyStyle",
+      "args": {
+        "sheet": "Income Statement",
+        "range": "C18:J19",
+        "patch": {
+          "numberFormat": "0.00%"
+        }
+      }
+    },
+    {
+      "name": "add an Outputs sheet",
+      "cmd": "addSheet",
+      "args": {
+        "name": "Outputs"
+      }
+    },
+    {
+      "name": "link 2030 net income on Outputs",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Outputs!B2",
+        "text": "='Income Statement'!J16"
+      }
+    },
+    {
+      "name": "cumulative balance check on Outputs",
+      "cmd": "setCellInput",
+      "args": {
+        "cell": "Outputs!B3",
+        "text": "=SUMPRODUCT(ABS(BS!C16:J16))"
+      }
+    }
+  ],
+  "invariants": [
+    {
+      "cells": "BS!C16:J16",
+      "equals": 0,
+      "why": "the balance sheet balances in every year"
+    }
+  ]
+}

@@ -35,11 +35,13 @@ pub fn token_extent(
     let run = paragraph.runs.get(run_index);
     if matches!(token, BreakToken::Object { .. }) {
         if let Some(obj) = run.and_then(|r| r.object.as_ref()) {
+            // A picture stands on the baseline; an equation reaches below it, as its own baseline says.
+            let below = obj.math.as_ref().map_or(0.0, |m| m.descent_px);
             return TokenExtent {
-                above: obj.height_px,
-                below: 0.0,
-                ascent: obj.height_px,
-                descent: 0.0,
+                above: obj.height_px - below,
+                below,
+                ascent: obj.height_px - below,
+                descent: below,
             };
         }
     }

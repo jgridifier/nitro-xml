@@ -510,6 +510,10 @@ fn paint_line<I: StringIntern>(
     dom.px(line_el, "top", line.y_px);
     dom.px(line_el, "height", line.height_px);
     for fragment in &line.fragments {
+        if let Some(math) = fragment.object.as_ref().and_then(|o| o.math.as_ref()) {
+            paint_equation(dom, line_el, fragment, math);
+            continue;
+        }
         if let Some(object) = &fragment.object {
             let picture = paint_picture(
                 dom,
@@ -544,6 +548,29 @@ fn paint_line<I: StringIntern>(
         dom.attr(span, "data-run", &fragment.run_index.to_string());
         style_fragment(dom, span, fragment);
     }
+}
+
+/// An equation on the line: its built-up drawing, read out as its linear text.
+fn paint_equation<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    parent: u32,
+    fragment: &LayoutFragment,
+    math: &crate::layout::LayoutMath,
+) {
+    let el = dom.el(parent, "span");
+    dom.class(el, "dve-print-equation");
+    dom.attr(el, "data-run", &fragment.run_index.to_string());
+    dom.attr(el, "role", "math");
+    dom.attr(el, "aria-label", &math.linear);
+    dom.style(el, "position", "absolute");
+    dom.style(el, "display", "block");
+    dom.style(el, "line-height", "0");
+    dom.px(el, "left", fragment.x_px);
+    dom.px(el, "top", fragment.top_px.unwrap_or(0.0));
+    if let Some(color) = &fragment.color {
+        dom.style(el, "color", color);
+    }
+    dom.markup(el, &math.svg);
 }
 
 fn paint_leader<I: StringIntern>(dom: &mut Dom<'_, I>, parent: u32, fragment: &LayoutFragment) {

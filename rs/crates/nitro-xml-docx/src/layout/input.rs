@@ -45,6 +45,19 @@ pub struct LayoutObject {
     /// Marked decorative (`a16:decorative`): hidden from assistive tech.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decorative: bool,
+    /// An equation (#1441), drawn built up from this layout rather than from a part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math: Option<LayoutMath>,
+}
+
+/// An equation laid out for the page: `svg` is `width_px` by `height_px`, its baseline `descent_px` above its bottom.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutMath {
+    pub svg: String,
+    pub descent_px: f64,
+    /// The equation as linear text, for assistive tech.
+    pub linear: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

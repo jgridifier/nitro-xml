@@ -49,4 +49,12 @@ as PowerPoint does, with the linear text in the Fallback for apps that have no e
 PowerPoint opens as one: its linear text is what you edit. One the model does not fully cover (a pre-script, a custom
 separator) is drawn but kept as it is, not rewritten.
 
-The engine is `nitro-xml-render/src/math`, shared with Word.
+## In Word
+
+Word documents show their equations built up on the page: fractions sit across the line, scripts and limits are set
+smaller, brackets grow with what they hold, and an equation on its own line (`m:oMathPara`) is centred unless the
+paragraph says otherwise. The equation is laid out by the engine's own typesetter (`typeset`, drawn as SVG), so the
+page reserves exactly the room it draws in, and assistive tech reads it as its linear text. One the reader cannot make
+sense of still shows as a marker, and the file keeps it as it was.
+
+The engine is `nitro-xml-render/src/math`, shared by PowerPoint and Word.

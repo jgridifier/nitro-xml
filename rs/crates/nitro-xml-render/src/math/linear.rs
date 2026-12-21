@@ -100,6 +100,7 @@ fn closer_for(open: char) -> char {
         '⌊' => '⌋',
         '⌈' => '⌉',
         '〖' => '〗',
+        '├' => '┤',
         '|' => '|',
         '‖' => '‖',
         _ => ')',
@@ -109,11 +110,12 @@ fn closer_for(open: char) -> char {
 fn is_opener(c: char) -> bool {
     matches!(
         c,
-        '(' | '[' | '{' | '⟨' | '〈' | '⌊' | '⌈' | '〖' | '|' | '‖'
+        '(' | '[' | '{' | '⟨' | '〈' | '⌊' | '⌈' | '〖' | '├' | '|' | '‖'
     )
 }
 
-const CLOSERS: &[char] = &[')', ']', '}', '⟩', '〉', '⌋', '⌉', '〗'];
+/// `├` and `┤` are brackets that are not drawn: `{■(…)┤` is a brace with nothing on the right, as in cases.
+const CLOSERS: &[char] = &[')', ']', '}', '⟩', '〉', '⌋', '⌉', '〗', '┤'];
 
 fn is_word_char(c: char) -> bool {
     (c.is_alphanumeric() && !is_combining(c)) || matches!(c, '∞' | '∂' | '∇' | 'ℏ' | 'ℓ' | 'ℵ')
@@ -447,14 +449,14 @@ impl Parser {
                 }
                 Some(ch) if stops.contains(&ch) => {
                     self.i += 1;
-                    if ch != '〗' {
+                    if ch != '〗' && ch != '┤' {
                         end.push(ch);
                     }
                     break;
                 }
                 _ => {
                     // Not closed yet: show the bracket that matches, as Office does while you type.
-                    if close != '〗' {
+                    if close != '〗' && close != '┤' {
                         end.push(close);
                     }
                     break;
@@ -462,7 +464,7 @@ impl Parser {
             }
         }
         Node::Delim {
-            open: if open == '〖' {
+            open: if open == '〖' || open == '├' {
                 String::new()
             } else {
                 open.to_string()

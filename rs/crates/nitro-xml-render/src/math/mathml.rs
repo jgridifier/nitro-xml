@@ -96,7 +96,7 @@ fn write_text(text: &str, normal: bool, out: &mut String) -> usize {
 }
 
 /// A spacing character for an accent typed as a combining one.
-fn accent_mark(chr: char) -> char {
+pub(super) fn accent_mark(chr: char) -> char {
     match chr {
         '\u{300}' => '`',
         '\u{301}' => '´',

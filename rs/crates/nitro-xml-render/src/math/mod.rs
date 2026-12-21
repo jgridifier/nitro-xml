@@ -4,7 +4,8 @@
 //! People type an equation as linear text, the format Office's own equation editor takes (close to UnicodeMath:
 //! `x=(-b±√(b^2-4ac))/2a`). [`parse_linear`] builds it into an [`Expr`]; [`to_omml`] writes it as Office Math (OMML),
 //! the form both formats save; [`from_omml`] reads an equation from a file back into the model; [`to_linear`] gives the
-//! text to edit it as; [`to_mathml`] paints it in the browser.
+//! text to edit it as; [`to_mathml`] paints it in the browser; [`typeset`] lays it out for painters that place it
+//! themselves (Word's pages), and [`to_svg`] draws that layout.
 //!
 //! Anything the linear parser cannot build stays as typed text rather than becoming a wrong equation, and an OMML
 //! structure the model does not cover is read as its text with [`OmmlRead::lossless`] false, so an editor can refuse to
@@ -15,12 +16,14 @@ mod linear_out;
 mod mathml;
 mod omml;
 mod symbols;
+mod typeset;
 
 pub use linear::parse_linear;
 pub use linear_out::to_linear;
 pub use mathml::to_mathml;
 pub use omml::{from_omml, omml_to_mathml, to_omml, OmmlRead, OmmlRunProps};
 pub use symbols::{control_word, CONTROL_WORDS};
+pub use typeset::{to_svg, typeset, MathItem, MathLayout};
 
 /// A sequence of math nodes: one equation, or one argument of a structure.
 pub type Expr = Vec<Node>;

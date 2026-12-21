@@ -38,7 +38,7 @@ const DROP_CAP_NOTE: &str =
 const TEXT_BOX_NOTE: &str =
     "Text boxes are shown on the editing surface but are not drawn in Print Layout.";
 const EQUATION_NOTE: &str =
-    "Equations display on the editing surface; Print Layout shows markers rather than typeset equations.";
+    "An equation the editor cannot read shows as a marker; the file keeps it as it is.";
 const NEXT_COLUMN_NOTE: &str =
     "A \"next column\" section break is laid out as a continuous section break.";
 
@@ -581,7 +581,8 @@ fn adapt_paragraph_only(
         align: resolved
             .get("align")
             .and_then(|v| v.as_str())
-            .map(str::to_string),
+            .map(str::to_string)
+            .or_else(|| displayed_equation(paragraph).then(|| "center".to_string())),
         direction: resolved
             .get("direction")
             .and_then(|v| v.as_str())
@@ -779,7 +780,15 @@ fn adapt_run(
             run_catalog: model.character_styles.clone(),
         },
     );
-    if run.get("equation").is_some() {
+    // An equation is laid out built up, as a picture of itself on the line (#1441).
+    let equation = run.get("equation").and_then(|eq| {
+        let size_pt = formatting
+            .get("fontSize")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(super::units::DEFAULT_FONT_SIZE_PT);
+        equation_object(eq, super::units::pt_to_px(size_pt))
+    });
+    if run.get("equation").is_some() && equation.is_none() {
         report(EQUATION_NOTE.into());
     }
     let name = run
@@ -814,7 +823,11 @@ fn adapt_run(
                 now.4,
             )
         } else if run.get("equation").is_some() {
-            "[Equation]".into()
+            if equation.is_some() {
+                String::new()
+            } else {
+                "[Equation]".into()
+            }
         } else {
             run.get("text")
                 .and_then(|v| v.as_str())
@@ -865,6 +878,7 @@ fn adapt_run(
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0),
                 chart: None,
+                math: None,
                 alt_text: super::adapt_floats::image_alt(image),
                 decorative: image
                     .get("decorative")
@@ -893,6 +907,7 @@ fn adapt_run(
             }
             obj
         });
+    let object = object.or(equation);
     let family = formatting
         .get("fontFamily")
         .and_then(|v| v.as_str())
@@ -1042,6 +1057,74 @@ fn flatten_paragraphs(blocks: &[Value]) -> Vec<&Value> {
     out
 }
 
+/// Namespaces the run's saved OMML uses (written with these prefixes and no declarations).
+const OMML_WRAP_OPEN: &str = concat!(
+    r#"<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+    r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" "#,
+    r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#
+);
+
+/// An equation run (`{ omml, display }`) laid out built up at `font_px`, as an object on the line; `None` when the
+/// OMML holds nothing to draw.
+fn equation_object(equation: &Value, font_px: f64) -> Option<super::input::LayoutObject> {
+    use nitro_xml_render::math::{from_omml, to_linear, to_svg, typeset};
+    let omml = equation.get("omml").and_then(|v| v.as_str())?;
+    let doc = nitro_xml_opc::xml::parse_xml_str(&format!("{OMML_WRAP_OPEN}{omml}</w:r>")).ok()?;
+    let el = doc.root.children.iter().find_map(|n| match n {
+        nitro_xml_opc::xml::Node::Element(e) => Some(e),
+        _ => None,
+    })?;
+    let read = from_omml(el);
+    if read.expr.is_empty() {
+        return None;
+    }
+    let display = equation
+        .get("display")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(read.display);
+    let laid = typeset(&read.expr, display, font_px);
+    Some(super::input::LayoutObject {
+        part_name: String::new(),
+        content_type: "application/x-nitro-equation".into(),
+        width_px: laid.width,
+        height_px: laid.ascent + laid.descent,
+        chart: None,
+        alt_text: None,
+        decorative: false,
+        math: Some(super::input::LayoutMath {
+            svg: to_svg(&laid, "currentColor"),
+            descent_px: laid.descent,
+            linear: to_linear(&read.expr),
+        }),
+    })
+}
+
+/// A paragraph that holds a displayed equation (`m:oMathPara`) and nothing else to show: Word centres it unless the
+/// paragraph says otherwise.
+fn displayed_equation(paragraph: &Value) -> bool {
+    let Some(runs) = paragraph.get("runs").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let mut any = false;
+    for run in runs {
+        if let Some(eq) = run.get("equation") {
+            if !eq.get("display").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return false;
+            }
+            any = true;
+        } else if run
+            .get("text")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| !t.trim().is_empty())
+            || run.get("image").is_some()
+        {
+            return false;
+        }
+    }
+    any
+}
+
 #[cfg(test)]
 mod chart_part_name_tests {
     use super::*;
@@ -1115,5 +1198,119 @@ mod chart_part_name_tests {
         assert_eq!(object.part_name, "");
         let chart = object.chart.as_ref().expect("chart");
         assert_eq!(chart.part_name.as_deref(), Some("word/charts/chart1.xml"));
+    }
+}
+
+#[cfg(test)]
+mod equation_tests {
+    use super::*;
+    use crate::body::DocumentModel;
+    use crate::layout::input::{parse_block, LayoutBlock};
+    use crate::layout::measure::FakeMeasurer;
+    use crate::layout::review_display::LayoutReviewOptions;
+    use serde_json::json;
+
+    fn model(runs: Value) -> DocumentModel {
+        DocumentModel {
+            format: "docx".into(),
+            blocks: vec![json!({ "type": "paragraph", "id": "p1", "runs": runs })],
+            page: json!({
+                "width": 612.0,
+                "height": 792.0,
+                "marginTop": 72.0,
+                "marginRight": 72.0,
+                "marginBottom": 72.0,
+                "marginLeft": 72.0
+            }),
+            warnings: Vec::new(),
+            paragraph_styles: None,
+            character_styles: None,
+            table_styles: None,
+            numbering_catalog: None,
+            theme: None,
+            sections: None,
+            footnotes: None,
+            endnotes: None,
+            footnote_num_fmt: None,
+            endnote_num_fmt: None,
+            even_and_odd_headers: false,
+            auto_hyphenation: false,
+            comments: None,
+            track_changes: None,
+            track_formatting: None,
+            track_moves: None,
+            media_part_names: Vec::new(),
+            source_document_xml: None,
+        }
+    }
+
+    // Catches: a Word equation laid out as the text "[Equation]" (or as nothing), sized without its descent so a
+    // fraction sits above the line instead of across it, a displayed equation left-aligned, and an inline equation in
+    // a sentence centred.
+    #[test]
+    fn catches_word_equation_not_built_up() {
+        let frac = r#"<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>"#;
+        let shown = model(json!([{
+            "text": "",
+            "equation": { "omml": format!("<m:oMathPara><m:oMath>{frac}</m:oMath></m:oMathPara>"), "display": true }
+        }]));
+        let mut notes = Vec::new();
+        let input = adapt_document_model(
+            &shown,
+            &mut |n| notes.push(n),
+            &LayoutReviewOptions::default(),
+        );
+        let LayoutBlock::Paragraph(p) = parse_block(&input.sections[0].blocks[0]) else {
+            panic!("paragraph");
+        };
+        assert_eq!(p.align.as_deref(), Some("center"));
+        let run = &p.runs[0];
+        assert_eq!(run.text, "");
+        let object = run.object.as_ref().expect("an object");
+        let math = object.math.as_ref().expect("built up");
+        assert_eq!(math.linear, "a/b");
+        assert!(
+            math.svg.starts_with("<svg") && math.svg.contains(">a</text>"),
+            "{}",
+            math.svg
+        );
+        assert!(math.descent_px > 4.0 && object.height_px > math.descent_px * 2.0);
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let measurer = FakeMeasurer::new(0.5, 1.2);
+        let laid = crate::layout::layout_document(&input, &measurer);
+        let json = serde_json::to_value(&laid).expect("json");
+        let text = json.to_string();
+        assert!(text.contains("\"math\""), "the fragment keeps its equation");
+
+        let inline = model(json!([
+            { "text": "Let " },
+            { "text": "", "equation": { "omml": format!("<m:oMath>{frac}</m:oMath>"), "display": false } },
+            { "text": " be small." }
+        ]));
+        let input = adapt_document_model(&inline, &mut |_| {}, &LayoutReviewOptions::default());
+        let LayoutBlock::Paragraph(p) = parse_block(&input.sections[0].blocks[0]) else {
+            panic!("paragraph");
+        };
+        assert_eq!(p.align, None);
+        assert!(p.runs[1]
+            .object
+            .as_ref()
+            .and_then(|o| o.math.as_ref())
+            .is_some());
+
+        let unreadable =
+            model(json!([{ "text": "", "equation": { "omml": "<m:oMath/>", "display": false } }]));
+        let mut notes = Vec::new();
+        let input = adapt_document_model(
+            &unreadable,
+            &mut |n| notes.push(n),
+            &LayoutReviewOptions::default(),
+        );
+        let LayoutBlock::Paragraph(p) = parse_block(&input.sections[0].blocks[0]) else {
+            panic!("paragraph");
+        };
+        assert_eq!(p.runs[0].text, "[Equation]");
+        assert_eq!(notes.len(), 1);
     }
 }

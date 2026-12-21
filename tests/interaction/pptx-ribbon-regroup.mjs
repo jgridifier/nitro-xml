@@ -160,16 +160,17 @@ try {
 
 	// ---- Insert, Slide Show and View: PowerPoint's group order, only controls that work ----
 	// Catches: the Insert tab keeping the Insert Row / Delete Row / Insert Column buttons PowerPoint does not have there,
-	// or listing Pictures and Shapes before Tables, or under the old names (Picture, Shape).
+	// or listing Pictures and Shapes before Tables, or under the old names (Picture, Shape); SmartArt and Equation sit
+	// where PowerPoint puts them (after Icons, before Symbol).
 	await tabGroups('Insert', [
 		['Slides', ['New Slide']],
 		['Tables', ['Table']],
 		['Images', ['Pictures']],
-		['Illustrations', ['Shapes', 'Icons', 'Chart']],
+		['Illustrations', ['Shapes', 'Icons', 'SmartArt', 'Chart']],
 		['Links', ['Link']],
 		['Comments', ['Comment']],
 		['Text', ['Text Box', 'Header & Footer', 'WordArt']],
-		['Symbols', ['Symbol']],
+		['Symbols', ['Equation', 'Symbol']],
 		['Media', ['Video', 'Audio']],
 	]);
 	// Catches: Presenter View sitting in Start Slide Show (PowerPoint puts it under Monitors).

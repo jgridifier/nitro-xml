@@ -43,6 +43,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | design.theme | Themes | — | no |
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
+| equation.edit | Edit Equation | — | no |
 | file.save | Save | — | no |
 | format.alt-text | Alt Text | — | no |
 | format.autofit | AutoFit Text | — | no |
@@ -132,6 +133,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.chart-pie | Pie Chart | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
 | insert.duplicate-slides | Duplicate Slides | — | no |
+| insert.equation | Equation | — | no |
 | insert.header-footer | Header & Footer | — | no |
 | insert.link | Link | — | no |
 | insert.media | Video or Audio | — | no |
@@ -142,6 +144,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.picture | Picture | — | no |
 | insert.shape | Shape | — | no |
 | insert.slide | New Slide | — | no |
+| insert.smartart | SmartArt | — | no |
 | insert.table | Table | — | no |
 | insert.text-box | Text Box | — | no |
 | insert.wordart | WordArt | — | no |
@@ -161,6 +164,8 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | review.comment-resolve | Resolve Comment | — | no |
 | slideshow.setup | Set Up Slide Show | — | no |
 | slideshow.use-timings | Use Timings | — | no |
+| smartart.layout | Change Layout | — | no |
+| smartart.text | Text Pane | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |

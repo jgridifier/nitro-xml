@@ -476,6 +476,7 @@ mod tests {
             ole_name: None,
             ole_cls_id: None,
             is_media: false,
+            equation: None,
             media_rel_id: None,
             media_src: None,
             media_type: None,

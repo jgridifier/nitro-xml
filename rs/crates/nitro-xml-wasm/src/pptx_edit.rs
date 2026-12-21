@@ -293,6 +293,11 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "animations.move-later",
         "animations.remove",
         "animations.reorder",
+        "insert.equation",
+        "equation.edit",
+        "insert.smartart",
+        "smartart.text",
+        "smartart.layout",
         "home.section-add",
         "home.section-rename",
         "tabledesign.header-row",
@@ -3061,6 +3066,16 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "insert.equation",
+                label: "Equation",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "insert.smartart",
+                label: "SmartArt",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "design.background",
                 label: "Format Background",
                 enabled: true,
@@ -4391,6 +4406,105 @@ impl PptxState {
         serde_json::json!({ "schema": 1, "slide": slide, "effects": effects })
     }
 
+    /// The selected equation for Insert > Equation's editor (#1441): `{linear, display}` of the one selected shape
+    /// when it is an equation, else `null`; and the gallery's built-in equations.
+    pub fn equation_json(&self) -> Value {
+        let selected = self.edit.as_ref().and_then(|ed| {
+            let sel = &ed.selection;
+            match sel.element_ids.as_slice() {
+                [one] => ed.session.host.equation_of(sel.slide_index, one),
+                _ => None,
+            }
+        });
+        let builtin: Vec<Value> = nitro_xml_pptx::edit::equation::BUILT_IN
+            .iter()
+            .map(|(name, linear)| serde_json::json!({ "name": name, "linear": linear }))
+            .collect();
+        serde_json::json!({
+            "schema": 1,
+            "selected": selected.map(|q| serde_json::json!({ "linear": q.linear, "display": q.display })),
+            "builtin": builtin,
+        })
+    }
+
+    /// The selected diagram for Insert > SmartArt and the Text Pane (#1442): `{layout, name, text}` of the one selected
+    /// diagram this editor lays out, else `null`; and the six layouts.
+    pub fn smartart_json(&self) -> Value {
+        use nitro_xml_pptx::edit::smartart::{outline, SmartLayout};
+        let selected = self.edit.as_ref().and_then(|ed| {
+            let sel = &ed.selection;
+            match sel.element_ids.as_slice() {
+                [one] => ed.session.host.smartart_of(sel.slide_index, one),
+                _ => None,
+            }
+        });
+        let layouts: Vec<Value> = SmartLayout::ALL
+            .iter()
+            .map(|l| serde_json::json!({ "key": l.key(), "name": l.name(), "text": outline(&l.starter()) }))
+            .collect();
+        serde_json::json!({
+            "schema": 1,
+            "selected": selected.map(|s| serde_json::json!({
+                "layout": s.layout.key(),
+                "name": s.layout.name(),
+                "text": outline(&s.items),
+            })),
+            "layouts": layouts,
+        })
+    }
+
+    /// An SVG of `{layout, text, width, height}` (px) laid out and drawn as the slide would draw it, for the SmartArt
+    /// dialog's preview as the user types (#1442).
+    pub fn smartart_preview(&mut self, arg: &str) -> String {
+        use nitro_xml_pptx::edit::smartart::{
+            drawing_xml, emu, parse_outline, SmartArtSnap, SmartLayout,
+        };
+        let v: Value = serde_json::from_str(arg).unwrap_or(Value::Null);
+        let layout = v
+            .get("layout")
+            .and_then(Value::as_str)
+            .and_then(SmartLayout::parse)
+            .unwrap_or(SmartLayout::BlockList);
+        let items = parse_outline(v.get("text").and_then(Value::as_str).unwrap_or(""));
+        let items = if items.is_empty() {
+            layout.starter()
+        } else {
+            items
+        };
+        let w = v
+            .get("width")
+            .and_then(Value::as_f64)
+            .unwrap_or(480.0)
+            .clamp(40.0, 4000.0);
+        let h = v
+            .get("height")
+            .and_then(Value::as_f64)
+            .unwrap_or(270.0)
+            .clamp(40.0, 4000.0);
+        let snap = SmartArtSnap {
+            layout,
+            items: items
+                .into_iter()
+                .take(nitro_xml_pptx::edit::smartart::MAX_ITEMS)
+                .collect(),
+            dirty: true,
+        };
+        let drawing = drawing_xml(&snap, "preview", emu(w), emu(h));
+        let scheme = self
+            .pres
+            .slide(self.active)
+            .map(|s| s.scheme_colors.clone())
+            .unwrap_or_default();
+        nitro_xml_render::smartart::smartart_svg_with_scheme_pres_and_qs(
+            Some(&drawing),
+            w,
+            h,
+            Some(&scheme),
+            None,
+            None,
+        )
+    }
+
     pub fn comments_json(&mut self) -> Value {
         let mut out = Vec::new();
         if let Some(ed) = self.edit.as_ref() {
@@ -4563,6 +4677,82 @@ mod tests {
                 .as_array()
                 .is_some_and(|e| e.iter().any(|e| e["preset"] == 2 && e["sub"] == 8))),
             "{show}"
+        );
+    }
+
+    #[test]
+    fn catches_smartart_dialog_not_reaching_the_engine() {
+        // Catches: Insert > SmartArt's JSON (layout and outline) not passed through, the dialog not seeing the new
+        // diagram as the selected one (Update would insert another), its preview not drawing the typed outline, and
+        // the refresh failing on a slide that holds one.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        assert_eq!(
+            state.smartart_json()["layouts"].as_array().map(Vec::len),
+            Some(6)
+        );
+        let svg = state.smartart_preview(
+            r#"{"layout":"process","text":"Plan\nBuild\nShip","width":400,"height":200}"#,
+        );
+        assert!(svg.starts_with("<svg") && svg.contains(">Build<"), "{svg}");
+        state
+            .dispatch_chrome(r#"insert.smartart={"layout":"orgChart","text":"Lead\n\tA\n\tB"}"#)
+            .expect("insert");
+        state.refresh_view(&original).expect("refresh");
+        let sel = state.smartart_json();
+        assert_eq!(sel["selected"]["layout"].as_str(), Some("orgChart"));
+        assert_eq!(sel["selected"]["text"].as_str(), Some("Lead\n\tA\n\tB"));
+        state
+            .dispatch_chrome(r#"smartart.text={"text":"Lead\n\tA"}"#)
+            .expect("text pane");
+        state
+            .dispatch_chrome("smartart.layout=venn")
+            .expect("layout");
+        state.refresh_view(&original).expect("refresh again");
+        assert_eq!(
+            state.smartart_json()["selected"]["layout"].as_str(),
+            Some("venn")
+        );
+    }
+
+    #[test]
+    fn catches_equation_editor_not_reaching_the_engine() {
+        // Catches: Insert > Equation's JSON argument not passed through to the engine (it would arrive as a bare
+        // `value`), the editor not seeing the inserted equation as the selected one (Edit would insert a second), an
+        // edit from the editor not changing it, and the incremental refresh failing on a slide that holds one.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        assert!(state.equation_json()["selected"].is_null());
+        assert_eq!(
+            state.equation_json()["builtin"][5]["name"].as_str(),
+            Some("Quadratic Formula")
+        );
+        state
+            .dispatch_chrome(r#"insert.equation={"linear":"a^2+b^2=c^2"}"#)
+            .expect("insert");
+        state.refresh_view(&original).expect("refresh");
+        assert_eq!(
+            state.equation_json()["selected"]["linear"].as_str(),
+            Some("a^2+b^2=c^2")
+        );
+        state
+            .dispatch_chrome(r#"equation.edit={"linear":"E=mc^2"}"#)
+            .expect("edit");
+        state.refresh_view(&original).expect("refresh again");
+        assert_eq!(
+            state.equation_json()["selected"]["linear"].as_str(),
+            Some("E=mc^2")
+        );
+        let bad = state.dispatch_chrome(r#"insert.equation={"linear":""}"#);
+        assert!(
+            matches!(&bad, Err(e) if e.starts_with("equation_empty")),
+            "{bad:?}"
         );
     }
 

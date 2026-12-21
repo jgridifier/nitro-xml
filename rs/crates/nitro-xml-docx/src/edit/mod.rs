@@ -7,6 +7,7 @@
 pub mod comment_ops;
 pub mod comments;
 pub mod drawing;
+pub mod equation;
 pub mod format;
 pub mod header_footer;
 pub mod host;
@@ -47,6 +48,7 @@ pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     revisions::register_revision_commands(registry);
     comments::register_comment_commands(registry);
     comment_ops::register_comment_op_commands(registry);
+    equation::register_equation_commands(registry);
 }
 
 /// Replay a docx edit script; returns report + differential model snapshot.

@@ -13,7 +13,7 @@ const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
 const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
-const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
+const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
 // What each command does, written for a model choosing a tool. Indexes are 0-based everywhere.
 const DESC = {
@@ -52,14 +52,18 @@ const DESC = {
   resolveComment: "Mark a comment resolved (or reopen it with resolved: false).",
   deleteComment: "Delete a comment and its replies.",
   setShapeText: "Replace all text in a shape. Address the shape with `elementId` (the shape id from get_content) on `slideIndex`.",
-  patchShapeGeometry: "Move, resize, rotate or flip a shape (EMU units, as stored in the file).",
+  patchShapeGeometry: "Move, resize, rotate or flip a shape (px, 96 per inch).",
   setShapeTextStyle: "Set bold/italic/size/colour on all text of a shape.",
   setShapeRunStyle: "Set bold/italic/underline/size/colour on one run of one paragraph in a shape.",
   setShapeParagraphAlign: "Align one paragraph of a shape: left, center, right or justify.",
   setShapeBullets: "Turn bullets or numbering on or off for a paragraph range of a shape (kind: none, bullet, number).",
   setShapeAutofit: "Set a shape's text autofit mode (none, normal, shape).",
   setNotesText: "Replace the speaker notes of a slide.",
-  addShape: "Add a preset shape (e.g. rect, roundRect, ellipse, line) to a slide at x, y with width, height (EMU).",
+  addShape: "Add a preset shape (e.g. rect, roundRect, ellipse, line) to a slide at x, y with width, height (px, 96 per inch).",
+  addEquation: "Add an equation to a slide, written in Office's linear format (x=(-b±√(b^2-4ac))/2a, e^(iπ)+1=0) or picked from the gallery by `builtin` name. It is saved as real Office Math, so PowerPoint can edit it. Centred at x, y px (the slide's centre by default).",
+  setEquation: "Replace the equation in an equation shape (linear format, or a gallery `builtin` name).",
+  addSmartArt: "Add a SmartArt diagram to a slide: `layout` (blockList, verticalBlockList, process, cycle, orgChart, venn) and its outline as `items` (strings, or { text, level } for sub-items). Saved as a real SmartArt diagram PowerPoint can edit.",
+  setSmartArt: "Change a SmartArt diagram's outline (`items` or `text`) and/or its `layout`.",
   deleteShape: "Delete a shape.",
   duplicateShape: "Duplicate a shape on the same slide.",
   bringForward: "Move a shape one step up the z-order.",

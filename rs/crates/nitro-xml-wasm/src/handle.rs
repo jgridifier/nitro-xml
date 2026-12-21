@@ -933,6 +933,51 @@ impl Handle {
                 );
             return Ok(shapes.to_string());
         }
+        // The selected equation and the built-in gallery, for Insert > Equation (#1441).
+        if op == "pptx-equation" {
+            let out = self
+                .pptx
+                .as_ref()
+                .map(|p| p.equation_json())
+                .unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "selected": null, "builtin": [] }),
+                );
+            return Ok(out.to_string());
+        }
+        // The selected diagram and the six layouts, for Insert > SmartArt and the Text Pane (#1442).
+        if op == "pptx-smartart" {
+            let out = self
+                .pptx
+                .as_ref()
+                .map(|p| p.smartart_json())
+                .unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "selected": null, "layouts": [] }),
+                );
+            return Ok(out.to_string());
+        }
+        // A diagram laid out and drawn as SVG, for the SmartArt dialog's preview as the user types (#1442).
+        if op == "smartart-preview" {
+            return Ok(self
+                .pptx
+                .as_mut()
+                .map(|p| p.smartart_preview(arg))
+                .unwrap_or_default());
+        }
+        // Linear text built up as MathML, for the equation editor's preview as the user types (#1441).
+        // The Equation dialog's state for whichever document is open: Word's equation beside the caret, else
+        // PowerPoint's selected one.
+        if op == "equation-info" || op == "docx-equation" {
+            let out = match (self.docx.as_mut(), self.pptx.as_ref()) {
+                (Some(d), _) => d.equation_json(),
+                (None, Some(p)) if op == "equation-info" => p.equation_json(),
+                _ => serde_json::json!({ "schema": 1, "selected": null, "builtin": [] }),
+            };
+            return Ok(out.to_string());
+        }
+        if op == "math-preview" {
+            let expr = nitro_xml_render::math::parse_linear(arg);
+            return Ok(nitro_xml_render::math::to_mathml(&expr, true));
+        }
         // The current slide's effects in play order, for the Animation Pane (#1431).
         if op == "pptx-animations" {
             let effects = self

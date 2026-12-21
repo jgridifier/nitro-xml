@@ -257,6 +257,10 @@ pub struct DumpElement {
     /// Video/audio picture: the poster still paints, but the issue-24 dump reports `media`.
     #[serde(skip)]
     pub is_media: bool,
+    /// The equation this shape's text is, when its text body is one equation (Insert > Equation, #1441). Not in the
+    /// dump.
+    #[serde(skip)]
+    pub equation: Option<crate::inline_equation::DumpEquation>,
     /// `a:videoFile` / `p:video` relationship id (paint only).
     #[serde(skip)]
     pub media_rel_id: Option<String>,
@@ -1065,6 +1069,7 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
         in_group,
         extras,
     )?;
+    el.equation = tx_body.and_then(crate::inline_equation::sole_equation);
     if let Some(tx) = tx_body {
         el.editor_text = Some(crate::edit::text::parse_editor_text(tx));
     }
@@ -2191,6 +2196,7 @@ fn build_dump(
         ole_name: extras.ole_name,
         ole_cls_id: extras.ole_cls_id,
         is_media: false,
+        equation: None,
         media_rel_id: extras.media_rel_id,
         media_src: None,
         media_type: extras.media_type,

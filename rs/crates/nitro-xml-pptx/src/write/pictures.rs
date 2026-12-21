@@ -225,7 +225,100 @@ pub fn plan_pictures(
             also: Vec::new(),
         });
     }
+    // SmartArt inserted this session (#1442): its data, layout, style, colours and drawing parts, one number for all.
+    for el in &slide.elements {
+        let Some(snap) = el.smartart.as_ref().filter(|s| s.dirty) else {
+            continue;
+        };
+        if el.source_sp_index.is_some() || el.xml_share_of.is_some() || el.clone_xml {
+            continue;
+        }
+        let mut n = 1u32;
+        let stems = ["data", "layout", "quickStyle", "colors", "drawing"];
+        while stems
+            .iter()
+            .any(|stem| used_parts.contains(&format!("ppt/diagrams/{stem}{n}.xml")))
+        {
+            n += 1;
+        }
+        let ids: Vec<String> = (0..5).map(|k| format!("rId{}", next + k)).collect();
+        next += 5;
+        let w = crate::edit::smartart::emu(el.width);
+        let h = crate::edit::smartart::emu(el.height);
+        let seed = format!("ppt/diagrams/data{n}.xml");
+        let parts: [(&str, Vec<u8>, &'static str, &'static str); 5] = [
+            (
+                "data",
+                crate::edit::smartart::data_xml(snap, &seed, &ids[4]).into_bytes(),
+                DIAGRAM_DATA_CT,
+                DIAGRAM_DATA_REL,
+            ),
+            (
+                "layout",
+                snap.layout.definition().as_bytes().to_vec(),
+                DIAGRAM_LAYOUT_CT,
+                DIAGRAM_LAYOUT_REL,
+            ),
+            (
+                "quickStyle",
+                crate::edit::smartart::QUICK_STYLE_DEF.as_bytes().to_vec(),
+                DIAGRAM_STYLE_CT,
+                DIAGRAM_STYLE_REL,
+            ),
+            (
+                "colors",
+                crate::edit::smartart::COLORS_DEF.as_bytes().to_vec(),
+                DIAGRAM_COLORS_CT,
+                DIAGRAM_COLORS_REL,
+            ),
+            (
+                "drawing",
+                crate::edit::smartart::drawing_xml(snap, &seed, w, h).into_bytes(),
+                DIAGRAM_DRAWING_CT,
+                DIAGRAM_DRAWING_REL,
+            ),
+        ];
+        for ((stem, bytes, content_type, rel_type), rel_id) in parts.into_iter().zip(&ids) {
+            let part_name = format!("ppt/diagrams/{stem}{n}.xml");
+            used_parts.insert(part_name.clone());
+            planned.push(PlannedPicture {
+                rel_id: rel_id.clone(),
+                part_name,
+                bytes,
+                content_type,
+                rel_type,
+                extra: Vec::new(),
+                also: Vec::new(),
+            });
+        }
+        map.insert(smartart_rel_key(&el.id), ids[..4].join(" "));
+    }
     (map, planned)
+}
+
+pub const DIAGRAM_DATA_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData";
+pub const DIAGRAM_LAYOUT_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramLayout";
+pub const DIAGRAM_STYLE_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramQuickStyle";
+pub const DIAGRAM_COLORS_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramColors";
+pub const DIAGRAM_DRAWING_REL: &str =
+    "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing";
+const DIAGRAM_DATA_CT: &str =
+    "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml";
+const DIAGRAM_LAYOUT_CT: &str =
+    "application/vnd.openxmlformats-officedocument.drawingml.diagramLayout+xml";
+const DIAGRAM_STYLE_CT: &str =
+    "application/vnd.openxmlformats-officedocument.drawingml.diagramStyle+xml";
+const DIAGRAM_COLORS_CT: &str =
+    "application/vnd.openxmlformats-officedocument.drawingml.diagramColors+xml";
+const DIAGRAM_DRAWING_CT: &str = "application/vnd.ms-office.drawingml.diagramDrawing+xml";
+
+/// The `pic_rels` key of a new diagram's relationship ids (`dm lo qs cs`, space-separated).
+pub fn smartart_rel_key(element_id: &str) -> String {
+    format!("{element_id}#dgm")
 }
 
 /// The `pic_rels` key of an SVG picture's `.svg` part (the element's own id names its PNG copy).

@@ -204,6 +204,14 @@ export interface PptxSetShapeTextEdit extends PptxShapeTarget { command: "setSha
 export interface PptxPatchGeometryEdit extends PptxShapeTarget { command: "patchShapeGeometry"; x?: number; y?: number; width?: number; height?: number; rotation?: number }
 export interface PptxShapeTextStyleEdit extends PptxShapeTarget { command: "setShapeTextStyle"; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
 export interface PptxAddShapeEdit { command: "addShape"; slideIndex: number; shapeType: string; x: number; y: number; width: number; height: number; id?: string }
+/** An equation in Office's linear format (`x=(-b±√(b^2-4ac))/2a`), or a gallery equation by `builtin` name; saved as Office Math. Centred at `x`, `y` px. */
+export interface PptxAddEquationEdit { command: "addEquation"; slideIndex: number; linear?: string; builtin?: string; x?: number; y?: number; id?: string }
+export interface PptxSetEquationEdit extends PptxShapeTarget { command: "setEquation"; linear?: string; builtin?: string }
+export type PptxSmartArtLayout = "blockList" | "verticalBlockList" | "process" | "cycle" | "orgChart" | "venn";
+/** One Text Pane line: a string, or `{ text, level }` (level 0 to 4, at most one deeper than the line above). */
+export type PptxSmartArtItem = string | { text: string; level?: number };
+export interface PptxAddSmartArtEdit { command: "addSmartArt"; slideIndex: number; layout?: PptxSmartArtLayout; items?: PptxSmartArtItem[]; text?: string; x?: number; y?: number; width?: number; height?: number; id?: string }
+export interface PptxSetSmartArtEdit extends PptxShapeTarget { command: "setSmartArt"; layout?: PptxSmartArtLayout; items?: PptxSmartArtItem[]; text?: string }
 export interface PptxShapeSimpleEdit extends PptxShapeTarget { command: "deleteShape" | "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" }
 export interface PptxDuplicateShapeEdit extends PptxShapeTarget { command: "duplicateShape"; newId?: string }
 export interface PptxGroupShapesEdit { command: "groupShapes"; slideIndex: number; elementIds: string[]; groupId: string }
@@ -227,7 +235,8 @@ export type PptxEditCommand =
   | PptxShapeFillEdit | PptxShapeLineEdit | PptxAddSlideEdit | PptxSlideIndexEdit
   | PptxReorderSlideEdit | PptxNotesTextEdit | PptxShapeRunStyleEdit | PptxShapeParagraphAlignEdit
   | PptxShapeBulletsEdit | PptxShapeAutofitEdit | PptxSlideCellTextEdit | PptxSlideTableRowEdit
-  | PptxSlideTableColumnEdit;
+  | PptxSlideTableColumnEdit | PptxAddEquationEdit | PptxSetEquationEdit | PptxAddSmartArtEdit
+  | PptxSetSmartArtEdit;
 
 /** Editor-chrome command ids (ribbon/shortcut ids such as `home.bold`, `edit.undo`, `file.save`); extra keys are command arguments. */
 export interface NitroChromeEditCommand { command: `${"home" | "insert" | "edit" | "file" | "view" | "review" | "layout"}.${string}`; [arg: string]: unknown }

@@ -4,7 +4,8 @@
 //! People type an equation as linear text, the format Office's own equation editor takes (close to UnicodeMath:
 //! `x=(-b±√(b^2-4ac))/2a`). [`parse_linear`] builds it into an [`Expr`]; [`to_omml`] writes it as Office Math (OMML),
 //! the form both formats save; [`from_omml`] reads an equation from a file back into the model; [`to_linear`] gives the
-//! text to edit it as; [`to_mathml`] paints it in the browser.
+//! text to edit it as; [`to_mathml`] paints it in the browser; [`typeset`] lays it out for painters that place it
+//! themselves (Word's pages), and [`to_svg`] draws that layout.
 //!
 //! Anything the linear parser cannot build stays as typed text rather than becoming a wrong equation, and an OMML
 //! structure the model does not cover is read as its text with [`OmmlRead::lossless`] false, so an editor can refuse to
@@ -15,12 +16,14 @@ mod linear_out;
 mod mathml;
 mod omml;
 mod symbols;
+mod typeset;
 
 pub use linear::parse_linear;
 pub use linear_out::to_linear;
 pub use mathml::to_mathml;
 pub use omml::{from_omml, omml_to_mathml, to_omml, OmmlRead, OmmlRunProps};
 pub use symbols::{control_word, CONTROL_WORDS};
+pub use typeset::{to_svg, typeset, MathItem, MathLayout};
 
 /// A sequence of math nodes: one equation, or one argument of a structure.
 pub type Expr = Vec<Node>;
@@ -129,6 +132,28 @@ pub const FUNCTIONS: &[&str] = &[
     "arccos", "arcsin", "arctan", "arg", "cos", "cosh", "cot", "coth", "csc", "csch", "deg", "det",
     "dim", "exp", "gcd", "inf", "ker", "lg", "lim", "liminf", "limsup", "ln", "log", "max", "min",
     "mod", "Pr", "sec", "sech", "sin", "sinh", "sup", "tan", "tanh",
+];
+
+/// The equations Insert > Equation offers, as Office's gallery names them, in linear text.
+pub const BUILT_IN: &[(&str, &str)] = &[
+    ("Area of Circle", "A=πr^2"),
+    ("Binomial Theorem", "(x+a)^n=∑_(k=0)^n▒(n¦k) x^k a^(n-k)"),
+    ("Expansion of a Sum", "(1+x)^n=1+nx/1!+(n(n-1) x^2)/2!+⋯"),
+    (
+        "Fourier Series",
+        "f(x)=a_0+∑_(n=1)^∞▒(a_n cos⁡〖nπx/L〗+b_n sin⁡〖nπx/L〗)",
+    ),
+    ("Pythagorean Theorem", "a^2+b^2=c^2"),
+    ("Quadratic Formula", "x=(-b±√(b^2-4ac))/2a"),
+    ("Taylor Expansion", "e^x=1+x/1!+x^2/2!+x^3/3!+⋯,  -∞<x<∞"),
+    (
+        "Trig Identity 1",
+        "sin⁡α±sin⁡β=2 sin⁡〖1/2(α±β)〗 cos⁡〖1/2(α∓β)〗",
+    ),
+    (
+        "Trig Identity 2",
+        "cos⁡α+cos⁡β=2 cos⁡〖1/2(α+β)〗 cos⁡〖1/2(α-β)〗",
+    ),
 ];
 
 #[cfg(test)]

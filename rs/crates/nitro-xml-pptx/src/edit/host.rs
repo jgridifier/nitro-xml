@@ -385,6 +385,12 @@ pub struct EditableElement {
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sp_index: Option<usize>,
+    /// The equation this shape is (Insert > Equation, #1441): its text body is the equation, kept as linear text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equation: Option<super::equation::EquationSnap>,
+    /// The diagram this graphic frame is (SmartArt, #1442), when it is one this editor lays out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smartart: Option<super::smartart::SmartArtSnap>,
     /// The marker (`none`, `bullet` or `numbered`) a paragraph with no bullet of its own gets at list level 0..=8, from
     /// the shape's list style, the layout and master placeholder and the master text styles. The Bullets and Numbering
     /// buttons look a paragraph up here by its current level, so adding or deleting paragraphs cannot misalign it.
@@ -571,6 +577,8 @@ impl EditableElement {
             level_bullets: Vec::new(),
             level_bullet_info: Vec::new(),
             source_sp_index: None,
+            equation: None,
+            smartart: None,
             xml_share_of: None,
             clone_xml: false,
             clone_origin: None,
@@ -981,7 +989,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         .text
         .as_ref()
         .map(|_| shapes::stored_text_of(&text_segments));
-    EditableElement {
+    let mut out = EditableElement {
         id: el.id.clone(),
         type_: el.type_.clone(),
         x: el.x,
@@ -1042,6 +1050,20 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             .collect(),
         level_bullet_info: el.inherited_level_bullet_info.clone(),
         source_sp_index: None,
+        equation: el.equation.as_ref().filter(|q| q.lossless).map(|q| {
+            super::equation::EquationSnap {
+                linear: q.linear.clone(),
+                display: q.display,
+                dirty: false,
+            }
+        }),
+        smartart: (el.type_ == "smartArt")
+            .then(|| {
+                el.smartart_data_xml
+                    .as_deref()
+                    .and_then(super::smartart::read_data)
+            })
+            .flatten(),
         xml_share_of: None,
         clone_xml: false,
         clone_origin: None,
@@ -1072,7 +1094,9 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         image: None,
         new_chart: None,
         para_src: Vec::new(),
-    }
+    };
+    super::equation::show_as_linear(&mut out);
+    out
 }
 
 /// A loaded picture's `a:srcRect` crop as fractions, `None` when it has none.
@@ -1253,6 +1277,11 @@ impl PptxHost {
                 "{TEXT_BODY_MISSING}: shape {} cannot hold text",
                 el.id
             ));
+        }
+        // An equation's text is its linear form: typing in it changes the equation (#1441).
+        if let Some(q) = el.equation.as_mut() {
+            q.linear = text.to_owned();
+            q.dirty = true;
         }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());

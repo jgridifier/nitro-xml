@@ -209,6 +209,16 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                     return None;
                 }
             }
+            // An equation (#1441): the reader models it as one run; the writer copies it back as it was, or writes the
+            // run's OMML when it changed.
+            Node::Element(e) if crate::equation::is_equation_element(e) => {
+                slots.push(InlineSlot {
+                    element: Some(e.clone()),
+                    link_wrapper: None,
+                    opaque: true,
+                    group_len: 1,
+                });
+            }
             Node::Text(t) if !t.trim().is_empty() => return None,
             _ => {}
         }
@@ -252,6 +262,9 @@ pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, n)| {
             if let Node::Element(e) = n {
+                if crate::equation::is_equation_element(e) {
+                    return Some(i);
+                }
                 if e.ns.as_deref() == Some(ns::W)
                     && ((e.local == "r" && !crate::revisions::is_comment_reference_run(e))
                         || e.local == "hyperlink"

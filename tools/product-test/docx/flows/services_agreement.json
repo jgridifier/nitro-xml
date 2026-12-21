@@ -124,17 +124,8 @@
       "arg": "tablelayout.row-below"
     },
     {
-      "name": "click in the new row's first cell",
-      "caret": {
-        "table": 1,
-        "row": -2,
-        "col": 0
-      }
-    },
-    {
       "name": "type the new role",
-      "type": "Compliance Reviewer",
-      "slow": "typing in a table cell rebuilds the whole view"
+      "type": "Compliance Reviewer"
     }
   ]
 }

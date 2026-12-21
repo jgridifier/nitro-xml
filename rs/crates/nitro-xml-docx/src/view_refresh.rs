@@ -18,13 +18,13 @@ use serde_json::Value;
 
 use nitro_xml_opc::xml::{ns, parse_xml_str, Element, Node};
 
-use crate::body::parse_isolated_paragraph;
+use crate::body::{parse_isolated_paragraph, parse_isolated_table};
 use crate::breaks::has_special_break;
 use crate::edit::host::DocxHost;
 use crate::layout::review_markup::paragraph_refs;
 use crate::write::{
     new_paragraph_element_for_save, paragraph_element_for_save, reanchor_paragraph_comments,
-    roundtrip_body_block,
+    roundtrip_body_block, table_element_for_save,
 };
 
 /// `w:` element names a plain paragraph may contain.
@@ -126,6 +126,75 @@ pub fn element_is_plain(el: &Element, numbering_part_exists: bool) -> bool {
     is_plain(el, numbering_part_exists, false)
 }
 
+/// `w:` element names a plain table may hold besides those of its plain paragraphs. Floating
+/// tables (`tblpPr`), nested tables and anything else decline.
+const TABLE_NAMES: &[&str] = &[
+    "tbl",
+    "tblPr",
+    "tblStyle",
+    "tblW",
+    "tblInd",
+    "tblBorders",
+    "insideH",
+    "insideV",
+    "start",
+    "end",
+    "tblLayout",
+    "tblCellMar",
+    "tblLook",
+    "tblStyleRowBandSize",
+    "tblStyleColBandSize",
+    "tblCellSpacing",
+    "tblGrid",
+    "gridCol",
+    "tr",
+    "trPr",
+    "trHeight",
+    "tblHeader",
+    "cantSplit",
+    "tc",
+    "tcPr",
+    "tcW",
+    "gridSpan",
+    "vMerge",
+    "hMerge",
+    "tcBorders",
+    "tl2br",
+    "tr2bl",
+    "vAlign",
+    "noWrap",
+    "tcMar",
+    "hideMark",
+    "tcFitText",
+];
+
+/// A table whose every element is a table structure name from [`TABLE_NAMES`], a property name
+/// from [`PLAIN_NAMES`] or plain paragraph content ([`element_is_plain`]), with no table inside a
+/// cell: its parse is local to it.
+pub fn table_is_plain(el: &Element, numbering_part_exists: bool) -> bool {
+    fn walk(el: &Element, numbering_part_exists: bool, in_cell: bool) -> bool {
+        if el.ns.as_deref() != Some(ns::W) {
+            return false;
+        }
+        if el.local == "p" {
+            return element_is_plain(el, numbering_part_exists);
+        }
+        // Table and cell properties reuse paragraph property names (`jc`, `shd`, borders).
+        let name = el.local.as_str();
+        if !(TABLE_NAMES.contains(&name) || PLAIN_NAMES.contains(&name))
+            || (in_cell && name == "tbl")
+        {
+            return false;
+        }
+        let in_cell = in_cell || el.local == "tc";
+        el.children.iter().all(|c| match c {
+            Node::Element(e) => walk(e, numbering_part_exists, in_cell),
+            Node::Text(t) => t.trim().is_empty(),
+        })
+    }
+    el.local == "tbl" && walk(el, numbering_part_exists, false)
+}
+
 /// Comment markers: local to the paragraph only when every range starts, ends and has its
 /// reference inside it (see [`self_contained_comments`]).
 const COMMENT_MARKER_NAMES: &[&str] = &["commentRangeStart", "commentRangeEnd", "commentReference"];
@@ -182,6 +251,39 @@ pub fn self_contained_comments(el: &Element) -> Option<BTreeSet<String>> {
         .then(|| seen.into_keys().collect())
 }
 
+/// What a table's cell paragraphs need from the package's other parts: each paragraph's style and
+/// list. A table edit that keeps within these cannot make the saver add a style or a list definition.
+pub fn table_part_refs(table: &Value) -> BTreeSet<String> {
+    paragraph_refs(std::slice::from_ref(table))
+        .into_iter()
+        .flat_map(|p| {
+            [
+                p.get("style").map(|v| format!("s:{v}")),
+                p.get("numbering").map(|v| format!("n:{v}")),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Whether any cell paragraph of a table view block carries a comment or a field (its parse then
+/// depends on the rest of the document).
+pub fn table_has_context(table: &Value) -> bool {
+    paragraph_refs(std::slice::from_ref(table))
+        .into_iter()
+        .flat_map(|p| {
+            p.get("runs")
+                .and_then(|r| r.as_array())
+                .into_iter()
+                .flatten()
+        })
+        .any(|r| {
+            r.get("commentIds").is_some()
+                || r.get("field").is_some()
+                || r.get("fieldFlags").is_some()
+        })
+}
+
 /// The comment ids carried by the runs of a paragraph block.
 pub fn block_comment_ids(block: &Value) -> BTreeSet<String> {
     block
@@ -195,17 +297,18 @@ pub fn block_comment_ids(block: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// Per top-level block of `word/document.xml`: is it a plain paragraph (see [`element_is_plain`])?
-/// Tables are never plain. Indexed like the model's `blocks`.
+/// Per top-level block of `word/document.xml`: is it a plain paragraph (see [`element_is_plain`])
+/// or a plain table (see [`table_is_plain`])? Indexed like the model's `blocks`.
 pub fn plain_block_flags(xml: &str, numbering_part_exists: bool) -> Result<Vec<bool>, String> {
     let doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
     let body = find_body(&doc.root).ok_or("w:body not found")?;
     Ok(crate::body_blocks::blocks(body)
         .into_iter()
         .map(|e| {
-            e.local == "p"
+            (e.local == "p"
                 && (element_is_plain(e, numbering_part_exists)
-                    || is_plain_with_comments(e, numbering_part_exists))
+                    || is_plain_with_comments(e, numbering_part_exists)))
+                || table_is_plain(e, numbering_part_exists)
         })
         .collect())
 }
@@ -295,6 +398,41 @@ impl SourceBlocks {
     /// Whether `host` still has the open-time blocks this index was built from.
     pub fn matches(&self, host: &DocxHost) -> bool {
         host.base_blocks_ready && host.base_blocks.len() == self.base_len
+    }
+
+    /// The table block `view_id` as the view would show it after saving `host_block` (a table of
+    /// `host` that the file has). `None` when the table is not a plain one or a cell holds a comment
+    /// or a field.
+    pub fn view_table(
+        &self,
+        host: &DocxHost,
+        host_block: &Value,
+        view_id: &str,
+        numbering_part_exists: bool,
+    ) -> Result<Option<Value>, String> {
+        if host_block.get("type").and_then(|t| t.as_str()) != Some("table") {
+            return Ok(None);
+        }
+        let Some(id) = host_block.get("id").and_then(|v| v.as_str()) else {
+            return Ok(None);
+        };
+        if table_has_context(host_block) {
+            return Ok(None);
+        }
+        // Only tables from the file: a new one can add a table style to the package when saved.
+        let Some(&node) = self.node_by_id.get(id) else {
+            return Ok(None);
+        };
+        let base = self
+            .base_by_id
+            .get(id)
+            .and_then(|&i| host.base_blocks.get(i));
+        let element = table_element_for_save(host_block, Some(&self.nodes[node]), base)?;
+        if !table_is_plain(&element, numbering_part_exists) {
+            return Ok(None);
+        }
+        let saved = roundtrip_body_block(&element)?;
+        Ok(Some(parse_isolated_table(&saved, view_id)))
     }
 
     /// The paragraph block `view_id` as the view would show it after saving `host_block` (a

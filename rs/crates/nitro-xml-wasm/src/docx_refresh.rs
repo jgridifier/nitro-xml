@@ -14,8 +14,8 @@ use std::hash::{DefaultHasher, Hasher};
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::view_refresh::{
-    block_comment_ids, plain_block_flags, view_paragraph_comment_context,
-    view_paragraph_is_context_free, SourceBlocks,
+    block_comment_ids, plain_block_flags, table_has_context, table_part_refs,
+    view_paragraph_comment_context, view_paragraph_is_context_free, SourceBlocks,
 };
 use nitro_xml_docx::Relayout;
 use serde_json::Value;
@@ -286,22 +286,35 @@ impl DocxState {
             || sync.block_fps.len() != host.blocks.len()
             || !host.base_blocks_ready
             || !host.revision_ops.is_empty()
-            || host.comments_touched
         {
             return Ok(false);
         }
         // Edits that named their block (typing, deleting) say which fingerprints can have changed;
-        // anything else may have changed any state, so everything is checked.
+        // anything else may have changed any state, so everything is checked. Once a comment was
+        // added or edited the comment parts are rewritten on save, so the rest is checked on every
+        // edit: a key that changed the thread list rebuilds the view (and its comment pane).
         let hinted = host.take_view_dirty_blocks();
-        if hinted.is_none() && rest_fingerprint(host) != sync.rest_fp {
+        if (hinted.is_none() || host.comments_touched) && rest_fingerprint(host) != sync.rest_fp {
             return Ok(false);
         }
-        let candidates: Vec<usize> = hinted
+        // A table cell paragraph is named after the top-level blocks (`DocxHost::cell_path`): its
+        // edit changed the table that holds it.
+        let mut tops: BTreeSet<usize> = BTreeSet::new();
+        for i in hinted
             .clone()
-            .unwrap_or_else(|| (0..host.blocks.len()).collect());
-        if candidates.iter().any(|&i| i >= host.blocks.len()) {
-            return Ok(false);
+            .unwrap_or_else(|| (0..host.blocks.len()).collect())
+        {
+            let top = if i < host.blocks.len() {
+                i
+            } else {
+                match host.cell_path(i) {
+                    Some(path) => path.block,
+                    None => return Ok(false),
+                }
+            };
+            tops.insert(top);
         }
+        let candidates: Vec<usize> = tops.into_iter().collect();
         let candidate_fps: Vec<(usize, u64)> = candidates
             .iter()
             .map(|&i| (i, block_fingerprint(&host.blocks[i])))
@@ -360,6 +373,32 @@ impl DocxState {
             for &i in &dirty {
                 let old = &model.blocks[i];
                 let new = &host.blocks[i];
+                let is_table = |b: &Value| b.get("type").and_then(Value::as_str) == Some("table");
+                if is_table(old) || is_table(new) {
+                    // A table from the file, typed in or reshaped: re-parse it alone when it needs no
+                    // style or list the package lacks and no cell depends on the rest of the document.
+                    if !plain[i]
+                        || !is_table(old)
+                        || !is_table(new)
+                        || table_has_context(old)
+                        || !table_part_refs(new).is_subset(&table_part_refs(old))
+                    {
+                        return Ok(false);
+                    }
+                    let Some(view_id) = old.get("id").and_then(|v| v.as_str()) else {
+                        return Ok(false);
+                    };
+                    match source.view_table(host, new, view_id, numbering_part_exists)? {
+                        // Whether a table's rows and columns can be edited feeds a document warning.
+                        Some(block)
+                            if block.get("structureEditable") == old.get("structureEditable") =>
+                        {
+                            patches.push((i, block))
+                        }
+                        _ => return Ok(false),
+                    }
+                    continue;
+                }
                 // Paragraph properties (style, list, ...) can add definitions to `word/styles.xml` and
                 // `word/numbering.xml` on save: only the runs may differ.
                 // Comments in the paragraph are fine when the edit kept the same ones (the source
@@ -466,6 +505,9 @@ mod tests {
         Chrome(&'static str),
         Caret(usize, usize),
         Replace(&'static str, &'static str),
+        /// A comment `add` on the first characters of top-level block `n`, or a `reply` / `resolve`
+        /// on the first thread.
+        Comment(&'static str, usize),
     }
 
     const LETTERS: &[&str] = &["a", "b", "e", "t", " ", "Q", "7", "é", "-"];
@@ -505,11 +547,24 @@ mod tests {
             }),
             68..=79 => Op::Caret(rng.below(paragraphs.max(1)), rng.below(12)),
             80..=95 => Op::Chrome(CHROME[rng.below(CHROME.len())]),
-            _ => Op::Replace(
+            96..=97 => Op::Replace(
                 ["the", "a", "e"][rng.below(3)],
                 ["X", "", "yy"][rng.below(3)],
             ),
+            _ => Op::Comment(
+                ["add", "reply", "resolve"][rng.below(3)],
+                rng.below(paragraphs.max(1)),
+            ),
         }
+    }
+
+    /// Places a caret can go: the top-level blocks, then every table cell paragraph (addressed after
+    /// them, as `DocxHost::cell_path` numbers them).
+    fn caret_targets(host: &DocxHost) -> usize {
+        let cells = (0..)
+            .take_while(|k| host.cell_path(host.blocks.len() + k).is_some())
+            .count();
+        host.blocks.len() + cells
     }
 
     /// Apply `op`; true when the key or command changed the view (the handle refreshes then).
@@ -521,14 +576,47 @@ mod tests {
             }),
             Op::Chrome(id) => state.dispatch_chrome(id).map(|_| true),
             Op::Caret(bi, off) => {
+                // Top-level blocks, then every table cell paragraph (addressed after them).
                 let n = state
                     .edit
                     .as_ref()
-                    .map_or(0, |e| e.session.host.blocks.len());
+                    .map_or(0, |e| caret_targets(&e.session.host));
                 if n > 0 {
                     state.set_caret(bi % n, *off);
                 }
                 Ok(false)
+            }
+            Op::Comment(kind, n) => {
+                let host = &state.edit.as_ref().ok_or("no edit")?.session.host;
+                let arg = match *kind {
+                    "add" => {
+                        let Some(block) = host.blocks.get(n % host.blocks.len().max(1)) else {
+                            return Ok(false);
+                        };
+                        let (Some(id), Some("paragraph")) = (
+                            block.get("id").and_then(Value::as_str),
+                            block.get("type").and_then(Value::as_str),
+                        ) else {
+                            return Ok(false);
+                        };
+                        json!({ "op": "add", "author": "Ada", "text": "note",
+                            "range": { "start": { "paragraph": id, "offset": 0 },
+                                       "end": { "paragraph": id, "offset": 1 } } })
+                    }
+                    kind => {
+                        let Some(id) = host
+                            .comments
+                            .as_deref()
+                            .and_then(|c| c.first())
+                            .and_then(|c| c.get("id"))
+                            .and_then(Value::as_str)
+                        else {
+                            return Ok(false);
+                        };
+                        json!({ "op": kind, "author": "Ada", "id": id, "text": "ok" })
+                    }
+                };
+                Ok(state.comment_op(&arg.to_string()).is_ok())
             }
             Op::Replace(find, with) => {
                 let edit = state.edit.as_mut().ok_or("no edit")?;
@@ -559,7 +647,7 @@ mod tests {
             let paragraphs = full
                 .edit
                 .as_ref()
-                .map_or(1, |e| e.session.host.blocks.len());
+                .map_or(1, |e| caret_targets(&e.session.host));
             let op = random_op(&mut rng, paragraphs);
             let (a, b) = (apply(&mut inc, &op), apply(&mut full, &op));
             assert_eq!(
@@ -694,6 +782,111 @@ mod tests {
             !ids(&inc).is_empty(),
             "the comment still covers the paragraph"
         );
+    }
+
+    #[test]
+    fn typing_after_adding_a_comment_refreshes_incrementally() {
+        // Catches: once a comment was added, every key anywhere in the document rebuilding the whole
+        // view (40 ms a key on 3 pages, far more on long contracts), or the quick path missing a
+        // key's change to the comment threads.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let (Some(mut inc), Some(mut full)) = (open_edit(&bytes), open_edit(&bytes)) else {
+            panic!("open");
+        };
+        let host = &inc.edit.as_ref().unwrap().session.host;
+        let n = host.blocks.len();
+        let para = (0..n)
+            .find(|&i| {
+                host.blocks[i].get("type").and_then(Value::as_str) == Some("paragraph")
+                    && block_comment_ids(&host.blocks[i]).is_empty()
+            })
+            .expect("a plain paragraph");
+        let cell = n + 1;
+        let mut quick = 0;
+        for (k, op) in [
+            Op::Comment("add", para),
+            Op::Comment("reply", 0),
+            Op::Caret(para + 1, 2),
+            Op::Key("x"),
+            Op::Key("Backspace"),
+            Op::Caret(cell, 0),
+            Op::Key("y"),
+            Op::Key("z"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (a, b) = (apply(&mut inc, op), apply(&mut full, op));
+            assert_eq!(a, b);
+            if a != Ok(true) {
+                continue;
+            }
+            if inc.refresh_view_reporting(&bytes) == Ok(true) {
+                quick += 1;
+            }
+            full.refresh_view_full(&bytes).expect("full");
+            assert_eq!(
+                inc.view_dump()["model"],
+                full.view_dump()["model"],
+                "step {k} {op:?}"
+            );
+        }
+        assert_eq!(
+            quick, 4,
+            "every key after the comment refreshes incrementally"
+        );
+    }
+
+    #[test]
+    fn typing_in_a_table_cell_refreshes_incrementally() {
+        // Catches: every key in a table cell rebuilding the whole view (0.48 s a key on a 300-page
+        // contract), or the quick path re-parsing the table differently from the saved file.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let (Some(mut inc), Some(mut full)) = (open_edit(&bytes), open_edit(&bytes)) else {
+            panic!("open");
+        };
+        let n = inc.edit.as_ref().unwrap().session.host.blocks.len();
+        // The second cell paragraph of the first table (a defined term's meaning).
+        let cell = n + 1;
+        assert!(inc
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .cell_path(cell)
+            .is_some());
+        let mut quick = 0;
+        for (k, op) in [
+            Op::Caret(cell, 4),
+            Op::Key("x"),
+            Op::Key("y"),
+            Op::Key("Backspace"),
+            Op::Key("z"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (a, b) = (apply(&mut inc, op), apply(&mut full, op));
+            assert_eq!(a, b);
+            if a != Ok(true) {
+                continue;
+            }
+            if inc.refresh_view_reporting(&bytes) == Ok(true) {
+                quick += 1;
+            }
+            full.refresh_view_full(&bytes).expect("full");
+            assert_eq!(
+                inc.view_dump()["model"],
+                full.view_dump()["model"],
+                "step {k} {op:?}"
+            );
+        }
+        assert!(quick >= 3, "only {quick} of 4 keys refreshed incrementally");
     }
 
     #[test]

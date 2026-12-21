@@ -796,6 +796,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), t, ch()), fail));
+      if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), t, o.el), fail));
       if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), t, o.el), fail));
       if (it.dlg === "symbol") return void (group(null), import("./symbol-dialog.js").then((d) => d.openSymbolDialog(root, o.el, t, fail), fail));
       if (it.dlg === "icons") return void (group(null), import("./icon-dialog.js").then((d) => d.openIconDialog(root, o.el, t, fail), fail));

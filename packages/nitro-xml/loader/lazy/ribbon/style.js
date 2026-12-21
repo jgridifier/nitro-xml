@@ -346,6 +346,13 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .eq-row .sym{width:30px;height:30px;aspect-ratio:auto;padding:0;font-size:1rem}
 .eq-st{font:inherit;font-size:var(--t-sm);padding:3px 8px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;cursor:pointer}
 .eq-st:hover,.eq-row .sym:hover{border-color:var(--acc)}
+.sa-b{width:min(760px,96vw)}
+.sa-gal{display:flex;flex-wrap:wrap;gap:4px}
+.sa-lay{font:inherit;font-size:var(--t-sm);padding:4px 10px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;cursor:pointer}
+.sa-lay[aria-checked=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+.sa-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:10px;align-items:start}
+.cfd .sa-main textarea{width:100%;box-sizing:border-box;font:inherit;padding:6px;border:1px solid var(--bd);border-radius:var(--r);background:var(--nx-surface-1,var(--bg));color:inherit;resize:vertical;tab-size:2}
+.sa-prev{aspect-ratio:36/22;border:1px dashed var(--bd);border-radius:var(--r);overflow:hidden}
 .eq-tip{margin:0;font-size:var(--t-xs);color:var(--mut)}
 .ap-fx{font-size:var(--t-xs);color:var(--mut,#667)}
 .ap-start{flex:none;max-width:96px;font:inherit;font-size:var(--t-xs);padding:1px 2px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);color:inherit}

@@ -3208,6 +3208,13 @@ fn new_shape_xml(
         let rel = pic_rels.get(&el.id).map(String::as_str).unwrap_or("");
         return Ok(new_chart_frame(el, id, rel));
     }
+    if el.type_ == "smartArt" && el.smartart.is_some() {
+        let rels = pic_rels
+            .get(&super::pictures::smartart_rel_key(&el.id))
+            .map(String::as_str)
+            .unwrap_or("");
+        return Ok(new_diagram_frame(el, id, rels));
+    }
     let emu = EMU_PER_PIXEL as f64;
     let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
     let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
@@ -3495,6 +3502,34 @@ fn new_chart_frame(el: &EditableElement, id: i64, rel: &str) -> Element {
             set_attr(data, "uri", crate::edit::chart::CHART_URI);
             data.children.clear();
             data.children.push(Node::Element(chart));
+        }
+    }
+    frame
+}
+
+/// A new SmartArt's graphic frame (#1442): `dgm:relIds` naming its data, layout, style and colour parts by the
+/// space-separated relationship ids `rels` (`dm lo qs cs`).
+fn new_diagram_frame(el: &EditableElement, id: i64, rels: &str) -> Element {
+    const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+    let mut frame = new_table_frame(el, id);
+    if let Some(Node::Element(nv)) = frame.children.first_mut() {
+        if let Some(Node::Element(c_nv_pr)) = nv.children.first_mut() {
+            set_attr(c_nv_pr, "name", el.name.as_deref().unwrap_or("Diagram"));
+        }
+    }
+    let mut rel_ids = elem(DGM, "relIds");
+    for (local, value) in ["dm", "lo", "qs", "cs"].into_iter().zip(rels.split(' ')) {
+        rel_ids.attrs.push(Attr {
+            ns: Some(ns::R.into()),
+            local: local.to_owned(),
+            value: value.to_owned(),
+        });
+    }
+    if let Some(Node::Element(graphic)) = frame.children.last_mut() {
+        if let Some(Node::Element(data)) = graphic.children.first_mut() {
+            set_attr(data, "uri", DGM);
+            data.children.clear();
+            data.children.push(Node::Element(rel_ids));
         }
     }
     frame

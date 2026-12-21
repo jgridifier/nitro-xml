@@ -14,6 +14,7 @@ mod pictures;
 mod prepass;
 mod show_setup_xml;
 pub(crate) mod slide_xml;
+mod smartart_xml;
 pub use prepass::prepared_package;
 pub use slide_xml::link_rel_id;
 mod structure;
@@ -256,6 +257,10 @@ fn save_slides(
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);
+            // SmartArt from the file whose outline, layout or frame changed (#1442).
+            for (part, bytes) in smartart_xml::rewrites(slide, src, rels_out, &mut pkg)? {
+                writer.replace(&part, bytes);
+            }
             attach_pictures(&mut writer, &slide.path, rels_out, planned)?;
             if layout_rels.contains_key(&slide.path) && planned.is_empty() {
                 writer.add_text(
@@ -292,10 +297,12 @@ fn save_slides(
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
     if slide.layout_target.is_some()
-        || slide
-            .elements
-            .iter()
-            .any(|el| el.image.is_some() || el.new_chart.is_some())
+        || slide.elements.iter().any(|el| {
+            el.image.is_some()
+                || el.new_chart.is_some()
+                || el.smartart.as_ref().is_some_and(|s| s.dirty)
+                || (el.smartart.is_some() && el.geometry_dirty)
+        })
     {
         return false;
     }

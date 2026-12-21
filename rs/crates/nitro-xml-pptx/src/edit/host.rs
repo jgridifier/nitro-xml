@@ -388,6 +388,9 @@ pub struct EditableElement {
     /// The equation this shape is (Insert > Equation, #1441): its text body is the equation, kept as linear text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equation: Option<super::equation::EquationSnap>,
+    /// The diagram this graphic frame is (SmartArt, #1442), when it is one this editor lays out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smartart: Option<super::smartart::SmartArtSnap>,
     /// The marker (`none`, `bullet` or `numbered`) a paragraph with no bullet of its own gets at list level 0..=8, from
     /// the shape's list style, the layout and master placeholder and the master text styles. The Bullets and Numbering
     /// buttons look a paragraph up here by its current level, so adding or deleting paragraphs cannot misalign it.
@@ -575,6 +578,7 @@ impl EditableElement {
             level_bullet_info: Vec::new(),
             source_sp_index: None,
             equation: None,
+            smartart: None,
             xml_share_of: None,
             clone_xml: false,
             clone_origin: None,
@@ -1053,6 +1057,13 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
                 dirty: false,
             }
         }),
+        smartart: (el.type_ == "smartArt")
+            .then(|| {
+                el.smartart_data_xml
+                    .as_deref()
+                    .and_then(super::smartart::read_data)
+            })
+            .flatten(),
         xml_share_of: None,
         clone_xml: false,
         clone_origin: None,

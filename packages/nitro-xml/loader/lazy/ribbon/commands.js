@@ -1769,7 +1769,13 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Illustrations",
-                big: [shapesMenu("Shapes"), { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" }, chartMenu],
+                big: [
+                  shapesMenu("Shapes"),
+                  { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" },
+                  // Insert > SmartArt (#1442, ribbon/smartart-dialog.js): a layout and an outline, or the selected diagram's.
+                  { c: "insert.smartart", i: "smartart", l: "SmartArt", t: "SmartArt: a list, process, cycle, org chart or Venn diagram from an outline, or edit the selected one", dlg: "smartart" },
+                  chartMenu,
+                ],
               },
               {
                 g: "Links",

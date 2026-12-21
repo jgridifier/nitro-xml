@@ -944,6 +944,25 @@ impl Handle {
                 );
             return Ok(out.to_string());
         }
+        // The selected diagram and the six layouts, for Insert > SmartArt and the Text Pane (#1442).
+        if op == "pptx-smartart" {
+            let out = self
+                .pptx
+                .as_ref()
+                .map(|p| p.smartart_json())
+                .unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "selected": null, "layouts": [] }),
+                );
+            return Ok(out.to_string());
+        }
+        // A diagram laid out and drawn as SVG, for the SmartArt dialog's preview as the user types (#1442).
+        if op == "smartart-preview" {
+            return Ok(self
+                .pptx
+                .as_mut()
+                .map(|p| p.smartart_preview(arg))
+                .unwrap_or_default());
+        }
         // Linear text built up as MathML, for the equation editor's preview as the user types (#1441).
         if op == "math-preview" {
             let expr = nitro_xml_render::math::parse_linear(arg);

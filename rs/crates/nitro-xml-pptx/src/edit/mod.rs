@@ -25,6 +25,7 @@ pub mod shapes;
 pub mod show_setup;
 pub mod slide_size;
 pub mod slides;
+pub mod smartart;
 pub mod table;
 pub mod text;
 pub mod theme_variant;

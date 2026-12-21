@@ -954,6 +954,8 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "animations.remove",
     "animations.reorder",
     "equation.edit",
+    "smartart.text",
+    "smartart.layout",
 ];
 
 /// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
@@ -1560,6 +1562,13 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.equation", "Equation", None, true),
     // The selected equation becomes `linear`, as one undo step.
     pptx_cmd!("equation.edit", "Edit Equation", None, true),
+    // Insert > SmartArt (#1442): `layout` (Basic Block List, Vertical Block List, Basic Process, Basic Cycle,
+    // Organization Chart, Basic Venn) and `text`, the outline a line an item with a tab per level (or `items`).
+    pptx_cmd!("insert.smartart", "SmartArt", None, true),
+    // The Text Pane: the selected diagram's outline becomes `text` (or `items`).
+    pptx_cmd!("smartart.text", "Text Pane", None, true),
+    // SmartArt Design > Layouts: the selected diagram takes `value`'s layout, keeping its text.
+    pptx_cmd!("smartart.layout", "Change Layout", None, true),
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("format.gradient", "Gradient Fill", None, true),
@@ -2805,6 +2814,9 @@ impl PptxCommandSurface {
                 Ok(())
             }
             "insert.equation" | "equation.edit" => dispatch_equation(id, args, selection, session),
+            "insert.smartart" | "smartart.text" | "smartart.layout" => {
+                dispatch_smartart(id, args, selection, session)
+            }
             "insert.wordart" => {
                 let name = match args.get("style").or_else(|| args.get("value")) {
                     None | Some(Value::Null) => {
@@ -7191,6 +7203,140 @@ fn dispatch_equation(
     )?;
     selection.select(std::iter::once(new_id));
     Ok(())
+}
+
+/// Insert > SmartArt, the Text Pane and Change Layout (#1442). `layout` (or `value` for `smartart.layout`) names one of
+/// the six layouts; `text` is the outline (a line an item, a tab per level), or `items` a list of `{text, level}`.
+/// Insert without text starts from the layout's own placeholder text, centred on the slide (or at `x`, `y`, `width`,
+/// `height`), and selects it. Refused with `smartart_layout`, `smartart_too_many` (over 60 items), `smartart_empty`
+/// or `smartart_not_selected` (the selection is not one diagram this editor lays out).
+fn dispatch_smartart(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::smartart::{parse_outline, SmartItem, SmartLayout, MAX_ITEMS, MAX_LEVEL};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let layout_arg = if id == "smartart.layout" {
+        args.get("value").or_else(|| args.get("layout"))
+    } else {
+        args.get("layout")
+    };
+    let layout = match layout_arg.and_then(Value::as_str) {
+        None => None,
+        Some(name) => Some(SmartLayout::parse(name).ok_or_else(|| {
+            refuse(
+                "smartart_layout",
+                format!(
+                    "{id}: `layout` is one of {}",
+                    SmartLayout::ALL
+                        .iter()
+                        .map(|l| l.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })?),
+    };
+    let items: Option<Vec<SmartItem>> = if let Some(text) = args.get("text").and_then(Value::as_str)
+    {
+        Some(parse_outline(text))
+    } else if let Some(list) = args.get("items").and_then(Value::as_array) {
+        let mut out: Vec<SmartItem> = Vec::new();
+        for v in list {
+            let (text, level) = match v {
+                Value::String(t) => (t.clone(), 0),
+                other => (
+                    other
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    other
+                        .get("level")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .min(u64::from(MAX_LEVEL)) as u8,
+                ),
+            };
+            let cap = out.last().map_or(0, |p| p.level + 1);
+            out.push(SmartItem {
+                text,
+                level: level.min(cap),
+            });
+        }
+        Some(out)
+    } else {
+        None
+    };
+    if let Some(items) = &items {
+        if items.is_empty() {
+            return Err(refuse(
+                "smartart_empty",
+                format!("{id}: give at least one item"),
+            ));
+        }
+        if items.len() > MAX_ITEMS {
+            return Err(refuse(
+                "smartart_too_many",
+                format!("{id}: a diagram takes at most {MAX_ITEMS} items"),
+            ));
+        }
+    }
+    let slide = selection.slide_index;
+    let other = |e: String| EditError::Other { message: e };
+    if id == "insert.smartart" {
+        let layout = layout.unwrap_or(SmartLayout::BlockList);
+        let items = items.unwrap_or_else(|| layout.starter());
+        let (sw, sh) = session.host.slide_px;
+        let (w, h) = ((sw * 0.75).round(), (sh * 0.7).round());
+        let (x, y, w, h) = placement(args, ((sw - w) / 2.0, (sh - h) / 2.0, w, h));
+        let new_id = unused_id(session, slide, "smartart");
+        session.run(
+            id,
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| {
+                host.insert_smartart(slide, &new_id, layout, items.clone(), (x, y, w, h))
+                    .map_err(other)
+            },
+        )?;
+        selection.select(std::iter::once(new_id));
+        return Ok(());
+    }
+    let target = match selection.element_ids.as_slice() {
+        [one] if session.host.smartart_of(slide, one).is_some() => one.clone(),
+        _ => {
+            return Err(refuse(
+                "smartart_not_selected",
+                format!("{id}: select one SmartArt diagram in a layout this editor lays out"),
+            ))
+        }
+    };
+    if id == "smartart.layout" && layout.is_none() {
+        return Err(refuse(
+            "smartart_layout",
+            format!("{id}: give the layout as `value`"),
+        ));
+    }
+    if id == "smartart.text" && items.is_none() {
+        return Err(refuse(
+            "smartart_empty",
+            format!("{id}: give the outline as `text`"),
+        ));
+    }
+    session
+        .run(
+            id,
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| {
+                host.set_smartart(slide, &target, items.clone(), layout)
+                    .map_err(other)
+            },
+        )
+        .map(|_| ())
 }
 
 fn placement(args: &Value, default: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {

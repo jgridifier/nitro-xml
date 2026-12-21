@@ -232,6 +232,8 @@ describe("Office ribbon manifests", () => {
       "home.hide-slide",
       // Insert > Equation (#1441): the editor sends insert.equation / equation.edit with the typed equation.
       "insert.equation",
+      // Insert > SmartArt (#1442): the gallery sends insert.smartart / smartart.text with the layout and outline.
+      "insert.smartart",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected pptx command ${id}`);
     for (const id of [

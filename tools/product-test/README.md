@@ -68,6 +68,6 @@ The Rust drivers do the work and time it:
 ## Known gaps (Dec 2026)
 
 - PowerPoint: Change Chart Type works only on charts inserted in the session; Format > Size does not resize a group.
-- Word: typing in a paragraph that holds a comment anchor or a picture, in a table cell, and Enter rebuild the whole
-  view (about 30 ms a key on 3 pages, 0.3 to 0.5 s on 300 pages, native); Replace has no dialog in Word; Insert Row
-  Below leaves the caret at the start of the old cell, so typing goes there.
+- Word: typing in a paragraph that holds a picture, in a table cell, and Enter rebuild the whole view (about 30 ms a
+  key on 3 pages, 0.3 s on 300 pages, native) (#1456); Replace has no dialog in Word (#1457); Insert Row Below
+  leaves the caret at the start of the old cell, so typing goes there (#1458).

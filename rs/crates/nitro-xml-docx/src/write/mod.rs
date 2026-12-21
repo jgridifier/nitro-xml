@@ -44,6 +44,41 @@ pub(crate) fn paragraph_element_for_save(
     paragraph::write_paragraph(block, original, base)
 }
 
+/// `element` (a saved paragraph whose model is `block`) with the markers of the comments `ids` rebuilt
+/// from the model, as the saver rebuilds them around a changed paragraph. Only for comments whose
+/// ranges and references all sit in this one paragraph, and comments the session has not edited.
+pub(crate) fn reanchor_paragraph_comments(
+    element: &nitro_xml_opc::xml::Element,
+    block: &serde_json::Value,
+    ids: &std::collections::HashSet<String>,
+) -> Result<nitro_xml_opc::xml::Element, String> {
+    use nitro_xml_opc::xml::{ns, Element, Node};
+    let wrap = |local: &str, child: Element| Element {
+        ns: Some(std::sync::Arc::from(ns::W)),
+        local: local.to_owned(),
+        attrs: Vec::new(),
+        children: vec![Node::Element(child)],
+    };
+    let mut root = wrap("document", wrap("body", element.clone()));
+    comment_anchors::reanchor_blocks(
+        &mut root,
+        std::slice::from_ref(block),
+        ids,
+        &std::collections::HashSet::new(),
+        &|id| id.to_owned(),
+    )?;
+    let Some(Node::Element(mut body)) = root.children.pop() else {
+        return Err("w:body lost".into());
+    };
+    std::mem::take(&mut body.children)
+        .into_iter()
+        .find_map(|n| match n {
+            Node::Element(e) => Some(e),
+            Node::Text(_) => None,
+        })
+        .ok_or_else(|| "paragraph lost".to_string())
+}
+
 /// A paragraph the file never had, written as the saver writes a new block.
 pub(crate) fn new_paragraph_element_for_save(
     block: &serde_json::Value,
@@ -235,17 +270,20 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
     else {
         return true; // a new paragraph is written from the model
     };
-    let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(&host.source_document_xml) else {
-        return true;
-    };
-    let Some(body) = body(&doc.root) else {
-        return true;
-    };
-    let node = crate::body_blocks::blocks(body).into_iter().nth(base_at);
-    match node {
-        Some(n) if n.local == "p" => inline::collect_inline_slots(n).is_some(),
-        _ => true,
-    }
+    let source = &host.source_document_xml;
+    let flags = host.rewritable.get_or_build(source, || {
+        let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(source) else {
+            return Vec::new();
+        };
+        let Some(body) = body(&doc.root) else {
+            return Vec::new();
+        };
+        crate::body_blocks::blocks(body)
+            .into_iter()
+            .map(|n| n.local != "p" || inline::collect_inline_slots(n).is_some())
+            .collect()
+    });
+    flags.get(base_at).copied().unwrap_or(true)
 }
 
 /// Can the writer change this table's rows and columns without losing content? Looks at the

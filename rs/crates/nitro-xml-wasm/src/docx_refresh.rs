@@ -14,7 +14,8 @@ use std::hash::{DefaultHasher, Hasher};
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::view_refresh::{
-    plain_block_flags, view_paragraph_is_context_free, SourceBlocks,
+    block_comment_ids, plain_block_flags, view_paragraph_comment_context,
+    view_paragraph_is_context_free, SourceBlocks,
 };
 use nitro_xml_docx::Relayout;
 use serde_json::Value;
@@ -361,7 +362,11 @@ impl DocxState {
                 let new = &host.blocks[i];
                 // Paragraph properties (style, list, ...) can add definitions to `word/styles.xml` and
                 // `word/numbering.xml` on save: only the runs may differ.
-                if !plain[i] || !view_paragraph_is_context_free(old) || !same_but_runs(old, new) {
+                // Comments in the paragraph are fine when the edit kept the same ones (the source
+                // check proves each lies wholly inside it).
+                let context_free = view_paragraph_comment_context(old)
+                    .is_some_and(|ids| ids == block_comment_ids(new));
+                if !plain[i] || !context_free || !same_but_runs(old, new) {
                     return Ok(false);
                 }
                 let Some(view_id) = old.get("id").and_then(|v| v.as_str()) else {
@@ -628,6 +633,67 @@ mod tests {
             }
         }
         (incremental, refreshes)
+    }
+
+    #[test]
+    fn typing_in_a_commented_paragraph_refreshes_incrementally() {
+        // Catches: every key in a paragraph that holds a comment rebuilding the whole view (0.45 s a
+        // key on a 300-page contract), or the quick path dropping or moving the comment's range.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let (Some(mut inc), Some(mut full)) = (open_edit(&bytes), open_edit(&bytes)) else {
+            panic!("open");
+        };
+        let commented = inc
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks
+            .iter()
+            .position(|b| {
+                b["runs"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|x| x.get("commentIds").is_some()))
+            });
+        let bi = commented.expect("the agreement has a commented paragraph");
+        // The first key rebuilds in full (the view is not yet one the host rewrote); the rest must not.
+        let mut quick = 0;
+        for (k, op) in [
+            Op::Caret(bi, 40),
+            Op::Key("x"),
+            Op::Key("y"),
+            Op::Key("Backspace"),
+            Op::Key("z"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (a, b) = (apply(&mut inc, op), apply(&mut full, op));
+            assert_eq!(a, b);
+            if a != Ok(true) {
+                continue;
+            }
+            if inc.refresh_view_reporting(&bytes) == Ok(true) {
+                quick += 1;
+            }
+            full.refresh_view_full(&bytes).expect("full");
+            assert_eq!(
+                inc.view_dump()["model"],
+                full.view_dump()["model"],
+                "step {k} {op:?}"
+            );
+        }
+        assert!(quick >= 3, "only {quick} of 4 keys refreshed incrementally");
+        let ids = |s: &DocxState| {
+            nitro_xml_docx::view_refresh::block_comment_ids(&s.session.model.blocks[bi])
+        };
+        assert!(
+            !ids(&inc).is_empty(),
+            "the comment still covers the paragraph"
+        );
     }
 
     #[test]

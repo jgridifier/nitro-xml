@@ -21,19 +21,16 @@
     },
     {
       "name": "type a carve-out sentence",
-      "type": " For breaches of Section 3, the cap is two times (2x) the Fees.",
-      "slow": "typing in a paragraph with a comment anchor rebuilds the whole view"
+      "type": " For breaches of Section 3, the cap is two times (2x) the Fees."
     },
     {
       "name": "fix a typo with Backspace",
       "key": "Backspace",
-      "repeat": 6,
-      "slow": "same paragraph as the comment anchor"
+      "repeat": 6
     },
     {
       "name": "retype the end",
-      "type": "Fees.",
-      "slow": "same paragraph as the comment anchor"
+      "type": "Fees."
     },
     {
       "name": "select 'thirty (30)' in the payment clause",

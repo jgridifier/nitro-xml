@@ -220,6 +220,17 @@ pub fn reanchor(
     deleted: &HashSet<String>,
     xml_id: &dyn Fn(&str) -> String,
 ) -> Result<(), String> {
+    reanchor_blocks(root, &host.blocks, refresh, deleted, xml_id)
+}
+
+/// [`reanchor`] for the body blocks `blocks` (the model of exactly the blocks under `root`'s body).
+pub(crate) fn reanchor_blocks(
+    root: &mut Element,
+    blocks: &[Value],
+    refresh: &HashSet<String>,
+    deleted: &HashSet<String>,
+    xml_id: &dyn Fn(&str) -> String,
+) -> Result<(), String> {
     if refresh.is_empty() && deleted.is_empty() {
         return Ok(());
     }
@@ -230,7 +241,7 @@ pub fn reanchor(
     strip(body, &strip_ids, &mut refs);
 
     // First and last carrying run of each refreshed id: (paragraph ordinal, run ordinal).
-    let paras = paragraph_refs(&host.blocks);
+    let paras = paragraph_refs(blocks);
     let mut span: BTreeMap<String, (RunAt, RunAt)> = BTreeMap::new();
     for (pi, p) in paras.iter().enumerate() {
         for (ri, run) in p
@@ -250,7 +261,7 @@ pub fn reanchor(
     if span.is_empty() {
         return Ok(());
     }
-    let paths = paragraph_paths(body, &host.blocks)?;
+    let paths = paragraph_paths(body, blocks)?;
     // (position among the paragraph's children, 0 = end / 1 = start, id order, node)
     let mut inserts: HashMap<usize, Vec<Insert>> = HashMap::new();
     let order = |id: &str| xml_id(id).parse::<u64>().unwrap_or(u64::MAX);

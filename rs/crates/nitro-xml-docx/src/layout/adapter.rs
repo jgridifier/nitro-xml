@@ -1057,25 +1057,13 @@ fn flatten_paragraphs(blocks: &[Value]) -> Vec<&Value> {
     out
 }
 
-/// Namespaces the run's saved OMML uses (written with these prefixes and no declarations).
-const OMML_WRAP_OPEN: &str = concat!(
-    r#"<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
-    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
-    r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" "#,
-    r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#
-);
-
 /// An equation run (`{ omml, display }`) laid out built up at `font_px`, as an object on the line; `None` when the
 /// OMML holds nothing to draw.
 fn equation_object(equation: &Value, font_px: f64) -> Option<super::input::LayoutObject> {
     use nitro_xml_render::math::{from_omml, to_linear, to_svg, typeset};
     let omml = equation.get("omml").and_then(|v| v.as_str())?;
-    let doc = nitro_xml_opc::xml::parse_xml_str(&format!("{OMML_WRAP_OPEN}{omml}</w:r>")).ok()?;
-    let el = doc.root.children.iter().find_map(|n| match n {
-        nitro_xml_opc::xml::Node::Element(e) => Some(e),
-        _ => None,
-    })?;
-    let read = from_omml(el);
+    let el = crate::equation::omml_element(omml)?;
+    let read = from_omml(&el);
     if read.expr.is_empty() {
         return None;
     }

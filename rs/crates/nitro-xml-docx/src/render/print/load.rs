@@ -942,7 +942,9 @@ mod incremental_layout_tests {
         session.paint(&mut buf, &mut intern, 1.0, Some(0), PrintNow::default());
         let strings: Vec<&String> = intern.map.keys().collect();
         assert!(
-            strings.iter().any(|s| s.starts_with("<svg") && s.contains(">E</text>")),
+            strings
+                .iter()
+                .any(|s| s.starts_with("<svg") && s.contains(">E</text>")),
             "an SVG equation: {strings:?}"
         );
         assert!(strings.iter().any(|s| s.as_str() == "dve-print-equation"));

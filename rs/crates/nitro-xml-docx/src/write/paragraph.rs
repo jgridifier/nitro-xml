@@ -46,6 +46,45 @@ pub(super) fn stamp_para_id(out: &mut Element, paragraph: &Value) {
     );
 }
 
+/// Keys of a model run that say what it holds, not how it looks.
+const ATOM_CONTENT_KEYS: &[&str] = &[
+    "text",
+    "image",
+    "break",
+    "field",
+    "fieldChar",
+    "fieldCode",
+    "fieldFlags",
+    "noteReference",
+    "equation",
+    "revision",
+    "formatRevision",
+    "commentIds",
+    "link",
+];
+
+/// The same picture, chart, field or note reference, whatever character formatting an edit put on
+/// it (Bold with the caret beside a picture): it goes back as it was rather than refusing the whole
+/// paragraph, which left the document unable to refresh or save. Character formatting on such a run
+/// changes nothing on the page.
+fn same_atom(was: &Value, now: &Value) -> bool {
+    let is_atom = |r: &Value| {
+        [
+            "image",
+            "fieldChar",
+            "fieldCode",
+            "noteReference",
+            "equation",
+        ]
+        .iter()
+        .any(|k| r.get(*k).is_some_and(|v| !v.is_null()))
+    };
+    if !is_atom(was) || !is_atom(now) {
+        return false;
+    }
+    ATOM_CONTENT_KEYS.iter().all(|k| was.get(*k) == now.get(*k))
+}
+
 fn write_paragraph_content(
     paragraph: &Value,
     node: &Element,
@@ -120,10 +159,13 @@ fn write_paragraph_content(
             // A wrapper (content control, smart tag) goes back whole only when every run it
             // stands for is unchanged and still together.
             let n = slots[j].group_len.max(1);
-            let same = (0..n).all(|k| {
-                base_runs.and_then(|b| b.get(j + k)).is_some()
-                    && base_runs.and_then(|b| b.get(j + k)) == runs.get(i + k)
-            });
+            let same =
+                (0..n).all(
+                    |k| match (base_runs.and_then(|b| b.get(j + k)), runs.get(i + k)) {
+                        (Some(was), Some(now)) => was == now || (n == 1 && same_atom(was, now)),
+                        _ => false,
+                    },
+                );
             if same {
                 if let Some(el) = slots[j].element.clone() {
                     new_runs.push(el);
@@ -612,6 +654,28 @@ pub fn create_paragraph(paragraph: &Value) -> Result<Element, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catches_bold_beside_a_picture_making_the_paragraph_unsavable() {
+        // Catches: Bold (or any character format) landing on a picture's run, after which the
+        // writer refused the paragraph and the document could no longer refresh or save.
+        let xml = r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:r><w:drawing/></w:r><w:r><w:t>Figure</w:t></w:r></w:p>"#;
+        let node = nitro_xml_opc::xml::parse_xml_str(xml).unwrap().root;
+        let base = json!({ "type": "paragraph", "id": "p1", "runs": [
+            { "image": { "relId": "rId5" }, "text": "" }, { "text": "Figure" }
+        ]});
+        let mut bold = base.clone();
+        bold["runs"][0]["bold"] = json!(true);
+        bold["runs"][1]["bold"] = json!(true);
+        let out = write_paragraph(&bold, &node, Some(&base)).expect("saves");
+        let xml = crate::write::build_document_xml_for_tests(&out);
+        assert!(xml.contains("<w:drawing"), "the picture is kept: {xml}");
+        assert!(xml.contains("<w:b"), "the text run is bold: {xml}");
+        // A different picture in the same place is still refused, not silently swapped.
+        let mut other = base.clone();
+        other["runs"][0]["image"]["relId"] = json!("rId9");
+        assert!(write_paragraph(&other, &node, Some(&base)).is_err());
+    }
 
     fn shd_fill(el: &Element) -> Option<&str> {
         let props = el.children.iter().find_map(|child| match child {

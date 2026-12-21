@@ -2,7 +2,7 @@
 """Product test: real-world decks and models through open, edit, save and reopen, checked against
 LibreOffice and python-pptx / openpyxl.
 
-    python3 -I tools/product-test/run.py [--build] [--pptx-only | --xlsx-only] [--out DIR]
+    python3 -I tools/product-test/run.py [--build] [--pptx-only | --xlsx-only | --docx-only] [--out DIR]
 
 Generates the large files (tools/product-test/*/make_*.py), runs each flow in tools/product-test/*/flows with the
 Rust drivers (examples pptx_product_test and xlsx_product_test, release build), then:
@@ -10,6 +10,9 @@ Rust drivers (examples pptx_product_test and xlsx_product_test, release build), 
         it, LibreOffice renders it);
   xlsx  the saved workbook with its cached values stripped is recalculated by LibreOffice, and every formula value
         Nitro calculated after the edits is compared with LibreOffice's; openpyxl must load the saved file.
+  docx  the flows run through the viewer's own entry points (example product_session: editorKey per typed
+        character, shellAction, applyEdit, each followed by the frame, as the loader drives them), each key timed;
+        the saved file is reopened and compared, python-docx must read it and LibreOffice must render it.
 Writes DIR/report.json and prints a summary. Exit 1 when a flow step fails unexpectedly, a saved file has package
 problems, or a value differs from LibreOffice outside the known differences listed in KNOWN below.
 """
@@ -26,6 +29,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TOOLS = os.path.join(ROOT, "tools", "product-test")
 FIX = os.path.join(ROOT, "fixtures", "product-test")
 EXAMPLES = os.path.join(ROOT, "rs", "target", "release", "examples")
+SESSION_TARGET = os.path.join(ROOT, "rs", "target", "product-test")
 
 # Cells where LibreOffice is not a fair reference, with the reason.
 KNOWN = {
@@ -44,6 +48,14 @@ def sh(cmd, **kw):
 def build():
     r = sh(["cargo", "build", "--release", "-q", "-p", "nitro-xml-pptx", "--example", "pptx_product_test",
             "-p", "nitro-xml-xlsx", "--example", "xlsx_product_test"], cwd=os.path.join(ROOT, "rs"))
+    if r.returncode:
+        sys.exit(r.stderr)
+    # The session driver turns an engine refusal (a JsValue error, which panics off wasm) into a failed step, so
+    # it needs unwinding panics: its own target dir, not the shipped release profile (panic = "abort", LTO).
+    env = dict(os.environ, CARGO_TARGET_DIR=SESSION_TARGET, CARGO_PROFILE_RELEASE_PANIC="unwind",
+               CARGO_PROFILE_RELEASE_LTO="false", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16")
+    r = sh(["cargo", "build", "--release", "-q", "-p", "nitro-xml-wasm", "--example", "product_session"],
+           cwd=os.path.join(ROOT, "rs"), env=env)
     if r.returncode:
         sys.exit(r.stderr)
 
@@ -194,6 +206,47 @@ def run_xlsx(out):
     return results
 
 
+# A typing step whose median key takes longer than this (native release build; the browser's WebAssembly is
+# slower) is listed as slow. Steps with a "slow" note are known and only reported.
+SLOW_KEY_MS = 16.0
+
+
+def run_docx(out):
+    from docx import Document
+    results = []
+    for flow in sorted(os.listdir(os.path.join(TOOLS, "docx", "flows"))):
+        path = os.path.join(TOOLS, "docx", "flows", flow)
+        spec = json.load(open(path))
+        doc = os.path.join(FIX, "docx", spec["doc"])
+        if not os.path.exists(doc):
+            doc = os.path.join(out, spec["doc"])
+        saved = os.path.join(out, "saved_" + spec["doc"])
+        r = sh([os.path.join(SESSION_TARGET, "release", "examples", "product_session"), doc, path, saved], timeout=900)
+        try:
+            rep = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            results.append({"flow": flow, "fatal": r.stdout + r.stderr})
+            continue
+        rep["flow"] = flow
+        rep["gaps"] = gaps_of(path)
+        notes = {s["name"]: s["slow"] for s in spec["steps"] if "slow" in s}
+        rep["slow"] = [f"{s['name']}: median key {s['keys']['medianMs']} ms" for s in rep["steps"]
+                       if s.get("keys") and s["keys"]["medianMs"] > SLOW_KEY_MS and s["name"] not in notes]
+        rep["knownSlow"] = [f"{s['name']}: median key {s['keys']['medianMs']} ms ({notes[s['name']]})"
+                            for s in rep["steps"] if s.get("keys") and s["name"] in notes]
+        if os.path.exists(saved):
+            try:
+                Document(saved)
+                rep["pythonDocx"] = "ok"
+            except Exception as e:  # noqa: BLE001
+                rep["pythonDocx"] = f"{type(e).__name__}: {e}"
+            with tempfile.TemporaryDirectory() as d:
+                sh(["soffice", "--headless", "--convert-to", "pdf", "--outdir", d, saved], timeout=600)
+                rep["libreoffice"] = "ok" if os.listdir(d) else "did not convert"
+        results.append(rep)
+    return results
+
+
 def main():
     args = sys.argv[1:]
     out = args[args.index("--out") + 1] if "--out" in args else tempfile.mkdtemp(prefix="nitro-product-test-")
@@ -201,13 +254,17 @@ def main():
     if "--build" in args:
         build()
     report = {}
-    if "--xlsx-only" not in args:
+    only = [a for a in args if a.endswith("-only")]
+    if not only or "--docx-only" in only:
+        sh([sys.executable, "-I", os.path.join(TOOLS, "docx", "make_docs.py"), out, "--large-only"])
+        report["docx"] = run_docx(out)
+    if not only or "--pptx-only" in only:
         # The committed decks are used as they are; the 324-slide deck is generated, not committed.
         gen = os.path.join(out, "gen-pptx")
         sh([sys.executable, "-I", os.path.join(TOOLS, "pptx", "make_decks.py"), gen])
         shutil.move(os.path.join(gen, "large_analytics.pptx"), os.path.join(out, "large_analytics.pptx"))
         report["pptx"] = run_pptx(out)
-    if "--pptx-only" not in args:
+    if not only or "--xlsx-only" in only:
         gen = os.path.join(out, "gen-xlsx")
         sh([sys.executable, "-I", os.path.join(TOOLS, "xlsx", "make_models.py"), gen])
         shutil.move(os.path.join(gen, "large_model.xlsx"), os.path.join(out, "large_model.xlsx"))
@@ -225,7 +282,20 @@ def main():
             fails = [s for s in r["steps"] if not s["ok"] and s["name"] not in gaps]
             known = [s for s in r["steps"] if not s["ok"] and s["name"] in gaps]
             line = f"[{fmt}] {r['flow']}: {len(r['steps'])} steps, {len(fails)} failed, {len(known)} known gaps"
-            if fmt == "pptx":
+            if fmt == "docx":
+                problems = [x for x in (r.get("pythonDocx"), r.get("libreoffice")) if x != "ok"]
+                line += (f"; open {r['openMs']} ms, save {r['saveMs']} ms; round-trip diffs "
+                         f"{len(r.get('roundTripDiffs', []))}; slow typing {len(r['slow'])}; reader problems "
+                         f"{len(problems)}")
+                bad += len(fails) + len(r.get("roundTripDiffs", [])) + len(problems) + len(r["slow"])
+                if "saveError" in r or "reopenError" in r:
+                    bad += 1
+                    line += f"; {r.get('saveError') or r.get('reopenError')}"
+                for msg in r["slow"]:
+                    print(f"    slow: {msg}")
+                for msg in r["knownSlow"]:
+                    print(f"    known slow: {msg}")
+            elif fmt == "pptx":
                 pk = r["package"]["problems"]
                 line += (f"; open {r['editorOpenMs']} ms, save {r['saveMs']} ms; round-trip diffs "
                          f"{len(r['roundTripDiffs'])}; package problems {len(pk)}")
@@ -241,7 +311,7 @@ def main():
                     print(f"    invariant: {msg}")
             print(line)
             for s in fails:
-                print(f"    step '{s['name']}' ({s['cmd']}): {s['error']}")
+                print(f"    step '{s['name']}' ({s.get('cmd', '')}): {s.get('error', '')}")
             for s in known:
                 print(f"    known gap '{s['name']}': {gaps[s['name']]}")
             for d in r["roundTripDiffs"][:10]:

@@ -21,7 +21,9 @@ use nitro_xml_opc::xml::{ns, parse_xml_str, Element, Node};
 use crate::body::parse_isolated_paragraph;
 use crate::breaks::has_special_break;
 use crate::edit::host::DocxHost;
-use crate::write::{paragraph_element_for_save, roundtrip_body_block};
+use crate::write::{
+    new_paragraph_element_for_save, paragraph_element_for_save, roundtrip_body_block,
+};
 
 /// `w:` element names a plain paragraph may contain.
 const PLAIN_NAMES: &[&str] = &[
@@ -230,7 +232,8 @@ impl SourceBlocks {
     }
 
     /// The paragraph block `view_id` as the view would show it after saving `host_block` (a
-    /// paragraph of `host`). `None` when the paragraph is not a plain, previously saved one.
+    /// paragraph of `host`, from the file or made in this session). `None` when the paragraph is not
+    /// a plain one.
     pub fn view_paragraph(
         &self,
         host: &DocxHost,
@@ -244,14 +247,20 @@ impl SourceBlocks {
         let Some(id) = host_block.get("id").and_then(|v| v.as_str()) else {
             return Ok(None);
         };
-        let Some(&node) = self.node_by_id.get(id) else {
-            return Ok(None);
+        let element = match self.node_by_id.get(id) {
+            Some(&node) => {
+                let base = self
+                    .base_by_id
+                    .get(id)
+                    .and_then(|&i| host.base_blocks.get(i));
+                paragraph_element_for_save(host_block, &self.nodes[node], base)?
+            }
+            // A paragraph made in this session (Enter, paste): the saver writes it from scratch.
+            None if !self.base_by_id.contains_key(id) => {
+                new_paragraph_element_for_save(host_block)?
+            }
+            None => return Ok(None),
         };
-        let base = self
-            .base_by_id
-            .get(id)
-            .and_then(|&i| host.base_blocks.get(i));
-        let element = paragraph_element_for_save(host_block, &self.nodes[node], base)?;
         if !element_is_plain(&element, numbering_part_exists) {
             return Ok(None);
         }

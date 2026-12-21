@@ -43,6 +43,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | design.theme | Themes | — | no |
 | edit.redo | Redo | — | no |
 | edit.undo | Undo | — | no |
+| equation.edit | Edit Equation | — | no |
 | file.save | Save | — | no |
 | format.alt-text | Alt Text | — | no |
 | format.autofit | AutoFit Text | — | no |
@@ -132,6 +133,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.chart-pie | Pie Chart | — | no |
 | insert.duplicate-slide | Duplicate Slide | — | no |
 | insert.duplicate-slides | Duplicate Slides | — | no |
+| insert.equation | Equation | — | no |
 | insert.header-footer | Header & Footer | — | no |
 | insert.link | Link | — | no |
 | insert.media | Video or Audio | — | no |

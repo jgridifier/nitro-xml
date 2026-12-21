@@ -34,6 +34,11 @@ const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked change
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
 /** Insert > Symbols (#1434): the Symbol dialog (ribbon/symbol-dialog.js) puts the picked character at the caret. */
 const SYMBOLS = { g: "Symbols", big: [{ i: "symbol", l: "Symbol", t: "Symbol: insert a character that is not on the keyboard", dlg: "symbol" }] };
+/** PowerPoint's Insert > Symbols: Equation (#1441, ribbon/equation-dialog.js) types an equation, or edits the selected one. */
+const PPT_SYMBOLS = {
+  g: "Symbols",
+  big: [{ c: "insert.equation", i: "equation", l: "Equation", t: "Equation: type a mathematical equation, or edit the selected one", dlg: "equation" }, ...SYMBOLS.big],
+};
 /**
  * The Shapes button (Home > Drawing, Insert > Illustrations). Its gallery is the engine's own list of the presets the
  * renderer draws, grouped like PowerPoint's (`pptx-shape-gallery`, shape-gallery.js), so the entries are not listed here;
@@ -1788,7 +1793,7 @@ export function tabsFor(format, unit, edit) {
                   WORDART_INSERT,
                 ],
               },
-              SYMBOLS,
+              PPT_SYMBOLS,
               {
                 // Insert > Media (#1434): each opens a file picker (host-ribbon.js); the file goes in as one undo step.
                 g: "Media",

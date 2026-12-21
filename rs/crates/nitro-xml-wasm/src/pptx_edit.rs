@@ -293,6 +293,8 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "animations.move-later",
         "animations.remove",
         "animations.reorder",
+        "insert.equation",
+        "equation.edit",
         "home.section-add",
         "home.section-rename",
         "tabledesign.header-row",
@@ -3061,6 +3063,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "insert.equation",
+                label: "Equation",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "design.background",
                 label: "Format Background",
                 enabled: true,
@@ -4391,6 +4398,27 @@ impl PptxState {
         serde_json::json!({ "schema": 1, "slide": slide, "effects": effects })
     }
 
+    /// The selected equation for Insert > Equation's editor (#1441): `{linear, display}` of the one selected shape
+    /// when it is an equation, else `null`; and the gallery's built-in equations.
+    pub fn equation_json(&self) -> Value {
+        let selected = self.edit.as_ref().and_then(|ed| {
+            let sel = &ed.selection;
+            match sel.element_ids.as_slice() {
+                [one] => ed.session.host.equation_of(sel.slide_index, one),
+                _ => None,
+            }
+        });
+        let builtin: Vec<Value> = nitro_xml_pptx::edit::equation::BUILT_IN
+            .iter()
+            .map(|(name, linear)| serde_json::json!({ "name": name, "linear": linear }))
+            .collect();
+        serde_json::json!({
+            "schema": 1,
+            "selected": selected.map(|q| serde_json::json!({ "linear": q.linear, "display": q.display })),
+            "builtin": builtin,
+        })
+    }
+
     pub fn comments_json(&mut self) -> Value {
         let mut out = Vec::new();
         if let Some(ed) = self.edit.as_ref() {
@@ -4563,6 +4591,44 @@ mod tests {
                 .as_array()
                 .is_some_and(|e| e.iter().any(|e| e["preset"] == 2 && e["sub"] == 8))),
             "{show}"
+        );
+    }
+
+    #[test]
+    fn catches_equation_editor_not_reaching_the_engine() {
+        // Catches: Insert > Equation's JSON argument not passed through to the engine (it would arrive as a bare
+        // `value`), the editor not seeing the inserted equation as the selected one (Edit would insert a second), an
+        // edit from the editor not changing it, and the incremental refresh failing on a slide that holds one.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        assert!(state.equation_json()["selected"].is_null());
+        assert_eq!(
+            state.equation_json()["builtin"][5]["name"].as_str(),
+            Some("Quadratic Formula")
+        );
+        state
+            .dispatch_chrome(r#"insert.equation={"linear":"a^2+b^2=c^2"}"#)
+            .expect("insert");
+        state.refresh_view(&original).expect("refresh");
+        assert_eq!(
+            state.equation_json()["selected"]["linear"].as_str(),
+            Some("a^2+b^2=c^2")
+        );
+        state
+            .dispatch_chrome(r#"equation.edit={"linear":"E=mc^2"}"#)
+            .expect("edit");
+        state.refresh_view(&original).expect("refresh again");
+        assert_eq!(
+            state.equation_json()["selected"]["linear"].as_str(),
+            Some("E=mc^2")
+        );
+        let bad = state.dispatch_chrome(r#"insert.equation={"linear":""}"#);
+        assert!(
+            matches!(&bad, Err(e) if e.starts_with("equation_empty")),
+            "{bad:?}"
         );
     }
 

@@ -933,6 +933,22 @@ impl Handle {
                 );
             return Ok(shapes.to_string());
         }
+        // The selected equation and the built-in gallery, for Insert > Equation (#1441).
+        if op == "pptx-equation" {
+            let out = self
+                .pptx
+                .as_ref()
+                .map(|p| p.equation_json())
+                .unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "selected": null, "builtin": [] }),
+                );
+            return Ok(out.to_string());
+        }
+        // Linear text built up as MathML, for the equation editor's preview as the user types (#1441).
+        if op == "math-preview" {
+            let expr = nitro_xml_render::math::parse_linear(arg);
+            return Ok(nitro_xml_render::math::to_mathml(&expr, true));
+        }
         // The current slide's effects in play order, for the Animation Pane (#1431).
         if op == "pptx-animations" {
             let effects = self

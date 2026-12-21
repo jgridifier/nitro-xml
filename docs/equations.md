@@ -1,0 +1,42 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Equations
+
+PowerPoint's **Insert > Equation** (#1441) works the way Office's equation editor does: you type the equation as
+linear text and it builds up as you type. The same text goes in through the engine command, so an agent writes an
+equation as plain text and gets a real Office equation back.
+
+## Typing an equation
+
+| Type | Builds |
+| --- | --- |
+| `a/b` | a fraction; `(a+b)/2` stacks `a+b` over 2 |
+| `x^2`, `x_i`, `x_i^2` | scripts |
+| `√x`, `√(n&x)`, `∛x` | roots |
+| `∑_(k=0)^n▒k`, `∫_0^1▒f(x)dx` | sums and integrals with their limits (`▒` starts the body) |
+| `(…)`, `[…]`, `{…}`, `|…|` | brackets that grow with their content |
+| `■(a&b@c&d)` | a matrix (`&` between columns, `@` between rows) |
+| `sin⁡x`, `lim┬(n→∞)⁡a_n` | functions, upright, with a limit under the name |
+| `x̂`, `x̅` | accents (type the combining character after the letter) |
+| `"if "` | plain text |
+| `\alpha`, `\pm`, `\infty`, `\le`, `\to` | symbols, from Office's Math AutoCorrect list |
+
+`〖…〗` groups without drawing brackets. `\` before a structure character takes it as typed (`\/` is a slash).
+Anything the editor cannot build stays as typed text instead of becoming a wrong equation.
+
+## From code and agents
+
+- `insert.equation={"linear":"x=(-b±√(b^2-4ac))/2a"}` adds a text box holding the equation, centred on the slide (give
+  `x` and `y` for its centre), and selects it. `{"builtin":"Quadratic Formula"}` takes one of the gallery's equations.
+- `equation.edit={"linear":"E=mc^2"}` changes the selected equation.
+- An equation shape's text is its linear text: `set_shape_text` (agent kit) or typing in it changes the equation.
+
+Refusals: `equation_empty`, `equation_too_long` (over 4000 characters), `equation_builtin`, `equation_not_selected`.
+
+## In the file
+
+The save writes the equation as Office Math (`a14:m` holding `m:oMathPara`) in the Choice of an `mc:AlternateContent`,
+as PowerPoint does, with the linear text in the Fallback for apps that have no equations. An equation made in desktop
+PowerPoint opens as one: its linear text is what you edit. One the model does not fully cover (a pre-script, a custom
+separator) is drawn but kept as it is, not rewritten.
+
+The engine is `nitro-xml-render/src/math`, shared with Word.

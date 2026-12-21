@@ -6,6 +6,7 @@ mod animation_xml;
 mod cell_format_xml;
 pub(crate) mod clones;
 mod comments_xml;
+mod equation_xml;
 mod master_hf_xml;
 mod notes;
 pub(crate) mod page_size;

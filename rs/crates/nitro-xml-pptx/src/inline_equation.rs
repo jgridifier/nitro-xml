@@ -26,6 +26,52 @@ pub fn is_equation(el: &Element) -> bool {
             .is_some_and(|u| u.contains("drawing/2010/main"))
 }
 
+/// A text body that is one equation (Insert > Equation's text box), as its linear text (#1441).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DumpEquation {
+    pub linear: String,
+    /// On its own line (`m:oMathPara`).
+    pub display: bool,
+    /// False when the equation has something the model does not cover: it is shown but not rewritten.
+    pub lossless: bool,
+}
+
+/// The equation `tx_body` holds when it holds nothing else: one paragraph whose only content is an equation.
+pub fn sole_equation(tx_body: &Element) -> Option<DumpEquation> {
+    let mut found: Option<&Element> = None;
+    for p in tx_body.children.iter().filter_map(|c| match c {
+        Node::Element(e) if e.ns.as_deref() == Some(ns::A) && e.local == "p" => Some(e),
+        _ => None,
+    }) {
+        for c in &p.children {
+            let Node::Element(e) = c else { continue };
+            if is_equation(e) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(e);
+            } else {
+                // Paragraph properties and empty runs go with an equation; anything else is more text.
+                let a = e.ns.as_deref() == Some(ns::A);
+                let props = a && matches!(e.local.as_str(), "pPr" | "endParaRPr");
+                let empty_run = a && e.local == "r" && e.text_content().trim().is_empty();
+                if !props && !empty_run {
+                    return None;
+                }
+            }
+        }
+    }
+    let read = nitro_xml_render::math::from_omml(found?);
+    if read.expr.is_empty() {
+        return None;
+    }
+    Some(DumpEquation {
+        linear: nitro_xml_render::math::to_linear(&read.expr),
+        display: read.display,
+        lossless: read.lossless,
+    })
+}
+
 /// Build MathML for a simple inline `m:oMath` tree (single-variable fixtures).
 pub fn simple_omml_to_mathml(omml: &Element) -> Option<String> {
     let text = collect_omml_plain_text(omml);

@@ -85,6 +85,12 @@ fn same_atom(was: &Value, now: &Value) -> bool {
     ATOM_CONTENT_KEYS.iter().all(|k| was.get(*k) == now.get(*k))
 }
 
+fn slot_is_equation(slot: &super::inline::InlineSlot) -> bool {
+    slot.element
+        .as_ref()
+        .is_some_and(crate::equation::is_equation_element)
+}
+
 fn write_paragraph_content(
     paragraph: &Value,
     node: &Element,
@@ -153,6 +159,38 @@ fn write_paragraph_content(
     for (i, run) in runs.iter().enumerate() {
         if covered > 0 {
             covered -= 1;
+            continue;
+        }
+        // An equation: the one in the file when unchanged, else written from the run's OMML. A changed one takes the
+        // place of the equation slot it stands at.
+        if let Some(omml) = run
+            .get("equation")
+            .and_then(|eq| eq.get("omml"))
+            .and_then(|v| v.as_str())
+        {
+            let slot = opaque
+                .get(next_opaque)
+                .copied()
+                .filter(|&j| slot_is_equation(&slots[j]));
+            if let Some(j) = slot {
+                next_opaque += 1;
+                let was = base_runs.and_then(|b| b.get(j));
+                if was.is_some_and(|w| w == run || same_atom(w, run)) {
+                    if let Some(el) = slots[j].element.clone() {
+                        new_runs.push(el);
+                        link_slots.push(None);
+                        continue;
+                    }
+                }
+            }
+            let el = crate::equation::omml_element(omml).ok_or_else(|| {
+                format!(
+                    "Cannot edit paragraph {}: an equation that is not Office Math",
+                    paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
+                )
+            })?;
+            new_runs.push(el);
+            link_slots.push(None);
             continue;
         }
         if let Some(&j) = opaque.get(next_opaque) {

@@ -30,3 +30,24 @@ pub fn parse_equation(element: &Element) -> Option<Value> {
         }
     }))
 }
+
+/// Namespaces a run's saved OMML uses ([`serialize_element`] writes these prefixes without declaring them).
+const OMML_WRAP_OPEN: &str = concat!(
+    r#"<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+    r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" "#,
+    r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#
+);
+
+/// The `m:oMath` / `m:oMathPara` element an equation run's `omml` holds, `None` when it is not one.
+pub fn omml_element(omml: &str) -> Option<Element> {
+    let doc = nitro_xml_opc::xml::parse_xml_str(&format!("{OMML_WRAP_OPEN}{omml}</w:r>")).ok()?;
+    doc.root
+        .children
+        .iter()
+        .find_map(|n| match n {
+            nitro_xml_opc::xml::Node::Element(e) => Some(e.clone()),
+            _ => None,
+        })
+        .filter(is_equation_element)
+}

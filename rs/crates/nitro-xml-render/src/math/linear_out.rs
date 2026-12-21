@@ -221,6 +221,8 @@ fn write_node(node: &Node, out: &mut String) {
         Node::Delim { open, close, items } => {
             if open.is_empty() && close.is_empty() {
                 out.push('〖');
+            } else if open.is_empty() {
+                out.push('├');
             } else {
                 out.push_str(open);
             }
@@ -232,6 +234,8 @@ fn write_node(node: &Node, out: &mut String) {
             }
             if open.is_empty() && close.is_empty() {
                 out.push('〗');
+            } else if close.is_empty() {
+                out.push('┤');
             } else {
                 out.push_str(close);
             }

@@ -191,6 +191,8 @@ export const ICONS = {
   shadow: '<rect x="3" y="3" width="13" height="13" rx="1.5"/><path class="a" d="M19 8v11H8"/>',
   shapeStyle: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M7 12h10"/>',
   symbol: '<path d="M6 19h4v-2.2A6.5 6.5 0 1 1 14 16.8V19h4"/>',
+  equation: '<path d="M17 5H7l5 7-5 7h10"/>',
+  smartart: '<rect x="3" y="4" width="7" height="5" rx="1"/><rect x="14" y="4" width="7" height="5" rx="1"/><rect x="8.5" y="15" width="7" height="5" rx="1"/><path d="M6.5 9v3h11V9M12 12v3"/>',
   trash: '<path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13"/><path class="a" d="M10 11v6M14 11v6"/>',
   freeze: '<rect x="3" y="4" width="18" height="16" rx="1"/><path class="a" d="M3 9.5h18M9.5 4v16"/>',
   table: '<rect x="3" y="5" width="18" height="14" rx="1"/><path class="a" d="M3 10h18M3 15h18M9 5v14M15 5v14"/>',

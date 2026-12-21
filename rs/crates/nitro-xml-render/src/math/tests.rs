@@ -239,3 +239,132 @@ fn catches_omml_office_would_misread() {
     });
     assert!(f.contains(r#"<m:fName><m:r><m:rPr><m:sty m:val="p"/></m:rPr><p up="true"/><m:t>sin</m:t></m:r></m:fName>"#), "{f}");
 }
+
+// Catches: the typesetter placing a fraction off the math axis (num and den not above and below the bar, the bar not
+// centred), a superscript not raised or a subscript not lowered, a displayed ∑ not taller than inline text, a tall
+// bracket not reaching past what it holds, and deep or hostile input panicking or giving a box of no size.
+#[test]
+fn catches_typeset_boxes_wrong() {
+    let size = 20.0;
+    let plain = typeset(&parse_linear("x"), false, size);
+    let frac = typeset(&parse_linear("a/b"), true, size);
+    assert!(
+        frac.ascent > plain.ascent && frac.descent > plain.descent,
+        "{frac:?}"
+    );
+    let bar = frac
+        .items
+        .iter()
+        .find_map(|i| match i {
+            MathItem::Rule { y, h, .. } => Some(y + h / 2.0),
+            _ => None,
+        })
+        .expect("a fraction bar");
+    assert!((bar + size * 0.25).abs() < 0.01, "bar on the axis: {bar}");
+    let ys: Vec<f64> = frac
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            MathItem::Glyphs { y, text, .. } if text == "a" || text == "b" => Some(*y),
+            _ => None,
+        })
+        .collect();
+    assert!(ys[0] < bar && ys[1] > bar, "{ys:?}");
+
+    let sup = typeset(&parse_linear("x^2"), false, size);
+    let sub = typeset(&parse_linear("x_i"), false, size);
+    let y_of = |l: &MathLayout, t: &str| {
+        l.items.iter().find_map(|i| match i {
+            MathItem::Glyphs { y, text, size, .. } if text == t => Some((*y, *size)),
+            _ => None,
+        })
+    };
+    let (y2, s2) = y_of(&sup, "2").expect("2");
+    assert!(
+        y2 < -size * 0.3 && s2 < size,
+        "raised and smaller: {y2} {s2}"
+    );
+    let (yi, _) = y_of(&sub, "i").expect("i");
+    assert!(yi > size * 0.1, "lowered: {yi}");
+
+    let sum = typeset(&parse_linear("∑_(k=1)^n▒k"), true, size);
+    assert!(
+        sum.ascent > size * 1.2 && sum.descent > size * 0.8,
+        "{sum:?}"
+    );
+
+    let tall = typeset(&parse_linear("(a/b)"), true, size);
+    assert!(tall.ascent >= frac.ascent && tall.descent >= frac.descent);
+    assert!(
+        tall.items
+            .iter()
+            .any(|i| matches!(i, MathItem::Path { .. })),
+        "drawn brackets"
+    );
+
+    let deep = "x^".repeat(300) + "y";
+    let wide = "((".repeat(300);
+    for typed in [deep.as_str(), wide.as_str(), "", "■(", "√(", "/", "∑▒"] {
+        let l = typeset(&parse_linear(typed), true, size);
+        assert!(
+            l.width.is_finite() && l.ascent.is_finite() && l.descent.is_finite(),
+            "{typed}"
+        );
+        let svg = to_svg(&l, "#123456");
+        assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"));
+    }
+    let svg = to_svg(
+        &typeset(&parse_linear("a<b&c"), false, size),
+        "red\"><script>",
+    );
+    assert!(
+        !svg.contains("<script>") && svg.contains("&lt;") && svg.contains("&amp;"),
+        "{svg}"
+    );
+}
+
+/// Writes sample equations as SVG under `$NITRO_MATH_SVG_DIR`, to look at.
+#[test]
+#[ignore]
+fn dump_typeset_samples() {
+    let Ok(dir) = std::env::var("NITRO_MATH_SVG_DIR") else {
+        return;
+    };
+    let samples = [
+        "x=(-b±√(b^2-4ac))/2a",
+        "e^(iπ)+1=0",
+        "∑_(k=1)^n▒k=(n(n+1))/2",
+        "∫_0^1▒f(x)dx",
+        "(x+a)^n=∑_(k=0)^n▒(n¦k) x^k a^(n-k)",
+        "A=[■(a&b@c&d)]",
+        "lim┬(n→∞)⁡(1+1/n)^n=e",
+        "√(3&x)+x̂+x̅",
+        "f(x)={■(1&x>0@0&\"otherwise\")┤",
+        "sin⁡α±sin⁡β=2 sin⁡〖1/2(α±β)〗 cos⁡〖1/2(α∓β)〗",
+    ];
+    for (i, s) in samples.iter().enumerate() {
+        let l = typeset(&parse_linear(s), true, 32.0);
+        std::fs::write(format!("{dir}/eq{i}.svg"), to_svg(&l, "#000")).expect("write");
+    }
+}
+
+// Catches: cases (`{■(…)┤`, a brace with nothing on the right) read with `┤` as a character and a brace added on the
+// right, written back without the marker, or saved with a closing brace Office would draw.
+#[test]
+fn catches_one_sided_brackets_read_wrong() {
+    let e = parse_linear("f(x)={■(1&x>0@0&x≤0)┤");
+    let Some(Node::Delim { open, close, items }) = e.last() else {
+        panic!("{e:?}");
+    };
+    assert_eq!((open.as_str(), close.as_str()), ("{", ""));
+    assert!(
+        matches!(items[0].as_slice(), [Node::Matrix { .. }]),
+        "{items:?}"
+    );
+    assert_eq!(to_linear(&e), "f(x)={■(1&x>0@0&x≤0)┤");
+    let o = to_omml(&e, false, &plain);
+    assert!(o.contains(r#"<m:endChr m:val=""/>"#), "{o}");
+    let back = through_omml(&e, false);
+    assert_eq!(to_linear(&back.expr), "f(x)={■(1&x>0@0&x≤0)┤");
+    assert_eq!(to_linear(&parse_linear("├a/b)")), "├a/b)");
+}

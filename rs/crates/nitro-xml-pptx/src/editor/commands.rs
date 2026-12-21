@@ -953,6 +953,9 @@ pub const SELECTION_COMMANDS: &[&str] = &[
     "animations.move-later",
     "animations.remove",
     "animations.reorder",
+    "equation.edit",
+    "smartart.text",
+    "smartart.layout",
 ];
 
 /// The Bullets gallery (#1425): a style name and its character. Any other single character is taken as it is.
@@ -1554,6 +1557,18 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("format.text-shadow", "Text Shadow", None, true),
     pptx_cmd!("format.wordart-style", "WordArt Styles", None, true),
     pptx_cmd!("insert.wordart", "WordArt", None, true),
+    // Insert > Equation (#1441): `linear` is the equation as typed in Office's linear format (`x=(-b±√(b^2-4ac))/2a`),
+    // or `builtin` names one of the gallery's (`Quadratic Formula`); a text box holding it goes on the slide.
+    pptx_cmd!("insert.equation", "Equation", None, true),
+    // The selected equation becomes `linear`, as one undo step.
+    pptx_cmd!("equation.edit", "Edit Equation", None, true),
+    // Insert > SmartArt (#1442): `layout` (Basic Block List, Vertical Block List, Basic Process, Basic Cycle,
+    // Organization Chart, Basic Venn) and `text`, the outline a line an item with a tab per level (or `items`).
+    pptx_cmd!("insert.smartart", "SmartArt", None, true),
+    // The Text Pane: the selected diagram's outline becomes `text` (or `items`).
+    pptx_cmd!("smartart.text", "Text Pane", None, true),
+    // SmartArt Design > Layouts: the selected diagram takes `value`'s layout, keeping its text.
+    pptx_cmd!("smartart.layout", "Change Layout", None, true),
     pptx_cmd!("format.transparency", "Fill Transparency", None, true),
     pptx_cmd!("format.shape-style", "Shape Styles", None, true),
     pptx_cmd!("format.gradient", "Gradient Fill", None, true),
@@ -2797,6 +2812,10 @@ impl PptxCommandSurface {
                 )?;
                 selection.select(std::iter::once(id));
                 Ok(())
+            }
+            "insert.equation" | "equation.edit" => dispatch_equation(id, args, selection, session),
+            "insert.smartart" | "smartart.text" | "smartart.layout" => {
+                dispatch_smartart(id, args, selection, session)
             }
             "insert.wordart" => {
                 let name = match args.get("style").or_else(|| args.get("value")) {
@@ -7096,6 +7115,131 @@ fn table_target(host: &PptxHost, selection: &SelectionState) -> Option<String> {
 }
 
 /// Box of an insert command: the caller's `x`/`y`/`width`/`height` (slide px), else the defaults.
+/// Insert > Equation and editing one (#1441). `linear` (or `value`) is the equation in Office's linear format;
+/// `builtin` names a gallery equation instead. Insert puts it in a new text box centred on the slide (or at `x`/`y`,
+/// its centre) and selects it; `equation.edit` changes the one selected equation. Refused with `equation_empty`,
+/// `equation_too_long` (over 4000 characters), `equation_builtin` (an unknown gallery name) or
+/// `equation_not_selected` (the selection is not one equation).
+fn dispatch_equation(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    let linear = crate::edit::equation::requested_linear(id, args)?;
+    let slide = selection.slide_index;
+    let other = |e: String| EditError::Other { message: e };
+    if id == "equation.edit" {
+        let target = match selection.element_ids.as_slice() {
+            [one] if session.host.equation_of(slide, one).is_some() => one.clone(),
+            _ => {
+                return Err(EditError::refused(
+                    "equation_not_selected",
+                    format!("{id}: select one equation first"),
+                ))
+            }
+        };
+        return session
+            .run(
+                id,
+                ChangeKind::Structure,
+                vec![EditScope::Workbook],
+                |host| host.set_equation(slide, &target, &linear).map_err(other),
+            )
+            .map(|_| ());
+    }
+    let (w, h) = session.host.slide_px;
+    let center = (
+        args.get("x").and_then(Value::as_f64).unwrap_or(w / 2.0),
+        args.get("y").and_then(Value::as_f64).unwrap_or(h / 2.0),
+    );
+    let new_id = unused_id(session, slide, "equation");
+    session.run(
+        id,
+        ChangeKind::Structure,
+        vec![EditScope::Workbook],
+        |host| {
+            host.insert_equation(slide, &new_id, &linear, center)
+                .map_err(other)
+        },
+    )?;
+    selection.select(std::iter::once(new_id));
+    Ok(())
+}
+
+/// Insert > SmartArt, the Text Pane and Change Layout (#1442). `layout` (or `value` for `smartart.layout`) names one of
+/// the six layouts; `text` is the outline (a line an item, a tab per level), or `items` a list of `{text, level}`.
+/// Insert without text starts from the layout's own placeholder text, centred on the slide (or at `x`, `y`, `width`,
+/// `height`), and selects it. Refused with `smartart_layout`, `smartart_too_many` (over 60 items), `smartart_empty`
+/// or `smartart_not_selected` (the selection is not one diagram this editor lays out).
+fn dispatch_smartart(
+    id: &str,
+    args: &Value,
+    selection: &mut SelectionState,
+    session: &mut EditSession<PptxHost, EditHistory>,
+) -> Result<(), EditError> {
+    use crate::edit::smartart::{default_frame, requested_items, requested_layout, SmartLayout};
+    let refuse = |code: &'static str, message: String| EditError::refused(code, message);
+    let layout_arg = if id == "smartart.layout" {
+        args.get("value").or_else(|| args.get("layout"))
+    } else {
+        args.get("layout")
+    };
+    let layout = requested_layout(id, layout_arg)?;
+    let items = requested_items(id, args)?;
+    let slide = selection.slide_index;
+    let other = |e: String| EditError::Other { message: e };
+    if id == "insert.smartart" {
+        let layout = layout.unwrap_or(SmartLayout::BlockList);
+        let items = items.unwrap_or_else(|| layout.starter());
+        let (x, y, w, h) = placement(args, default_frame(session.host.slide_px));
+        let new_id = unused_id(session, slide, "smartart");
+        session.run(
+            id,
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| {
+                host.insert_smartart(slide, &new_id, layout, items.clone(), (x, y, w, h))
+                    .map_err(other)
+            },
+        )?;
+        selection.select(std::iter::once(new_id));
+        return Ok(());
+    }
+    let target = match selection.element_ids.as_slice() {
+        [one] if session.host.smartart_of(slide, one).is_some() => one.clone(),
+        _ => {
+            return Err(refuse(
+                "smartart_not_selected",
+                format!("{id}: select one SmartArt diagram in a layout this editor lays out"),
+            ))
+        }
+    };
+    if id == "smartart.layout" && layout.is_none() {
+        return Err(refuse(
+            "smartart_layout",
+            format!("{id}: give the layout as `value`"),
+        ));
+    }
+    if id == "smartart.text" && items.is_none() {
+        return Err(refuse(
+            "smartart_empty",
+            format!("{id}: give the outline as `text`"),
+        ));
+    }
+    session
+        .run(
+            id,
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| {
+                host.set_smartart(slide, &target, items.clone(), layout)
+                    .map_err(other)
+            },
+        )
+        .map(|_| ())
+}
+
 fn placement(args: &Value, default: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
     let num = |key: &str, fallback: f64| args.get(key).and_then(|v| v.as_f64()).unwrap_or(fallback);
     (
@@ -7139,11 +7283,10 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "setShapeParagraphLevel"
         | "setShapeLineSpacing"
         | "paintShapeFormat" => ChangeKind::Format,
-        "addShape" | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward"
-        | "bringToFront" | "sendToBack" | "groupShapes" | "ungroupShapes"
-        | "patchShapeGeometry" | "addSlide" | "deleteSlide" | "duplicateSlide" | "reorderSlide" => {
-            ChangeKind::Structure
-        }
+        "addShape" | "addEquation" | "setEquation" | "addSmartArt" | "setSmartArt"
+        | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward" | "bringToFront"
+        | "sendToBack" | "groupShapes" | "ungroupShapes" | "patchShapeGeometry" | "addSlide"
+        | "deleteSlide" | "duplicateSlide" | "reorderSlide" => ChangeKind::Structure,
         _ => ChangeKind::Other,
     }
 }
@@ -7208,7 +7351,7 @@ fn merge_selection_args(id: &str, args: &Value, selection: &SelectionState) -> V
     if !map.contains_key("elementId") {
         if let Some(eid) = selection.primary_id() {
             // Ops that create shapes don't need a selection id.
-            if !matches!(id, "addShape") {
+            if !matches!(id, "addShape" | "addEquation" | "addSmartArt") {
                 map.insert("elementId".into(), json!(eid));
             }
         }

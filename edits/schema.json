@@ -112,6 +112,10 @@
             "patchShapeGeometry",
             "setShapeTextStyle",
             "addShape",
+            "addEquation",
+            "setEquation",
+            "addSmartArt",
+            "setSmartArt",
             "deleteShape",
             "duplicateShape",
             "bringForward",
@@ -865,6 +869,242 @@
               },
               "tailEnd": {
                 "$ref": "#/$defs/lineEnd"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "addEquation"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "required": [
+              "slideIndex"
+            ],
+            "properties": {
+              "slideIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "linear": {
+                "type": "string",
+                "maxLength": 4000,
+                "description": "The equation in Office's linear format, as typed in PowerPoint's equation editor: x=(-b\u00b1\u221a(b^2-4ac))/2a, \\sum_(i=1)^n i, e^(i\u03c0)+1=0."
+              },
+              "builtin": {
+                "type": "string",
+                "description": "A gallery equation by name, such as \"Quadratic Formula\" or \"Pythagorean Theorem\", in place of linear."
+              },
+              "x": {
+                "type": "number",
+                "description": "Centre x in px (96 per inch); the slide's centre when left out."
+              },
+              "y": {
+                "type": "number",
+                "description": "Centre y in px; the slide's centre when left out."
+              },
+              "id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "setEquation"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "required": [
+              "slideIndex"
+            ],
+            "properties": {
+              "slideIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elementIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elementId": {
+                "type": "string"
+              },
+              "linear": {
+                "type": "string",
+                "maxLength": 4000,
+                "description": "The equation in Office's linear format, as typed in PowerPoint's equation editor: x=(-b\u00b1\u221a(b^2-4ac))/2a, \\sum_(i=1)^n i, e^(i\u03c0)+1=0."
+              },
+              "builtin": {
+                "type": "string",
+                "description": "A gallery equation by name, such as \"Quadratic Formula\" or \"Pythagorean Theorem\", in place of linear."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "addSmartArt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "required": [
+              "slideIndex"
+            ],
+            "properties": {
+              "slideIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "layout": {
+                "type": "string",
+                "enum": [
+                  "blockList",
+                  "verticalBlockList",
+                  "process",
+                  "cycle",
+                  "orgChart",
+                  "venn"
+                ],
+                "description": "SmartArt layout: Basic Block List, Vertical Block List, Basic Process, Basic Cycle, Organization Chart or Basic Venn."
+              },
+              "items": {
+                "type": "array",
+                "maxItems": 60,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "text"
+                      ],
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        },
+                        "level": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 4
+                        }
+                      }
+                    }
+                  ]
+                },
+                "description": "The Text Pane outline: each item a string or {text, level}, level 0 to 4 and at most one deeper than the item above."
+              },
+              "text": {
+                "type": "string",
+                "description": "The outline as text, one item a line, a tab per level (in place of items)."
+              },
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              },
+              "height": {
+                "type": "number"
+              },
+              "id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "setSmartArt"
+              }
+            },
+            "required": [
+              "op"
+            ]
+          },
+          "then": {
+            "required": [
+              "slideIndex"
+            ],
+            "properties": {
+              "slideIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elementIndex": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elementId": {
+                "type": "string"
+              },
+              "layout": {
+                "type": "string",
+                "enum": [
+                  "blockList",
+                  "verticalBlockList",
+                  "process",
+                  "cycle",
+                  "orgChart",
+                  "venn"
+                ],
+                "description": "SmartArt layout: Basic Block List, Vertical Block List, Basic Process, Basic Cycle, Organization Chart or Basic Venn."
+              },
+              "items": {
+                "type": "array",
+                "maxItems": 60,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "text"
+                      ],
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        },
+                        "level": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 4
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "text": {
+                "type": "string"
               }
             }
           }

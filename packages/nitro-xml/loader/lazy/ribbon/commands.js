@@ -34,6 +34,16 @@ const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked change
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
 /** Insert > Symbols (#1434): the Symbol dialog (ribbon/symbol-dialog.js) puts the picked character at the caret. */
 const SYMBOLS = { g: "Symbols", big: [{ i: "symbol", l: "Symbol", t: "Symbol: insert a character that is not on the keyboard", dlg: "symbol" }] };
+/** PowerPoint's Insert > Symbols: Equation (#1441, ribbon/equation-dialog.js) types an equation, or edits the selected one. */
+const PPT_SYMBOLS = {
+  g: "Symbols",
+  big: [{ c: "insert.equation", i: "equation", l: "Equation", t: "Equation: type a mathematical equation, or edit the selected one", dlg: "equation" }, ...SYMBOLS.big],
+};
+/** Word's Insert > Symbols: Equation puts one at the caret, or edits the one beside it (#1441). */
+const DOC_SYMBOLS = {
+  g: "Symbols",
+  big: [{ c: "insert.equation", i: "equation", l: "Equation", t: "Equation: type a mathematical equation at the cursor, or edit the one beside it", dlg: "equation" }, ...SYMBOLS.big],
+};
 /**
  * The Shapes button (Home > Drawing, Insert > Illustrations). Its gallery is the engine's own list of the presets the
  * renderer draws, grouped like PowerPoint's (`pptx-shape-gallery`, shape-gallery.js), so the entries are not listed here;
@@ -1764,7 +1774,13 @@ export function tabsFor(format, unit, edit) {
               },
               {
                 g: "Illustrations",
-                big: [shapesMenu("Shapes"), { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" }, chartMenu],
+                big: [
+                  shapesMenu("Shapes"),
+                  { i: "icons", l: "Icons", t: "Icons: insert icons as SVG pictures", dlg: "icons" },
+                  // Insert > SmartArt (#1442, ribbon/smartart-dialog.js): a layout and an outline, or the selected diagram's.
+                  { c: "insert.smartart", i: "smartart", l: "SmartArt", t: "SmartArt: a list, process, cycle, org chart or Venn diagram from an outline, or edit the selected one", dlg: "smartart" },
+                  chartMenu,
+                ],
               },
               {
                 g: "Links",
@@ -1788,7 +1804,7 @@ export function tabsFor(format, unit, edit) {
                   WORDART_INSERT,
                 ],
               },
-              SYMBOLS,
+              PPT_SYMBOLS,
               {
                 // Insert > Media (#1434): each opens a file picker (host-ribbon.js); the file goes in as one undo step.
                 g: "Media",
@@ -1823,7 +1839,7 @@ export function tabsFor(format, unit, edit) {
                   g: "Pictures",
                   big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
                 },
-                SYMBOLS,
+                DOC_SYMBOLS,
               ],
               Layout: [
                 {

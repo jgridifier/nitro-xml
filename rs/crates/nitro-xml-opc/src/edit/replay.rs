@@ -105,6 +105,10 @@ fn scopes_for(op: &Op) -> Vec<EditScope> {
         | Op::PatchShapeGeometry { .. }
         | Op::SetShapeTextStyle { .. }
         | Op::AddShape { .. }
+        | Op::AddEquation { .. }
+        | Op::SetEquation { .. }
+        | Op::AddSmartArt { .. }
+        | Op::SetSmartArt { .. }
         | Op::DeleteShape { .. }
         | Op::DuplicateShape { .. }
         | Op::BringForward { .. }
@@ -157,6 +161,10 @@ fn kind_for(op: &Op) -> ChangeKind {
         | Op::DeleteTableColumn { .. }
         | Op::PatchShapeGeometry { .. }
         | Op::AddShape { .. }
+        | Op::AddEquation { .. }
+        | Op::SetEquation { .. }
+        | Op::AddSmartArt { .. }
+        | Op::SetSmartArt { .. }
         | Op::DeleteShape { .. }
         | Op::DuplicateShape { .. }
         | Op::BringForward { .. }

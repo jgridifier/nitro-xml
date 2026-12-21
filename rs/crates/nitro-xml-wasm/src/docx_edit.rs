@@ -142,6 +142,12 @@ impl DocxState {
         if let Some(op) = id.strip_prefix("tablelayout.") {
             return self.table_layout_command(op);
         }
+        if let Some(arg) = id.strip_prefix("insert.equation=") {
+            return self.equation_command("insertEquation", arg);
+        }
+        if let Some(arg) = id.strip_prefix("equation.edit=") {
+            return self.equation_command("editEquation", arg);
+        }
         let id = canonical_command(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -155,6 +161,40 @@ impl DocxState {
             .ok_or_else(|| "no edit session".to_string())?;
         edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
         Ok(OfficeEffect::Applied)
+    }
+
+    /// Insert > Equation (#1441): `insert.equation=` puts an equation at the caret, `equation.edit=` changes the one
+    /// beside it. The argument is linear text, or JSON `{linear}` / `{builtin}`.
+    fn equation_command(&mut self, command: &str, arg: &str) -> Result<OfficeEffect, String> {
+        let (bi, off, _) = self
+            .caret_paragraph()
+            .ok_or_else(|| "equation_not_selected: no caret".to_string())?;
+        let mut spec = match serde_json::from_str::<Value>(arg) {
+            Ok(Value::Object(o)) => Value::Object(o),
+            _ => serde_json::json!({ "linear": arg }),
+        };
+        spec["command"] = serde_json::json!(command);
+        spec["blockIndex"] = serde_json::json!(bi);
+        spec["offset"] = serde_json::json!(off);
+        self.apply_edit_spec(&spec.to_string())
+    }
+
+    /// The equation beside the caret (`{linear, display}`, or `null`) and the gallery's equations, for the Equation
+    /// dialog.
+    pub fn equation_json(&mut self) -> Value {
+        let selected = self.caret_paragraph().and_then(|(bi, off, _)| {
+            let host = &self.edit.as_ref()?.session.host;
+            nitro_xml_docx::edit::equation::equation_at(host, bi, off)
+        });
+        let builtin: Vec<Value> = nitro_xml_render::math::BUILT_IN
+            .iter()
+            .map(|(name, linear)| serde_json::json!({ "name": name, "linear": linear }))
+            .collect();
+        serde_json::json!({
+            "schema": 1,
+            "selected": selected.map(|(_, linear, display)| serde_json::json!({ "linear": linear, "display": display })),
+            "builtin": builtin,
+        })
     }
 
     /// The Table Layout tab: insert / delete a row, column or the whole table at the caret's cell.
@@ -1860,6 +1900,11 @@ impl DocxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "insert.equation",
+                    label: "Equation",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "insert.page-break",
                     label: "Page Break",
                     enabled: true,
@@ -2599,6 +2644,58 @@ mod tests {
         state.ensure_edit(&bytes).expect("ensure_edit");
         state.set_caret(0, 0);
         (bytes, state)
+    }
+
+    #[test]
+    fn catches_word_equation_editor_not_reaching_the_engine() {
+        // Catches: Word's Insert > Equation not putting a real Office equation at the caret (inline in a line of text),
+        // the dialog not seeing the equation beside the caret, Edit inserting a second one instead of changing it, a
+        // gallery name not found, and undo leaving it.
+        let (bytes, mut state) = paged_state();
+        let runs = |s: &DocxState| s.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        let count = |s: &DocxState| {
+            runs(s)
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r.get("equation").is_some())
+                .count()
+        };
+        assert!(state.equation_json()["selected"].is_null());
+        assert!(state.dispatch_chrome("insert.equation= ").is_err());
+        state
+            .dispatch_chrome(r#"insert.equation={"builtin":"Pythagorean Theorem"}"#)
+            .expect("insert");
+        assert_eq!(count(&state), 1);
+        let eq = state.equation_json();
+        assert_eq!(
+            eq["selected"]["linear"].as_str(),
+            Some("a^2+b^2=c^2"),
+            "{eq}"
+        );
+        assert_eq!(eq["selected"]["display"].as_bool(), Some(false));
+        assert_eq!(eq["builtin"].as_array().map(Vec::len), Some(9));
+        state.dispatch_chrome("equation.edit=E=mc^2").expect("edit");
+        assert_eq!(count(&state), 1);
+        assert_eq!(
+            state.equation_json()["selected"]["linear"].as_str(),
+            Some("E=mc^2")
+        );
+        let saved = state.save_bytes(&bytes).expect("save");
+        let xml = nitro_xml::opc::opc::Package::open(&saved)
+            .unwrap()
+            .text("word/document.xml")
+            .unwrap()
+            .unwrap()
+            .to_owned();
+        assert!(
+            xml.contains("<m:oMath>") && xml.contains("<m:sSup>"),
+            "{xml}"
+        );
+        assert!(xml.contains("Cambria Math"), "{xml}");
+        state.dispatch_chrome("edit.undo").expect("undo edit");
+        state.dispatch_chrome("edit.undo").expect("undo insert");
+        assert_eq!(count(&state), 0);
     }
 
     #[test]

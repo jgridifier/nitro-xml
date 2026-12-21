@@ -25,8 +25,9 @@ describe("Insert > Symbol (#1434)", () => {
       const tabs = tabsFor(format, unit, true);
       const g = tabs.Insert.find((x) => x.g === "Symbols");
       assert.ok(g, `${format} Insert has no Symbols group`);
-      assert.equal(g.big[0].dlg, "symbol");
-      assert.equal(g.big[0].c, undefined);
+      const symbol = g.big.find((b) => b.dlg === "symbol");
+      assert.ok(symbol, `${format} Symbols has no Symbol button`);
+      assert.equal(symbol.c, undefined);
     }
   });
 });

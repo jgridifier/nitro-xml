@@ -230,6 +230,10 @@ describe("Office ribbon manifests", () => {
       "slideshow.setup",
       "slideshow.use-timings",
       "home.hide-slide",
+      // Insert > Equation (#1441): the editor sends insert.equation / equation.edit with the typed equation.
+      "insert.equation",
+      // Insert > SmartArt (#1442): the gallery sends insert.smartart / smartart.text with the layout and outline.
+      "insert.smartart",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected pptx command ${id}`);
     for (const id of [
@@ -398,6 +402,8 @@ describe("Office ribbon manifests", () => {
       "tablelayout.delete-row",
       "tablelayout.delete-column",
       "tablelayout.delete-table",
+      // Insert > Equation (#1441): puts an Office Math run at the caret.
+      "insert.equation",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected docx command ${id}`);
     assert.ok(bound.includes("insert.picture"));

@@ -95,7 +95,7 @@ fn rewrite_document(
     apply_background(&mut doc.root, slide, pic_rels);
     apply_transition(&mut doc.root, slide);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
-    let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
+    let (prefix, mut nodes, suffix, wrappers) = split_shapes_wrapped(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
     sp_tree.children = prefix;
     let mut id_to_node: HashMap<String, usize> = HashMap::new();
@@ -246,6 +246,23 @@ fn rewrite_document(
     } else {
         HashMap::new()
     };
+    // A shape that came out of `mc:AlternateContent` goes back in it; an equation is written in one (#1441).
+    let units: Vec<Element> = units
+        .into_iter()
+        .zip(&order)
+        .zip(&slide.elements)
+        .map(|((unit, idx), el)| {
+            let unit = match el.equation.as_ref().filter(|q| q.dirty) {
+                Some(q) => return super::equation_xml::equation_shape(unit, q),
+                None => unit,
+            };
+            match wrappers.get(idx) {
+                Some(alt) if el.clone_origin.is_none() => rewrap(unit, alt.clone()),
+                _ if el.equation.is_some() => super::equation_xml::wrap_equation_shape(unit, el),
+                _ => unit,
+            }
+        })
+        .collect();
     sp_tree
         .children
         .extend(units.into_iter().map(Node::Element));
@@ -734,9 +751,23 @@ fn sp_tree_mut(root: &mut Element) -> Option<&mut Element> {
 /// Split spTree children into non-shapes before the first shape, shape elements,
 /// and non-shapes that followed (for example `p:extLst`).
 fn split_shapes(sp_tree: &mut Element) -> (Vec<Node>, Vec<Element>, Vec<Node>) {
+    let (prefix, nodes, suffix, _) = split_shapes_wrapped(sp_tree);
+    (prefix, nodes, suffix)
+}
+
+/// [`split_shapes`], also giving the `mc:AlternateContent` each shape came out of, by its index in the shapes.
+///
+/// PowerPoint saves a shape that needs a newer feature (an equation, `a14:m`) inside `mc:AlternateContent`: the
+/// Choice holds the shape, the Fallback a copy older apps show. The reader takes the branch out (see
+/// `slide::unwrap_alternate_content_deep`), so the shape is one of the slide's elements and its `source_sp_index`
+/// counts it. The writer takes the same branch out here, so the indexes agree, and [`rewrap`] puts it back.
+fn split_shapes_wrapped(
+    sp_tree: &mut Element,
+) -> (Vec<Node>, Vec<Element>, Vec<Node>, HashMap<usize, Element>) {
     let mut prefix = Vec::new();
     let mut nodes = Vec::new();
     let mut suffix = Vec::new();
+    let mut wrappers = HashMap::new();
     let mut seen_shape = false;
     for child in std::mem::take(&mut sp_tree.children) {
         match child {
@@ -744,11 +775,131 @@ fn split_shapes(sp_tree: &mut Element) -> (Vec<Node>, Vec<Element>, Vec<Node>) {
                 seen_shape = true;
                 nodes.push(el);
             }
+            Node::Element(el) if !alternate_shapes(&el).is_empty() => {
+                seen_shape = true;
+                let shapes = alternate_shapes(&el);
+                if shapes.len() == 1 {
+                    nodes.push(shapes[0].clone());
+                    wrappers.insert(nodes.len() - 1, el);
+                } else {
+                    // Several shapes in one branch: they stay, without the wrapper.
+                    nodes.extend(shapes.into_iter().cloned());
+                }
+            }
             other if seen_shape => suffix.push(other),
             other => prefix.push(other),
         }
     }
-    (prefix, nodes, suffix)
+    (prefix, nodes, suffix, wrappers)
+}
+
+fn is_alternate_content(el: &Element) -> bool {
+    el.ns.as_deref() == Some(ns::MC) && el.local == "AlternateContent"
+}
+
+/// The branch of an `mc:AlternateContent` the reader takes: the Fallback that holds an OLE object (its Choice has
+/// only a VML copy), else the first Choice, else the Fallback.
+fn read_branch_index(alt: &Element) -> Option<usize> {
+    let branches: Vec<(usize, &Element)> = alt
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| match c {
+            Node::Element(e) if e.ns.as_deref() == Some(ns::MC) => Some((i, e)),
+            _ => None,
+        })
+        .collect();
+    let fallback_ole = branches
+        .iter()
+        .find(|(_, b)| b.local == "Fallback" && contains_local(b, "oleObj"));
+    fallback_ole
+        .or_else(|| branches.iter().find(|(_, b)| b.local == "Choice"))
+        .or_else(|| branches.iter().find(|(_, b)| b.local == "Fallback"))
+        .map(|(i, _)| *i)
+}
+
+fn contains_local(el: &Element, local: &str) -> bool {
+    let mut stack = vec![el];
+    while let Some(e) = stack.pop() {
+        if e.local == local {
+            return true;
+        }
+        stack.extend(e.children.iter().filter_map(|c| match c {
+            Node::Element(c) => Some(c),
+            _ => None,
+        }));
+    }
+    false
+}
+
+/// The shapes in the branch of a top-level `mc:AlternateContent` the reader takes (empty when it is not one, or its
+/// branch holds no shape).
+fn alternate_shapes(el: &Element) -> Vec<&Element> {
+    if !is_alternate_content(el) {
+        return Vec::new();
+    }
+    let Some(Node::Element(branch)) = read_branch_index(el).and_then(|i| el.children.get(i)) else {
+        return Vec::new();
+    };
+    branch
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            Node::Element(e) if is_shape(e) => Some(e),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `shape` (as saved, the model's edits in it) put back in the `mc:AlternateContent` it came out of. The other
+/// branch's copy, when it is one shape, takes the same id and position, so an older app shows it where the shape is.
+fn rewrap(shape: Element, mut alt: Element) -> Element {
+    let Some(read) = read_branch_index(&alt) else {
+        return shape;
+    };
+    let id = cnv_pr_ref(&shape)
+        .and_then(|c| attr(c, "id"))
+        .map(str::to_owned);
+    let xfrm = child_ref(&shape, "spPr", ns::P)
+        .or_else(|| child_ref(&shape, "grpSpPr", ns::P))
+        .and_then(|sp_pr| child_ref(sp_pr, "xfrm", ns::A))
+        .cloned();
+    let mut shape = Some(shape);
+    for (i, child) in alt.children.iter_mut().enumerate() {
+        let Node::Element(branch) = child else {
+            continue;
+        };
+        if branch.ns.as_deref() != Some(ns::MC) {
+            continue;
+        }
+        let slots: Vec<usize> = branch
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(k, c)| matches!(c, Node::Element(e) if is_shape(e)).then_some(k))
+            .collect();
+        if i == read {
+            if let (Some(&k), Some(s)) = (slots.first(), shape.take()) {
+                branch.children[k] = Node::Element(s);
+            }
+        } else if let [k] = slots.as_slice() {
+            if let Node::Element(other) = &mut branch.children[*k] {
+                if let (Some(id), Some(c)) = (id.as_deref(), cnv_pr_mut(other)) {
+                    set_attr(c, "id", id);
+                }
+                if let Some(xfrm) = &xfrm {
+                    if let Some(sp_pr) = child_mut(other, "spPr", ns::P) {
+                        if let Some(old) = sp_pr.children.iter_mut().find(
+                            |c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && e.local == "xfrm"),
+                        ) {
+                            *old = Node::Element(xfrm.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    alt
 }
 
 fn is_shape(el: &Element) -> bool {
@@ -786,6 +937,15 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     if let Some(name) = el.shadow.as_deref() {
         apply_shadow(shape, name);
+    }
+    // An equation's text body is the equation: the save writes it from the model's linear text when it changed
+    // (`equation_xml`), never as runs.
+    if el.equation.is_some() {
+        apply_shape_geometry(shape, el);
+        apply_alt_text(shape, el);
+        apply_shape_link(shape, el);
+        apply_pane_props(shape, el);
+        return Ok(());
     }
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
@@ -3048,6 +3208,13 @@ fn new_shape_xml(
         let rel = pic_rels.get(&el.id).map(String::as_str).unwrap_or("");
         return Ok(new_chart_frame(el, id, rel));
     }
+    if el.type_ == "smartArt" && el.smartart.is_some() {
+        let rels = pic_rels
+            .get(&super::pictures::smartart_rel_key(&el.id))
+            .map(String::as_str)
+            .unwrap_or("");
+        return Ok(new_diagram_frame(el, id, rels));
+    }
     let emu = EMU_PER_PIXEL as f64;
     let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
     let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
@@ -3335,6 +3502,34 @@ fn new_chart_frame(el: &EditableElement, id: i64, rel: &str) -> Element {
             set_attr(data, "uri", crate::edit::chart::CHART_URI);
             data.children.clear();
             data.children.push(Node::Element(chart));
+        }
+    }
+    frame
+}
+
+/// A new SmartArt's graphic frame (#1442): `dgm:relIds` naming its data, layout, style and colour parts by the
+/// space-separated relationship ids `rels` (`dm lo qs cs`).
+fn new_diagram_frame(el: &EditableElement, id: i64, rels: &str) -> Element {
+    const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+    let mut frame = new_table_frame(el, id);
+    if let Some(Node::Element(nv)) = frame.children.first_mut() {
+        if let Some(Node::Element(c_nv_pr)) = nv.children.first_mut() {
+            set_attr(c_nv_pr, "name", el.name.as_deref().unwrap_or("Diagram"));
+        }
+    }
+    let mut rel_ids = elem(DGM, "relIds");
+    for (local, value) in ["dm", "lo", "qs", "cs"].into_iter().zip(rels.split(' ')) {
+        rel_ids.attrs.push(Attr {
+            ns: Some(ns::R.into()),
+            local: local.to_owned(),
+            value: value.to_owned(),
+        });
+    }
+    if let Some(Node::Element(graphic)) = frame.children.last_mut() {
+        if let Some(Node::Element(data)) = graphic.children.first_mut() {
+            set_attr(data, "uri", DGM);
+            data.children.clear();
+            data.children.push(Node::Element(rel_ids));
         }
     }
     frame
@@ -3924,7 +4119,7 @@ fn walk(el: &Element, f: &mut impl FnMut(&Element)) {
     }
 }
 
-fn write_xml(root: &Element) -> String {
+pub(super) fn write_xml(root: &Element) -> String {
     let mut out = String::new();
     write_el(root, &mut out, true, &mut Vec::new());
     out
@@ -4014,6 +4209,7 @@ fn prefix(uri: Option<&str>, scope: &mut Vec<String>, decls: &mut String) -> Str
     };
     let name = match uri {
         ns::MC => "mc",
+        ns::M => "m",
         "http://schemas.microsoft.com/office/drawing/2014/main" => "a16",
         "http://schemas.microsoft.com/office/drawing/2010/main" => "a14",
         "http://schemas.microsoft.com/office/drawing/2012/main" => "a15",
@@ -4050,6 +4246,7 @@ fn prefix(uri: Option<&str>, scope: &mut Vec<String>, decls: &mut String) -> Str
 fn known_prefix_uri(prefix: &str) -> Option<&'static str> {
     Some(match prefix {
         "a16" => "http://schemas.microsoft.com/office/drawing/2014/main",
+        "m" => ns::M,
         "a14" => "http://schemas.microsoft.com/office/drawing/2010/main",
         "a15" => "http://schemas.microsoft.com/office/drawing/2012/main",
         "p14" => "http://schemas.microsoft.com/office/powerpoint/2010/main",

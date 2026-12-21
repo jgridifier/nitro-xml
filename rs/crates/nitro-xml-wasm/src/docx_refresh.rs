@@ -286,7 +286,6 @@ impl DocxState {
             || !host.base_blocks_ready
             || !host.revision_ops.is_empty()
             || host.comments_touched
-            || host.comments.as_ref().is_some_and(|c| !c.is_empty())
         {
             return Ok(false);
         }
@@ -567,16 +566,12 @@ mod tests {
                 continue;
             }
             refreshes += 1;
-            let mut took = false;
-            let r_inc = match inc.refresh_view_incremental() {
-                Ok(true) => {
-                    took = true;
-                    incremental += 1;
-                    Ok(())
-                }
-                Ok(false) => inc.refresh_view_full(bytes),
-                Err(e) => Err(e),
-            };
+            let r_inc = inc.refresh_view_reporting(bytes);
+            let took = r_inc == Ok(true);
+            if took {
+                incremental += 1;
+            }
+            let r_inc = r_inc.map(|_| ());
             let r_full = full.refresh_view_full(bytes);
             assert_eq!(
                 r_inc, r_full,
@@ -645,6 +640,8 @@ mod tests {
             "demo/samples/paged.docx",
             "demo/samples/sample.docx",
             "fixtures/real/docx/python-docx-tbl-cell-access.docx",
+            "fixtures/product-test/docx/services_agreement.docx",
+            "fixtures/product-test/docx/board_memo.docx",
         ];
         let mut incremental = 0;
         for (n, rel) in corpus.iter().enumerate() {

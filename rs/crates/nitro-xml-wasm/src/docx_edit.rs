@@ -1390,10 +1390,22 @@ impl DocxState {
     /// paragraphs an edit changed when that is provably the same view (see `docx_refresh`);
     /// otherwise saves the package and opens it again.
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
-        if self.refresh_view_incremental()? {
-            return Ok(());
+        self.refresh_view_reporting(original).map(|_| ())
+    }
+
+    /// [`Self::refresh_view`], saying whether the incremental path did it.
+    pub(crate) fn refresh_view_reporting(&mut self, original: &[u8]) -> Result<bool, String> {
+        let result = match self.refresh_view_incremental() {
+            Ok(true) => Ok(true),
+            Ok(false) => self.refresh_view_full(original).map(|()| false),
+            Err(e) => Err(e),
+        };
+        if result.is_err() {
+            // The view no longer shows the host, and the edits since are not all recorded as hints: only
+            // a full rebuild can bring it back, so the incremental path must not trust the old record.
+            self.view_sync = None;
         }
-        self.refresh_view_full(original)
+        result
     }
 
     /// The view from the bytes a save would produce: the reference the incremental path matches.

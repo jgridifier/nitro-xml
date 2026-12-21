@@ -1,0 +1,49 @@
+{
+  "doc": "board_memo.docx",
+  "description": "A CFO edits the board memo: a caption beside the chart picture, Bold with the caret beside the picture, a new sentence, a new bullet, save.",
+  "steps": [
+    {
+      "name": "click beside the chart picture",
+      "caret": {
+        "image": 0
+      }
+    },
+    {
+      "name": "type a caption",
+      "type": " Figure 1: revenue by quarter",
+      "slow": "a paragraph that holds a picture rebuilds the whole view"
+    },
+    {
+      "name": "Bold with the caret beside the picture",
+      "action": "cmd",
+      "arg": "home.bold"
+    },
+    {
+      "name": "click at the end of the plan paragraph",
+      "caret": {
+        "find": "second data centre region.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "type a sentence",
+      "type": " Capex is $18 million."
+    },
+    {
+      "name": "click at the end of the cash bullet",
+      "caret": {
+        "find": "with no debt.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "Enter and a new bullet",
+      "type": "\nHeadcount ended at 412."
+    },
+    {
+      "name": "undo the bullet",
+      "action": "cmd",
+      "arg": "edit.undo"
+    }
+  ]
+}

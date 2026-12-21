@@ -1,0 +1,44 @@
+{
+  "doc": "large_agreement.docx",
+  "description": "Speed: the agreement's clauses repeated to about 300 pages (one comment). Typing, Enter and Track Changes away from the comment, then in the commented clause.",
+  "steps": [
+    {
+      "name": "click at the end of the governing-law clause",
+      "caret": {
+        "find": "governed by the laws of the State of New York.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "type a sentence",
+      "type": " Venue is New York County."
+    },
+    {
+      "name": "Enter and type a new clause",
+      "type": "\n8.4  Each party will comply with anti-bribery laws.",
+      "slow": "Enter rebuilds the whole view once"
+    },
+    {
+      "name": "turn on Track Changes",
+      "action": "cmd",
+      "arg": "review.track-on"
+    },
+    {
+      "name": "type tracked text",
+      "type": " Tracked.",
+      "slow": "tracked typing re-lays out its paragraph with the revision marks"
+    },
+    {
+      "name": "click in the commented cap clause",
+      "caret": {
+        "find": "months before the claim.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "type in the commented clause",
+      "type": " Cap 2x.",
+      "slow": "typing in a paragraph with a comment anchor rebuilds the whole view"
+    }
+  ]
+}

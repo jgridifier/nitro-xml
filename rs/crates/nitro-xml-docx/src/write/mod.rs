@@ -44,6 +44,13 @@ pub(crate) fn paragraph_element_for_save(
     paragraph::write_paragraph(block, original, base)
 }
 
+/// A paragraph the file never had, written as the saver writes a new block.
+pub(crate) fn new_paragraph_element_for_save(
+    block: &serde_json::Value,
+) -> Result<nitro_xml_opc::xml::Element, String> {
+    paragraph::create_paragraph(block)
+}
+
 /// `element` after the round trip a saved `word/document.xml` takes: serialized as a body child
 /// with the saver's namespace declarations, then parsed back.
 pub(crate) fn roundtrip_body_block(

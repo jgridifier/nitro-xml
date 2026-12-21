@@ -79,6 +79,19 @@ pub(crate) fn reanchor_paragraph_comments(
         .ok_or_else(|| "paragraph lost".to_string())
 }
 
+/// The table element the saver writes for `block`, given the original package's element for it and
+/// the block it was opened as (`None` for a table made in this session).
+pub(crate) fn table_element_for_save(
+    block: &serde_json::Value,
+    original: Option<&nitro_xml_opc::xml::Element>,
+    base: Option<&serde_json::Value>,
+) -> Result<nitro_xml_opc::xml::Element, String> {
+    match original {
+        Some(node) => table::write_table(block, node, base),
+        None => table::create_table(block),
+    }
+}
+
 /// A paragraph the file never had, written as the saver writes a new block.
 pub(crate) fn new_paragraph_element_for_save(
     block: &serde_json::Value,

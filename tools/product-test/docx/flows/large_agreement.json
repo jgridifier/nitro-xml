@@ -1,6 +1,6 @@
 {
   "doc": "large_agreement.docx",
-  "description": "Speed: the agreement's clauses repeated to about 300 pages (one comment). Typing, Enter and Track Changes away from the comment, then in the commented clause.",
+  "description": "Speed: the agreement's clauses repeated to about 300 pages (one comment). Typing, Enter and Track Changes away from the comment, then in the commented clause, a table cell, and after adding a comment.",
   "steps": [
     {
       "name": "click at the end of the governing-law clause",
@@ -37,6 +37,57 @@
     {
       "name": "type in the commented clause",
       "type": " Cap 2x."
+    },
+    {
+      "name": "click in the definitions table",
+      "caret": {
+        "table": 0,
+        "row": 2,
+        "col": 1
+      }
+    },
+    {
+      "name": "type in a table cell",
+      "type": " It includes successors."
+    },
+    {
+      "name": "select a phrase to comment on",
+      "select": {
+        "find": "governed by the laws of the State of New York"
+      }
+    },
+    {
+      "name": "add a comment",
+      "action": "comment-op",
+      "arg": {
+        "op": "add",
+        "author": "Jared (Counsel)",
+        "selection": "$sel",
+        "text": "Confirm venue with the client."
+      }
+    },
+    {
+      "name": "click at the end of the new anti-bribery clause",
+      "caret": {
+        "find": "comply with anti-bribery laws.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "type after adding the comment",
+      "type": " Both parties agree."
+    },
+    {
+      "name": "click in the clause just commented",
+      "caret": {
+        "find": "Venue is New York County.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "type in the clause just commented",
+      "type": " Courts only.",
+      "slow": "a paragraph holding a comment added this session rebuilds the whole view"
     }
   ]
 }

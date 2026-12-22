@@ -1951,6 +1951,34 @@ impl XlsxState {
         visible_cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
     }
 
+    /// The status bar's numbers for the selection `refs` of a sheet, `null` when it shows none.
+    pub fn selection_stats(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        refs: &str,
+    ) -> Result<Value, String> {
+        use nitro_xml_xlsx::selection_stats::selection_stats;
+        let stats = if let Some(host) = self.edit_host_grid() {
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {sheet_index} out of range"))?;
+            selection_stats(&host.workbook, sheet, refs)?
+        } else {
+            for range in refs.split(',') {
+                self.ensure_range_cells(bytes, sheet_index, range)?;
+            }
+            let sheet = self
+                .sheets
+                .get(sheet_index)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| format!("sheet index {sheet_index} out of range"))?;
+            selection_stats(&self.workbook, sheet, refs)?
+        };
+        Ok(stats.unwrap_or(Value::Null))
+    }
+
     /// AutoFilter dropdown menu payload (distinct sorted values + Blanks + check states).
     /// `col_id` is `None` for the active cell's column (Alt+Down on a header cell); the payload is
     /// then `{}` when the active cell is not on a filter header.

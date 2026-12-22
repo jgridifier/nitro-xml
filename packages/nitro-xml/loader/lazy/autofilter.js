@@ -333,6 +333,10 @@ export function attach(el) {
 
   function showCondition(data) {
     const numeric = !!data.numeric;
+    // Excel words the sorts by what the column holds.
+    const [up, down] = data.dates ? ["Sort Oldest to Newest", "Sort Newest to Oldest"] : numeric ? ["Sort Smallest to Largest", "Sort Largest to Smallest"] : ["Sort A to Z", "Sort Z to A"];
+    menu.querySelector('[data-af-act="sort-asc"] span').textContent = up;
+    menu.querySelector('[data-af-act="sort-desc"] span').textContent = down;
     const ops = numeric ? NUMBER_OPS : TEXT_OPS;
     condToggle.querySelector("span").textContent = numeric ? "Number Filters…" : "Text Filters…";
     fillOps(op1, ops, false);
@@ -422,7 +426,7 @@ export function attach(el) {
     clearBtn.disabled = !state.isFiltered || tableRo;
     const title = state.headerText || `Column ${state.colLabel}`;
     menu.setAttribute("aria-label", `Filter ${title}`);
-    clearBtn.querySelector("span").textContent = state.headerText ? `Clear Filter From "${state.headerText}"` : "Clear Filter";
+    clearBtn.querySelector("span").textContent = state.headerText ? `Clear Filter From "${state.headerText.trim()}"` : "Clear Filter";
     showCondition(data);
     const notes = [];
     if (tableRo) notes.push(TABLE_READONLY_NOTE);

@@ -708,6 +708,9 @@ pub fn autofilter_menu_json_on(
     let mut has_blanks = false;
     let mut truncated = false;
     let mut numeric = 0usize;
+    // How many of the numbers are dates, and the last style asked about (a column seldom has more than one).
+    let mut dates = 0usize;
+    let mut last_format: Option<(u32, bool)> = None;
     let mut seen: BTreeMap<String, crate::edit::sort::SortKey> = BTreeMap::new();
     for (i, hide) in others.iter().enumerate() {
         if *hide {
@@ -721,6 +724,12 @@ pub fn autofilter_menu_json_on(
         }
         if num.is_some() {
             numeric += 1;
+            let id = crate::view::cell_view::effective_style_id(sheet, &index, r, col);
+            if last_format.is_none_or(|(seen, _)| seen != id) {
+                let format = &crate::styles::style_at(&workbook.styles, Some(id)).num_fmt;
+                last_format = Some((id, crate::numfmt::is_date_format(format)));
+            }
+            dates += usize::from(last_format.is_some_and(|(_, date)| date));
         }
         if !seen.contains_key(&text) {
             if seen.len() >= MAX_MENU_VALUES {
@@ -764,6 +773,7 @@ pub fn autofilter_menu_json_on(
         "blankChecked": blank_checked,
         "isFiltered": fc.is_some_and(column_is_filtered),
         "numeric": numeric_col,
+        "dates": numeric_col && dates * 2 >= numeric,
         "custom": custom,
         "opaque": fc.is_some_and(|f| !evaluable(f) && f.raw_xml.is_some()),
         "truncated": truncated,

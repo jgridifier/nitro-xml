@@ -859,6 +859,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      // A sheet picked with the mouse is ready to type in.
+      else if (t.closest(".sheets")) back(e);
       // A sheet tab press leaves focus on <body> like any ribbon button: give it back so Ctrl+S, typing and arrows reach the sheet.
       else if (t.closest(".sheets")) back(e);
       return;

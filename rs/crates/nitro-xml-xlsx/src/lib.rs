@@ -44,6 +44,7 @@ pub mod read_api;
 pub mod render;
 pub mod row_blocks;
 pub mod shared_strings;
+pub mod selection_stats;
 pub mod sheet_access;
 pub mod sheet_data;
 pub mod sheet_data_source;

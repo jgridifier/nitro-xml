@@ -14,6 +14,11 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
   if (!bar || !strip) return;
   const writable = () => !!o.edit && !!o.el._d;
   const tabs = () => [...strip.children];
+  // A sheet that was just added or picked takes the keyboard, as in Excel, unless it is in a box of the page.
+  const toGrid = () => {
+    const a = document.activeElement;
+    if (!a || a === document.body || root.contains(a)) (o.el._v || o.el).focus({ preventScroll: true });
+  };
   const run = async (spec) => {
     await act("cmd", "sheet.do:" + JSON.stringify(spec));
     onChange();
@@ -31,7 +36,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     await settled();
     return run({ op: "addSheet", at: active() + 1 });
   };
-  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && insertAfterActive().catch(fail));
+  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && insertAfterActive().then(toGrid, fail));
   // On the document: the grid's keyboard focus may sit outside the ribbon frame (or nowhere).
   document.addEventListener(
     "keydown",
@@ -106,6 +111,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
       try {
         await run({ op: "renameSheet", index, name });
         close();
+        toGrid();
       } catch (e) {
         // Keep the box open with the engine's reason (Excel's name rules live in Rust).
         err.textContent = e && e.message ? e.message : String(e);

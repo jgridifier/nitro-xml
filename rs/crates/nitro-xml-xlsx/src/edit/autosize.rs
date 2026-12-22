@@ -76,6 +76,9 @@ pub struct AutoSize {
     pub target: Target,
     /// Widen the columns of numbers whose text does not fit.
     pub widen: bool,
+    /// Formula results count as well: true for a format change, which leaves them as they are. An entry's own result is
+    /// calculated after it, so [`apply_results`] looks at that one then.
+    pub results: bool,
     pub rows: RowFit,
 }
 
@@ -115,6 +118,7 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
                 sheet,
                 target: Target::Cell { row, col },
                 widen: true,
+                results: false,
                 rows: RowFit::Grow,
             }))
         }
@@ -146,6 +150,7 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
                     },
                 }),
                 widen: true,
+                results: false,
                 rows: RowFit::Grow,
             }))
         }
@@ -164,6 +169,7 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
                 sheet,
                 target: Target::Range(range),
                 widen,
+                results: true,
                 rows,
             }))
         }
@@ -317,8 +323,7 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
             let Some(cell) = index.get(sheet, row, col) else {
                 continue;
             };
-            // A formula's value is calculated after the edit; its width is not known here.
-            if cell.formula.is_some() {
+            if cell.formula.is_some() && !plan.results {
                 continue;
             }
             let view = view_of(row, col);
@@ -331,7 +336,7 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
                 Some(effective_style_id(sheet, index, row, col)),
             )
             .num_fmt;
-            if num_fmt == "General" && view.text.contains(['.', 'E']) {
+            if num_fmt == "General" && (cell.formula.is_some() || view.text.contains(['.', 'E'])) {
                 continue;
             }
             let font = css_font(&view.font, 100.0);
@@ -516,6 +521,75 @@ pub fn autofit_rows(
         host.dirty_sheets.insert(sheet_index);
     }
     Ok(changed)
+}
+
+/// The second look at a typed formula, once its result is known: `=TODAY()` in a narrow column widens it, as a typed date
+/// does. `None` when the entry `plan` was made for holds no formula.
+pub fn result_plan(host: &XlsxHost, plan: &AutoSize) -> Option<AutoSize> {
+    if !plan.widen || plan.results {
+        return None;
+    }
+    let sheet = host.sheet(plan.sheet).ok()?;
+    let formula = match &plan.target {
+        Target::Cell { row, col } => sheet
+            .find_cell_pos(*row, *col)
+            .is_some_and(|p| sheet.cells[p].formula.is_some()),
+        Target::Range(r) => sheet
+            .find_cell_pos(r.start.row, r.start.col)
+            .is_some_and(|p| sheet.cells[p].formula.is_some()),
+    };
+    formula.then(|| AutoSize {
+        results: true,
+        rows: RowFit::Off,
+        ..plan.clone()
+    })
+}
+
+/// A new table's header names keep clear of their filter buttons: each column that was never sized by hand widens to its
+/// name in bold plus the button, as Excel does.
+pub fn fit_headers(host: &mut XlsxHost, sheet_index: u32, range: &CellRange) -> Result<(), EditError> {
+    const BUTTON_PX: f64 = 18.0;
+    let wants: Vec<(u32, f64)> = {
+        let sheet = host
+            .sheet(sheet_index)
+            .map_err(|message| EditError::Other { message })?;
+        let index = CellIndex::build(sheet);
+        (range.start.col..=range.end.col)
+            .filter(|&col| !column_is_custom(sheet, col) && column_px(sheet, col) > 0)
+            .map(|col| {
+                let view = cell_view(
+                    &host.workbook,
+                    sheet,
+                    &index,
+                    range.start.row,
+                    col,
+                    CellViewOptions {
+                        sheet_index: Some(sheet_index as usize),
+                        all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+                        ..CellViewOptions::default()
+                    },
+                );
+                let bold = FontView {
+                    bold: true,
+                    ..(*view.font).clone()
+                };
+                let need = text_width(&view.text, &bold).ceil() + 2.0 * PADDING_PX + BUTTON_PX;
+                (col, need)
+            })
+            .filter(|&(col, need)| need > f64::from(column_px(sheet, col)))
+            .collect()
+    };
+    let sheet = host
+        .sheet_mut(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    for (col, need) in wants {
+        let width = pixels_to_width(need).min(MAX_WIDTH);
+        edit_columns(sheet, &[col], |info| {
+            info.width = Some(width);
+            info.best_fit = Some(true);
+        });
+    }
+    Ok(())
 }
 
 /// Sizes columns and rows for an edit that has just been applied. Returns whether any size changed.

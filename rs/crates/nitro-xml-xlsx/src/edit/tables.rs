@@ -379,6 +379,7 @@ pub fn create_table(
             )?;
         }
     }
+    let columns = range.clone();
     let name = next_table_name(host);
     let table = Table {
         id: next_table_id(host),
@@ -404,6 +405,7 @@ pub fn create_table(
         .map_err(sheet_err)?
         .tables
         .push(table);
+    super::autosize::fit_headers(host, sheet_index, &columns)?;
     host.dirty_sheets.insert(sheet_index);
     Ok(())
 }

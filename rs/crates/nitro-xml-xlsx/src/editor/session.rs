@@ -6,6 +6,7 @@
 
 use nitro_xml_opc::edit::{
     ChangeKind, CommandRegistry, EditError, EditHistory, EditHost, EditScope, EditSession,
+    HistoryEntry,
 };
 use serde_json::Value;
 use std::sync::Mutex;
@@ -1443,10 +1444,33 @@ impl EditorSession {
                     self.session.host.settle_deferred_stale(&[]);
                 }
                 calc.after_step(&mut self.session.host, &step, StepMode::Apply);
+                self.widen_for_result(sizing.as_ref())?;
             }
         }
         // Chart caches follow the cells, including values the calculator just recomputed.
         self.session.host.refresh_charts();
+        Ok(())
+    }
+}
+
+impl EditorSession {
+    /// Widens the column of a formula just typed whose result does not fit, inside the entry's own undo step.
+    fn widen_for_result(&mut self, sizing: Option<&autosize::AutoSize>) -> Result<(), EditError> {
+        let host = &mut self.session.host;
+        let Some(plan) = sizing.and_then(|p| autosize::result_plan(host, p)) else {
+            return Ok(());
+        };
+        let scopes = [EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![autosize::SIZES_PART.to_owned()],
+        }];
+        let before = host.capture(&scopes)?;
+        if autosize::apply(host, &plan)? {
+            let after = host.capture(&scopes)?;
+            self.session
+                .history
+                .extend_last(HistoryEntry { before, after });
+        }
         Ok(())
     }
 }

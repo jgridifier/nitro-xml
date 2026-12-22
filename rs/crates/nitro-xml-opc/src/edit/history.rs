@@ -135,6 +135,14 @@ impl EditHistory {
         }
     }
 
+    /// Add what an edit settled after it ran (a column that widened to the calculated result) to the newest step, so
+    /// that one undo and one redo cover both.
+    pub fn extend_last(&mut self, entry: HistoryEntry) {
+        if let Some(step) = self.done.last_mut() {
+            step.entries.push(entry);
+        }
+    }
+
     /// Alias used by replay reports (`committed.len()`).
     pub fn committed(&self) -> &[HistoryStep] {
         &self.done

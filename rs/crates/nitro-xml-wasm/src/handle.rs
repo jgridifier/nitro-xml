@@ -1475,6 +1475,22 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
         }
+        if op == "host-selection-stats" {
+            // The status bar's Average, Count, Sum...: `arg` is the sheet index, a line break and the selection.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            let (sheet, refs) = arg.split_once('\n').unwrap_or(("0", arg));
+            return sheet
+                .parse::<usize>()
+                .map_err(|e| e.to_string())
+                .and_then(|i| x.selection_stats(&self.bytes, i, refs))
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
         if op == "host-table-styles" {
             // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
             let Some(x) = self.xlsx.as_ref() else {

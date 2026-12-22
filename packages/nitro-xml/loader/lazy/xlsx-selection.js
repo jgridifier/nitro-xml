@@ -1043,10 +1043,24 @@ export function attach(el) {
     return Math.max(1, Math.floor(Math.max(0, state.viewH - state.headerH - state.frozenH) / rowH));
   }
 
-  function moveArrow(key, shift) {
+  /** Columns in one Alt+PageDown: what fits beside the frozen band. */
+  function pageCols() {
     readGridMetrics();
+    const room = state.viewW - state.headerW - state.frozenW;
+    let col = state.active.col;
+    for (let used = 0; col < MAX_COL; col++) {
+      used += colRect(col).width || 64;
+      if (used > room) break;
+    }
+    return Math.max(1, col - state.active.col);
+  }
+
+  function moveArrow(key, shift, sideways) {
+    readGridMetrics();
+    if (sideways) key = key === "PageDown" ? "PageRight" : "PageLeft";
+    const across = sideways ? pageCols() : 1;
     const page = key === "PageDown" || key === "PageUp" ? pageRows() : 1;
-    const step = key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
+    const step = key === "PageRight" ? [0, across] : key === "PageLeft" ? [0, -across] : key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
     const cur = state.ranges[state.ranges.length - 1] || { r0: 0, c0: 0, r1: 0, c1: 0, kind: "cell" };
     if (shift) {
       const endR = cur.r0 === state.anchor.row ? cur.r1 : cur.r0;
@@ -1167,6 +1181,15 @@ export function attach(el) {
       e.preventDefault();
       e.stopPropagation();
       el.shellAction("cmd", `chart.nudge-${e.key.slice(5).toLowerCase()}`).catch((error) => el._emitError(error));
+      return;
+    }
+    // Alt+PageDown / Alt+PageUp: one screen right or left.
+    if (!e.ctrlKey && !e.metaKey && e.altKey && (e.key === "PageDown" || e.key === "PageUp")) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressViewer = true;
+      moveArrow(e.key, e.shiftKey, true);
+      queueMicrotask(clearSuppress);
       return;
     }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown")) {

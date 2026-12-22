@@ -145,7 +145,7 @@ const CHECKS = [
 			await table(page, (t) => t && t.found === '1 of 3 records found', 'the table counts what is on show');
 			await step('only Nut shows', waitCell(page, 'A4', ''));
 			const clear = cmd(page, 'data.filter-clear');
-			await step('Clear is on', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="ribbon-command-data.filter-clear"]')?.disabled, null, (v) => v === false, { timeout: TIMEOUT, label: 'Clear' }));
+			await step('Clear is on', pollUntil(page, () => document.querySelector('.ox [data-testid="ribbon-command-data.filter-clear"]')?.disabled, null, (v) => v === false, { timeout: TIMEOUT, label: 'Clear' }));
 			await clear.click();
 			await step('every row is back', waitCell(page, 'A4', 'Cog'));
 			await cmd(page, 'data.filter').click();
@@ -188,7 +188,7 @@ const CHECKS = [
 			await page.keyboard.press('Shift+ArrowDown');
 			await page.keyboard.press('Shift+ArrowDown');
 			await step('B2:B4 is selected', waitSelection(page, 'B2:B4'));
-			const bar = (want) => step(want, pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-sel-stats]')?.textContent.trim() || '', null, (t) => t.includes(want), { timeout: TIMEOUT, label: want }));
+			const bar = (want) => step(want, pollUntil(page, () => document.querySelector('.ox [data-sel-stats]')?.textContent.trim() || '', null, (t) => t.includes(want), { timeout: TIMEOUT, label: want }));
 			await bar('Count: 3');
 			await bar('Sum: 10');
 			await page.keyboard.press('Alt+PageDown');

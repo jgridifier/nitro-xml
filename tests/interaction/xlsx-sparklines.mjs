@@ -66,7 +66,7 @@ const CHECKS = [
 			await cmd(page, 'sparkline.kind=column').click();
 			await drawn(page, 'E2', (h) => (h.match(/<rect/g) || []).length === 3, 'three columns, in the whole group');
 			await cmd(page, 'sparkline.high').click();
-			await step('High Point is ticked', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="ribbon-command-sparkline.high"]')?.getAttribute('aria-checked'), null, (v) => v === 'true', { timeout: TIMEOUT, label: 'High Point' }));
+			await step('High Point is ticked', pollUntil(page, () => document.querySelector('.ox [data-testid="ribbon-command-sparkline.high"]')?.getAttribute('aria-checked'), null, (v) => v === 'true', { timeout: TIMEOUT, label: 'High Point' }));
 			await drawn(page, 'E3', (h) => new Set([...h.matchAll(/fill="([^"]+)"/g)].map((m) => m[1])).size === 2, 'the highest has its own colour');
 			await page.keyboard.press('Control+z');
 			await page.keyboard.press('Control+z');

@@ -38,7 +38,7 @@ const unlockB2 = async (page, g) => {
 	if ((await lock.getAttribute('aria-checked')) !== 'true') return 'Lock Cell is not ticked for a locked cell';
 	await lock.click();
 	await menu.click();
-	await step('Lock Cell is off', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="ribbon-command-format.lock-cell"]')?.getAttribute('aria-checked'), null, (v) => v === 'false', { timeout: TIMEOUT, label: 'Lock Cell off' }));
+	await step('Lock Cell is off', pollUntil(page, () => document.querySelector('.ox [data-testid="ribbon-command-format.lock-cell"]')?.getAttribute('aria-checked'), null, (v) => v === 'false', { timeout: TIMEOUT, label: 'Lock Cell off' }));
 	await page.keyboard.press('Escape');
 	return null;
 };
@@ -105,7 +105,7 @@ const CHECKS = [
 			await select(page, g, 'A2');
 			await tab(page, 'Home').click();
 			await cmd(page, 'home.bold').click();
-			await step('Bold is allowed', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="ribbon-command-home.bold"]')?.getAttribute('aria-pressed'), null, (v) => v === 'true', { timeout: TIMEOUT, label: 'Bold' }));
+			await step('Bold is allowed', pollUntil(page, () => document.querySelector('.ox [data-testid="ribbon-command-home.bold"]')?.getAttribute('aria-pressed'), null, (v) => v === 'true', { timeout: TIMEOUT, label: 'Bold' }));
 			await page.keyboard.press('Delete');
 			await refused(page, 'Delete');
 			await page.keyboard.press('Control+z');

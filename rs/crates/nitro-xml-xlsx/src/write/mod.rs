@@ -7,6 +7,7 @@ mod cross_markup;
 mod dynamic_array;
 pub(crate) mod fragments;
 mod notes;
+mod page_breaks;
 mod pivot_parts;
 mod shared_strings;
 mod sheet_data;

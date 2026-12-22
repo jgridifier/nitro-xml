@@ -575,6 +575,7 @@ impl XlsxState {
         let option = match what {
             "table.name" => "name",
             "table.resize" => "range",
+            "table.header-row" => "headerRow",
             "table.total-row" => "totalsRow",
             "table.filter-button" => "filterButton",
             "table.banded-rows" => "bandedRows",

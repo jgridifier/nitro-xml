@@ -1662,15 +1662,16 @@ const xlsxTableDesign = () => [
     g: "Table Style Options",
     rows: [
       [
+        it("table.header-row", "accept", "Header Row", "Header Row: show the column names over the table", { cb: 1, xt: "headerRow" }),
         it("table.total-row", "accept", "Total Row", "Total Row: add up the table in a row under it", { cb: 1, xt: "totalsRow" }),
         it("table.banded-rows", "accept", "Banded Rows", "Shade even and odd rows differently", { cb: 1, xt: "bandedRows" }),
-        it("table.filter-button", "accept", "Filter Button", "Show filter buttons in the header row", { cb: 1, xt: "filterButton" }),
       ],
       [
         it("table.first-column", "accept", "First Column", "Format the first column of the table specially", { cb: 1, xt: "firstColumn" }),
         it("table.last-column", "accept", "Last Column", "Format the last column of the table specially", { cb: 1, xt: "lastColumn" }),
         it("table.banded-columns", "accept", "Banded Columns", "Shade even and odd columns differently", { cb: 1, xt: "bandedColumns" }),
       ],
+      [it("table.filter-button", "accept", "Filter Button", "Show filter buttons in the header row", { cb: 1, xt: "filterButton" })],
     ],
   },
   { g: "Table Styles", big: [{ i: "table", l: "Table Styles", t: "Table Styles: pick a look for this table", tid: "table.styles", tbl: 1, m: tableStyles().slice(0, -1) }] },

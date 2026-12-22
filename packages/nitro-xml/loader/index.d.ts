@@ -180,7 +180,7 @@ export interface XlsxNudgeChartEdit { command: "nudgeChart"; id: number; dx: num
 export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
 /** Excel tables. `row` and `col` name any cell of the table. Refusals: `table_not_found`, `table_overlap`, `table_name`, `table_name_taken`, `table_range`, `table_merged`, `table_filter`, `table_totals_row`. */
 export interface XlsxCreateTableEdit { command: "createTable"; sheet: number; /** A1 range; one cell takes its current region. */ range: string; /** Whether the first row names the columns; guessed when left out. */ headers?: boolean; /** A built-in style name; `TableStyleMedium2` when left out. */ style?: string }
-export interface XlsxSetTableOptionsEdit { command: "setTableOptions"; sheet: number; row: number; col: number; name?: string; /** The whole table with its header row; the header stays in its row. */ range?: string; totalsRow?: boolean; filterButton?: boolean; bandedRows?: boolean; bandedColumns?: boolean; firstColumn?: boolean; lastColumn?: boolean }
+export interface XlsxSetTableOptionsEdit { command: "setTableOptions"; sheet: number; row: number; col: number; name?: string; /** The whole table with its header row; the header stays in its row. */ range?: string; /** Off empties the header cells; on puts the column names back, over the table or in a new row. */ headerRow?: boolean; totalsRow?: boolean; filterButton?: boolean; bandedRows?: boolean; bandedColumns?: boolean; firstColumn?: boolean; lastColumn?: boolean }
 export interface XlsxSetTableStyleEdit { command: "setTableStyle"; sheet: number; row: number; col: number; style: string }
 export interface XlsxTableAtEdit { command: "addTableRow" | "convertTableToRange"; sheet: number; row: number; col: number }
 /** Sparklines: `data` has a row or a column for each cell of `location`. Refusals: `sparkline_data_range`, `sparkline_location`, `sparkline_not_found`, `sparkline_invalid`. */
@@ -1018,7 +1018,7 @@ export type NitroCommandId =
   | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
   | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"
   | "sparkline.markers" | "sparkline.axis" | "sparkline.same-scale" | "sparkline.color" | "sparkline.clear" | "sparkline.clear-group"
-  | "table.name" | "table.resize" | "table.total-row" | "table.filter-button" | "table.banded-rows" | "table.banded-columns" | "table.first-column" | "table.last-column"
+  | "table.name" | "table.resize" | "table.header-row" | "table.total-row" | "table.filter-button" | "table.banded-rows" | "table.banded-columns" | "table.first-column" | "table.last-column"
   | "insert.chart" | "chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines" | "chart.titles" | "chart.range"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
   | "review.new-note" | "review.edit-note" | "review.delete-note" | "review.toggle-note" | "review.show-all-notes"

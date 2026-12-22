@@ -18,7 +18,10 @@ use super::{
     internal_target, owned_rels, part_text, relationships_part_for, Package, PackageWriter, RelSet,
     Relationship,
 };
+use crate::address::format_range;
 use crate::edit::XlsxHost;
+use crate::model::CellRange;
+use crate::pivot::PivotTable;
 use crate::pivot_engine::{work_out, PivotCache};
 use crate::pivot_xml::{
     cache_xml, custom_formats, definition_xml, records_xml, slicer_cache_id, PivotDef, PivotSource,
@@ -49,6 +52,8 @@ pub(super) struct Source {
     /// Sheets whose list of PivotTables changed.
     sheets: HashMap<usize, Vec<Relationship>>,
     caches: HashMap<String, SourceCache>,
+    /// The PivotTable parts whose place on their sheet changed and nothing else.
+    moved: HashMap<String, String>,
     next_id: u32,
 }
 
@@ -90,6 +95,27 @@ fn changed(host: &XlsxHost, index: usize) -> bool {
     host.pivot_log.changed(sheet.sheet_id) || sheet.pivot_tables.iter().any(|p| p.part.is_none())
 }
 
+/// Whether a PivotTable of the file that nobody changed stands on other cells now.
+fn went(host: &XlsxHost, sheet: u32, p: &PivotTable) -> bool {
+    let opened = host.pivot_log.opened(sheet).unwrap_or(&[]);
+    let was = opened.iter().find(|o| o.part.is_some() && o.part == p.part);
+    !p.authored && was.is_some_and(|was| was.location != p.location)
+}
+
+/// The definition with its `<location ref>` at `at`, every other byte kept.
+fn with_location(xml: &str, at: &CellRange) -> Option<String> {
+    let tag = xml.find("<location ").or_else(|| xml.find(":location "))?;
+    let end = tag + xml[tag..].find('>')?;
+    let from = tag + xml[tag..end].find(" ref=\"")? + " ref=\"".len();
+    let to = from + xml[from..end].find('"')?;
+    Some(format!(
+        "{}{}{}",
+        &xml[..from],
+        format_range(at),
+        &xml[to..]
+    ))
+}
+
 pub(super) fn gather(
     package: &mut Package<'_>,
     host: &XlsxHost,
@@ -109,6 +135,14 @@ pub(super) fn gather(
     }
     if out.sheets.is_empty() {
         return Ok(out);
+    }
+    let sheets = out.sheets.keys().map(|i| &host.sheets[*i]);
+    for p in sheets.flat_map(|s| s.pivot_tables.iter().filter(|p| went(host, s.sheet_id, p))) {
+        if let Some(part) = &p.part {
+            if let Some(xml) = part_text(package, Some(part))? {
+                out.moved.insert(part.clone(), xml);
+            }
+        }
     }
     let ids: Vec<(u32, String)> = book_xml.map(cache_ids).unwrap_or_default();
     out.next_id = ids.iter().map(|(id, _)| id + 1).max().unwrap_or(1);
@@ -205,6 +239,11 @@ pub(super) fn plan(
         for (at, p) in sheet.pivot_tables.iter().enumerate() {
             let (true, Ok(def), Some(cache)) = (p.authored, &p.def, &p.cache) else {
                 follow_source(host, source, sheet.sheet_id, at, &mut plan);
+                let xml = p.part.as_ref().and_then(|part| source.moved.get(part));
+                if let Some((part, xml)) = p.part.as_ref().zip(xml) {
+                    let next = with_location(xml, &p.location);
+                    plan.writes.extend(next.map(|xml| (part.clone(), xml)));
+                }
                 continue;
             };
             let known = p

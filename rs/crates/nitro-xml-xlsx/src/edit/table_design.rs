@@ -9,6 +9,7 @@ use crate::address::{format_range, parse_range};
 use crate::formula::StructuredRef;
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, DumpCellValue};
 use crate::numfmt::CellValue;
+use crate::slicer::{Slicer, SlicerSource};
 use crate::table::{live_tables, Table};
 
 use super::cells::{get_cell, write_input, write_value};
@@ -32,6 +33,7 @@ const LOOK: &[&str] = &["bandedRows", "bandedColumns", "firstColumn", "lastColum
 const OPTIONS: &[&str] = &[
     "name",
     "range",
+    "headerRow",
     "totalsRow",
     "filterButton",
     "bandedRows",
@@ -43,7 +45,10 @@ const OPTIONS: &[&str] = &[
 /// What undo of a `setTableOptions` has to put back, by what it asks for.
 pub fn scopes(args: &Value, sheet: u32) -> (ChangeKind, Vec<EditScope>) {
     let has = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
-    if has("name") || has("range") || has("totalsRow") {
+    if ["name", "range", "headerRow", "totalsRow"]
+        .into_iter()
+        .any(has)
+    {
         (ChangeKind::Sheets, vec![EditScope::Workbook])
     } else if has("filterButton") {
         (ChangeKind::Structure, vec![EditScope::Sheet { sheet }])
@@ -80,6 +85,7 @@ fn options_json(table: &Table) -> Value {
         "name": table.display_name,
         "range": format_range(&table.range),
         "style": table.style_name,
+        "headerRow": table.header_row,
         "totalsRow": table.totals_row,
         "filterButton": table.auto_filter,
         "bandedRows": table.show_row_stripes,
@@ -121,7 +127,7 @@ fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, 
     }
 }
 
-/// `setTableOptions {sheet, row, col, name?, range?, totalsRow?, filterButton?, bandedRows?, bandedColumns?,
+/// `setTableOptions {sheet, row, col, name?, range?, headerRow?, totalsRow?, filterButton?, bandedRows?, bandedColumns?,
 /// firstColumn?, lastColumn?}` on the table at (`row`, `col`). Undo puts the whole of it back, so a refusal half way
 /// (a taken name after a total row) leaves nothing behind: the session restores its snapshot.
 pub fn set_options(
@@ -133,13 +139,19 @@ pub fn set_options(
     let at = position(host.sheet(sheet_index).map_err(sheet_err)?, row, col)?;
     let name = text(args, "name")?;
     let range = text(args, "range")?;
+    let header = flag(args, "headerRow")?;
     let totals = flag(args, "totalsRow")?;
     let filter = flag(args, "filterButton")?;
     let look: Vec<(&str, bool)> = LOOK
         .iter()
         .filter_map(|key| flag(args, key).transpose().map(|v| v.map(|v| (*key, v))))
         .collect::<Result<_, _>>()?;
-    if name.is_none() && range.is_none() && totals.is_none() && filter.is_none() && look.is_empty()
+    if name.is_none()
+        && range.is_none()
+        && header.is_none()
+        && totals.is_none()
+        && filter.is_none()
+        && look.is_empty()
     {
         return Err(refuse(
             "bad_argument",
@@ -152,6 +164,9 @@ pub fn set_options(
     }
     if let Some(range) = range {
         resize(host, sheet_index, at, range)?;
+    }
+    if let Some(on) = header {
+        set_header(host, sheet_index, at, on)?;
     }
     if let Some(on) = totals {
         set_totals(host, sheet_index, at, on)?;
@@ -281,6 +296,79 @@ pub(super) fn set_filter_button(
         host.all_formulas_stale = true;
     }
     host.dirty_sheets.insert(sheet_index);
+    Ok(())
+}
+
+/// Take the header row away, or bring it back. As Excel: the header cells are emptied and the data stays where it is;
+/// turned on again, the names go in the row above when that is empty, else the table moves down a row to make room.
+fn set_header(host: &mut XlsxHost, sheet_index: u32, at: usize, on: bool) -> Result<(), EditError> {
+    let table = host.sheet(sheet_index).map_err(sheet_err)?.tables[at].clone();
+    if table.header_row == on {
+        return Ok(());
+    }
+    let cols = table.range.start.col..=table.range.end.col;
+    if !on {
+        let sliced = |s: &Slicer| matches!(&s.source, SlicerSource::Table { table: id, .. } if *id == table.id);
+        if host.slicers.list.iter().any(sliced) {
+            return Err(refuse(
+                "table_has_slicer",
+                format!(
+                    "A slicer filters {}, and it needs the header row. Delete the slicer first.",
+                    table.display_name
+                ),
+            ));
+        }
+        if table.auto_filter {
+            set_filter_button(host, sheet_index, at, false)?;
+        }
+        // The table lets go of the row first, or emptying it would rename the columns.
+        let live = &mut host.sheet_mut(sheet_index).map_err(sheet_err)?.tables[at];
+        live.range.start.row += 1;
+        live.header_row = false;
+        for col in cols {
+            write_value(
+                host,
+                sheet_index,
+                table.range.start.row,
+                col,
+                &CellValue::Blank,
+            )?;
+        }
+        return Ok(());
+    }
+    let first = table.range.start.row;
+    let strip = |row: u32| CellRange {
+        start: CellAddress {
+            row,
+            col: table.range.start.col,
+        },
+        end: CellAddress {
+            row,
+            col: table.range.end.col,
+        },
+    };
+    let above = first.checked_sub(1).filter(|&row| {
+        host.sheet(sheet_index).is_ok_and(|sheet| {
+            cols.clone().all(|c| is_blank(get_cell(sheet, row, c)))
+                && free_for_table(sheet, at, &strip(row))
+        })
+    });
+    let row = match above {
+        Some(row) => row,
+        None => {
+            shift_cell_block(host, sheet_index, &strip(first), CellShift::Down, true)?;
+            first
+        }
+    };
+    {
+        let live = &mut host.sheet_mut(sheet_index).map_err(sheet_err)?.tables[at];
+        live.range.start.row = row;
+        live.header_row = true;
+        live.auto_filter = true;
+    }
+    for (col, name) in cols.zip(&table.columns) {
+        write_value(host, sheet_index, row, col, &CellValue::Text(name.clone()))?;
+    }
     Ok(())
 }
 

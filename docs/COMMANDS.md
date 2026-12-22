@@ -553,6 +553,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | table.convert-to-range | Convert to Range | — | no |
 | table.filter-button | Filter Button | — | no |
 | table.first-column | First Column | — | no |
+| table.header-row | Header Row | — | no |
 | table.last-column | Last Column | — | no |
 | table.name | Table Name | — | no |
 | table.resize | Resize Table | — | no |

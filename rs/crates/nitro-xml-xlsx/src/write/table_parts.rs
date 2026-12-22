@@ -657,6 +657,10 @@ fn edited_part(sheet: &ActiveWorksheet, table: &Table, source: String) -> Result
         }
     }
     tag = with_attr(&tag, "ref", Some(&format_range(&table.range)))?;
+    let had_header = attr_of_open(&tag, "headerRowCount").is_none_or(|n| n != "0");
+    if had_header != table.header_row {
+        tag = with_attr(&tag, "headerRowCount", (!table.header_row).then_some("0"))?;
+    }
     let had_totals = attr_of_open(&tag, "totalsRowCount").is_some_and(|n| n != "0");
     if had_totals != table.totals_row {
         tag = with_attr(&tag, "totalsRowCount", table.totals_row.then_some("1"))?;

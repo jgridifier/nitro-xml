@@ -166,20 +166,6 @@ fn validate(
     Ok(())
 }
 
-fn drawing_range(anchor: &crate::model::DrawingAnchor) -> CellRange {
-    let to = anchor.to.as_ref().unwrap_or(&anchor.from);
-    CellRange {
-        start: crate::model::CellAddress {
-            row: anchor.from.row.min(to.row),
-            col: anchor.from.col.min(to.col),
-        },
-        end: crate::model::CellAddress {
-            row: anchor.from.row.max(to.row),
-            col: anchor.from.col.max(to.col),
-        },
-    }
-}
-
 /// Everything the writer copies from the source part (or a defined name that cannot follow) is not moved by a cell
 /// shift, so a shift that reaches it is refused rather than leaving the file out of step with its cells.
 fn refuse_objects(
@@ -207,47 +193,45 @@ fn refuse_objects(
             return Err(no(format!("a {}", c.describe())));
         }
     }
-    if let Some(table) = crate::table::live_tables(sheet).find(|t| ranges_intersect(&t.range, area))
-    {
-        return Err(no(format!(
+    // A table goes with its cells when all of it is in the columns (or rows) that move.
+    for table in crate::table::live_tables(sheet).filter(|t| ranges_intersect(&t.range, area)) {
+        let named = format!(
             "a table \"{}\" ({})",
             table.display_name,
             crate::address::format_range(&table.range)
+        );
+        if !in_band(&table.range, shift.axis, band) {
+            return Err(no(named));
+        }
+        // The rows its filter hides belong to the sheet and stay where they are.
+        if shift.axis == Axis::Row && !table.filter_columns.is_empty() {
+            return Err(EditError::refused(
+                "table_filtered",
+                format!(
+                    "You can't {verb} cells while {} is filtered. Clear its filter first.",
+                    table.display_name
+                ),
+            ));
+        }
+    }
+    if let Some(data) = sheet
+        .data_tables
+        .iter()
+        .find(|d| ranges_intersect(&d.range, area))
+    {
+        return Err(no(format!(
+            "a data table ({})",
+            crate::address::format_range(&data.range)
         )));
     }
     if let Some(link) = sheet
         .hyperlinks
         .iter()
-        .find(|h| ranges_intersect(&h.range, area))
+        .find(|h| ranges_intersect(&h.range, area) && !in_band(&h.range, shift.axis, band))
     {
         return Err(no(format!(
             "a hyperlink ({})",
             crate::address::format_range(&link.range)
-        )));
-    }
-    if let Some(note) = sheet
-        .notes
-        .iter()
-        .find(|a| point_in_range(a.row, a.col, area))
-    {
-        return Err(no(format!(
-            "a comment ({})",
-            crate::address::format_address(&note.address())
-        )));
-    }
-    if let Some(d) = sheet
-        .drawings
-        .iter()
-        // Charts follow the cells (or refuse for their own reason, see `chart_refs`); other drawings cannot.
-        .filter(|d| {
-            use crate::model::DrawingObject::{Chart, Slicer};
-            !matches!(d, Chart { .. } | Slicer(_))
-        })
-        .find(|d| ranges_intersect(&drawing_range(d.anchor()), area))
-    {
-        return Err(no(format!(
-            "a chart, picture or shape ({})",
-            crate::address::format_range(&drawing_range(d.anchor()))
         )));
     }
     let band = (band.0 as i32, band.1 as i32);
@@ -533,6 +517,24 @@ fn move_markup(sheet: &mut ActiveWorksheet, shift: &AxisShift, band: (u32, u32))
         .filter_map(&mut keep)
         .filter(|m| !super::shift::single_cell(m))
         .collect();
+    // Links and notes go with their cells, and with the cells that are deleted.
+    sheet.hyperlinks.retain_mut(|link| match keep(&link.range) {
+        Some(range) => {
+            link.range = range;
+            true
+        }
+        None => false,
+    });
+    sheet.notes.retain_mut(|note| {
+        let at = note.address();
+        match keep(&CellRange { start: at, end: at }) {
+            Some(range) => {
+                (note.row, note.col) = (range.start.row, range.start.col);
+                true
+            }
+            None => false,
+        }
+    });
 }
 
 /// Insert (`insert`) or delete the cells of `range`, moving their neighbours `how`.
@@ -553,8 +555,7 @@ pub fn shift_cell_block(
     };
     crate::pivot::refuse_pivot_shift(
         host.sheet(sheet_index).map_err(sheet_err)?,
-        axis == Axis::Row,
-        line.0,
+        &shift,
         Some(band),
     )?;
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
@@ -583,18 +584,27 @@ pub fn shift_cell_block(
         shift_formula_in(formula, holder, &spec, Some(band_i))
     })?;
     let charts = super::chart_refs::plan_shift(host, sheet_index, &banded)?;
+    let tables = super::table_live::plan_shift(
+        host.sheet(sheet_index).map_err(sheet_err)?,
+        &shift,
+        Some(band),
+    )?;
     rewrite_formulas_in(host, &spec, Some(band_i));
     let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
     move_cells(sheet, &shift, band);
+    let linked = (!sheet.hyperlinks.is_empty()).then_some(sheet.sheet_id);
     move_markup(sheet, &shift, band);
     if insert {
         inherit_formats(sheet, axis, line.0, n as u32, band);
     }
+    host.link_authored.extend(linked);
     super::sparkline_ops::move_hosts(host, sheet_index as usize, &|at| {
         super::shift::shift_range_banded(at, &banded)
             .into_iter()
             .next()
     });
+    tables.apply(host, sheet_index)?;
+    super::pivots::follow_shift(host, sheet_index, &shift, Some(band))?;
     charts.apply(host);
     apply_moved(host, moved);
     host.axis_shifts.push(AxisShiftRecord {
@@ -607,6 +617,27 @@ pub fn shift_cell_block(
     });
     host.dirty_sheets.insert(sheet_index);
     Ok(())
+}
+
+/// Cells inside a table can't be pushed on their own: as in Excel, its whole row (or column) is inserted or deleted, over
+/// the table's width and nothing beside it.
+fn whole_table_line(sheet: &ActiveWorksheet, range: CellRange, axis: Axis) -> CellRange {
+    let within = |t: &&crate::table::Table| {
+        let (outer, inner) = (&t.range, &range);
+        outer.start.row <= inner.start.row
+            && outer.end.row >= inner.end.row
+            && outer.start.col <= inner.start.col
+            && outer.end.col >= inner.end.col
+    };
+    let Some(table) = crate::table::live_tables(sheet).find(within) else {
+        return range;
+    };
+    let mut out = range.clone();
+    match axis {
+        Axis::Row => (out.start.col, out.end.col) = (table.range.start.col, table.range.end.col),
+        Axis::Col => (out.start.row, out.end.row) = (table.range.start.row, table.range.end.row),
+    }
+    out
 }
 
 fn register(registry: &mut CommandRegistry, id: &'static str, insert: bool) {
@@ -623,6 +654,7 @@ fn register(registry: &mut CommandRegistry, id: &'static str, insert: bool) {
             .and_then(|v| v.as_str())
             .and_then(|s| CellShift::parse(s, insert))
             .ok_or_else(|| refuse("missing or invalid `shift`"))?;
+        let range = whole_table_line(h.sheet(sheet).map_err(sheet_err)?, range, how.axis());
         shift_cell_block(h, sheet, &range, how, insert)?;
         Ok(ChangeSet::new(ChangeKind::Structure, id)
             .with_sheet(sheet)
@@ -814,7 +846,7 @@ mod tests {
 
     #[test]
     fn catches_shift_cells_moving_under_carried_markup_or_straddling_names() {
-        // Catches: Insert/Delete Cells leaving a hyperlink, comment, drawing or defined name (print area) behind that no longer matches its cells.
+        // Catches: Insert/Delete Cells leaving a hyperlink or comment behind, dragging a drawing that only part of moves, or leaving a defined name (print area) that no longer matches its cells.
         use crate::model::{
             DefinedName, DrawingAnchor, DrawingMarker, DrawingObject, HyperlinkInfo,
         };
@@ -831,13 +863,31 @@ mod tests {
             target: None,
             location: None,
         });
-        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("hyperlink (B5)"));
+        h.sheet_mut(0).expect("s").hyperlinks.push(HyperlinkInfo {
+            range: rng("C5"),
+            tooltip: None,
+            target: None,
+            location: None,
+        });
+        shift_cell_block(&mut h, 0, &rng("B2"), CellShift::Down, true).expect("it follows");
+        let at = |h: &XlsxHost| -> Vec<String> {
+            let links = h.sheets[0].hyperlinks.iter();
+            links
+                .map(|l| crate::address::format_range(&l.range))
+                .collect()
+        };
+        assert_eq!(at(&h), ["B6", "C5"]);
+        shift_cell_block(&mut h, 0, &rng("B6"), CellShift::Up, false).expect("deleted with it");
+        assert_eq!(at(&h), ["C5"]);
+        h.sheet_mut(0).expect("s").hyperlinks[0].range = rng("B5:C5");
+        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("hyperlink (B5:C5)"));
         let mut h = base();
         h.sheet_mut(0)
             .expect("s")
             .notes
             .push(crate::notes::Note::made(4, 1, "Author", "x").expect("note"));
-        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("comment (B5)"));
+        shift_cell_block(&mut h, 0, &rng("B2"), CellShift::Down, true).expect("it follows");
+        assert_eq!((h.sheets[0].notes[0].row, h.sheets[0].notes[0].col), (5, 1));
         let mut h = base();
         let marker = |row, col| DrawingMarker {
             row,
@@ -857,7 +907,15 @@ mod tests {
                 },
                 description: "shape".into(),
             });
-        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("chart, picture or shape"));
+        let was = h.sheets[0].drawings[0].anchor().clone();
+        shift_cell_block(&mut h, 0, &rng("B2"), CellShift::Down, true).expect("it stays");
+        assert_eq!(
+            h.sheets[0].drawings[0].anchor(),
+            &was,
+            "only part of it moves"
+        );
+        shift_cell_block(&mut h, 0, &rng("A2:F2"), CellShift::Down, true).expect("it follows");
+        assert_eq!(h.sheets[0].drawings[0].anchor().from.row, was.from.row + 1);
         let name = h.sheet(0).expect("s").name.clone();
         let defined = |formula: String| DefinedName {
             name: "_xlnm.Print_Area".into(),

@@ -14,7 +14,7 @@ describe("Excel's Table Design tab", () => {
     assert.equal(CONTEXT_TABS["Table Design"], "table");
     const reported = new Set([...engine.match(/fn options_json[\s\S]*?\}\)\n\}/)[0].matchAll(/"(\w+)":/g)].map((m) => m[1]));
     const checks = controls().filter((x) => x.cb);
-    assert.equal(checks.length, 6);
+    assert.equal(checks.length, 7);
     for (const x of checks) assert.ok(reported.has(x.xt), `${x.l}: ${x.xt}`);
   });
 

@@ -387,6 +387,68 @@ fn catches_a_total_row_that_covers_what_is_under_the_table() {
 }
 
 #[test]
+fn catches_a_header_row_that_takes_data_with_it_or_comes_back_unnamed() {
+    // Catches: Header Row off that deletes data, renames the columns or keeps filter buttons on a row of data; on again
+    // that writes the names over something above the table; and a saved part that still says there is a header.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    let names = table(&s, sheet).columns.clone();
+    enter(&mut s, at, "F8", "=SUM(Table1[Qty])");
+    options(&mut s, at, "B3", json!({ "headerRow": false })).expect("off");
+    let t = table(&s, sheet);
+    assert_eq!((t.header_row, t.auto_filter), (false, false));
+    assert_eq!(t.columns, names);
+    assert_eq!(range(&s, sheet), "B3:D4");
+    assert_eq!(
+        (
+            cell(&s, sheet, "C2").as_str(),
+            cell(&s, sheet, "B3").as_str()
+        ),
+        ("", "Bolt")
+    );
+    assert_eq!(value(&s, sheet, "F8"), "30");
+    let saved = s.save(BLANK).expect("save");
+    let xml = part(&saved, "xl/tables/table1.xml");
+    assert!(
+        xml.contains(r#"headerRowCount="0""#) && !xml.contains("<autoFilter"),
+        "{xml}"
+    );
+
+    // The row above is empty: the names go back there, in the file as well.
+    let mut again = EditorSession::open(&saved).expect("reopen");
+    again.host_mut().load_carried(&saved).expect("carried");
+    options(&mut again, at, "B3", json!({ "headerRow": true })).expect("on");
+    assert_eq!(range(&again, sheet), "B2:D4");
+    assert_eq!(cell(&again, sheet, "C2"), names[1]);
+    assert!(table(&again, sheet).auto_filter);
+    let xml = part(&again.save(&saved).expect("save"), "xl/tables/table1.xml");
+    assert!(
+        !xml.contains("headerRowCount") && xml.contains(r#"<autoFilter ref="B2:D4""#),
+        "{xml}"
+    );
+
+    // Something is there: the table goes down a row instead.
+    enter(&mut s, at, "C2", "note");
+    options(&mut s, at, "B3", json!({ "headerRow": true })).expect("on");
+    assert_eq!(range(&s, sheet), "B3:D5");
+    assert_eq!(cell(&s, sheet, "C2"), "note");
+    assert_eq!(
+        (cell(&s, sheet, "B3"), cell(&s, sheet, "B4").as_str()),
+        (names[0].clone(), "Bolt")
+    );
+    assert_eq!(value(&s, sheet, "F8"), "30");
+    undo(&mut s);
+    undo(&mut s);
+    undo(&mut s);
+    assert_eq!(range(&s, sheet), "B2:D4");
+    assert_eq!(
+        (table(&s, sheet).header_row, cell(&s, sheet, "C2")),
+        (true, names[1].clone())
+    );
+}
+
+#[test]
 fn catches_a_renamed_table_leaving_formulas_behind() {
     // Catches: a table renamed in the tab turning the formulas that name it into #NAME?, and names Excel refuses.
     let mut s = EditorSession::open(COMPS).expect("open");
@@ -526,4 +588,60 @@ fn catches_a_table_row_added_over_its_total() {
     enter(&mut s, at, "C5", "4");
     enter(&mut s, at, "D5", "5");
     assert_eq!(value(&s, sheet, "E6"), "100");
+}
+
+#[test]
+fn catches_cells_inserted_in_a_table_that_tear_it_or_push_what_is_beside_it() {
+    // Catches: Insert Cells refused inside a table, pushing one column of it out of line, or moving the cells beside it;
+    // and a table under the inserted cells left on its old rows.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    enter(&mut s, at, "F4", "beside");
+    enter(&mut s, at, "C8", "below");
+    s.host_mut().load_carried(BLANK).expect("carried");
+    let cells = |s: &mut EditorSession, id: &str, range: &str, shift: &str| {
+        s.apply_raw(
+            id,
+            json!({ "sheet": sheet, "range": range, "shift": shift }),
+        )
+        .unwrap_or_else(|e| panic!("{id} {range}: {e}"));
+    };
+    cells(&mut s, "insertCells", "C4", "down");
+    assert_eq!(range(&s, sheet), "B2:D5");
+    assert_eq!(
+        (
+            cell(&s, sheet, "B4").as_str(),
+            cell(&s, sheet, "C4").as_str()
+        ),
+        ("", "")
+    );
+    assert_eq!(
+        (
+            cell(&s, sheet, "F4").as_str(),
+            cell(&s, sheet, "C9").as_str()
+        ),
+        ("beside", "below")
+    );
+    cells(&mut s, "deleteCells", "D4", "up");
+    assert_eq!(range(&s, sheet), "B2:D4");
+    assert_eq!(cell(&s, sheet, "C8"), "below");
+    cells(&mut s, "insertCells", "C3", "right");
+    assert_eq!(range(&s, sheet), "B2:E4");
+    assert_eq!(table(&s, sheet).columns.len(), 4);
+    undo(&mut s);
+    assert_eq!(range(&s, sheet), "B2:D4");
+    // Over the table: the whole of it goes down.
+    cells(&mut s, "insertCells", "B1:D1", "down");
+    assert_eq!(range(&s, sheet), "B3:D5");
+    assert_eq!(cell(&s, sheet, "F4"), "beside");
+    let err = s
+        .apply_raw(
+            "insertCells",
+            json!({ "sheet": sheet, "range": "B1:C1", "shift": "down" }),
+        )
+        .expect_err("a part of its columns");
+    assert!(err.to_string().contains("table"), "{err}");
+    let xml = part(&s.save(BLANK).expect("save"), "xl/tables/table1.xml");
+    assert!(xml.contains(r#"ref="B3:D5""#), "{xml}");
 }

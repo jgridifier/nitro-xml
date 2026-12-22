@@ -6,7 +6,7 @@
 //! needs a hyperlink relationship in the destination sheet's relationships: one with the same target is reused,
 //! otherwise one is made, and the relationship of a link that left is dropped when nothing on its sheet still uses it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use nitro_xml_opc::opc::{relationship_types as rt, relationships_part_for, Package, Relationship};
 use nitro_xml_opc::write::PackageWriter;
@@ -81,18 +81,42 @@ fn model_links(
         held.extend(parse_links(chunk, source)?);
     }
     let mut links = Vec::new();
+    // A link says the same when its target, place in the workbook and ScreenTip are the same. One that went with its
+    // cells keeps its element with the new place in it.
+    type Says = (Option<String>, Option<String>, Option<String>);
+    let mut free: HashMap<Says, VecDeque<usize>> = HashMap::new();
+    for (i, h) in held.iter().enumerate() {
+        let says = (
+            h.rel.as_ref().map(|r| r.target.clone()),
+            link_attr(h, "location").map(str::to_owned),
+            link_attr(h, "tooltip").map(str::to_owned),
+        );
+        free.entry(says).or_default().push_back(i);
+    }
     for model in &host.sheets[index].hyperlinks {
         let range = &model.range;
-        let same = |held: &Link| {
-            held.range == *range
-                && held.rel.as_ref().map(|r| &r.target) == model.target.as_ref()
-                && link_attr(held, "location") == model.location.as_deref().map(attr).as_deref()
-                && link_attr(held, "tooltip") == model.tooltip.as_deref().map(attr).as_deref()
-        };
-        if let Some(found) = held.iter().find(|h| same(h)) {
+        let says = (
+            model.target.clone(),
+            model.location.as_deref().map(attr),
+            model.tooltip.as_deref().map(attr),
+        );
+        // The one on the same cells, else in the order of the file, which rows and columns moving does not change.
+        let found = free.get_mut(&says).and_then(|left| {
+            let at = left.iter().position(|i| held[*i].range == *range);
+            left.remove(at.unwrap_or(0))
+        });
+        if let Some(i) = found {
+            let was = &held[i];
+            let old = link_attr(was, "ref").map(|r| format!(" ref=\"{r}\""));
+            let new = format!(" ref=\"{}\"", crate::format_range(range));
             links.push(Link {
+                tag: match old.filter(|_| was.range != *range) {
+                    Some(old) => was.tag.replacen(&old, &new, 1),
+                    None => was.tag.clone(),
+                },
+                range: range.clone(),
+                rel: was.rel.clone(),
                 native: false,
-                ..found.clone()
             });
             continue;
         }

@@ -210,6 +210,7 @@ const CHROME_META = [
   { id: "sparkline.clear-group",   label: "Clear Sparkline Group",           shortcut: null,            editing: true  },
   { id: "table.name",               label: "Table Name",                      shortcut: null,            editing: true  },
   { id: "table.resize",             label: "Resize Table",                    shortcut: null,            editing: true  },
+  { id: "table.header-row",         label: "Header Row",                      shortcut: null,            editing: true  },
   { id: "table.total-row",          label: "Total Row",                       shortcut: null,            editing: true  },
   { id: "table.filter-button",      label: "Filter Button",                   shortcut: null,            editing: true  },
   { id: "table.banded-rows",        label: "Banded Rows",                     shortcut: null,            editing: true  },

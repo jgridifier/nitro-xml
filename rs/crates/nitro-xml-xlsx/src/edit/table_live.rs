@@ -75,8 +75,9 @@ pub(super) fn remap_filters(
         .collect()
 }
 
-/// What whole inserted or deleted rows or columns do to a sheet's tables. Made before anything moves, so a shift no
-/// table can follow is refused with the sheet as it was.
+/// What inserted or deleted rows, columns or cells do to a sheet's tables. Made before anything moves, so a shift no
+/// table can follow is refused with the sheet as it was. With a `band` (Insert / Delete Cells) only tables wholly in it
+/// change; the caller refuses one it cuts.
 pub(super) struct TableShift {
     tables: Vec<Table>,
     /// Header cells of new columns, where they are after the shift.
@@ -88,6 +89,7 @@ pub(super) struct TableShift {
 pub(super) fn plan_shift(
     sheet: &ActiveWorksheet,
     shift: &AxisShift,
+    band: Option<(u32, u32)>,
 ) -> Result<TableShift, EditError> {
     let mut out = TableShift {
         tables: Vec::with_capacity(sheet.tables.len()),
@@ -95,7 +97,11 @@ pub(super) fn plan_shift(
         rows: Vec::new(),
     };
     for (index, table) in sheet.tables.iter().enumerate() {
-        if table.removed {
+        let across = match shift.axis {
+            Axis::Row => (table.range.start.col, table.range.end.col),
+            Axis::Col => (table.range.start.row, table.range.end.row),
+        };
+        if table.removed || band.is_some_and(|b| across.0 < b.0 || across.1 > b.1) {
             out.tables.push(table.clone());
             continue;
         }

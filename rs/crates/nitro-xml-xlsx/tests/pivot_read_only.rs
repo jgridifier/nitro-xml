@@ -108,10 +108,13 @@ fn structural_edits_through_a_pivot_are_refused_and_change_nothing() {
     // Tabelle2 (sheet 1): the pivot sits in rows 3..7, columns A..D (B5 is inside).
     let refused = [
         ("insertRows", json!({"sheet": 1, "at": 5, "count": 1})),
-        ("insertRows", json!({"sheet": 1, "at": 0, "count": 1})),
         ("deleteRows", json!({"sheet": 1, "at": 4, "count": 1})),
         ("insertColumns", json!({"sheet": 1, "at": 1, "count": 1})),
         ("deleteColumns", json!({"sheet": 1, "at": 0, "count": 1})),
+        (
+            "insertCells",
+            json!({"sheet": 1, "range": "A1:C1", "shift": "down"}),
+        ),
         (
             "insertCells",
             json!({"sheet": 1, "range": "B5:B5", "shift": "down"}),
@@ -167,4 +170,54 @@ fn structural_edits_through_a_pivot_are_refused_and_change_nothing() {
     let mut s = EditorSession::open(&book).unwrap();
     s.apply_raw("insertRows", json!({"sheet": 1, "at": 40, "count": 2}))
         .unwrap();
+}
+
+#[test]
+fn a_pivot_moves_with_rows_and_columns_inserted_before_it() {
+    // Catches: rows refused above a PivotTable, or inserted with the PivotTable's part still naming the old cells (Excel
+    // then repairs the file), more of its part changed than the place, and an undo that leaves it moved.
+    let book = fixture("poi-ExcelPivotTableSample.xlsx");
+    let mut s = EditorSession::open(&book).unwrap();
+    let at = |s: &EditorSession| {
+        let p = &s.host().sheets[1].pivot_tables[0];
+        nitro_xml_xlsx::address::format_range(&p.location)
+    };
+    let part = s.host().sheets[1].pivot_tables[0].part.clone().unwrap();
+    let text = |bytes: &[u8]| {
+        let mut p = nitro_xml_opc::opc::Package::open(bytes).unwrap();
+        p.text(&part).unwrap().unwrap().to_owned()
+    };
+    let (was, before) = (at(&s), s.host().model_snapshot());
+    let r = nitro_xml_xlsx::address::parse_range(&was).unwrap();
+    let go = |rows: u32, cols: u32| {
+        let mut r = r.clone();
+        r.start.row += rows;
+        r.end.row += rows;
+        r.start.col += cols;
+        r.end.col += cols;
+        nitro_xml_xlsx::address::format_range(&r)
+    };
+    s.apply_raw("insertRows", json!({"sheet": 1, "at": 0, "count": 2}))
+        .unwrap();
+    s.apply_raw("insertColumns", json!({"sheet": 1, "at": 0, "count": 1}))
+        .unwrap();
+    s.apply_raw("deleteRows", json!({"sheet": 1, "at": 0, "count": 1}))
+        .unwrap();
+    assert_eq!(at(&s), go(1, 1));
+    let saved = s.save(&book).unwrap();
+    let old = format!("ref=\"{was}\"");
+    assert_eq!(
+        text(&saved),
+        text(&book).replacen(&old, &format!("ref=\"{}\"", go(1, 1)), 1)
+    );
+    let again = EditorSession::open(&saved).unwrap();
+    assert_eq!(at(&again), go(1, 1));
+    for _ in 0..3 {
+        s.dispatch_chrome(
+            "edit.undo",
+            &nitro_xml_xlsx::editor::SelectionTarget::cell(0, 0, 0),
+        )
+        .unwrap();
+    }
+    assert_eq!((at(&s), s.host().model_snapshot()), (was, before));
 }

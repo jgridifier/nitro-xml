@@ -932,6 +932,8 @@ impl EditorSession {
                 | "deleteRows"
                 | "insertColumns"
                 | "deleteColumns"
+                | "insertCells"
+                | "deleteCells"
                 | "mergeCells"
                 | "unmerge"
                 | "moveCells"

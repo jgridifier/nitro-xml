@@ -1692,6 +1692,20 @@ pub(crate) fn rewrite_sources(host: &mut XlsxHost, rewrite: &dyn Fn(&str, &str) 
     }
 }
 
+/// Move the PivotTables of `sheet` with the cells `shift` moved.
+pub(crate) fn follow_shift(
+    host: &mut XlsxHost,
+    sheet: u32,
+    shift: &super::shift::AxisShift,
+    band: Option<(u32, u32)>,
+) -> Result<(), EditError> {
+    let own = host.sheet(sheet).map_err(super::shift::sheet_err)?;
+    if let Some(list) = crate::pivot::shifted_pivots(own, shift, band)? {
+        set_list(host, sheet as usize, list);
+    }
+    Ok(())
+}
+
 /// The PivotTables of a copied sheet: each its own, with a name of its own. One that can't be written anew is left as
 /// plain cells.
 ///

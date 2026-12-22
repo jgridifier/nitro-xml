@@ -16,6 +16,7 @@ use nitro_xml_opc::opc::{relationship_types, Package};
 use nitro_xml_opc::xml::{parse_xml_str, Document, Element};
 
 use crate::address::parse_range;
+use crate::edit::shift::{shift_range, Axis, AxisShift};
 use crate::model::{ActiveWorksheet, CellRange};
 use crate::pivot_engine::{CacheField, PivotCache};
 use crate::pivot_style::{look_for_style, PivotLook};
@@ -352,30 +353,61 @@ pub fn refuse_pivot_range(sheet: &ActiveWorksheet, range: &CellRange) -> Result<
     }
 }
 
-/// Refuse a shift that moves every cell at or after line `at` of an axis (`rows`: row axis),
-/// optionally only within a band of the other axis (insert/delete cells), when that would move
-/// or cut a PivotTable. The pivot parts are kept as they are, so `location@ref` could not follow.
-/// Inserting whole rows above a pivot is refused too (Excel allows it and updates the location).
+/// Refuse a shift that cuts a PivotTable: rows or columns inserted between its own or deleted from it, or cells moved
+/// under a part of its width. One that is wholly past the shift moves with its cells (see [`shifted_pivots`]).
 pub fn refuse_pivot_shift(
     sheet: &ActiveWorksheet,
-    rows: bool,
-    at: u32,
+    shift: &AxisShift,
     band: Option<(u32, u32)>,
 ) -> Result<(), EditError> {
-    let hit = sheet.pivot_tables.iter().any(|p| {
-        let e = p.extent();
-        let (end, lo, hi) = if rows {
-            (e.end.row, e.start.col, e.end.col)
-        } else {
-            (e.end.col, e.start.row, e.end.row)
-        };
-        end >= at && band.is_none_or(|(b0, b1)| b0 <= hi && b1 >= lo)
-    });
-    if hit {
-        Err(would_move())
-    } else {
-        Ok(())
+    for p in &sheet.pivot_tables {
+        pivot_shift(p, shift, band)?;
     }
+    Ok(())
+}
+
+/// Where the body of `p` goes under `shift`: `None` when it stays.
+fn pivot_shift(
+    p: &PivotTable,
+    shift: &AxisShift,
+    band: Option<(u32, u32)>,
+) -> Result<Option<CellRange>, EditError> {
+    let e = p.extent();
+    let ((first, last), across) = match shift.axis {
+        Axis::Row => ((e.start.row, e.end.row), (e.start.col, e.end.col)),
+        Axis::Col => ((e.start.col, e.end.col), (e.start.row, e.end.row)),
+    };
+    if last < shift.at || band.is_some_and(|b| b.0 > across.1 || b.1 < across.0) {
+        return Ok(None);
+    }
+    let whole = if shift.count > 0 {
+        first >= shift.at
+    } else {
+        first >= shift.at + shift.count.unsigned_abs()
+    };
+    if !whole || band.is_some_and(|b| across.0 < b.0 || across.1 > b.1) {
+        return Err(would_move());
+    }
+    shift_range(&p.location, shift)
+        .map(Some)
+        .ok_or_else(would_move)
+}
+
+/// The sheet's PivotTables where `shift` takes them; `None` when all of them stay. The shift was not refused.
+pub(crate) fn shifted_pivots(
+    sheet: &ActiveWorksheet,
+    shift: &AxisShift,
+    band: Option<(u32, u32)>,
+) -> Result<Option<Vec<PivotTable>>, EditError> {
+    let mut list = sheet.pivot_tables.clone();
+    let mut any = false;
+    for p in &mut list {
+        if let Some(next) = pivot_shift(p, shift, band)? {
+            any |= next != p.location;
+            p.location = next;
+        }
+    }
+    Ok(any.then_some(list))
 }
 
 /// The pivot (if any) whose body or report-filter block covers the cell.

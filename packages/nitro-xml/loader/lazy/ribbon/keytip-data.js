@@ -121,6 +121,7 @@ export const CONTROL_TIPS = {
       "table.resize": "I",
       "table.remove-duplicates": "M",
       "table.to-range": "G",
+      "table.header-row": "O",
       "table.total-row": "T",
       "table.banded-rows": "R",
       "table.filter-button": "B",

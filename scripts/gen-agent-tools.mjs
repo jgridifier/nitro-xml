@@ -179,7 +179,7 @@ Object.assign(EXTRA, {
   createTable: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, headers: ON, style: { type: "string", description: "Built-in style name; TableStyleMedium2 when left out." } } },
   setTableOptions: {
     required: AT_CELL,
-    properties: { ...AT, name: { type: "string", maxLength: 255 }, range: { type: "string", description: "The whole table with its header row, e.g. 'A4:F20'." }, totalsRow: ON, filterButton: ON, bandedRows: ON, bandedColumns: ON, firstColumn: ON, lastColumn: ON },
+    properties: { ...AT, name: { type: "string", maxLength: 255 }, range: { type: "string", description: "The whole table with its header row, e.g. 'A4:F20'." }, headerRow: ON, totalsRow: ON, filterButton: ON, bandedRows: ON, bandedColumns: ON, firstColumn: ON, lastColumn: ON },
   },
   setTableStyle: { required: [...AT_CELL, "style"], properties: { ...AT, style: { type: "string" } } },
   addTableRow: { required: AT_CELL, properties: { ...AT } },

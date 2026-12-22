@@ -486,7 +486,7 @@ fn shift_index_clamped(index: u32, shift: &AxisShift) -> u32 {
     }
 }
 
-pub(super) fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
+pub(crate) fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
     if shift.axis == Axis::Row {
         let (start, end) = shift_span(range.start.row as i32, range.end.row as i32, shift)?;
         Some(CellRange {
@@ -934,6 +934,7 @@ pub(crate) fn rewrite_formulas_with(host: &mut XlsxHost, rewrite: &dyn Fn(&str, 
                     if next != *location {
                         link.location = Some(next);
                         host.dirty_sheets.insert(index as u32);
+                        host.link_authored.insert(sheet.sheet_id);
                     }
                 }
             }
@@ -1083,14 +1084,9 @@ fn move_lines(
 ) -> Result<(), EditError> {
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     assert_insert_fits(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
-    crate::pivot::refuse_pivot_shift(
-        host.sheet(sheet_index).map_err(sheet_err)?,
-        shift.axis == Axis::Row,
-        shift.at,
-        None,
-    )?;
+    crate::pivot::refuse_pivot_shift(host.sheet(sheet_index).map_err(sheet_err)?, &shift, None)?;
     let tables =
-        super::table_live::plan_shift(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
+        super::table_live::plan_shift(host.sheet(sheet_index).map_err(sheet_err)?, &shift, None)?;
     // Charts follow the rows and columns too; every chart that cannot refuses before anything changes.
     let charts = if flags.rewrite_formulas {
         Some(super::chart_refs::plan_shift(
@@ -1118,13 +1114,17 @@ fn move_lines(
     }
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
+        let linked = (!sheet.hyperlinks.is_empty()).then_some(sheet.sheet_id);
         shift_sheet_content(sheet, &shift)?;
         if shift.count > 0 && matches!(rewrite, Rewrite::Own) {
             inherit_formats(sheet, shift.axis, shift.at, shift.count as u32);
         }
+        // Save writes the links from the model from here on: the source part has them where they were.
+        host.link_authored.extend(linked);
     }
     super::sparkline_ops::move_hosts(host, sheet_index as usize, &|at| shift_range(at, &shift));
     tables.apply(host, sheet_index)?;
+    super::pivots::follow_shift(host, sheet_index, &shift, None)?;
     if let Some(charts) = charts {
         charts.apply(host);
     }

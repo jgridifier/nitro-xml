@@ -1172,6 +1172,9 @@
             "type": "string",
             "description": "The whole table with its header row, e.g. 'A4:F20'."
           },
+          "headerRow": {
+            "type": "boolean"
+          },
           "totalsRow": {
             "type": "boolean"
           },

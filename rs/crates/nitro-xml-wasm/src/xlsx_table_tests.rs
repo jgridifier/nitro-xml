@@ -112,6 +112,13 @@ fn catches_table_design_commands_that_miss_the_table() {
     press(&mut h, "table.total-row");
     press(&mut h, "table.resize=B2:C4");
     assert_eq!(state(&mut h)["range"], "B2:C4");
+    press(&mut h, "table.header-row");
+    let off = state(&mut h);
+    assert_eq!(
+        (&off["range"], &off["headerRow"]),
+        (&"B3:C4".into(), &false.into())
+    );
+    press(&mut h, "edit.undo");
     press(&mut h, "table.filter-button");
     assert_eq!(state(&mut h)["filterButton"], false);
     press(&mut h, "edit.undo");

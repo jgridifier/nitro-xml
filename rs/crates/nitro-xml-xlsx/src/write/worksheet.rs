@@ -9,12 +9,13 @@ use nitro_xml_opc::xml::ns;
 
 use crate::cf::author::{max_priority, rewrite_blocks, CfOp};
 use crate::edit::shift::{
-    rewrite_carried_formulas, rewrite_carried_sqrefs, BandedShift, FormulaShift,
+    rewrite_carried_formulas, rewrite_carried_sqrefs, Axis, BandedShift, FormulaShift,
 };
 use crate::model::ActiveWorksheet;
 
 use super::cross_markup::SheetMarkup;
 use super::fragments::direct_child_xml;
+use super::page_breaks::shift_breaks;
 use super::shared_strings::SharedStringTable;
 use super::sheet_data::sheet_data_xml;
 use super::sheet_props::{
@@ -198,6 +199,17 @@ pub fn worksheet_xml(
     }
     if extra.drop_legacy_drawing {
         grouped.remove("legacyDrawing");
+    }
+    for (name, axis) in [("rowBreaks", Axis::Row), ("colBreaks", Axis::Col)] {
+        if let Some(chunks) = grouped.get_mut(name) {
+            chunks.retain_mut(|chunk| match shift_breaks(chunk, axis, extra.shifts) {
+                Some(next) => {
+                    *chunk = next;
+                    true
+                }
+                None => false,
+            });
+        }
     }
     let moves: Vec<_> = extra.shifts.iter().filter_map(|b| b.rect).collect();
     if !moves.is_empty() {

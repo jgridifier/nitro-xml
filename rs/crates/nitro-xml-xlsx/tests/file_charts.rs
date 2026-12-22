@@ -287,3 +287,36 @@ fn a_deleted_chart_leaves_no_parts_and_undo_brings_it_back() {
     assert_eq!(now.len(), 1);
     assert!(now[0].2.contains("$B$42:$B$43"));
 }
+
+#[test]
+fn a_chart_of_the_file_switches_its_rows_and_columns() {
+    // Catches: Switch Row/Column on a chart from the file that loses the sheet its cells are on, or can't be taken back.
+    let mut s = EditorSession::open(CITIES).expect("open");
+    let was = charts(&s);
+    let told = |s: &EditorSession| s.host().describe_chart(FILE_CHART_ID).expect("chart");
+    // It reads two sheets: there is no one block to turn.
+    let no = refusal(&mut s, "setChartRange", json!({"seriesIn": "rows"}));
+    assert!(
+        no.contains("chart_bad_range") && no.contains("one block"),
+        "{no}"
+    );
+    run(
+        &mut s,
+        "setChartRange",
+        json!({"range": "Table!D3:E14", "seriesIn": "columns"}),
+    );
+    let columns = charts(&s);
+    let range = told(&s)["range"].clone();
+    run(&mut s, "setChartRange", json!({"seriesIn": "rows"}));
+    let now = told(&s);
+    assert_eq!((&now["seriesIn"], &now["range"]), (&json!("rows"), &range));
+    let bytes = s.save(CITIES).expect("save");
+    let again = EditorSession::open(&bytes).expect("reopen");
+    assert_eq!(told(&again)["seriesIn"], "rows");
+    run(&mut s, "setChartRange", json!({"seriesIn": "columns"}));
+    assert_eq!(charts(&s), columns);
+    for _ in 0..3 {
+        step(&mut s, true);
+    }
+    assert_eq!(charts(&s), was);
+}

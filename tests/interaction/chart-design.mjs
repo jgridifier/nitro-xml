@@ -127,6 +127,17 @@ for (const [format, app] of Object.entries(APPS)) {
 			await range.waitFor({ state: 'detached' });
 			await saved('range', (x) => !x.includes('$D$'));
 			await run((el) => el.shellAction('cmd', 'edit.undo'));
+			// Catches: Switch Row/Column that does nothing, or that a second press doesn't take back.
+			const inRows = (x) => {
+				const f = /<c:val><c:numRef><c:f>[^<]*\$[A-Z]+\$(\d+):\$[A-Z]+\$(\d+)</.exec(x);
+				return f && f[1] === f[2];
+			};
+			const turn = page.locator('.ox .rbn').getByRole('button', { name: /^Switch Row\/Column/ });
+			await turn.click();
+			await saved('switched', (x) => inRows(x));
+			await turn.click();
+			await saved('switched back', (x) => !inRows(x));
+			for (let i = 0; i < 2; i++) await run((el) => el.shellAction('cmd', 'edit.undo'));
 		}
 
 		// Catches: a Chart Design step that takes more than one undo. Titles, gridlines, labels, legend, type.

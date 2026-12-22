@@ -535,6 +535,12 @@ impl XlsxState {
             "setChartLook"
         };
         let mut args = match what {
+            // Switch Row/Column (`chart.switch`) keeps the cells and turns the series the other way.
+            "range" if value.is_empty() => {
+                let now = self.edit.as_ref().and_then(|e| e.host().describe_chart(id));
+                let rows = now.is_some_and(|c| c["seriesIn"] == "rows");
+                serde_json::json!({ "seriesIn": if rows { "columns" } else { "rows" } })
+            }
             "range" => serde_json::json!({ what: value }),
             "type" => serde_json::json!({ "kind": value }),
             "legend" | "labels" => serde_json::json!({ what: value }),
@@ -1262,7 +1268,9 @@ impl XlsxState {
             what @ ("chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines"
             | "chart.titles" | "chart.range"),
             value,
-        )) = id.split_once('=')
+        )) = id
+            .split_once('=')
+            .or((id == "chart.switch").then_some(("chart.range", "")))
         {
             return self.set_selected_chart_look(&what["chart.".len()..], value);
         }

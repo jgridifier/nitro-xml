@@ -1798,7 +1798,13 @@ const xlsxPivotDesign = () => [
 /** Excel's Chart Design tab: the same, with the chart's cells picked by Select Data. */
 const XLSX_CHART_DESIGN = [
   chartLayout(),
-  { g: "Data", big: [{ i: "table", l: "Select Data", t: "Select Data: the cells the chart reads", dlg: "chartrange" }] },
+  {
+    g: "Data",
+    big: [
+      it("chart.switch", "wrap", "Switch Row/Column", "Switch Row/Column: turn the chart's series into its categories"),
+      { i: "table", l: "Select Data", t: "Select Data: the cells the chart reads", dlg: "chartrange" },
+    ],
+  },
   { g: "Type", big: [chartTypeMenu()] },
 ];
 /**

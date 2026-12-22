@@ -232,6 +232,7 @@ const CHROME_META = [
   { id: "chart.gridlines",         label: "Chart Gridlines",                 shortcut: null,            editing: true  },
   { id: "chart.titles",            label: "Chart Titles",                    shortcut: null,            editing: true  },
   { id: "chart.range",             label: "Select Chart Data",               shortcut: null,            editing: true  },
+  { id: "chart.switch",            label: "Switch Row/Column",               shortcut: null,            editing: true  },
   { id: "review.new-comment",      label: "New comment",                     shortcut: null,            editing: true  },
   { id: "review.new-note",         label: "New Note",                        shortcut: "Shift+F2",      editing: true  },
   { id: "review.edit-note",        label: "Edit Note",                       shortcut: null,            editing: true  },

@@ -170,7 +170,8 @@ export interface XlsxSetChartTypeEdit { command: "setChartType"; id: number; kin
 /** Chart Design: what a field leaves out stays as it is; empty title text takes that title off. */
 export interface XlsxSetChartLookEdit { command: "setChartLook"; id: number; kind?: NitroChartType; title?: string; legend?: "none" | "right" | "top" | "left" | "bottom"; labels?: "none" | "value" | "percent"; gridlines?: boolean; categoryTitle?: string; valueTitle?: string }
 /** Point a chart at a new source range of its own sheet, or, for a chart that came with the file, of any (`Data!A1:C9`; rejects with `chart_bad_range`, `chart_empty_selection`, `chart_no_numeric_series`, `chart_too_large`). */
-export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; range: string }
+/** Which cells a chart reads. `seriesIn` alone keeps the cells and turns the series the other way (Switch Row/Column). */
+export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; range?: string; seriesIn?: "rows" | "columns" }
 /** Set the title text; empty text removes the title (at most 255 characters, no control characters). */
 export interface XlsxSetChartTitleEdit { command: "setChartTitle"; id: number; title: string }
 export interface XlsxSetChartBoxEdit { command: "setChartBox"; id: number; x: number; y: number; w: number; h: number }

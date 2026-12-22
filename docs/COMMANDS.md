@@ -317,6 +317,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | chart.nudge-right | Nudge Chart Right | — | no |
 | chart.nudge-up | Nudge Chart Up | — | no |
 | chart.range | Select Chart Data | — | no |
+| chart.switch | Switch Row/Column | — | no |
 | chart.titles | Chart Titles | — | no |
 | chart.type | Change Chart Type | — | no |
 | chart.type-bar | Change to Bar Chart | — | no |

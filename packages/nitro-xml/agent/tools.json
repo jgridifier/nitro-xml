@@ -979,12 +979,11 @@
       "name": "set_chart_range",
       "format": "xlsx",
       "command": "setChartRange",
-      "description": "Point chart `id` at a new source range on its own sheet (for a chart that came with the file also `Data!A1:C9`).",
+      "description": "Point chart `id` at a new source range on its own sheet (for a chart that came with the file also `Data!A1:C9`). `seriesIn` says whether each series is a row or a column; without `range` the chart keeps its cells and only turns (Switch Row/Column).",
       "inputSchema": {
         "type": "object",
         "required": [
-          "id",
-          "range"
+          "id"
         ],
         "properties": {
           "id": {
@@ -994,6 +993,13 @@
           },
           "range": {
             "type": "string"
+          },
+          "seriesIn": {
+            "type": "string",
+            "enum": [
+              "rows",
+              "columns"
+            ]
           }
         }
       }

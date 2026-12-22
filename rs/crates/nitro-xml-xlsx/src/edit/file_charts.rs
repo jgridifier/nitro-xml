@@ -260,7 +260,12 @@ pub(super) fn change(host: &mut XlsxHost, id: u32, change: &ChartChange) -> Resu
 }
 
 /// Select Data: `A1:C6` of the chart's own sheet, or `Sheet2!A1:C6`, read as Insert Chart reads a range.
-pub(super) fn set_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32, EditError> {
+pub(super) fn set_range(
+    host: &mut XlsxHost,
+    id: u32,
+    range: &str,
+    by_rows: Option<bool>,
+) -> Result<u32, EditError> {
     let (si, di, xml) = xml_of(host, id)?;
     if crate::render::is_pivot_chart(xml) {
         return Err(EditError::refused(
@@ -286,7 +291,7 @@ pub(super) fn set_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32
             })?,
     };
     let sheet = &host.sheets[from];
-    let (cat, series) = chart::plotted(sheet, &cells.replace('$', ""))?;
+    let (cat, series) = chart::plotted(sheet, &cells.replace('$', ""), by_rows)?;
     // The part names sheets as the file was opened; save puts the new names in.
     let named = name_at_open(host, from);
     let formula = |r: &ChartRef| chart::ref_formula(&named, r);
@@ -368,6 +373,20 @@ fn source_of(host: &XlsxHost, own: usize, xml: &str) -> Option<String> {
     })
 }
 
+/// Which way the series run: the longest formula is a series' values or the categories beside them.
+fn series_in(xml: &str) -> &'static str {
+    let all: Vec<CellRange> = formula_spans(xml)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(a, b)| {
+            let formula = xml_unescape(&xml[a..b])?;
+            let cells = formula.rsplit_once('!')?.1.replace('$', "");
+            parse_range(&cells)
+        })
+        .collect();
+    chart::series_in(all.iter())
+}
+
 impl XlsxHost {
     /// What the chart menu, the Chart Design tab and `getContent()` tell of chart `id`: its type, title, legend side,
     /// labels, gridlines and axis titles, the cells it reads and its sheet.
@@ -377,6 +396,7 @@ impl XlsxHost {
             let (si, _, xml) = xml_of(self, id).ok()?;
             let mut out = told(xml);
             out["range"] = source_of(self, si, xml).into();
+            out["seriesIn"] = series_in(xml).into();
             (Some(si), out)
         } else {
             let chart = self.charts.iter().find(|c| c.id == id)?;
@@ -386,6 +406,11 @@ impl XlsxHost {
                 .map_or_else(|| json!({}), |s| told(&chart::chart_space_xml(s, chart)));
             out["kind"] = chart.kind.as_str().into();
             out["range"] = chart.source_range().map(|r| format_range(&r)).into();
+            let values = chart.series.iter().filter_map(|s| match &s.values {
+                ChartRef::At(range) => Some(range),
+                ChartRef::Lost => None,
+            });
+            out["seriesIn"] = chart::series_in(values).into();
             out["title"] = chart.title.clone().into();
             (sheet, out)
         };

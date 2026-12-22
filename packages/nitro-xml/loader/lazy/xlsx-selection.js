@@ -31,7 +31,8 @@ const STYLE = `
 .nx-live .nx-sel-shade,.nx-live .nx-sel-outline,.nx-live .nx-sel-active,.nx-live .nx-sel-handle{display:block}
 .nx-sel-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
-.nx-sel-shade{position:absolute;background:var(--xve-selection,color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent));pointer-events:none}
+.xg-root .xg-shade,.nx-sel-shade{background:var(--xve-selection,color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent))}
+.nx-sel-shade{position:absolute;pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
 @keyframes nx-ants{50%{border-color:#fff}}

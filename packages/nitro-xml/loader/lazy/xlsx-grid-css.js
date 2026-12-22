@@ -37,7 +37,7 @@ export const GRID_CSS = `
 .xg-cm{position:absolute;right:0;top:0;width:0;height:0;border-left:6px solid transparent;border-top:6px solid #d13438;z-index:2}
 .xg-er{position:absolute;left:0;top:0;width:0;height:0;border-right:6px solid transparent;border-top:6px solid #107c41;z-index:2}
 .xg-overlay{pointer-events:none;z-index:3}
-.xg-shade{position:absolute;background:var(--xve-selection,color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent))}
+.xg-shade{position:absolute;background:color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent)}
 .xg-outline{position:absolute;box-sizing:border-box;border:2px solid var(--nx-accent,#217346)}
 .xg-active{position:absolute;box-sizing:border-box;border:1px solid var(--nx-accent,#217346)}
 .xg-handle{position:absolute;box-sizing:border-box;background:var(--nx-accent,#217346);border:1px solid #fff;pointer-events:auto;cursor:crosshair}

@@ -3,6 +3,8 @@
 //! them; an entry typed right under or right beside a table joins it; a formula in every cell of a column goes into
 //! new rows too, and one typed in an empty column fills it; and a changed header renames the column in every formula.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use nitro_xml_opc::edit::{EditError, EditScope};
 
 use crate::address::format_range;
@@ -644,13 +646,36 @@ impl HeaderSync {
         if !self.names.is_empty() {
             return vec![EditScope::Workbook];
         }
-        let mut cells: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
-        let at = |row: u32, col: u32| format!("R{row}C{col}");
-        for (row, col, _) in &self.cells {
-            cells.entry(self.sheet).or_default().push(at(*row, *col));
+        // Runs down a column are one range: a snapshot is taken range by range.
+        let mut runs: BTreeMap<(u32, u32), Vec<(u32, u32)>> = BTreeMap::new();
+        let cells = self
+            .cells
+            .iter()
+            .map(|(row, col, _)| (self.sheet, *col, *row))
+            .chain(
+                self.formulas
+                    .iter()
+                    .map(|(sheet, row, col, _)| (*sheet, *col, *row)),
+            )
+            .collect::<BTreeSet<_>>();
+        for (sheet, col, row) in cells {
+            let column = runs.entry((sheet, col)).or_default();
+            match column.last_mut() {
+                Some((_, end)) if *end + 1 == row => *end = row,
+                _ => column.push((row, row)),
+            }
         }
-        for (sheet, row, col, _) in &self.formulas {
-            cells.entry(*sheet).or_default().push(at(*row, *col));
+        let mut cells: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+        for ((sheet, col), rows) in runs {
+            cells
+                .entry(sheet)
+                .or_default()
+                .extend(rows.iter().map(|&(start, end)| {
+                    format_range(&CellRange {
+                        start: CellAddress { row: start, col },
+                        end: CellAddress { row: end, col },
+                    })
+                }));
         }
         let mut out = vec![EditScope::Parts {
             sheet: self.sheet,

@@ -271,6 +271,8 @@ export const ICONS = {
   refresh: '<path d="M20 11a8 8 0 0 0-14.3-4L4 9M4 13a8 8 0 0 0 14.3 4l1.7-2"/><path class="a" d="M4 4v5h5M20 20v-5h-5"/>',
   sparkLine: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path class="a" d="M6 15l4-5 3 3 5-6"/>',
   sparkColumn: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path class="a" d="M7 17v-4M11 17V9M15 17v-6M18 17V7"/>',
+  slicer: '<path d="M4 4h16v16H4zM4 8h16"/><path class="a" d="M7 11h10M7 14h10M7 17h6"/>',
+  slicerSettings: '<path d="M20 10V4H4v16h7M4 8h16"/><path class="a" d="M17.5 14v1.2M17.5 19.8V21M14 17.5h1.2M19.8 17.5H21M17.5 15.6a1.9 1.9 0 1 0 0 3.8 1.9 1.9 0 0 0 0-3.8z"/>',
   sparkWinLoss: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path class="a" d="M7 11V8M11 11V8M15 13v3M18 11V8"/>',
   protect: '<path d="M11 19H4V4h16v6M4 9h16M9 4v15"/><path class="a" d="M13 15h8v6h-8zM14.8 15v-1.6a2.2 2.2 0 0 1 4.4 0V15"/>',
   noteShowAll: '<path d="M3 3h13v9H9l-3 2.5V12H3z"/><path class="a" d="M8 8h13v9h-3v2.5L14.5 17H8z"/>',

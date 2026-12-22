@@ -239,7 +239,10 @@ fn refuse_objects(
         .drawings
         .iter()
         // Charts follow the cells (or refuse for their own reason, see `chart_refs`); other drawings cannot.
-        .filter(|d| !matches!(d, crate::model::DrawingObject::Chart { .. }))
+        .filter(|d| {
+            use crate::model::DrawingObject::{Chart, Slicer};
+            !matches!(d, Chart { .. } | Slicer(_))
+        })
         .find(|d| ranges_intersect(&drawing_range(d.anchor()), area))
     {
         return Err(no(format!(

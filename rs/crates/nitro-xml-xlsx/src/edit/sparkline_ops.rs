@@ -127,9 +127,14 @@ pub(crate) fn from_snap(v: &Value) -> Result<Vec<SparklineGroup>, String> {
 
 /// The carried `extLst` without its sparklines (`None` when nothing else is in it).
 pub(crate) fn without_sparklines(ext_lst: &str) -> Option<String> {
+    without_ext(ext_lst, "sparklineGroups")
+}
+
+/// The carried `extLst` without the extensions that hold the element `named` (`None` when nothing else is in it).
+pub(crate) fn without_ext(ext_lst: &str, named: &str) -> Option<String> {
     let kept: String = direct_child_xml(ext_lst)
         .into_iter()
-        .filter(|(_, xml)| !xml.contains("sparklineGroups"))
+        .filter(|(_, xml)| !xml.contains(named))
         .map(|(_, xml)| xml)
         .collect();
     (!kept.is_empty()).then(|| {

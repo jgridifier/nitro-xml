@@ -126,6 +126,8 @@ pub struct XlsxHost {
     /// What every formula reads, so one edit marks its readers without a scan of every formula.
     /// Anything that rewrites formulas other than [`Self::note_value_edit`] must reset it.
     stale_table: crate::write::StaleTable,
+    /// The slicers of the workbook, those of the file and those made here ([`super::slicers`]).
+    pub slicers: super::slicers::Slicers,
     /// Charts made by Insert Chart this session (#606); save writes them as chart parts.
     pub charts: Vec<super::chart::InsertedChart>,
     /// The charts the file came with; their text and anchors are in the sheets' drawings.
@@ -159,7 +161,12 @@ pub struct XlsxHost {
 type LoadedChartsPlan = std::collections::HashMap<String, (String, crate::model::DrawingAnchor)>;
 
 /// Inserted charts, next chart id and (compact snapshot only) dirty sheets, read before a restore mutates.
-type ChartsPlan = (Vec<super::chart::InsertedChart>, u32, Option<BTreeSet<u32>>);
+type ChartsPlan = (
+    Vec<super::chart::InsertedChart>,
+    u32,
+    Option<BTreeSet<u32>>,
+    Vec<crate::slicer::Slicer>,
+);
 
 /// Conditional-format ops per sheet id with the blocks they produce, resolved before a restore mutates.
 type CfOpsPlan = Vec<(u32, Vec<CfOp>, Vec<crate::model::ConditionalFormat>)>;
@@ -221,6 +228,7 @@ impl XlsxHost {
             sheet.ensure_dump_cells(&sst);
         }
         let file_charts = super::file_charts::FileCharts::of(&sheets);
+        let slicers = super::slicers::Slicers::of(&mut sheets);
         Ok(Self {
             workbook,
             sheets,
@@ -254,6 +262,7 @@ impl XlsxHost {
             ref_cache: Default::default(),
             stale_table: Default::default(),
             file_charts,
+            slicers,
             charts: Vec::new(),
             next_chart_id: 1,
             chart_view_px: None,
@@ -276,6 +285,7 @@ impl XlsxHost {
         }
         crate::page_layout::unlift_print_areas(&mut workbook);
         let file_charts = super::file_charts::FileCharts::of(&sheets);
+        let slicers = super::slicers::Slicers::of(&mut sheets);
         Ok(Self {
             workbook,
             sheets,
@@ -309,6 +319,7 @@ impl XlsxHost {
             ref_cache: Default::default(),
             stale_table: Default::default(),
             file_charts,
+            slicers,
             charts: Vec::new(),
             next_chart_id: 1,
             chart_view_px: None,
@@ -1626,6 +1637,7 @@ impl XlsxHost {
             "stale": stale_map,
             "charts": self.charts_json(),
             "nextChartId": self.next_chart_id,
+            "slicers": self.slicers.to_json(),
             "loadedCharts": self.loaded_charts_json(),
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
@@ -1985,6 +1997,7 @@ impl XlsxHost {
             "kind": "charts",
             "charts": self.charts_json(),
             "nextChartId": self.next_chart_id,
+            "slicers": self.slicers.to_json(),
             "dirtySheets": self.dirty_sheets.iter().copied().collect::<Vec<_>>(),
         });
         if loaded {
@@ -2071,6 +2084,7 @@ impl XlsxHost {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("snapshot missing nextChartId")?;
+        let slicers = super::slicers::Slicers::parse(req(v, "slicers")?)?;
         let dirty = if v.get("kind").and_then(Value::as_str) == Some("charts") {
             Some(
                 v.get("dirtySheets")
@@ -2087,16 +2101,17 @@ impl XlsxHost {
         } else {
             None
         };
-        Ok((list, next, dirty))
+        Ok((list, next, dirty, slicers))
     }
 
-    fn apply_charts(&mut self, (list, next, dirty): ChartsPlan) {
+    fn apply_charts(&mut self, (list, next, dirty, slicers): ChartsPlan) {
         if let Some(dirty) = dirty {
             self.dirty_sheets = dirty;
         }
         self.charts = list;
         self.next_chart_id = next;
         self.refresh_charts();
+        self.put_slicers(slicers);
     }
 }
 

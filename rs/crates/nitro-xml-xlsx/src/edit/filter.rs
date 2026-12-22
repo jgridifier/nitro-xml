@@ -6,7 +6,8 @@
 //! viewer: [`plan_column_filter`] / [`plan_reapply`] only read the sheets and return a
 //! [`FilterPlan`]; [`commit_plan`] writes it to the one sheet. Nothing clones the workbook.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
@@ -23,11 +24,21 @@ use crate::view::sheets_ref::AllSheetsRef;
 
 use super::cells::{host_mut, sheet_err};
 use super::host::XlsxHost;
+use super::slicers::Buttons;
 use super::sort::{sort_cmp_key, sort_key_from_cell};
 
 /// Most distinct values the menu lists. More than this and the menu says so (`truncated`) and
 /// the loader offers conditions instead of a checklist, so a filter never silently drops values.
 const MAX_MENU_VALUES: usize = 200_000;
+
+/// The sheet's own cell index, or one built for the call when the sheet's is out of date.
+fn index_of(sheet: &ActiveWorksheet) -> Cow<'_, CellIndex> {
+    if sheet.cell_pos.synced_len() == sheet.cells.len() && !sheet.cells.is_empty() {
+        Cow::Borrowed(&sheet.cell_pos)
+    } else {
+        Cow::Owned(CellIndex::build(sheet))
+    }
+}
 
 pub(super) fn is_row_hidden(sheet: &ActiveWorksheet, row: u32) -> bool {
     sheet.row_info.get(&row).and_then(|r| r.hidden) == Some(true)
@@ -134,6 +145,66 @@ impl FilterCtx<'_> {
             _ => None,
         };
         (text, num)
+    }
+}
+
+/// A cell's value as a key, for texts worked out once: its bits, or where its (shared) text is.
+#[derive(PartialEq, Eq, Hash)]
+enum ValueKey {
+    Null,
+    Number(u64),
+    Bool(bool),
+    Text(usize, usize),
+}
+
+/// The displayed texts of one column, each worked out once: a long column seldom has many different ones.
+struct ColumnTexts<'a, 'c> {
+    ctx: &'a FilterCtx<'c>,
+    col: u32,
+    /// The text of a cell rests on its value and style alone.
+    plain: bool,
+    seen: HashMap<(ValueKey, u32), usize>,
+    texts: Vec<(String, Option<f64>)>,
+}
+
+impl<'a, 'c> ColumnTexts<'a, 'c> {
+    fn new(ctx: &'a FilterCtx<'c>, col: u32) -> Self {
+        let sheet = ctx.sheet;
+        Self {
+            ctx,
+            col,
+            plain: sheet.conditional_formats.is_empty()
+                && sheet.pivot_tables.is_empty()
+                && sheet.view.show_formulas != Some(true),
+            seen: HashMap::new(),
+            texts: Vec::new(),
+        }
+    }
+
+    /// Where the text of the cell in `row` is in `texts`.
+    fn at(&mut self, row: u32) -> usize {
+        let cell = get_cell(self.ctx.sheet, self.ctx.index, row, self.col);
+        let key = match cell.map(|c| &c.value) {
+            _ if !self.plain => None,
+            None | Some(DumpCellValue::Null) => Some(ValueKey::Null),
+            Some(DumpCellValue::Number(n)) => Some(ValueKey::Number(n.to_bits())),
+            Some(DumpCellValue::Bool(b)) => Some(ValueKey::Bool(*b)),
+            Some(DumpCellValue::String(s)) => Some(ValueKey::Text(s.as_ptr() as usize, s.len())),
+            Some(_) => None,
+        };
+        let key = key.map(|k| {
+            let style = cell.and_then(|c| c.style_id).unwrap_or(0);
+            (k, style)
+        });
+        if let Some(at) = key.as_ref().and_then(|k| self.seen.get(k)) {
+            return *at;
+        }
+        self.texts.push(self.ctx.cell(row, self.col));
+        let at = self.texts.len() - 1;
+        if let Some(key) = key {
+            self.seen.insert(key, at);
+        }
+        at
     }
 }
 
@@ -249,22 +320,27 @@ fn hidden_rows(ctx: &FilterCtx<'_>, af: &AutoFilter, skip_col_id: Option<u32>) -
             .filters
             .as_ref()
             .map(|f| f.values.iter().map(String::as_str).collect());
+        let mut texts = ColumnTexts::new(ctx, col);
+        let mut passes: Vec<bool> = Vec::new();
         for (i, h) in hidden.iter_mut().enumerate() {
             if *h {
                 continue;
             }
-            let (text, num) = ctx.cell(first + i as u32, col);
-            let pass = match (&value_set, &fc.filters) {
-                (Some(set), Some(fl)) => {
-                    if text.is_empty() {
-                        fl.blank
-                    } else {
-                        set.contains(text.as_str())
+            let at = texts.at(first + i as u32);
+            if at == passes.len() {
+                let (text, num) = &texts.texts[at];
+                passes.push(match (&value_set, &fc.filters) {
+                    (Some(set), Some(fl)) => {
+                        if text.is_empty() {
+                            fl.blank
+                        } else {
+                            set.contains(text.as_str())
+                        }
                     }
-                }
-                _ => column_passes(fc, &text, num).unwrap_or(true),
-            };
-            *h = !pass;
+                    _ => column_passes(fc, text, *num).unwrap_or(true),
+                });
+            }
+            *h = !passes[at];
         }
     }
     if opaque {
@@ -299,7 +375,7 @@ pub fn filtered_rows(
     if !any_hidden {
         return BTreeSet::new();
     }
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -367,7 +443,7 @@ pub fn plan_column_filter_on(
     if col_id >= width {
         return Err(format!("AutoFilter column {col_id} is outside the range"));
     }
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -451,7 +527,7 @@ pub fn plan_reapply_on(
     sheet_index: usize,
     all_sheets: Option<AllSheetsRef<'_>>,
 ) -> FilterPlan {
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -663,7 +739,7 @@ pub(super) fn cell_criteria(
     row: u32,
     col: u32,
 ) -> ColumnCriteria {
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook: &host.workbook,
         sheet,
@@ -735,7 +811,7 @@ pub fn autofilter_menu_json_on(
         return Err(format!("AutoFilter column {col_id} is outside the range"));
     }
     let col = af.range.start.col + col_id;
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -827,6 +903,89 @@ pub fn autofilter_menu_json_on(
         "truncated": truncated,
         "values": values,
     }))
+}
+
+/// One button of a slicer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlicerValue {
+    /// The displayed text; empty for the blank cells.
+    pub text: String,
+    /// The filter lets it through.
+    pub selected: bool,
+    /// Rows with it are left by the other filters.
+    pub data: bool,
+}
+
+/// The values of column `col_id` of a filter for a slicer's buttons, ascending with the blanks last. Unlike the filter menu, values that another column's filter hides are listed too.
+pub fn slicer_values(
+    af: &AutoFilter,
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+    col_id: u32,
+) -> Buttons {
+    let index = index_of(sheet);
+    let index = &*index;
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index,
+        sheet_index,
+        all_sheets,
+    };
+    let fc = af.filter_columns.iter().find(|f| f.col_id == col_id);
+    let col = af.range.start.col + col_id;
+    let first = af.range.start.row.saturating_add(1);
+    let mut texts = ColumnTexts::new(&ctx, col);
+    // Per distinct cell: the button it belongs to.
+    let mut button: Vec<usize> = Vec::new();
+    let mut by_text: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<(crate::edit::sort::SortKey, SlicerValue)> = Vec::new();
+    for (i, hide) in hidden_rows(&ctx, af, Some(col_id)).into_iter().enumerate() {
+        let row = first + i as u32;
+        let at = texts.at(row);
+        if at == button.len() {
+            let (text, num) = &texts.texts[at];
+            let known = by_text.get(text).copied().unwrap_or_else(|| {
+                let key = if text.is_empty() {
+                    crate::edit::sort::SortKey::Blank
+                } else {
+                    sort_key_from_cell(get_cell(sheet, index, row, col), text)
+                };
+                let selected = fc.is_none_or(|f| column_passes(f, text, *num).unwrap_or(true));
+                out.push((
+                    key,
+                    SlicerValue {
+                        text: text.clone(),
+                        selected,
+                        data: false,
+                    },
+                ));
+                by_text.insert(text.clone(), out.len() - 1);
+                out.len() - 1
+            });
+            button.push(known);
+        }
+        out[button[at]].1.data |= !hide;
+    }
+    out.sort_by(|a, b| sort_cmp_key(&a.0, &b.0, true));
+    let read: Vec<u32> = af
+        .filter_columns
+        .iter()
+        .filter(|f| column_is_filtered(f))
+        .map(|f| af.range.start.col + f.col_id)
+        .chain([col])
+        .collect();
+    let formulas = data_rows(af).any(|row| {
+        read.iter()
+            .any(|c| get_cell(sheet, index, row, *c).is_some_and(|c| c.formula.is_some()))
+    });
+    Buttons {
+        values: out.into_iter().map(|(_, v)| v).collect(),
+        filtered: fc.is_some_and(column_is_filtered),
+        formulas,
+    }
 }
 
 /// The column (`colId`) the cell `(row, col)` heads, when it is on an AutoFilter header row.

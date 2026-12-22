@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! `host-data-tool`: what the Data Tools and What-If dialogs ask before they change anything (#1466). `arg` is
 //! `{"tool": "duplicates" | "split" | "subtotal" | "goal-seek" | "selection" | "pivot" | "pivot-items" | "pivot-cell" |
-//! "pivot-source", ...}`; the cells come from the selection unless the
+//! "pivot-source" | "slicer-source", ...}`; the cells come from the selection unless the
 //! dialog names them. The answers are the engine's plans, so the dialog's counts and previews are what the command
 //! (`removeDuplicates`, `textToColumns`, `subtotal`, `createDataTable`) then does.
 
 use nitro_xml_xlsx::address::parse_address;
 use nitro_xml_xlsx::edit::data_tools::{duplicates_json, split_json};
 use nitro_xml_xlsx::edit::pivots::{cell_json, items_json, pivot_json, suggest_json};
+use nitro_xml_xlsx::edit::slicers::source_json;
 use nitro_xml_xlsx::edit::subtotal::subtotal_json;
 use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
@@ -70,6 +71,7 @@ impl XlsxState {
             Some("pivot") => pivot_json(edit.host(), sheet, &args),
             Some("pivot-items") => items_json(edit.host(), sheet, &args),
             Some("pivot-source") => suggest_json(edit.host(), sheet, &args),
+            Some("slicer-source") => Ok(source_json(edit.host(), sheet, target.row, target.col)),
             Some("pivot-cell") => {
                 let at = |key: &str| args.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
                 let cell = cell_json(edit.host(), sheet, at("row"), at("col"));

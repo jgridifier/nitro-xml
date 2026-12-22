@@ -19,6 +19,7 @@ mod print_page;
 mod scroll_state;
 mod selection;
 mod selection_ops;
+mod slicers;
 mod sparkline;
 mod table_buttons;
 mod trace;
@@ -36,6 +37,7 @@ pub use selection_ops::{
     all_range, ctrl_arrow_target, current_region, current_region_or_all, extend_selection,
     last_used_cell, moving_end, select_cell, selection_ref,
 };
+pub use slicers::{slicer_key, SlicerPaint};
 
 pub(crate) use selection_ops::grow_region;
 
@@ -113,6 +115,11 @@ pub struct EditorPaintHints {
     /// Whether the sheet is protected (`data-protect`: empty, `1`, or `2` when a password unprotects it), for the Review
     /// tab's Protect Sheet button. `None` (viewers) writes nothing.
     pub protect_state: Option<&'static str>,
+    /// The buttons of the slicers on this sheet, and how far each is scrolled.
+    pub slicers: SlicerPaint,
+    /// What the Slicer tab shows for the selected slicer (`data-slicer-state`, JSON; empty for none).
+    /// `None` (viewers) writes nothing.
+    pub slicer_state: Option<String>,
     /// Trace Precedents / Dependents arrows on this sheet.
     pub trace: Vec<crate::trace::Arrow>,
 }
@@ -181,6 +188,7 @@ pub fn paint_grid_frame<I: StringIntern>(
         &metrics,
         viewport,
         hints.selected_chart.as_deref(),
+        &hints.slicers,
     );
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
@@ -257,6 +265,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         &metrics,
         viewport,
         hints.selected_chart.as_deref(),
+        &hints.slicers,
     );
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
@@ -290,6 +299,11 @@ fn paint_context_state<I: StringIntern>(
     }
     if let Some(state) = &hints.pivot_state {
         let key = intern.intern("data-pivot-state");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.slicer_state {
+        let key = intern.intern("data-slicer-state");
         let value = intern.intern(state);
         buf.set_attr(grid::ROOT_ID, key, value);
     }

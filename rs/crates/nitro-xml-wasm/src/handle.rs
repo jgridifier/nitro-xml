@@ -1475,6 +1475,20 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("comments_get_failed", e)));
         }
+        if op == "xlsx-slicer" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            let answer = x
+                .slicer_op(&bytes, arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("slicer_failed", e)))?;
+            process_frame(self);
+            return Ok(answer.to_string());
+        }
         if op == "host-table-detect" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(

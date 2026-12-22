@@ -23,7 +23,7 @@ use crate::view::sheets_ref::AllSheetsRef;
 
 const OBJ_BASE: u32 = 80_000;
 
-fn set_style<I: StringIntern>(
+pub(super) fn set_style<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
     id: u32,
@@ -35,7 +35,7 @@ fn set_style<I: StringIntern>(
     buf.set_style(id, p, v);
 }
 
-fn set_attr<I: StringIntern>(
+pub(super) fn set_attr<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
     id: u32,
@@ -47,7 +47,7 @@ fn set_attr<I: StringIntern>(
     buf.set_attr(id, k, v);
 }
 
-fn place<I: StringIntern>(
+pub(super) fn place<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
     id: u32,
@@ -97,6 +97,7 @@ pub fn paint<I: StringIntern>(
     metrics: &GridMetrics,
     viewport: &GridPaintViewport,
     selected_chart: Option<&str>,
+    slicers: &super::slicers::SlicerPaint,
 ) {
     if sheet.drawings.is_empty() {
         return;
@@ -112,6 +113,7 @@ pub fn paint<I: StringIntern>(
         metrics,
         viewport,
         selected_chart,
+        slicers,
     );
 }
 
@@ -194,6 +196,7 @@ fn paint_drawings_body<I: StringIntern>(
     metrics: &GridMetrics,
     viewport: &GridPaintViewport,
     selected_chart: Option<&str>,
+    slicers: &super::slicers::SlicerPaint,
 ) {
     let div = intern.intern("div");
     let img_tag = intern.intern("img");
@@ -207,13 +210,22 @@ fn paint_drawings_body<I: StringIntern>(
         if box_.w <= 0 || box_.h <= 0 {
             continue;
         }
+        // One whose table is gone is not there.
+        if matches!(drawing, DrawingObject::Slicer(s) if !slicers.buttons.contains_key(&s.name)) {
+            continue;
+        }
         // A chart's SVG is drawn once and shared by the copies in the panes.
         let mut shared_svg: Option<String> = None;
-        for Placement {
-            layer,
-            obj: id,
-            grip_base,
-        } in placements(index, &box_, metrics, viewport)
+        for (
+            no,
+            Placement {
+                layer,
+                obj: id,
+                grip_base,
+            },
+        ) in placements(index, &box_, metrics, viewport)
+            .into_iter()
+            .enumerate()
         {
             if let Some(pane) = PANE_LAYERS.iter().position(|(_, l)| *l == layer) {
                 if !pane_layer_made[pane] {
@@ -294,21 +306,53 @@ fn paint_drawings_body<I: StringIntern>(
                     });
                     buf.set_inner_markup(id, intern.intern(svg));
                     if selected {
-                        // Excel's eight handles: corners and edge midpoints. The box is moved by dragging its body.
-                        for (n, handle) in ChartHandle::ALL.into_iter().enumerate() {
-                            let (hx, hy, cursor) = handle_spot(handle, box_.w, box_.h);
-                            let grip = grip_base + n as u32 * GRIP_STRIDE;
-                            buf.create_element(grip, div, id);
-                            set_attr(buf, intern, grip, "class", "xg-grip");
-                            set_attr(buf, intern, grip, "data-handle", handle.compass());
-                            let style =
-                                format!("left:{}px;top:{}px;cursor:{cursor}", hx - 4, hy - 4);
-                            set_attr(buf, intern, grip, "style", &style);
-                        }
+                        paint_grips(buf, intern, id, grip_base, (box_.w, box_.h));
+                    }
+                }
+                DrawingObject::Slicer(slicer) => {
+                    let Some(buttons) = slicers.buttons.get(&slicer.name) else {
+                        continue;
+                    };
+                    let key = super::slicers::slicer_key(&slicer.name);
+                    let selected = selected_chart == Some(key.as_str());
+                    super::slicers::paint(
+                        buf,
+                        intern,
+                        workbook,
+                        slicer,
+                        buttons,
+                        slicers,
+                        (id, index, no as u32),
+                        &box_,
+                        metrics.zoom,
+                        selected,
+                    );
+                    if selected {
+                        paint_grips(buf, intern, id, grip_base, (box_.w, box_.h));
                     }
                 }
             }
         }
+    }
+}
+
+/// Excel's eight handles: corners and edge midpoints. The box is moved by dragging its body.
+fn paint_grips<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    obj: u32,
+    grip_base: u32,
+    (w, h): (i32, i32),
+) {
+    let div = intern.intern("div");
+    for (n, handle) in ChartHandle::ALL.into_iter().enumerate() {
+        let (hx, hy, cursor) = handle_spot(handle, w, h);
+        let grip = grip_base + n as u32 * GRIP_STRIDE;
+        buf.create_element(grip, div, obj);
+        set_attr(buf, intern, grip, "class", "xg-grip");
+        set_attr(buf, intern, grip, "data-handle", handle.compass());
+        let style = format!("left:{}px;top:{}px;cursor:{cursor}", hx - 4, hy - 4);
+        set_attr(buf, intern, grip, "style", &style);
     }
 }
 

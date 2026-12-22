@@ -412,6 +412,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.pivotState;
     return raw ? JSON.parse(raw) : null;
   };
+  /** Excel: the settings of the selected slicer, or null. */
+  const slicerState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.slicerState;
+    return raw ? JSON.parse(raw) : null;
+  };
   // Excel's Fields pane stands beside the grid while the active cell is in a PivotTable, until it is closed.
   let pivotPane = null;
   let pivotPaneOn = true;
@@ -523,6 +528,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("table", !!tableState());
       // ... and Sparkline the sparkline in it.
       setContext("spark", !!sparkState());
+      // ... and Slicer the slicer that is selected.
+      setContext("slicer", !!slicerState());
       // ... and the PivotTable tabs and the Fields pane the report it is in.
       const pivot = pivotState();
       setContext("pivot", !!pivot);
@@ -544,6 +551,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // In a table, Filter, Clear and Reapply act on the table's own filter.
     const xt = tableState();
     const spark = sparkState();
+    const slicer = slicerState();
     const pivot = pivotState();
     const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
     const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
@@ -641,6 +649,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
       // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
       else if (it.xt) b.setAttribute("aria-checked", String(!!xt && !!xt[it.xt]));
+      else if (it.slc) b.setAttribute("aria-checked", String(slicer?.[it.slc[0]] === it.slc[1]));
       else if (it.st) b.setAttribute("aria-checked", String(!!spark?.[it.st]));
       else if (it.pv) b.setAttribute("aria-checked", String(!!pivot?.[it.pv]));
       else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
@@ -784,7 +793,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect", "data-spark", "data-pivot-state"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect", "data-spark", "data-pivot-state", "data-slicer-state"] });
       return true;
     }
     return false;
@@ -1024,7 +1033,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const rdm = cmdReader(ch());
     // Page Layout menus: an entry (`pg: [key, value]`) is checked when the active sheet's setup holds that value.
     const pl = it.m.some((m) => m.pg || m.pgNeed) ? pageLayoutState() : {};
+    // The Slicer tab's menus tick what the selected slicer has (`slc: [key, value]`).
+    const sl = it.m.some((m) => m.slc) ? slicerState() : null;
     const mode = (m) => {
+      if (m.slc) return String(sl?.[m.slc[0]] === m.slc[1]);
       if (m.pg) return String(String(pl[m.pg[0]]) === String(m.pg[1]));
       // A value item (`chk`, Line Spacing) is checked when it is the value the engine reports for the selection (`data-p…` on the chrome).
       if (m.chk) {

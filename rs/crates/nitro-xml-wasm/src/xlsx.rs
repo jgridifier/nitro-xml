@@ -114,10 +114,14 @@ pub struct XlsxState {
     pub(crate) last_fill: Option<LastFill>,
     /// The inserted chart (by id) drawn as selected; Delete removes it.
     pub(crate) selected_chart: Option<u32>,
+    /// The buttons of the slicers on the sheet shown, worked out for that sheet (`slicers_for`) until an edit touches
+    /// what they read.
+    pub(crate) slicers: nitro_xml_xlsx::render::SlicerPaint,
+    pub(crate) slicers_for: Option<usize>,
     chart_drag: Option<ChartDrag>,
     /// Viewport-sized workbook. `None` after a search or hyperlink lookup upgrades to the full
     /// full materialise path (those need every cell, not the painted window).
-    lazy: Option<FirstView>,
+    pub(crate) lazy: Option<FirstView>,
     /// Live edit session when the document is not read-only (#69).
     pub edit: Option<EditorSession>,
     /// Re-apply `topLeftCell` after the host's first real `Resize` (open uses a default
@@ -207,6 +211,8 @@ impl XlsxState {
                 fill: None,
                 last_fill: None,
                 selected_chart: None,
+                slicers: Default::default(),
+                slicers_for: None,
                 chart_drag: None,
                 lazy: Some(first),
                 edit: None,
@@ -424,7 +430,7 @@ impl XlsxState {
         }
     }
 
-    fn ensure_sheet_parsed(&mut self, bytes: &[u8], index: usize) -> Result<(), String> {
+    pub(crate) fn ensure_sheet_parsed(&mut self, bytes: &[u8], index: usize) -> Result<(), String> {
         if index >= self.sheets.len() {
             return Err(format!("sheet index {} out of range", index));
         }
@@ -461,7 +467,7 @@ impl XlsxState {
     }
 
     /// Replace the lazy window with a full parse so search and hyperlinks see every cell.
-    fn materialise_full(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn materialise_full(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.lazy.is_none() {
             return Ok(());
         }
@@ -793,6 +799,7 @@ impl XlsxState {
                 });
             }
         }
+        self.ensure_slicers(bytes);
         let viewport = self.viewport();
         let hints = self.editor_paint_hints();
         let active = self.active;
@@ -849,8 +856,12 @@ impl XlsxState {
     }
 
     fn editor_paint_hints(&self) -> EditorPaintHints {
+        let slicers = self.slicers.clone();
         let Some(edit) = &self.edit else {
-            return EditorPaintHints::default();
+            return EditorPaintHints {
+                slicers,
+                ..EditorPaintHints::default()
+            };
         };
         let stale = edit.stale_cells(self.active as u32);
         let edit_overlay = if edit.cell().is_editing() && edit.cell().sheet() == self.active as u32
@@ -899,7 +910,9 @@ impl XlsxState {
             .unwrap_or_default();
         EditorPaintHints {
             stale,
-            chart_state: Some(selected_chart.is_some()),
+            chart_state: Some(selected_chart.is_some() && self.selected_slicer().is_none()),
+            slicers,
+            slicer_state: Some(self.slicer_state()),
             table_state: Some(table_state),
             spark_state: Some(
                 self.active_sheet()
@@ -911,10 +924,19 @@ impl XlsxState {
                     .map(|v| v.to_string())
                     .unwrap_or_default(),
             ),
-            pivot_state: Some(self.edited_sheet().map_or_else(String::new, |_| {
-                let at = self.selection_target();
-                nitro_xml_xlsx::edit::pivots::state_at(edit.host(), at.sheet, at.row, at.col)
-            })),
+            pivot_state: Some(
+                self.edited_sheet()
+                    .filter(|_| self.selected_slicer().is_none())
+                    .map_or_else(String::new, |_| {
+                        let at = self.selection_target();
+                        nitro_xml_xlsx::edit::pivots::state_at(
+                            edit.host(),
+                            at.sheet,
+                            at.row,
+                            at.col,
+                        )
+                    }),
+            ),
             protect_state: Some(
                 self.edited_sheet()
                     .map_or("", nitro_xml_xlsx::edit::protection::state),
@@ -1162,6 +1184,11 @@ impl XlsxState {
                 nitro_xml_xlsx::model::DrawingObject::Chart {
                     part_name, anchor, ..
                 } => Some((host.chart_id_of(part_name)?, anchor)),
+                nitro_xml_xlsx::model::DrawingObject::Slicer(s)
+                    if self.slicers.buttons.contains_key(&s.name) =>
+                {
+                    Some((host.slicer_id(&s.name)?, &s.anchor))
+                }
                 _ => None,
             })
             .collect();
@@ -1267,15 +1294,18 @@ impl XlsxState {
         let anchor =
             nitro_xml_xlsx::edit::chart::anchor_for_box(sheet, next.0, next.1, next.2, next.3);
         for d in &mut sheet.drawings {
-            if let nitro_xml_xlsx::model::DrawingObject::Chart {
-                part_name,
-                anchor: a,
-                ..
-            } = d
-            {
-                if *part_name == part {
-                    *a = anchor.clone();
+            match d {
+                nitro_xml_xlsx::model::DrawingObject::Chart {
+                    part_name,
+                    anchor: a,
+                    ..
+                } if *part_name == part => *a = anchor.clone(),
+                nitro_xml_xlsx::model::DrawingObject::Slicer(s)
+                    if nitro_xml_xlsx::render::slicer_key(&s.name) == part =>
+                {
+                    s.anchor = anchor.clone();
                 }
+                _ => {}
             }
         }
         self.chart_drag.as_mut()?.now = Some(next);
@@ -1309,6 +1339,7 @@ impl XlsxState {
     fn put_chart_back(&mut self, d: &ChartDrag) {
         if let Some(edit) = self.edit.as_mut() {
             nitro_xml_xlsx::edit::file_charts::restore_anchor(edit.host_mut(), d.id, &d.was);
+            edit.host_mut().refresh_slicers();
         }
     }
 
@@ -2208,6 +2239,22 @@ impl XlsxState {
             nitro_xml_xlsx::edit::filter::req_u32(spec, "colId").map_err(|e| e.to_string())?;
         let criteria =
             nitro_xml_xlsx::edit::filter::criteria_from_args(spec).map_err(|e| e.to_string())?;
+        // A slicer of a table: the table can be on another sheet than the one shown.
+        if spec.get("table").is_some_and(Value::is_u64) {
+            let num =
+                |k: &str| nitro_xml_xlsx::edit::filter::req_u32(spec, k).map_err(|e| e.to_string());
+            let (home, table) = (num("sheet")? as usize, num("table")?);
+            self.ensure_sheet_parsed(bytes, home)?;
+            self.slicers_for = None;
+            return nitro_xml_xlsx::edit::table_filter::filter_view(
+                &self.workbook,
+                &mut self.sheets,
+                home,
+                table,
+                col_id,
+                criteria,
+            );
+        }
         let plan = {
             let sheet = self
                 .sheets

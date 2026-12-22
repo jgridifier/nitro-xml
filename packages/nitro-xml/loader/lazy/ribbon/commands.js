@@ -704,6 +704,7 @@ const XLSX_INSERT = [
       it("insert.sparkline-winloss", "sparkWinLoss", "Win/Loss", "Win/Loss sparklines: up for a gain, down for a loss"),
     ],
   },
+  { g: "Filters", big: [it("insert.slicer", "slicer", "Slicer", "Slicer: buttons that filter a table or a PivotTable")] },
   { g: "Links", big: [it("insert.link", "link", "Link", "Link (Ctrl+K): the cell opens a web page, an email or a place in this workbook")] },
 ];
 
@@ -1654,6 +1655,7 @@ const xlsxTableDesign = () => [
     big: [
       it("data.remove-duplicates", "removeDuplicates", "Remove Duplicates", "Remove Duplicates: delete rows that repeat an earlier row", { tid: "table.remove-duplicates" }),
       it("table.convert-to-range", "table", "Convert to Range", "Convert to Range: plain cells that keep their look", { tid: "table.to-range" }),
+      it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this table", { tid: "table.insert-slicer" }),
     ],
   },
   {
@@ -1711,6 +1713,24 @@ const XLSX_SPARKLINE = [
       menu("clear", "Clear", [it("sparkline.clear", "clear", "Clear Selected Sparklines"), it("sparkline.clear-group", "clear", "Clear Sparkline Group")], "Clear: take the sparklines out of the cells"),
     ],
   },
+];
+/** Excel's Slicer tab: shown while a slicer is selected. `slc` reads what is picked off the grid's slicer state. */
+const slicerStyles = () =>
+  [["Light", 0], ["Dark", 1]].flatMap(([family, dark]) =>
+    TABLE_ACCENTS.slice(1).map((c, n) => it(`slicer.style=SlicerStyle${family}${n + 1}`, "slicer", `${family} ${n + 1}`, `Slicer Style ${family} ${n + 1}`, { ss: dark ? [c, c, "#FFFFFF"] : [tint(c, 0.6), c, "#262626"], slc: ["style", `SlicerStyle${family}${n + 1}`] })),
+  );
+const XLSX_SLICER = [
+  { g: "Slicer", big: [it("slicer.settings", "slicerSettings", "Slicer Settings", "Slicer Settings: caption, order and buttons with no rows left"), it("slicer.clear", "clear", "Clear Filter", "Clear Filter: press every button of this slicer (Alt+C)")] },
+  { g: "Slicer Styles", big: [{ i: "slicer", l: "Slicer Styles", t: "Slicer Styles: pick a look for this slicer", tid: "slicer.styles", tbl: 1, m: slicerStyles() }] },
+  {
+    g: "Buttons",
+    big: [
+      menu("columns", "Columns", [1, 2, 3, 4, 5, 6].map((n) => it(`slicer.columns=${n}`, "columns", String(n), `Buttons in ${n} ${n === 1 ? "column" : "columns"}`, { slc: ["columns", n] })), "Columns: how many buttons side by side"),
+      menu("sortAsc", "Sort", [it("slicer.sort=ascending", "sortAsc", "Sort A to Z", "Buttons from A to Z", { slc: ["descending", false] }), it("slicer.sort=descending", "sortDesc", "Sort Z to A", "Buttons from Z to A", { slc: ["descending", true] })], "Sort the buttons"),
+    ],
+    rows: [[it("slicer.header", "accept", "Header", "Show the caption and its two buttons", { cb: 1, slc: ["showCaption", true] })]],
+  },
+  { g: "Arrange", big: [it("slicer.delete", "tableDel", "Delete", "Delete this slicer (Delete); the filter stays")] },
 ];
 /** Excel's two PivotTable tabs: shown while the active cell is in one. `pv` reads a check off the grid's PivotTable state. */
 const XLSX_PIVOT_ANALYZE = [
@@ -1991,7 +2011,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -2221,6 +2241,7 @@ export function tabsFor(format, unit, edit) {
     tabs["Table Design"] = xlsxTableDesign();
     tabs["Chart Design"] = XLSX_CHART_DESIGN;
     tabs.Sparkline = XLSX_SPARKLINE;
+    tabs.Slicer = XLSX_SLICER;
     tabs["PivotTable Analyze"] = XLSX_PIVOT_ANALYZE;
     tabs["PivotTable Design"] = xlsxPivotDesign();
   }

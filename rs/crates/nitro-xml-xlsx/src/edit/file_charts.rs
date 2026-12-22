@@ -80,7 +80,7 @@ impl FileCharts {
 }
 
 pub fn is_file_chart(id: u32) -> bool {
-    id >= FILE_CHART_ID
+    (FILE_CHART_ID..super::slicers::SLICER_ID).contains(&id)
 }
 
 fn refused(message: String) -> EditError {
@@ -115,6 +115,10 @@ impl XlsxHost {
 
     /// The part name the chart `id` is drawn under; `None` when it isn't in the workbook (any more).
     pub fn chart_part(&self, id: u32) -> Option<String> {
+        if super::slicers::is_slicer(id) {
+            let s = self.slicer_by_id(id).filter(|s| self.slicer_is_live(s))?;
+            return Some(crate::render::slicer_key(&s.name));
+        }
         if is_file_chart(id) {
             let (part, _) = self.file_charts.opened.get((id - FILE_CHART_ID) as usize)?;
             find(self, id).ok()?;
@@ -128,6 +132,9 @@ impl XlsxHost {
 
     /// The box of chart `id` in pixels at 100% zoom, whoever made it.
     pub fn any_chart_box(&self, id: u32) -> Option<(i64, i64, i64, i64)> {
+        if super::slicers::is_slicer(id) {
+            return self.slicer_box(self.slicer_by_id(id)?);
+        }
         if !is_file_chart(id) {
             return self.chart_box_px(self.charts.iter().find(|c| c.id == id)?);
         }

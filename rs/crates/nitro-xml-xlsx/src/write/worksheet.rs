@@ -22,7 +22,7 @@ use super::sheet_props::{
     sheet_views_xml,
 };
 use super::xml_out::XML_HEADER;
-use crate::edit::sparkline_ops::{with_sparklines, without_sparklines};
+use crate::edit::sparkline_ops::{with_sparklines, without_ext, without_sparklines};
 
 const NS_XR2: &str = "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2";
 const NS_XR3: &str = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3";
@@ -106,6 +106,8 @@ pub struct SheetWriteExtra<'a> {
     pub moved_markup: Option<&'a SheetMarkup>,
     /// Sparklines changed this session: they replace the ones in the carried `<extLst>`. `None` keeps those.
     pub sparklines: Option<&'a [crate::model::SparklineGroup]>,
+    /// The extensions that list the sheet's slicer parts, when its slicers changed: they replace the carried ones.
+    pub slicer_lists: Option<&'a str>,
     /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
     /// relationship ids. `None` keeps the carried element.
     pub table_parts: Option<&'a [String]>,
@@ -167,6 +169,19 @@ pub fn worksheet_xml(
             .and_then(|e| e.first().and_then(|x| without_sparklines(x)));
         if let Some(kept) = kept {
             grouped.insert("extLst".to_owned(), vec![kept]);
+        }
+    }
+    if let Some(lists) = extra.slicer_lists {
+        let kept = grouped
+            .remove("extLst")
+            .and_then(|e| e.first().and_then(|x| without_ext(x, "slicerList")));
+        let next = match kept.as_deref().and_then(|e| Some((e, e.rfind("</")?))) {
+            Some((e, at)) => format!("{}{lists}{}", &e[..at], &e[at..]),
+            None if lists.is_empty() => String::new(),
+            None => format!("<extLst>{lists}</extLst>"),
+        };
+        if !next.is_empty() {
+            grouped.insert("extLst".to_owned(), vec![next]);
         }
     }
     if let Some(layout) = extra.page_layout {

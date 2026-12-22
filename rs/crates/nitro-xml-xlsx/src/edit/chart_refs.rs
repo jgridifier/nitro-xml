@@ -424,6 +424,8 @@ pub struct ChartShiftPlan {
     session: Vec<(usize, InsertedChart)>,
     /// `(sheet index, drawing index, chart part text, anchor)` of loaded charts that change.
     loaded: Vec<(usize, usize, Option<String>, Option<DrawingAnchor>)>,
+    /// Slicers whose box moves, by their place in the host's list.
+    slicers: Vec<(usize, DrawingAnchor)>,
 }
 
 fn is_session(part_name: &str) -> bool {
@@ -500,6 +502,14 @@ pub fn plan_shift(
         }
     }
     let sheet_id = host.sheets[target].sheet_id;
+    for (i, slicer) in host.slicers.list.iter().enumerate() {
+        if slicer.sheet_id == sheet_id {
+            let next = shift_anchor(&slicer.anchor, shift, banded.band)?;
+            if next != slicer.anchor {
+                plan.slicers.push((i, next));
+            }
+        }
+    }
     for (ci, chart) in host.charts.iter().enumerate() {
         if chart.sheet_id != sheet_id {
             continue;
@@ -572,7 +582,11 @@ impl ChartShiftPlan {
             }
             host.charts[ci] = chart;
         }
+        for (i, anchor) in self.slicers {
+            host.slicers.list[i].anchor = anchor;
+        }
         host.refresh_charts();
+        host.refresh_slicers();
     }
 }
 
@@ -829,7 +843,7 @@ pub(crate) fn map_chart_anchors(
         }
         let end = close.ok_or("a drawing anchor is not closed")?;
         let chunk = &xml[open..end];
-        if chunk.contains(CHART_URI) {
+        if chunk.contains(CHART_URI) || chunk.contains(crate::slicer::NS_DRAWING_SLICER) {
             if let Some(next) = each(chunk, one)? {
                 out.push_str(&xml[copied..open]);
                 out.push_str(&next);

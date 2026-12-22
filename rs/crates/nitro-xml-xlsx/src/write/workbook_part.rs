@@ -480,6 +480,161 @@ pub fn patch_pivot_caches(src: &str, add: &[(u32, String)], drop: &[String]) -> 
     Some(format!("{}{list}{}", &src[..start], &src[end..]))
 }
 
+/// The direct child `local` of the workbook as `(start, end, qualified name)`, and where the root ends.
+fn child_span(src: &str, local: &str) -> Option<(Option<(usize, usize, String)>, usize)> {
+    let (root, kids, root_close) = scan_children(src)?;
+    if local_of(root) != "workbook" {
+        return None;
+    }
+    let Some(at) = kids.iter().position(|k| local_of(k.qname) == local) else {
+        return Some((None, root_close));
+    };
+    let start = kids[at].start;
+    let mut end = kids[at].tag_end;
+    if !src[start..end].ends_with("/>") {
+        let region = kids.get(at + 1).map_or(root_close, |next| next.start);
+        end = start + src[start..region].rfind("</")?;
+        end += src[end..].find('>')? + 1;
+    }
+    Some((Some((start, end, kids[at].qname.to_owned())), root_close))
+}
+
+/// The opening tag of an element's text, without the `/` of an empty one.
+fn open_tag(xml: &str) -> Option<String> {
+    let end = tag_end(xml.as_bytes(), 0)?;
+    let tag = &xml[..end];
+    Some(match tag.strip_suffix("/>") {
+        Some(t) => format!("{t}>"),
+        None => tag.to_owned(),
+    })
+}
+
+/// In the workbook's extension `uri`: takes out the entries with the relationship ids `drop` and adds `entries` to its
+/// list, the element `list` (its name and the namespace it needs). The extension is made when absent and goes when nothing
+/// is left in it; every other byte is kept. `None` means the source is not a well-formed workbook root.
+pub fn patch_ext_list(
+    src: &str,
+    uri: &str,
+    (list, list_ns): (&str, &str),
+    entries: &str,
+    drop: &[&str],
+) -> Option<String> {
+    let (found, root_close) = child_span(src, "extLst")?;
+    let is_ours = |xml: &str| {
+        let open = &xml[..tag_end(xml.as_bytes(), 0).unwrap_or(0)];
+        open.to_lowercase().contains(&uri.to_lowercase())
+    };
+    let whole = |body: &str| format!("<{list} {list_ns}>{body}</{list}>");
+    let Some((start, end, name)) = found else {
+        if entries.is_empty() {
+            return Some(src.to_owned());
+        }
+        let root = scan_children(src)?.0;
+        let prefix = root.strip_suffix("workbook").unwrap_or("");
+        return Some(format!(
+            "{}<{prefix}extLst><{prefix}ext uri=\"{uri}\">{}</{prefix}ext></{prefix}extLst>{}",
+            &src[..root_close],
+            whole(entries),
+            &src[root_close..]
+        ));
+    };
+    let chunk = &src[start..end];
+    let prefix = name.strip_suffix("extLst").unwrap_or("");
+    let mut body = String::new();
+    let mut seen = false;
+    for (_, xml) in direct_child_xml(chunk) {
+        if !is_ours(&xml) {
+            body.push_str(&xml);
+            continue;
+        }
+        seen = true;
+        let mut kept = String::new();
+        for (_, inner) in direct_child_xml(&xml) {
+            for (_, one) in direct_child_xml(&inner) {
+                let named = |d: &&str| one.contains(&format!("id=\"{d}\""));
+                if !drop.iter().any(|d| named(&d)) {
+                    kept.push_str(&one);
+                }
+            }
+        }
+        kept.push_str(entries);
+        if !kept.is_empty() {
+            let open = open_tag(&xml)?;
+            body.push_str(&format!("{open}{}</{prefix}ext>", whole(&kept)));
+        }
+    }
+    if !seen && !entries.is_empty() {
+        body.push_str(&format!(
+            "<{prefix}ext uri=\"{uri}\">{}</{prefix}ext>",
+            whole(entries)
+        ));
+    }
+    let out = if body.is_empty() {
+        String::new()
+    } else {
+        format!("{}{body}</{name}>", open_tag(chunk)?)
+    };
+    Some(format!("{}{out}{}", &src[..start], &src[end..]))
+}
+
+/// Elements CT_Workbook allows after `definedNames`.
+const AFTER_DEFINED_NAMES: &[&str] = &[
+    "calcPr",
+    "oleSize",
+    "customWorkbookViews",
+    "pivotCaches",
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+/// Adds defined names (name, formula) and takes out the ones named `drop`; every other byte is kept. `None` means the
+/// source is not a well-formed workbook root.
+pub fn patch_defined_names(src: &str, add: &[(&str, &str)], drop: &[&str]) -> Option<String> {
+    let (found, _) = child_span(src, "definedNames")?;
+    let (root, kids, root_close) = scan_children(src)?;
+    let prefix = root.strip_suffix("workbook").unwrap_or("");
+    let mut body = String::new();
+    let (start, end) = match &found {
+        Some((start, end, _)) => {
+            for (_, xml) in direct_child_xml(&src[*start..*end]) {
+                let is = |n: &&str| xml.contains(&format!(" name=\"{}\"", escape_attr(n)));
+                if !drop
+                    .iter()
+                    .chain(add.iter().map(|(n, _)| n))
+                    .any(|n| is(&n))
+                {
+                    body.push_str(&xml);
+                }
+            }
+            (*start, *end)
+        }
+        None => {
+            let at = kids
+                .iter()
+                .find(|k| AFTER_DEFINED_NAMES.contains(&local_of(k.qname)))
+                .map_or(root_close, |k| k.start);
+            (at, at)
+        }
+    };
+    for (name, formula) in add {
+        body.push_str(&format!(
+            "<{prefix}definedName name=\"{}\">{}</{prefix}definedName>",
+            escape_attr(name),
+            escape_text(formula)
+        ));
+    }
+    let list = if body.is_empty() {
+        String::new()
+    } else {
+        format!("<{prefix}definedNames>{body}</{prefix}definedNames>")
+    };
+    Some(format!("{}{list}{}", &src[..start], &src[end..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{patch_active_tab, patch_calc_pr, patch_pivot_caches};

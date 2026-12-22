@@ -1166,6 +1166,9 @@ pub fn set_chart_box(
     if is_file_chart(id) {
         return file_charts::set_box(host, id, (x, y, w, h));
     }
+    if super::slicers::is_slicer(id) {
+        return super::slicers::set_box(host, id, (x, y, w, h));
+    }
     let pos = host
         .charts
         .iter()
@@ -1334,6 +1337,9 @@ pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32,
 pub fn delete_chart(host: &mut XlsxHost, id: u32) -> Result<u32, EditError> {
     if is_file_chart(id) {
         return file_charts::delete(host, id);
+    }
+    if super::slicers::is_slicer(id) {
+        return super::slicers::delete(host, id);
     }
     let pos = host
         .charts

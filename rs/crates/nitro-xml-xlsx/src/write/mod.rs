@@ -11,6 +11,7 @@ mod pivot_parts;
 mod shared_strings;
 mod sheet_data;
 mod sheet_props;
+mod slicers;
 mod stale;
 pub(crate) mod style_xml;
 mod styles;
@@ -189,6 +190,7 @@ pub fn save_xlsx_with_options(
         &book_rels,
         workbook_xml_src.as_deref(),
     )?;
+    let slicer_source = slicers::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -292,7 +294,8 @@ pub fn save_xlsx_with_options(
         let dirty = host.dirty_sheets.contains(&(index as u32))
             || host.ignored_authored.contains(&host.sheets[index].sheet_id)
             || host.sheets[index].page_layout.authored
-            || table_parts::changed(&host.sheets[index]);
+            || table_parts::changed(&host.sheets[index])
+            || slicers::changed(host, index);
         plans.push(SheetPlan {
             part,
             special,
@@ -305,10 +308,11 @@ pub fn save_xlsx_with_options(
     taken.extend(claimed.iter().cloned());
     taken.extend(plans.iter().map(|p| p.part.clone()));
     let mut chart_plans: HashMap<usize, charts::SheetPlanCharts> = HashMap::new();
-    for chart in &host.charts {
-        let Some(index) = host.sheet_index_by_id(chart.sheet_id) else {
-            continue;
-        };
+    let charted = host
+        .charts
+        .iter()
+        .filter_map(|c| host.sheet_index_by_id(c.sheet_id));
+    for index in charted.chain(slicers::sheets_with_new(host)) {
         chart_plans.entry(index).or_insert_with(|| {
             charts::plan(
                 chart_sources.get(&index),
@@ -383,6 +387,19 @@ pub fn save_xlsx_with_options(
         &mut cross.own_rels,
     );
 
+    let slicer_plan = slicers::plan(
+        host,
+        &slicer_source,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &book_part,
+        &book_rels,
+        &mut rels,
+        &mut taken,
+        &mut chart_plans,
+        &mut table_plans,
+        &mut cross.own_rels,
+    )?;
+
     let render = |index: usize,
                   part: &str,
                   strings: &mut SharedStringTable,
@@ -434,6 +451,7 @@ pub fn save_xlsx_with_options(
                     .spark_authored
                     .contains(&host.sheets[index].sheet_id)
                     .then_some(host.sheets[index].sparkline_groups.as_slice()),
+                slicer_lists: slicer_plan.lists.get(&index).map(String::as_str),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 ignored_errors: host
                     .ignored_authored
@@ -517,7 +535,8 @@ pub fn save_xlsx_with_options(
             &mut writer,
             chart_plan,
             &sheet_charts,
-            &host.sheets[index],
+            host,
+            index,
             &mut taken,
         )?;
     }
@@ -637,6 +656,12 @@ pub fn save_xlsx_with_options(
         host,
         pivots_plan,
         styles_xml.as_deref(),
+        book_xml.as_deref().or(workbook_xml_src.as_deref()),
+    )?;
+    let book_xml = listed.or(book_xml);
+    let listed = slicers::write(
+        &mut writer,
+        slicer_plan,
         book_xml.as_deref().or(workbook_xml_src.as_deref()),
     )?;
     if let Some(xml) = listed.or(book_xml) {

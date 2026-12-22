@@ -94,6 +94,7 @@ pub fn paint_print_page<I: StringIntern>(
         &metrics,
         &viewport,
         None,
+        &super::SlicerPaint::of(workbook, sheet, all_sheets),
     );
     headers::paint(buf, intern, &chrome, sheet, &metrics, &viewport);
 }

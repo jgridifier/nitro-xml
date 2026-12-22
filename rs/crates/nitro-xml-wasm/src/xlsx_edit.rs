@@ -460,6 +460,7 @@ impl XlsxState {
     /// Full host→viewer copy. Required after structure edits and on first `ensure_edit` from bytes (non-lazy).
     /// Cell typing must not use this: cloning every DumpCell on cells_100k/1m is ~150 ms/edit.
     pub fn sync_model_from_edit(&mut self) {
+        self.slicers_for = None;
         if self.grid_in_host {
             // The painter already reads the host's sheets: refresh the workbook settings and the sheet list,
             // never copy the grid (an undo or an inserted row copied every cell, and from then on every edit
@@ -736,6 +737,7 @@ impl XlsxState {
     /// Copy every sheet's drawings host → viewer (charts moved, inserted or deleted), without
     /// touching cells, selection or scroll. Nothing to copy while the host's grid is painted directly.
     pub(crate) fn sync_drawings_from_edit(&mut self) {
+        self.slicers_for = None;
         if self.grid_in_host {
             return;
         }
@@ -887,6 +889,7 @@ impl XlsxState {
     /// Copy one sheet's column widths, row heights, hidden lines and default sizes host → viewer, plus every
     /// formula value (hiding rows changes what SUBTOTAL returns), without copying the grid.
     fn sync_layout_from_edit(&mut self, sheet: u32) {
+        self.slicers_for = None;
         if !self.grid_in_host {
             let Some(edit) = self.edit.as_ref() else {
                 return;
@@ -915,6 +918,7 @@ impl XlsxState {
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     pub(crate) fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
+        self.slicers_after_cells(sheet, coords);
         // An entry that made a table grow, filled its column or renamed one changed more than the cells it names.
         let followed = self.edit.as_mut().is_some_and(|e| e.take_followed());
         if followed && !self.grid_in_host {
@@ -1524,8 +1528,14 @@ impl XlsxState {
                 | "setChartLook"
                 | "setChartRange"
                 | "setChartTitle"
+                | "insertSlicer"
+                | "setSlicer"
+                | "deleteSlicer"
         ) {
             self.sync_drawings_from_edit();
+            if command == "insertSlicer" {
+                self.select_new_slicer();
+            }
             return Ok(ChromeEffect::Applied { structure: false });
         }
         let structure = matches!(
@@ -1545,6 +1555,7 @@ impl XlsxState {
                 "createTable"
                     | "convertTableToRange"
                     | "applyTableFilter"
+                    | "setSlicerItems"
                     | "sortTable"
                     | "setTableStyle"
                     | "setPivotTable"

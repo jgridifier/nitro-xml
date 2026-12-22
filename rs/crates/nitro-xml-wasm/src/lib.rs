@@ -58,6 +58,8 @@ mod xlsx;
 mod xlsx_edit;
 mod xlsx_edit_reads_tests;
 mod xlsx_file_chart_tests;
+mod xlsx_slicer_tests;
+mod xlsx_slicers;
 mod xlsx_table_tests;
 
 pub use handle::{Handle, OoxmlError, Warning};

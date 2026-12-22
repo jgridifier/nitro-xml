@@ -51,6 +51,7 @@ pub mod sheet_access;
 pub mod sheet_data;
 pub mod sheet_data_source;
 pub mod sheet_props;
+pub mod slicer;
 pub mod sparklines;
 pub mod style_parts;
 pub mod styles;

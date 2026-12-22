@@ -28,6 +28,7 @@ export const TAB_TIPS = {
   "Table Layout": "JL",
   "Chart Design": "JC",
   Sparkline: "JS",
+  Slicer: "JR",
   "PivotTable Analyze": "JA",
   "PivotTable Design": "JY",
 };
@@ -84,7 +85,7 @@ export const CONTROL_TIPS = {
       "home.clear-contents": "E",
       "sort-filter": "S",
     },
-    Insert: { "insert.pivot-table": "V", "insert.table": "T", "insert-chart": "C", "insert.sparkline-line": "SL", "insert.sparkline-column": "SO", "insert.sparkline-winloss": "SW" },
+    Insert: { "insert.pivot-table": "V", "insert.table": "T", "insert-chart": "C", "insert.sparkline-line": "SL", "insert.sparkline-column": "SO", "insert.sparkline-winloss": "SW", "insert.slicer": "SF" },
     Formulas: {
       "formulas.insert-function": "FX",
       autosum: "U",
@@ -127,6 +128,16 @@ export const CONTROL_TIPS = {
       "table.last-column": "N",
       "table.banded-columns": "U",
       "table.styles": "S",
+      "table.insert-slicer": "V",
+    },
+    Slicer: {
+      "slicer.settings": "S",
+      "slicer.clear": "C",
+      "slicer.styles": "Q",
+      columns: "O",
+      sort: "T",
+      "slicer.header": "H",
+      "slicer.delete": "D",
     },
     Sparkline: {
       "sparkline.kind=line": "L",

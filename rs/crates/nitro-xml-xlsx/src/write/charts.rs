@@ -9,7 +9,7 @@ use nitro_xml_opc::write::PackageWriter;
 use crate::edit::chart::{chart_space_xml, InsertedChart};
 use crate::edit::chart_refs::{anchored_chunk, map_chart_anchors, shift_anchor_chunk};
 use crate::edit::XlsxHost;
-use crate::model::{ActiveWorksheet, DrawingAnchor, DrawingMarker, DrawingObject};
+use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
 
 use super::xml_out::{escape_attr, relative_target, XML_HEADER};
 use super::{internal_target, owned_rels, part_text, RelSet};
@@ -126,7 +126,9 @@ pub(super) fn shifted_drawings(
                 _ => None,
             })
             .collect();
-        let still = shifts.is_empty() && deleted.is_empty() && held.is_empty();
+        let slicers = super::slicers::boxes(host, index);
+        let still =
+            shifts.is_empty() && deleted.is_empty() && held.is_empty() && slicers.is_empty();
         let (Some(part), false) = (&sheet.part_name, still) else {
             continue;
         };
@@ -143,6 +145,13 @@ pub(super) fn shifted_drawings(
         };
         // A chart a command moved stands where the model has it: the shifts before and after are in that already.
         let settled = map_chart_anchors(&dxml, |chunk, _| {
+            if let Some(name) = super::slicers::name_in(chunk) {
+                return match slicers.get(&name) {
+                    None => Ok(None),
+                    Some(None) => Ok(Some(String::new())),
+                    Some(Some(now)) => anchored_chunk(chunk, now).map(Some),
+                };
+            }
             let Some(chart) = chart_rid(chunk).and_then(target) else {
                 return Ok(None);
             };
@@ -162,6 +171,10 @@ pub(super) fn shifted_drawings(
             None
         } else {
             map_chart_anchors(base, |chunk, one| {
+                // The model knows where the slicers it has read are; one it could not read follows the shifts here.
+                if super::slicers::name_in(chunk).is_some_and(|n| host.slicers.was_read(&n)) {
+                    return Ok(None);
+                }
                 let chart = chart_rid(chunk).and_then(target);
                 if chart.is_some_and(|c| held.contains_key(c.as_str())) {
                     return Ok(None);
@@ -240,6 +253,7 @@ pub(super) fn gather(
         })?;
         indexes.insert(index);
     }
+    indexes.extend(super::slicers::sheets_with_new(host));
     for index in indexes {
         // A sheet added this session has no part in the source package, hence nothing to carry.
         let Some(part) = host.sheets[index].part_name.clone() else {
@@ -366,7 +380,7 @@ pub(super) fn plan(
     }
 }
 
-fn marker_xml(tag: &str, m: &DrawingMarker) -> String {
+pub(super) fn marker_xml(tag: &str, m: &DrawingMarker) -> String {
     format!(
         "<xdr:{tag}><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
         m.col, m.col_offset, m.row, m.row_offset
@@ -415,9 +429,11 @@ pub(super) fn write(
     writer: &mut PackageWriter<'_>,
     mut plan: SheetPlanCharts,
     charts: &[&InsertedChart],
-    sheet: &ActiveWorksheet,
+    host: &XlsxHost,
+    index: usize,
     taken: &mut HashSet<String>,
 ) -> Result<(), String> {
+    let sheet = &host.sheets[index];
     let first_shape = plan.drawing_xml.as_deref().map_or(1, max_shape_id) + 1;
     let mut anchors = String::new();
     for (shape_id, chart) in (first_shape..).zip(charts) {
@@ -429,6 +445,10 @@ pub(super) fn write(
             false,
         );
         anchors.push_str(&anchor_xml(chart, shape_id, &rid)?);
+    }
+    let next_shape = first_shape + charts.len() as u32;
+    for (shape_id, slicer) in (next_shape..).zip(super::slicers::new_on(host, index)) {
+        anchors.push_str(&super::slicers::anchor_xml(host, slicer, shape_id)?);
     }
     let xml = match plan.drawing_xml.take() {
         Some(src) => match src.rfind("</").filter(|&i| src[i..].contains("wsDr")) {

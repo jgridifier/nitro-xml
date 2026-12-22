@@ -117,7 +117,36 @@ pub fn apply_table_filter(
     table.part_edited = true;
     host.dirty_sheets.insert(sheet_idx);
     // SUBTOTAL and the status bar's counts follow the hidden rows.
-    host.all_formulas_stale = true;
+    host.mark_filter_readers_stale(sheet_idx);
+    Ok(())
+}
+
+/// The same in a page that only shows the file: `sheets` are its own copies, and nothing is marked as changed.
+pub fn filter_view(
+    workbook: &WorkbookSlice,
+    sheets: &mut [Option<ActiveWorksheet>],
+    sheet_idx: usize,
+    table_id: u32,
+    col_id: u32,
+    criteria: ColumnCriteria,
+) -> Result<(), String> {
+    let gone = || "This table is no longer in the workbook.".to_owned();
+    let plan = {
+        let sheet = sheets.get(sheet_idx).and_then(Option::as_ref);
+        let sheet = sheet.ok_or_else(gone)?;
+        let af = super::slicers::rows_of(live_table(sheet, table_id)?).ok_or_else(gone)?;
+        let all = Some(AllSheetsRef::Sparse(sheets));
+        plan_column_filter_on(&af, workbook, sheet, sheet_idx, all, col_id, criteria)?
+    };
+    let sheet = sheets
+        .get_mut(sheet_idx)
+        .and_then(Option::as_mut)
+        .ok_or_else(gone)?;
+    let filter_columns = plan.auto_filter.filter_columns.clone();
+    commit_hidden_rows(sheet, plan);
+    if let Some(table) = sheet.tables.iter_mut().find(|t| t.id == table_id) {
+        table.filter_columns = filter_columns;
+    }
     Ok(())
 }
 
@@ -162,7 +191,7 @@ pub(super) fn clear(host: &mut XlsxHost, sheet_idx: u32, at: usize) -> Result<()
         super::filter::set_row_hidden(sheet, row, false);
     }
     host.dirty_sheets.insert(sheet_idx);
-    host.all_formulas_stale = true;
+    host.mark_filter_readers_stale(sheet_idx);
     Ok(())
 }
 
@@ -193,7 +222,7 @@ pub(super) fn reapply(host: &mut XlsxHost, sheet_idx: u32, at: usize) -> Result<
     };
     commit_hidden_rows(host.sheet_mut(sheet_idx).map_err(sheet_err)?, plan);
     host.dirty_sheets.insert(sheet_idx);
-    host.all_formulas_stale = true;
+    host.mark_filter_readers_stale(sheet_idx);
     match sort {
         Some((col, ascending)) if col >= start => {
             sort_table(host, sheet_idx, id, col - start, ascending)

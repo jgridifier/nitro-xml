@@ -232,6 +232,7 @@ impl EditorSession {
         crate::edit::register_protection_commands(&mut registry);
         crate::edit::register_sparkline_commands(&mut registry);
         crate::edit::register_pivot_commands(&mut registry);
+        crate::edit::register_slicer_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -1393,6 +1394,9 @@ impl EditorSession {
                 num("row"),
                 num("col"),
             )?
+        } else if id == "setSlicerItems" {
+            let scopes = crate::edit::slicers::press_scope(&self.session.host, &args);
+            (ChangeKind::Structure, scopes)
         } else if self.filters_a_table(id, &args) {
             // A table keeps its own filter: the sheet's snapshot carries the tables.
             let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -1831,7 +1835,10 @@ fn changes_no_values(id: &str, args: &Value) -> bool {
         | "setChartType"
         | "setChartLook"
         | "setChartRange"
-        | "setChartTitle" => true,
+        | "setChartTitle"
+        | "insertSlicer"
+        | "setSlicer"
+        | "deleteSlicer" => true,
         _ => false,
     }
 }
@@ -1908,11 +1915,15 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             | "setChartLook"
             | "setChartRange"
             | "setChartTitle"
+            | "insertSlicer"
+            | "setSlicer"
+            | "deleteSlicer"
     ) {
         let of_file = args
             .get("id")
             .and_then(Value::as_u64)
-            .is_some_and(|id| id >= u64::from(crate::edit::file_charts::FILE_CHART_ID));
+            .and_then(|id| u32::try_from(id).ok())
+            .is_some_and(crate::edit::file_charts::is_file_chart);
         return (
             ChangeKind::Other,
             vec![EditScope::Parts {
@@ -2006,11 +2017,24 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
+    // A table's own filter lives in the table, and hides rows.
+    if id == "applyTableFilter" {
+        return (
+            ChangeKind::Structure,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![
+                    crate::edit::host::TABLES_PART.to_owned(),
+                    crate::edit::host::LAYOUT_PART.to_owned(),
+                ],
+            }],
+        );
+    }
     // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet. A table's own filter, sort and
     // style live in the table (carried by the sheet snapshot) as well as in the rows it hides.
     if matches!(
         id,
-        "sortRange" | "reapplyAutoFilter" | "applyTableFilter" | "sortTable" | "setTableStyle"
+        "sortRange" | "reapplyAutoFilter" | "sortTable" | "setTableStyle"
     ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }

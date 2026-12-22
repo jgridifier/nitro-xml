@@ -479,7 +479,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .shbar[hidden]{display:none}
 .ox[data-nofile] .shbar{display:none}
 .ox[data-nofile] [data-status-mode]{visibility:hidden}
-.sheets{flex:1;min-width:0;display:flex;align-items:flex-end;gap:calc(var(--sp) * 0.25);padding:0 var(--sp);height:30px;overflow-x:auto;scrollbar-width:none}
+.sheets{flex:0 1 auto;min-width:0;display:flex;align-items:flex-end;gap:calc(var(--sp) * 0.25);padding:0 var(--sp);height:30px;overflow-x:auto;scrollbar-width:none}
 .sheets::-webkit-scrollbar{display:none}
 .sheets button{all:unset;box-sizing:border-box;position:relative;flex:none;padding:calc(var(--sp) * 0.625) calc(var(--sp) * 1.75) calc(var(--sp) * 0.75);font-size:var(--t-sm);cursor:pointer;color:var(--mut);white-space:nowrap;border-radius:var(--r) var(--r) 0 0}
 .sheets button::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--tc,transparent)}

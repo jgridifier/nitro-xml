@@ -199,6 +199,25 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.keytips.a-command-run-with-focus-nowhere-hands-the-keyboard-to-the-grid',
+		// Catches: Alt, H, 1 on a page where nothing has focus yet bolding the cell but leaving the keyboard nowhere, so the next
+		// arrow key or letter is lost.
+		fn: async (page) => {
+			await selectCell(page, 'O5');
+			await page.evaluate(() => {
+				document.activeElement?.blur();
+				document.querySelector('nitro-xlsx').shadowRoot.activeElement?.blur();
+			});
+			await until('nothing has focus', () => page.evaluate(() => document.activeElement === document.body));
+			await press(page, 'Alt', 'h', '1');
+			await waitMode(page, '');
+			await step('the grid has the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await press(page, 'ArrowDown');
+			await waitSelection(page, 'O6');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.keytips.alt-h-fc-opens-font-color',
 		// Catches: a two-letter tip whose second letter is lost (F alone running something), and FC opening nothing.
 		fn: async (page) => {

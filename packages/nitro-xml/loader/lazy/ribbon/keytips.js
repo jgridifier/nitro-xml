@@ -161,7 +161,13 @@ export function attachKeyTips({ root, refocus }) {
     if (node.localName === "input") {
       node.focus();
       node.select();
-    } else node.click();
+    } else {
+      node.click();
+      // A command that opened nothing leaves the keyboard where it was. Where that was nowhere (a page just opened), the document
+      // takes it, so the next arrow key or letter is not lost. A menu or gallery has taken it already.
+      const at = document.activeElement;
+      if (!at || at === document.body) refocus?.();
+    }
   };
   const press = (ch) => {
     const next = typed + ch;

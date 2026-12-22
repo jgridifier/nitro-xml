@@ -331,6 +331,18 @@ pub struct LevelBullet {
     pub picture: bool,
 }
 
+/// What a run with no size, font or alignment of its own shows at one list level: the shape's list style over the layout
+/// and master placeholder, the master text styles and the presentation defaults. The ribbon's boxes read it and
+/// Increase / Decrease Font Size step from it. Never written to the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelText {
+    pub font_size_px: f64,
+    /// As the style names it, so a theme reference (`+mj-lt`) stays one.
+    pub typeface: String,
+    /// `left`, `center`, `right` or `justify`.
+    pub align: &'static str,
+}
+
 /// The shape's `text` summary as the loader gives it (`text::extract_element_text`): each paragraph's list marker spelled
 /// out (`"• "`, `"1. "`), a paragraph break or an `a:br` one `\n`, a field showing its cached text. An edit rebuilds
 /// `text` with this, so a host or agent reads the same summary before an edit, after it and after save and reopen

@@ -204,6 +204,9 @@ pub struct DumpElement {
     /// The full marker behind each of `inherited_level_bullets`, so the edit host can rebuild the `text` summary.
     #[serde(skip)]
     pub inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
+    /// The size, font and alignment list levels 0..=8 give text that names none, for the ribbon.
+    #[serde(skip)]
+    pub inherited_level_text: Vec<crate::edit::shapes::LevelText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_r_id: Option<String>,
     /// Chart part XML. Not part of the issue-24 dump.
@@ -2168,6 +2171,7 @@ fn build_dump(
         text_paint_edit_tail: extras.text_paint_edit_tail,
         inherited_level_bullets: extras.inherited_level_bullets,
         inherited_level_bullet_info: extras.inherited_level_bullet_info,
+        inherited_level_text: extras.inherited_level_text,
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
         auto_fit_mode: extras.auto_fit_mode,
@@ -2555,6 +2559,7 @@ struct PaintExtras {
     text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     inherited_level_bullets: Vec<&'static str>,
     inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
+    inherited_level_text: Vec<crate::edit::shapes::LevelText>,
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
     auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
@@ -3028,6 +3033,7 @@ fn shape_paint_extras(
             effective_levels.as_ref(),
             ctx.presentation_level_styles,
         );
+        extras.inherited_level_text = crate::text::inherited_level_text(effective_levels.as_ref());
         extras.inherited_level_bullet_info = crate::text::inherited_level_bullet_info(
             own_tx,
             inherited_tx,

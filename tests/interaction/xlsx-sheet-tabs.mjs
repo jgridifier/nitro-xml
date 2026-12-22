@@ -72,6 +72,9 @@ const CHECKS = [
 			await sleep(page, 500);
 			if (await gridError(page)) return 'grid shows "out of range" after + ';
 			if (!/Sheet 2 of 2/.test((await pos(page)) || '')) return `status bar says "${await pos(page)}"`;
+			// Catches: the new sheet still drawing the previous sheet's cells.
+			const cells = () => page.evaluate(() => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('[role=gridcell]')].map((c) => c.textContent).filter(Boolean));
+			if (!(await until(page, async () => (await cells()).length === 0))) return `a new sheet shows ${JSON.stringify((await cells()).slice(0, 5))}`;
 			// Excel positions: + inserted after the active sheet (Sheet1 -> end); Shift+F11 inserts before the active one.
 			if (!sameList(n, ['Sheet1', 'Sheet2'])) return `+ order ${n}`;
 			await page.keyboard.press('Shift+F11');

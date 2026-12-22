@@ -400,6 +400,10 @@ pub struct EditableElement {
     /// The full marker behind each of `level_bullets`, for rebuilding `text` after an edit. Never written or serialized.
     #[serde(skip)]
     pub level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
+    /// The size, font and alignment list levels 0..=8 give text that names none ([`crate::edit::shapes::LevelText`]).
+    /// Empty for a shape made in this session until the view has painted it. Never written or serialized.
+    #[serde(skip)]
+    pub level_text: Vec<crate::edit::shapes::LevelText>,
     /// When set, this element serializes through another element's source XML
     /// node (upstream `cloneElement` shares `rawXml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -576,6 +580,7 @@ impl EditableElement {
             ph_retype: None,
             level_bullets: Vec::new(),
             level_bullet_info: Vec::new(),
+            level_text: Vec::new(),
             source_sp_index: None,
             equation: None,
             smartart: None,
@@ -944,6 +949,21 @@ impl PptxHost {
     }
 }
 
+/// A placeholder made for any content (Title and Content's, not a text-only body) that nobody has filled yet.
+fn is_empty_content_placeholder(el: &EditableElement) -> bool {
+    let holds_content = match (&el.placeholder, &el.loaded_ph) {
+        (Some(ph), _) => {
+            matches!(ph.type_.as_str(), "obj" | "tbl")
+                || ph.name.as_deref().is_some_and(|n| {
+                    n.starts_with("Content Placeholder") || n.starts_with("Table Placeholder")
+                })
+        }
+        (None, Some(ph)) => matches!(ph.type_.as_deref(), None | Some("obj") | Some("tbl")),
+        (None, None) => false,
+    };
+    holds_content && el.type_ == "text" && el.text.as_deref().unwrap_or("").trim().is_empty()
+}
+
 fn editable_from_dump(el: &DumpElement) -> EditableElement {
     // Own geometry matches the TS editor model (inherited xfrm is already folded
     // into x/y by the parser when the shape has no own transform — same as upstream).
@@ -1049,6 +1069,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             .map(|k| (*k).to_owned())
             .collect(),
         level_bullet_info: el.inherited_level_bullet_info.clone(),
+        level_text: el.inherited_level_text.clone(),
         source_sp_index: None,
         equation: el.equation.as_ref().filter(|q| q.lossless).map(|q| {
             super::equation::EquationSnap {
@@ -1505,6 +1526,42 @@ impl PptxHost {
         self.add_table_grid(slide_index, id, (x, y, width, height), (2, 2))
     }
 
+    /// Remove the slide's first empty content placeholder and give back its box `(x, y, width, height)`: what is inserted
+    /// goes there, as in PowerPoint. `None` when the slide has none.
+    fn take_empty_content_box(
+        &mut self,
+        slide_index: u32,
+    ) -> Result<Option<(f64, f64, f64, f64)>, String> {
+        let slide = self.slide_mut(slide_index)?;
+        let at = slide.elements.iter().position(is_empty_content_placeholder);
+        Ok(at.map(|at| {
+            let ph = slide.elements.remove(at);
+            (ph.x, ph.y, ph.width, ph.height)
+        }))
+    }
+
+    /// Insert > Table: an empty `rows` × `cols` table where PowerPoint puts one. It takes the place of the slide's first
+    /// empty content placeholder; without one it is two thirds of the slide wide and centred, from the top of a box of
+    /// the same shape as PowerPoint's (three by two).
+    pub fn insert_table(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        (rows, cols): (usize, usize),
+    ) -> Result<(), String> {
+        let (sw, sh) = self.slide_px;
+        let height = super::table::DEFAULT_INSERTED_ROW_HEIGHT * rows as f64;
+        let bounds = match self.take_empty_content_box(slide_index)? {
+            Some((x, y, width, _)) => (x, y, width, height),
+            None => {
+                let width = sw * 2.0 / 3.0;
+                let top = ((sh - width * 2.0 / 3.0) / 2.0).max(0.0);
+                ((sw - width) / 2.0, top, width, height)
+            }
+        };
+        self.add_table_grid(slide_index, id, bounds, (rows, cols))
+    }
+
     /// Append an empty `rows` × `cols` table on the slide, in the box `(x, y, width, height)`.
     pub fn add_table_grid(
         &mut self,
@@ -1525,9 +1582,9 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
-    /// Append a chart inserted this session (#1434), 8 in by 4.5 in (kept to 90% of the slide) and
-    /// centred, the way PowerPoint's Insert Chart places one. Its part and embedded workbook are
-    /// written on save from `chart`.
+    /// Append a chart inserted this session (#1434) the way PowerPoint's Insert Chart places one: in the slide's first
+    /// empty content placeholder, else 8 in by 4.5 in (kept to 90% of the slide) and centred. Its part and embedded
+    /// workbook are written on save from `chart`.
     pub fn add_chart(
         &mut self,
         slide_index: u32,
@@ -1538,15 +1595,21 @@ impl PptxHost {
         let (sw, sh) = self.slide_px;
         let width = 768.0f64.min(sw * 0.9);
         let height = 432.0f64.min(sh * 0.9);
+        if element_id_in_use(&self.slide_mut(slide_index)?.elements, id) {
+            return Err(format!(
+                "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+            ));
+        }
+        let (x, y, width, height) = self.take_empty_content_box(slide_index)?.unwrap_or((
+            (sw - width) / 2.0,
+            (sh - height) / 2.0,
+            width,
+            height,
+        ));
         {
             let slide = self.slide_mut(slide_index)?;
-            if element_id_in_use(&slide.elements, id) {
-                return Err(format!(
-                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
-                ));
-            }
             let mut el = EditableElement::blank(id, "chart");
-            el.set_box((sw - width) / 2.0, (sh - height) / 2.0, width, height, 0.0);
+            el.set_box(x, y, width, height, 0.0);
             el.new_chart = Some(chart);
             slide.elements.push(el);
         }

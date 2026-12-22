@@ -4,6 +4,7 @@
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_style, set_text_content};
 use super::font_substitution::substitute_font_family_stack;
+use super::shape_autofit_resize::queue_text_extent_read;
 use super::text::append_bullet_marker;
 use crate::slide::DumpElement;
 use crate::table::TableData;
@@ -30,6 +31,8 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     } else {
         paint_row_count_fallback(ctx, id, el.table_row_count.unwrap_or(1));
     }
+    // Rows grown by their text take the table past its stored height; a click there is still on the table.
+    queue_text_extent_read(ctx, el, id);
     ctx.view_ir.push_painted("table", el, None);
 }
 
@@ -456,6 +459,14 @@ mod tests {
             slide_autofit,
         );
         paint(&mut ctx, table, 1);
+        // Catches: the painted height of a table its text has grown never read back, so a click in its last rows lands
+        // on the shape behind it (or on nothing) and the next typed letter is lost.
+        assert!(
+            ctx.layout_read_records
+                .iter()
+                .any(|r| r.text_extent.as_deref() == Some(table.id.as_str())),
+            "no read of where the table is painted"
+        );
         for label in ["1A", "1B", "1C", "2A", "2B", "2C", "3A", "3B", "3C"] {
             assert!(
                 intern.0.iter().any(|s| s == label),

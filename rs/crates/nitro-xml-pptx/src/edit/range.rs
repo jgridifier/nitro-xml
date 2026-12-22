@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::host::{EditableElement, PptxHost, TextStylePatch};
 use super::shapes::{
-    arg_bool_opt, arg_f64_opt, arg_id, arg_str, arg_u32, arg_u32_opt, host_mut, map_err,
+    arg_bool_opt, arg_f64_opt, arg_id, arg_str, arg_u32, arg_u32_opt, host_mut, map_err, LevelText,
     TextSegmentSnap,
 };
 use crate::editor::step_shape_font_px;
@@ -428,8 +428,83 @@ pub fn with_pending_style(mut seg: TextSegmentSnap, style: &Value) -> TextSegmen
     seg
 }
 
+/// What each segment inherits from its paragraph's list level; `None` for a shape whose levels are not known yet.
+pub fn inherited_text(el: &EditableElement) -> Vec<Option<&LevelText>> {
+    let mut out = Vec::with_capacity(el.text_segments.len());
+    for range in super::text::paragraph_ranges(&el.text_segments) {
+        let level = el.text_segments[range.clone()]
+            .first()
+            .and_then(|s| s.level)
+            .unwrap_or(0);
+        out.resize(range.end, el.level_text.get(usize::from(level)));
+        if range.end < el.text_segments.len() {
+            // The paragraph break itself.
+            out.push(el.level_text.get(usize::from(level)));
+        }
+    }
+    out
+}
+
+/// What the text at `offset` inherits from its paragraph's list level.
+pub fn inherited_text_at(el: &EditableElement, offset: usize) -> Option<&LevelText> {
+    let levels = inherited_text(el);
+    let mut pos = 0;
+    for (seg, level) in el.text_segments.iter().zip(&levels) {
+        pos += width(seg);
+        if pos >= offset && !(is_separator(seg) && pos == offset) {
+            return *level;
+        }
+    }
+    levels.last().copied().flatten().or(el.level_text.first())
+}
+
+/// The size in px a step over the whole shape starts from when it has no run text: the shape's own, else what typed
+/// text would inherit.
+pub fn whole_shape_px(el: &EditableElement) -> Option<f64> {
+    el.text_style
+        .as_ref()
+        .and_then(|s| s.font_size)
+        .or_else(|| inherited_text_at(el, 0).map(|l| l.font_size_px))
+}
+
+/// The font (as named: a theme reference stays one) and size in px of every run the shape's text shows, or of those
+/// `range` covers (a caret reads the run it follows): the run's own, else the shape's, else its list level's.
+/// Empty for a shape with no run text.
+pub fn shown_fonts(
+    el: &EditableElement,
+    range: Option<(usize, usize)>,
+) -> Vec<(Option<String>, Option<f64>)> {
+    let own = el.text_style.as_ref();
+    let shown = |seg: &TextSegmentSnap, level: Option<&LevelText>| {
+        (
+            seg.typeface
+                .clone()
+                .or_else(|| own.and_then(|s| s.typeface.clone()))
+                .or_else(|| level.map(|l| l.typeface.clone())),
+            seg.font_size
+                .or_else(|| own.and_then(|s| s.font_size))
+                .or(level.map(|l| l.font_size_px)),
+        )
+    };
+    if let Some((from, _)) = range.filter(|(from, to)| from == to) {
+        return vec![shown(&style_at(el, from), inherited_text_at(el, from))];
+    }
+    let levels = inherited_text(el);
+    let mut pos = 0;
+    let mut out = Vec::new();
+    for (seg, level) in el.text_segments.iter().zip(levels) {
+        let (start, end) = (pos, pos + width(seg));
+        pos = end;
+        let touched = range.is_none_or(|(from, to)| start < to && end > from);
+        if is_styled_text(seg) && touched {
+            out.push(shown(seg, level));
+        }
+    }
+    out
+}
+
 /// Apply a character format to the run text of `from..to`. `step` moves each run's own size one Office step; a run
-/// with no authored size starts from the shape's (`fallback_px`).
+/// with no authored size starts from the shape's (`fallback_px`), else from the size its list level gives it.
 pub fn style_range(
     el: &mut EditableElement,
     from: usize,
@@ -447,12 +522,22 @@ pub fn style_range(
             "setShapeRangeStyle: the range {from}..{to} covers no text"
         ));
     }
+    let level_px: Vec<Option<f64>> = if step.is_some() {
+        inherited_text(el)
+            .iter()
+            .map(|l| l.map(|l| l.font_size_px))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for i in hit {
         let seg = &mut el.text_segments[i];
         apply_patch(seg, patch);
         if let Some(step) = step {
             seg.font_size = Some(step_shape_font_px(
-                seg.font_size.or(fallback_px),
+                seg.font_size
+                    .or(fallback_px)
+                    .or_else(|| level_px.get(i).copied().flatten()),
                 step == FontStep::Grow,
             ));
         }

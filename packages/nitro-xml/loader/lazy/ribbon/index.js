@@ -592,11 +592,22 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         pane.dataset.sig = sig;
         // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
         railFocus = pane.contains(root.getRootNode().activeElement);
+        // What each slide's thumbnail shows now, by slide: a new, deleted or moved slide leaves the others as they are.
+        const shown = new Map([...pane.children].map((b) => [b.dataset.sk, b.querySelector(".th")?._thumb]).filter(([k, r]) => k && r));
         pane.innerHTML = tb
           .map((b, i) => `<button type="button" role="option" aria-selected="${i === at}" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         // A thumbnail that has already rendered mounts in the same frame, so a rebuilt rail never flashes its labels.
-        if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
+        // One the renderer has not drawn yet keeps its last picture until it has (`data-old`).
+        [...pane.children].forEach((b, i) => {
+          if (tb[i].dataset.sk) b.dataset.sk = tb[i].dataset.sk;
+          if (!thumbs) return;
+          const box = b.querySelector(".th");
+          const ready = thumbs.peek(b.dataset.g);
+          const last = !ready && shown.get(b.dataset.sk);
+          thumbs.mount(box, ready || last, false);
+          if (last) box.dataset.old = "1";
+        });
         lazyThumbs();
       }
       // Slides hidden from the show are dimmed, as PowerPoint draws them (`data-phidden` on the chrome lists their indexes).
@@ -782,12 +793,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false, true);
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
-      if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), opener, ch(), m.v), fail);
+      if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), docFocus, ch(), m.v), fail);
       if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
-        return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), opener, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
-      if (m && m.dlg === "bullets") return void import("./bullets-dialog.js").then((d) => d.openBulletsDialog(root, (id) => act("cmd", id), opener, m.v), fail);
-      if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), opener, ch()), fail);
-      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener, m.dlg, ch()), fail);
+        return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), docFocus, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
+      if (m && m.dlg === "bullets") return void import("./bullets-dialog.js").then((d) => d.openBulletsDialog(root, (id) => act("cmd", id), docFocus, m.v), fail);
+      if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), docFocus, ch()), fail);
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
       if (m && m.ap) return void toggleAnimationPane();
       return void (m && (act("cmd", m.c).catch(fail), back(e)));
@@ -795,20 +806,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
-      if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), t, ch()), fail));
-      if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), t, o.el), fail));
-      if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), t, o.el), fail));
-      if (it.dlg === "symbol") return void (group(null), import("./symbol-dialog.js").then((d) => d.openSymbolDialog(root, o.el, t, fail), fail));
-      if (it.dlg === "icons") return void (group(null), import("./icon-dialog.js").then((d) => d.openIconDialog(root, o.el, t, fail), fail));
-      if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), t, o.el), fail));
-      if (it.dlg === "showsetup") return void (group(null), import("./show-setup-dialog.js").then((d) => d.openShowSetupDialog(root, (id) => act("cmd", id), t, ch()), fail));
-      if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), t, ch()), fail));
-      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), t, it.dlg, ch()), fail));
+      if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
+      if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "symbol") return void (group(null), import("./symbol-dialog.js").then((d) => d.openSymbolDialog(root, o.el, docFocus, fail), fail));
+      if (it.dlg === "icons") return void (group(null), import("./icon-dialog.js").then((d) => d.openIconDialog(root, o.el, docFocus, fail), fail));
+      if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "showsetup") return void (group(null), import("./show-setup-dialog.js").then((d) => d.openShowSetupDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
+      if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
+      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, it.dlg, ch()), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t, !!it.chg));
-      if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
+      if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: null, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it.box === "font" ? fontMenu(it) : it);
@@ -1013,6 +1024,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // ---- comments (lazy/docx-comments.js; PowerPoint: lazy/pptx-comments.js) ----
   let comments = null;
   const fail = (e) => o.el._emitError && o.el._emitError(e);
+  // A closed dialog hands the keyboard back to the document, as Office does: the next Delete or arrow key acts on the
+  // selection, not on the ribbon button that opened it.
+  const docFocus = { focus: () => (o.el._v || o.el).focus({ preventScroll: true }) };
   const pptxCm = o.format === "pptx";
   async function commentsModule() {
     if (pptxCm) {
@@ -1467,7 +1481,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           if (!h.isIntersecting) continue;
           const box = h.target.querySelector(".th");
           io.unobserve(h.target);
-          if (!box || box.dataset.live) continue;
+          if (!box || (box.dataset.live && !box.dataset.old)) continue;
           // A failed render leaves the slot as it was (the cache drops the job, so a later request retries); report it once.
           thumbs
             .render(h.target.dataset.g)
@@ -2040,7 +2054,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   if (full) selectTab("Home");
   // Alt KeyTips (keytips.js): Alt or F10 badges the tabs, letters pick a tab and run a control.
-  const keyTips = full ? attachKeyTips({ root }) : null;
+  const keyTips = full ? attachKeyTips({ root, refocus: docFocus.focus }) : null;
   const destroyFrame = ui.destroy;
   ui.destroy = () => (keyTips && keyTips.destroy(), destroyFrame.call(ui));
   return ui;

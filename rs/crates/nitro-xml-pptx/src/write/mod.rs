@@ -2646,6 +2646,66 @@ mod paste_tests {
     }
 
     #[test]
+    fn inserted_table_and_chart_take_the_empty_content_placeholder() {
+        // Catches: Insert > Table drawing a narrow unstyled grid over the title and leaving "Click to add text" beside it;
+        // Insert > Chart ignoring the empty placeholder; a second insert after that reusing the first one's id.
+        let bytes =
+            include_bytes!("../../../../../fixtures/product-test/pptx/pitch_deck.pptx").to_vec();
+        let mut ed = crate::editor::PptxEditor::open(&bytes).expect("open");
+        ed.dispatch_command("insert.slide", &json!({ "value": "Title and Content" }))
+            .expect("slide");
+        let at = ed.selection.slide_index as usize;
+        let content = |ed: &crate::editor::PptxEditor| {
+            let s = &ed.session.host.slides[at];
+            s.elements
+                .iter()
+                .map(|e| (e.type_.clone(), e.x, e.y, e.width))
+                .collect::<Vec<_>>()
+        };
+        let before = content(&ed);
+        // Title, content, and the footer and slide number the deck shows.
+        assert_eq!(before.len(), 4, "{before:?}");
+        ed.dispatch_command("insert.table", &json!({ "rows": 3, "cols": 4 }))
+            .expect("table");
+        let after = content(&ed);
+        assert_eq!(after.len(), 4, "{after:?}");
+        assert_eq!(after[3].0, "table");
+        assert_eq!(
+            (after[3].1, after[3].2, after[3].3),
+            (before[1].1, before[1].2, before[1].3)
+        );
+        // No placeholder left: the next table is centred, two thirds of the slide wide, under its own id.
+        ed.dispatch_command("insert.table", &Value::Null)
+            .expect("second table");
+        let s = &ed.session.host.slides[at];
+        let (sw, _) = ed.session.host.slide_px;
+        let second = s.elements.last().expect("table");
+        assert_ne!(second.id, s.elements[3].id);
+        assert!((second.width - sw * 2.0 / 3.0).abs() < 0.5);
+        assert!((second.x * 2.0 + second.width - sw).abs() < 0.5);
+        let saved = save_pptx(&ed.session.host, &bytes).expect("save");
+        let again = PptxHost::open(&saved).expect("reopen");
+        let table = &again.slides[at].elements[3];
+        assert_eq!(
+            table
+                .table_look
+                .as_ref()
+                .and_then(|l| l.style_id.as_deref()),
+            Some("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}")
+        );
+        // Deleting a shape and inserting again must not be refused as a duplicate id.
+        ed.dispatch_command("insert.chart", &Value::Null)
+            .expect("chart");
+        ed.selection.select(std::iter::once(
+            ed.session.host.slides[at].elements[0].id.clone(),
+        ));
+        ed.dispatch_command("home.delete", &Value::Null)
+            .expect("delete");
+        ed.dispatch_command("insert.chart", &Value::Null)
+            .expect("second chart");
+    }
+
+    #[test]
     fn insert_table_makes_the_grid_asked_for_and_refuses_a_bad_size() {
         // Catches: the grid picker's N x M being ignored (always 2 x 2), or a zero, huge or half-given size being clamped
         // into some other table instead of refused.

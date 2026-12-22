@@ -176,3 +176,37 @@ fn hyperlink_lookup_on_a_missing_sheet_is_an_error() {
         .expect_err("no sheet 4");
     assert!(err.contains("out of range"), "{err}");
 }
+
+/// The strings one paint of the active sheet draws; empty when nothing was painted at all.
+fn painted(h: &mut Handle) -> Vec<String> {
+    let bytes = h.bytes.clone();
+    let mut strings = crate::transport::StringTable::new();
+    let mut commands = nitro_xml_render::CommandBuffer::new();
+    let mut measures = nitro_xml_render::MeasureBatch::default();
+    let x = h.xlsx.as_mut().expect("xlsx");
+    x.paint(&bytes, &mut strings, &mut commands, &mut measures);
+    (0..strings.len())
+        .filter_map(|i| strings.resolve(i).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_sheet_added_in_the_session_paints_its_own_cells() {
+    // Catches: a sheet added after an edit painting nothing (it was looked up in the file as opened), so the tab
+    // changed while the grid still showed the previous sheet and typed text never appeared.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellInput","sheet":0,"row":3,"col":0,"text":"typed-first"}"#,
+    );
+    assert!(painted(&mut h).iter().any(|s| s == "seed"));
+    h.shell_action("cmd", r#"sheet.do:{"op":"addSheet","at":0}"#)
+        .expect("add sheet");
+    edit(
+        &mut h,
+        r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"on-new-sheet"}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(drawn.iter().any(|s| s == "on-new-sheet"), "{drawn:?}");
+    assert!(!drawn.iter().any(|s| s == "seed"), "{drawn:?}");
+}

@@ -528,26 +528,27 @@ pub fn hidden_slide_indexes(session: &EditSession<PptxHost, EditHistory>) -> Vec
         .collect()
 }
 
-/// The font name and size (points) every selected shape's text agrees on, for the ribbon's font boxes.
-/// `None` for a box when a shape has no text, a run carries no authored value (the inherited one is not read
-/// here), or the shapes differ.
+/// The font name and size (points) the selected shapes' text agrees on, for the ribbon's font boxes: what the text
+/// shows, so a title with no size of its own reads the master's 44. `range` is the caret or selection inside the one
+/// shape being edited. `None` for a box when a shape has no text and no inherited style, or the runs differ.
 pub fn shape_font_state(
     session: &EditSession<PptxHost, EditHistory>,
     slide: u32,
     ids: &[&str],
+    range: Option<(usize, usize)>,
 ) -> (Option<String>, Option<f64>) {
     let Ok(s) = session.host.slide(slide) else {
         return (None, None);
     };
-    let mut faces: Vec<Option<String>> = Vec::new();
-    let mut sizes: Vec<Option<f64>> = Vec::new();
+    let range = range.filter(|_| ids.len() == 1);
+    let mut fonts: Vec<(Option<String>, Option<f64>)> = Vec::new();
     for id in ids {
         let Some(el) = s.elements.iter().find(|e| e.id == *id) else {
             return (None, None);
         };
-        let style = el.text_style.as_ref();
         // A shape-wide edit (the style differs from the opened one) is written onto every run, so it is the value
         // shown; otherwise each run speaks for itself.
+        let style = el.text_style.as_ref();
         let orig = el.orig_text_style.as_ref();
         let edited_face = style
             .filter(|t| orig.is_some_and(|o| o.typeface != t.typeface))
@@ -555,41 +556,31 @@ pub fn shape_font_state(
         let edited_size = style
             .filter(|t| orig.is_some_and(|o| o.font_size != t.font_size))
             .and_then(|t| t.font_size);
-        let runs: Vec<_> = el
-            .text_segments
-            .iter()
-            .filter(|seg| !seg.is_line_break)
-            .collect();
-        if runs.is_empty() {
+        let mut shown = crate::edit::range::shown_fonts(el, range);
+        // An empty placeholder or text box shows what typed text would take.
+        if shown.is_empty() && el.text_body {
+            shown = crate::edit::range::shown_fonts(el, Some((0, 0)));
+        }
+        if shown.is_empty() {
             return (None, None);
         }
-        for seg in runs {
-            faces.push(
-                edited_face
-                    .clone()
-                    .or_else(|| seg.typeface.clone())
-                    .or_else(|| style.and_then(|t| t.typeface.clone())),
-            );
-            sizes.push(
-                edited_size
-                    .or(seg.font_size)
-                    .or_else(|| style.and_then(|t| t.font_size)),
-            );
-        }
+        fonts.extend(
+            shown
+                .into_iter()
+                .map(|(face, size)| (edited_face.clone().or(face), edited_size.or(size))),
+        );
     }
-    let face = faces
+    let face = fonts
         .first()
-        .cloned()
-        .flatten()
-        .filter(|f| faces.iter().all(|x| x.as_deref() == Some(f.as_str())));
-    let pt = sizes
+        .and_then(|(f, _)| f.clone())
+        .filter(|f| fonts.iter().all(|(x, _)| x.as_deref() == Some(f.as_str())));
+    let pt = fonts
         .first()
-        .copied()
-        .flatten()
+        .and_then(|(_, p)| *p)
         .filter(|p| {
-            sizes
+            fonts
                 .iter()
-                .all(|x| x.is_some_and(|v| (v - p).abs() < 1e-6))
+                .all(|(_, x)| x.is_some_and(|v| (v - p).abs() < 1e-6))
         })
         .map(|px| (px * 72.0 / 96.0 * 100.0).round() / 100.0);
     (face, pt)
@@ -2275,8 +2266,7 @@ impl PptxCommandSurface {
                     .slide(selection.slide_index)
                     .ok()
                     .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
-                    .and_then(|el| el.text_style.as_ref())
-                    .and_then(|style| style.font_size);
+                    .and_then(crate::edit::range::whole_shape_px);
                 let next = step_shape_font_px(current, id == "home.grow-font");
                 if current.is_some_and(|px| (px - next).abs() < f64::EPSILON) {
                     return Ok(());
@@ -2891,14 +2881,9 @@ impl PptxCommandSurface {
             }
             "insert.table" => {
                 let slide = selection.slide_index;
-                let n = session
-                    .host
-                    .slide(slide)
-                    .map(|s| s.elements.len())
-                    .unwrap_or(0);
-                let id = format!("table-{slide}-{n}");
+                let id = unused_id(session, slide, "table");
                 // `rows` and `cols` (both or neither, 1 to MAX_TABLE_SIDE): the grid picker's and the dialog's size. Without
-                // them the table is the 2 x 2 the Table button has always inserted.
+                // them the table is 2 x 2.
                 let side = |key: &str| {
                     match args.get(key) {
                     None | Some(Value::Null) => Ok(None),
@@ -2916,9 +2901,9 @@ impl PptxCommandSurface {
                         }),
                 }
                 };
-                let (rows, cols, sized) = match (side("rows")?, side("cols")?) {
-                    (None, None) => (2, 2, false),
-                    (Some(rows), Some(cols)) => (rows, cols, true),
+                let (rows, cols) = match (side("rows")?, side("cols")?) {
+                    (None, None) => (2, 2),
+                    (Some(rows), Some(cols)) => (rows, cols),
                     _ => {
                         return Err(EditError::refused(
                             "table_size_invalid",
@@ -2931,17 +2916,8 @@ impl PptxCommandSurface {
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        let bounds = if sized {
-                            // 180 px a column and 40 px a row (the inserted row height), kept on the slide.
-                            let width =
-                                (180.0 * cols as f64).min((host.slide_px.0 - 160.0).max(180.0));
-                            (80.0, 80.0, width, 40.0 * rows as f64)
-                        } else {
-                            (80.0, 80.0, 360.0, 120.0)
-                        };
-                        host.add_table_grid(slide, &id, bounds, (rows, cols))
-                            .map_err(|e| EditError::Other { message: e })?;
-                        Ok(())
+                        host.insert_table(slide, &id, (rows, cols))
+                            .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 selection.select(std::iter::once(id));
@@ -2970,12 +2946,7 @@ impl PptxCommandSurface {
                     .validate()
                     .map_err(|e| EditError::refused("chart_data_invalid", e))?;
                 let slide = selection.slide_index;
-                let n = session
-                    .host
-                    .slide(slide)
-                    .map(|s| s.elements.len())
-                    .unwrap_or(0);
-                let new_id = format!("chart-{slide}-{n}");
+                let new_id = unused_id(session, slide, "chart");
                 session.run(
                     id,
                     ChangeKind::Structure,
@@ -3889,7 +3860,7 @@ impl PptxCommandSurface {
                     continue;
                 } else {
                     if let Some(step) = patch.as_object_mut().and_then(|o| o.remove("fontStep")) {
-                        let current = el.text_style.as_ref().and_then(|s| s.font_size);
+                        let current = crate::edit::range::whole_shape_px(el);
                         patch["fontSize"] = json!(step_shape_font_px(current, step == "grow"));
                     }
                     ops.push(("setShapeTextStyle", patch));
@@ -4470,7 +4441,11 @@ impl PptxCommandSurface {
             });
         }
         let base = crate::edit::range::style_at(el, at);
-        let fallback_px = el.text_style.as_ref().and_then(|s| s.font_size);
+        let fallback_px = el
+            .text_style
+            .as_ref()
+            .and_then(|s| s.font_size)
+            .or_else(|| crate::edit::range::inherited_text_at(el, at).map(|l| l.font_size_px));
         self.hold_caret_format(id, args, element_id, at, base, fallback_px)
     }
 
@@ -7479,8 +7454,8 @@ pub fn pressed_commands_for(
 }
 
 /// The alignment button pressed for the paragraphs `from..=to` (all when none is named): the one they all share.
-/// A paragraph with no `algn` of its own takes DrawingML's left in an ordinary shape; in a placeholder it inherits from
-/// the layout and master, which the edit model does not carry, so no button reads as pressed rather than a guess (#610).
+/// A paragraph with no `algn` of its own takes its list level's (the layout and master placeholder, then the master text
+/// styles). A placeholder whose levels are not known yet reads as no button pressed rather than a guess (#610).
 fn paragraph_align_command(
     el: &crate::edit::host::EditableElement,
     paragraphs: Option<(u32, u32)>,
@@ -7495,10 +7470,11 @@ fn paragraph_align_command(
     let inherits = el.loaded_ph.is_some() || el.placeholder.is_some();
     let mut shared: Option<&'static str> = None;
     for range in ranges.get(lo..=hi)? {
-        let align = el
-            .text_segments
-            .get(range.start)
-            .and_then(|seg| seg.align.as_deref());
+        let first = el.text_segments.get(range.start);
+        let level = usize::from(first.and_then(|seg| seg.level).unwrap_or(0));
+        let align = first
+            .and_then(|seg| seg.align.as_deref())
+            .or_else(|| el.level_text.get(level).map(|l| l.align));
         let cmd = match align {
             Some("left") | Some("l") => "home.align-left",
             Some("center") | Some("ctr") => "home.align-center",

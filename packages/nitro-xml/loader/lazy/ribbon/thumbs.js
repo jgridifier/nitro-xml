@@ -191,6 +191,7 @@ export function createThumbs(TAG = "nitro-pptx") {
       a.oncancel = gone;
     }
     box.dataset.live = "1";
+    delete box.dataset.old;
     fit(box);
   }
   function fit(box) {

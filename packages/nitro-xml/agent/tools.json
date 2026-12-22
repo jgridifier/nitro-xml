@@ -1344,6 +1344,151 @@
       }
     },
     {
+      "name": "insert_sparklines",
+      "format": "xlsx",
+      "command": "insertSparklines",
+      "description": "Put a small chart (line, column or winloss) in each cell of `location` (one column or one row, e.g. 'N2:N8'), one for each row or column of `data` (e.g. 'B2:M8'). Good for showing a trend beside a row of numbers.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "sheet",
+          "kind",
+          "data",
+          "location"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "line",
+              "column",
+              "winloss"
+            ]
+          },
+          "data": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "set_sparklines",
+      "format": "xlsx",
+      "command": "setSparklines",
+      "description": "Change the group of sparklines at a cell: its kind, marked points (high, low, negative, first, last, markers), a zero axis, one shared scale, and its color (accent1 to accent6, dark1 or #RRGGBB).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "line",
+              "column",
+              "winloss"
+            ]
+          },
+          "high": {
+            "type": "boolean"
+          },
+          "low": {
+            "type": "boolean"
+          },
+          "negative": {
+            "type": "boolean"
+          },
+          "first": {
+            "type": "boolean"
+          },
+          "last": {
+            "type": "boolean"
+          },
+          "markers": {
+            "type": "boolean"
+          },
+          "axis": {
+            "type": "boolean"
+          },
+          "sameScale": {
+            "type": "boolean"
+          },
+          "color": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "clear_sparklines",
+      "format": "xlsx",
+      "command": "clearSparklines",
+      "description": "Take the sparklines out of the cells of `range`; with `group: true`, the whole groups they belong to.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "range": {
+            "type": "string",
+            "description": "A1 range, optionally with the sheet: 'A1:C3' or 'Sheet1!A1:C3'."
+          },
+          "group": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
       "name": "protect_sheet",
       "format": "xlsx",
       "command": "protectSheet",

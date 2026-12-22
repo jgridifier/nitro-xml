@@ -939,6 +939,7 @@ pub(crate) fn rewrite_formulas_with(host: &mut XlsxHost, rewrite: &dyn Fn(&str, 
             }
         }
     }
+    super::sparkline_ops::rewrite_refs(host, rewrite);
     for defined in &mut host.workbook.defined_names {
         let formula_sheet = defined
             .local_sheet
@@ -1121,6 +1122,7 @@ fn move_lines(
             inherit_formats(sheet, shift.axis, shift.at, shift.count as u32);
         }
     }
+    super::sparkline_ops::move_hosts(host, sheet_index as usize, &|at| shift_range(at, &shift));
     tables.apply(host, sheet_index)?;
     if let Some(charts) = charts {
         charts.apply(host);

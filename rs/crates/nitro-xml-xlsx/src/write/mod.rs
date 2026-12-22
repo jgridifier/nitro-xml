@@ -11,7 +11,7 @@ mod shared_strings;
 mod sheet_data;
 mod sheet_props;
 mod stale;
-mod style_xml;
+pub(crate) mod style_xml;
 mod styles;
 mod table_parts;
 mod theme;
@@ -407,6 +407,10 @@ pub fn save_xlsx_with_options(
                     .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
                 moved_markup: cross.markup.get(&index),
+                sparklines: host
+                    .spark_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].sparkline_groups.as_slice()),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 ignored_errors: host
                     .ignored_authored

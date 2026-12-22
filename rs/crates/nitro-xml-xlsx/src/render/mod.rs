@@ -18,6 +18,7 @@ mod pivot;
 mod print_page;
 mod selection;
 mod selection_ops;
+mod sparkline;
 mod table_buttons;
 mod viewport;
 
@@ -99,6 +100,9 @@ pub struct EditorPaintHints {
     /// What the Table Design tab shows for the table under the active cell (`data-table`, JSON; empty outside a table).
     /// `None` (viewers) writes nothing.
     pub table_state: Option<String>,
+    /// What the Sparkline tab shows for the sparkline in the active cell (`data-spark`, JSON; empty for none).
+    /// `None` (viewers) writes nothing.
+    pub spark_state: Option<String>,
     /// Whether the sheet is protected (`data-protect`: empty, `1`, or `2` when a password unprotects it), for the Review
     /// tab's Protect Sheet button. `None` (viewers) writes nothing.
     pub protect_state: Option<&'static str>,
@@ -264,6 +268,11 @@ fn paint_context_state<I: StringIntern>(
     if let Some(on) = hints.chart_state {
         let key = intern.intern("data-chart");
         let value = intern.intern(if on { "1" } else { "" });
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.spark_state {
+        let key = intern.intern("data-spark");
+        let value = intern.intern(state);
         buf.set_attr(grid::ROOT_ID, key, value);
     }
     if let Some(state) = hints.protect_state {

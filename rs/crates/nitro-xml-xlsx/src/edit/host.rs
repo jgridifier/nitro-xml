@@ -102,6 +102,8 @@ pub struct XlsxHost {
     pub dv_authored: BTreeSet<u32>,
     /// Sheet ids whose hyperlinks were edited this session: save regenerates their `<hyperlinks>` from the model.
     pub link_authored: BTreeSet<u32>,
+    /// Sheet ids whose sparklines changed this session: save writes them from the model (`edit::sparkline_ops`).
+    pub spark_authored: BTreeSet<u32>,
     /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
     pub cf_shift_log: Vec<CfShiftEntry>,
     /// Indexes into `cf_shift_log` that are currently applied, in order.
@@ -236,6 +238,7 @@ impl XlsxHost {
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
             link_authored: BTreeSet::new(),
+            spark_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -287,6 +290,7 @@ impl XlsxHost {
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
             link_authored: BTreeSet::new(),
+            spark_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -1135,6 +1139,22 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // A sparkline edit carries the sheet's groups and whether a save writes them.
+        let spark_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == SPARK_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "sparklines": super::sparkline_ops::to_snap(sh),
+                            "sparkAuthored": self.spark_authored.contains(&sh.sheet_id),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         // Note edits (and a paste that copies notes) carry the notes of the sheet they changed.
         let note_meta: Vec<Value> = scopes
             .iter()
@@ -1222,6 +1242,7 @@ impl XlsxHost {
             "sizeMeta": size_meta,
             "dvMeta": dv_meta,
             "linkMeta": link_meta,
+            "sparkMeta": spark_meta,
             "noteMeta": note_meta,
             "tableMeta": table_meta,
             "cfOps": self.cf_ops_json(),
@@ -1304,6 +1325,15 @@ impl XlsxHost {
                 .map(validation_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
+        }
+        let mut spark_metas = Vec::new();
+        for meta in req_array(v, "sparkMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("sparkMeta sheet {sheet} out of range"));
+            }
+            let groups = super::sparkline_ops::from_snap(req(meta, "sparklines")?)?;
+            spark_metas.push((sheet, groups, req_bool(meta, "sparkAuthored")?));
         }
         // Written by `cells_scope_json` for every snapshot (empty when no table edit is in scope).
         let mut table_metas = Vec::new();
@@ -1494,6 +1524,15 @@ impl XlsxHost {
                 self.link_authored.remove(&ws.sheet_id);
             }
         }
+        for (sheet, groups, authored) in spark_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.sparkline_groups = groups;
+            if authored {
+                self.spark_authored.insert(ws.sheet_id);
+            } else {
+                self.spark_authored.remove(&ws.sheet_id);
+            }
+        }
         for (sheet, notes) in note_metas {
             self.sheets[sheet].notes = notes;
         }
@@ -1526,6 +1565,7 @@ impl XlsxHost {
             "cfOps": self.cf_ops_json(),
             "dvAuthored": self.dv_authored.iter().copied().collect::<Vec<_>>(),
             "linkAuthored": self.link_authored.iter().copied().collect::<Vec<_>>(),
+            "sparkAuthored": self.spark_authored.iter().copied().collect::<Vec<_>>(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
@@ -1558,6 +1598,7 @@ impl XlsxHost {
                     "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
                     "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
+                    "sparklines": super::sparkline_ops::to_snap(sh),
                     "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
                     "dataTables": sh.data_tables.iter().map(crate::data_table::DataTable::to_json).collect::<Vec<_>>(),
                 })
@@ -1646,6 +1687,14 @@ impl XlsxHost {
                 n.as_u64()
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or("linkAuthored entry is not a sheet id")
+            })
+            .collect::<Result<BTreeSet<u32>, _>>()?;
+        let spark_authored = req_array(v, "sparkAuthored")?
+            .iter()
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("sparkAuthored entry is not a sheet id")
             })
             .collect::<Result<BTreeSet<u32>, _>>()?;
         let book = parse_book_state(v)?;
@@ -1784,6 +1833,8 @@ impl XlsxHost {
                 af if af.is_null() => None,
                 af => Some(auto_filter_from_snap(af)?),
             };
+            ws.sparkline_groups = super::sparkline_ops::from_snap(req(sheet_v, "sparklines")?)
+                .map_err(|e| format!("snapshot sheet {i}: {e}"))?;
             ws.tables = req_array(sheet_v, "tables")?
                 .iter()
                 .map(crate::table::Table::from_json)
@@ -1815,6 +1866,7 @@ impl XlsxHost {
         self.apply_cf_ops(cf_plan);
         self.dv_authored = dv_authored;
         self.link_authored = link_authored;
+        self.spark_authored = spark_authored;
         self.apply_cf_shifts(cf_shifts);
         self.workbook.sheets = self
             .sheets
@@ -2299,7 +2351,7 @@ fn scopes_are_settings_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART || p == LAYOUT_PART || p == TABLES_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == SPARK_PART || p == NOTES_PART || p == LAYOUT_PART || p == TABLES_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -2332,6 +2384,9 @@ pub const DV_PART: &str = "dataValidations";
 
 /// `EditScope::Parts` tag for an edit of one sheet's hyperlinks (with the cell it names).
 pub const LINK_PART: &str = "hyperlinks";
+
+/// `EditScope::Parts` tag for an edit of one sheet's sparklines.
+pub const SPARK_PART: &str = "sparklines";
 
 /// `EditScope::Parts` tag for an edit of one sheet's notes (insert, edit, delete, show, or a paste that copies them).
 pub const NOTES_PART: &str = "notes";

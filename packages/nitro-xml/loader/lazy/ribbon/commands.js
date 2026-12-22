@@ -690,6 +690,14 @@ const tableStyles = () => [
 const XLSX_INSERT = [
   { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
   { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: XLSX_CHART_TYPES }] },
+  {
+    g: "Sparklines",
+    big: [
+      it("insert.sparkline-line", "sparkLine", "Line", "Line sparklines: a small line chart in each cell"),
+      it("insert.sparkline-column", "sparkColumn", "Column", "Column sparklines: a small column chart in each cell"),
+      it("insert.sparkline-winloss", "sparkWinLoss", "Win/Loss", "Win/Loss sparklines: up for a gain, down for a loss"),
+    ],
+  },
   { g: "Links", big: [it("insert.link", "link", "Link", "Link (Ctrl+K): the cell opens a web page, an email or a place in this workbook")] },
 ];
 
@@ -1636,6 +1644,45 @@ const xlsxTableDesign = () => [
   },
   { g: "Table Styles", big: [{ i: "table", l: "Table Styles", t: "Table Styles: pick a look for this table", tid: "table.styles", tbl: 1, m: tableStyles().slice(0, -1) }] },
 ];
+/** Excel's Sparkline tab: shown while the active cell has one; it changes the whole group. */
+const spk = (id, l, t, st) => it(`sparkline.${id}`, "accept", l, t, { cb: 1, st });
+const XLSX_SPARKLINE = [
+  {
+    g: "Type",
+    big: [
+      it("sparkline.kind=line", "sparkLine", "Line", "Show these sparklines as lines", { p: 1, kd: "line" }),
+      it("sparkline.kind=column", "sparkColumn", "Column", "Show these sparklines as columns", { p: 1, kd: "column" }),
+      it("sparkline.kind=winloss", "sparkWinLoss", "Win/Loss", "Show these sparklines as wins and losses", { p: 1, kd: "winloss" }),
+    ],
+  },
+  {
+    g: "Show",
+    rows: [
+      [spk("high", "High Point", "Mark the highest value", "high"), spk("low", "Low Point", "Mark the lowest value", "low"), spk("negative", "Negative Points", "Mark the values below zero", "negative")],
+      [spk("first", "First Point", "Mark the first value", "first"), spk("last", "Last Point", "Mark the last value", "last"), spk("markers", "Markers", "Mark every value of a line", "markers")],
+    ],
+  },
+  {
+    g: "Style",
+    big: [
+      menu(
+        "color",
+        "Sparkline Color",
+        [["dark1", "Text", "#000000"], ["accent1", "Accent 1", "#4472C4"], ["accent2", "Accent 2", "#ED7D31"], ["accent3", "Accent 3", "#A5A5A5"], ["accent4", "Accent 4", "#FFC000"], ["accent5", "Accent 5", "#5B9BD5"], ["accent6", "Accent 6", "#70AD47"]].map(([k, l, c]) =>
+          it(`sparkline.color=${k}`, "color", l, `Sparkline Color: ${l}`, { ss: [c, c, "#FFFFFF"] }),
+        ),
+        "Sparkline Color: a colour of the workbook's theme",
+      ),
+    ],
+  },
+  { g: "Axis", rows: [[spk("axis", "Show Axis", "A line at zero, where the values cross it", "axis")], [spk("same-scale", "Same Scale for All", "One scale for the whole group, so that the cells compare", "sameScale")]] },
+  {
+    g: "Group",
+    big: [
+      menu("clear", "Clear", [it("sparkline.clear", "clear", "Clear Selected Sparklines"), it("sparkline.clear-group", "clear", "Clear Sparkline Group")], "Clear: take the sparklines out of the cells"),
+    ],
+  },
+];
 /** Excel's Chart Design tab: the same, with the chart's cells picked by Select Data. */
 const XLSX_CHART_DESIGN = [
   chartLayout(),
@@ -1860,7 +1907,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -2089,6 +2136,7 @@ export function tabsFor(format, unit, edit) {
   if (format === "xlsx" && edit) {
     tabs["Table Design"] = xlsxTableDesign();
     tabs["Chart Design"] = XLSX_CHART_DESIGN;
+    tabs.Sparkline = XLSX_SPARKLINE;
   }
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;

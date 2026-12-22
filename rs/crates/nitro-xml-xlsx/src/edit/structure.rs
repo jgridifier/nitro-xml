@@ -269,10 +269,25 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
         n += 1;
     };
     let src_id = src.sheet_id;
+    let src_name = src.name.clone();
     let mut copy = src;
     copy.name = name;
     copy.sheet_id = next_sheet_id(host);
     copy.part_name = None;
+    // The copy has no part to carry these from.
+    copy.page_layout.authored = true;
+    copy.page_layout.protection_authored = true;
+    for f in copy
+        .sparkline_groups
+        .iter_mut()
+        .flat_map(|g| g.sparklines.iter_mut().map(|l| &mut l.formula))
+        .flatten()
+    {
+        if let Some(own) = super::sheet_refs::rename_sheet_in_formula(f, &src_name, &copy.name) {
+            *f = own;
+        }
+    }
+    let sparklines = !copy.sparkline_groups.is_empty();
     copy.tables = super::tables::duplicate_tables(host, &copy.tables);
     copy.state = SheetState::Visible;
     // Selection and scroll belong to the original.
@@ -286,9 +301,12 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
         .map_or(index as usize + 1, |a| a as usize)
         .min(host.sheets.len());
     insert_sheet_at(host, at, copy);
+    let id = host.sheets[at].sheet_id;
     if let Some(color) = color {
-        let id = host.sheets[at].sheet_id;
         host.tab_color_edits.insert(id, color);
+    }
+    if sparklines {
+        host.spark_authored.insert(id);
     }
     Ok(at as u32)
 }
@@ -662,6 +680,9 @@ fn rewrite_formula_refs(host: &mut XlsxHost, old: &str, new: &str) {
         }
     }
     host.dirty_sheets.extend(touched);
+    super::sparkline_ops::rewrite_refs(host, &|f, _| {
+        rename_sheet_in_formula(f, old, new).unwrap_or_else(|| f.to_owned())
+    });
     // Sheets with internal hyperlinks re-render so the carried `<hyperlinks>` can follow the rename.
     let linked: Vec<u32> = host
         .sheets

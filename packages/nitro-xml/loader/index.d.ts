@@ -182,6 +182,12 @@ export interface XlsxCreateTableEdit { command: "createTable"; sheet: number; /*
 export interface XlsxSetTableOptionsEdit { command: "setTableOptions"; sheet: number; row: number; col: number; name?: string; /** The whole table with its header row; the header stays in its row. */ range?: string; totalsRow?: boolean; filterButton?: boolean; bandedRows?: boolean; bandedColumns?: boolean; firstColumn?: boolean; lastColumn?: boolean }
 export interface XlsxSetTableStyleEdit { command: "setTableStyle"; sheet: number; row: number; col: number; style: string }
 export interface XlsxTableAtEdit { command: "addTableRow" | "convertTableToRange"; sheet: number; row: number; col: number }
+/** Sparklines: `data` has a row or a column for each cell of `location`. Refusals: `sparkline_data_range`, `sparkline_location`, `sparkline_not_found`, `sparkline_invalid`. */
+export interface XlsxInsertSparklinesEdit { command: "insertSparklines"; sheet: number; kind: "line" | "column" | "winloss"; /** `B2:M8` or `'Other sheet'!B2:M8`. */ data: string; /** One column or one row of cells on `sheet`. */ location: string }
+/** Change the sparkline group that has a sparkline at `row`, `col`; what is left out stays as it is. */
+export interface XlsxSetSparklinesEdit { command: "setSparklines"; sheet: number; row: number; col: number; kind?: "line" | "column" | "winloss"; high?: boolean; low?: boolean; negative?: boolean; first?: boolean; last?: boolean; markers?: boolean; axis?: boolean; /** One scale for the whole group. */ sameScale?: boolean; /** `accent1` to `accent6` or `dark1` (they follow the theme), or `#RRGGBB`. */ color?: string }
+/** Take out the sparklines in `range`, or with `group` the whole groups they belong to. */
+export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: number; range: string; group?: boolean }
 /** What people may still do on a protected sheet; what is left out is not allowed. `objects` covers charts and notes. */
 export type XlsxProtectionAllowance = "formatCells" | "formatColumns" | "formatRows" | "insertColumns" | "insertRows" | "insertHyperlinks" | "deleteColumns" | "deleteRows" | "sort" | "autoFilter" | "pivotTables" | "objects" | "scenarios" | "selectLockedCells" | "selectUnlockedCells";
 /**
@@ -198,7 +204,7 @@ export type XlsxEditCommand =
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartLookEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
-  | XlsxProtectSheetEdit;
+  | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit;
 
 /**
  * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
@@ -932,6 +938,9 @@ export type NitroCommandId =
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
   /** Table Design (Excel): `table.name=<name>`, `table.resize=<range>`; the options toggle, or take `=on` / `=off`. */
+  | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
+  | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"
+  | "sparkline.markers" | "sparkline.axis" | "sparkline.same-scale" | "sparkline.color" | "sparkline.clear" | "sparkline.clear-group"
   | "table.name" | "table.resize" | "table.total-row" | "table.filter-button" | "table.banded-rows" | "table.banded-columns" | "table.first-column" | "table.last-column"
   | "insert.chart" | "chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines" | "chart.titles" | "chart.range"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"

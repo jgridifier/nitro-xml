@@ -228,6 +228,7 @@ impl EditorSession {
         crate::edit::register_subtotal_command(&mut registry);
         crate::edit::register_outline_commands(&mut registry);
         crate::edit::register_protection_commands(&mut registry);
+        crate::edit::register_sparkline_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -1789,6 +1790,9 @@ fn changes_no_values(id: &str, args: &Value) -> bool {
         | "setSheetView"
         | "setPageLayout"
         | "protectSheet"
+        | "insertSparklines"
+        | "setSparklines"
+        | "clearSparklines"
         | "setTabColor"
         | "setDataValidation"
         | "clearDataValidation"
@@ -1990,6 +1994,15 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             vec![EditScope::Parts {
                 sheet,
                 parts: vec![crate::edit::host::DV_PART.to_owned()],
+            }],
+        );
+    }
+    if matches!(id, "insertSparklines" | "setSparklines" | "clearSparklines") {
+        return (
+            ChangeKind::Format,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::SPARK_PART.to_owned()],
             }],
         );
     }

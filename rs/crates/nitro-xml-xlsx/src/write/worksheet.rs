@@ -22,6 +22,7 @@ use super::sheet_props::{
     sheet_views_xml,
 };
 use super::xml_out::XML_HEADER;
+use crate::edit::sparkline_ops::{with_sparklines, without_sparklines};
 
 const NS_XR2: &str = "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2";
 const NS_XR3: &str = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3";
@@ -103,6 +104,8 @@ pub struct SheetWriteExtra<'a> {
     pub renames: &'a [(String, String)],
     /// Conditional formats and hyperlinks after the cut-pastes to another sheet: they replace the carried ones.
     pub moved_markup: Option<&'a SheetMarkup>,
+    /// Sparklines changed this session: they replace the ones in the carried `<extLst>`. `None` keeps those.
+    pub sparklines: Option<&'a [crate::model::SparklineGroup]>,
     /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
     /// relationship ids. `None` keeps the carried element.
     pub table_parts: Option<&'a [String]>,
@@ -155,6 +158,15 @@ pub fn worksheet_xml(
         let carried = grouped.remove("sheetPr").unwrap_or_default();
         if let Some(xml) = rewrite_sheet_pr(carried.first().map(String::as_str), color) {
             grouped.insert("sheetPr".to_owned(), vec![xml]);
+        }
+    }
+    if extra.sparklines.is_some() {
+        // The model's groups go in after the carried extensions have followed the shifts.
+        let kept = grouped
+            .remove("extLst")
+            .and_then(|e| e.first().and_then(|x| without_sparklines(x)));
+        if let Some(kept) = kept {
+            grouped.insert("extLst".to_owned(), vec![kept]);
         }
     }
     if let Some(layout) = extra.page_layout {
@@ -217,6 +229,10 @@ pub fn worksheet_xml(
             body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let (true, Some(list)) = (*name == "ignoredErrors", extra.ignored_errors) {
             body.push_str(&crate::error_check::ignored_errors_xml(list));
+        } else if let (true, Some(groups), None) =
+            (*name == "extLst", extra.sparklines, grouped.get(*name))
+        {
+            body.push_str(&with_sparklines(None, groups).unwrap_or_default());
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
                 if final_names.contains(name) {
@@ -238,19 +254,19 @@ pub fn worksheet_xml(
                             .into(),
                     );
                 }
-                if extra.formula_shifts.is_empty()
-                    || !matches!(
-                        *name,
-                        "conditionalFormatting" | "dataValidations" | "extLst"
-                    )
-                {
-                    body.push_str(&kept);
+                let follows = matches!(
+                    *name,
+                    "conditionalFormatting" | "dataValidations" | "extLst"
+                );
+                let kept = if extra.formula_shifts.is_empty() || !follows {
+                    kept
                 } else {
-                    body.push_str(&rewrite_carried_formulas(
-                        &kept,
-                        &sheet.name,
-                        extra.formula_shifts,
-                    ));
+                    rewrite_carried_formulas(&kept, &sheet.name, extra.formula_shifts)
+                };
+                let own = extra.sparklines.filter(|_| *name == "extLst");
+                match own.and_then(|groups| with_sparklines(Some(&kept), groups)) {
+                    Some(xml) => body.push_str(&xml),
+                    None => body.push_str(&kept),
                 }
             }
         }

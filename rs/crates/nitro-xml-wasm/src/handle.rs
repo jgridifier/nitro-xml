@@ -2612,6 +2612,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::protection::PROTECTION_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::sparkline_ops::SPARKLINE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
@@ -4063,6 +4064,7 @@ impl Handle {
                     Err(e)
                         if id.starts_with("insert.chart")
                             || id.starts_with("chart.")
+                            || id.starts_with("sparkline.")
                             || id.starts_with("table.") =>
                     {
                         return Err(xlsx_edit_error(e))

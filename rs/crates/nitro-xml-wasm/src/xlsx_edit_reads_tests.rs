@@ -302,3 +302,38 @@ fn a_protected_sheet_says_so_to_the_page_and_refuses_with_a_message() {
     edit(&mut h, &off.to_string());
     assert_eq!(ask(&mut h, "{}")["state"], "");
 }
+
+#[test]
+fn sparklines_are_drawn_follow_the_tab_and_go_with_undo() {
+    // Catches: sparklines that are in the model but never painted, a Sparkline tab whose buttons change nothing, and an
+    // undone one still on screen.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":1,"rows":[["1","4","-2"]]}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"insertSparklines","sheet":0,"kind":"line","data":"B1:D1","location":"A1"}"#,
+    );
+    let marks = |h: &mut Handle| -> (usize, usize) {
+        let drawn = painted(h);
+        let svg = |tag: &str| drawn.iter().filter(|s| s.contains(tag)).count();
+        (svg("stroke-linejoin"), svg("<rect"))
+    };
+    assert_eq!(marks(&mut h), (1, 0));
+    h.shell_action("cmd", "sparkline.kind=column")
+        .expect("kind");
+    assert_eq!(marks(&mut h), (0, 1));
+    h.shell_action("cmd", "sparkline.high").expect("high");
+    let drawn = painted(&mut h);
+    assert!(
+        drawn.iter().any(|s| s.contains("\"high\":true")),
+        "the tab reads the state off the grid"
+    );
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    assert_eq!(marks(&mut h), (1, 0));
+    h.shell_action("cmd", "sparkline.clear").expect("clear");
+    assert_eq!(marks(&mut h), (0, 0));
+}

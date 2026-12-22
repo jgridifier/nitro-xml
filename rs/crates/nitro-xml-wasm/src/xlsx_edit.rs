@@ -564,6 +564,50 @@ impl XlsxState {
         Some(self.set_table_option(option, value, target))
     }
 
+    /// The Sparkline tab on the group under the active cell: `kind=line|column|winloss`, `color=accent1` or `=#RRGGBB`,
+    /// the points and the axis (which turn over, or take `=on` and `=off`), `clear` and `clear-group`.
+    fn sparkline(&mut self, what: &str, target: &SelectionTarget) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let now = edit
+            .host()
+            .sheets
+            .get(target.sheet as usize)
+            .and_then(|s| nitro_xml_xlsx::edit::sparkline_ops::state_at(s, target.row, target.col))
+            .ok_or("sparkline_not_found: Select a cell with a sparkline first.")?;
+        let (what, value) = match what.split_once('=') {
+            Some((what, value)) => (what, Some(value)),
+            None => (what, None),
+        };
+        let mut args = serde_json::json!({ "sheet": target.sheet });
+        let command = if matches!(what, "clear" | "clear-group") {
+            args["range"] = target.range.as_str().into();
+            args["group"] = (what == "clear-group").into();
+            "clearSparklines"
+        } else {
+            args["row"] = target.row.into();
+            args["col"] = target.col.into();
+            let key = if what == "same-scale" {
+                "sameScale"
+            } else {
+                what
+            };
+            args[key] = match (now[key].as_bool(), value) {
+                (Some(on), None) => (!on).into(),
+                (Some(_), Some("on")) => true.into(),
+                (Some(_), Some("off")) => false.into(),
+                (None, Some(text)) if matches!(key, "kind" | "color") => text.into(),
+                _ => return Err(format!("sparkline_invalid: `{what}` can't take that value")),
+            };
+            "setSparklines"
+        };
+        edit.apply_raw(command, args).map_err(|e| e.to_string())?;
+        self.sync_model_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
     fn set_table_option(
         &mut self,
         option: &str,
@@ -1223,6 +1267,9 @@ impl XlsxState {
         if let Some(result) = self.table_design(id, &target) {
             return result;
         }
+        if let Some(what) = id.strip_prefix("sparkline.") {
+            return self.sparkline(what, &target);
+        }
         if let Some(way) = id.strip_prefix("chart.nudge-") {
             return self.nudge_selected_chart(way);
         }
@@ -1495,6 +1542,9 @@ impl XlsxState {
                     | "applyTableFilter"
                     | "sortTable"
                     | "setTableStyle"
+                    | "insertSparklines"
+                    | "setSparklines"
+                    | "clearSparklines"
                     | "insertRows"
                     | "deleteRows"
                     | "subtotal"

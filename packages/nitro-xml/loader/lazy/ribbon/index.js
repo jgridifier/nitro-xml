@@ -399,6 +399,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.table;
     return raw ? JSON.parse(raw) : null;
   };
+  /** Excel: the sparkline group of the active cell. */
+  const sparkState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.spark;
+    return raw ? JSON.parse(raw) : null;
+  };
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
   // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
@@ -480,6 +485,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("chart", o.el.shadowRoot?.querySelector(".xg-root")?.dataset.chart === "1");
       // ... and Table Design the table under the active cell.
       setContext("table", !!tableState());
+      // ... and Sparkline the sparkline in it.
+      setContext("spark", !!sparkState());
     }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
@@ -495,6 +502,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     // In a table, Filter, Clear and Reapply act on the table's own filter.
     const xt = tableState();
+    const spark = sparkState();
     const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
     const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
     // "N of M records found" while a filter hides rows (Excel's status bar).
@@ -542,6 +550,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           (it.c === "data.filter-reapply" && !afOn);
         b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
         on = it.c === "data.filter" ? afOn : m.on;
+        if (it.kd) on = spark?.kind === it.kd;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
         if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
@@ -589,6 +598,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
       // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
       else if (it.xt) b.setAttribute("aria-checked", String(!!xt && !!xt[it.xt]));
+      else if (it.st) b.setAttribute("aria-checked", String(!!spark?.[it.st]));
       else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
       else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
@@ -730,7 +740,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect", "data-spark"] });
       return true;
     }
     return false;

@@ -761,6 +761,16 @@ pub fn move_cell_block(
             .retain(|n| !inside(cell_rect(n.row, n.col), dest_rect));
         landed.notes.extend(carried_notes);
     }
+    super::sparkline_ops::carry(host, from as usize, to as usize, &|at| {
+        let own = cell_rect(at.start.row, at.start.col);
+        if inside(own, src_rect) {
+            return super::sparkline_ops::Carry::Goes(
+                (i64::from(at.start.row) + dr) as u32,
+                (i64::from(at.start.col) + dc) as u32,
+            );
+        }
+        super::sparkline_ops::Carry::Stays
+    });
     charts.apply(host);
     for (sheet, r, c) in touched {
         host.mark_touched(sheet, r, c);

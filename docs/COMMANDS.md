@@ -484,6 +484,9 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.chart-line | Line Chart | — | no |
 | insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
+| insert.sparkline-column | Column Sparklines... | — | no |
+| insert.sparkline-line | Line Sparklines... | — | no |
+| insert.sparkline-winloss | Win/Loss Sparklines... | — | no |
 | insert.table | Create a table | — | no |
 | review.delete-note | Delete Note | — | no |
 | review.edit-note | Edit Note | — | no |
@@ -501,6 +504,18 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sheet.rename | Rename Sheet | — | no |
 | sheet.tab-color | Tab Color | — | no |
 | sheet.unhide | Unhide Sheet... | — | no |
+| sparkline.axis | Show Axis | — | no |
+| sparkline.clear | Clear Selected Sparklines | — | no |
+| sparkline.clear-group | Clear Sparkline Group | — | no |
+| sparkline.color | Sparkline Color | — | no |
+| sparkline.first | First Point | — | no |
+| sparkline.high | High Point | — | no |
+| sparkline.kind | Sparkline Type | — | no |
+| sparkline.last | Last Point | — | no |
+| sparkline.low | Low Point | — | no |
+| sparkline.markers | Markers | — | no |
+| sparkline.negative | Negative Points | — | no |
+| sparkline.same-scale | Same Scale for All | — | no |
 | table.banded-columns | Banded Columns | — | no |
 | table.banded-rows | Banded Rows | — | no |
 | table.convert-to-range | Convert to Range | — | no |

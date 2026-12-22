@@ -897,6 +897,16 @@ impl XlsxState {
             stale,
             chart_state: Some(selected_chart.is_some()),
             table_state: Some(table_state),
+            spark_state: Some(
+                self.active_sheet()
+                    .filter(|s| !s.sparkline_groups.is_empty())
+                    .and_then(|s| {
+                        let at = self.selection_target();
+                        nitro_xml_xlsx::edit::sparkline_ops::state_at(s, at.row, at.col)
+                    })
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            ),
             protect_state: Some(
                 self.edited_sheet()
                     .map_or("", nitro_xml_xlsx::edit::protection::state),

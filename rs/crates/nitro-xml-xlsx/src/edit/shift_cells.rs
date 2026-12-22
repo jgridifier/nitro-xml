@@ -587,6 +587,11 @@ pub fn shift_cell_block(
     if insert {
         inherit_formats(sheet, axis, line.0, n as u32, band);
     }
+    super::sparkline_ops::move_hosts(host, sheet_index as usize, &|at| {
+        super::shift::shift_range_banded(at, &banded)
+            .into_iter()
+            .next()
+    });
     charts.apply(host);
     apply_moved(host, moved);
     host.axis_shifts.push(AxisShiftRecord {

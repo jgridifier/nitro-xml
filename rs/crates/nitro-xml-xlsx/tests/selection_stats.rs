@@ -70,7 +70,10 @@ fn hidden_rows_errors_text_and_several_ranges_count_as_in_excel() {
     }
     format(&mut s, "AE2:AE4", "0.0");
     let told = stats(&s, "AE:AE");
-    assert_eq!((&told["sum"], &told["count"]), (&json!("70.0"), &json!("4")));
+    assert_eq!(
+        (&told["sum"], &told["count"]),
+        (&json!("70.0"), &json!("4"))
+    );
     assert_eq!(told["numerical-count"], "3");
     s.apply_raw(
         "setHidden",

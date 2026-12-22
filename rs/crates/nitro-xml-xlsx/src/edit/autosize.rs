@@ -547,7 +547,11 @@ pub fn result_plan(host: &XlsxHost, plan: &AutoSize) -> Option<AutoSize> {
 
 /// A new table's header names keep clear of their filter buttons: each column that was never sized by hand widens to its
 /// name in bold plus the button, as Excel does.
-pub fn fit_headers(host: &mut XlsxHost, sheet_index: u32, range: &CellRange) -> Result<(), EditError> {
+pub fn fit_headers(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
     const BUTTON_PX: f64 = 18.0;
     let wants: Vec<(u32, f64)> = {
         let sheet = host

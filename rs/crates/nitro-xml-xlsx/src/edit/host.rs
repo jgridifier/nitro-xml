@@ -1150,6 +1150,21 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // A table that grew, or whose options or column names changed: the sheet's list of tables.
+        let table_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == TABLES_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         // An edit that may widen columns or grow rows carries the sheet's column widths and the heights of the
         // rows it names (`row:<n>`), so one undo step takes the automatic sizes back with the value.
         let size_meta: Vec<Value> = scopes
@@ -1208,6 +1223,7 @@ impl XlsxHost {
             "dvMeta": dv_meta,
             "linkMeta": link_meta,
             "noteMeta": note_meta,
+            "tableMeta": table_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
@@ -1288,6 +1304,19 @@ impl XlsxHost {
                 .map(validation_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
+        }
+        // Written by `cells_scope_json` for every snapshot (empty when no table edit is in scope).
+        let mut table_metas = Vec::new();
+        for meta in req_array(v, "tableMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("tableMeta sheet {sheet} out of range"));
+            }
+            let tables = req_array(meta, "tables")?
+                .iter()
+                .map(crate::table::Table::from_json)
+                .collect::<Result<Vec<_>, _>>()?;
+            table_metas.push((sheet, tables));
         }
         // Written by `cells_scope_json` for every snapshot (empty when no hyperlink edit is in scope).
         let mut link_metas = Vec::new();
@@ -1467,6 +1496,9 @@ impl XlsxHost {
         }
         for (sheet, notes) in note_metas {
             self.sheets[sheet].notes = notes;
+        }
+        for (sheet, tables) in table_metas {
+            self.sheets[sheet].tables = tables;
         }
         self.apply_book_state(book);
         self.restore_stale_table(&restored);
@@ -2267,7 +2299,7 @@ fn scopes_are_settings_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART || p == LAYOUT_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART || p == LAYOUT_PART || p == TABLES_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -2304,8 +2336,11 @@ pub const LINK_PART: &str = "hyperlinks";
 /// `EditScope::Parts` tag for an edit of one sheet's notes (insert, edit, delete, show, or a paste that copies them).
 pub const NOTES_PART: &str = "notes";
 
+/// `EditScope::Parts` tag for an edit of one sheet's tables: their ranges, names, columns and options.
+pub const TABLES_PART: &str = "tables";
+
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
-fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
+pub(crate) fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
     let trimmed = s.trim();
     if let Some(rest) = trimmed
         .strip_prefix('R')

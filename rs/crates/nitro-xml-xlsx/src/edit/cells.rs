@@ -287,6 +287,15 @@ pub fn write_input(
         },
     );
 
+    // `[@Price]` names a column of the table the cell is in; a file has to spell the table and the row out.
+    let formula = parsed.formula.map(|typed| {
+        let home = host
+            .sheet(sheet_index)
+            .ok()
+            .and_then(|sheet| crate::table::table_at(sheet, row, col))
+            .map(|t| t.display_name.as_str());
+        super::table_refs::canonical(&typed, home).unwrap_or(typed)
+    });
     let num_fmt_patch = parsed
         .num_fmt
         .map(entry_date_format)
@@ -294,7 +303,7 @@ pub fn write_input(
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
         let cell = ensure_cell(sheet, row, col);
-        if let Some(formula) = parsed.formula {
+        if let Some(formula) = formula {
             cell.formula = Some(formula);
             cell.value = DumpCellValue::Null;
         } else {

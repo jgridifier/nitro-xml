@@ -19,7 +19,7 @@ use crate::model::{ActiveWorksheet, DumpCellValue};
 use crate::table::Table;
 
 use super::charts::{unique_part, SheetPlanCharts};
-use super::xml_out::{attr_bool, attr_str, escape_attr, relative_target, XML_HEADER};
+use super::xml_out::{attr_bool, attr_str, escape_attr, escape_text, relative_target, XML_HEADER};
 use super::{internal_target, owned_rels, RelSet};
 
 const CT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
@@ -166,7 +166,7 @@ pub(super) fn plan(
     {
         let part = unique_part(taken, "xl/tables", "table");
         let rid = rels.add(rt::TABLE, relative_target(sheet_part, &part), false);
-        new_parts.push((part, table_xml_for(sheet, table)));
+        new_parts.push((part, table_xml_for(sheet, table)?));
         rids.push(rid);
     }
     Ok(TablePlan {
@@ -257,8 +257,8 @@ fn column_names(sheet: &ActiveWorksheet, table: &Table) -> Vec<String> {
         .collect()
 }
 
-fn table_xml_for(sheet: &ActiveWorksheet, table: &Table) -> String {
-    table_xml(table, &column_names(sheet, table))
+fn table_xml_for(sheet: &ActiveWorksheet, table: &Table) -> Result<String, String> {
+    table_xml(sheet, table, &column_names(sheet, table))
 }
 
 /// The `<autoFilter>` of a table: its range, filter criteria and last sort. Empty when the table shows no buttons.
@@ -356,75 +356,344 @@ fn drop_table_sort_state(xml: &str) -> Result<String, String> {
     Ok(xml.to_owned())
 }
 
-/// `xml` with the `<table ref>` set to `range`: Remove Duplicates shortens a table read from the file.
-fn with_table_ref(xml: &str, range: &str) -> Result<String, String> {
-    let (start, _) =
-        element_span(xml, "table", 0)?.ok_or("the table part has no <table> element")?;
-    let end = xml[start..]
-        .find('>')
-        .map(|i| start + i)
-        .ok_or("the table part's <table> tag is not closed")?;
-    let at = xml[start..end]
-        .find(" ref=\"")
-        .map(|i| start + i + " ref=\"".len())
-        .ok_or("the table part's <table> has no ref")?;
-    let close = xml[at..]
-        .find('"')
-        .map(|i| at + i)
-        .ok_or("the table part's ref is not closed")?;
-    Ok(format!("{}{range}{}", &xml[..at], &xml[close..]))
+/// `tag` (an element's text, opening tag first) with the attribute `name` of its opening tag set to `value`, or
+/// without it for `None`.
+fn with_attr(tag: &str, name: &str, value: Option<&str>) -> Result<String, String> {
+    let bytes = tag.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut end = None;
+    let mut found: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match (quote, bytes[i]) {
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'>') => {
+                end = Some(if bytes[i - 1] == b'/' { i - 1 } else { i });
+                break;
+            }
+            (None, b'"' | b'\'') => quote = Some(bytes[i]),
+            (None, b' ' | b'\t' | b'\r' | b'\n') if found.is_none() => {
+                let rest = &tag[i + 1..];
+                let open = rest
+                    .strip_prefix(name)
+                    .and_then(|r| r.strip_prefix('='))
+                    .and_then(|r| r.chars().next().filter(|q| matches!(q, '"' | '\'')));
+                if let Some(q) = open {
+                    let from = i + 1 + name.len() + 2;
+                    let close = tag[from..]
+                        .find(q)
+                        .ok_or_else(|| format!("the attribute {name} is not closed"))?;
+                    found = Some((i, from + close + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let end = end.ok_or("an opening tag of the table part is not closed")?;
+    let text = value.map_or(String::new(), |v| format!(" {name}=\"{}\"", escape_attr(v)));
+    Ok(match found {
+        Some((from, to)) => format!("{}{text}{}", &tag[..from], &tag[to..]),
+        None => format!("{}{text}{}", tag[..end].trim_end(), &tag[end..]),
+    })
 }
 
-/// The parts of tables read from the file whose filter or style was changed this session, with their new
-/// text: the source part with its `<autoFilter>` and `<tableStyleInfo>` replaced and nothing else touched.
+fn attr_of(tag: &str, name: &str) -> Option<String> {
+    let doc = nitro_xml_opc::xml::parse_xml_str(tag).ok()?;
+    crate::xml_util::att(Some(&*doc), name).map(str::to_owned)
+}
+
+/// The number SUBTOTAL uses for each function a totals row offers, and the name the part gives it.
+const TOTALS: &[(u32, &str)] = &[
+    (101, "average"),
+    (102, "countNums"),
+    (103, "count"),
+    (104, "max"),
+    (105, "min"),
+    (107, "stdDev"),
+    (109, "sum"),
+    (110, "var"),
+];
+
+/// What a totals cell means to its column in the part.
+#[derive(Debug, PartialEq)]
+enum TotalsCell {
+    Empty,
+    Label(String),
+    Function(&'static str),
+    Formula(String),
+}
+
+fn totals_cell(sheet: &ActiveWorksheet, table: &Table, i: usize) -> TotalsCell {
+    let Some(cell) = sheet
+        .find_cell_pos(table.range.end.row, table.range.start.col + i as u32)
+        .map(|p| &sheet.cells[p])
+    else {
+        return TotalsCell::Empty;
+    };
+    if let Some(formula) = &cell.formula {
+        let column = crate::edit::table_refs::structured_text(
+            &table.display_name,
+            &crate::formula::StructuredRef {
+                table: None,
+                specials: Vec::new(),
+                column: table.columns.get(i).cloned(),
+                column2: None,
+            },
+        );
+        let known = TOTALS
+            .iter()
+            .find(|(n, _)| formula.eq_ignore_ascii_case(&format!("SUBTOTAL({n},{column})")));
+        return match known {
+            Some((_, name)) => TotalsCell::Function(name),
+            None => TotalsCell::Formula(formula.clone()),
+        };
+    }
+    match &cell.value {
+        DumpCellValue::Null => TotalsCell::Empty,
+        DumpCellValue::String(s) => TotalsCell::Label(s.to_string()),
+        // A value typed over a total: the part can only say so as a formula.
+        DumpCellValue::Number(n) => TotalsCell::Formula(n.to_string()),
+        DumpCellValue::NumberRaw(n) => TotalsCell::Formula(n.to_string()),
+        DumpCellValue::Bool(b) => TotalsCell::Formula(b.to_string().to_uppercase()),
+        _ => TotalsCell::Empty,
+    }
+}
+
+/// The formula every data cell of column `i` holds, word for word: the part names it, so Excel gives it to new rows.
+fn calculated_formula(sheet: &ActiveWorksheet, table: &Table, i: usize) -> Option<String> {
+    let col = table.range.start.col + i as u32;
+    let at = |row: u32| {
+        sheet
+            .find_cell_pos(row, col)
+            .and_then(|p| sheet.cells[p].formula.as_deref())
+    };
+    let (first, last) = (table.first_data_row(), table.last_data_row());
+    let formula = at(first)?;
+    (first..=last)
+        .all(|row| at(row) == Some(formula))
+        .then(|| formula.to_owned())
+}
+
+/// The `<tableColumn>` of column `i`: the source part's own element (with whatever else it says about the column), with
+/// the name and the totals as they are now, or a new one.
+fn column_xml(
+    sheet: &ActiveWorksheet,
+    table: &Table,
+    i: usize,
+    name: &str,
+    source: Option<&str>,
+) -> Result<String, String> {
+    let id = table.column_ids.get(i).copied().unwrap_or(i as u32 + 1);
+    let (mut xml, new) = match source {
+        Some(xml) => (xml.to_owned(), false),
+        None => (format!("<tableColumn id=\"{id}\"/>"), true),
+    };
+    // Excel writes a line break in a name this way.
+    let name = name.replace("\r\n", "\n").replace('\n', "_x000a_");
+    if attr_of(&xml, "name").map(|n| n.replace('\n', "_x000a_")) != Some(name.clone()) {
+        xml = with_attr(&xml, "name", Some(&name))?;
+    }
+    if new {
+        if let Some(formula) = calculated_formula(sheet, table, i) {
+            let tag = xml.trim_end_matches("/>").to_owned();
+            xml = format!(
+                "{tag}><calculatedColumnFormula>{}</calculatedColumnFormula></tableColumn>",
+                escape_text(&formula)
+            );
+        }
+    }
+    if !table.totals_row {
+        return Ok(xml);
+    }
+    let told = match (
+        attr_of(&xml, "totalsRowFunction").as_deref(),
+        attr_of(&xml, "totalsRowLabel"),
+    ) {
+        (None | Some("none"), None) => TotalsCell::Empty,
+        (None | Some("none"), Some(label)) => TotalsCell::Label(label),
+        (Some("custom"), _) => {
+            let formula = element_span(&xml, "totalsRowFormula", 0)?.map(|(from, to)| {
+                let inner = &xml[from..to];
+                let open = inner.find('>').map_or(0, |at| at + 1);
+                let close = inner.rfind("</").unwrap_or(inner.len());
+                crate::edit::chart_refs::xml_unescape(&inner[open..close.max(open)])
+                    .unwrap_or_default()
+            });
+            TotalsCell::Formula(formula.unwrap_or_default())
+        }
+        (Some(f), _) => TOTALS
+            .iter()
+            .find(|(_, name)| *name == f)
+            .map_or(TotalsCell::Empty, |(_, name)| TotalsCell::Function(name)),
+    };
+    let now = totals_cell(sheet, table, i);
+    if now == told {
+        return Ok(xml);
+    }
+    if let Some((from, to)) = element_span(&xml, "totalsRowFormula", 0)? {
+        xml = format!("{}{}", &xml[..from], &xml[to..]);
+    }
+    let (label, function) = match &now {
+        TotalsCell::Empty => (None, None),
+        TotalsCell::Label(text) => (Some(text.as_str()), None),
+        TotalsCell::Function(name) => (None, Some(*name)),
+        TotalsCell::Formula(_) => (None, Some("custom")),
+    };
+    xml = with_attr(&xml, "totalsRowLabel", label)?;
+    xml = with_attr(&xml, "totalsRowFunction", function)?;
+    if let TotalsCell::Formula(formula) = &now {
+        let child = format!(
+            "<totalsRowFormula>{}</totalsRowFormula>",
+            escape_text(formula)
+        );
+        // CT_TableColumn: calculatedColumnFormula, totalsRowFormula, then the rest.
+        xml = if xml.ends_with("/>") {
+            format!("{}>{child}</tableColumn>", xml.trim_end_matches("/>"))
+        } else {
+            let at = match element_span(&xml, "calculatedColumnFormula", 0)? {
+                Some((_, to)) => to,
+                None => xml.find('>').map_or(xml.len(), |i| i + 1),
+            };
+            format!("{}{child}{}", &xml[..at], &xml[at..])
+        };
+    }
+    Ok(xml)
+}
+
+/// The `<tableColumns>` of `table`, keeping the elements `source` (the part as it was) has for its columns.
+fn columns_xml(
+    sheet: &ActiveWorksheet,
+    table: &Table,
+    names: &[String],
+    source: Option<&str>,
+) -> Result<String, String> {
+    let mut known: HashMap<u32, String> = HashMap::new();
+    if let Some((from, to)) = source.map_or(Ok(None), |xml| element_span(xml, "tableColumns", 0))? {
+        let list = &source.unwrap_or_default()[from..to];
+        let mut at = 0;
+        while let Some((start, end)) = element_span(list, "tableColumn", at)? {
+            let element = &list[start..end];
+            if let Some(id) = attr_of(element, "id").and_then(|id| id.parse().ok()) {
+                known.entry(id).or_insert_with(|| element.to_owned());
+            }
+            at = end;
+        }
+    }
+    let mut out = String::new();
+    for (i, name) in names.iter().enumerate() {
+        let own = table.column_ids.get(i).and_then(|id| known.get(id));
+        out.push_str(&column_xml(sheet, table, i, name, own.map(String::as_str))?);
+    }
+    Ok(format!(
+        "<tableColumns count=\"{}\">{out}</tableColumns>",
+        names.len()
+    ))
+}
+
+/// The parts of tables read from the file that were changed this session, with their new text: the source part with its
+/// range, names, columns, `<autoFilter>` and `<tableStyleInfo>` as they are now and nothing else touched.
 pub(super) fn edited_parts(
     package: &mut Package<'_>,
     host: &XlsxHost,
 ) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
-    for table in host.sheets.iter().flat_map(|s| &s.tables) {
-        let (Some(part), true, false) = (&table.part_name, table.part_edited, table.removed) else {
-            continue;
-        };
-        let source = package
-            .text(part)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("table part {part} is missing from the package"))?
-            .to_owned();
-        let mut xml = source;
-        if table.auto_filter && table.header_row {
-            let filter = filter_xml(table);
-            // The sort now lives inside <autoFilter>; a sibling <sortState> would contradict it.
-            if filter.contains("<sortState") {
-                xml = drop_table_sort_state(&xml).map_err(|e| format!("{part}: {e}"))?;
-            }
-            xml =
-                replace_element(&xml, "autoFilter", &filter).map_err(|e| format!("{part}: {e}"))?;
+    for sheet in &host.sheets {
+        for table in &sheet.tables {
+            let (Some(part), true, false) = (&table.part_name, table.part_edited, table.removed)
+            else {
+                continue;
+            };
+            let source = package
+                .text(part)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("table part {part} is missing from the package"))?
+                .to_owned();
+            let xml = edited_part(sheet, table, source).map_err(|e| format!("{part}: {e}"))?;
+            out.push((part.clone(), xml));
         }
-        xml = replace_element(&xml, "tableStyleInfo", &style_info_xml(table))
-            .map_err(|e| format!("{part}: {e}"))?;
-        xml = with_table_ref(&xml, &format_range(&table.range))
-            .map_err(|e| format!("{part}: {e}"))?;
-        out.push((part.clone(), xml));
     }
     Ok(out)
 }
 
+fn edited_part(sheet: &ActiveWorksheet, table: &Table, source: String) -> Result<String, String> {
+    let mut xml = source;
+    let filter = filter_xml(table);
+    let has_filter = element_span(&xml, "autoFilter", 0)?;
+    match (filter.is_empty(), has_filter) {
+        (false, Some(_)) => {
+            // The sort now lives inside <autoFilter>; a sibling <sortState> would contradict it.
+            if filter.contains("<sortState") {
+                xml = drop_table_sort_state(&xml)?;
+            }
+            xml = replace_element(&xml, "autoFilter", &filter)?;
+        }
+        (false, None) => {
+            // CT_Table: the filter comes first.
+            let (start, _) =
+                element_span(&xml, "table", 0)?.ok_or("the table part has no <table> element")?;
+            let at = open_tag_end(&xml, start)?;
+            xml = format!("{}{filter}{}", &xml[..at], &xml[at..]);
+        }
+        (true, Some((from, to))) => xml = format!("{}{}", &xml[..from], &xml[to..]),
+        (true, None) => {}
+    }
+    xml = replace_element(&xml, "tableStyleInfo", &style_info_xml(table))?;
+    let names = column_names(sheet, table);
+    let columns = columns_xml(sheet, table, &names, Some(&xml))?;
+    xml = replace_element(&xml, "tableColumns", &columns)?;
+
+    let (start, _) =
+        element_span(&xml, "table", 0)?.ok_or("the table part has no <table> element")?;
+    let end = open_tag_end(&xml, start)?;
+    let mut tag = xml[start..end].to_owned();
+    for (name, value) in [
+        ("name", table.name.as_str()),
+        ("displayName", table.display_name.as_str()),
+    ] {
+        if attr_of_open(&tag, name).as_deref() != Some(value) {
+            tag = with_attr(&tag, name, Some(value))?;
+        }
+    }
+    tag = with_attr(&tag, "ref", Some(&format_range(&table.range)))?;
+    let had_totals = attr_of_open(&tag, "totalsRowCount").is_some_and(|n| n != "0");
+    if had_totals != table.totals_row {
+        tag = with_attr(&tag, "totalsRowCount", table.totals_row.then_some("1"))?;
+        tag = with_attr(&tag, "totalsRowShown", (!table.totals_row).then_some("0"))?;
+    }
+    Ok(format!("{}{tag}{}", &xml[..start], &xml[end..]))
+}
+
+/// The end of the opening tag that starts at `start`.
+fn open_tag_end(xml: &str, start: usize) -> Result<usize, String> {
+    let mut quote: Option<u8> = None;
+    for (i, b) in xml.bytes().enumerate().skip(start) {
+        match (quote, b) {
+            (Some(q), b) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'>') => return Ok(i + 1),
+            _ => {}
+        }
+    }
+    Err("an opening tag of the table part is not closed".into())
+}
+
+/// An attribute of an opening tag on its own (its element is not closed).
+fn attr_of_open(tag: &str, name: &str) -> Option<String> {
+    let closed = match tag.strip_suffix("/>") {
+        Some(_) => tag.to_owned(),
+        None => format!("{}/>", tag.strip_suffix('>')?),
+    };
+    attr_of(&closed, name)
+}
+
 /// The table part for `table`, with `names` as its column names.
-pub fn table_xml(table: &Table, names: &[String]) -> String {
+fn table_xml(sheet: &ActiveWorksheet, table: &Table, names: &[String]) -> Result<String, String> {
     let range = format_range(&table.range);
     let filter = filter_xml(table);
-    let columns: String = names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            format!(
-                "<tableColumn id=\"{}\" name=\"{}\"/>",
-                i + 1,
-                escape_attr(name)
-            )
-        })
-        .collect();
+    let columns = columns_xml(sheet, table, names, None)?;
     let style = style_info_xml(table);
     let head = format!(
         " id=\"{}\" name=\"{}\" displayName=\"{}\" ref=\"{}\"{}{}",
@@ -443,9 +712,8 @@ pub fn table_xml(table: &Table, names: &[String]) -> String {
             " totalsRowShown=\"0\""
         },
     );
-    format!(
-        "{XML_HEADER}<table xmlns=\"{}\"{head}>{filter}<tableColumns count=\"{}\">{columns}</tableColumns>{style}</table>",
-        ns::X,
-        names.len()
-    )
+    Ok(format!(
+        "{XML_HEADER}<table xmlns=\"{}\"{head}>{filter}{columns}{style}</table>",
+        ns::X
+    ))
 }

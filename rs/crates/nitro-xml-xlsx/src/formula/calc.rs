@@ -412,7 +412,7 @@ enum Halt {
     Deferred(u32),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct TableMeta {
     name: String,
     display: String,
@@ -1601,6 +1601,63 @@ impl CalcEngine {
         }
         self.replace_book(seed);
         self.carried = carried;
+    }
+
+    /// Take the sheets' tables as they are now, and drop from the graph every formula that can read them otherwise than
+    /// before. Returns those formulas' cells, for [`Self::recalculate_from`] to read again. A formula whose every table
+    /// reference is to its own row (`Sales[[#This Row],[Price]]`) keeps its place when the tables only grew.
+    pub(crate) fn set_tables(&mut self, tables: Vec<Vec<CalcTableSeed>>) -> Vec<CellPos> {
+        let mut changed = false;
+        let mut only_grew = true;
+        let mut names: Vec<String> = Vec::new();
+        for (grid, seeds) in self.sheets.iter_mut().zip(tables) {
+            let next: Vec<TableMeta> = seeds.into_iter().map(TableMeta::from).collect();
+            if next == grid.tables {
+                continue;
+            }
+            changed = true;
+            names.extend(
+                next.iter()
+                    .chain(&grid.tables)
+                    .flat_map(|t| [t.name.clone(), t.display.clone()]),
+            );
+            only_grew &= next.len() == grid.tables.len()
+                && next.iter().zip(&grid.tables).all(|(new, old)| {
+                    new.name == old.name
+                        && new.display == old.display
+                        && new.header == old.header
+                        && new.totals == old.totals
+                        && new.range.start == old.range.start
+                        && new.range.end.row >= old.range.end.row
+                        && new.range.end.col >= old.range.end.col
+                        && new.columns.starts_with(&old.columns)
+                });
+            grid.tables = next;
+        }
+        if !changed {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (sheet, grid) in self.sheets.iter().enumerate() {
+            for (row, col, cell) in grid.iter() {
+                if cell
+                    .formula()
+                    .is_some_and(|f| names_a_table(f, only_grew, &names))
+                {
+                    out.push(CellPos {
+                        sheet: sheet as u32,
+                        row,
+                        col,
+                    });
+                }
+            }
+        }
+        for at in &out {
+            if let Some(id) = self.by_cell.get(&(at.sheet, at.row, at.col)).copied() {
+                self.remove_node(id);
+            }
+        }
+        out
     }
 
     /// Copy one edited cell into the grid before [`Self::recalculate_from`].
@@ -4968,6 +5025,51 @@ fn parse_table_xml(xml: &str) -> Option<TableMeta> {
 
 /// Whether a stored formula calls `NOW()` or `TODAY()`: its cached value is the time the file was saved,
 /// so opening the workbook must calculate it again (Excel recalculates volatile formulas on open).
+/// Whether `formula` names a table: by a structured reference, or by one of `names` alone (`ROWS(Sales)`). With
+/// `own_row_apart` a formula whose structured references are all to its own row does not count.
+fn names_a_table(formula: &str, own_row_apart: bool, names: &[String]) -> bool {
+    let text = formula.as_bytes();
+    let (mut depth, mut refs, mut own) = (0_i32, 0_u32, 0_u32);
+    let mut quoted = false;
+    let mut i = 0;
+    while i < text.len() {
+        match text[i] {
+            b'"' if depth == 0 => quoted = !quoted,
+            _ if quoted => {}
+            b'\'' if depth > 0 => i += 1,
+            b'[' => {
+                if depth == 0 {
+                    refs += 1;
+                    let rest = &text[i + 1..];
+                    let row = b"[#this row]";
+                    if rest.first() == Some(&b'@')
+                        || rest.len() >= row.len() && rest[..row.len()].eq_ignore_ascii_case(row)
+                    {
+                        own += 1;
+                    }
+                }
+                depth += 1;
+            }
+            b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    if refs > 0 {
+        return !own_row_apart || own < refs;
+    }
+    let part = |b: Option<&u8>| b.is_some_and(|b| is_name_byte(*b) || *b >= 0x80);
+    names.iter().any(|name| {
+        let name = name.as_bytes();
+        !name.is_empty()
+            && text.windows(name.len()).enumerate().any(|(at, word)| {
+                word.eq_ignore_ascii_case(name)
+                    && !part(at.checked_sub(1).and_then(|i| text.get(i)))
+                    && !part(text.get(at + name.len()))
+            })
+    })
+}
+
 pub(crate) fn formula_reads_clock(formula: &str) -> bool {
     let bytes = formula.as_bytes();
     let mut from = 0;

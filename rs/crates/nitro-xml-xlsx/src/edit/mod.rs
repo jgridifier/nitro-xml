@@ -43,6 +43,8 @@ pub mod structure;
 pub mod style_check;
 pub mod style_patch;
 pub mod table_filter;
+pub mod table_live;
+pub mod table_refs;
 pub mod tables;
 pub mod wrap_metrics;
 
@@ -311,6 +313,11 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         }),
         calculated_before: step.change.calculated_before,
         values_unchanged: step.change.values_unchanged,
+        tables: step
+            .change
+            .parts
+            .iter()
+            .any(|part| part == crate::edit::host::TABLES_PART),
         layout_only: step.change.ranges.is_empty()
             && !step.change.parts.is_empty()
             && step.change.parts.iter().all(|part| {

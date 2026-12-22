@@ -9,7 +9,7 @@
 //! 5. Selection is not stored on xlsx steps.
 //! 6. Failed `run`/`batch` rolls back and records nothing.
 
-use crate::edit::change_set::ChangeSet;
+use crate::edit::change_set::{ChangeSet, EditScope};
 use crate::edit::error::EditError;
 use crate::edit::transaction::{EditHost, HostSnapshot};
 
@@ -141,6 +141,31 @@ impl EditHistory {
         if let Some(step) = self.done.last_mut() {
             step.entries.push(entry);
         }
+    }
+
+    /// [`Self::extend_last`] for an edit that also changed cells or parts the step did not name (a table column renamed
+    /// by its header cell): the step's change covers `scopes` too.
+    pub fn extend_last_change(&mut self, entry: HistoryEntry, scopes: &[EditScope]) {
+        let Some(step) = self.done.last_mut() else {
+            return;
+        };
+        let own = step.change.sheet;
+        for scope in scopes {
+            match scope {
+                EditScope::Cells { sheet, ranges } if Some(*sheet) == own => {
+                    step.change.ranges.extend(ranges.iter().cloned());
+                }
+                EditScope::Parts { sheet, parts } if Some(*sheet) == own => {
+                    step.change.parts.extend(parts.iter().cloned());
+                }
+                EditScope::Workbook => {
+                    step.change.structural = true;
+                    step.structural = true;
+                }
+                _ => {}
+            }
+        }
+        step.entries.push(entry);
     }
 
     /// Alias used by replay reports (`committed.len()`).

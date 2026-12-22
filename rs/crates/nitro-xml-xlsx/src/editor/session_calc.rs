@@ -62,6 +62,8 @@ pub struct EditorStep {
     /// The step changed only sizes and hidden rows or columns: no formula and no cell, so the graph stands and
     /// only formulas that read a row shown or hidden are recalculated.
     pub layout_only: bool,
+    /// The step changed a sheet's tables (a range, a name, a column): the formulas that name one are read again.
+    pub tables: bool,
     /// Every formula value was current when the step began (see `ChangeSet::calculated_before`).
     pub calculated_before: bool,
 }
@@ -449,6 +451,12 @@ impl SessionCalculator {
                 _ => {}
             }
         }
+        if step.tables && !step.structural && !self.stale_graph {
+            match touched_cells(step) {
+                Some(cells) if !is_manual(host) => return self.tables_changed(host, cells),
+                _ => self.stale_graph = true,
+            }
+        }
         let structural = step.structural;
         let hint = if structural {
             hint_for(step, mode)
@@ -613,6 +621,14 @@ impl SessionCalculator {
         self.warming = None;
         self.reload(host);
         self.engine.invalidate();
+    }
+
+    /// Recalculates after a step that changed `cells` and a sheet's tables: the formulas that name a table are read
+    /// again with the tables as they are now, and everything else keeps its place in the graph.
+    fn tables_changed(&mut self, host: &mut XlsxHost, mut cells: Vec<CellPos>) {
+        let tables = host.sheets.iter().map(table_seeds).collect();
+        cells.extend(self.engine.set_tables(tables));
+        self.incremental(host, &cells);
     }
 
     fn incremental(&mut self, host: &mut XlsxHost, cells: &[CellPos]) {
@@ -896,6 +912,20 @@ fn filtered_rows_of(host: &XlsxHost, index: usize) -> std::collections::BTreeSet
     )
 }
 
+/// The sheet's tables as the engine resolves structured references with them.
+fn table_seeds(sheet: &crate::model::ActiveWorksheet) -> Vec<CalcTableSeed> {
+    crate::table::live_tables(sheet)
+        .map(|t| CalcTableSeed {
+            name: t.name.clone(),
+            display_name: t.display_name.clone(),
+            range: t.range.clone(),
+            header_row: t.header_row,
+            totals_row: t.totals_row,
+            columns: t.columns.clone(),
+        })
+        .collect()
+}
+
 /// Everything of the workbook the engine needs apart from its cells, which
 /// [`SessionCalculator::warm_step`] copies in slices.
 fn book_meta(host: &XlsxHost) -> CalcBookSeed {
@@ -922,19 +952,7 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
                     .map(|(row, _)| *row)
                     .collect(),
                 filtered_rows: filtered_rows_of(host, index).into_iter().collect(),
-                tables: sheet
-                    .tables
-                    .iter()
-                    .filter(|t| !t.removed)
-                    .map(|t| CalcTableSeed {
-                        name: t.name.clone(),
-                        display_name: t.display_name.clone(),
-                        range: t.range.clone(),
-                        header_row: t.header_row,
-                        totals_row: t.totals_row,
-                        columns: t.columns.clone(),
-                    })
-                    .collect(),
+                tables: table_seeds(sheet),
                 data_tables: sheet.data_tables.clone(),
                 cells: Vec::new(),
             })
@@ -1167,6 +1185,7 @@ mod tests {
                 hint: None,
                 values_unchanged: false,
                 layout_only: false,
+                tables: false,
                 calculated_before: false,
             },
             StepMode::Apply,

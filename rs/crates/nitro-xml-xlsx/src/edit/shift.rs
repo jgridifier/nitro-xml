@@ -9,7 +9,7 @@
 //! hyperlinks, comments, and data-validation ranges. Defined names and every
 //! sheet's cell formulas are rewritten with the #71 reference model.
 //!
-//! Charts follow the shift ([`super::chart_refs`]). TODO(#76): tables, other drawings, auto-filter, and print area are not
+//! Charts follow the shift ([`super::chart_refs`]). Tables move, grow and shrink with it ([`super::table_live`]). TODO(#76): other drawings and print area are not
 //! shifted (not on [`ActiveWorksheet`]). Conditional-format and other carried
 //! `sqref` markup is rewritten on save from [`XlsxHost::axis_shifts`].
 
@@ -610,7 +610,7 @@ fn assert_insert_fits(sheet: &ActiveWorksheet, shift: &AxisShift) -> Result<(), 
     {
         return Err(pushed_off());
     }
-    // TODO(#76): drawings, tables, conditional formats, auto-filter, print area.
+    // TODO(#76): drawings, conditional formats, auto-filter, print area.
     if shift.axis == Axis::Row {
         if sheet
             .row_info
@@ -1005,6 +1005,8 @@ fn apply_axis_shift(
         shift.at,
         None,
     )?;
+    let tables =
+        super::table_live::plan_shift(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
     // Charts follow the rows and columns too; every chart that cannot refuses before anything changes.
     let charts = if flags.rewrite_formulas {
         Some(super::chart_refs::plan_shift(
@@ -1035,6 +1037,7 @@ fn apply_axis_shift(
             inherit_formats(sheet, shift.axis, shift.at, shift.count as u32);
         }
     }
+    tables.apply(host, sheet_index)?;
     if let Some(charts) = charts {
         charts.apply(host);
     }

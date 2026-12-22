@@ -163,7 +163,12 @@ fn normalized(r: CellRange) -> CellRange {
     }
 }
 
-fn cell_text(host: &XlsxHost, sheet: &crate::model::ActiveWorksheet, row: u32, col: u32) -> String {
+pub(super) fn cell_text(
+    host: &XlsxHost,
+    sheet: &crate::model::ActiveWorksheet,
+    row: u32,
+    col: u32,
+) -> String {
     sheet
         .find_cell_pos(row, col)
         .map(|i| &sheet.cells[i])
@@ -388,6 +393,7 @@ pub fn create_table(
         range,
         header_row: true,
         totals_row: false,
+        column_ids: (1..=names.len() as u32).collect(),
         columns: names,
         style_name: Some(style.to_owned()),
         show_row_stripes: true,

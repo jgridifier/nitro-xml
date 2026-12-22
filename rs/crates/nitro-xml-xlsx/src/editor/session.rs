@@ -115,6 +115,8 @@ pub struct EditorSession {
     last_repeat: Option<String>,
     /// What the last undo or redo put back, when the viewer can re-read just that (see [`Self::restored_scope`]).
     restored: Option<RestoredScope>,
+    /// See [`Self::take_followed`].
+    followed: bool,
 }
 
 /// Command id of Excel's Repeat (F4 outside editing; inside a formula F4 cycles a reference instead).
@@ -234,6 +236,7 @@ impl EditorSession {
             last_paint: None,
             last_repeat: None,
             restored: None,
+            followed: false,
         }
     }
 
@@ -1449,11 +1452,156 @@ impl EditorSession {
         }
         // Chart caches follow the cells, including values the calculator just recomputed.
         self.session.host.refresh_charts();
-        Ok(())
+        self.tables_follow(id, &args)
     }
 }
 
 impl EditorSession {
+    /// What an entry means for the tables of its sheet, as in Excel: a changed header cell renames the column (in the
+    /// entry's own undo step); an entry right under or beside a table joins it, and a formula alone in a table column
+    /// fills the column (each its own undo step, so one Undo keeps the entry and takes only that back).
+    fn tables_follow(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
+        use crate::edit::table_live;
+        let Some(sheet) = args
+            .get("sheet")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32)
+            .filter(|n| {
+                self.session
+                    .host
+                    .sheet(*n)
+                    .is_ok_and(|s| crate::table::live_tables(s).next().is_some())
+            })
+        else {
+            return Ok(());
+        };
+        let ranges: Vec<CellRange> = match self.session.history.done().last() {
+            Some(step) if step.change.kind == ChangeKind::Cells => step
+                .change
+                .ranges
+                .iter()
+                .filter_map(|r| crate::edit::host::parse_edit_scope_range(r))
+                .collect(),
+            _ => return Ok(()),
+        };
+        let on_header = |t: &crate::table::Table| {
+            t.header_row
+                && ranges.iter().any(|r| {
+                    (r.start.row..=r.end.row).contains(&t.range.start.row)
+                        && r.start.col <= t.range.end.col
+                        && r.end.col >= t.range.start.col
+                })
+        };
+        let header = self
+            .session
+            .host
+            .sheet(sheet)
+            .is_ok_and(|s| crate::table::live_tables(s).any(on_header));
+        if let Some(plan) = header
+            .then(|| table_live::plan_headers(&self.session.host, sheet))
+            .flatten()
+        {
+            self.rename_headers(plan)?;
+        }
+        let typed = args.get("typed").and_then(Value::as_bool) == Some(true);
+        let entered = match id {
+            "setCellInput" => typed,
+            "setCellBlock" | "pasteCells" => true,
+            _ => false,
+        };
+        let [entry] = ranges.as_slice() else {
+            return Ok(());
+        };
+        if !entered {
+            return Ok(());
+        }
+        if let Some(growth) = table_live::growth_for(&self.session.host, sheet, entry) {
+            self.run_after_entry("growTable", growth.scopes(), |host| {
+                table_live::grow(host, &growth)
+            })?;
+        }
+        let (row, col) = (entry.start.row, entry.start.col);
+        if typed && entry.start == entry.end {
+            if let Some(area) = table_live::column_fill_at(&self.session.host, sheet, row, col) {
+                let scopes = vec![EditScope::Cells {
+                    sheet,
+                    ranges: vec![format_range(&area)],
+                }];
+                self.run_after_entry("fillTableColumn", scopes, |host| {
+                    table_live::fill_column(host, sheet, &area, row)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rename table columns after their header cells, inside the undo step of the entry that changed them.
+    fn rename_headers(
+        &mut self,
+        plan: crate::edit::table_live::HeaderSync,
+    ) -> Result<(), EditError> {
+        self.flush_deferred();
+        let scopes = plan.scopes();
+        let host = &mut self.session.host;
+        let before = host.capture(&scopes)?;
+        plan.apply(host)?;
+        host.settle();
+        host.reset_stale_table();
+        let after = host.capture(&scopes)?;
+        self.session
+            .history
+            .extend_last_change(HistoryEntry { before, after }, &scopes);
+        self.calculate_last(false);
+        self.followed = true;
+        Ok(())
+    }
+
+    /// Run an edit an entry brought about as its own undo step.
+    fn run_after_entry(
+        &mut self,
+        label: &str,
+        scopes: Vec<EditScope>,
+        mut edit: impl FnMut(&mut XlsxHost) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        self.flush_deferred();
+        let current = self
+            .calculator
+            .as_mut()
+            .is_some_and(|c| c.get_mut().expect("calculator lock").results_current());
+        self.session
+            .run(label, ChangeKind::Cells, scopes, |host| edit(host))?;
+        self.calculate_last(current);
+        self.followed = true;
+        Ok(())
+    }
+
+    /// Recalculate for the newest history step.
+    fn calculate_last(&mut self, current_before: bool) {
+        if current_before {
+            self.session.history.mark_last_calculated_before();
+        }
+        let step = self
+            .session
+            .history
+            .done()
+            .last()
+            .map(crate::edit::editor_step_from_history);
+        if let (Some(calc), Some(step)) = (&mut self.calculator, step) {
+            calc.get_mut().expect("calculator lock").after_step(
+                &mut self.session.host,
+                &step,
+                StepMode::Apply,
+            );
+        }
+        self.session.host.refresh_charts();
+    }
+
+    /// Whether an entry since the last call changed more than its own cells (a table grew, a column was filled or
+    /// renamed): a viewer holding copies of the cells reads them all again.
+    pub fn take_followed(&mut self) -> bool {
+        std::mem::take(&mut self.followed)
+    }
+
     /// Widens the column of a formula just typed whose result does not fit, inside the entry's own undo step.
     fn widen_for_result(&mut self, sizing: Option<&autosize::AutoSize>) -> Result<(), EditError> {
         let host = &mut self.session.host;

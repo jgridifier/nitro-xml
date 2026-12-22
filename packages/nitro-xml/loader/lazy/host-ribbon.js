@@ -125,6 +125,7 @@ const CHROME_META = [
   { id: "data.validation",         label: "Data Validation...",              shortcut: null,            editing: true  },
   { id: "data.text-to-columns",    label: "Text to Columns...",              shortcut: null,            editing: true  },
   { id: "data.remove-duplicates",  label: "Remove Duplicates...",            shortcut: null,            editing: true  },
+  { id: "data.flash-fill",         label: "Flash Fill",                      shortcut: "Ctrl+E",        editing: true  },
   { id: "data.subtotal",           label: "Subtotal...",                     shortcut: null,            editing: true  },
   { id: "data.goal-seek",          label: "Goal Seek...",                    shortcut: null,            editing: true  },
   { id: "data.data-table",         label: "Data Table...",                   shortcut: null,            editing: true  },

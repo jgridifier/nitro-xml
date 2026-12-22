@@ -657,6 +657,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "data.clear-outline" => {
             return outline_clear(target);
         }
+        "data.flash-fill" => {
+            return op(
+                "flashFill",
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col }),
+                false,
+                "Flash Fill",
+            );
+        }
         "data.text-to-columns"
         | "data.remove-duplicates"
         | "data.subtotal"

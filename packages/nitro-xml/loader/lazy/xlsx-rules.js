@@ -21,6 +21,18 @@ export function attach(el) {
       await import("./xlsx-data-tools.js").then((m) => m.open(el, arg)).catch(fail);
       return {};
     }
+    if (op === "cmd" && arg === "file.new") {
+      await import("./blank-xlsx.js").then((m) => m.open(el)).catch(fail);
+      return {};
+    }
+    // The engine finds the pattern; "no pattern" is an answer for the person, not an error for the host.
+    if (op === "cmd" && arg === "data.flash-fill") {
+      if (el._nxGridSel) await el._nxGridSel.settled();
+      const r = await inner(op, arg);
+      // A protected sheet or a PivotTable in the way is told by `xlsx-pivot.js`, as for any command.
+      if (r && r.pe && !/^(pivot_|sheet_protected$)/.test(r.pe.code)) await import("./xlsx-names.js").then((m) => m.alertBox(el, "Flash Fill", r.pe.message)).catch(fail);
+      return r;
+    }
     if (op === "cmd" && arg.startsWith("insert.sparkline-")) {
       await import("./xlsx-sparklines.js").then((m) => m.open(el, arg.slice("insert.sparkline-".length))).catch(fail);
       return {};

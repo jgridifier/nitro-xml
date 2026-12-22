@@ -307,6 +307,43 @@ pub fn last_used_cell(sheet: &ActiveWorksheet) -> CellAddress {
     used_range(sheet).map_or(CellAddress { row: 0, col: 0 }, |r| r.end)
 }
 
+/// Grow a box from `at` while a filled cell touches it, corners included. `row_has(row, from, to)` and
+/// `col_has(col, from, to)` say whether a line has a filled cell in that span. Each side is followed to its end before the
+/// other direction is looked at, so a long list reads its empty neighbour column once, not once for every row.
+pub(crate) fn grow_region(
+    at: CellAddress,
+    row_has: impl Fn(u32, u32, u32) -> bool,
+    col_has: impl Fn(u32, u32, u32) -> bool,
+) -> CellRange {
+    let mut r = cell_range(at);
+    loop {
+        let before = r.clone();
+        let (left, right) = (
+            r.start.col.saturating_sub(1),
+            r.end.col.saturating_add(1).min(MAX_COL),
+        );
+        while r.start.row > 0 && row_has(r.start.row - 1, left, right) {
+            r.start.row -= 1;
+        }
+        while r.end.row < MAX_ROW && row_has(r.end.row + 1, left, right) {
+            r.end.row += 1;
+        }
+        let (top, bottom) = (
+            r.start.row.saturating_sub(1),
+            r.end.row.saturating_add(1).min(MAX_ROW),
+        );
+        while r.start.col > 0 && col_has(r.start.col - 1, top, bottom) {
+            r.start.col -= 1;
+        }
+        while r.end.col < MAX_COL && col_has(r.end.col + 1, top, bottom) {
+            r.end.col += 1;
+        }
+        if r == before {
+            return r;
+        }
+    }
+}
+
 /// Current region around `at`: the smallest rectangle of non-empty displayed text.
 pub fn current_region(
     workbook: &WorkbookSlice,
@@ -319,40 +356,11 @@ pub fn current_region(
         .filter(|c| displayed_nonempty(workbook, c))
         .map(|c| (c.row, c.col))
         .collect();
-    let row_has = |row: u32, start_col: u32, end_col: u32| -> bool {
-        let c0 = start_col.saturating_sub(1);
-        let c1 = end_col.saturating_add(1).min(MAX_COL);
-        (c0..=c1).any(|c| filled.contains(&(row, c)))
-    };
-    let col_has = |col: u32, start_row: u32, end_row: u32| -> bool {
-        let r0 = start_row.saturating_sub(1);
-        let r1 = end_row.saturating_add(1).min(MAX_ROW);
-        (r0..=r1).any(|r| filled.contains(&(r, col)))
-    };
-    let mut r = cell_range(at);
-    loop {
-        let mut grew = false;
-        if r.start.row > 0 && row_has(r.start.row - 1, r.start.col, r.end.col) {
-            r.start.row -= 1;
-            grew = true;
-        }
-        if r.end.row < MAX_ROW && row_has(r.end.row + 1, r.start.col, r.end.col) {
-            r.end.row += 1;
-            grew = true;
-        }
-        if r.start.col > 0 && col_has(r.start.col - 1, r.start.row, r.end.row) {
-            r.start.col -= 1;
-            grew = true;
-        }
-        if r.end.col < MAX_COL && col_has(r.end.col + 1, r.start.row, r.end.row) {
-            r.end.col += 1;
-            grew = true;
-        }
-        if !grew {
-            break;
-        }
-    }
-    r
+    grow_region(
+        at,
+        |row, from, to| (from..=to).any(|c| filled.contains(&(row, c))),
+        |col, from, to| (from..=to).any(|r| filled.contains(&(r, col))),
+    )
 }
 
 /// Ctrl+A: the current region, or `None` when that region is one cell or already selected
@@ -406,6 +414,30 @@ pub fn col_selected(selection: &SheetSelection, col: u32) -> HeaderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_region_is_found_without_rereading_it_for_every_row() {
+        // Catches: Ctrl+A, Sort, Filter and Ctrl+T on a long list freezing, because each row it grew by read the empty
+        // columns beside the whole list again; and a box that misses a cell reached only past a corner.
+        let reads = std::cell::Cell::new(0u64);
+        let filled = |r: u32, c: u32| {
+            reads.set(reads.get() + 1);
+            (r < 5_000 && (1..=2).contains(&c)) || (r, c) == (5_000, 3) || (r, c) == (5_002, 1)
+        };
+        let region = grow_region(
+            CellAddress { row: 10, col: 2 },
+            |row, from, to| (from..=to).any(|c| filled(row, c)),
+            |col, from, to| (from..=to).any(|r| filled(r, col)),
+        );
+        assert_eq!(
+            (region.start, region.end),
+            (
+                CellAddress { row: 0, col: 1 },
+                CellAddress { row: 5_000, col: 3 }
+            )
+        );
+        assert!(reads.get() < 60_000, "{} reads", reads.get());
+    }
     use crate::model::SheetState;
     use crate::sheet_props::default_sheet_view;
     use std::collections::BTreeMap;

@@ -302,6 +302,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+E"],
+        label: "Flash Fill",
+        command: Some("data.flash-fill"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+T", "Mod+L"],
         label: "Create a table",
         command: Some("insert.table"),

@@ -19,6 +19,7 @@ pub mod fill;
 mod fill_pattern;
 mod fill_series;
 pub mod filter;
+pub mod flash_fill;
 pub mod format_cells;
 mod format_lines;
 pub use format_lines::is_whole_line_range;
@@ -64,6 +65,7 @@ pub use fill::{
     double_click_extent, fill_area, register_fill_commands, series_area, FillExtent, FillMode,
 };
 pub use filter::{autofilter_menu_json, register_filter_commands};
+pub use flash_fill::register_flash_fill_command;
 pub use host::XlsxHost;
 pub use hyperlink_edit::register_link_commands;
 pub use merge::register_merge_commands;

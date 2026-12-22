@@ -151,6 +151,7 @@ ${
         .map((n, i) => tabButton(n, i === 0))
         .join("")}</div><span class="grow"></span></div>
 <div class="fm" role="menu" hidden aria-label="File">
+  ${edit && o.format === "xlsx" ? `<button type="button" role="menuitem" data-f="new" data-testid="file-new">${svg("table")}New workbook<small>Start with an empty workbook</small></button>` : ""}
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
   <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
   ${edit ? `<button type="button" role="menuitem" data-f="save">${svg("save")}Save a copy<small>Download a copy to your device</small></button>` : ""}
@@ -896,7 +897,6 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
       // A sheet picked with the mouse is ready to type in.
-      else if (t.closest(".sheets")) back(e);
       // A sheet tab press leaves focus on <body> like any ribbon button: give it back so Ctrl+S, typing and arrows reach the sheet.
       else if (t.closest(".sheets")) back(e);
       return;
@@ -920,6 +920,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.dataset.f) {
       menu(false);
       if (t.dataset.f === "open") pick.click();
+      else if (t.dataset.f === "new") import("../blank-xlsx.js").then((m) => accept(m.blankFile())).catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "sample") o.onSample();
       else if (t.dataset.f === "save") act("cmd", "file.save").catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));

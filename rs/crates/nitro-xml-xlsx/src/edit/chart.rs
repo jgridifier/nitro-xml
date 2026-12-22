@@ -632,26 +632,11 @@ fn is_filled(sheet: &ActiveWorksheet, row: u32, col: u32) -> bool {
 /// One cell selected: grow to the block of connected non-empty cells (Excel's current region).
 /// The box grows while any cell on the ring around it is filled.
 pub fn current_region(sheet: &ActiveWorksheet, at: &CellAddress) -> CellRange {
-    let (mut r0, mut r1, mut c0, mut c1) = (at.row, at.row, at.col, at.col);
-    loop {
-        let (cl, cr) = (c0.saturating_sub(1), (c1 + 1).min(MAX_COL));
-        let (rt, rb) = (r0.saturating_sub(1), (r1 + 1).min(MAX_ROW));
-        let top = r0 > 0 && (cl..=cr).any(|c| is_filled(sheet, r0 - 1, c));
-        let bottom = r1 < MAX_ROW && (cl..=cr).any(|c| is_filled(sheet, r1 + 1, c));
-        let left = c0 > 0 && (rt..=rb).any(|r| is_filled(sheet, r, c0 - 1));
-        let right = c1 < MAX_COL && (rt..=rb).any(|r| is_filled(sheet, r, c1 + 1));
-        if !(top || bottom || left || right) {
-            break;
-        }
-        r0 -= u32::from(top);
-        r1 += u32::from(bottom);
-        c0 -= u32::from(left);
-        c1 += u32::from(right);
-    }
-    CellRange {
-        start: CellAddress { row: r0, col: c0 },
-        end: CellAddress { row: r1, col: c1 },
-    }
+    crate::render::grow_region(
+        *at,
+        |row, from, to| (from..=to).any(|c| is_filled(sheet, row, c)),
+        |col, from, to| (from..=to).any(|r| is_filled(sheet, r, col)),
+    )
 }
 
 /// How a range is laid out as series and categories.

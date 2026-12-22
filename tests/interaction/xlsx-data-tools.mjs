@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
- * Data > Text to Columns, Remove Duplicates, Subtotal and What-If Analysis (Goal Seek, Data Table) (#1466): each dialog opened from
+ * Data > Text to Columns, Flash Fill, Remove Duplicates, Subtotal and What-If Analysis (Goal Seek, Data Table) (#1466): each dialog opened from
  * the ribbon, filled in with the mouse and keyboard, run as one undo step, with focus back on the sheet afterwards; and
- * Data > Outline: grouping rows, the buttons beside the headers, and the level numbers. Home: indent and orientation.
+ * Data > Outline: grouping rows, the buttons beside the headers, and the level numbers. Home: indent and orientation. File: New workbook.
  * (Chromium by default; SELECTION_BROWSERS=chromium,webkit,firefox). Waits on state only: nothing here sleeps.
  * Run: node tests/interaction/xlsx-data-tools.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -111,6 +111,50 @@ const closed = (page, id) => step(`${id} closes`, page.getByTestId(id).waitFor({
 const says = (page, id, t) => step(`${id} says "${t}"`, page.getByTestId(id).filter({ hasText: t }).waitFor({ state: 'visible', timeout: TIMEOUT }));
 
 const CHECKS = [
+	{
+		id: 'xlsx.data-tools.flash-fill-follows-one-example-and-says-when-there-is-no-pattern',
+		// Catches: Ctrl+E left to the browser, a fill that overwrites the example or needs the mouse, more than one undo step, and a
+		// silent nothing when no pattern fits.
+		fn: async (page) => {
+			const g = await geom(page);
+			await select(page, g, 'C2');
+			await page.keyboard.type('Oslo: Bolt');
+			await page.keyboard.press('Enter');
+			await step('the next cell is active', waitSelection(page, 'C3'));
+			await page.keyboard.press('Control+e');
+			await step('the row below follows the example', waitCell(page, 'C3', 'Oslo: bolt'));
+			await step('to the end of the list', waitCell(page, 'C6', 'Oslo: Screw'));
+			await snap(page, 'flash-fill');
+			await page.keyboard.press('Control+z');
+			await step('one Undo takes them back', waitCell(page, 'C6', ''));
+			if ((await shown(page, 'C2')) !== 'Oslo: Bolt') return 'Undo took the example too';
+			await page.keyboard.type('something else');
+			await page.keyboard.press('Enter');
+			await press(page, 'data.flash-fill');
+			await says(page, 'name-box-alert-text', 'No pattern was found');
+			await page.getByTestId('name-box-alert-ok').click();
+			await closed(page, 'name-box-alert');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.file.new-workbook-is-empty-and-ready-to-type-in',
+		// Catches: no New in the File menu, a file the engine refuses, and a new workbook that still shows the old cells.
+		fn: async (page) => {
+			await page.getByRole('button', { name: 'File', exact: true }).click();
+			await page.getByTestId('file-new').click();
+			await step('one empty sheet', pollUntil(page, () => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				return `${[...sr.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join()}|${[...sr.querySelectorAll('[data-testid^=cell-]')].map((c) => c.textContent.trim()).join('')}`;
+			}, null, (t) => t === 'Sheet1|', { timeout: TIMEOUT, label: 'sheet and cells' }));
+			await step('it can be edited', page.waitForFunction(() => { const d = document.querySelector('nitro-xlsx').document; return d && !d._eR; }, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await select(page, await geom(page), 'B2');
+			await page.keyboard.type('=2+3');
+			await page.keyboard.press('Enter');
+			await step('it calculates', waitCell(page, 'B2', '5'));
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.data-tools.remove-duplicates-counts-first-then-removes-in-one-undo-step',
 		// Catches: no button on the Data tab, a header row offered for removal, a count that does not follow the ticked columns,

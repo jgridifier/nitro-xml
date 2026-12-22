@@ -1122,6 +1122,7 @@ const XLSX_DATA = [
     g: "Data Tools",
     big: [
       it("data.text-to-columns", "textToColumns", "Text to Columns", "Text to Columns: split one column of text into several"),
+      it("data.flash-fill", "flashFill", "Flash Fill", "Flash Fill (Ctrl+E): fill the column from one or two examples you typed beside your data"),
       it("data.remove-duplicates", "removeDuplicates", "Remove Duplicates", "Remove Duplicates: delete rows that repeat an earlier row"),
       it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed"),
     ],

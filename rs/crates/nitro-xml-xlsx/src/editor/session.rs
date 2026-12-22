@@ -225,6 +225,7 @@ impl EditorSession {
         register_table_commands(&mut registry);
         register_error_fix_commands(&mut registry);
         crate::edit::register_data_tool_commands(&mut registry);
+        crate::edit::register_flash_fill_command(&mut registry);
         crate::edit::register_subtotal_command(&mut registry);
         crate::edit::register_outline_commands(&mut registry);
         crate::edit::register_protection_commands(&mut registry);
@@ -1351,6 +1352,8 @@ impl EditorSession {
             crate::edit::sort::op_scope(&self.session.host, &args)?
         } else if matches!(id, "removeDuplicates" | "textToColumns" | "createDataTable") {
             crate::edit::data_tools::op_scope(&self.session.host, id, &args)?
+        } else if id == "flashFill" {
+            crate::edit::flash_fill::op_scope(&self.session.host, &args)?
         } else if id == "setCellBlock"
             && crate::edit::cells::clears_data_table(&self.session.host, &args)
         {

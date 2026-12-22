@@ -312,3 +312,73 @@ fn saved_sheet(bytes: &[u8], name: &str) -> String {
         .expect("sheet");
     s.host().workbook.sheets[i].part_name.clone().expect("part")
 }
+
+#[test]
+fn flash_fill_follows_the_example_below_a_heading_in_one_undo_step() {
+    // Catches: a heading read as an example (no pattern then), filled cells above the example or outside the list, a value the
+    // person typed replaced, codes that lose their leading zeros, and more than one undo step.
+    let (mut s, sheet) = sheet_with(&[
+        &["Name", "Code", "First", ""],
+        &["Ann Lee", "'A-007", "Ann", "'007"],
+        &["Bo Ek", "'B-012", "", ""],
+        &["Cy Dahl", "'C-100", "Cyrus", ""],
+        &["Di Ito", "'D-040", "", ""],
+        &["", "", "", ""],
+        &["Other", "list", "", ""],
+    ]);
+    let refused = s
+        .dispatch_chrome("data.flash-fill", &SelectionTarget::cell(sheet, 2, 2))
+        .expect_err("Cyrus fits no pattern");
+    let refused = refused.to_string();
+    assert!(refused.contains("flash_fill_no_pattern"), "{refused}");
+    s.apply_raw(
+        "setCellBlock",
+        json!({"sheet": sheet, "row": 3, "col": 2, "rows": [[""]]}),
+    )
+    .expect("clear");
+    s.dispatch_chrome("data.flash-fill", &SelectionTarget::cell(sheet, 2, 2))
+        .expect("names");
+    s.dispatch_chrome("data.flash-fill", &SelectionTarget::cell(sheet, 2, 3))
+        .expect("codes");
+    let col = |s: &EditorSession, c: usize| -> Vec<String> {
+        block(s, sheet, 7, 4)
+            .into_iter()
+            .map(|r| r[c].clone())
+            .collect()
+    };
+    assert_eq!(col(&s, 2), ["First", "Ann", "Bo", "Cy", "Di", "", ""]);
+    assert_eq!(col(&s, 3), ["", "'007", "'012", "'100", "'040", "", ""]);
+    step(&mut s, "edit.undo");
+    assert_eq!(col(&s, 3), ["", "'007", "", "", "", "", ""]);
+    assert_eq!(col(&s, 2)[2], "Bo");
+    step(&mut s, "edit.undo");
+    assert_eq!(col(&s, 2), ["First", "Ann", "", "", "", "", ""]);
+}
+
+#[test]
+fn flash_fill_keeps_up_with_a_long_list() {
+    // Catches: a search repeated for every row, which would freeze the sheet for seconds.
+    let rows: Vec<Vec<String>> = (0..20_000)
+        .map(|i| {
+            let first = if i == 0 {
+                "User0.Test0".into()
+            } else {
+                String::new()
+            };
+            vec![format!("Test{i}, User{i}"), first]
+        })
+        .collect();
+    let rows: Vec<Vec<&str>> = rows
+        .iter()
+        .map(|r| r.iter().map(String::as_str).collect())
+        .collect();
+    let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+    let (mut s, sheet) = sheet_with(&rows);
+    let start = std::time::Instant::now();
+    s.dispatch_chrome("data.flash-fill", &SelectionTarget::cell(sheet, 1, 1))
+        .expect("fill");
+    let took = start.elapsed();
+    println!("flash fill of 20k rows: {took:?}");
+    assert_eq!(text(&s, sheet, "B20000"), "User19999.Test19999");
+    assert!(took.as_secs() < 20, "{took:?} in a debug build");
+}

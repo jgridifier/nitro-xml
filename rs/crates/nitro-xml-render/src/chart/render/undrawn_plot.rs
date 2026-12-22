@@ -129,12 +129,12 @@ pub fn note_undrawn_axis_options(part: &str, space: &ChartSpace) {
 }
 
 /// The notices of a chart that a live host (`live_plots`) paints with the shared painter: what stays out when the live
-/// plot area draws it, else everything the ported painter leaves out.
+/// plot area draws it, else what the ported painter leaves out (its axis options are [`note_undrawn_axis_options`]'s to
+/// tell: PowerPoint's viewer never listed them, as its upstream does not).
 pub fn note_undrawn_shared(part: &str, space: &ChartSpace) {
     if !super::live::draws(space) {
         note_undrawn_plot(part, space);
         note_undrawn_data_labels(part, space);
-        note_undrawn_axis_options(part, space);
         return;
     }
     let mut left_out: Vec<&str> = Vec::new();

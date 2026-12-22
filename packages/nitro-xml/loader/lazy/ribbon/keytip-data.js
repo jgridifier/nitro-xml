@@ -102,6 +102,7 @@ export const CONTROL_TIPS = {
       "data.validation": "VV",
       "data.text-to-columns": "E",
       "data.remove-duplicates": "M",
+      "data.flash-fill": "FF",
       "what-if": "W",
       "data.group": "G",
       "ungroup-menu": "U",

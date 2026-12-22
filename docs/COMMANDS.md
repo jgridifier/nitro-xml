@@ -329,6 +329,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | data.filter-cell-value | Filter by Selected Cell's Value | — | no |
 | data.filter-clear | Clear | — | no |
 | data.filter-reapply | Reapply | — | no |
+| data.flash-fill | Flash Fill | — | no |
 | data.goal-seek | Goal Seek... | — | no |
 | data.group | Group... | — | no |
 | data.hide-detail | Hide Detail | — | no |

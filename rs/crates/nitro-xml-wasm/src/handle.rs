@@ -2661,6 +2661,7 @@ fn pivot_refusal(e: &str) -> Option<(String, String)> {
     nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
         .iter()
         .chain(&[nitro_xml_xlsx::edit::protection::SHEET_PROTECTED])
+        .chain(nitro_xml_xlsx::edit::flash_fill::REFUSAL_CODES)
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
@@ -4030,6 +4031,8 @@ impl Handle {
                     Err(e) if e.contains(nitro_xml_xlsx::edit::protection::SHEET_PROTECTED) => {
                         refusal = pivot_refusal(&e);
                     }
+                    // No pattern, no example, a merged cell in the way: the loader says which in a box.
+                    Err(e) if id == "data.flash-fill" => refusal = pivot_refusal(&e),
                     // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(

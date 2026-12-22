@@ -249,6 +249,7 @@ export const ICONS = {
   filter: '<path class="a" d="M4 5h16l-6.5 7.5V19l-3 1.5v-8z"/>',
   filterClear: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15.5 14.5l5 5M20.5 14.5l-5 5"/>',
   textToColumns: '<path d="M3 6h7M3 10h5M3 14h7M3 18h4"/><path class="a" d="M13 4v16"/><path d="M16 6h5M16 10h3M16 14h5M16 18h4"/>',
+  flashFill: '<path d="M4 4h7v16H4zM4 9.5h7M4 14.5h7"/><path class="a" d="M18 3l-4 9h4l-2 9 6-12h-4l2-6z"/>',
   removeDuplicates: '<path d="M4 4h11v4H4zM4 10h11v4H4zM4 16h7v4H4z"/><path class="a" d="M15 16l5 5M20 16l-5 5"/>',
   subtotal: '<path d="M4 5h16M4 9h16M4 17h16"/><path class="a" d="M4 13h16M4 21h16"/>',
   groupLines: '<path d="M10 5h11M10 10h11M10 15h11M10 20h11"/><path class="a" d="M6 7H4v9h2"/>',

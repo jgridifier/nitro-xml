@@ -36,6 +36,8 @@ pub use selection_ops::{
     last_used_cell, moving_end, select_cell, selection_ref,
 };
 
+pub(crate) use selection_ops::grow_region;
+
 pub mod chart;
 
 use nitro_xml_render::command_buffer::CommandBuffer;

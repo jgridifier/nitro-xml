@@ -1642,6 +1642,9 @@ impl Handle {
         if op == "host-data-tool" {
             return self.data_tool_op(arg);
         }
+        if op == "host-protection" {
+            return self.protection_op(arg);
+        }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
@@ -2608,6 +2611,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::fill::FILL_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::protection::PROTECTION_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
@@ -2648,13 +2652,14 @@ fn painter_refusal(e: &str) -> Option<(String, String)> {
         })
 }
 
-/// A refusal for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
+/// A refusal for changing a protected sheet, or for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
 /// the PivotTable.`, possibly wrapped by the history's `rolled back ...: `) as `(code, message)`. It is
 /// an answer, not a failure: it travels in the key's or command's result (`pe`), so it cannot reject
 /// whatever else the worker has in flight.
 fn pivot_refusal(e: &str) -> Option<(String, String)> {
     nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
         .iter()
+        .chain(&[nitro_xml_xlsx::edit::protection::SHEET_PROTECTED])
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
@@ -4020,6 +4025,10 @@ impl Handle {
                         structure = s;
                     }
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A protected sheet: every command gets the same answer, which the loader shows.
+                    Err(e) if e.contains(nitro_xml_xlsx::edit::protection::SHEET_PROTECTED) => {
+                        refusal = pivot_refusal(&e);
+                    }
                     // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(

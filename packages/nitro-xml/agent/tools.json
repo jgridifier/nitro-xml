@@ -1344,6 +1344,36 @@
       }
     },
     {
+      "name": "protect_sheet",
+      "format": "xlsx",
+      "command": "protectSheet",
+      "description": "Protect a worksheet, so that its locked cells refuse every edit (`sheet_protected`), or take the protection off with `protect: false`. Cells are locked unless their style has protection: { locked: false }: unlock the input cells first with apply_style. `allow` lists what stays possible, e.g. { formatCells: true, sort: true }. Unprotect only when the user asked for it; a sheet with a password must be unprotected by the user.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "sheet"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "protect": {
+            "type": "boolean"
+          },
+          "allow": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "set_paragraph_text",
       "format": "docx",
       "command": "setParagraphText",

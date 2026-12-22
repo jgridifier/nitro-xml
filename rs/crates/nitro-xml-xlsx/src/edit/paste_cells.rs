@@ -485,6 +485,13 @@ fn parse_args(args: &Value) -> Result<Plan, EditError> {
 }
 
 /// What the undo step snapshots: the target cells (and the validations) of a small paste, else the sheet.
+/// The sheet and cells a `pasteCells` with these arguments writes.
+pub(crate) fn target(args: &Value) -> Option<(u32, CellRange)> {
+    parse_args(args)
+        .ok()
+        .map(|plan| (plan.sheet, range_of(plan.dest())))
+}
+
 pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditScope>), EditError> {
     let plan = parse_args(args)?;
     let dest = plan.dest();

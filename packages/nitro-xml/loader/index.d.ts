@@ -182,12 +182,23 @@ export interface XlsxCreateTableEdit { command: "createTable"; sheet: number; /*
 export interface XlsxSetTableOptionsEdit { command: "setTableOptions"; sheet: number; row: number; col: number; name?: string; /** The whole table with its header row; the header stays in its row. */ range?: string; totalsRow?: boolean; filterButton?: boolean; bandedRows?: boolean; bandedColumns?: boolean; firstColumn?: boolean; lastColumn?: boolean }
 export interface XlsxSetTableStyleEdit { command: "setTableStyle"; sheet: number; row: number; col: number; style: string }
 export interface XlsxTableAtEdit { command: "addTableRow" | "convertTableToRange"; sheet: number; row: number; col: number }
+/** What people may still do on a protected sheet; what is left out is not allowed. `objects` covers charts and notes. */
+export type XlsxProtectionAllowance = "formatCells" | "formatColumns" | "formatRows" | "insertColumns" | "insertRows" | "insertHyperlinks" | "deleteColumns" | "deleteRows" | "sort" | "autoFilter" | "pivotTables" | "objects" | "scenarios" | "selectLockedCells" | "selectUnlockedCells";
+/**
+ * Review > Protect Sheet. While a sheet is protected, every edit of its locked cells is refused with `sheet_protected`,
+ * for typing, commands and `applyEdit` alike (cells are locked unless their style says `protection: { locked: false }`).
+ * `protect: false` takes it off. A sheet with a password needs `hash`: get it with
+ * `el.shellAction("host-protection", JSON.stringify({ check: password }))`, or, for a new one,
+ * `{ password, salt: [16 random bytes] }`. A plain password is never part of an edit.
+ */
+export interface XlsxProtectSheetEdit { command: "protectSheet"; sheet: number; protect?: boolean; allow?: Partial<Record<XlsxProtectionAllowance, boolean>>; hash?: string | { algorithmName: string; hashValue: string; saltValue: string; spinCount: number } }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartLookEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
-  | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit;
+  | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
+  | XlsxProtectSheetEdit;
 
 /**
  * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that

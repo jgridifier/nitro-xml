@@ -227,6 +227,7 @@ impl EditorSession {
         crate::edit::register_data_tool_commands(&mut registry);
         crate::edit::register_subtotal_command(&mut registry);
         crate::edit::register_outline_commands(&mut registry);
+        crate::edit::register_protection_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -337,6 +338,12 @@ impl EditorSession {
             return refuse("goal_seek_input", "Cell must contain a value.");
         }
         crate::edit::cells::refuse_in_pivot(&self.session.host, sheet, input.row, input.col)?;
+        crate::edit::protection::refuse_locked_cell(
+            &self.session.host,
+            sheet,
+            input.row,
+            input.col,
+        )?;
         self.flush_deferred();
         let calc = self.calculator.get_or_insert_with(|| {
             Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
@@ -942,6 +949,12 @@ impl EditorSession {
             target.row,
             target.col,
         )?;
+        crate::edit::protection::refuse_locked_cell(
+            &self.session.host,
+            target.sheet,
+            target.row,
+            target.col,
+        )?;
         if self.cell.is_editing()
             && (self.cell.sheet() != target.sheet
                 || self.cell.row() != target.row
@@ -1374,6 +1387,7 @@ impl EditorSession {
         } else {
             op_meta(id, &args, structure)
         };
+        crate::edit::protection::check(&self.session.host, id, &args, &scopes)?;
         // Excel sizes columns and rows after a typed value or a format change; the sizes join the edit's snapshot.
         let sizing = autosize::plan(id, &args)?;
         let wrap_cell = if wrap_newlines {
@@ -1397,7 +1411,9 @@ impl EditorSession {
         }
         // A view or page setup setting changes nothing a formula or a chart reads: no calculation
         // engine is built, finished or run for it.
-        if matches!(id, "setSheetView" | "setPageLayout") && sizing.is_none() && wrap_cell.is_none()
+        if matches!(id, "setSheetView" | "setPageLayout" | "protectSheet")
+            && sizing.is_none()
+            && wrap_cell.is_none()
         {
             let registry = &self.registry;
             self.session.run(label, kind, scopes, |host| {
@@ -1542,7 +1558,11 @@ impl EditorSession {
                 self.session
                     .host
                     .sheet(*n)
-                    .is_ok_and(|s| crate::table::live_tables(s).next().is_some())
+                    // As in Excel, a table on a protected sheet does not follow what is typed.
+                    .is_ok_and(|s| {
+                        !crate::edit::protection::is_protected(s)
+                            && crate::table::live_tables(s).next().is_some()
+                    })
             })
         else {
             return Ok(());
@@ -1768,6 +1788,7 @@ fn changes_no_values(id: &str, args: &Value) -> bool {
         | "setDefaultColumnWidth"
         | "setSheetView"
         | "setPageLayout"
+        | "protectSheet"
         | "setTabColor"
         | "setDataValidation"
         | "clearDataValidation"
@@ -2015,7 +2036,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     // A view setting (gridlines, headings, formulas, zoom, freeze panes) or a page setup setting
     // (Page Layout tab) changes one sheet's settings: the undo snapshot is those settings, not the
     // workbook (a whole-workbook copy took seconds per click on a large file).
-    if matches!(id, "setSheetView" | "setPageLayout") {
+    if matches!(id, "setSheetView" | "setPageLayout" | "protectSheet") {
         return (
             ChangeKind::Meta,
             vec![EditScope::Parts {

@@ -55,6 +55,7 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "groupLines" => Some("M8 4h9M8 8h9M8 12h9M8 16h9M5 5H3v7h2M3 16h2"),
         "ungroupLines" => Some("M8 4h9M8 8h9M8 12h9M8 16h9M2 7l3 3M5 7l-3 3"),
         "whatIf" => Some("M3 4h14v12H3zM3 8h14M8 4v12M11 12h.01M11 10.5c0-1 2.5-1 2.5.3 0 1-1.2 1-1.2 2"),
+        "protect" => Some("M3 3h14v5M3 8h7M3 3v13h6M8 3v13M11 12h7v5h-7zM12.5 12v-1.5a2 2 0 0 1 4 0V12"),
         "sortFilter" => Some("M5 4v12M2.5 13.5 5 16l2.5-2.5M10 5h7l-2.8 3.5V13l-1.4 1V8.5z"),
         "find" => Some("M3 8.5a5.5 5.5 0 1 0 11 0 5.5 5.5 0 1 0-11 0M13 13l4 4"),
         "conditional" => Some("M3 3h14v14H3zM3 8h14M3 13h14M8 3v14M10 10h5M10 15h3"),
@@ -194,7 +195,8 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "format.hide-rows" | "format.hide-columns" | "sheet.hide" => icon_path("hide"),
         "format.unhide-rows" | "format.unhide-columns" | "sheet.unhide" => icon_path("unhide"),
         "sheet.rename" | "sheet.move-copy" | "sheet.tab-color" => icon_path("sheetTab"),
-        "review.protect-sheet" | "format.lock-cell" => icon_path("lock"),
+        "review.protect-sheet" => icon_path("protect"),
+        "format.lock-cell" => icon_path("lock"),
         "format.cells" | "home.select-constants" | "home.select-validation" => {
             icon_path("formatCells")
         }

@@ -134,6 +134,11 @@ fn chart_cell_load_does_not_reparse_the_file_over_the_edits() {
     h.open_document("x.xlsx").expect("open");
     h.load_editor_chrome();
     h.set_read_only(false);
+    // The file protects this sheet (without a password).
+    edit(
+        &mut h,
+        r#"{"command":"protectSheet","sheet":0,"protect":false}"#,
+    );
     edit(
         &mut h,
         r#"{"command":"setCellInput","sheet":0,"row":40,"col":8,"text":"edited-after-open"}"#,
@@ -257,4 +262,43 @@ fn grouping_and_the_data_tools_change_the_sheet_on_screen() {
     h.shell_action("cmd", "data.clear-outline").expect("clear");
     let drawn = painted(&mut h);
     assert!(drawn.iter().any(|s| s == "t-two"), "{drawn:?}");
+}
+
+#[test]
+fn a_protected_sheet_says_so_to_the_page_and_refuses_with_a_message() {
+    // Catches: Protect Sheet that the button cannot see, a refused key or command that ends as an error or as silence
+    // instead of the message box's text, and an unprotect that takes any password.
+    let mut h = editable();
+    let ask = |h: &mut Handle, arg: &str| -> serde_json::Value {
+        let raw = h.shell_action("host-protection", arg).expect("ask");
+        serde_json::from_str(&raw).expect("json")
+    };
+    assert_eq!(ask(&mut h, "{}")["state"], "");
+    let salt: Vec<u8> = (0..16).collect();
+    let made = ask(
+        &mut h,
+        &serde_json::json!({ "password": "pw", "salt": salt }).to_string(),
+    );
+    let spec = serde_json::json!({ "command": "protectSheet", "sheet": 0, "hash": made["hash"] });
+    edit(&mut h, &spec.to_string());
+    assert_eq!(ask(&mut h, "{}")["state"], "2");
+
+    let key = h
+        .editor_key("7", false, false, false, false, false)
+        .expect("a refused key is an answer");
+    assert!(key.contains("sheet_protected"), "{key}");
+    for id in [
+        "home.bold",
+        "home.clear-contents",
+        "cells.insert-rows",
+        "home.merge-center",
+    ] {
+        let answer = h.shell_action("cmd", id).expect(id);
+        assert!(answer.contains("on a protected sheet"), "{id}: {answer}");
+    }
+
+    let right = ask(&mut h, r#"{"check":"pw"}"#);
+    let off = serde_json::json!({ "command": "protectSheet", "sheet": 0, "protect": false, "hash": right["hash"] });
+    edit(&mut h, &off.to_string());
+    assert_eq!(ask(&mut h, "{}")["state"], "");
 }

@@ -575,6 +575,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const shown = ch()?.querySelector(".nx-cs")?.dataset.nf || it.l;
         if (face && face.textContent !== shown) face.textContent = shown;
       }
+      // Excel's button turns into Unprotect Sheet while the sheet is protected.
+      if (it.prot) {
+        const shown = xg?.dataset.protect ? "Unprotect Sheet" : it.l;
+        const face = b.querySelector("span");
+        if (face && face.textContent !== shown) {
+          face.textContent = shown;
+          b.setAttribute("aria-label", shown);
+          b.title = shown === it.l ? it.t : "Unprotect Sheet: let people change every cell again";
+        }
+      }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
       // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
@@ -720,7 +730,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect"] });
       return true;
     }
     return false;
@@ -976,7 +986,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // An item follows its command's enabled state in the engine's chrome (Align, Rotate, Flip need a selected shape).
         // A Page Layout entry is also off when its state key is unset (Clear Print Area without one) or it only reports (Custom margins).
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && rdm(m.c).dis) || !!m.pgOnly || !!(m.pgNeed && !pl[m.pgNeed]);
-        const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.l;
+        const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.prot && xg?.dataset.protect ? "Unprotect Sheet..." : m.l;
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
         return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.ss ? `<i class="ssw" aria-hidden="true" style="background:${m.ss[0]};border-color:${m.ss[1]};color:${m.ss[2]}${m.ss[3] ? ";box-shadow:2px 2px 2px rgba(0,0,0,.4)" : ""}">Abc</i>` : m.wa ? `<i class="wsw" aria-hidden="true" style="color:${m.wa[0]}${m.wa[1] ? `;-webkit-text-stroke:1px ${m.wa[1]}` : ""}${m.wa[2] ? ";text-shadow:2px 2px 2px rgba(0,0,0,.45)" : ""}">A</i>` : m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.cs ? `<i class="csw" aria-hidden="true">${m.cs.map((c) => `<b style="background:#${c}"></b>`).join("")}</i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;

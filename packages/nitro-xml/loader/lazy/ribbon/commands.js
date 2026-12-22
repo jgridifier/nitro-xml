@@ -883,10 +883,8 @@ const HIDE_MENU = [
   it("format.unhide-columns", "hidden", "Unhide Columns", "Unhide Columns (Ctrl+Shift+0)"),
   it("sheet.unhide", "hidden", "Unhide Sheet...", "Unhide a hidden sheet"),
 ];
-/**
- * Home > Cells > Format. Protect Sheet and Lock Cell are not here: the engine has no sheet protection (the Protection tab of
- * Format Cells only records the cell flags), so a button would do nothing.
- */
+const PROTECT_TIP = "Protect Sheet: keep people from changing the locked cells";
+/** Home > Cells > Format. Lock Cell is checked while the active cell is locked, which only a protected sheet acts on. */
 const FORMAT_MENU = [
   it("format.row-height", "spacing", "Row Height...", "Row Height: set the height of the selected rows"),
   it("format.autofit-rows", "fitPage", "AutoFit Row Height", "AutoFit Row Height: fit the selected rows to their content"),
@@ -897,6 +895,8 @@ const FORMAT_MENU = [
   it("sheet.rename", "text", "Rename Sheet", "Rename the active sheet"),
   it("sheet.move-copy", "duplicate", "Move or Copy Sheet...", "Move or copy the active sheet"),
   it("sheet.tab-color", "color", "Tab Color", "Tab Color: colour the active sheet's tab"),
+  it("review.protect-sheet", "protect", "Protect Sheet...", PROTECT_TIP, { prot: 1 }),
+  it("format.lock-cell", "protect", "Lock Cell", "Lock Cell: whether the selected cells can be changed while the sheet is protected"),
   it("format.cells", "numFmtNumber", "Format Cells...", "Format Cells (Ctrl+1)"),
 ];
 
@@ -1158,6 +1158,10 @@ const XLSX_REVIEW = [
       it("review.toggle-note", "noteShow", "Show/Hide Note"),
       it("review.show-all-notes", "noteShowAll", "Show All Notes"),
     ],
+  },
+  {
+    g: "Protect",
+    big: [it("review.protect-sheet", "protect", "Protect Sheet", PROTECT_TIP, { prot: 1 })],
   },
 ];
 

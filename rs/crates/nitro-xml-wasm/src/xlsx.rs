@@ -897,6 +897,10 @@ impl XlsxState {
             stale,
             chart_state: Some(selected_chart.is_some()),
             table_state: Some(table_state),
+            protect_state: Some(
+                self.edited_sheet()
+                    .map_or("", nitro_xml_xlsx::edit::protection::state),
+            ),
             selected_chart,
             edit: edit_overlay,
             fill_handle: single,
@@ -1831,6 +1835,14 @@ impl XlsxState {
         self.active_sheet()
             .and_then(|s| s.view.freeze.as_ref())
             .is_some_and(|f| f.rows > 0 || f.cols > 0)
+    }
+
+    /// The sheet on screen as the edit session has it: settings nothing paints (its protection) change only there.
+    pub(crate) fn edited_sheet(&self) -> Option<&ActiveWorksheet> {
+        match &self.edit {
+            Some(edit) => edit.host().sheet(self.selection_target().sheet).ok(),
+            None => self.active_sheet(),
+        }
     }
 
     pub(crate) fn active_sheet(&self) -> Option<&ActiveWorksheet> {

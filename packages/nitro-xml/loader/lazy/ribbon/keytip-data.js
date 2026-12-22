@@ -121,7 +121,7 @@ export const CONTROL_TIPS = {
       "table.banded-columns": "U",
       "table.styles": "S",
     },
-    Review: { "review.new-note": "N", "review.edit-note": "E", "review.delete-note": "D", "review.toggle-note": "H", "review.show-all-notes": "A" },
+    Review: { "review.new-note": "N", "review.edit-note": "E", "review.delete-note": "D", "review.toggle-note": "H", "review.show-all-notes": "A", "review.protect-sheet": "PS" },
     View: { "view.gridlines": "VG", "view.headings": "VH", "freeze-panes": "F", "zoom-set": "J" },
   },
   pptx: {

@@ -652,6 +652,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "This command needs its options: send textToColumns, removeDuplicates, subtotal or createDataTable with them",
             ));
         }
+        "review.protect-sheet" => {
+            return MappedCommand::Refused(EditError::refused(
+                "protect_sheet_needs_options",
+                "This command needs its options: send protectSheet with them",
+            ));
+        }
         "home.autosum"
         | "home.autosum-average"
         | "home.autosum-count"
@@ -1384,6 +1390,9 @@ pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'stat
     if align.and_then(|a| a.wrap_text) == Some(true) {
         on.push("home.wrap-text");
     }
+    if style.protection.as_ref().and_then(|p| p.locked) != Some(false) {
+        on.push("format.lock-cell");
+    }
     on
 }
 
@@ -1469,6 +1478,11 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
                 json!(turn)
             };
             Some(json!({ "alignment": { "textRotation": next } }))
+        }
+        // On a protected sheet the engine refuses it: the lock is what protects the cell.
+        "format.lock-cell" => {
+            let locked = style.protection.as_ref().and_then(|p| p.locked) != Some(false);
+            Some(json!({ "protection": { "locked": !locked } }))
         }
         "home.wrap-text" => {
             let on = align.and_then(|a| a.wrap_text) == Some(true);

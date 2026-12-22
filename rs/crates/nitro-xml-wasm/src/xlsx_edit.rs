@@ -1458,7 +1458,7 @@ impl XlsxState {
         }
         if matches!(
             command.as_str(),
-            "setPageLayout" | "setPrintArea" | "setPrintTitles"
+            "setPageLayout" | "setPrintArea" | "setPrintTitles" | "protectSheet"
         ) {
             // Only the sheet's print setup and the workbook's names changed: nothing the grid paints, no cell copied.
             return Ok(ChromeEffect::Applied { structure: false });

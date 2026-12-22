@@ -1122,8 +1122,8 @@ export function attach(el) {
     try {
       await clearRangesNow(ranges);
     } catch (e) {
-      // Delete over a PivotTable: nothing changed; say why in Excel's words.
-      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      // Delete over a PivotTable or locked cells: nothing changed; say why in Excel's words.
+      if (!(e && (e.code === "pivot_cell_read_only" || e.code === "sheet_protected"))) throw e;
       await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
     }
   }

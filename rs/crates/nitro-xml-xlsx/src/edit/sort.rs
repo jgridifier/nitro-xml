@@ -527,6 +527,21 @@ pub fn reapply_sort(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError
 /// recalculates everything.
 const SORT_CELL_CAP: u64 = 262_144;
 
+/// The sheet and cells a `sortRange` with these arguments moves.
+pub(crate) fn target(host: &XlsxHost, args: &Value) -> Option<(u32, CellRange)> {
+    let sheet = req_u32(args, "sheet").ok()?;
+    let req = SortRequest {
+        row: req_u32(args, "row").ok()?,
+        col: req_u32(args, "col").ok()?,
+        range: opt_str(args, "range").ok()?,
+        levels: Vec::new(),
+        ascending: true,
+        header: opt_bool_opt(args, "header").ok()?,
+    };
+    let (range, _) = resolve(&host.workbook, host.sheet(sheet).ok()?, &req)?;
+    Some((sheet, range))
+}
+
 /// The undo scope of a `sortRange`: the cells of the range it will sort (in bands, so cells it fills are emptied
 /// again on undo) with the sheet's AutoFilter, hyperlinks and notes, which move or remember the sort. A sort was
 /// a whole-workbook snapshot and a recalculation of every formula.

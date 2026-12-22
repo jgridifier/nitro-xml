@@ -71,8 +71,9 @@ fn combo_chart() -> Vec<u8> {
 }
 
 #[test]
-fn pptx_combo_chart_names_the_dropped_line_group() {
-    // Catches: the line half of a bar+line combo vanishing from the pptx slide with no notice.
+fn pptx_combo_chart_is_drawn_whole_and_raises_no_notice() {
+    // Catches: a notice that the line half of a bar+line combo is left out of the slide, now that it is drawn (the
+    // drawing itself is pinned in nitro-xml-render's live_tests).
     for (path, combo_part) in [
         (COMBO_SRC, "ppt/charts/chart2.xml"),
         (
@@ -85,12 +86,7 @@ fn pptx_combo_chart_names_the_dropped_line_group() {
         let combo = read_part(&bytes, combo_part);
         let on_first = swap_part(&bytes, "ppt/charts/chart1.xml", &combo);
         let notices = chart_notices(on_first, "x.pptx");
-        assert_eq!(notices.len(), 1, "{path}: {notices:?}");
-        assert!(
-            notices[0].starts_with("ppt/charts/chart1.xml|Chart ppt/charts/chart1.xml: ")
-                && notices[0].contains("lineChart"),
-            "{path}: {notices:?}"
-        );
+        assert!(notices.is_empty(), "{path}: {notices:?}");
     }
 }
 
@@ -102,8 +98,8 @@ fn pptx_single_group_chart_has_no_notice() {
 }
 
 #[test]
-fn xlsx_combo_chart_names_the_dropped_line_group() {
-    // Catches: the line half of a bar+line combo vanishing from the sheet with no notice.
+fn xlsx_combo_chart_is_drawn_whole_and_raises_no_notice() {
+    // Catches: a notice that the line half of a bar+line combo is left out of the sheet, now that it is drawn.
     let src = "fixtures/real/xlsx/poi-DataTableCities.xlsx";
     let bytes = fixture(src);
     let single = chart_notices(bytes.clone(), "x.xlsx");
@@ -113,11 +109,7 @@ fn xlsx_combo_chart_names_the_dropped_line_group() {
     );
     let combo = swap_part(&bytes, "xl/charts/chart1.xml", &combo_chart());
     let notices = chart_notices(combo, "x.xlsx");
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(
-        notices[0].starts_with("xl/charts/chart1.xml|") && notices[0].contains("lineChart"),
-        "{notices:?}"
-    );
+    assert!(notices.is_empty(), "{notices:?}");
 }
 
 #[test]

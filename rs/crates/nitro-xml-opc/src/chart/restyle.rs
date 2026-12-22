@@ -108,14 +108,14 @@ impl ChartChange {
 
 /// One element in the part's text: its local name and byte span, and the span between its tags.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Span {
-    name: String,
-    start: usize,
-    end: usize,
-    inner: (usize, usize),
+pub(super) struct Span {
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+    pub inner: (usize, usize),
 }
 
-fn tag_end(xml: &str, from: usize) -> Option<usize> {
+pub(super) fn tag_end(xml: &str, from: usize) -> Option<usize> {
     let mut quote = None;
     for (i, b) in xml.as_bytes().iter().enumerate().skip(from) {
         match (quote, *b) {
@@ -130,7 +130,7 @@ fn tag_end(xml: &str, from: usize) -> Option<usize> {
 }
 
 /// The elements directly between `from` and `to`, whatever their prefix.
-fn children(xml: &str, (from, to): (usize, usize)) -> Vec<Span> {
+pub(super) fn children(xml: &str, (from, to): (usize, usize)) -> Vec<Span> {
     let bytes = xml.as_bytes();
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -187,7 +187,7 @@ fn children(xml: &str, (from, to): (usize, usize)) -> Vec<Span> {
     out
 }
 
-fn attr_of<'a>(xml: &'a str, span: &Span, name: &str) -> Option<&'a str> {
+pub(super) fn attr_of<'a>(xml: &'a str, span: &Span, name: &str) -> Option<&'a str> {
     let end = tag_end(xml, span.start)?;
     let tag = &xml[span.start..end];
     let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
@@ -195,12 +195,12 @@ fn attr_of<'a>(xml: &'a str, span: &Span, name: &str) -> Option<&'a str> {
 }
 
 /// A chart part being edited. `path` lookups are done again after each change, so spans never go stale.
-struct Part {
-    xml: String,
+pub(super) struct Part {
+    pub xml: String,
 }
 
 impl Part {
-    fn new(xml: &str) -> Result<Self, String> {
+    pub(super) fn new(xml: &str) -> Result<Self, String> {
         let part = Self {
             xml: xml.to_owned(),
         };
@@ -223,7 +223,7 @@ impl Part {
             .ok_or_else(|| "chart_not_editable: not a chart part".into())
     }
 
-    fn child(&self, of: &Span, name: &str) -> Option<Span> {
+    pub(super) fn child(&self, of: &Span, name: &str) -> Option<Span> {
         children(&self.xml, of.inner)
             .into_iter()
             .find(|s| s.name == name)
@@ -239,7 +239,7 @@ impl Part {
             .ok_or_else(|| "chart_not_editable: the chart has no plot area".into())
     }
 
-    fn text(&self, span: &Span) -> &str {
+    pub(super) fn text(&self, span: &Span) -> &str {
         &self.xml[span.start..span.end]
     }
 
@@ -265,14 +265,14 @@ impl Part {
         self.xml.insert_str(at, new);
     }
 
-    fn plots(&self) -> Result<Vec<Span>, String> {
+    pub(super) fn plots(&self) -> Result<Vec<Span>, String> {
         Ok(children(&self.xml, self.plot_area()?.inner)
             .into_iter()
             .filter(|s| s.name.ends_with("Chart"))
             .collect())
     }
 
-    fn axes(&self) -> Result<Vec<Span>, String> {
+    pub(super) fn axes(&self) -> Result<Vec<Span>, String> {
         Ok(children(&self.xml, self.plot_area()?.inner)
             .into_iter()
             .filter(|s| s.name.ends_with("Ax"))
@@ -300,14 +300,14 @@ impl Part {
     }
 }
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
 
-fn unesc(s: &str) -> String {
+pub(super) fn unesc(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -445,10 +445,12 @@ const SER_HEAD: &[&str] = &[
     "dPt",
 ];
 
-fn labels_xml(mode: &str) -> String {
+/// `above`: over the point, where a line's own label would otherwise lie on the line.
+fn labels_xml(mode: &str, above: bool) -> String {
     let on = |b: bool| u8::from(b);
+    let pos = if above { "<c:dLblPos val=\"t\"/>" } else { "" };
     format!(
-        "<c:dLbls><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"{}\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
+        "<c:dLbls><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>{pos}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"{}\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
         on(mode == "value"),
         on(mode == "percent"),
     )
@@ -469,7 +471,10 @@ fn set_labels(part: &mut Part, mode: &str) -> Result<(), String> {
         let new = if mode == "none" {
             String::new()
         } else {
-            labels_xml(mode)
+            labels_xml(
+                mode,
+                matches!(plot.name.as_str(), "lineChart" | "scatterChart"),
+            )
         };
         let series = |part: &Part| -> Result<Vec<Span>, String> {
             let plot = part.plots()?[n].clone();
@@ -586,6 +591,25 @@ enum Draw {
     DotsLines,
 }
 
+/// Data labels for another kind of plot. Each kind allows its own places (`t` on a column makes Office call the file
+/// damaged), so the old place goes, and a line's labels sit above it.
+fn labels_as(labels: &str, draw: Draw) -> String {
+    let mut out = String::new();
+    let mut rest = labels;
+    while let Some(at) = rest.find("<c:dLblPos") {
+        out.push_str(&rest[..at]);
+        rest = tag_end(rest, at).map_or("", |gt| &rest[gt + 1..]);
+    }
+    out.push_str(rest);
+    if matches!(
+        draw,
+        Draw::Line | Draw::LineMarkers | Draw::Dots | Draw::DotsLines
+    ) {
+        out = out.replace("<c:showLegendKey", "<c:dLblPos val=\"t\"/><c:showLegendKey");
+    }
+    out
+}
+
 /// `ser` written again for another kind of plot: its name, data, labels and colour stay.
 fn series_as(ser: &str, n: usize, draw: Draw) -> String {
     let outer = children(ser, (0, ser.len()));
@@ -647,7 +671,7 @@ fn series_as(ser: &str, n: usize, draw: Draw) -> String {
     format!(
         "<c:ser>{}{look}{}{trend}{data}{tail}</c:ser>",
         take(&["idx", "order", "tx"]),
-        take(&["dLbls"]),
+        labels_as(&take(&["dLbls"]), draw),
     )
 }
 
@@ -1009,3 +1033,6 @@ pub fn describe_chart(xml: &str) -> Result<Value, String> {
 #[cfg(test)]
 #[path = "restyle_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(super) use tests::file_chart;

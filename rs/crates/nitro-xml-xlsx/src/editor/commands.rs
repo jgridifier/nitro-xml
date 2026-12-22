@@ -341,6 +341,15 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }
         // Tab-bar operations carry their arguments: `sheet.do:{"op":"moveSheet","from":0,"to":2}`.
         _ if id.starts_with("sheet.do:") => return sheet_do(&id["sheet.do:".len()..]),
+        // Any chart type by name: `insert.chart=column-stacked`.
+        _ if matches!(id.split_once('='), Some(("insert.chart", _))) => {
+            return op(
+                "insertChart",
+                json!({ "sheet": target.sheet, "range": target.range, "kind": &id["insert.chart=".len()..] }),
+                false,
+                "Insert Chart",
+            );
+        }
         "insert.chart-column" | "insert.chart-bar" | "insert.chart-line" | "insert.chart-pie" => {
             let (kind, label) = match id {
                 "insert.chart-column" => ("column", "Insert Column Chart"),

@@ -509,6 +509,36 @@ impl XlsxState {
         Ok(ChromeEffect::Applied { structure: false })
     }
 
+    /// Chart Design (`chart.type=bar-stacked`, `chart.legend=top`, `chart.labels=value`, `chart.gridlines=off`,
+    /// `chart.titles={json}`, `chart.range=A1:C6`): change the selected chart, one undo step.
+    fn set_selected_chart_look(&mut self, what: &str, value: &str) -> Result<ChromeEffect, String> {
+        let id = self.selected_chart_id()?;
+        let op = if what == "range" {
+            "setChartRange"
+        } else {
+            "setChartLook"
+        };
+        let mut args = match what {
+            "range" => serde_json::json!({ what: value }),
+            "type" => serde_json::json!({ "kind": value }),
+            "legend" | "labels" => serde_json::json!({ what: value }),
+            "gridlines" => serde_json::json!({ what: value == "on" }),
+            "titles" => serde_json::from_str(value)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .ok_or("chart_bad_argument: chart.titles takes a JSON object")?,
+            other => return Err(format!("chart_bad_argument: no chart setting `{other}`")),
+        };
+        args["id"] = id.into();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.apply_raw(op, args).map_err(|e| e.to_string())?;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
     /// `chart.nudge-*` (arrow keys on a selected chart): move it one pixel, one undo step per press. A chart at the
     /// sheet's top-left edge stays put and nothing is recorded, as in Excel.
     fn nudge_selected_chart(&mut self, way: &str) -> Result<ChromeEffect, String> {
@@ -564,13 +594,22 @@ impl XlsxState {
             .charts
             .iter()
             .find(|c| Some(c.id) == self.selected_chart)?;
-        Some(serde_json::json!({
-            "id": chart.id,
-            "sheet": host.sheet_index_by_id(chart.sheet_id),
-            "kind": chart.kind.as_str(),
-            "range": chart.source_range().map(|r| nitro_xml_xlsx::address::format_range(&r)),
-            "title": chart.title,
-        }))
+        let sheet = host.sheet_index_by_id(chart.sheet_id);
+        // Legend, labels, gridlines and axis titles as Chart Design ticks them.
+        let mut out = sheet
+            .and_then(|i| host.sheets.get(i))
+            .map(|sh| nitro_xml_xlsx::edit::chart::chart_space_xml(sh, chart))
+            .and_then(|xml| nitro_xml::opc::chart::describe_chart(&xml).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        out["id"] = chart.id.into();
+        out["sheet"] = sheet.into();
+        out["kind"] = chart.kind.as_str().into();
+        out["range"] = chart
+            .source_range()
+            .map(|r| nitro_xml_xlsx::address::format_range(&r))
+            .into();
+        out["title"] = chart.title.clone().into();
+        Some(out)
     }
 
     /// Delete key / `chart.delete`: remove the selected chart, one undo step.
@@ -1109,6 +1148,14 @@ impl XlsxState {
         if let Some(kind) = id.strip_prefix("chart.type-") {
             return self.set_selected_chart_type(kind);
         }
+        if let Some((
+            what @ ("chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines"
+            | "chart.titles" | "chart.range"),
+            value,
+        )) = id.split_once('=')
+        {
+            return self.set_selected_chart_look(&what["chart.".len()..], value);
+        }
         if let Some(way) = id.strip_prefix("chart.nudge-") {
             return self.nudge_selected_chart(way);
         }
@@ -1144,7 +1191,7 @@ impl XlsxState {
             self.adopt_view_overrides(target.sheet);
         }
         // Insert Chart places the chart in the window the person is looking at.
-        let view = if id.starts_with("insert.chart-") {
+        let view = if id.starts_with("insert.chart") {
             self.visible_plane_box()
         } else {
             None
@@ -1217,7 +1264,7 @@ impl XlsxState {
             } else if id == nitro_xml_xlsx::editor::CALCULATE_NOW_ID {
                 // Only formula values changed: carry them to the viewer on every sheet.
                 self.sync_cells_from_edit(target.sheet, &[]);
-            } else if id.starts_with("insert.chart-") {
+            } else if id.starts_with("insert.chart") {
                 self.sync_drawings_from_edit();
                 self.selected_chart = self
                     .edit
@@ -1356,6 +1403,7 @@ impl XlsxState {
                 | "nudgeChart"
                 | "deleteChart"
                 | "setChartType"
+                | "setChartLook"
                 | "setChartRange"
                 | "setChartTitle"
         ) {

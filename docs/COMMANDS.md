@@ -35,6 +35,10 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | arrange.rotate-left | Rotate Left 90° | — | no |
 | arrange.rotate-right | Rotate Right 90° | — | no |
 | chart.edit-data | Edit Data | — | no |
+| chart.gridlines | Chart Gridlines | — | no |
+| chart.labels | Data Labels | — | no |
+| chart.legend | Legend | — | no |
+| chart.titles | Chart Titles | — | no |
 | chart.type | Change Chart Type | — | no |
 | design.background | Format Background | — | no |
 | design.colors | Colors | — | no |
@@ -305,10 +309,16 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | cells.insert-rows | Insert Sheet Rows | — | no |
 | cells.insert-split | Insert | — | no |
 | chart.delete | Delete Chart | — | no |
+| chart.gridlines | Chart Gridlines | — | no |
+| chart.labels | Chart Data Labels | — | no |
+| chart.legend | Chart Legend | — | no |
 | chart.nudge-down | Nudge Chart Down | — | no |
 | chart.nudge-left | Nudge Chart Left | — | no |
 | chart.nudge-right | Nudge Chart Right | — | no |
 | chart.nudge-up | Nudge Chart Up | — | no |
+| chart.range | Select Chart Data | — | no |
+| chart.titles | Chart Titles | — | no |
+| chart.type | Change Chart Type | — | no |
 | chart.type-bar | Change to Bar Chart | — | no |
 | chart.type-column | Change to Column Chart | — | no |
 | chart.type-line | Change to Line Chart | — | no |
@@ -467,6 +477,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | home.underline-double | Double Underline | — | no |
 | home.unmerge | Unmerge Cells | — | no |
 | home.wrap-text | Wrap Text | — | no |
+| insert.chart | Insert Chart | — | no |
 | insert.chart-bar | Bar Chart | — | no |
 | insert.chart-column | Column Chart | — | no |
 | insert.chart-line | Line Chart | — | no |

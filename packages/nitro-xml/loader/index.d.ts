@@ -159,9 +159,16 @@ export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; na
 export interface XlsxDeleteSheetEdit { command: "deleteSheet"; index: number }
 /** Insert or delete rows or columns. Charts follow (their series ranges and boxes move as in Excel); a chart that cannot is refused with `shift_chart_ref_unsupported` and nothing changes. */
 export interface XlsxRowColEdit { command: "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"; sheet: number; at: number; count: number }
+/** Every chart type the engine writes: Office's clustered, stacked and 100% forms, and columns with a line. */
+export type NitroChartType =
+  | "column" | "column-stacked" | "column-percent" | "bar" | "bar-stacked" | "bar-percent"
+  | "line" | "line-markers" | "line-stacked" | "area" | "area-stacked" | "area-percent"
+  | "pie" | "doughnut" | "scatter" | "scatter-lines" | "combo" | "combo-secondary";
 /** Charts (#606). `id` is the chart's id (the first chart of a session is 1); a bad or missing argument rejects with `chart_bad_argument`, an unknown id with `chart_not_found`. */
-export interface XlsxInsertChartEdit { command: "insertChart"; sheet: number; /** A1 range; one cell charts its current region. */ range: string; kind: "column" | "bar" | "line" | "pie" }
-export interface XlsxSetChartTypeEdit { command: "setChartType"; id: number; kind: "column" | "bar" | "line" | "pie" }
+export interface XlsxInsertChartEdit { command: "insertChart"; sheet: number; /** A1 range; one cell charts its current region. */ range: string; kind: NitroChartType }
+export interface XlsxSetChartTypeEdit { command: "setChartType"; id: number; kind: NitroChartType }
+/** Chart Design: what a field leaves out stays as it is; empty title text takes that title off. */
+export interface XlsxSetChartLookEdit { command: "setChartLook"; id: number; kind?: NitroChartType; title?: string; legend?: "none" | "right" | "top" | "left" | "bottom"; labels?: "none" | "value" | "percent"; gridlines?: boolean; categoryTitle?: string; valueTitle?: string }
 /** Point a chart at a new source range of its own sheet (rejects with `chart_bad_range`, `chart_empty_selection`, `chart_no_numeric_series`, `chart_too_large`). */
 export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; range: string }
 /** Set the title text; empty text removes the title (at most 255 characters, no control characters). */
@@ -173,7 +180,7 @@ export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
-  | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
+  | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartLookEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
 
 /**
@@ -907,6 +914,7 @@ export type NitroCommandId =
   | "home.format-long-date" | "home.format-fraction" | "home.format-text" | "format.cells-font"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
+  | "insert.chart" | "chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines" | "chart.titles" | "chart.range"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
   | "review.new-note" | "review.edit-note" | "review.delete-note" | "review.toggle-note" | "review.show-all-notes"
   | "home.shape-fill" | "home.shape-outline" | "home.shape-dash"

@@ -384,6 +384,10 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
         "insert.chart",
         "chart.edit-data",
         "chart.type",
+        "chart.legend",
+        "chart.labels",
+        "chart.gridlines",
+        "chart.titles",
         "transitions.set",
         "review.comment-new",
         "review.comment-reply",
@@ -2997,6 +3001,26 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "chart.legend",
+                label: "Legend",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.labels",
+                label: "Data Labels",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.gridlines",
+                label: "Gridlines",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.titles",
+                label: "Chart Titles",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "table.insert-row",
                 label: "Insert Row",
                 enabled: true,
@@ -3529,19 +3553,13 @@ impl PptxState {
         } else {
             ""
         };
-        // Chart Design (#1434): the type of the selected chart made with Insert > Chart; empty for anything else, a
-        // chart from the file included (its data stays as authored).
+        // Chart Design (#1434, #1449): what the selected chart shows (type, legend, labels, ...), as JSON; empty for
+        // anything else and for a chart this editor can't change.
         let chart = host_ids
             .first()
-            .and_then(|id| {
-                host.slide(self.active as u32).ok().and_then(|s| {
-                    s.elements
-                        .iter()
-                        .find(|e| e.id == *id)
-                        .and_then(|e| e.new_chart.as_ref())
-                        .map(|c| c.kind.clone())
-                })
-            })
+            .and_then(|id| host.chart_xml(self.active as u32, id).ok())
+            .and_then(|xml| nitro_xml::opc::chart::describe_chart(&xml).ok())
+            .map(|told| esc(&told.to_string()))
             .unwrap_or_default();
         // The Align Text, Text Direction, AutoFit and Wrap checks (#1423).
         let [p_anchor, p_vert, p_fit, p_wrap] =
@@ -4279,20 +4297,31 @@ pub(crate) fn comment_json(c: &nitro_xml_pptx::edit::comments::SlideComment) -> 
 impl PptxState {
     /// Every slide's comment threads, `{ schema: 1, comments: [{ slide, ...thread }] }` in slide order: from the
     /// editor when there is one (so unsaved edits show), else read from the package.
-    /// The selected chart's data for Edit Data (#1434): `{schema, chart: {kind, title, categories, series}}`, with
-    /// `chart` null unless the selection is a chart made with Insert > Chart.
+    /// The selected chart for Chart Design's dialogs (#1434, #1449): `{schema, chart: {kind, title, legend, ...,
+    /// categories, series}}`, with `chart` null unless the selection is a chart this editor can change.
     pub fn chart_json(&mut self) -> Value {
         let ids = self.selected_session_ids();
         let chart = self.edit.as_ref().and_then(|ed| {
-            let slide = ed.session.host.slide(self.active as u32).ok()?;
+            let host = &ed.session.host;
             let id = ids.first()?;
-            slide
+            let xml = host.chart_xml(self.active as u32, id).ok()?;
+            let mut told = nitro_xml::opc::chart::describe_chart(&xml).ok()?;
+            let own = host
+                .slide(self.active as u32)
+                .ok()?
                 .elements
                 .iter()
                 .find(|e| e.id == *id)?
                 .new_chart
-                .as_ref()
-                .and_then(|c| serde_json::to_value(c).ok())
+                .as_ref();
+            // A pie made here keeps the series it doesn't show.
+            let data = match own {
+                Some(c) => serde_json::json!({ "categories": c.categories, "series": c.series }),
+                None => serde_json::to_value(nitro_xml::opc::chart::chart_data(&xml).ok()?).ok()?,
+            };
+            told["categories"] = data["categories"].clone();
+            told["series"] = data["series"].clone();
+            Some(told)
         });
         serde_json::json!({ "schema": 1, "chart": chart })
     }
@@ -5124,7 +5153,7 @@ mod tests {
             .expect("insert chart");
         state.refresh_view(&original).expect("refresh");
         let html = state.ribbon_html();
-        assert!(html.contains(r#"data-pchart="bar""#), "{html}");
+        assert!(html.contains("&quot;kind&quot;:&quot;bar&quot;"), "{html}");
         let data = state.chart_json();
         assert_eq!(
             data["chart"]["series"].as_array().map(Vec::len),
@@ -5138,7 +5167,9 @@ mod tests {
             .expect("edit data");
         state.dispatch_chrome("chart.type=line").expect("type");
         state.refresh_view(&original).expect("refresh");
-        assert!(state.ribbon_html().contains(r#"data-pchart="line""#));
+        assert!(state
+            .ribbon_html()
+            .contains("&quot;kind&quot;:&quot;line&quot;"));
         assert_eq!(
             state.chart_json()["chart"]["categories"],
             serde_json::json!(["A"])

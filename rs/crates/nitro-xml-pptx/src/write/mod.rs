@@ -4,6 +4,7 @@
 
 mod animation_xml;
 mod cell_format_xml;
+mod charts_xml;
 pub(crate) mod clones;
 mod comments_xml;
 mod equation_xml;
@@ -165,6 +166,8 @@ fn save_slides(
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut pic_plans = HashMap::new();
+    // Chart parts and embedded workbooks changed this session.
+    let mut replaced: Vec<(String, Vec<u8>)> = Vec::new();
     // Slide relationships that must be written back: a layout override or a new notes slide.
     let mut layout_rels: HashMap<String, IndexMap<String, Relationship>> = HashMap::new();
     let mut notes = if host.notes_dirty.is_empty() {
@@ -221,7 +224,17 @@ fn save_slides(
             })?;
             rels_changed |= added;
             rels_changed |= add_link_rels(slide, &mut current);
-            let (map, planned) = plan_pictures(slide, &current, &mut used_parts, &host.media_store);
+            let (mut map, mut planned) =
+                plan_pictures(slide, &current, &mut used_parts, &host.media_store);
+            replaced.extend(charts_xml::plan(
+                host,
+                slide,
+                &current,
+                &mut pkg,
+                &mut used_parts,
+                &mut map,
+                &mut planned,
+            )?);
             pic_plans.insert(
                 slide.path.clone(),
                 (current.clone(), map, planned, clone_sources),
@@ -241,6 +254,9 @@ fn save_slides(
         slides: Vec::new(),
     };
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
+    for (part, bytes) in replaced {
+        writer.replace(&part, bytes);
+    }
     for slide in &host.slides {
         let content_dirty = host.dirty_parts.contains(&slide.path);
         if content_dirty {
@@ -300,6 +316,7 @@ pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
         || slide.elements.iter().any(|el| {
             el.image.is_some()
                 || el.new_chart.is_some()
+                || el.file_chart.as_ref().is_some_and(|c| c.is_changed())
                 || el.smartart.as_ref().is_some_and(|s| s.dirty)
                 || (el.smartart.is_some() && el.geometry_dirty)
         })

@@ -9,7 +9,7 @@
 //! A chart is held as per-series references ([`ChartRef`]): each series name, the category labels and the values are
 //! cells of the chart's own sheet, or `#REF!` once every one of them was deleted (the series stays, as in Excel).
 //! Rows and columns inserted or deleted move them ([`super::chart_refs`]). The edit commands change an existing chart:
-//! `setChartType` (column / bar / line / pie), `setChartRange` ("Select Data": the layout is read again from the new
+//! `setChartType`, `setChartLook` (Chart Design: type, title, legend, labels, gridlines, axis titles), `setChartRange` ("Select Data": the layout is read again from the new
 //! range), `setChartTitle` and `deleteChart`; each is one undo step. Only charts made by Insert Chart are edited here
 //! (the model holds all of such a chart); a chart read from the file is moved with its rows but not edited.
 //!
@@ -18,6 +18,7 @@
 
 use std::any::Any;
 
+use nitro_xml_opc::chart::{change_chart, ChartChange, CHART_TYPES};
 use nitro_xml_opc::drawingml::EMU_PER_PIXEL;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
@@ -200,11 +201,29 @@ pub enum ChartKind {
     Bar,
     Line,
     Pie,
+    /// Any other of [`CHART_TYPES`]: written as the plain type it comes from, then changed to this one.
+    Styled(&'static str),
 }
 
 impl ChartKind {
+    /// The plain type this module writes.
+    fn base(self) -> Self {
+        match self {
+            Self::Styled("doughnut") => Self::Pie,
+            Self::Styled(k) if k.starts_with("bar") => Self::Bar,
+            Self::Styled(k) if k.starts_with("line") => Self::Line,
+            Self::Styled(_) => Self::Column,
+            plain => plain,
+        }
+    }
+
+    fn is_scatter(self) -> bool {
+        matches!(self, Self::Styled(k) if k.starts_with("scatter"))
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Styled(k) => k,
             Self::Column => "column",
             Self::Bar => "bar",
             Self::Line => "line",
@@ -218,7 +237,7 @@ impl ChartKind {
             "bar" => Self::Bar,
             "line" => Self::Line,
             "pie" => Self::Pie,
-            _ => return None,
+            other => Self::Styled(CHART_TYPES.iter().find(|k| **k == other)?),
         })
     }
 }
@@ -279,6 +298,8 @@ pub struct InsertedChart {
     /// Stable id of the sheet the chart sits on (an index would shift when sheets move). Its data is on this sheet too.
     pub sheet_id: u32,
     pub kind: ChartKind,
+    /// Chart Design's legend, data labels, gridlines and axis titles.
+    pub look: ChartChange,
     /// Title text; `None` shows no title.
     pub title: Option<String>,
     /// The title is still the one Insert Chart made from the range, so changing the range renames it.
@@ -409,7 +430,7 @@ impl InsertedChart {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id, "sheetId": self.sheet_id, "kind": self.kind.as_str(),
-            "title": self.title, "titleAuto": self.title_auto,
+            "title": self.title, "titleAuto": self.title_auto, "look": self.look,
             "cat": opt_ref_json(&self.cat),
             "series": self.series.iter().map(|s| json!({
                 "name": opt_ref_json(&s.name), "values": s.values.json(),
@@ -470,6 +491,10 @@ impl InsertedChart {
             id: uint("id")?,
             sheet_id: uint("sheetId")?,
             kind,
+            look: match v.get("look") {
+                Some(look) => ChartChange::from_args(look)?,
+                None => ChartChange::default(),
+            },
             title,
             title_auto,
             cat: opt_ref_from(field("cat")?, "categories")?,
@@ -777,11 +802,48 @@ const AX_VAL: u32 = 500_000_002;
 
 /// `c:chartSpace` for `chart`, with caches read from `sheet` (the sheet the chart's data lives on).
 pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String {
+    let base = chart.kind.base();
+    let plain = plain_space_xml(sheet, chart, base);
+    let change = ChartChange {
+        kind: (base != chart.kind).then(|| chart.kind.as_str().to_owned()),
+        ..chart.look.clone()
+    };
+    if change.is_empty() {
+        return plain;
+    }
+    change_chart(&plain, &change).unwrap_or(plain)
+}
+
+/// The chart as one of the plain types, its title included.
+fn plain_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart, kind: ChartKind) -> String {
+    // A scatter chart takes its X values from the first column: the labels when they are numbers, else the first series.
+    let numbers = |r: &ChartRef| {
+        let cells = cells_of(r);
+        !cells.is_empty()
+            && cells
+                .iter()
+                .all(|&(row, col)| number_at(sheet, row, col).is_some())
+    };
+    let scatter = chart.kind.is_scatter();
+    let first_is_x = scatter && chart.cat.is_none() && chart.series.len() > 1;
+    let cat_ref = if first_is_x {
+        chart.series.first().map(|s| &s.values)
+    } else {
+        chart.cat.as_ref()
+    };
+    let cat_xml = cat_ref.map_or_else(String::new, |c| {
+        let cache = if scatter && numbers(c) {
+            num_cache(sheet, c)
+        } else {
+            str_cache(sheet, c)
+        };
+        format!("<c:cat>{cache}</c:cat>")
+    });
     // A pie shows one series: the first.
-    let shown = if chart.kind == ChartKind::Pie {
+    let shown = if kind == ChartKind::Pie {
         &chart.series[..chart.series.len().min(1)]
     } else {
-        &chart.series[..]
+        &chart.series[usize::from(first_is_x)..]
     };
     let mut sers = String::new();
     for (n, series) in (0u32..).zip(shown) {
@@ -789,19 +851,17 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
             Some(name) => format!("<c:tx>{}</c:tx>", str_cache(sheet, name)),
             None => format!("<c:tx><c:v>Series{}</c:v></c:tx>", n + 1),
         };
-        let cat = chart.cat.as_ref().map_or_else(String::new, |c| {
-            format!("<c:cat>{}</c:cat>", str_cache(sheet, c))
-        });
+        let cat = &cat_xml;
         let val = format!("<c:val>{}</c:val>", num_cache(sheet, &series.values));
         sers.push_str(&format!(
             "<c:ser><c:idx val=\"{n}\"/><c:order val=\"{n}\"/>{tx}"
         ));
-        match chart.kind {
+        match kind {
             ChartKind::Column | ChartKind::Bar => sers.push_str(&format!(
                 "<c:spPr>{}</c:spPr><c:invertIfNegative val=\"0\"/>{cat}{val}",
                 accent(n)
             )),
-            ChartKind::Line => sers.push_str(&format!(
+            ChartKind::Line | ChartKind::Styled(_) => sers.push_str(&format!(
                 "<c:spPr><a:ln w=\"28575\" cap=\"rnd\">{}<a:round/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr>{}</c:spPr></c:marker>{cat}{val}<c:smooth val=\"0\"/>",
                 accent(n),
                 accent(n)
@@ -830,22 +890,22 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
         None => (String::new(), 1),
     };
     let axes = format!("<c:axId val=\"{AX_CAT}\"/><c:axId val=\"{AX_VAL}\"/>");
-    let plot = match chart.kind {
+    let plot = match kind {
         ChartKind::Column | ChartKind::Bar => format!(
             "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{sers}<c:gapWidth val=\"150\"/>{axes}</c:barChart>",
-            if chart.kind == ChartKind::Bar { "bar" } else { "col" }
+            if kind == ChartKind::Bar { "bar" } else { "col" }
         ),
-        ChartKind::Line => format!(
+        ChartKind::Line | ChartKind::Styled(_) => format!(
             "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{sers}<c:marker val=\"1\"/>{axes}</c:lineChart>"
         ),
         ChartKind::Pie => format!(
             "<c:pieChart><c:varyColors val=\"1\"/>{sers}<c:firstSliceAng val=\"0\"/></c:pieChart>"
         ),
     };
-    let axis_xml = if chart.kind == ChartKind::Pie {
+    let axis_xml = if kind == ChartKind::Pie {
         String::new()
     } else {
-        let (cat_pos, val_pos) = if chart.kind == ChartKind::Bar {
+        let (cat_pos, val_pos) = if kind == ChartKind::Bar {
             ("l", "b")
         } else {
             ("b", "l")
@@ -856,7 +916,7 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
     };
     // Excel's default: a chart of one series has no legend (the title names the series); a pie, whose legend lists its
     // slices, and a chart of several series keep one on the right.
-    let legend_xml = if chart.kind == ChartKind::Pie || shown.len() > 1 {
+    let legend_xml = if kind == ChartKind::Pie || shown.len() > 1 {
         "<c:legend><c:legendPos val=\"r\"/><c:overlay val=\"0\"/></c:legend>"
     } else {
         ""
@@ -1083,6 +1143,7 @@ pub fn insert_chart(
         id,
         sheet_id,
         kind,
+        look: ChartChange::default(),
         title: Some(title),
         title_auto: true,
         cat,
@@ -1156,6 +1217,38 @@ pub fn set_chart_type(host: &mut XlsxHost, id: u32, kind: ChartKind) -> Result<u
         ));
     }
     host.charts[pos].kind = kind;
+    host.dirty_sheets.insert(index as u32);
+    host.refresh_charts();
+    Ok(index as u32)
+}
+
+/// Chart Design: change what `change` names of chart `id`, its type and title included. One undo step.
+pub fn set_chart_look(
+    host: &mut XlsxHost,
+    id: u32,
+    change: &ChartChange,
+) -> Result<u32, EditError> {
+    let (pos, index) = chart_pos(host, id)?;
+    let old = host.charts[pos].clone();
+    let chart = &mut host.charts[pos];
+    if let Some(kind) = change.kind.as_deref().and_then(ChartKind::parse) {
+        chart.kind = kind;
+    }
+    if let Some(title) = &change.title {
+        chart.title = Some(title.clone()).filter(|t| !t.is_empty());
+        chart.title_auto = false;
+    }
+    chart.look = chart.look.then(&ChartChange {
+        kind: None,
+        title: None,
+        ..change.clone()
+    });
+    if *chart == old {
+        return Err(EditError::refused(
+            "chart_no_change",
+            format!("Chart {id} already looks like that."),
+        ));
+    }
     host.dirty_sheets.insert(index as u32);
     host.refresh_charts();
     Ok(index as u32)
@@ -1247,8 +1340,12 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
             let sheet = arg_u32("insertChart", args, "sheet")?;
             let range = arg_str("insertChart", args, "range")?;
             let kind = arg_str("insertChart", args, "kind")?;
-            let kind = ChartKind::parse(kind)
-                .ok_or_else(|| bad_arg("insertChart", "`kind` must be column, bar, line or pie"))?;
+            let kind = ChartKind::parse(kind).ok_or_else(|| {
+                bad_arg(
+                    "insertChart",
+                    format!("`kind` must be one of {}", CHART_TYPES.join(", ")),
+                )
+            })?;
             insert_chart(h, sheet, range, kind)?;
             Ok(ChangeSet::new(ChangeKind::Other, "insertChart").with_sheet(sheet))
         }),
@@ -1285,10 +1382,25 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
             let id = arg_u32("setChartType", args, "id")?;
             let kind = arg_str("setChartType", args, "kind")?;
             let kind = ChartKind::parse(kind).ok_or_else(|| {
-                bad_arg("setChartType", "`kind` must be column, bar, line or pie")
+                bad_arg(
+                    "setChartType",
+                    format!("`kind` must be one of {}", CHART_TYPES.join(", ")),
+                )
             })?;
             let sheet = set_chart_type(h, id, kind)?;
             Ok(ChangeSet::new(ChangeKind::Other, "setChartType").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setChartLook", "setChartLook").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let id = arg_u32("setChartLook", args, "id")?;
+            let change = ChartChange::from_args(args).map_err(|e| bad_arg("setChartLook", e))?;
+            if change.is_empty() {
+                return Err(bad_arg("setChartLook", "nothing to change was given"));
+            }
+            let sheet = set_chart_look(h, id, &change)?;
+            Ok(ChangeSet::new(ChangeKind::Other, "setChartLook").with_sheet(sheet))
         }),
     );
     registry.register(
@@ -1836,6 +1948,69 @@ mod tests {
         let cleared = chart_part(&s.save(&original).expect("save"), &s);
         assert!(
             !cleared.contains("<c:title>") && cleared.contains("<c:autoTitleDeleted val=\"1\"/>")
+        );
+    }
+
+    #[test]
+    fn catches_chart_design_changes_lost_on_save_undo_or_the_next_cell_edit() {
+        // Catches: a stacked, combo or scatter type, a legend side, labels or axis titles that the ribbon sets but the
+        // saved part doesn't have, that the next rebuild from the cells drops, or that take more than one undo; and a
+        // scatter chart that plots its X column as a series.
+        let (mut s, original) = session_with_table();
+        insert(&mut s, "AE51:AG53", "column-stacked");
+        let told = |s: &mut EditorSession, original: &[u8]| {
+            let bytes = s.save(original).expect("save");
+            nitro_xml_opc::chart::describe_chart(&chart_part(&bytes, s)).expect("describe")
+        };
+        assert_eq!(told(&mut s, &original)["kind"], "column-stacked");
+        s.apply_raw(
+            "setChartLook",
+            json!({ "id": 1, "kind": "combo-secondary", "legend": "bottom", "labels": "value",
+                    "gridlines": false, "title": "Sales", "valueTitle": "$m" }),
+        )
+        .expect("look");
+        s.apply_raw("setChartLook", json!({ "id": 1, "categoryTitle": "Year" }))
+            .expect("one more");
+        s.host_mut().refresh_charts();
+        assert_eq!(
+            told(&mut s, &original),
+            json!({ "kind": "combo-secondary", "title": "Sales", "legend": "bottom", "labels": "value",
+                    "gridlines": false, "axes": true, "categoryTitle": "Year", "valueTitle": "$m" })
+        );
+        undo(&mut s);
+        undo(&mut s);
+        let back = told(&mut s, &original);
+        assert_eq!(
+            (&back["kind"], &back["labels"]),
+            (&json!("column-stacked"), &json!("none"))
+        );
+        assert_eq!(
+            refusal(
+                &mut s,
+                "setChartLook",
+                json!({ "id": 1, "kind": "column-stacked" })
+            ),
+            "chart_no_change"
+        );
+        for bad in [
+            json!({ "id": 1 }),
+            json!({ "id": 1, "legend": "middle" }),
+            json!({ "id": 1, "kind": "donut" }),
+        ] {
+            assert_eq!(refusal(&mut s, "setChartLook", bad), "chart_bad_argument");
+        }
+
+        // Two columns of numbers: the first is X.
+        s.apply_raw("setChartRange", json!({ "id": 1, "range": "AF51:AG53" }))
+            .expect("range");
+        s.apply_raw("setChartType", json!({ "id": 1, "kind": "scatter-lines" }))
+            .expect("scatter");
+        let bytes = s.save(&original).expect("save");
+        let xml = chart_part(&bytes, &s);
+        assert_eq!(xml.matches("<c:ser>").count(), 1, "{xml}");
+        assert!(
+            xml.contains("<c:xVal><c:numRef>") && xml.contains("$AF$52:$AF$53"),
+            "{xml}"
         );
     }
 

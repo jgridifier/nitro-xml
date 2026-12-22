@@ -4,16 +4,58 @@
 //! (`ppt/embeddings/Microsoft_Excel_Worksheet*.xlsx`) holding the same numbers, so PowerPoint's Edit Data opens
 //! them. The view draws the chart from the saved part, with the renderer every chart in a file goes through.
 
+use nitro_xml_opc::chart::{change_chart, ChartChange, ChartData, CHART_TYPES};
 use serde::{Deserialize, Serialize};
 
 /// The chart types Insert > Chart offers.
-pub const KINDS: &[&str] = &["column", "bar", "line", "pie", "doughnut", "area"];
+pub const KINDS: &[&str] = CHART_TYPES;
 
 /// One series: its name (the header cell) and one value per category.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChartSeries {
-    pub name: String,
-    pub values: Vec<Option<f64>>,
+pub use nitro_xml_opc::chart::ChartDataSeries as ChartSeries;
+
+/// What was changed of a chart that came with the file (#1449): its part is rewritten in place on save.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileChart {
+    /// The chart part (`ppt/charts/chart1.xml`).
+    pub part: String,
+    #[serde(default, skip_serializing_if = "ChartChange::is_empty")]
+    pub change: ChartChange,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<ChartData>,
+}
+
+impl FileChart {
+    pub fn is_changed(&self) -> bool {
+        !self.change.is_empty() || self.data.is_some()
+    }
+
+    /// The part with the changes made. `laid_out`: the sheet of the workbook beside it written for the data.
+    pub fn apply(&self, xml: &str, laid_out: Option<&str>) -> Result<String, String> {
+        let with_data = match &self.data {
+            Some(data) => nitro_xml_opc::chart::set_chart_data(xml, data, laid_out)?,
+            None => xml.to_owned(),
+        };
+        change_chart(&with_data, &self.change)
+    }
+}
+
+/// Data typed in Edit Data: at least one category and one series, each series one value per category.
+pub fn check_data(categories: &[String], series: &[ChartSeries]) -> Result<(), String> {
+    if categories.is_empty() || series.is_empty() {
+        return Err("a chart needs at least one category and one series".into());
+    }
+    if categories.len() > 1000 || series.len() > 255 {
+        return Err("a chart holds at most 1,000 categories and 255 series".into());
+    }
+    if let Some(s) = series.iter().find(|s| s.values.len() != categories.len()) {
+        return Err(format!(
+            "series `{}` has {} values for {} categories",
+            s.name,
+            s.values.len(),
+            categories.len()
+        ));
+    }
+    Ok(())
 }
 
 /// A chart inserted this session: its type, title and data (the embedded sheet's A1 block).
@@ -24,6 +66,9 @@ pub struct NewChart {
     pub title: Option<String>,
     pub categories: Vec<String>,
     pub series: Vec<ChartSeries>,
+    /// Chart Design: legend, data labels, gridlines and axis titles (its type and title are above).
+    #[serde(default, skip_serializing_if = "ChartChange::is_empty")]
+    pub look: ChartChange,
 }
 
 impl NewChart {
@@ -72,7 +117,35 @@ impl NewChart {
             }),
             categories,
             series,
+            look: ChartChange::default(),
         })
+    }
+
+    /// Chart Design's changes on top of what the chart has.
+    pub fn restyle(&mut self, change: &ChartChange) {
+        if let Some(kind) = &change.kind {
+            self.kind = kind.clone();
+        }
+        if let Some(title) = &change.title {
+            self.title = Some(title.clone()).filter(|t| !t.is_empty());
+        }
+        self.look = self.look.then(&ChartChange {
+            kind: None,
+            title: None,
+            ..change.clone()
+        });
+    }
+
+    /// The type this module writes; every other one is made from it (`change_chart`).
+    fn base(&self) -> &'static str {
+        match self.kind.as_str() {
+            k if k.starts_with("bar") => "bar",
+            "line" => "line",
+            "area" => "area",
+            "pie" => "pie",
+            "doughnut" => "doughnut",
+            _ => "column",
+        }
     }
 
     /// Check data from Edit Data: at least one category and one series, each series one value per category.
@@ -80,33 +153,27 @@ impl NewChart {
         if !KINDS.contains(&self.kind.as_str()) {
             return Err(format!("unknown chart type `{}`", self.kind));
         }
-        if self.categories.is_empty() || self.series.is_empty() {
-            return Err("a chart needs at least one category and one series".into());
-        }
-        if self.categories.len() > 1000 || self.series.len() > 255 {
-            return Err("a chart holds at most 1,000 categories and 255 series".into());
-        }
-        if let Some(s) = self
-            .series
-            .iter()
-            .find(|s| s.values.len() != self.categories.len())
-        {
-            return Err(format!(
-                "series `{}` has {} values for {} categories",
-                s.name,
-                s.values.len(),
-                self.categories.len()
-            ));
-        }
-        Ok(())
+        check_data(&self.categories, &self.series)
     }
 
     fn round(&self) -> bool {
-        matches!(self.kind.as_str(), "pie" | "doughnut")
+        matches!(self.base(), "pie" | "doughnut")
     }
 
     /// The `c:chartSpace` part. `workbook_rel` is the chart part's relationship to its embedded workbook.
     pub fn chart_xml(&self, workbook_rel: &str) -> String {
+        let plain = self.base_xml(workbook_rel);
+        let change = ChartChange {
+            kind: Some(self.kind.clone()).filter(|k| k != self.base()),
+            ..self.look.clone()
+        };
+        if change.is_empty() {
+            return plain;
+        }
+        change_chart(&plain, &change).unwrap_or(plain)
+    }
+
+    fn base_xml(&self, workbook_rel: &str) -> String {
         let n = self.categories.len();
         let last = n + 1;
         // A pie or doughnut shows one series: the first.
@@ -142,7 +209,7 @@ impl NewChart {
             let val = format!(
                 "<c:val><c:numRef><c:f>Sheet1!${col}$2:${col}${last}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"{n}\"/>{pts}</c:numCache></c:numRef></c:val>"
             );
-            let look = match self.kind.as_str() {
+            let look = match self.base() {
                 "column" | "bar" => format!("<c:spPr>{}</c:spPr><c:invertIfNegative val=\"0\"/>", accent(k)),
                 "area" => format!("<c:spPr>{}</c:spPr>", accent(k)),
                 "line" => format!(
@@ -162,7 +229,7 @@ impl NewChart {
                     d
                 }
             };
-            let tail = if self.kind == "line" {
+            let tail = if self.base() == "line" {
                 "<c:smooth val=\"0\"/>"
             } else {
                 ""
@@ -172,10 +239,10 @@ impl NewChart {
             ));
         }
         let axes = format!("<c:axId val=\"{AX_CAT}\"/><c:axId val=\"{AX_VAL}\"/>");
-        let plot = match self.kind.as_str() {
+        let plot = match self.base() {
             "column" | "bar" => format!(
                 "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{sers}<c:gapWidth val=\"219\"/><c:overlap val=\"-27\"/>{axes}</c:barChart>",
-                if self.kind == "bar" { "bar" } else { "col" }
+                if self.base() == "bar" { "bar" } else { "col" }
             ),
             "line" => format!(
                 "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{sers}<c:marker val=\"1\"/>{axes}</c:lineChart>"
@@ -191,7 +258,7 @@ impl NewChart {
         let axis_xml = if self.round() {
             String::new()
         } else {
-            let (cat_pos, val_pos) = if self.kind == "bar" {
+            let (cat_pos, val_pos) = if self.base() == "bar" {
                 ("l", "b")
             } else {
                 ("b", "l")

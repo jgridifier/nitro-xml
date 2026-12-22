@@ -162,6 +162,9 @@ describe("Office ribbon manifests", () => {
       "insert.chart",
       "chart.type",
       "chart.edit-data",
+      "chart.legend",
+      "chart.labels",
+      "chart.gridlines",
       // Table Design > Shading and Borders (#1427): the picker sends tabledesign.shading=<colour>, the menu
       // tabledesign.borders=<edges>.
       "tabledesign.shading",

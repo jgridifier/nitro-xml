@@ -507,6 +507,9 @@ pub struct EditableElement {
     /// workbook on every save; charts from the file keep `None` and their own `p:graphicFrame`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_chart: Option<super::chart::NewChart>,
+    /// A chart that came with the file: its part, and what Chart Design changed of it (#1449).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_chart: Option<super::chart::FileChart>,
     /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
     /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
     /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
@@ -613,6 +616,7 @@ impl EditableElement {
             table_authored: false,
             image: None,
             new_chart: None,
+            file_chart: None,
             para_src: Vec::new(),
         }
     }
@@ -744,6 +748,13 @@ pub struct PptxHost {
     /// snapshot (a restore keeps the store, which only grows), so a large video is not copied on every edit.
     #[serde(skip)]
     pub media_store: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    /// The chart parts the deck opened with, by part name: what a [`super::chart::FileChart`]'s changes apply to. Like
+    /// the media store, not part of an undo snapshot.
+    #[serde(skip)]
+    pub chart_parts: BTreeMap<String, std::sync::Arc<str>>,
+    /// Those of [`Self::chart_parts`] whose data is in another file, so it can't be changed here.
+    #[serde(skip)]
+    pub chart_linked: BTreeSet<String>,
 }
 
 impl PptxHost {
@@ -773,6 +784,7 @@ impl PptxHost {
             (read.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), of)
         };
         let mut slides = Vec::with_capacity(count);
+        let mut chart_parts: BTreeMap<String, std::sync::Arc<str>> = BTreeMap::new();
         for i in 0..count {
             let comments = pres.slide_comments(i);
             let slide = pres.slide(i).map_err(|e| e.to_string())?;
@@ -786,6 +798,11 @@ impl PptxHost {
                 .filter(|el| el.id.starts_with(&path))
                 .enumerate()
                 .map(|(i, el)| {
+                    if let (Some(part), Some(xml)) = (&el.chart_part_path, &el.chart_xml) {
+                        chart_parts
+                            .entry(part.clone())
+                            .or_insert_with(|| std::sync::Arc::from(xml.as_str()));
+                    }
                     let mut editable = editable_from_dump(el);
                     editable.source_sp_index = Some(i);
                     if let Some(spid) = el.shape_id.as_deref() {
@@ -830,6 +847,11 @@ impl PptxHost {
                 comments_dirty: false,
             });
         }
+        let chart_linked = chart_parts
+            .iter()
+            .filter(|(part, xml)| pres.chart_data_is_linked(part, xml))
+            .map(|(part, _)| part.clone())
+            .collect();
         Ok(Self {
             slides,
             new_slide_template: pres.new_slide_template(),
@@ -847,6 +869,8 @@ impl PptxHost {
             orig_show_setup: pres.show_setup(),
             show_setup: None,
             media_store: BTreeMap::new(),
+            chart_linked,
+            chart_parts,
         })
     }
 
@@ -1114,6 +1138,14 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         table_authored: false,
         image: None,
         new_chart: None,
+        file_chart: el
+            .chart_part_path
+            .as_ref()
+            .filter(|_| el.type_ == "chart")
+            .map(|part| super::chart::FileChart {
+                part: part.clone(),
+                ..Default::default()
+            }),
         para_src: Vec::new(),
     };
     super::equation::show_as_linear(&mut out);
@@ -1616,14 +1648,52 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
-    /// Replace the data or type of a chart inserted this session. A chart that came with the file
-    /// is refused: its part is kept as authored.
+    /// The chart part `element_id` shows, with every change so far: written out for a chart inserted this session, the
+    /// file's part with the changes made for one that came with it.
+    pub fn chart_xml(&self, slide_index: u32, element_id: &str) -> Result<String, String> {
+        let slide = self.slide(slide_index)?;
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        if let Some(chart) = &el.new_chart {
+            return Ok(chart.chart_xml("rId1"));
+        }
+        let missing =
+            || format!("chart_not_editable: {element_id} is not a chart this editor can change");
+        let file = el.file_chart.as_ref().ok_or_else(missing)?;
+        let xml = self.chart_parts.get(&file.part).ok_or_else(missing)?;
+        // The formulas of data in another shape are settled on save, with the workbook.
+        file.apply(xml, None)
+    }
+
+    /// Chart Design (#1434, #1449): change the look or the data of a chart, whether it was inserted this session or came
+    /// with the file.
     pub fn set_chart(
         &mut self,
         slide_index: u32,
         element_id: &str,
-        edit: impl FnOnce(&mut super::chart::NewChart),
+        change: &nitro_xml_opc::chart::ChartChange,
+        data: Option<nitro_xml_opc::chart::ChartData>,
     ) -> Result<(), String> {
+        if let Some(d) = &data {
+            super::chart::check_data(&d.categories, &d.series)?;
+            let linked = self
+                .slide(slide_index)?
+                .elements
+                .iter()
+                .find(|e| e.id == element_id)
+                .and_then(|e| e.file_chart.as_ref())
+                .is_some_and(|f| self.chart_linked.contains(&f.part));
+            if linked {
+                return Err(
+                    "chart_data_linked: this chart's data is in another file; change it there"
+                        .into(),
+                );
+            }
+        }
+        let was = self.slide(slide_index)?.clone();
         {
             let slide = self.slide_mut(slide_index)?;
             let el = slide
@@ -1631,15 +1701,24 @@ impl PptxHost {
                 .iter_mut()
                 .find(|e| e.id == element_id)
                 .ok_or_else(|| format!("element {element_id} missing"))?;
-            let Some(chart) = el.new_chart.as_mut() else {
-                return Err(format!(
-                    "chart_not_editable: {element_id} is not a chart inserted in this session"
-                ));
-            };
-            let mut next = chart.clone();
-            edit(&mut next);
-            next.validate()?;
-            *chart = next;
+            if let Some(chart) = el.new_chart.as_mut() {
+                chart.restyle(change);
+                if let Some(d) = data {
+                    chart.categories = d.categories;
+                    chart.series = d.series;
+                }
+                chart.validate()?;
+            } else if let Some(file) = el.file_chart.as_mut() {
+                file.change = file.change.then(change);
+                if data.is_some() {
+                    file.data = data;
+                }
+            }
+        }
+        // A part that can't take the change says so now, not when the deck is saved.
+        if let Err(e) = self.chart_xml(slide_index, element_id) {
+            *self.slide_mut(slide_index)? = was;
+            return Err(e);
         }
         self.touch(slide_index)
     }
@@ -2691,8 +2770,12 @@ impl EditHost for PptxHost {
         let opened_emu = self.opened_emu;
         let page = self.page;
         let media_store = std::mem::take(&mut self.media_store);
+        let chart_parts = std::mem::take(&mut self.chart_parts);
+        let chart_linked = std::mem::take(&mut self.chart_linked);
         *self = restored;
         self.media_store = media_store;
+        self.chart_parts = chart_parts;
+        self.chart_linked = chart_linked;
         self.catalog = catalog;
         self.slide_px = slide_px;
         self.opened_emu = opened_emu;

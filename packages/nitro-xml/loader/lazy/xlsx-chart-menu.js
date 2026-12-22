@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // xlsx chart editing menu (#606), lazy: off the eager budget. Right-click (or Shift+F10 / the Menu key) on the
-// selected chart opens a menu with Change to Column / Bar / Line / Pie Chart, Select Data… (the source range),
+// selected chart opens a menu with Change to Column / Bar / Line / Pie Chart (Chart Design has every type), Select Data… (the source range),
 // Edit Title… and Delete Chart. The type changes and the delete are the engine's `chart.type-*` / `chart.delete`
 // commands; Select Data and Edit Title ask for the text in the grid's modal and send `setChartRange` /
 // `setChartTitle` with the chart's id, which the engine validates (a refusal surfaces as a coded `error` event).

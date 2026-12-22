@@ -4029,7 +4029,7 @@ impl Handle {
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
-                    Err(e) if id.starts_with("insert.chart-") || id.starts_with("chart.") => {
+                    Err(e) if id.starts_with("insert.chart") || id.starts_with("chart.") => {
                         return Err(xlsx_edit_error(e))
                     }
                     // Format Painter: a refused copy or paint says why (merge overlap, nothing copied, ...).

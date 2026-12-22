@@ -129,7 +129,7 @@ fn catches_inserted_chart_not_saved_as_powerpoint_chart() {
 #[test]
 fn catches_edit_data_and_type_change_lost() {
     // Catches: Edit Data or Change Chart Type on an inserted chart not reaching the saved part, a pie keeping
-    // axes, a series with the wrong number of values accepted, or a chart from the file being rewritten.
+    // axes, or a series with the wrong number of values accepted.
     let mut ed = PptxEditor::open(PLAIN).expect("open");
     run(&mut ed, "insert.chart-line", json!({}));
     run(
@@ -158,19 +158,211 @@ fn catches_edit_data_and_type_change_lost() {
         "{series}"
     );
     assert!(xml.contains("Revenue"), "{xml}");
+}
 
-    // A chart that came with the file is not rewritten.
-    let mut reopened = PptxEditor::open(&saved).expect("reopen");
-    let id = reopened.session.host.slides[0]
+/// Every chart part with its embedded workbook's first sheet, in part order.
+fn chart_parts(saved: &[u8]) -> Vec<(String, String, String)> {
+    parts(saved, "ppt/charts/chart")
+        .into_iter()
+        .filter(|p| p.ends_with(".xml") && !p.contains("_rels"))
+        .map(|part| {
+            let mut pkg = Package::open(saved).expect("package");
+            let xml = pkg.text(&part).expect("read").expect("chart").to_owned();
+            let rels = pkg.rels(&part).expect("rels").clone();
+            let book = rels
+                .values()
+                .find(|r| r.type_.ends_with("/package"))
+                .and_then(|r| pkg.target(&part, r))
+                .expect("embedded workbook");
+            let book = zip_entry(saved, &book).expect("workbook bytes");
+            let sheet = zip_entry(&book, "xl/worksheets/sheet1.xml").expect("sheet");
+            (part, xml, String::from_utf8(sheet).unwrap())
+        })
+        .collect()
+}
+
+/// A saved deck, opened again, with its one chart (on slide 1) selected.
+fn deck_with_a_file_chart() -> PptxEditor {
+    let mut ed = PptxEditor::open(PLAIN).expect("open");
+    run(&mut ed, "insert.chart", json!({"kind": "column"}));
+    let mut ed = PptxEditor::open(&ed.save().expect("save")).expect("reopen");
+    select_chart(&mut ed, 0);
+    ed
+}
+
+fn select_chart(ed: &mut PptxEditor, slide: u32) {
+    ed.set_slide(slide).expect("slide");
+    let id = ed.session.host.slides[slide as usize]
         .elements
         .iter()
         .find(|e| e.type_ == "chart")
         .map(|e| e.id.clone())
         .expect("chart");
-    reopened.selection.select(std::iter::once(id));
-    assert!(reopened
-        .dispatch_command("chart.type", &json!({"kind": "bar"}))
-        .is_err());
+    ed.selection.select(std::iter::once(id));
+}
+
+#[test]
+fn catches_chart_from_the_file_that_cannot_be_changed() {
+    // Catches: Change Chart Type, Edit Data or the legend refused on a chart that came with the deck (#1449), the
+    // change written to a second part (the old chart stays in the file), numbers that don't reach the workbook
+    // PowerPoint opens for Edit Data, or an undo that leaves the change in the saved deck.
+    let mut ed = deck_with_a_file_chart();
+    let untouched = ed.save().expect("save");
+    run(&mut ed, "chart.type", json!({"kind": "bar-stacked"}));
+    run(&mut ed, "chart.legend", json!({"value": "right"}));
+    run(&mut ed, "chart.labels", json!({"value": "value"}));
+    run(&mut ed, "chart.gridlines", json!({}));
+    run(
+        &mut ed,
+        "chart.titles",
+        json!({"title": "Revenue", "valueTitle": "$m"}),
+    );
+    run(
+        &mut ed,
+        "chart.edit-data",
+        json!({"series": [
+            {"name": "Series 1", "values": [4.3, 2.5, 3.5, 99.5]},
+            {"name": "Series 2", "values": [2.4, 4.4, 1.8, 2.8]},
+            {"name": "Series 3", "values": [2, 2, 3, 5]},
+        ]}),
+    );
+    let saved = ed.save().expect("save");
+    let list = chart_parts(&saved);
+    assert_eq!(list.len(), 1, "the part is changed in place");
+    let (_, xml, sheet) = &list[0];
+    let told = nitro_xml_opc::chart::describe_chart(xml).expect("describe");
+    assert_eq!(
+        told,
+        json!({
+            "kind": "bar-stacked", "title": "Revenue", "legend": "right", "labels": "value", "gridlines": false,
+            "axes": true, "categoryTitle": null, "valueTitle": "$m",
+        })
+    );
+    assert!(xml.contains("<c:v>99.5</c:v>"), "{xml}");
+    assert!(sheet.contains("<c r=\"B5\"><v>99.5</v></c>"), "{sheet}");
+    assert_eq!(
+        chart_count(&PptxEditor::open(&saved).expect("reopen"), 0),
+        1
+    );
+
+    // One more category and series: the workbook is laid out for them.
+    run(
+        &mut ed,
+        "chart.edit-data",
+        json!({"categories": ["2024", "2025"], "series": [
+            {"name": "A", "values": [1, 2]}, {"name": "B", "values": [3, null]},
+            {"name": "C", "values": [5, 6]}, {"name": "D", "values": [7, 8]},
+        ]}),
+    );
+    let (_, xml, sheet) = chart_parts(&ed.save().expect("save")).remove(0);
+    assert!(xml.contains("<c:f>Sheet1!$E$2:$E$3</c:f>"), "{xml}");
+    assert!(sheet.contains("<c r=\"E3\"><v>8</v></c>"), "{sheet}");
+
+    for _ in 0..7 {
+        run(&mut ed, "edit.undo", json!({}));
+    }
+    let back = chart_parts(&ed.save().expect("save"));
+    assert_eq!(
+        back,
+        chart_parts(&untouched),
+        "undo gives the file's chart back"
+    );
+}
+
+#[test]
+fn catches_a_copied_chart_changing_with_the_one_it_was_copied_from() {
+    // Catches: a chart duplicated on its slide, or on a duplicated slide, that shares the original's part, so changing
+    // one changes both; and a copy whose Edit Data opens the original's workbook.
+    let mut ed = deck_with_a_file_chart();
+    run(&mut ed, "home.duplicate", json!({}));
+    run(&mut ed, "chart.type", json!({"kind": "line"}));
+    ed.session
+        .run(
+            "duplicate slide",
+            nitro_xml_opc::edit::ChangeKind::Structure,
+            vec![nitro_xml_opc::edit::EditScope::Workbook],
+            |host| -> Result<(), nitro_xml_opc::edit::EditError> {
+                host.duplicate_slide(0)
+                    .map(|_| ())
+                    .map_err(|e| nitro_xml_opc::edit::EditError::Other { message: e })
+            },
+        )
+        .expect("duplicate slide");
+    select_chart(&mut ed, 1);
+    run(&mut ed, "chart.type", json!({"kind": "pie"}));
+    let saved = ed.save().expect("save");
+    let mut reopened = PptxEditor::open(&saved).expect("reopen");
+    let kinds = |ed: &mut PptxEditor, slide: u32| -> Vec<Value> {
+        let host = &ed.session.host;
+        host.slides[slide as usize]
+            .elements
+            .iter()
+            .filter(|e| e.type_ == "chart")
+            .map(|e| host.chart_xml(slide, &e.id).expect("chart"))
+            .map(|x| nitro_xml_opc::chart::describe_chart(&x).expect("describe")["kind"].clone())
+            .collect()
+    };
+    assert_eq!(kinds(&mut reopened, 0), [json!("column"), json!("line")]);
+    assert_eq!(kinds(&mut reopened, 1), [json!("pie"), json!("line")]);
+    let files: std::collections::BTreeSet<String> =
+        parts(&saved, "ppt/embeddings/").into_iter().collect();
+    assert!(files.len() >= chart_parts(&saved).len(), "{files:?}");
+}
+
+#[test]
+fn catches_real_decks_whose_charts_break_when_changed() {
+    // Catches: charts of real decks (their own styles, 3-D, stacked, scatter, dates) that a type, legend or label change
+    // turns into a part the parser can't read, or whose data can't be read at all.
+    for name in [
+        "real/pptx/python-pptx-cht-charts.pptx",
+        "real/pptx/python-pptx-cht-chart-type.pptx",
+        "upstream/pptx/098b900e8f10_chart-gallery.pptx",
+        "upstream/pptx/2789ff8d6772_three-d-charts.pptx",
+        "upstream/pptx/80e6e30ea597_chart-style-palette.pptx",
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures")
+            .join(name);
+        let mut ed = PptxEditor::open(&std::fs::read(&path).expect(name)).expect("open");
+        let host = &ed.session.host;
+        // Waterfall, treemap and the like are another kind of part, which only opens and saves.
+        let targets: Vec<(u32, String)> = host
+            .slides
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| {
+                s.elements
+                    .iter()
+                    .filter(|e| e.file_chart.is_some())
+                    .map(move |e| (i as u32, e.id.clone()))
+            })
+            .filter(|(slide, id)| host.chart_xml(*slide, id).is_ok())
+            .collect();
+        assert!(!targets.is_empty(), "{name} has charts");
+        for (slide, id) in &targets {
+            ed.set_slide(*slide).expect("slide");
+            ed.selection.select(std::iter::once(id.clone()));
+            for (cmd, value) in [
+                ("chart.type", "column-stacked"),
+                ("chart.legend", "top"),
+                ("chart.labels", "value"),
+            ] {
+                run(&mut ed, cmd, json!({ "value": value }));
+            }
+        }
+        let saved = ed.save().expect("save");
+        let again = PptxEditor::open(&saved).expect("reopen");
+        for (slide, id) in &targets {
+            let xml = again.session.host.chart_xml(*slide, id).expect("chart");
+            let told = nitro_xml_opc::chart::describe_chart(&xml).expect("describe");
+            assert_eq!(told["kind"], "column-stacked", "{name} {id}");
+            assert_eq!(told["legend"], "top", "{name} {id}");
+            let data = nitro_xml_opc::chart::chart_data(&xml).expect("data");
+            assert!(!data.series.is_empty(), "{name} {id}");
+            let space = parse_chart_space_xml(&xml).chart_space;
+            assert_eq!(space.plot_area.axes.len(), 2, "{name} {id}");
+        }
+    }
 }
 
 #[test]

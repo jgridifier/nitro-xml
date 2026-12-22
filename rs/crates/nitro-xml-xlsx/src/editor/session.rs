@@ -1527,6 +1527,7 @@ fn changes_no_values(id: &str, args: &Value) -> bool {
         | "nudgeChart"
         | "deleteChart"
         | "setChartType"
+        | "setChartLook"
         | "setChartRange"
         | "setChartTitle" => true,
         _ => false,
@@ -1602,6 +1603,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             | "nudgeChart"
             | "deleteChart"
             | "setChartType"
+            | "setChartLook"
             | "setChartRange"
             | "setChartTitle"
     ) {

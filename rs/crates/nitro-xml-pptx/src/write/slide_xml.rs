@@ -1203,6 +1203,13 @@ fn apply_shape_link(shape: &mut Element, el: &EditableElement) {
 /// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
 /// image's relationship.
 fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<String, String>) {
+    // A changed chart whose part another chart shows too gets a part of its own (`charts_xml`).
+    if el.file_chart.is_some() && shape.local == "graphicFrame" {
+        if let Some(rel) = pic_rels.get(&el.id) {
+            retarget_chart(shape, rel);
+        }
+        return;
+    }
     if el.image.is_some() && shape.local == "sp" && el.fill_mode.as_deref() == Some("picture") {
         if let Some(rel) = pic_rels.get(&el.id) {
             apply_picture_fill(shape, rel);
@@ -1230,6 +1237,25 @@ fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<S
             local: "embed".to_owned(),
             value: rel.clone(),
         }),
+    }
+}
+
+/// Point the frame's `c:chart` at another chart part.
+fn retarget_chart(el: &mut Element, rel: &str) {
+    if el.local == "chart" {
+        if let Some(id) = el
+            .attrs
+            .iter_mut()
+            .find(|a| a.local == "id" && a.ns.as_deref() == Some(ns::R))
+        {
+            id.value = rel.to_owned();
+        }
+        return;
+    }
+    for child in &mut el.children {
+        if let Node::Element(child) = child {
+            retarget_chart(child, rel);
+        }
     }
 }
 

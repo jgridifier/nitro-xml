@@ -388,6 +388,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const raw = ch()?.querySelector('.t button[aria-current="true"]')?.dataset.pl;
     return raw ? JSON.parse(raw) : {};
   };
+  /** The selected chart as the engine describes it: type, titles, legend, labels, gridlines (Excel: its range too). */
+  const chartState = async () => {
+    if (o.format === "xlsx") return (await o.el.shellAction("ui")).ui?.chart || null;
+    const raw = ch()?.querySelector("[data-pchart]")?.dataset.pchart;
+    return raw ? JSON.parse(raw) : null;
+  };
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
   // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
@@ -459,9 +465,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
       // ... and Shape Format while shapes, pictures, lines or groups are (a table has Table Layout).
       setContext("shape", ch()?.querySelector("[data-pformat]")?.dataset.pformat === "1");
-      // ... and Chart Design while a chart made with Insert > Chart is (#1434).
+      // ... and Chart Design while a chart is (#1434).
       setContext("chart", !!ch()?.querySelector("[data-pchart]")?.dataset.pchart);
     }
+    // Excel's Chart Design follows the grid: the engine marks its root while a chart is selected.
+    if (o.format === "xlsx" && edit) setContext("chart", o.el.shadowRoot?.querySelector(".xg-root")?.dataset.chart === "1");
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
@@ -698,14 +706,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart"] });
       return true;
     }
     return false;
   };
   const moGrid = new MutationObserver((recs) => {
     const rebound = bindGrid();
-    if (rebound || recs.some((r) => r.type === "attributes")) sync();
+    // A frame writes these attributes whether or not they changed: only a changed one is worth a sync.
+    if (rebound || recs.some((r) => r.type === "attributes" && r.oldValue !== r.target.getAttribute(r.attributeName))) sync();
   });
   // The engine announces a chrome change (`nx-chrome`, after a full ribbon / shell / overlay patch; a formula-bar-only
   // patch changes none of what sync reads) and the document announces its loads and first paint: no poll, no chrome
@@ -812,6 +821,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.dlg === "symbol") return void (group(null), import("./symbol-dialog.js").then((d) => d.openSymbolDialog(root, o.el, docFocus, fail), fail));
       if (it.dlg === "icons") return void (group(null), import("./icon-dialog.js").then((d) => d.openIconDialog(root, o.el, docFocus, fail), fail));
       if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "charttitles" || it.dlg === "chartrange")
+        return void (group(null), Promise.all([import("./chart-look-dialog.js"), chartState()]).then(([d, chart]) => d.openChartLookDialog(root, (id) => act("cmd", id), docFocus, it.dlg.slice(5), chart), fail));
       if (it.dlg === "showsetup") return void (group(null), import("./show-setup-dialog.js").then((d) => d.openShowSetupDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, it.dlg, ch()), fail));
@@ -964,6 +975,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         (e) => o.el._emitError(e),
       );
     }
+    // Chart Design's menus tick what the selected chart has (`ct: [key, value]`), and grey what it can't have: a pie has
+    // no gridlines, and only a pie or doughnut has percentages.
+    if (it.m.some((m) => m.ct))
+      chartState().then((chart) => {
+        if (dm.hidden || dm._for !== btn || !chart) return;
+        dm.querySelectorAll("button").forEach((b, i) => {
+          const m = it.m[i];
+          b.setAttribute("role", "menuitemradio");
+          b.setAttribute("aria-checked", String(chart[m.ct[0]] === m.ct[1]));
+          b.disabled = m.need === "axes" ? !chart.axes : m.need === "round" ? chart.axes : false;
+        });
+      }, fail);
     const r = (btn.closest(".fb") || btn).getBoundingClientRect();
     const b = root.getBoundingClientRect();
     dm.style.left = r.left - b.left + "px";

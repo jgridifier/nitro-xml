@@ -884,6 +884,7 @@ impl XlsxState {
         });
         EditorPaintHints {
             stale,
+            chart_state: Some(selected_chart.is_some()),
             selected_chart,
             edit: edit_overlay,
             fill_handle: single,

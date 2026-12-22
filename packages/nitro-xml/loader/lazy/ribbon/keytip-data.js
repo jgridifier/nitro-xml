@@ -25,6 +25,7 @@ export const TAB_TIPS = {
   "Shape Format": "JD",
   "Table Design": "JT",
   "Table Layout": "JL",
+  "Chart Design": "JC",
 };
 
 /** Office's tips for the Clipboard and Font groups, shared by every format that has the control (Word has no Format Painter). */

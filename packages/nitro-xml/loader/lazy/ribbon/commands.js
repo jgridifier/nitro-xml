@@ -627,13 +627,49 @@ export const QAT = [
   it("edit.redo", "redo", "Redo", "Redo (Ctrl+Y)"),
 ];
 
-/** Insert Chart gallery: clustered column and bar, line, pie over the selected range (#606). */
+/** Every chart type the engine writes, by Office's names: the Insert Chart and Change Chart Type menus of both apps. */
 export const CHART_TYPES = [
-  it("insert.chart-column", "chart", "Column", "Clustered column chart of the selected range"),
-  it("insert.chart-bar", "chart", "Bar", "Clustered bar chart of the selected range"),
-  it("insert.chart-line", "chart", "Line", "Line chart of the selected range"),
-  it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
+  ["column", "Column"],
+  ["column-stacked", "Stacked Column"],
+  ["column-percent", "100% Stacked Column"],
+  ["bar", "Bar"],
+  ["bar-stacked", "Stacked Bar"],
+  ["bar-percent", "100% Stacked Bar"],
+  ["line", "Line"],
+  ["line-markers", "Line with Markers"],
+  ["line-stacked", "Stacked Line"],
+  ["area", "Area"],
+  ["area-stacked", "Stacked Area"],
+  ["area-percent", "100% Stacked Area"],
+  ["pie", "Pie"],
+  ["doughnut", "Doughnut"],
+  ["scatter", "Scatter"],
+  ["scatter-lines", "Scatter with Lines"],
+  ["combo", "Column and Line"],
+  ["combo-secondary", "Column and Line on Secondary Axis"],
 ];
+/** Excel's Insert Chart gallery (#606). The four first types keep the ids they had before there were more. */
+const XLSX_CHART_TYPES = CHART_TYPES.map(([k, l]) =>
+  it(["column", "bar", "line", "pie"].includes(k) ? `insert.chart-${k}` : `insert.chart=${k}`, "chart", l, `${l} chart of the selected range`),
+);
+/** A Chart Design entry, ticked while the selected chart has that value; `need` greys it where it can't apply. */
+const look = (key, value, i, l, t, need) => it(`chart.${key === "kind" ? "type" : key}=${value === true ? "on" : value === false ? "off" : value}`, i, l, t, { ct: [key, value], ...(need ? { need } : {}) });
+// Functions, not constants: each app gets its own objects, since tabsFor writes every control's key on them.
+const chartTypeMenu = () => menu("chart", "Change Chart Type", CHART_TYPES.map(([k, l]) => look("kind", k, "chart", l, `Change to: ${l}`)), "Change Chart Type");
+const chartLayout = () => ({
+  g: "Chart Layouts",
+  big: [
+    { i: "text", l: "Chart Titles", t: "Chart Titles: the chart's title and its axis titles", dlg: "charttitles" },
+    menu("chartLegend", "Legend", [["none", "None"], ["right", "Right"], ["top", "Top"], ["left", "Left"], ["bottom", "Bottom"]].map(([k, l]) => look("legend", k, "chartLegend", l, k === "none" ? "Legend: none" : `Legend: ${l.toLowerCase()} of the chart`)), "Legend: where it goes, or none"),
+    menu(
+      "chartLabels",
+      "Data Labels",
+      [look("labels", "none", "chartLabels", "None", "No data labels"), look("labels", "value", "chartLabels", "Values", "Show each value"), look("labels", "percent", "chartLabels", "Percentages", "Show each slice's share", "round")],
+      "Data Labels: show the values on the chart",
+    ),
+    menu("chartGridlines", "Gridlines", [look("gridlines", true, "chartGridlines", "Show Gridlines", "Show the value axis' gridlines", "axes"), look("gridlines", false, "chartGridlines", "Hide Gridlines", "Hide the value axis' gridlines", "axes")], "Gridlines: show or hide them"),
+  ],
+});
 
 /** Office theme accents for the gallery swatches: black (Excel's "no accent" column), then accent 1 to 6. */
 const TABLE_ACCENTS = ["#262626", "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
@@ -653,7 +689,7 @@ export const TABLE_STYLES = [
 
 const XLSX_INSERT = [
   { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
-  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
+  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: XLSX_CHART_TYPES }] },
 ];
 
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
@@ -1531,26 +1567,24 @@ const PICTURE_GROUP = {
  * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
  * Table Layout). Typed sizes act on every selected shape as one undo step.
  */
-/** Insert > Chart and Chart Design > Change Chart Type (#1434): the chart types the engine writes. */
-const SLIDE_CHART_TYPES = [
-  ["column", "Column"],
-  ["bar", "Bar"],
-  ["line", "Line"],
-  ["pie", "Pie"],
-  ["doughnut", "Doughnut"],
-  ["area", "Area"],
-];
 /** Insert > Illustrations > Chart: each type goes in with PowerPoint's sample data, ready for Edit Data. */
 const chartMenu = menu(
   "chart",
   "Chart",
-  SLIDE_CHART_TYPES.map(([k, l]) => it("insert.chart=" + k, "chart", l, `${l} chart`)),
+  CHART_TYPES.map(([k, l]) => it("insert.chart=" + k, "chart", l, `${l} chart`)),
   "Chart: insert a chart with sample data, then change it with Edit Data",
 );
-/** PowerPoint's Chart Design tab (contextual), for a chart made with Insert > Chart. */
+/** PowerPoint's Chart Design tab (contextual), for any chart on the slide. */
 const PPTX_CHART_DESIGN = [
-  { g: "Type", big: [menu("chart", "Change Chart Type", SLIDE_CHART_TYPES.map(([k, l]) => it("chart.type=" + k, "chart", l, `Change to a ${l.toLowerCase()} chart`)), "Change Chart Type")] },
+  chartLayout(),
   { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
+  { g: "Type", big: [chartTypeMenu()] },
+];
+/** Excel's Chart Design tab: the same, with the chart's cells picked by Select Data. */
+const XLSX_CHART_DESIGN = [
+  chartLayout(),
+  { g: "Data", big: [{ i: "table", l: "Select Data", t: "Select Data: the cells the chart reads", dlg: "chartrange" }] },
+  { g: "Type", big: [chartTypeMenu()] },
 ];
 /**
  * Shape Format > Shape Styles (#1285): PowerPoint's Theme Styles gallery, six rows by seven theme colours. A pick sets
@@ -1971,6 +2005,7 @@ export function tabsFor(format, unit, edit) {
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
+  if (format === "xlsx" && edit) tabs["Chart Design"] = XLSX_CHART_DESIGN;
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
     tabs["Table Design"] = PPTX_TABLE_DESIGN;

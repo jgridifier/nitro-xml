@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -30,6 +30,7 @@ const DESC = {
   deleteColumns: "Delete `count` columns starting at column `at` (0-based, A = 0).",
   insertChart: "Insert a chart of `kind` built from `range` (one cell charts its current region). Returns the chart id via later get_content.",
   setChartType: "Change chart `id` to another kind.",
+  setChartLook: "Change how chart `id` looks: kind, title, legend side, data labels, gridlines and axis titles. What you leave out stays as it is; empty title text takes that title off.",
   setChartRange: "Point chart `id` at a new source range on its own sheet.",
   setChartTitle: "Set chart `id`'s title; empty text removes it.",
   setChartBox: "Move and size chart `id` (pixels at 100% zoom).",
@@ -85,12 +86,25 @@ const DESC = {
   deleteSlideTableColumn: "Delete `col` from a slide table.",
 };
 
-const KIND = { type: "string", enum: ["column", "bar", "line", "pie"] };
+const KIND = { type: "string", enum: ["column", "column-stacked", "column-percent", "bar", "bar-stacked", "bar-percent", "line", "line-markers", "line-stacked", "area", "area-stacked", "area-percent", "pie", "doughnut", "scatter", "scatter-lines", "combo", "combo-secondary"] };
 const CHART_ID = { type: "integer", minimum: 1, description: "Chart id (the first chart of a session is 1)." };
 // Chart commands are applyEdit-only (no corpus op yet), so their arguments live here.
 const EXTRA = {
   insertChart: { required: ["sheet", "range", "kind"], properties: { sheet: { type: "integer", minimum: 0 }, range: { type: "string" }, kind: KIND } },
   setChartType: { required: ["id", "kind"], properties: { id: CHART_ID, kind: KIND } },
+  setChartLook: {
+    required: ["id"],
+    properties: {
+      id: CHART_ID,
+      kind: KIND,
+      title: { type: "string", maxLength: 255 },
+      legend: { type: "string", enum: ["none", "right", "top", "left", "bottom"] },
+      labels: { type: "string", enum: ["none", "value", "percent"], description: "percent is for pie and doughnut." },
+      gridlines: { type: "boolean" },
+      categoryTitle: { type: "string", maxLength: 255 },
+      valueTitle: { type: "string", maxLength: 255 },
+    },
+  },
   setChartRange: { required: ["id", "range"], properties: { id: CHART_ID, range: { type: "string" } } },
   setChartTitle: { required: ["id", "title"], properties: { id: CHART_ID, title: { type: "string", maxLength: 255 } } },
   setChartBox: { required: ["id", "x", "y", "w", "h"], properties: { id: CHART_ID, x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } } },

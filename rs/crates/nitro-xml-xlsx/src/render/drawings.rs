@@ -347,10 +347,8 @@ pub(crate) fn chart_svg<I: StringIntern>(
         workbook.charts_follow_cells && !is_pivot_chart(chart_xml),
     );
     let span_blanks = apply_blanks(&mut parsed.chart_space);
-    nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
     nitro_xml_render::chart::note_unmodelled_elements(part_name, &parsed.issues);
-    nitro_xml_render::chart::note_undrawn_data_labels(part_name, &parsed.chart_space);
-    nitro_xml_render::chart::note_undrawn_axis_options(part_name, &parsed.chart_space);
+    nitro_xml_render::chart::note_undrawn_shared(part_name, &parsed.chart_space);
     let width = size.0.max(1) as u32;
     let height = size.1.max(1) as u32;
     // Probe via shared MeasureBatch cache (cell painters also use this batch; do not
@@ -370,6 +368,7 @@ pub(crate) fn chart_svg<I: StringIntern>(
                 legend_font_size_pt: fonts.1,
                 title_font_size_pt: fonts.2,
                 span_blanks,
+                live_plots: true,
                 ..Default::default()
             },
         },

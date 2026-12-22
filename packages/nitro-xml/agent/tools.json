@@ -834,9 +834,23 @@
             "type": "string",
             "enum": [
               "column",
+              "column-stacked",
+              "column-percent",
               "bar",
+              "bar-stacked",
+              "bar-percent",
               "line",
-              "pie"
+              "line-markers",
+              "line-stacked",
+              "area",
+              "area-stacked",
+              "area-percent",
+              "pie",
+              "doughnut",
+              "scatter",
+              "scatter-lines",
+              "combo",
+              "combo-secondary"
             ]
           }
         }
@@ -863,10 +877,100 @@
             "type": "string",
             "enum": [
               "column",
+              "column-stacked",
+              "column-percent",
               "bar",
+              "bar-stacked",
+              "bar-percent",
               "line",
-              "pie"
+              "line-markers",
+              "line-stacked",
+              "area",
+              "area-stacked",
+              "area-percent",
+              "pie",
+              "doughnut",
+              "scatter",
+              "scatter-lines",
+              "combo",
+              "combo-secondary"
             ]
+          }
+        }
+      }
+    },
+    {
+      "name": "set_chart_look",
+      "format": "xlsx",
+      "command": "setChartLook",
+      "description": "Change how chart `id` looks: kind, title, legend side, data labels, gridlines and axis titles. What you leave out stays as it is; empty title text takes that title off.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Chart id (the first chart of a session is 1)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "column",
+              "column-stacked",
+              "column-percent",
+              "bar",
+              "bar-stacked",
+              "bar-percent",
+              "line",
+              "line-markers",
+              "line-stacked",
+              "area",
+              "area-stacked",
+              "area-percent",
+              "pie",
+              "doughnut",
+              "scatter",
+              "scatter-lines",
+              "combo",
+              "combo-secondary"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "legend": {
+            "type": "string",
+            "enum": [
+              "none",
+              "right",
+              "top",
+              "left",
+              "bottom"
+            ]
+          },
+          "labels": {
+            "type": "string",
+            "enum": [
+              "none",
+              "value",
+              "percent"
+            ],
+            "description": "percent is for pie and doughnut."
+          },
+          "gridlines": {
+            "type": "boolean"
+          },
+          "categoryTitle": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "valueTitle": {
+            "type": "string",
+            "maxLength": 255
           }
         }
       }

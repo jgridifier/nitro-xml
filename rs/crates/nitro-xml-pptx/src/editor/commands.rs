@@ -1643,6 +1643,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.chart-pie", "Pie Chart", None, true),
     pptx_cmd!("chart.edit-data", "Edit Data", None, true),
     pptx_cmd!("chart.type", "Change Chart Type", None, true),
+    pptx_cmd!("chart.legend", "Legend", None, true),
+    pptx_cmd!("chart.labels", "Data Labels", None, true),
+    pptx_cmd!("chart.gridlines", "Chart Gridlines", None, true),
+    pptx_cmd!("chart.titles", "Chart Titles", None, true),
     pptx_cmd!("insert.header-footer", "Header & Footer", None, true),
     pptx_cmd!("design.background", "Format Background", None, true),
     pptx_cmd!("design.slide-size", "Slide Size", None, true),
@@ -2959,57 +2963,123 @@ impl PptxCommandSurface {
                 selection.select(std::iter::once(new_id));
                 Ok(())
             }
-            "chart.edit-data" | "chart.type" => {
-                // edit-data: `categories`, `series` and optional `title`; type: `kind`. Only a chart inserted
-                // this session can change; one from the file keeps its part as authored.
+            "chart.edit-data" | "chart.type" | "chart.legend" | "chart.labels"
+            | "chart.gridlines" | "chart.titles" => {
+                // edit-data: `categories`, `series` and optional `title`; type: `kind`; legend: none, right, top, left or
+                // bottom; labels: none, value or percent; gridlines: on or off, a toggle without `value`; titles: `title`,
+                // `categoryTitle`, `valueTitle` (empty takes one off). A chart from the file changes in place (#1449).
                 let slide = selection.slide_index;
                 let target = selection.primary_id().map(str::to_owned).filter(|sid| {
                     session.host.slide(slide).is_ok_and(|s| {
-                        s.elements
-                            .iter()
-                            .any(|e| e.id == *sid && e.new_chart.is_some())
+                        s.elements.iter().any(|e| {
+                            e.id == *sid && (e.new_chart.is_some() || e.file_chart.is_some())
+                        })
                     })
                 });
+                let refused = |e: String| {
+                    let code = ["chart_not_editable", "chart_data_linked"]
+                        .into_iter()
+                        .find(|c| e.starts_with(c))
+                        .unwrap_or("chart_data_invalid");
+                    let text = e
+                        .strip_prefix(code)
+                        .and_then(|t| t.strip_prefix(": "))
+                        .unwrap_or(&e)
+                        .to_owned();
+                    EditError::refused(code, text)
+                };
                 let Some(target) = target else {
                     return Err(EditError::refused(
                         "chart_not_editable",
-                        format!("{id}: select a chart inserted with Insert > Chart"),
+                        format!("{id}: select a chart"),
                     ));
                 };
-                let mut next = session
-                    .host
-                    .slide(slide)
-                    .ok()
-                    .and_then(|s| s.elements.iter().find(|e| e.id == target))
-                    .and_then(|e| e.new_chart.clone())
-                    .ok_or_else(|| EditError::Other {
-                        message: "chart missing".into(),
-                    })?;
-                if id == "chart.type" {
-                    let kind = args
-                        .get("kind")
-                        .or_else(|| args.get("value"))
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            EditError::refused("chart_type_invalid", "chart.type needs `kind`")
-                        })?;
-                    if !crate::edit::chart::KINDS.contains(&kind) {
-                        return Err(EditError::refused(
-                            "chart_type_invalid",
-                            format!(
-                                "unknown chart type `{kind}`; one of {}",
-                                crate::edit::chart::KINDS.join(", ")
-                            ),
-                        ));
+                let mut change = nitro_xml_opc::chart::ChartChange::default();
+                let mut data = None;
+                match id {
+                    "chart.edit-data" => {
+                        let xml = session.host.chart_xml(slide, &target).map_err(refused)?;
+                        let has = nitro_xml_opc::chart::chart_data(&xml).map_err(refused)?;
+                        let mut next = crate::edit::chart::NewChart {
+                            kind: "column".into(),
+                            title: None,
+                            categories: has.categories,
+                            series: has.series,
+                            look: Default::default(),
+                        };
+                        // A round chart inserted this session keeps the series it doesn't show.
+                        if let Some(own) = session
+                            .host
+                            .slide(slide)
+                            .ok()
+                            .and_then(|s| s.elements.iter().find(|e| e.id == target))
+                            .and_then(|e| e.new_chart.clone())
+                        {
+                            next = own;
+                        }
+                        apply_chart_args(&mut next, args)?;
+                        if args.get("title").is_some() {
+                            change.title = Some(next.title.clone().unwrap_or_default());
+                        }
+                        if args.get("categories").is_some() || args.get("series").is_some() {
+                            data = Some(nitro_xml_opc::chart::ChartData {
+                                categories: next.categories,
+                                series: next.series,
+                            });
+                        }
                     }
-                    next.kind = kind.to_owned();
-                } else {
-                    apply_chart_args(&mut next, args)?;
+                    "chart.titles" => {
+                        change = nitro_xml_opc::chart::ChartChange::from_args(&json!({
+                            "title": args.get("title"),
+                            "categoryTitle": args.get("categoryTitle"),
+                            "valueTitle": args.get("valueTitle"),
+                        }))
+                        .map_err(|e| EditError::refused("chart_data_invalid", e))?;
+                    }
+                    "chart.gridlines" => {
+                        change.gridlines = Some(match args.get("value") {
+                            Some(Value::Bool(on)) => *on,
+                            Some(Value::String(s)) => s == "on" || s == "true",
+                            _ => {
+                                let xml =
+                                    session.host.chart_xml(slide, &target).map_err(refused)?;
+                                let now =
+                                    nitro_xml_opc::chart::describe_chart(&xml).map_err(refused)?;
+                                now["gridlines"] != Value::Bool(true)
+                            }
+                        });
+                    }
+                    _ => {
+                        let key = match id {
+                            "chart.type" => "kind",
+                            "chart.legend" => "legend",
+                            _ => "labels",
+                        };
+                        let code = if key == "kind" {
+                            "chart_type_invalid"
+                        } else {
+                            "chart_data_invalid"
+                        };
+                        let value = args
+                            .get(key)
+                            .or_else(|| args.get("value"))
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                EditError::refused(code, format!("{id} needs `{key}`"))
+                            })?;
+                        change =
+                            nitro_xml_opc::chart::ChartChange::from_args(&json!({ key: value }))
+                                .map_err(|e| EditError::refused(code, e))?;
+                    }
                 }
-                next.validate()
-                    .map_err(|e| EditError::refused("chart_data_invalid", e))?;
+                // Try it on a copy first: a refused change leaves no undo step.
+                session
+                    .host
+                    .clone()
+                    .set_chart(slide, &target, &change, data.clone())
+                    .map_err(refused)?;
                 session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
-                    host.set_chart(slide, &target, |c| *c = next.clone())
+                    host.set_chart(slide, &target, &change, data.clone())
                         .map_err(|e| EditError::Other { message: e })
                 })?;
                 Ok(())
@@ -7624,6 +7694,8 @@ mod tests {
             orig_show_setup: Default::default(),
             show_setup: None,
             media_store: Default::default(),
+            chart_parts: Default::default(),
+            chart_linked: Default::default(),
         };
         EditSession::new(host, EditHistory::new())
     }

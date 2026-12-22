@@ -91,6 +91,9 @@ pub struct EditorPaintHints {
     pub fill_preview: Option<crate::model::CellRange>,
     /// Part name of the chart drawn as selected (grips, selection outline) on this sheet.
     pub selected_chart: Option<String>,
+    /// Editable grids say on their root (`data-chart`) whether a chart is selected, for the Chart Design tab.
+    /// `None` (viewers) writes nothing.
+    pub chart_state: Option<bool>,
 }
 
 /// Build one frame's command buffer for the cell grid (X1–X6). Returns the byte offset where the overlay
@@ -162,6 +165,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    paint_chart_state(buf, intern, hints);
     table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
@@ -235,10 +239,25 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    paint_chart_state(buf, intern, hints);
     table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
     overlay
+}
+
+/// Written with the overlay and also when nothing is selected: a selection-only frame redraws just the overlay, so the
+/// attribute has to be set to clear it.
+fn paint_chart_state<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    hints: &EditorPaintHints,
+) {
+    if let Some(on) = hints.chart_state {
+        let key = intern.intern("data-chart");
+        let value = intern.intern(if on { "1" } else { "" });
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
 }
 
 /// Convenience: allocate a fresh buffer (tests / dumps).

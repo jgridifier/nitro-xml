@@ -5,7 +5,7 @@ use crate::chart::parse_chart_space_xml;
 const NS: &str = "xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
 
 /// A two-series column chart as PowerPoint writes one, with formatting the editor doesn't model.
-fn file_chart() -> String {
+pub(in crate::chart) fn file_chart() -> String {
     let ser = |i: usize, name: &str, color: &str| {
         format!(
             "<c:ser><c:idx val=\"{i}\"/><c:order val=\"{i}\"/><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>{name}</c:v></c:pt></c:strCache></c:strRef></c:tx><c:spPr><a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr><c:invertIfNegative val=\"0\"/><c:cat><c:strRef><c:f>Sheet1!$A$2:$A$3</c:f><c:strCache><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>Q1</c:v></c:pt><c:pt idx=\"1\"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"2\"/><c:pt idx=\"0\"><c:v>4</c:v></c:pt><c:pt idx=\"1\"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val><c:extLst><c:ext uri=\"{{X}}\"><c16:uniqueId xmlns:c16=\"http://schemas.microsoft.com/office/drawing/2014/chart\" val=\"{{0{i}}}\"/></c:ext></c:extLst></c:ser>"
@@ -151,6 +151,29 @@ fn titles_legend_labels_and_gridlines_change_in_place() {
     // What isn't asked about stays byte for byte.
     assert_eq!(run(&start, json!({})), start);
     assert_eq!(run(&start, json!({ "kind": "column" })), start);
+}
+
+#[test]
+fn labels_take_a_place_the_new_type_allows() {
+    // Catches: a line's "above" label place left on columns or slices, where Office reports a damaged file.
+    let mut xml = run(&file_chart(), json!({ "kind": "line", "labels": "value" }));
+    assert_eq!(xml.matches("<c:dLblPos val=\"t\"/>").count(), 3);
+    for (kind, places) in [
+        ("column", 0),
+        ("scatter", 2),
+        ("pie", 0),
+        ("combo", 1),
+        ("area", 0),
+    ] {
+        xml = run(&xml, json!({ "kind": kind }));
+        assert_eq!(
+            xml.matches("<c:dLblPos val=\"t\"/>").count(),
+            places,
+            "{kind}"
+        );
+        assert_eq!(xml.matches("<c:dLblPos").count(), places, "{kind}");
+        assert_eq!(describe_chart(&xml).expect("describe")["labels"], "value");
+    }
 }
 
 #[test]

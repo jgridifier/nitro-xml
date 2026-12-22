@@ -1583,6 +1583,20 @@ impl<'a> Presentation<'a> {
         self.part_xml_by_rel(owner_part, r_id)
     }
 
+    /// Whether a chart part's data is a workbook outside the deck (a linked chart), not one embedded in it.
+    pub fn chart_data_is_linked(&mut self, part: &str, xml: &str) -> bool {
+        let Some(at) = xml.find("externalData ") else {
+            return false;
+        };
+        let tag = &xml[at..xml[at..].find('>').map_or(xml.len(), |n| at + n)];
+        self.package.rels(part).is_ok_and(|rels| {
+            rels.values().any(|r| {
+                r.mode == nitro_xml_opc::opc::RelMode::External
+                    && tag.contains(&format!("\"{}\"", r.id))
+            })
+        })
+    }
+
     /// The target of a relationship, or `None` with a note when it could not be resolved.
     fn rel_target_noted(&mut self, owner: &str, rel_id: &str) -> Option<String> {
         nitro_xml_opc::opc::repair::ok_or_note(owner, self.resolve_rel_target(owner, rel_id))

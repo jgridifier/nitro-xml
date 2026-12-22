@@ -128,6 +128,44 @@ pub fn note_undrawn_axis_options(part: &str, space: &ChartSpace) {
     }
 }
 
+/// The notices of a chart that a live host (`live_plots`) paints with the shared painter: what stays out when the live
+/// plot area draws it, else everything the ported painter leaves out.
+pub fn note_undrawn_shared(part: &str, space: &ChartSpace) {
+    if !super::live::draws(space) {
+        note_undrawn_plot(part, space);
+        note_undrawn_data_labels(part, space);
+        note_undrawn_axis_options(part, space);
+        return;
+    }
+    let mut left_out: Vec<&str> = Vec::new();
+    for axis in space.plot_area.axes.iter().filter(|a| a.kind == "val") {
+        for (set, what) in [
+            (axis.scaling.log_base.is_some(), "logarithmic scale"),
+            (axis.display_units.is_some(), "display units"),
+            (axis.minor_gridlines, "minor gridlines"),
+            (axis.crosses_at.is_some(), "axis crossing"),
+            (
+                axis.scaling.orientation.as_deref() == Some("maxMin"),
+                "reversed value axis",
+            ),
+        ] {
+            if set && !left_out.contains(&what) {
+                left_out.push(what);
+            }
+        }
+    }
+    if !left_out.is_empty() {
+        note(Notice {
+            code: "unsupported_content",
+            part: part.to_string(),
+            message: format!(
+                "Chart {part}: axis options are not drawn: {}.",
+                left_out.join(", ")
+            ),
+        });
+    }
+}
+
 /// Whether the group's data labels show anything, as pptx's `style.hasDataLabels` reads it
 /// (`PptxHandlerRuntimePresentationProps`, `chart-data-labels-visibility.ts`): the group-level
 /// `c:dLbls` decides first (`c:delete` turns them off, a `show*` flag on the group or on one

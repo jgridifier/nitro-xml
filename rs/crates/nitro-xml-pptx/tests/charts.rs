@@ -372,3 +372,32 @@ fn write_sample() {
     run(&mut ed, "insert.chart", json!({"kind": "column"}));
     std::fs::write("/tmp/chart-insert.pptx", ed.save().unwrap()).unwrap();
 }
+
+#[test]
+fn switch_row_column_turns_series_into_categories() {
+    // Catches: values that change places wrongly, a workbook that still has the old layout, a second switch that doesn't
+    // give the first chart back, and a scatter chart whose points are torn apart.
+    let data = |ed: &mut PptxEditor| {
+        let (_, xml, _) = chart_parts(&ed.save().expect("save")).remove(0);
+        nitro_xml_opc::chart::chart_data(&xml).expect("data")
+    };
+    let mut ed = deck_with_a_file_chart();
+    let first = data(&mut ed);
+    run(&mut ed, "chart.switch", json!({}));
+    let turned = data(&mut ed);
+    let names: Vec<&str> = first.series.iter().map(|s| &s.name[..]).collect();
+    assert_eq!(turned.categories, names);
+    assert_eq!(turned.series.len(), first.categories.len());
+    for (i, s) in turned.series.iter().enumerate() {
+        assert_eq!(s.name, first.categories[i]);
+        let column: Vec<_> = first.series.iter().map(|f| f.values[i]).collect();
+        assert_eq!(s.values, column);
+    }
+    run(&mut ed, "chart.switch", json!({}));
+    assert_eq!(data(&mut ed), first);
+    run(&mut ed, "edit.undo", json!({}));
+    assert_eq!(data(&mut ed), turned, "one step each");
+
+    run(&mut ed, "chart.type", json!({ "kind": "scatter" }));
+    assert!(ed.dispatch_command("chart.switch", &json!({})).is_err());
+}

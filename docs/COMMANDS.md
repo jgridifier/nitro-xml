@@ -38,6 +38,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | chart.gridlines | Chart Gridlines | — | no |
 | chart.labels | Data Labels | — | no |
 | chart.legend | Legend | — | no |
+| chart.switch | Switch Row/Column | — | no |
 | chart.titles | Chart Titles | — | no |
 | chart.type | Change Chart Type | — | no |
 | design.background | Format Background | — | no |

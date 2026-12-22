@@ -115,6 +115,16 @@ for (const [format, app] of Object.entries(APPS)) {
 		await page.keyboard.press('Escape');
 		await dialog.waitFor({ state: 'detached' });
 
+		if (format === 'pptx') {
+			// Catches: a Switch Row/Column that changes nothing in PowerPoint, or can't be pressed back.
+			const series = (x) => x.split('<c:ser>').length - 1;
+			const turn = page.locator('.ox .rbn').getByRole('button', { name: /^Switch Row/ });
+			await saved('before the switch', (x) => series(x) === 3);
+			await turn.click();
+			await saved('switched', (x) => series(x) === 4);
+			await turn.click();
+			await saved('switched back', (x) => series(x) === 3);
+		}
 		if (format === 'xlsx') {
 			// Catches: Select Data closing on a refused range, or a good one not reaching the chart.
 			await page.locator('.ox .rbn').getByRole('button', { name: /^Select Data/ }).click();

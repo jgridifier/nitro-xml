@@ -1636,7 +1636,13 @@ const chartMenu = menu(
 /** PowerPoint's Chart Design tab (contextual), for any chart on the slide. */
 const PPTX_CHART_DESIGN = [
   chartLayout(),
-  { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
+  {
+    g: "Data",
+    big: [
+      it("chart.switch", "wrap", "Switch Row/Column", "Switch Row/Column: turn the chart's series into its categories"),
+      { ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" },
+    ],
+  },
   { g: "Type", big: [chartTypeMenu()] },
 ];
 /**

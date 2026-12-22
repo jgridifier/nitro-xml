@@ -163,6 +163,7 @@ describe("Office ribbon manifests", () => {
       "insert.chart",
       "chart.type",
       "chart.edit-data",
+      "chart.switch",
       "chart.legend",
       "chart.labels",
       "chart.gridlines",

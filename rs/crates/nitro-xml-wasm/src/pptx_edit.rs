@@ -2996,6 +2996,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "chart.switch",
+                label: "Switch Row/Column",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "chart.edit-data",
                 label: "Edit Data",
                 enabled: true,

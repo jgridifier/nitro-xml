@@ -1645,6 +1645,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.chart-line", "Line Chart", None, true),
     pptx_cmd!("insert.chart-pie", "Pie Chart", None, true),
     pptx_cmd!("chart.edit-data", "Edit Data", None, true),
+    pptx_cmd!("chart.switch", "Switch Row/Column", None, true),
     pptx_cmd!("chart.type", "Change Chart Type", None, true),
     pptx_cmd!("chart.legend", "Legend", None, true),
     pptx_cmd!("chart.labels", "Data Labels", None, true),
@@ -2966,7 +2967,7 @@ impl PptxCommandSurface {
                 selection.select(std::iter::once(new_id));
                 Ok(())
             }
-            "chart.edit-data" | "chart.type" | "chart.legend" | "chart.labels"
+            "chart.edit-data" | "chart.switch" | "chart.type" | "chart.legend" | "chart.labels"
             | "chart.gridlines" | "chart.titles" => {
                 // edit-data: `categories`, `series` and optional `title`; type: `kind`; legend: none, right, top, left or
                 // bottom; labels: none, value or percent; gridlines: on or off, a toggle without `value`; titles: `title`,
@@ -3000,6 +3001,33 @@ impl PptxCommandSurface {
                 let mut change = nitro_xml_opc::chart::ChartChange::default();
                 let mut data = None;
                 match id {
+                    "chart.switch" => {
+                        // Switch Row/Column: each category becomes a series.
+                        let xml = session.host.chart_xml(slide, &target).map_err(refused)?;
+                        let kind = nitro_xml_opc::chart::describe_chart(&xml).map_err(refused)?;
+                        let points = kind["kind"]
+                            .as_str()
+                            .is_some_and(|k| k.starts_with("scatter") || k.starts_with("bubble"));
+                        let has = nitro_xml_opc::chart::chart_data(&xml).map_err(refused)?;
+                        if points || has.series.is_empty() || has.categories.is_empty() {
+                            return Err(EditError::refused(
+                                "chart_data_invalid",
+                                "This chart has no rows and columns to switch.",
+                            ));
+                        }
+                        let value = |s: &crate::edit::chart::ChartSeries, i: usize| {
+                            s.values.get(i).copied().flatten()
+                        };
+                        data = Some(nitro_xml_opc::chart::ChartData {
+                            series: (has.categories.iter().enumerate())
+                                .map(|(i, name)| crate::edit::chart::ChartSeries {
+                                    name: name.clone(),
+                                    values: has.series.iter().map(|s| value(s, i)).collect(),
+                                })
+                                .collect(),
+                            categories: has.series.into_iter().map(|s| s.name).collect(),
+                        });
+                    }
                     "chart.edit-data" => {
                         let xml = session.host.chart_xml(slide, &target).map_err(refused)?;
                         let has = nitro_xml_opc::chart::chart_data(&xml).map_err(refused)?;

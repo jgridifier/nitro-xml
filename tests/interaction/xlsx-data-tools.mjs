@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
  * Data > Text to Columns, Remove Duplicates and What-If Analysis (Goal Seek, Data Table) (#1466): each dialog opened from
- * the ribbon, filled in with the mouse and keyboard, run as one undo step, with focus back on the sheet afterwards.
+ * the ribbon, filled in with the mouse and keyboard, run as one undo step, with focus back on the sheet afterwards; and
+ * Data > Outline: grouping rows, the buttons beside the headers, and the level numbers.
  * (Chromium by default; SELECTION_BROWSERS=chromium,webkit,firefox). Waits on state only: nothing here sleeps.
  * Run: node tests/interaction/xlsx-data-tools.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -214,6 +215,43 @@ const CHECKS = [
 			await page.keyboard.press('Control+z');
 			await step('one Undo removes the table', waitCell(page, 'K3', ''));
 			return null;
+		},
+	},
+	{
+		id: 'xlsx.data-tools.group-rows-shows-buttons-that-hide-and-show-them',
+		// Catches: Alt+Shift+Right doing nothing, no buttons beside the headers, a button drawn over the sheet instead of beside
+		// it, a press that hides the wrong rows or takes the keyboard from the sheet, and Undo leaving the buttons behind.
+		fn: async (page) => {
+			const g = await geom(page);
+			await select(page, g, 'A2');
+			await page.keyboard.press('Shift+ArrowDown');
+			await page.keyboard.press('Shift+ArrowDown');
+			await step('A2:A4 is selected', waitSelection(page, 'A2:A4'));
+			await page.keyboard.press('Alt+Shift+ArrowRight');
+			await opened(page, 'outline-axis');
+			await page.keyboard.press('Enter');
+			await closed(page, 'outline-axis');
+			const button = page.getByTestId('outline-row-5-1');
+			await step('the button of rows 2 to 4 is at row 5', button.waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await snap(page, 'group-open');
+			await step('the button is beside its row', pollUntil(page, () => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				const b = sr.querySelector('[data-testid=outline-row-5-1]').getBoundingClientRect();
+				const h = sr.querySelector('.xg-hdr-row .xg-hd[data-index="4"]').getBoundingClientRect();
+				return b.right <= h.left + 1 && Math.abs((b.top + b.bottom) / 2 - (h.top + h.bottom) / 2) <= 3;
+			}, null, (v) => v, { timeout: TIMEOUT, label: 'button position' }));
+			await button.click();
+			await step('rows 2 to 4 are hidden', waitCell(page, 'A3', ''));
+			if ((await shown(page, 'A5')) !== 'Bolt') return `A5="${await shown(page, 'A5')}" with rows 2 to 4 hidden`;
+			await snap(page, 'group-closed');
+			await page.getByTestId('outline-row-level-2').click();
+			await step('level 2 shows them', waitCell(page, 'A3', 'bolt'));
+			await page.keyboard.press('Control+z');
+			await step('Undo closes the group again', waitCell(page, 'A3', ''));
+			await page.keyboard.press('Control+z');
+			await page.keyboard.press('Control+z');
+			await step('Undo of Group takes the buttons away', button.waitFor({ state: 'detached', timeout: TIMEOUT }));
+			return (await shown(page, 'A3')) === 'bolt' ? null : `A3="${await shown(page, 'A3')}" after undoing everything`;
 		},
 	},
 ];

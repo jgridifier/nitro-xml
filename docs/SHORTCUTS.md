@@ -20,6 +20,8 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+- | cells.delete | Delete cells |
 | xlsx | Mod+Shift++, Mod++, Mod+Shift+= | cells.insert | Insert cells |
 | xlsx | Mod+Shift+L | data.filter | Filter |
+| xlsx | Alt+Shift+ArrowRight | data.group | Group rows or columns |
+| xlsx | Alt+Shift+ArrowLeft | data.ungroup | Ungroup rows or columns |
 | xlsx | Mod+; | edit.insert-date | Insert the current date |
 | xlsx | Mod+Shift+:, Mod+Shift+; | edit.insert-time | Insert the current time |
 | docx, pptx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |

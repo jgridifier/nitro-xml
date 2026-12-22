@@ -25,6 +25,7 @@ function steps(el) {
     [X && E, () => import("./xlsx-page-layout.js"), "attach", 0],
     [X && E, () => import("./xlsx-fill.js"), "attach", 0],
     [X && E, () => import("./xlsx-pivot.js"), "attach", 0],
+    [X && E, () => import("./xlsx-outline.js"), "attach", 0],
     [X && E, () => import("./xlsx-rules.js"), "attach", 0],
     // Notes are shown in a read-only viewer too; New / Edit Note need the editor.
     [X, () => import("./xlsx-notes.js"), "attach", 0],

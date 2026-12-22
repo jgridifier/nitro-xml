@@ -897,6 +897,7 @@ export type NitroCommandId =
   | "data.sort-asc" | "data.sort-desc" | "data.sort-custom" | "data.filter"
   | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" | "data.validation"
   | "data.text-to-columns" | "data.remove-duplicates" | "data.goal-seek" | "data.data-table"
+  | "data.group" | "data.ungroup" | "data.clear-outline" | "data.show-detail" | "data.hide-detail"
   | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
   | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
   | "home.select-constants" | "home.select-validation"

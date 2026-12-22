@@ -210,3 +210,51 @@ fn a_sheet_added_in_the_session_paints_its_own_cells() {
     assert!(drawn.iter().any(|s| s == "on-new-sheet"), "{drawn:?}");
     assert!(!drawn.iter().any(|s| s == "seed"), "{drawn:?}");
 }
+
+#[test]
+fn grouping_and_the_data_tools_change_the_sheet_on_screen() {
+    // Catches: a group, a removed duplicate or a split column changed in the editor but still painted as before, the
+    // outline buttons asked for a sheet that never answers, and a dialog's count read from the file as opened.
+    let mut h = editable();
+    let rows = r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["t-one"],["t-two"],["T-ONE"],["t,split"]]}"#;
+    edit(&mut h, rows);
+    let ask = |h: &mut Handle, arg: &str| -> serde_json::Value {
+        let raw = h.shell_action("host-data-tool", arg).expect("data tool");
+        serde_json::from_str(&raw).expect("json")
+    };
+    let info = ask(
+        &mut h,
+        r#"{"tool":"duplicates","range":"A1:A4","header":false}"#,
+    );
+    assert_eq!(info["removed"], 1, "{info}");
+    edit(
+        &mut h,
+        r#"{"command":"removeDuplicates","sheet":0,"row":0,"col":0,"range":"A1:A4","header":false}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(!drawn.iter().any(|s| s == "T-ONE"), "{drawn:?}");
+    edit(
+        &mut h,
+        r#"{"command":"textToColumns","sheet":0,"range":"A3","delimiters":[","]}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(drawn.iter().any(|s| s == "split"), "{drawn:?}");
+
+    edit(
+        &mut h,
+        r#"{"command":"setOutline","sheet":0,"axis":"row","action":"group","from":1,"to":1}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"setOutline","sheet":0,"axis":"row","action":"collapse","from":1,"to":1}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(!drawn.iter().any(|s| s == "t-two"), "{drawn:?}");
+    let raw = h.shell_action("host-outline", "").expect("outline");
+    let outline: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(outline["rows"][0]["collapsed"], true, "{outline}");
+    assert_eq!(outline["rows"][0]["summary"], 2);
+    h.shell_action("cmd", "data.clear-outline").expect("clear");
+    let drawn = painted(&mut h);
+    assert!(drawn.iter().any(|s| s == "t-two"), "{drawn:?}");
+}

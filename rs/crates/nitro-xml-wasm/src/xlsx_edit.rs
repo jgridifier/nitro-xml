@@ -1406,6 +1406,9 @@ impl XlsxState {
             if !self.grid_in_host {
                 self.sync_model_from_edit();
             }
+        } else if command == "setOutline" {
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.sync_layout_from_edit(sheet);
         } else if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_view_flags_from_edit(sheet);
@@ -2141,7 +2144,15 @@ fn refusal_message(e: &nitro_xml::opc::edit::EditError) -> String {
 fn is_sheet_layout_command(id: &str) -> bool {
     matches!(
         id,
-        "format.hide-rows" | "format.hide-columns" | "format.unhide-rows" | "format.unhide-columns"
+        "data.group"
+            | "data.ungroup"
+            | "data.show-detail"
+            | "data.hide-detail"
+            | "data.clear-outline"
+            | "format.hide-rows"
+            | "format.hide-columns"
+            | "format.unhide-rows"
+            | "format.unhide-columns"
     ) || [
         "format.row-height:",
         "format.column-width:",

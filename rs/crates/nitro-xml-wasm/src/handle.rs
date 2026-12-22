@@ -1615,6 +1615,14 @@ impl Handle {
         if let Some(r) = self.error_check_op(op, arg) {
             return r;
         }
+        if op == "host-outline" {
+            // Asked after every edit: reads the sheet on screen, never builds an edit session for it.
+            let sheet = self.xlsx.as_ref().and_then(|x| x.active_sheet());
+            return Ok(sheet
+                .map(nitro_xml_xlsx::edit::outline::outline_json)
+                .unwrap_or_else(|| serde_json::json!({ "rows": [], "cols": [] }))
+                .to_string());
+        }
         if op == "host-data-tool" {
             return self.data_tool_op(arg);
         }

@@ -309,6 +309,22 @@ pub const SHORTCUTS: &[Shortcut] = &[
         action: None,
         global: false,
     },
+    Shortcut {
+        keys: &["Alt+Shift+ArrowRight"],
+        label: "Group rows or columns",
+        command: Some("data.group"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Alt+Shift+ArrowLeft"],
+        label: "Ungroup rows or columns",
+        command: Some("data.ungroup"),
+        arg: None,
+        action: None,
+        global: false,
+    },
     // Excel's Alt+F1: the default (clustered column) chart of the current region, embedded on this sheet. F11 (a chart on its
     // own chart sheet) is not bound: the editor cannot add a chart sheet, and an embedded chart would not be what F11 does.
     Shortcut {

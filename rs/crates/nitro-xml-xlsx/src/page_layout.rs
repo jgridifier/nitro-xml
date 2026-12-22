@@ -232,6 +232,8 @@ fn whole(value: &Value) -> Option<u32> {
 pub struct PageLayout {
     /// `sheetPr/pageSetUpPr`.
     pub page_set_up_pr: Option<String>,
+    /// `sheetPr/outlinePr`: which side of a group its button is on. Read only; a save keeps the source's.
+    pub outline_pr: Option<String>,
     pub print_options: Option<String>,
     pub page_margins: Option<String>,
     pub page_setup: Option<String>,
@@ -349,6 +351,11 @@ impl PageLayout {
         for (name, chunk) in crate::write::fragments::direct_child_xml(shell_xml) {
             let slot = match name.as_str() {
                 "sheetPr" => {
+                    if out.outline_pr.is_none() {
+                        out.outline_pr = chunk
+                            .find("<outlinePr")
+                            .and_then(|at| normal_tag(&chunk[at..]));
+                    }
                     if out.page_set_up_pr.is_none() {
                         out.page_set_up_pr = chunk
                             .find("<pageSetUpPr")
@@ -594,6 +601,7 @@ impl PageLayout {
     pub fn to_snap(&self) -> Value {
         json!({
             "pageSetUpPr": self.page_set_up_pr,
+            "outlinePr": self.outline_pr,
             "printOptions": self.print_options,
             "pageMargins": self.page_margins,
             "pageSetup": self.page_setup,
@@ -611,6 +619,11 @@ impl PageLayout {
         };
         Ok(Self {
             page_set_up_pr: tag("pageSetUpPr")?,
+            // Absent from a snapshot an earlier version kept.
+            outline_pr: v
+                .get("outlinePr")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             print_options: tag("printOptions")?,
             page_margins: tag("pageMargins")?,
             page_setup: tag("pageSetup")?,

@@ -1074,6 +1074,23 @@ const XLSX_DATA = [
       ], "What-If Analysis: Goal Seek and Data Table"), tid: "what-if" },
     ],
   },
+  {
+    g: "Outline",
+    big: [
+      it("data.group", "groupLines", "Group", "Group rows or columns so they can be hidden together (Alt+Shift+Right)"),
+      {
+        ...menu("ungroupLines", "Ungroup", [
+          it("data.ungroup", "ungroupLines", "Ungroup...", "Ungroup rows or columns (Alt+Shift+Left)"),
+          it("data.clear-outline", "ungroupLines", "Clear Outline", "Clear Outline: remove every group on this sheet"),
+        ], "Ungroup rows or columns"),
+        tid: "ungroup-menu",
+      },
+    ],
+    rows: [
+      [it("data.show-detail", "showDetail", "Show Detail", "Show Detail: open the group at the active cell", { lbl: 1 })],
+      [it("data.hide-detail", "hideDetail", "Hide Detail", "Hide Detail: close the group at the active cell", { lbl: 1 })],
+    ],
+  },
 ];
 
 /** Review > Notes: Excel's legacy comments. New and Edit open the inline editor in `xlsx-notes.js`; the others are engine commands. */

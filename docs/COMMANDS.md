@@ -313,17 +313,22 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | chart.type-column | Change to Column Chart | — | no |
 | chart.type-line | Change to Line Chart | — | no |
 | chart.type-pie | Change to Pie Chart | — | no |
+| data.clear-outline | Clear Outline | — | no |
 | data.data-table | Data Table... | — | no |
 | data.filter | Filter | — | no |
 | data.filter-cell-value | Filter by Selected Cell's Value | — | no |
 | data.filter-clear | Clear | — | no |
 | data.filter-reapply | Reapply | — | no |
 | data.goal-seek | Goal Seek... | — | no |
+| data.group | Group... | — | no |
+| data.hide-detail | Hide Detail | — | no |
 | data.remove-duplicates | Remove Duplicates... | — | no |
+| data.show-detail | Show Detail | — | no |
 | data.sort-asc | Sort A to Z | — | no |
 | data.sort-custom | Custom Sort... | — | no |
 | data.sort-desc | Sort Z to A | — | no |
 | data.text-to-columns | Text to Columns... | — | no |
+| data.ungroup | Ungroup... | — | no |
 | data.validation | Data Validation... | — | no |
 | edit.insert-date | Insert the current date | — | no |
 | edit.insert-time | Insert the current time | — | no |

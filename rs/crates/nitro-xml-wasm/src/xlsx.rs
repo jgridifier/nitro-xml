@@ -1820,7 +1820,7 @@ impl XlsxState {
             .is_some_and(|f| f.rows > 0 || f.cols > 0)
     }
 
-    fn active_sheet(&self) -> Option<&ActiveWorksheet> {
+    pub(crate) fn active_sheet(&self) -> Option<&ActiveWorksheet> {
         self.sheet_ref(self.active)
     }
 

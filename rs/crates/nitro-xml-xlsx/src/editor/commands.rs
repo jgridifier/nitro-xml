@@ -615,6 +615,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Series needs its options: send fillSeries with axis, type, step and stop",
             ));
         }
+        "data.group" | "data.ungroup" | "data.show-detail" | "data.hide-detail" => {
+            return outline_op(id, target, host);
+        }
+        "data.clear-outline" => {
+            return outline_clear(target);
+        }
         "data.text-to-columns"
         | "data.remove-duplicates"
         | "data.goal-seek"
@@ -972,6 +978,35 @@ fn too_many_rows(count: u32) -> EditError {
         format!(
             "{count} rows are too many for one command: select at most {MAX_ROWS_PER_COMMAND} rows"
         ),
+    )
+}
+
+/// Data > Group, Ungroup, Show Detail and Hide Detail over the selection.
+fn outline_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+    let range = match selected_range(target) {
+        Ok(r) => r,
+        Err(e) => return MappedCommand::Refused(e),
+    };
+    let sheet = match host.sheet(target.sheet) {
+        Ok(s) => s,
+        Err(message) => return MappedCommand::Refused(EditError::Other { message }),
+    };
+    let Some((mut args, label)) =
+        crate::edit::outline::command_args(sheet, id, span(&range, true), span(&range, false))
+    else {
+        return MappedCommand::Unmapped;
+    };
+    args["sheet"] = json!(target.sheet);
+    op("setOutline", args, false, label)
+}
+
+/// Clear Outline takes every level off the sheet's rows and columns.
+fn outline_clear(target: &SelectionTarget) -> MappedCommand {
+    op(
+        "setOutline",
+        json!({ "sheet": target.sheet, "axis": "both", "action": "clear" }),
+        false,
+        "Clear Outline",
     )
 }
 

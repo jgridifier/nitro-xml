@@ -219,6 +219,7 @@ impl EditorSession {
         register_table_commands(&mut registry);
         register_error_fix_commands(&mut registry);
         crate::edit::register_data_tool_commands(&mut registry);
+        crate::edit::register_outline_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -1344,6 +1345,7 @@ impl EditorSession {
             && !matches!(
                 id,
                 "setHidden"
+                    | "setOutline"
                     | "toggleAutoFilter"
                     | "applyColumnFilter"
                     | "clearAutoFilter"
@@ -1358,6 +1360,7 @@ impl EditorSession {
             && !matches!(
                 id,
                 "setHidden"
+                    | "setOutline"
                     | "toggleAutoFilter"
                     | "applyColumnFilter"
                     | "clearAutoFilter"
@@ -1491,6 +1494,10 @@ fn changes_no_values(id: &str, args: &Value) -> bool {
         "formatCells" => args.get("merge").is_none_or(Value::is_null),
         // SUBTOTAL and AGGREGATE skip hidden rows, never hidden columns.
         "setHidden" => args.get("axis").and_then(Value::as_str) == Some("col"),
+        "setOutline" => {
+            args.get("axis").and_then(Value::as_str) == Some("col")
+                || args.get("action").and_then(Value::as_str) == Some("group")
+        }
         "applyStyle"
         | "applyCellStyle"
         | "applyBorders"
@@ -1656,6 +1663,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             | "setRowHeight"
             | "autoFitRowHeight"
             | "setHidden"
+            | "setOutline"
             | "setDefaultColumnWidth"
     ) {
         return (

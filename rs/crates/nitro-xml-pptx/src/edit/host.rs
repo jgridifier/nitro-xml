@@ -1917,12 +1917,14 @@ impl PptxHost {
 
     /// Crop a picture (#1424): `crop` is left, top, right and bottom as fractions of the whole image. The box follows
     /// the visible part, as PowerPoint's crop handles do: the image keeps its scale and place on the slide, so cropping
-    /// the left 25% moves the box's left edge in by a quarter of the image's width.
+    /// the left 25% moves the box's left edge in by a quarter of the image's width. With `keep_box` the box stays and the
+    /// image moves behind it, as when the image is dragged while cropping.
     pub fn set_picture_crop(
         &mut self,
         slide_index: u32,
         element_id: &str,
         crop: [f64; 4],
+        keep_box: bool,
     ) -> Result<(), String> {
         let [l, t, r, b] = crop;
         if crop.iter().any(|v| !v.is_finite() || *v < 0.0) || l + r > 0.99 || t + b > 0.99 {
@@ -1944,16 +1946,18 @@ impl PptxHost {
             let [ol, ot, or, ob] = el.crop.unwrap_or_default();
             let full_w = el.width / (1.0 - ol - or);
             let full_h = el.height / (1.0 - ot - ob);
-            let full_x = el.x - ol * full_w;
-            let full_y = el.y - ot * full_h;
             let rotation = el.rotation;
-            el.set_box(
-                full_x + l * full_w,
-                full_y + t * full_h,
-                full_w * (1.0 - l - r),
-                full_h * (1.0 - t - b),
-                rotation,
-            );
+            if !keep_box {
+                // The box turns about its own centre, which moves with the visible part, along the picture's own axes.
+                let side = |flip: bool| if flip { -1.0 } else { 1.0 };
+                let dx = ((l - r) - (ol - or)) / 2.0 * full_w * side(el.flip_horizontal);
+                let dy = ((t - b) - (ot - ob)) / 2.0 * full_h * side(el.flip_vertical);
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let (w, h) = (full_w * (1.0 - l - r), full_h * (1.0 - t - b));
+                let cx = el.x + el.width / 2.0 + dx * cos - dy * sin;
+                let cy = el.y + el.height / 2.0 + dx * sin + dy * cos;
+                el.set_box(cx - w / 2.0, cy - h / 2.0, w, h, rotation);
+            }
             el.crop = crop.iter().any(|v| *v != 0.0).then_some(crop);
         }
         self.touch(slide_index)

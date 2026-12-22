@@ -1244,7 +1244,7 @@ fn picture_targets(
 }
 
 /// `picture.crop` sides in percent of the whole image (`left`, `top`, `right`, `bottom`); a side not given keeps
-/// its current crop.
+/// its current crop. `keepBox` moves the image behind the box instead of moving the box's edges.
 fn crop_arg(args: &Value, current: [f64; 4]) -> Result<[f64; 4], EditError> {
     if !["left", "top", "right", "bottom"]
         .iter()
@@ -3117,6 +3117,7 @@ impl PptxCommandSurface {
                     .host
                     .slide(slide)
                     .map_err(|message| EditError::Other { message })?;
+                let keep_box = id == "picture.crop" && args["keepBox"] == true;
                 let mut crops = Vec::with_capacity(targets.len());
                 for t in &targets {
                     let Some(el) = s.elements.iter().find(|e| e.id == *t) else {
@@ -3151,7 +3152,7 @@ impl PptxCommandSurface {
                 }
                 session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |host| {
                     for (t, crop) in targets.iter().zip(&crops) {
-                        host.set_picture_crop(slide, t, *crop)
+                        host.set_picture_crop(slide, t, *crop, keep_box)
                             .map_err(|message| EditError::Other { message })?;
                         // Reset Picture also drops the Corrections, Color and Transparency, as PowerPoint does.
                         if id == "picture.reset" {

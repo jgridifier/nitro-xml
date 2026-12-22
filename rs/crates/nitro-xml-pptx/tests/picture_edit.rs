@@ -206,3 +206,37 @@ fn catches_crop_to_shape_and_change_picture_stretching_or_losing_the_picture_set
     .is_err());
     assert_eq!(picture(&ed).2, Some([0.25, 0.0, 0.25, 0.0]));
 }
+
+#[test]
+fn a_turned_or_flipped_picture_stays_in_place_while_it_is_cropped() {
+    // Catches: cropping a turned picture sliding what is left of it across the slide, a flipped one losing the wrong
+    // side, and dragging the image behind its box moving the box.
+    for (turn, flip) in [(90.0, false), (30.0, true)] {
+        let mut ed = PptxEditor::open(DECK).expect("open");
+        let (id, start, _) = picture(&ed);
+        ed.select_elements([id.clone()]);
+        {
+            let el = &mut ed.session.host.slides[0].elements;
+            let el = el.iter_mut().find(|e| e.id == id).expect("picture");
+            el.rotation = turn;
+            el.flip_horizontal = flip;
+        }
+        run(&mut ed, "picture.crop", json!({ "left": 50 })).expect("crop");
+        let (_, after, _) = picture(&ed);
+        // Half the image is left: its centre is a quarter of the width along the picture's own axis.
+        let along = start[2] / 4.0 * if flip { -1.0 } else { 1.0 };
+        let (sin, cos) = f64::sin_cos(f64::to_radians(turn));
+        let (cx, cy) = (start[0] + start[2] / 2.0, start[1] + start[3] / 2.0);
+        let (w, h) = (start[2] / 2.0, start[3]);
+        let want = [cx + along * cos - w / 2.0, cy + along * sin - h / 2.0, w, h];
+        assert!(close(after, want), "{turn} {flip}: {after:?}, not {want:?}");
+
+        let pan = json!({ "left": 20, "right": 30, "keepBox": true });
+        run(&mut ed, "picture.crop", pan).expect("pan");
+        assert!(close(picture(&ed).1, want));
+        assert_eq!(picture(&ed).2, Some([0.2, 0.0, 0.3, 0.0]));
+        run(&mut ed, "edit.undo", Value::Null).expect("undo");
+        run(&mut ed, "picture.reset", Value::Null).expect("reset");
+        assert!(close(picture(&ed).1, start), "{:?}", picture(&ed).1);
+    }
+}

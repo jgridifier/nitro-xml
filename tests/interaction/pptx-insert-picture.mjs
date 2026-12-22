@@ -295,6 +295,55 @@ try {
 	check(near(p.x + p.w / 2, S.w * 0.25) && near(p.y + p.h / 2, S.h * 0.3), `dropped picture is centred at ${p.x + p.w / 2},${p.y + p.h / 2}, not on the drop point ${S.w * 0.25},${S.h * 0.3}`);
 	// Catches: the dropped picture not being selected.
 	check(await until(async () => !!(await selection()).shapeId), 'the dropped picture is not selected');
+
+	// ---- Crop: the handles trim the picture, the image moves behind the frame, each drag is one undo step ----
+	const drag = async (id, dx, dy) => {
+		const b = await page.getByTestId(id).boundingBox();
+		const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(x + (dx * S.k) / 2, y + (dy * S.k) / 2);
+		await page.mouse.move(x + dx * S.k, y + dy * S.k);
+		await page.mouse.up();
+	};
+	/** The dropped picture's box and its crop in percent, as saved. */
+	const cropped = async () => {
+		const xml = (await slideXml()).split('<p:pic>').pop().split('</p:pic>')[0];
+		const rect = /<a:srcRect([^>]*)>/.exec(xml)?.[1] || '';
+		const side = (s) => +(new RegExp(`\\b${s}="(\\d+)"`).exec(rect)?.[1] || 0) / 1000;
+		return { ...((await pics()).pop() || {}), l: side('l'), t: side('t'), r: side('r'), b: side('b') };
+	};
+	const became = async (want, what) => {
+		let got = {};
+		const same = await until(async () => ((got = await cropped()), Object.entries(want).every(([k, v]) => typeof v !== 'number' || near(got[k], v))));
+		check(same, `${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+	};
+	const whole = await cropped();
+	await page.getByRole('tab', { name: 'Picture Format', exact: true }).click();
+	await page.getByTestId('ribbon-command-picture.crop').click();
+	// Catches: the Crop button only opening the list of shapes, with no handles to drag.
+	check(await until(async () => page.getByTestId('crop-l').isVisible()), 'Crop shows no handles');
+	await drag('crop-l', 50, 0);
+	// Catches: a dragged edge stretching or moving the image instead of trimming it.
+	await became({ x: whole.x + 50, y: whole.y, w: 150, h: 100, l: 25, r: 0 }, 'the left edge dragged in');
+	await drag('crop-frame', 20, 0);
+	// Catches: dragging the image while cropping moving the picture on the slide.
+	await became({ x: whole.x + 50, y: whole.y, w: 150, h: 100, l: 15, r: 10 }, 'the image dragged behind its frame');
+	await page.getByTestId('crop-b').focus();
+	for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
+	// Catches: a crop that only the mouse can make.
+	await became({ h: 95, b: 5 }, 'the bottom edge moved by keys');
+	await page.keyboard.press('Control+z');
+	// Catches: Ctrl+Z going nowhere while the handles have the focus, or a run of arrow keys taking an undo step each.
+	await became({ h: 100, b: 0, l: 15 }, 'Undo while cropping');
+	await page.keyboard.press('Escape');
+	// Catches: handles that stay after Escape.
+	check(await until(async () => (await page.getByTestId('crop').count()) === 0), 'Escape leaves the crop handles');
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	await became({ ...whole }, 'Undo after cropping');
+	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
+
 	// A drop on the very corner is clamped onto the slide.
 	await drop(png, 0.995, 0.995);
 	// Catches: a drop near the slide edge being refused.

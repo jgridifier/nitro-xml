@@ -1616,7 +1616,8 @@ const PICTURE_GROUP = {
   g: "Picture",
   big: [
     it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
-    { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
+    it("picture.crop", "crop", "Crop", "Crop: drag the edges of the picture, or the picture behind them"),
+    { ...splitBig("crop", "Crop", CROP_MENU), tid: "format-crop" },
     it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop and the color and brightness changes"),
   ],
 };

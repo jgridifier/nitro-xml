@@ -269,6 +269,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.wrap-text",
         "format.text-margins",
         "home.columns",
+        "picture.crop",
         "picture.crop-aspect",
         "picture.corrections",
         "picture.color",
@@ -2930,6 +2931,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "picture.crop",
+                label: "Crop",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "picture.crop-aspect",
                 label: "Crop to Aspect Ratio",
                 enabled: true,
@@ -3561,6 +3567,18 @@ impl PptxState {
         };
         let picture_format = selected_type(&|t| t == "picture");
         let shape_format = selected_type(&|t| !matches!(t, "table" | "picture"));
+        // Crop's handles (pptx-crop.js): the one selected picture and its crop, left, top, right and bottom as fractions.
+        let crop = match (&host_ids[..], host.slide(self.active as u32)) {
+            ([id], Ok(s)) => (s.elements.iter())
+                .find(|e| e.id == *id && e.type_ == "picture")
+                .map(|e| {
+                    let told =
+                        serde_json::json!({ "id": e.id, "crop": e.crop.unwrap_or_default() });
+                    esc(&told.to_string())
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         // Chart Design (#1434, #1449): what the selected chart shows (type, legend, labels, ...), as JSON; empty for
         // anything else and for a chart this editor can't change.
         let chart = host_ids
@@ -3818,7 +3836,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-ppicture=\"{picture_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-ppicture=\"{picture_format}\" data-pcrop=\"{crop}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

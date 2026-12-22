@@ -469,6 +469,12 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
+      if (id === "picture.crop" && el.localName === "nitro-pptx") {
+        // Crop with no sides given: handles on the picture (pptx-crop.js), whose drags send the sides.
+        const ok = (await import("./pptx-crop.js")).toggle(el);
+        el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok }, bubbles: true, composed: true }));
+        return ok ? {} : { pe: { code: "crop_invalid", message: "Select one picture to crop." } };
+      }
       if ((id === "picture.change" || id === "format.picture-fill") && el.localName === "nitro-pptx") {
         // Change Picture (#1424): the picked file replaces the selected picture; Shape Fill > Picture (#1285) fills the
         // selected shapes with it. One undo step either way.

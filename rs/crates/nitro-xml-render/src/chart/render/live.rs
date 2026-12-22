@@ -78,6 +78,8 @@ struct Axis {
     reversed: bool,
     /// Drawn at the far end of the axis it crosses.
     far: bool,
+    /// Where it stands on the axis it crosses, when not at zero.
+    at: Option<f64>,
 }
 
 /// The plot area of one chart, ready to draw over a [`ChartViewModel`] that holds the series of every group.
@@ -125,6 +127,20 @@ fn axis_code(axis: Option<&ChartAxis>, group: &ChartPlotGroup) -> Option<String>
     match own {
         Some(f) if f.source_linked != Some(true) => number_code(Some(&f.format_code)),
         _ => group.series.first().and_then(series_code),
+    }
+}
+
+/// The number code of a scatter chart's horizontal axis.
+fn across_code(axis: Option<&ChartAxis>, group: &ChartPlotGroup) -> Option<String> {
+    if group.kind != ChartGroupKind::Scatter {
+        return None;
+    }
+    match axis.and_then(|a| a.number_format.as_ref()) {
+        Some(f) if f.source_linked != Some(true) => number_code(Some(&f.format_code)),
+        _ => {
+            let source = group.series.first()?.x_values.as_ref()?;
+            number_code(source.cache.as_ref()?.format_code.as_deref())
+        }
     }
 }
 
@@ -357,6 +373,8 @@ fn axis_view(axis: Option<&ChartAxis>, code: Option<String>) -> Axis {
         gridlines: a.major_gridlines,
         reversed: a.scaling.orientation.as_deref() == Some("maxMin"),
         far: a.crosses.as_deref() == Some("max"),
+        at: finite(a.crosses_at)
+            .or_else(|| (a.crosses.as_deref() == Some("min")).then_some(f64::NEG_INFINITY)),
     }
 }
 
@@ -540,6 +558,7 @@ pub fn plan(
         }
         at += g.series.len();
     }
+    let category = axis_of(space, first, false);
     let names = date_code(space, first).map(|code| {
         model
             .categories
@@ -556,7 +575,7 @@ pub fn plan(
         names,
         groups,
         looks,
-        category: axis_view(axis_of(space, first, false), None),
+        category: axis_view(category, across_code(category, first)),
         value: axis_view(main_value, axis_code(main_value, first)),
         second,
     }
@@ -781,7 +800,12 @@ fn marks(
             Some(if g.percent() { v / totals[i] } else { v })
         };
         let (mut up, mut down) = (vec![0.0; count], vec![0.0; count]);
-        let zero = 0f64.clamp(place.scale.min, place.scale.max);
+        let zero = plot
+            .category
+            .at
+            .filter(|_| !g.secondary)
+            .unwrap_or(0.0)
+            .clamp(place.scale.min, place.scale.max);
         let geometry = clustered_bar_geometry(
             place.band,
             if g.stacked() { 1 } else { series.len().max(1) },
@@ -1306,6 +1330,18 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             out.push(text(frame.x - GAP, p + vs * 0.3, label, &a));
         }
     }
+    if let Some(xs) = &x_scale {
+        let x = |v: f64| frame.x + (v - xs.min) / (xs.max - xs.min).max(1e-12) * frame.w;
+        let mut upright =
+            |x: f64, s: &(String, f64)| out.push(line(x, frame.y, x, frame.y + frame.h, &s.0, s.1));
+        if plot.category.gridlines {
+            xs.ticks.iter().for_each(|t| upright(x(*t), &grid));
+        }
+        if !plot.value.hidden {
+            let at = plot.value.at.unwrap_or(0.0).clamp(xs.min, xs.max);
+            upright(x(at), &chart_stroke(model, "valueAxis"));
+        }
+    }
     if let (Some((a, s)), Some(t), Some(place)) = (&second, &second_texts, &second_place) {
         if !a.hidden {
             for (v, label) in s.ticks.iter().zip(t) {
@@ -1363,7 +1399,8 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     } else {
         out.append(&mut drawn);
     }
-    let zero = main_place.value(0f64.clamp(main.min, main.max));
+    let zero = plot.category.at.unwrap_or(0.0).clamp(main.min, main.max);
+    let zero = main_place.value(zero);
     if !plot.category.hidden || !scatter {
         out.push(if across {
             line(

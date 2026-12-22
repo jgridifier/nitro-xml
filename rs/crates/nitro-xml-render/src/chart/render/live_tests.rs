@@ -152,3 +152,47 @@ fn date_categories_read_as_dates() {
         assert_eq!(date_text(45292.0, code), None, "{code}");
     }
 }
+
+#[test]
+fn a_scatter_chart_keeps_its_horizontal_axis_settings() {
+    // Catches: a map of longitudes without degree signs, without its upright gridlines, and with the axis line through
+    // the middle where the file puts it at the bottom.
+    let nums = |tag: &str, v: &[f64]| {
+        let pts: String = v
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>"))
+            .collect();
+        format!("<c:{tag}><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"{}\"/>{pts}</c:numLit></c:{tag}>", v.len())
+    };
+    let plot = format!(
+        "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/>{}{}</c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:scatterChart>",
+        nums("xVal", &[-90.0, 120.0]),
+        nums("yVal", &[-40.0, 60.0])
+    );
+    let bounds = |b: f64, unit: f64, pos: &str, id: u32, cross: u32| {
+        format!("<c:valAx><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/><c:max val=\"{b}\"/><c:min val=\"-{b}\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"{pos}\"/><c:majorGridlines/><c:numFmt formatCode=\"0&quot;°&quot;\" sourceLinked=\"0\"/><c:crossAx val=\"{cross}\"/><c:crossesAt val=\"-180\"/><c:majorUnit val=\"{unit}\"/></c:valAx>")
+    };
+    let axes = bounds(180.0, 60.0, "b", 1, 2) + &bounds(90.0, 45.0, "l", 2, 1);
+    let svg = draw(&space(&plot, &axes), true);
+    assert!(has_text(&svg, "-120°") && has_text(&svg, "45°"), "{svg}");
+    let lines: Vec<[f64; 4]> = svg
+        .split("<line ")
+        .skip(1)
+        .map(|l| {
+            ["x1=\"", "y1=\"", "x2=\"", "y2=\""].map(|k| {
+                let from = l.find(k).unwrap() + k.len();
+                l[from..].split('"').next().unwrap().parse().unwrap()
+            })
+        })
+        .collect();
+    let upright = lines.iter().filter(|l| l[0] == l[2]).count();
+    assert_eq!(upright, 8, "seven gridlines and the axis: {lines:?}");
+    let bottom = lines.iter().map(|l| l[3]).fold(0.0, f64::max);
+    let flat = lines.iter().filter(|l| l[1] == l[3] && l[1] == bottom);
+    assert_eq!(
+        flat.count(),
+        2,
+        "the lowest gridline and the axis: {lines:?}"
+    );
+}

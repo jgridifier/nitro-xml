@@ -476,6 +476,40 @@
 					"tile": 1
 				}
 			}
+		},
+		{
+			"case": "xlsx-viewer-real-xlsx-poi-datatablecities-xlsx",
+			"issue": 1466,
+			"reason": "The scatter chart keeps what its file sets on both axes: bounds of -180 to 180 and -90 to 90, a step of 60 and 30, degree signs, axis titles, upright gridlines and the axis line at the bottom. The reference renderer draws none of these and scales both axes to the data.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:valAx (c:scaling min and max, c:majorUnit, c:numFmt, c:title, c:majorGridlines, c:crossesAt)",
+			"measured": "1.1719/1.3725, print 1.5241 (mismatch %, DPR1 then DPR2, PR #1468 CI, before the degree signs, upright gridlines and axis position were drawn)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.021,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.019,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "xlsx-viewer-real-xlsx-poi-datavalidationtablerange-xlsx",
+			"issue": 1466,
+			"reason": "A horizontal bar chart whose category axis runs maxMin draws its first category at the top and its value axis above the bars, as the file asks: the ranking starts with the highest county. The reference renderer draws it the other way round.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:orientation in c:scaling (maxMin runs the axis from its maximum), with c:axPos \"t\" on the value axis; Excel lists the first category at the top",
+			"measured": "3.3125/2.8872, print 3.8366 (mismatch %, DPR1 then DPR2, PR #1468 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.044,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.034,
+					"tile": 1
+				}
+			}
 		}
 	]
 }

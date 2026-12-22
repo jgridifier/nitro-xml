@@ -40,6 +40,7 @@ use super::cells::{
 };
 use super::host::{
     validation_from_snap, validation_to_snap, CfCopyRecord, XlsxHost, DV_PART, NOTES_PART,
+    SPARK_PART,
 };
 use super::move_cells::{overlap, range_of, rect_of, subtract, MoveRect, Rect};
 use super::move_cells_cfdv::copied_cf_cross;
@@ -541,6 +542,12 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
             parts: vec![DV_PART.to_owned()],
         });
     }
+    if copies_sparklines(host, &plan) {
+        scopes.push(EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![SPARK_PART.to_owned()],
+        });
+    }
     // A paste copies the notes of the copied cells and replaces the ones it lands on: the sheet's notes are snapshotted.
     if plan.mode == PasteMode::All {
         scopes.push(EditScope::Parts {
@@ -784,9 +791,37 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             copies,
         )?;
     }
+    paste_sparklines(host, &plan);
     host.dirty_sheets.insert(plan.sheet);
     host.styles_dirty = true;
     Ok(plan.sheet)
+}
+
+fn copies_sparklines(host: &XlsxHost, plan: &Plan) -> bool {
+    plan.mode == PasteMode::All
+        && super::sparkline_ops::any_in(host, plan.clip.sheet, &range_of(plan.clip.source()))
+}
+
+/// The sparklines of the copied cells go along, in every copy of the block.
+fn paste_sparklines(host: &mut XlsxHost, plan: &Plan) {
+    if !copies_sparklines(host, plan) {
+        return;
+    }
+    let (h, w) = (plan.clip.height(), plan.clip.width());
+    let (rows, cols) = plan.span();
+    let at = |row: u32, col: u32| CellAddress { row, col };
+    let pairs: Vec<_> = (0..rows)
+        .flat_map(|i| (0..cols).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            (
+                at(plan.clip.row + i % h, plan.clip.col + j % w),
+                at(plan.row + i, plan.col + j),
+            )
+        })
+        // The copied block pasted over itself.
+        .filter(|(a, b)| plan.clip.sheet != plan.sheet || a != b)
+        .collect();
+    super::sparkline_ops::copy_cells(host, plan.clip.sheet, plan.sheet, &pairs);
 }
 
 /// Whether a rule covers the copied block, or one of the sheet's own covers the cells the paste lands on.

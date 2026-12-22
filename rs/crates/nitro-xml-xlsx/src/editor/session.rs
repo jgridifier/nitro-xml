@@ -1366,6 +1366,11 @@ impl EditorSession {
             painter::op_scope(&args)?
         } else if id == "pasteCells" {
             crate::edit::paste_cells::op_scope(&self.session.host, &args)?
+        } else if let Some(scopes) = (id == "fillRange")
+            .then(|| crate::edit::fill::fill_scopes(&self.session.host, &args))
+            .flatten()
+        {
+            (ChangeKind::Cells, scopes)
         } else if id == "sortRange" {
             crate::edit::sort::op_scope(&self.session.host, &args)?
         } else if matches!(id, "removeDuplicates" | "textToColumns" | "createDataTable") {

@@ -5,6 +5,8 @@
 //! `extLst` keeps its other extensions, and its `x14:sparklineGroups` is replaced. An undo step carries the groups as that
 //! same XML, so what is saved and what is undone cannot differ.
 
+use std::collections::{HashMap, HashSet};
+
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
 
@@ -12,6 +14,7 @@ use super::cells::host_mut;
 use super::host::XlsxHost;
 use super::sheet_refs::quote_sheet;
 use crate::address::{format_range, parse_range, MAX_COL, MAX_ROW};
+use crate::formula_translate::translate_formula;
 use crate::model::{ActiveWorksheet, CellAddress, CellRange, Color, Sparkline, SparklineGroup};
 use crate::sparklines::{read_sparkline_groups, NS_X14, NS_XM};
 use crate::write::fragments::direct_child_xml;
@@ -259,6 +262,96 @@ pub(crate) fn carry(host: &mut XlsxHost, from: usize, to: usize, at: &dyn Fn(&Ce
     touched(host, to);
 }
 
+/// Whether a cell of `area` holds a sparkline.
+pub(crate) fn any_in(host: &XlsxHost, sheet: u32, area: &CellRange) -> bool {
+    host.sheets.get(sheet as usize).is_some_and(|s| {
+        let mut lines = s.sparkline_groups.iter().flat_map(|g| &g.sparklines);
+        lines.any(|l| inside(area, &l.host))
+    })
+}
+
+fn inside(area: &CellRange, at: &CellRange) -> bool {
+    (area.start.row..=area.end.row).contains(&at.start.row)
+        && (area.start.col..=area.end.col).contains(&at.start.col)
+}
+
+/// Copy the sparklines of cells of the sheet `from` into cells of `to`, as the fill handle and a paste do: `pairs` names
+/// each copied cell and the cell it goes to. The data a copy reads moves with it, like a formula's. On one sheet a copy
+/// joins the group of the sparkline it came from.
+pub(crate) fn copy_cells(
+    host: &mut XlsxHost,
+    from: u32,
+    to: u32,
+    pairs: &[(CellAddress, CellAddress)],
+) {
+    let Some(source) = host.sheets.get(from as usize) else {
+        return;
+    };
+    let mut places: HashMap<(u32, u32), Vec<CellAddress>> = HashMap::new();
+    for (at, dest) in pairs {
+        places.entry((at.row, at.col)).or_default().push(*dest);
+    }
+    let mut made: Vec<(CellRange, SparklineGroup)> = Vec::new();
+    for g in &source.sparkline_groups {
+        let copies = g.sparklines.iter().flat_map(|l| {
+            let at = l.host.start;
+            let dests = places.get(&(at.row, at.col)).into_iter().flatten();
+            dests.map(move |d| {
+                let by = |a: u32, b: u32| a as i32 - b as i32;
+                let moved = |f: &String| {
+                    let f =
+                        translate_formula(&format!("={f}"), by(d.row, at.row), by(d.col, at.col));
+                    f.trim_start_matches('=').to_owned()
+                };
+                Sparkline {
+                    // Data that would lie off the sheet is no data.
+                    formula: l
+                        .formula
+                        .as_ref()
+                        .map(moved)
+                        .filter(|f| !f.contains("#REF!")),
+                    host: cell(d.row, d.col),
+                }
+            })
+        });
+        let sparklines: Vec<Sparkline> = copies.collect();
+        if let (Some(first), false) = (
+            g.sparklines
+                .iter()
+                .find(|l| places.contains_key(&(l.host.start.row, l.host.start.col))),
+            sparklines.is_empty(),
+        ) {
+            made.push((
+                first.host.clone(),
+                SparklineGroup {
+                    sparklines,
+                    ..g.clone()
+                },
+            ));
+        }
+    }
+    if made.is_empty() {
+        return;
+    }
+    let taken: HashSet<(u32, u32)> = (made.iter().flat_map(|(_, g)| &g.sparklines))
+        .map(|l| (l.host.start.row, l.host.start.col))
+        .collect();
+    move_hosts(host, to as usize, &|r| {
+        (!taken.contains(&(r.start.row, r.start.col))).then(|| r.clone())
+    });
+    let groups = &mut host.sheets[to as usize].sparkline_groups;
+    for (at, copy) in made {
+        let own = groups
+            .iter_mut()
+            .find(|g| from == to && holds(g, at.start.row, at.start.col));
+        match own {
+            Some(g) => g.sparklines.extend(copy.sparklines),
+            None => groups.push(copy),
+        }
+    }
+    touched(host, to as usize);
+}
+
 /// The group with a sparkline in this cell.
 pub fn group_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&SparklineGroup> {
     sheet.sparkline_groups.iter().find(|g| holds(g, row, col))
@@ -468,11 +561,7 @@ fn new_group(kind: String) -> SparklineGroup {
 
 /// Take the sparklines out of the cells of `range`.
 fn clear(host: &mut XlsxHost, sheet: usize, range: &CellRange) {
-    move_hosts(host, sheet, &|at| {
-        let inside = (range.start.row..=range.end.row).contains(&at.start.row)
-            && (range.start.col..=range.end.col).contains(&at.start.col);
-        (!inside).then(|| at.clone())
-    });
+    move_hosts(host, sheet, &|at| (!inside(range, at)).then(|| at.clone()));
 }
 
 fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {

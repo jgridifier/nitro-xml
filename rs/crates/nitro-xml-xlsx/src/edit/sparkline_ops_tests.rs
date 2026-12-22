@@ -233,3 +233,56 @@ fn catches_clear_that_takes_too_much_or_too_little() {
     let again = EditorSession::open(&s.save(FIXTURE).unwrap()).unwrap();
     assert!(lines(&again, sheet).is_empty());
 }
+
+#[test]
+fn sparklines_go_along_with_the_fill_handle_and_a_paste() {
+    // Catches: a sparkline dragged down copying nothing, every copy reading the first row's numbers, a second undo step, a
+    // copy that is not in the group (so restyling one leaves the others), or an old sparkline left under a new one.
+    let (mut s, sheet) = sheet();
+    s.apply_raw(
+        "insertSparklines",
+        insert_args(sheet, "line", "B2:D2", "E2"),
+    )
+    .unwrap();
+    s.apply_raw(
+        "insertSparklines",
+        insert_args(sheet, "column", "B4:D4", "E4"),
+    )
+    .unwrap();
+    let before = lines(&s, sheet);
+    let fill =
+        json!({ "sheet": sheet, "range": "E2", "direction": "down", "mode": "copy", "count": 2 });
+    s.apply_raw("fillRange", fill).unwrap();
+    let filled = [
+        "E2='My data'!B2:D2",
+        "E3='My data'!B3:D3",
+        "E4='My data'!B4:D4",
+    ];
+    assert_eq!(lines(&s, sheet), filled);
+    assert_eq!(s.host().sheets[sheet as usize].sparkline_groups.len(), 1);
+    s.dispatch_chrome("edit.undo", &SelectionTarget::cell(sheet, 0, 0))
+        .unwrap();
+    assert_eq!(lines(&s, sheet), before);
+    s.dispatch_chrome("edit.redo", &SelectionTarget::cell(sheet, 0, 0))
+        .unwrap();
+    assert_eq!(lines(&s, sheet), filled);
+
+    // Copied two columns to the right and one row down, on this sheet.
+    let clip = crate::edit::paste_cells::capture_clip(
+        s.host(),
+        sheet,
+        &parse_range("E2:E3").unwrap(),
+        1000,
+    )
+    .unwrap()
+    .expect("a small copy");
+    let paste = json!({ "sheet": sheet, "row": 2, "col": 6, "mode": "all", "clip": clip });
+    s.apply_raw("pasteCells", paste).unwrap();
+    assert_eq!(
+        lines(&s, sheet)[3..],
+        ["G3='My data'!D3:F3", "G4='My data'!D4:F4"]
+    );
+    let saved = s.save(FIXTURE).unwrap();
+    let again = EditorSession::open(&saved).unwrap();
+    assert_eq!(lines(&again, sheet), lines(&s, sheet));
+}

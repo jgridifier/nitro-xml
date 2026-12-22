@@ -309,7 +309,7 @@ try {
 	// Catches: a successful insert, paste or drop also raising an error event.
 	check(errors.length === 2, `unexpected error events: ${errors.slice(2)}`);
 
-	// ---- #1211: typing, F2 and a double-click on a selected table edit a cell without errors ----
+	// ---- #1211: typing, Esc, F2 and a double-click on a new table edit a cell without errors ----
 	// Insert > Table opens the columns x rows grid; the 2 x 2 block inserts the table the ribbon button used to insert.
 	await page.getByRole('button', { name: 'Insert a table' }).click();
 	await page.locator('[data-testid="table-picker-cell-2x2"]').click();
@@ -318,11 +318,23 @@ try {
 	// Catches: the inserted table not being the selection.
 	check(await until(async () => !!(await selection()).shapeId), 'the inserted table is not selected');
 	const table = (await selection()).shapeId;
-	const xmlBefore = await slideXml();
 	const errsBefore = errors.length;
+	const firstCell = async () => {
+		const xml = await slideXml();
+		return [.../<a:tc\b.*?<\/a:tc>/s.exec(xml)[0].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join('');
+	};
 	await page.keyboard.type('abc');
+	// Catches: a new table not taking the caret in its first cell, so what is typed next is lost.
+	check(await until(async () => (await firstCell()) === 'abc'), `typing after Insert > Table gave the first cell ${JSON.stringify(await firstCell())}`);
+	// Esc leaves the cell: the table is selected as a whole and typing edits nothing.
+	await page.keyboard.press('Escape');
+	await page.keyboard.type('xy');
+	await barrier();
+	check((await firstCell()) === 'abc', `typing on a table with no cell picked gave the first cell ${JSON.stringify(await firstCell())}`);
+	// F2 goes back to the cell, the caret at the end of its text.
 	await page.keyboard.press('F2');
 	await page.keyboard.press('Backspace');
+	check(await until(async () => (await firstCell()) === 'ab'), `F2 and Backspace gave the first cell ${JSON.stringify(await firstCell())}`);
 	const box = await page.evaluate((id) => {
 		const sr = document.querySelector('nitro-pptx').shadowRoot;
 		const r = sr.querySelector(`[data-element-id="${id}"]`).getBoundingClientRect();
@@ -338,15 +350,12 @@ try {
 		return null;
 	}, table);
 	check(!!box, 'no point of the table is clickable');
-	// Typing, F2 and Backspace on the table, with no cell picked, edit nothing (the table is selected as a whole).
-	await barrier();
-	check((await slideXml()) === xmlBefore, 'typing on a table with no cell picked changed the slide');
 	await page.mouse.dblclick(box.x, box.y);
 	await page.keyboard.type('z');
 	// The key reaches the engine through a queue: wait for the cell to hold it.
 	const cellEdited = async () => {
 		const xmlAfter = await slideXml();
-		return /<a:tc><a:txBody>(?:(?!<\/a:tc>).)*<a:t>[^<]+<\/a:t>/s.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>')));
+		return /<a:t>[^<]*z[^<]*<\/a:t>/.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>')));
 	};
 	const edited = await until(cellEdited);
 	// Catches: typing, F2 or a double-click on a table throwing an uncaught page error (rolled back setShapeText: text_body_missing).

@@ -37,7 +37,7 @@ pub use session::{
     REPEAT_ID,
 };
 pub use session_calc::{
-    formula_cells_json, link_graph, CalcHint, EditorStep, SessionCalculator, ShiftAxis, StepMode,
-    WarmProgress,
+    evaluation, formula_cells_json, link_graph, CalcHint, EditorStep, SessionCalculator, ShiftAxis,
+    StepMode, WarmProgress,
 };
 pub use stale_mark::mark_stale_class;

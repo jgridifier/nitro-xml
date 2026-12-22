@@ -21,6 +21,7 @@ mod selection;
 mod selection_ops;
 mod sparkline;
 mod table_buttons;
+mod trace;
 mod viewport;
 
 pub use chart_refs::chart_ref_sheets;
@@ -109,6 +110,8 @@ pub struct EditorPaintHints {
     /// Whether the sheet is protected (`data-protect`: empty, `1`, or `2` when a password unprotects it), for the Review
     /// tab's Protect Sheet button. `None` (viewers) writes nothing.
     pub protect_state: Option<&'static str>,
+    /// Trace Precedents / Dependents arrows on this sheet.
+    pub trace: Vec<crate::trace::Arrow>,
 }
 
 /// Build one frame's command buffer for the cell grid (X1–X6). Returns the byte offset where the overlay
@@ -178,6 +181,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     );
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
+    trace::paint(buf, intern, &metrics, viewport, &hints.trace);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     paint_context_state(buf, intern, hints);
@@ -253,6 +257,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     );
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
+    trace::paint(buf, intern, &metrics, viewport, &hints.trace);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     paint_context_state(buf, intern, hints);

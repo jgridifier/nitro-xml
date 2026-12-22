@@ -56,6 +56,7 @@ pub mod tab_color;
 pub mod table;
 pub mod table_style;
 pub mod theme;
+pub mod trace;
 pub mod validation;
 pub mod view;
 pub mod workbook;

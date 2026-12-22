@@ -297,7 +297,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             return MappedCommand::Unmapped
         }
         // Formulas tab: Insert Function, Name Manager and Define Name open the loader's dialogs (their OK sends
-        // `host-insert-function` or `defineName`), the two traces select cells, Calculate Now is run by
+        // `host-insert-function` or `defineName`), the traces draw arrows or select cells (`host-trace`, `host-goto-special`), Evaluate Formula is `host-evaluate`, Calculate Now is run by
         // `EditorSession::dispatch_chrome` and F4's Repeat by the wasm dispatcher before this map.
         "formulas.insert-function"
         | "formulas.name-manager"
@@ -305,6 +305,10 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "formulas.error-menu"
         | "formulas.trace-precedents"
         | "formulas.trace-dependents"
+        | "formulas.remove-arrows"
+        | "formulas.go-to-precedents"
+        | "formulas.go-to-dependents"
+        | "formulas.evaluate"
         | "formulas.calculate-now"
         | "edit.repeat" => return MappedCommand::Unmapped,
         // Insert / Edit Note open the loader's note box, whose commit sends `setNote`.

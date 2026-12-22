@@ -382,3 +382,88 @@ fn flash_fill_keeps_up_with_a_long_list() {
     assert_eq!(text(&s, sheet, "B20000"), "User19999.Test19999");
     assert!(took.as_secs() < 20, "{took:?} in a debug build");
 }
+
+/// The formula at `at` as Evaluate Formula shows it, press by press; the part worked out next is in brackets.
+fn evaluated(s: &EditorSession, sheet: u32, at: &str) -> Vec<String> {
+    let mut e = nitro_xml_xlsx::editor::evaluation(s.host(), sheet, parse_address(at).expect("at"))
+        .expect("a formula");
+    let mut out = Vec::new();
+    for _ in 0..30 {
+        let now = e.shown();
+        if now.done {
+            out.push(format!("{}{}", now.before, now.after));
+            return out;
+        }
+        out.push(format!("{}[{}]{}", now.before, now.part, now.after));
+        e.step();
+    }
+    panic!("never done: {out:?}");
+}
+
+#[test]
+fn evaluate_formula_works_from_the_inside_out() {
+    // Catches: a range replaced by one cell, parentheses lost (2*(3+4) read as 2*3+4), the branch IF does not take worked out
+    // first, an empty cell shown as 0 where the formula asks whether it is "", and a result other than the cell's.
+    let (mut s, sheet) = sheet_with(&[
+        &["2", "3", "4", "", "=A1*(B1+C1)"],
+        &["10", "20", "30", "", "=IF(A1>5,SUM(A2:C2),ROUND(A2/B1,2))"],
+        &["x", "", "", "", "=IF(B3=\"\",A3&\"!\",1/0)"],
+        &["", "", "", "", "=SUMPRODUCT((A2:C2>10)*A2:C2)+ROW(A4)"],
+        &["", "", "", "", "=IFERROR(VLOOKUP(A1,A2:C2,2,FALSE),-A1%)"],
+    ]);
+    assert_eq!(
+        evaluated(&s, sheet, "E1"),
+        [
+            "[A1]*(B1+C1)",
+            "2*([B1]+C1)",
+            "2*(3+[C1])",
+            "2*([3+4])",
+            "[2*7]",
+            "14"
+        ]
+    );
+    assert_eq!(
+        evaluated(&s, sheet, "E2"),
+        [
+            "IF([A1]>5,SUM(A2:C2),ROUND(A2/B1,2))",
+            "IF([2>5],SUM(A2:C2),ROUND(A2/B1,2))",
+            "IF(FALSE,SUM(A2:C2),ROUND([A2]/B1,2))",
+            "IF(FALSE,SUM(A2:C2),ROUND(10/[B1],2))",
+            "IF(FALSE,SUM(A2:C2),ROUND([10/3],2))",
+            "IF(FALSE,SUM(A2:C2),[ROUND(3.33333333333333,2)])",
+            "[IF(FALSE,SUM(A2:C2),3.33)]",
+            "3.33",
+        ]
+    );
+    assert_eq!(
+        evaluated(&s, sheet, "E3"),
+        [
+            "IF([B3]=\"\",A3&\"!\",1/0)",
+            "IF([B3=\"\"],A3&\"!\",1/0)",
+            "IF(TRUE,[A3]&\"!\",1/0)",
+            "IF(TRUE,[\"x\"&\"!\"],1/0)",
+            "[IF(TRUE,\"x!\",1/0)]",
+            "\"x!\"",
+        ]
+    );
+    assert_eq!(
+        evaluated(&s, sheet, "E4"),
+        [
+            "[SUMPRODUCT((A2:C2>10)*A2:C2)]+ROW(A4)",
+            "50+[ROW(A4)]",
+            "[50+4]",
+            "54"
+        ]
+    );
+    assert_eq!(
+        evaluated(&s, sheet, "E5").last().map(String::as_str),
+        Some("-0.02")
+    );
+    assert!(
+        nitro_xml_xlsx::editor::evaluation(s.host(), sheet, parse_address("A1").expect("at"))
+            .is_none()
+    );
+    // Looking changes nothing.
+    assert_eq!(num(&s, sheet, "E1"), 14.0);
+    step(&mut s, "edit.undo");
+}

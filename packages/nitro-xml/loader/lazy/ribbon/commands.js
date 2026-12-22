@@ -1033,8 +1033,10 @@ const XLSX_FORMULAS = [
   {
     g: "Formula Auditing",
     big: [
-      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents (Ctrl+[): select the cells the active cell's formula reads"),
-      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents (Ctrl+]): select the cells whose formulas read the active cell"),
+      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents: draw arrows from the cells the active cell's formula reads. Press again to go a level further"),
+      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents: draw arrows to the cells whose formulas read the active cell. Press again to go a level further"),
+      it("formulas.remove-arrows", "removeArrows", "Remove Arrows", "Remove Arrows: take away the arrows Trace Precedents and Trace Dependents drew"),
+      it("formulas.evaluate", "evaluateFormula", "Evaluate Formula", "Evaluate Formula: work out the active cell's formula one part at a time"),
       it("formulas.show-formulas", "showFormulas", "Show Formulas", "Show Formulas (Ctrl+`): show the formulas in the cells instead of their values", { p: 1, vw: "vf" }),
     ],
   },

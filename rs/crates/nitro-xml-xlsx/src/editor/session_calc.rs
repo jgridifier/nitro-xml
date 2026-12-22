@@ -974,6 +974,26 @@ pub fn link_graph(host: &XlsxHost) -> CalcEngine {
     engine
 }
 
+/// Evaluate Formula for the formula at `at`, on a copy of the workbook as it is now. `None` for a cell without a formula.
+pub fn evaluation(
+    host: &XlsxHost,
+    sheet: u32,
+    at: CellAddress,
+) -> Option<crate::formula::evaluate::Evaluation> {
+    let grid = host.sheets.get(sheet as usize)?;
+    let formula = grid.cells[grid.find_cell_pos(at.row, at.col)?]
+        .formula
+        .clone()?;
+    crate::formula::evaluate::Evaluation::new(
+        link_graph(host),
+        host.sheets.iter().map(|s| s.name.clone()).collect(),
+        host.workbook.defined_names.clone(),
+        sheet,
+        at,
+        &formula,
+    )
+}
+
 /// Every formula's value from a recalculation of the whole workbook as it is now, for tests to check a
 /// targeted recalculation against.
 #[cfg(test)]

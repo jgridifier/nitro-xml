@@ -89,6 +89,8 @@ export const CONTROL_TIPS = {
       "formulas.name-manager": "N",
       "formulas.trace-precedents": "P",
       "formulas.trace-dependents": "D",
+      "formulas.remove-arrows": "AA",
+      "formulas.evaluate": "V",
       "formulas.show-formulas": "H",
       "formulas.calculate-now": "B",
     },

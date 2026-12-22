@@ -2642,6 +2642,11 @@ impl CalcEngine {
         block
     }
 
+    /// What a cell holds now; `Null` for an empty one.
+    pub(crate) fn value_at(&self, sheet: u32, row: u32, col: u32) -> DumpCellValue {
+        scalar_to_dump(&self.cell_scalar(sheet, row, col))
+    }
+
     fn cell_scalar(&self, sheet: u32, row: u32, col: u32) -> Scalar {
         self.sheets
             .get(sheet as usize)
@@ -4467,7 +4472,7 @@ fn round15(value: f64) -> f64 {
     }
 }
 
-fn number_to_text(value: f64) -> String {
+pub(super) fn number_to_text(value: f64) -> String {
     if value == 0.0 {
         return "0".to_owned();
     }

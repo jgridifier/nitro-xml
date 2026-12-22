@@ -48,11 +48,11 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+(, Mod+Shift+code:Digit9 | format.unhide-rows | Unhide the hidden rows in the selection |
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
 | xlsx | Alt+Shift+F10 | formulas.error-menu | Error Checking Menu |
+| xlsx | Mod+] | formulas.go-to-dependents | Go To Dependents |
+| xlsx | Mod+[ | formulas.go-to-precedents | Go To Precedents |
 | xlsx | Shift+F3 | formulas.insert-function | Insert Function |
 | xlsx | Mod+F3 | formulas.name-manager | Name Manager |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |
-| xlsx | Mod+] | formulas.trace-dependents | Trace Dependents |
-| xlsx | Mod+[ | formulas.trace-precedents | Trace Precedents |
 | docx | Mod+E | home.align-center | Center |
 | pptx | Mod+E | home.align-center | Center |
 | docx | Mod+J | home.align-justify | Justify |

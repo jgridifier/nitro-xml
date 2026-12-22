@@ -273,6 +273,8 @@ export const ICONS = {
   nameManager: '<path d="M4 6h12l4 6-4 6H4z"/><path class="a" d="M8 10.5v3M11.5 10.5v3"/>',
   defineName: '<path d="M4 6h12l4 6-4 6H4z"/><path class="a" d="M9 9.5v5M6.5 12h5"/>',
   tracePrecedents: '<rect x="3" y="4" width="6" height="5"/><rect x="15" y="14" width="6" height="5"/><path class="a" d="M9 6.5h3.5V16.5H15M13 14.5l2 2-2 2"/>',
+  removeArrows: '<path d="M4 12h11M11 8l4 4-4 4"/><path class="a" d="M16 15l5 5M21 15l-5 5"/>',
+  evaluateFormula: '<path d="M4 6h6M4 10h6M13 5l4 6M17 5l-4 6"/><path class="a" d="M4 17h12M13 14l3 3-3 3"/><path d="M19 14v6"/>',
   traceDependents: '<rect x="3" y="14" width="6" height="5"/><rect x="15" y="4" width="6" height="5"/><path class="a" d="M9 16.5h3.5V6.5H15M13 4.5l2 2-2 2"/>',
   showFormulas: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M9 4v16"/><path class="a" d="M12 13h6M12 16.5h4"/>',
   calcNow: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8"/><path class="a" d="M8.5 12h2M13.5 12h2M8.5 16h2M13.5 16h2"/>',

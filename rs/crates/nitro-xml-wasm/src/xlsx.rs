@@ -154,6 +154,10 @@ pub struct XlsxState {
     print: Option<(nitro_xml_xlsx::print::PrintPlan, Option<usize>)>,
     /// Go To's recent references, most recent first (`Sheet2!$A$1:$B$4`); session-only, never saved (#1060).
     pub(crate) recent_goto: Vec<String>,
+    /// Formulas > Trace Precedents / Dependents: the arrows shown, session-only.
+    pub(crate) trace: nitro_xml_xlsx::trace::Trace,
+    /// The formula an open Evaluate Formula dialog is working through.
+    pub(crate) evaluation: Option<nitro_xml_xlsx::formula::evaluate::Evaluation>,
 }
 
 /// What `getRange()` reads besides values (#630).
@@ -221,6 +225,8 @@ impl XlsxState {
                 validation_allow: false,
                 print: None,
                 recent_goto: Vec::new(),
+                trace: Default::default(),
+                evaluation: None,
             },
             warnings,
         ))
@@ -913,6 +919,7 @@ impl XlsxState {
             ),
             selected_chart,
             edit: edit_overlay,
+            trace: self.trace.arrows(edit.host(), self.active as u32),
             fill_handle: single,
             fill_preview: self
                 .fill

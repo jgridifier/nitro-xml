@@ -369,8 +369,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | formulas.calculate-now | Calculate Now | — | no |
 | formulas.define-name | Define Name... | — | no |
 | formulas.error-menu | Error Checking Menu | — | no |
+| formulas.evaluate | Evaluate Formula... | — | yes |
+| formulas.go-to-dependents | Go To Dependents | — | yes |
+| formulas.go-to-precedents | Go To Precedents | — | yes |
 | formulas.insert-function | Insert Function... | — | no |
 | formulas.name-manager | Name Manager... | — | no |
+| formulas.remove-arrows | Remove Arrows | — | yes |
 | formulas.show-formulas | Show Formulas | — | no |
 | formulas.trace-dependents | Trace Dependents | — | yes |
 | formulas.trace-precedents | Trace Precedents | — | yes |

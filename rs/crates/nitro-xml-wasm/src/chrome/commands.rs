@@ -376,18 +376,22 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
         Some("Alt+Shift+F10"),
         true
     ),
+    chrome_cmd!("formulas.trace-precedents", "Trace Precedents", None, false),
+    chrome_cmd!("formulas.trace-dependents", "Trace Dependents", None, false),
+    chrome_cmd!("formulas.remove-arrows", "Remove Arrows", None, false),
     chrome_cmd!(
-        "formulas.trace-precedents",
-        "Trace Precedents",
+        "formulas.go-to-precedents",
+        "Go To Precedents",
         Some("Ctrl+["),
         false
     ),
     chrome_cmd!(
-        "formulas.trace-dependents",
-        "Trace Dependents",
+        "formulas.go-to-dependents",
+        "Go To Dependents",
         Some("Ctrl+]"),
         false
     ),
+    chrome_cmd!("formulas.evaluate", "Evaluate Formula...", None, false),
 ];
 
 /// Chrome command facade: opc registry + ribbon-action tracking + metadata map.
@@ -736,6 +740,10 @@ mod tests {
             "formulas.error-menu",
             "formulas.trace-precedents",
             "formulas.trace-dependents",
+            "formulas.remove-arrows",
+            "formulas.go-to-precedents",
+            "formulas.go-to-dependents",
+            "formulas.evaluate",
         ];
         for id in js_ids {
             assert!(

@@ -6,6 +6,7 @@
 
 mod ast;
 mod calc;
+pub mod evaluate;
 pub mod goal_seek;
 mod graph;
 mod grid;

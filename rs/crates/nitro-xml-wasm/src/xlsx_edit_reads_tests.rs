@@ -378,3 +378,59 @@ fn a_frame_says_where_it_is_scrolled_and_how_far_the_sheet_goes() {
     assert_eq!(frozen[5], at_start[5] + 20);
     assert_eq!(frozen[7], 1);
 }
+
+#[test]
+fn trace_arrows_go_a_level_further_and_leave_with_their_formula() {
+    // Catches: a second press that draws the first level again, an arrow to another sheet drawn into this one's cells, and an
+    // arrow that stays after its formula was changed or moved.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["1","2","3"],["=SUM(A1:C1)","=A2/0",""],["=B2+A1","",""]]}"#,
+    );
+    let ask = |h: &mut Handle, op: &str, arg: &str| -> Value {
+        serde_json::from_str(&h.shell_action(op, arg).expect(op)).expect("json")
+    };
+    let arrows = |h: &mut Handle| -> (usize, usize) {
+        let drawn = painted(h);
+        let body = drawn.iter().find(|s| s.contains("<line")).cloned();
+        let body = body.unwrap_or_default();
+        (
+            body.matches("<line").count(),
+            body.matches("d13438\" stroke-width").count(),
+        )
+    };
+    h.shell_action("select", "A3").expect("select");
+    let added = |v: Value| v["added"].as_u64().expect("added");
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 2);
+    // B2 holds #DIV/0!, so its arrow is red.
+    assert_eq!(arrows(&mut h), (2, 1));
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 1);
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 1);
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 0);
+    assert_eq!(arrows(&mut h).0, 4);
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":2,"col":0,"rows":[["=A1"]]}"#,
+    );
+    assert_eq!(arrows(&mut h).0, 2);
+    ask(&mut h, "host-trace", "remove");
+    assert_eq!(arrows(&mut h).0, 0);
+
+    h.shell_action("select", "B2").expect("select");
+    let start = ask(&mut h, "host-evaluate", "start");
+    assert_eq!(
+        (start["cell"].as_str(), start["part"].as_str()),
+        (Some("S!B2"), Some("A2"))
+    );
+    ask(&mut h, "host-evaluate", "step");
+    let end = ask(&mut h, "host-evaluate", "step");
+    assert_eq!(
+        (
+            end["after"].as_str(),
+            end["before"].as_str(),
+            end["done"].as_bool()
+        ),
+        (Some(""), Some("#DIV/0!"), Some(true))
+    );
+}

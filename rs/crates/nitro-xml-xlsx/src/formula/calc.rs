@@ -1388,6 +1388,60 @@ impl CalcEngine {
         self.in_data_tables = false;
     }
 
+    /// Goal Seek: the value of `input` for which the formula at `goal` gives `target`. The workbook is left as it
+    /// was. `None` when the formula has no number to start from. Needs a built, calculated graph.
+    pub(crate) fn goal_seek(
+        &mut self,
+        sheet: u32,
+        goal: CellAddress,
+        target: f64,
+        input: CellAddress,
+    ) -> Option<super::goal_seek::Found> {
+        let inputs = [input];
+        let saved = self
+            .sheets
+            .get(sheet as usize)
+            .and_then(|grid| grid.get(input.row, input.col))
+            .map(|cell| cell.value.to_scalar());
+        let start = match &saved {
+            Some(Scalar::Number(n)) => *n,
+            _ => 0.0,
+        };
+        let tracking = std::mem::replace(&mut self.track_changes, false);
+        let tables = std::mem::replace(&mut self.in_data_tables, true);
+        let reads = self.table_reads(sheet, &[goal]);
+        let cone = self.table_cone(sheet, &inputs, reads.as_ref());
+        let mut fast = cone.is_some();
+        let mut recalc = |engine: &mut Self| {
+            if fast {
+                fast = engine.recalc_cone(cone.as_deref().unwrap_or(&[]));
+            }
+            if !fast {
+                engine.recalc_inputs(sheet, &inputs);
+            }
+        };
+        let found = super::goal_seek::seek(start, target, |x| {
+            self.set_cell(sheet, input.row, input.col, Scalar::Number(x));
+            recalc(self);
+            match self.cell_scalar(sheet, goal.row, goal.col) {
+                Scalar::Number(n) => Some(n),
+                _ => None,
+            }
+        });
+        match saved {
+            Some(value) => self.set_cell(sheet, input.row, input.col, value),
+            None => {
+                if let Some(grid) = self.sheets.get_mut(sheet as usize) {
+                    grid.remove_at(input.row, input.col);
+                }
+            }
+        }
+        recalc(self);
+        self.in_data_tables = tables;
+        self.track_changes = tracking;
+        found
+    }
+
     /// The formulas a data table's formula cells read, directly or through other formulas. `None` when that
     /// can't be known from the graph alone (a volatile or dynamic reference, an unknown function, a formula not
     /// parsed yet) or is too large to be worth knowing: the table is then always recalculated in full.

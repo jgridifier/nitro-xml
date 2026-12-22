@@ -275,6 +275,18 @@ impl SessionCalculator {
     }
 
     /// Whether the engine is still being built.
+    /// See [`CalcEngine::goal_seek`].
+    pub(crate) fn goal_seek(
+        &mut self,
+        sheet: u32,
+        goal: CellAddress,
+        target: f64,
+        input: CellAddress,
+    ) -> Option<crate::formula::goal_seek::Found> {
+        self.engine.prepare(None);
+        self.engine.goal_seek(sheet, goal, target, input)
+    }
+
     pub fn is_warming(&self) -> bool {
         self.warming.is_some()
     }

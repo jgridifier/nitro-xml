@@ -29,6 +29,7 @@ mod sheet_selection_tests;
 
 mod cell_menu_op;
 mod clip_op;
+mod data_tool_op;
 mod edit_spec;
 mod error_check_op;
 mod events;

@@ -1615,6 +1615,9 @@ impl Handle {
         if let Some(r) = self.error_check_op(op, arg) {
             return r;
         }
+        if op == "host-data-tool" {
+            return self.data_tool_op(arg);
+        }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
         }

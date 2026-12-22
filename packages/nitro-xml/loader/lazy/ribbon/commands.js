@@ -1059,7 +1059,20 @@ const XLSX_DATA = [
   },
   {
     g: "Data Tools",
-    big: [it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed")],
+    big: [
+      it("data.text-to-columns", "textToColumns", "Text to Columns", "Text to Columns: split one column of text into several"),
+      it("data.remove-duplicates", "removeDuplicates", "Remove Duplicates", "Remove Duplicates: delete rows that repeat an earlier row"),
+      it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed"),
+    ],
+  },
+  {
+    g: "Forecast",
+    big: [
+      { ...menu("whatIf", "What-If Analysis", [
+        it("data.goal-seek", "whatIf", "Goal Seek...", "Goal Seek: find the input that gives a formula the result you want"),
+        it("data.data-table", "table", "Data Table...", "Data Table: a formula's results for a range of inputs"),
+      ], "What-If Analysis: Goal Seek and Data Table"), tid: "what-if" },
+    ],
   },
 ];
 

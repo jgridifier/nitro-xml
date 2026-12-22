@@ -6,6 +6,7 @@
 
 mod ast;
 mod calc;
+pub mod goal_seek;
 mod graph;
 mod grid;
 pub(crate) use graph::function_names;

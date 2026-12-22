@@ -356,6 +356,25 @@ fn drop_table_sort_state(xml: &str) -> Result<String, String> {
     Ok(xml.to_owned())
 }
 
+/// `xml` with the `<table ref>` set to `range`: Remove Duplicates shortens a table read from the file.
+fn with_table_ref(xml: &str, range: &str) -> Result<String, String> {
+    let (start, _) =
+        element_span(xml, "table", 0)?.ok_or("the table part has no <table> element")?;
+    let end = xml[start..]
+        .find('>')
+        .map(|i| start + i)
+        .ok_or("the table part's <table> tag is not closed")?;
+    let at = xml[start..end]
+        .find(" ref=\"")
+        .map(|i| start + i + " ref=\"".len())
+        .ok_or("the table part's <table> has no ref")?;
+    let close = xml[at..]
+        .find('"')
+        .map(|i| at + i)
+        .ok_or("the table part's ref is not closed")?;
+    Ok(format!("{}{range}{}", &xml[..at], &xml[close..]))
+}
+
 /// The parts of tables read from the file whose filter or style was changed this session, with their new
 /// text: the source part with its `<autoFilter>` and `<tableStyleInfo>` replaced and nothing else touched.
 pub(super) fn edited_parts(
@@ -383,6 +402,8 @@ pub(super) fn edited_parts(
                 replace_element(&xml, "autoFilter", &filter).map_err(|e| format!("{part}: {e}"))?;
         }
         xml = replace_element(&xml, "tableStyleInfo", &style_info_xml(table))
+            .map_err(|e| format!("{part}: {e}"))?;
+        xml = with_table_ref(&xml, &format_range(&table.range))
             .map_err(|e| format!("{part}: {e}"))?;
         out.push((part.clone(), xml));
     }

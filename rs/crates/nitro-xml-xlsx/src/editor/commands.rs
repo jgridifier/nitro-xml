@@ -615,6 +615,15 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Series needs its options: send fillSeries with axis, type, step and stop",
             ));
         }
+        "data.text-to-columns"
+        | "data.remove-duplicates"
+        | "data.goal-seek"
+        | "data.data-table" => {
+            return MappedCommand::Refused(EditError::refused(
+                "data_tool_needs_options",
+                "This command needs its options: send textToColumns, removeDuplicates or createDataTable with them",
+            ));
+        }
         "home.autosum"
         | "home.autosum-average"
         | "home.autosum-count"

@@ -218,6 +218,7 @@ impl EditorSession {
         register_link_commands(&mut registry);
         register_table_commands(&mut registry);
         register_error_fix_commands(&mut registry);
+        crate::edit::register_data_tool_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -294,6 +295,55 @@ impl EditorSession {
             .expect("calculator lock")
             .now(&mut self.session.host, false);
         self.session.host.refresh_charts();
+    }
+
+    /// Goal Seek (What-If Analysis): the value the cell `input` needs for the formula in `goal` to give `target`.
+    /// Nothing is written; the caller enters the answer if the person keeps it.
+    pub fn goal_seek(
+        &mut self,
+        sheet: u32,
+        goal: CellAddress,
+        target: f64,
+        input: CellAddress,
+    ) -> Result<crate::formula::goal_seek::Found, EditError> {
+        let refuse = |code: &'static str, message: &str| Err(EditError::refused(code, message));
+        let ws = self
+            .session
+            .host
+            .sheet(sheet)
+            .map_err(|message| EditError::Other { message })?;
+        let cell = |at: CellAddress| ws.find_cell_pos(at.row, at.col).map(|i| &ws.cells[i]);
+        if cell(goal).is_none_or(|c| c.formula.is_none()) {
+            return refuse("goal_seek_formula", "Cell must contain a formula.");
+        }
+        if cell(input).is_some_and(|c| {
+            c.formula.is_some()
+                || !matches!(
+                    c.value,
+                    crate::model::DumpCellValue::Null
+                        | crate::model::DumpCellValue::Number(_)
+                        | crate::model::DumpCellValue::NumberRaw(_)
+                )
+        }) {
+            return refuse("goal_seek_input", "Cell must contain a value.");
+        }
+        crate::edit::cells::refuse_in_pivot(&self.session.host, sheet, input.row, input.col)?;
+        self.flush_deferred();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
+        });
+        let calc = calc.get_mut().expect("calculator lock");
+        calc.finish_warm(&self.session.host);
+        self.session.host.finish_stale_table();
+        if !calc.values_current() {
+            calc.now(&mut self.session.host, false);
+        }
+        calc.goal_seek(sheet, goal, target, input).ok_or_else(|| {
+            EditError::refused(
+                "goal_seek_value",
+                "The formula gives an error or text, not a number, so there is nothing to seek from.",
+            )
+        })
     }
 
     /// Finish the engine build now, and calculate the edits taken during it. For what restores
@@ -1220,6 +1270,14 @@ impl EditorSession {
             crate::edit::paste_cells::op_scope(&self.session.host, &args)?
         } else if id == "sortRange" {
             crate::edit::sort::op_scope(&self.session.host, &args)?
+        } else if matches!(id, "removeDuplicates" | "textToColumns" | "createDataTable") {
+            crate::edit::data_tools::op_scope(&self.session.host, id, &args)?
+        } else if id == "setCellBlock"
+            && crate::edit::cells::clears_data_table(&self.session.host, &args)
+        {
+            // Clearing a data table's results deletes the table, which the cells alone don't bring back.
+            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            (ChangeKind::Structure, vec![EditScope::Sheet { sheet }])
         } else if id == "fillSeries" {
             // A stop value on one seed decides how far the series runs: the host's values say, so plan it now.
             let area = crate::edit::series_area(&self.session.host, &args)?;
@@ -1306,7 +1364,7 @@ impl EditorSession {
                     | "filterByCellValue"
             )
             // A sort moves cells the build may already have copied.
-            && id != "sortRange"
+            && !matches!(id, "sortRange" | "removeDuplicates")
             && calc.get_mut().expect("calculator lock").is_warming();
         // Cells are only ever appended while a build is under way; a removal would shift the ones
         // the build has yet to copy, so an edit that removes cells is calculated in full instead.

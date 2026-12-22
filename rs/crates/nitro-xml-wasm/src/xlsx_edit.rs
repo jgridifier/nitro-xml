@@ -1401,6 +1401,7 @@ impl XlsxState {
                 | "clearAutoFilter"
                 | "reapplyAutoFilter"
                 | "sortRange"
+                | "textToColumns"
         ) {
             if !self.grid_in_host {
                 self.sync_model_from_edit();

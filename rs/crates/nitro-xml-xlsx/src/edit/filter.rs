@@ -53,7 +53,7 @@ pub(super) fn set_row_hidden(sheet: &mut ActiveWorksheet, row: u32, hidden: bool
     }
 }
 
-pub(super) fn normalize_range(r: CellRange) -> CellRange {
+pub(crate) fn normalize_range(r: CellRange) -> CellRange {
     CellRange {
         start: CellAddress {
             row: r.start.row.min(r.end.row),

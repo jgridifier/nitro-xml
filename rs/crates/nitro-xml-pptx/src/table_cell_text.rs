@@ -19,6 +19,8 @@ pub(crate) struct CellRun {
     pub is_line_break: bool,
     pub is_paragraph_break: bool,
     pub bold: bool,
+    /// `b="0"`: not bold, also where the table's style makes the cell bold (a header row).
+    pub not_bold: bool,
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
@@ -146,11 +148,17 @@ fn size_pt(el: Option<&Element>) -> Option<f64> {
 }
 
 fn flag(r_pr: &Element, name: &str) -> bool {
-    attr(r_pr, name) == Some("1")
+    matches!(attr(r_pr, name), Some("1" | "true"))
+}
+
+/// Whether the attribute is there and off, which is not the same as left out.
+fn flag_off(r_pr: &Element, name: &str) -> bool {
+    matches!(attr(r_pr, name), Some("0" | "false"))
 }
 
 fn apply_run_props(run: &mut CellRun, r_pr: &Element, color: &dyn Fn(&Element) -> Option<String>) {
     run.bold = flag(r_pr, "b");
+    run.not_bold = flag_off(r_pr, "b");
     run.italic = flag(r_pr, "i");
     run.underline = attr(r_pr, "u").is_some_and(|u| u != "none");
     let strike = attr(r_pr, "strike");
@@ -382,6 +390,25 @@ fn text_style(
     style
 }
 
+/// The cell's style is read off its first run; what the other runs do not have too stays with that run, or a bold first
+/// word would make the whole cell bold.
+fn shared_only(style: &mut CellTextStyle, runs: &[CellRun]) {
+    let all = |has: fn(&CellRun) -> bool| {
+        runs.iter()
+            .filter(|r| !r.is_line_break && !r.is_paragraph_break)
+            .all(has)
+    };
+    style.bold &= all(|r| r.bold);
+    style.italic &= all(|r| r.italic);
+    style.underline &= all(|r| r.underline);
+    if style.color.is_some() && !all(|r| r.color.is_some()) {
+        style.color = None;
+    }
+    if style.font_family.is_some() && !all(|r| r.font_family.is_some()) {
+        style.font_family = None;
+    }
+}
+
 pub(crate) fn parse_cell_rich(
     cell: &Element,
     default_pt: Option<f64>,
@@ -418,10 +445,14 @@ pub(crate) fn parse_cell_rich(
     let paragraphs = runs
         .as_ref()
         .and_then(|_| read.iter().any(|p| !p.is_empty()).then_some(read));
+    let mut style = text_style(cell, body, color);
+    if let Some(runs) = &runs {
+        shared_only(&mut style, runs);
+    }
     CellRich {
         runs,
         paragraphs,
-        style: text_style(cell, body, color),
+        style,
         lists,
         edit_markers,
     }
@@ -800,6 +831,8 @@ pub(crate) fn run_css(run: &CellRun, exact_spacing: bool) -> Vec<(&'static str, 
     }
     if run.bold {
         css.push(("font-weight", "bold".into()));
+    } else if run.not_bold {
+        css.push(("font-weight", "normal".into()));
     }
     if run.italic {
         css.push(("font-style", "italic".into()));
@@ -856,7 +889,11 @@ mod tests {
 <a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="1000"/><a:t>B</a:t></a:r></a:p></a:txBody></a:tc>"#,
         );
         assert_eq!(rich.style.font_size, Some(10.0));
-        assert!(rich.style.bold);
+        let bold: Vec<bool> = (rich.runs.iter().flatten())
+            .filter(|r| !r.is_paragraph_break)
+            .map(|r| r.bold)
+            .collect();
+        assert_eq!(bold, [true, false]);
         let blocks = paragraph_blocks(&rich, "A\nB").expect("alignment differs per paragraph");
         assert_eq!(blocks.len(), 2);
         // The first paragraph follows the cell's own alignment; the second differs and sets its own.
@@ -870,6 +907,32 @@ mod tests {
 <a:p><a:r><a:rPr sz="1000"/><a:t>A</a:t></a:r></a:p></a:txBody></a:tc>"#,
         );
         assert!(paragraph_blocks(&plain, "A").is_none());
+    }
+
+    #[test]
+    fn a_format_on_the_first_word_stays_on_it() {
+        // Catches: a bold, underlined or coloured first word in a table cell painting the whole cell that way, and a word
+        // set to not bold still painted bold in a header row.
+        let rich = cell(
+            r#"<a:tc xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:txBody><a:bodyPr/>
+<a:p><a:r><a:rPr b="1" u="sng"/><a:t>A</a:t></a:r><a:r><a:rPr b="0"/><a:t>B</a:t></a:r></a:p></a:txBody></a:tc>"#,
+        );
+        assert!(!rich.style.bold && !rich.style.underline);
+        let runs = rich.runs.as_ref().expect("runs");
+        let weight = |i: usize| {
+            let css = run_css(&runs[i], false);
+            css.into_iter()
+                .find(|(k, _)| *k == "font-weight")
+                .map(|c| c.1)
+        };
+        assert_eq!(weight(0).as_deref(), Some("bold"));
+        assert_eq!(weight(1).as_deref(), Some("normal"));
+        // Every run bold: the cell's own style, as before.
+        let same = cell(
+            r#"<a:tc xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:txBody><a:bodyPr/>
+<a:p><a:r><a:rPr b="1"/><a:t>A</a:t></a:r><a:br/><a:r><a:rPr b="true"/><a:t>B</a:t></a:r></a:p></a:txBody></a:tc>"#,
+        );
+        assert!(same.style.bold);
     }
 
     #[test]

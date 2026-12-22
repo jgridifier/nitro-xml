@@ -284,3 +284,69 @@ fn slicers_follow_their_pivot_table() {
     assert_eq!(buttons(&s, "Rep"), "Ann Bo Cy");
     assert_eq!(body(&s, "Report"), ALL);
 }
+
+// Catches: a slicer of months or years whose buttons point at other groups once saved, months out of order, and an ungroup
+// that leaves a slicer filtering by a field that is gone.
+#[test]
+fn slicers_filter_by_groups_of_dates() {
+    let mut s = report();
+    let data = at(&s, "Sales");
+    let days = [
+        "Day",
+        "11/3/2025",
+        "12/31/2025",
+        "2/14/2026",
+        "2/1/2026",
+        "7/9/2026",
+    ];
+    for (row, text) in days.iter().enumerate() {
+        run(
+            &mut s,
+            "setCellInput",
+            json!({ "sheet": data, "row": row, "col": 1, "text": text }),
+        );
+    }
+    let sheet = at(&s, "Report");
+    let group =
+        |units: Value| json!({ "sheet": sheet, "pivot": "PivotTable1", "group": { "Day": units } });
+    let mut first = group(json!(["months", "years"]));
+    first["source"] = json!("Sales!A1:C6");
+    run(&mut s, "setPivotTable", first);
+    run(
+        &mut s,
+        "insertSlicer",
+        json!({ "sheet": sheet, "row": 3, "col": 0, "fields": ["Day", "Years (Day)"] }),
+    );
+    assert_eq!(buttons(&s, "Day"), "Feb Jul Nov Dec");
+    run(
+        &mut s,
+        "setSlicerItems",
+        json!({ "name": "Years (Day)", "items": ["2026"] }),
+    );
+    run(
+        &mut s,
+        "setSlicerItems",
+        json!({ "name": "Day", "items": ["Feb", "Dec"] }),
+    );
+    let filtered = "West=70 Grand Total=70";
+    assert_eq!(body(&s, "Report"), filtered);
+    assert_eq!(buttons(&s, "Day"), "Feb -Jul -~Nov ~Dec");
+    let bytes = s.save(PLAIN).expect("save");
+    // Places in the lists of groups: `<11/3/2025`, Jan, Feb ... Dec, `>7/10/2026`.
+    let cache = part(&bytes, "xl/slicerCaches/slicerCache1.xml");
+    assert!(cache.contains("<items count=\"14\"><i x=\"0\" s=\"1\" nd=\"1\"/><i x=\"1\" s=\"1\" nd=\"1\"/><i x=\"2\" s=\"1\"/>"), "{cache}");
+    let mut again = EditorSession::open(&bytes).expect("reopen");
+    assert_eq!(body(&again, "Report"), filtered);
+    assert_eq!(buttons(&again, "Day"), "Feb -Jul -~Nov ~Dec");
+    assert_eq!(buttons(&again, "Years (Day)"), "-2025 2026");
+    run(
+        &mut again,
+        "setSlicerItems",
+        json!({ "name": "Day", "items": null }),
+    );
+    assert_eq!(body(&again, "Report"), "West=70 (blank)=50 Grand Total=120");
+
+    let e = again.apply_raw("setPivotTable", group(json!(["months"])));
+    let e = e.expect_err("a slicer uses the years").to_string();
+    assert!(e.contains("Delete the slicer Years (Day) first"), "{e}");
+}

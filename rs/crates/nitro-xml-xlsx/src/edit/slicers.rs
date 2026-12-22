@@ -297,7 +297,7 @@ pub fn buttons(
         formulas,
     } = match slicer.pivot() {
         Some(link) => {
-            let (items, filtered) = super::pivot_slicers::items(workbook, sheets, link)?;
+            let (items, filtered) = super::pivot_slicers::items(workbook, sheets, link, false)?;
             Buttons {
                 values: items.into_iter().map(|i| i.button).collect(),
                 filtered,

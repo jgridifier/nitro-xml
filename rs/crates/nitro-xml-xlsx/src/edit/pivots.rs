@@ -1556,6 +1556,26 @@ fn rework_grouped(
         .filter(|g| !(had.contains(g) && groups.contains(g)))
         .map(|g| g.base.as_str())
         .collect();
+    // A slicer of years filters by a field that goes with its group.
+    let names = |all: &[DateGroup]| -> Vec<String> {
+        let larger = all.iter().flat_map(|g| g.units.iter().skip(1));
+        larger.map(|(_, n)| n.clone()).collect()
+    };
+    let left = names(&groups);
+    for gone in names(had).iter().filter(|n| !left.contains(n)) {
+        let mut by = group
+            .iter()
+            .filter_map(|at| super::pivot_slicers::by_field(host, *at, gone));
+        if let Some(slicer) = by.next() {
+            return Err(refuse(
+                "pivot_unsupported",
+                format!(
+                    "A slicer filters by {gone}. Delete the slicer {} first.",
+                    slicer.name
+                ),
+            ));
+        }
+    }
     let mut jobs = Vec::with_capacity(group.len());
     for (s, i) in group {
         let mut def = follow(def_of(&host.sheets[*s].pivot_tables[*i])?, &cache);

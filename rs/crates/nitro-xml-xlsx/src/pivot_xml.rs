@@ -463,7 +463,7 @@ pub fn listed_items(
     custom: &BTreeMap<u32, String>,
 ) -> Option<CacheField> {
     let fields = x_first(Some(cache), "cacheFields").map(|f| x_children(f, "cacheField"))?;
-    let field = fields.into_iter().find(|f| {
+    let field = fields.iter().copied().find(|f| {
         crate::xml_util::decode_escapes(att(Some(f), "name").unwrap_or_default()) == name
     })?;
     let id = att(Some(field), "numFmtId").and_then(|id| id.parse().ok());
@@ -474,13 +474,42 @@ pub fn listed_items(
     // Grouped dates and numbers show their groups.
     let list = x_first(x_first(Some(field), "fieldGroup"), "groupItems")
         .or_else(|| x_first(Some(field), "sharedItems"))?;
+    let values = |list: &Element| -> Vec<PivotValue> {
+        elements(list)
+            .map(|v| item_value(v, date1904).unwrap_or(PivotValue::Blank))
+            .collect()
+    };
+    let items = values(list);
+    // The groups the dates of the column fall in.
+    let at = || {
+        let unit = unit_of(field).ok()??;
+        let own = bool_attr_or(Some(field), "databaseField", true);
+        let base = index(att(x_first(Some(field), "fieldGroup"), "base")).ok();
+        let base = if own {
+            Some(field)
+        } else {
+            fields.get(base?).copied()
+        };
+        let days = values(x_first(base, "sharedItems")?);
+        let days = CacheField {
+            at: (0..days.len() as u32).collect(),
+            items: days,
+            ..CacheField::default()
+        };
+        let days = PivotCache {
+            fields: vec![days],
+            ..PivotCache::default()
+        };
+        let mut all = days.grouped(&[DateGroup::new("", vec![unit])], date1904);
+        let groups = all.fields.swap_remove(0);
+        (groups.items.len() == items.len()).then_some(groups.at)
+    };
+    let at = at().unwrap_or_default();
     Some(CacheField {
         name: name.to_owned(),
         num_fmt: num_fmt.unwrap_or("General").to_owned(),
-        items: elements(list)
-            .map(|v| item_value(v, date1904).unwrap_or(PivotValue::Blank))
-            .collect(),
-        at: Vec::new(),
+        items,
+        at,
         in_order: x_first(Some(field), "fieldGroup").is_some(),
     })
 }

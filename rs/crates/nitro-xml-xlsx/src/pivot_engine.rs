@@ -133,7 +133,7 @@ fn compare(a: &PivotValue, b: &PivotValue) -> Ordering {
 }
 
 /// One column of the source.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CacheField {
     pub name: String,
     /// The number format of the column's first number, for labels and values.

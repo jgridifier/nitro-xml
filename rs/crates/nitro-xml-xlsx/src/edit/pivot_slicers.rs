@@ -26,6 +26,18 @@ pub(crate) struct Item {
     pub button: SlicerValue,
 }
 
+/// Which items to offer: of groups of dates (January to December, before and after), the ones the data has.
+fn real(field: &CacheField) -> Vec<bool> {
+    let all = !field.in_order || field.at.is_empty();
+    let mut out = vec![all; field.items.len()];
+    if !all {
+        for at in &field.at {
+            out[*at as usize] = true;
+        }
+    }
+    out
+}
+
 /// Which items of the field `f` have rows that the filters on the other fields leave.
 fn with_rows(cache: &PivotCache, report: &PivotReport, f: usize) -> Vec<bool> {
     let field = &cache.fields[f];
@@ -53,11 +65,13 @@ fn with_rows(cache: &PivotCache, report: &PivotReport, f: usize) -> Vec<bool> {
     out
 }
 
-/// The buttons of a slicer, smallest first, and whether it filters.
+/// The buttons of a slicer, smallest first, and whether it filters. The file (`all`) lists the groups of dates that the
+/// data doesn't have too.
 pub(crate) fn items(
     book: &WorkbookSlice,
     sheets: AllSheetsRef<'_>,
     link: &PivotLink,
+    all: bool,
 ) -> Option<(Vec<Item>, bool)> {
     let (sheet, at) = *pivots_of(sheets, link).first()?;
     let table: &PivotTable = &sheets.get(sheet)?.pivot_tables[at];
@@ -85,7 +99,11 @@ pub(crate) fn items(
     let (Ok(def), Some(cache)) = (&table.def, &table.cache) else {
         // Not worked out here yet: the buttons are as the file has them.
         let field = table.listed.get(&link.field)?;
+        let real = real(field);
         return Some(list(field, &|at| {
+            if !all && !real[at as usize] {
+                return None;
+            }
             let seen = link.seen.iter().find(|s| s.0 == at)?;
             Some((seen.1, seen.2))
         }));
@@ -99,8 +117,9 @@ pub(crate) fn items(
             off[i as usize] = true;
         }
     }
+    let real = real(field);
     Some(list(field, &|at| {
-        Some((!off[at as usize], rows[at as usize]))
+        (all || real[at as usize]).then(|| (!off[at as usize], rows[at as usize]))
     }))
 }
 
@@ -158,11 +177,14 @@ fn press_jobs(
 ) -> Result<Vec<Job>, EditError> {
     jobs(host, link, replace, &|book, field, f, report| {
         report.sliced.insert(f);
+        let real = real(field);
         let off: Vec<PivotValue> = wanted.map_or_else(Vec::new, |w| {
-            let out = |v: &&PivotValue| !w.contains(&shown(book, field, v));
-            field.items.iter().filter(out).cloned().collect()
+            let out =
+                |(v, real): &(&PivotValue, &bool)| **real && !w.contains(&shown(book, field, v));
+            let all = field.items.iter().zip(&real).filter(out);
+            all.map(|(v, _)| v.clone()).collect()
         });
-        if off.len() == field.items.len() && !off.is_empty() {
+        if off.len() == real.iter().filter(|r| **r).count() && !off.is_empty() {
             return Err(EditError::refused(
                 "pivot_nothing_shown",
                 "At least one item has to stay checked.",
@@ -305,6 +327,20 @@ pub(super) fn insert(
     let jobs = insert_jobs(host, table, &names);
     put_all(host, jobs)?;
     Ok(links)
+}
+
+/// The slicer that filters the PivotTable at (`sheet`, `index`) by the field `name`.
+pub(super) fn by_field<'a>(
+    host: &'a XlsxHost,
+    (sheet, index): (usize, usize),
+    name: &str,
+) -> Option<&'a Slicer> {
+    let ws = &host.sheets[sheet];
+    let own = (ws.sheet_id, ws.pivot_tables[index].name.clone());
+    host.slicers.list.iter().find(|s| {
+        s.pivot()
+            .is_some_and(|l| l.field == name && l.tables.contains(&own))
+    })
 }
 
 /// Whether the PivotTable at (`sheet`, `index`) is one of several a slicer filters.

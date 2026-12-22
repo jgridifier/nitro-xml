@@ -218,7 +218,7 @@ fn pivot_cache_xml(
         hide_no_data: false,
         ..link.clone()
     };
-    let (mut items, _) = crate::edit::pivot_slicers::items(&host.workbook, sheets, &every)
+    let (mut items, _) = crate::edit::pivot_slicers::items(&host.workbook, sheets, &every, true)
         .ok_or_else(|| format!("slicer {} has no field", s.name))?;
     if s.descending {
         items.reverse();

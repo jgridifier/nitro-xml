@@ -469,6 +469,19 @@ impl EditorSession {
         cell_input_text(&self.session.host.workbook, ws, row, col)
     }
 
+    /// A cell's text for a person: as [`Self::input_text`], with a table's formulas in Excel's short form (`[@Price]`).
+    /// Typed back, it is the same formula.
+    pub fn shown_text(&self, sheet: u32, row: u32, col: u32) -> String {
+        let text = self.input_text(sheet, row, col);
+        let Some(formula) = text.strip_prefix('=').filter(|f| f.contains('[')) else {
+            return text;
+        };
+        let home = (self.session.host.sheet(sheet).ok())
+            .and_then(|ws| crate::table::table_at(ws, row, col))
+            .map(|t| t.display_name.as_str());
+        crate::edit::table_refs::shown(formula, home).map_or(text.clone(), |f| format!("={f}"))
+    }
+
     /// The defined name a sole selection is exactly (what the Name Box shows instead of its address).
     fn defined_name_of(&self, target: &SelectionTarget, address: &str) -> Option<String> {
         if !target.extra_ranges.is_empty() {
@@ -498,7 +511,7 @@ impl EditorSession {
             (self.cell.text().to_owned(), self.cell.focus(), true)
         } else {
             (
-                self.input_text(target.sheet, target.row, target.col),
+                self.shown_text(target.sheet, target.row, target.col),
                 0,
                 false,
             )
@@ -975,7 +988,7 @@ impl EditorSession {
         let edit_mode = seed.is_none();
         let text = match seed {
             Some(s) => s,
-            None => self.input_text(target.sheet, target.row, target.col),
+            None => self.shown_text(target.sheet, target.row, target.col),
         };
         self.cell
             .begin(target.sheet, target.row, target.col, text, edit_mode);

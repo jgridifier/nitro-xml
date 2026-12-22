@@ -1960,7 +1960,10 @@ impl XlsxState {
             return step;
         }
         if let Some((row, col)) = (key == "Tab")
-            .then(|| self.step_in_table(shift, target))
+            .then(|| {
+                self.step_to_open_cell(shift, target)
+                    .or_else(|| self.step_in_table(shift, target))
+            })
             .flatten()
         {
             let _ = self.nudge_active(row, col);
@@ -1969,6 +1972,15 @@ impl XlsxState {
         let (row, col) = self.nav_for(key, shift, target);
         let _ = self.nudge_active(row, col);
         (row, col)
+    }
+
+    /// On a protected sheet Tab goes from input to input. Read here, on the press: nothing keeps a list of them.
+    fn step_to_open_cell(&mut self, back: bool, target: &SelectionTarget) -> Option<(i32, i32)> {
+        let (sheet, row, col) = (target.sheet, target.row, target.col);
+        let host = self.edit.as_ref()?.host();
+        let to = nitro_xml_xlsx::edit::protection::next_open_cell(host, sheet, row, col, back)?;
+        self.tab_trail = None;
+        Some((to.0 as i32 - row as i32, to.1 as i32 - col as i32))
     }
 
     /// Whether Tab here adds a table row that moves what is under the table (its total row, or other cells) down.

@@ -189,3 +189,35 @@ fn catches_autocomplete_that_guesses_or_cannot_be_refused() {
     type_keys(&mut h, "bo");
     assert_eq!(typed(&mut h), "bo");
 }
+
+#[test]
+fn a_table_formula_is_shown_and_edited_in_the_short_form() {
+    // Catches: the formula bar and F2 spelling out `Table1[[#This Row],...]`, and a formula changed by F2 then Enter.
+    let mut h = sheet();
+    let at = view(&mut h).active;
+    let name = {
+        let edit = view(&mut h).edit.as_ref().expect("edit");
+        edit.host().sheets[at].tables[0].display_name.clone()
+    };
+    let head = shown(&mut h, "B2");
+    let long = format!("{name}[[#This Row],[{head}]]&\"!\"");
+    let spec = serde_json::json!({ "command": "setCellInput", "sheet": at, "row": 2, "col": 3, "text": format!("={long}") });
+    h.apply_edit(&spec.to_string()).expect("edit");
+    view(&mut h).apply_selection_ref("D3").expect("D3");
+    let bar = |h: &mut Handle| {
+        let x = view(h);
+        let target = nitro_xml_xlsx::editor::SelectionTarget::cell(at as u32, 2, 3);
+        x.edit
+            .as_ref()
+            .expect("edit")
+            .formula_bar(&target, false)
+            .text
+    };
+    let short = format!("=[@{head}]&\"!\"");
+    assert_eq!(bar(&mut h), short);
+    key(&mut h, "F2", false);
+    assert_eq!(bar(&mut h), short);
+    key(&mut h, "Enter", false);
+    let edit = view(&mut h).edit.as_ref().expect("edit");
+    assert_eq!(edit.input_text(at as u32, 2, 3), format!("={long}"));
+}

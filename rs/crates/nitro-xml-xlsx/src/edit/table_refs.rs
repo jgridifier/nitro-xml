@@ -163,6 +163,52 @@ pub fn canonical(formula: &str, home: Option<&str>) -> Option<String> {
     })
 }
 
+/// A column name inside `[@...]`: bare when it is one plain word, else in brackets of its own (`[@[Unit cost]]`).
+fn after_at(name: &str) -> String {
+    if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        name.to_owned()
+    } else {
+        format!("[{}]", escape_column(name))
+    }
+}
+
+/// A formula as Excel shows it in the formula bar and while it is edited: `[@Price]` for this row, and no table name
+/// inside the table itself (`home`). `None` when it is shown as stored, which is also the answer when the short form
+/// would not be read back as the same formula.
+pub fn shown(formula: &str, home: Option<&str>) -> Option<String> {
+    if !formula.contains('[') {
+        return None;
+    }
+    let short = map_tables(formula, &|named, reference| {
+        let (table, reference) = (named?, reference?);
+        let own = home.is_some_and(|h| same(h, table));
+        let name = if own { "" } else { table };
+        let (first, second) = (reference.column.as_deref(), reference.column2.as_deref());
+        match reference.specials[..] {
+            [StructuredSpecial::ThisRow] => Some(match (first, second) {
+                (Some(a), Some(b)) => {
+                    format!("{name}[@[{}]:[{}]]", escape_column(a), escape_column(b))
+                }
+                (Some(a), None) => format!("{name}[@{}]", after_at(a)),
+                _ => format!("{name}[@]"),
+            }),
+            [] if own => match (first, second) {
+                (Some(a), Some(b)) => {
+                    Some(format!("[[{}]:[{}]]", escape_column(a), escape_column(b)))
+                }
+                (Some(a), None) => Some(format!("[{}]", escape_column(a))),
+                _ => None,
+            },
+            _ => None,
+        }
+    })?;
+    same(
+        canonical(&short, home).as_deref().unwrap_or(&short),
+        formula,
+    )
+    .then_some(short)
+}
+
 /// `formula` with every reference to `table` written as cells (`$C$3:$C$9`; `$C3` for this row), which is what the
 /// table's formulas become when it turns into a range. `prefix` is the sheet to name (`Data!`, empty on the table's
 /// own), `row` the row the formula stands in, and `home` says it stands in the table.
@@ -274,6 +320,33 @@ mod tests {
         assert_eq!(canonical("SUM(Sales[Price])", Some("Sales")), None);
         assert_eq!(canonical("[@Price]", None), None);
         assert_eq!(canonical("[1]Data!A1", Some("Sales")), None);
+    }
+
+    #[test]
+    fn a_table_formula_is_shown_as_excel_shows_it() {
+        // Catches: `Sales[[#This Row],[Price]]` in the formula bar where Excel shows `[@Price]`, and a short form that is
+        // not read back as the same formula.
+        let show = |f: &str, home: Option<&str>| {
+            let text = shown(f, home).unwrap_or_else(|| f.to_owned());
+            let stored = canonical(&text, home).unwrap_or_else(|| text.clone());
+            assert!(same(&stored, f), "{text} is read back as {stored}");
+            text
+        };
+        let row = "Sales[[#This Row],[Price]]*Sales[[#This Row],[Unit cost]]";
+        assert_eq!(show(row, Some("Sales")), "[@Price]*[@[Unit cost]]");
+        assert_eq!(show(row, None), "Sales[@Price]*Sales[@[Unit cost]]");
+        let odd = "SUM(Sales[[#This Row],[Q1]:[Q4]])-Sales[[#This Row],[Fee '[USD']]]";
+        assert_eq!(
+            show(odd, Some("sales")),
+            odd.replace("Sales[[#This Row],[Q1]:[Q4]]", "[@[Q1]:[Q4]]")
+                .replace("Sales[[#This Row],[Fee '[USD']]]", "[@[Fee '[USD']]]")
+        );
+        assert_eq!(
+            show("SUM(Sales[Price])/SUM(Other[Price])", Some("Sales")),
+            "SUM([Price])/SUM(Other[Price])"
+        );
+        let total = "SUM(Sales[[#Totals],[Price]])+[1]Data!A1+LEN(\"Sales[Price]\")";
+        assert_eq!(show(total, Some("Sales")), total);
     }
 
     #[test]

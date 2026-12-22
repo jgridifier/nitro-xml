@@ -224,3 +224,33 @@ fn catches_a_range_the_file_leaves_open_being_refused() {
     assert!(is_refused(s.apply_raw("setCellInput", set(0, 5))));
     assert_eq!(PageLayout::from_snap(&layout.to_snap()).unwrap(), layout);
 }
+
+#[test]
+fn tab_goes_from_input_to_input_on_a_protected_sheet() {
+    // Catches: Tab stopping on locked or hidden cells of a protected form, stuck at the last input, or changed on an open sheet.
+    let (mut s, sheet) = protected_sheet(json!({}));
+    s.apply_raw("protectSheet", json!({ "sheet": sheet, "protect": false }))
+        .unwrap();
+    let at = |s: &EditorSession, row: u32, col: u32, back: bool| {
+        next_open_cell(s.host(), sheet, row, col, back)
+    };
+    assert_eq!(at(&s, 0, 0, false), None, "an open sheet");
+    for range in ["C1:C1", "A3:C3"] {
+        let open = json!({ "sheet": sheet, "range": range, "patch": { "protection": { "locked": false } } });
+        s.apply_raw("applyStyle", open).unwrap();
+    }
+    let hide = json!({ "sheet": sheet, "axis": "col", "indices": [0], "hidden": true });
+    s.apply_raw("setHidden", hide).unwrap();
+    s.apply_raw("protectSheet", json!({ "sheet": sheet }))
+        .unwrap();
+    // C1, B2, B3, C3; A3 is open too but hidden.
+    let mut to = (0, 0);
+    let mut walk = Vec::new();
+    for _ in 0..5 {
+        to = at(&s, to.0, to.1, false).expect("an input");
+        walk.push(to);
+    }
+    assert_eq!(walk, [(0, 2), (1, 1), (2, 1), (2, 2), (0, 2)]);
+    assert_eq!(at(&s, 0, 2, true), Some((2, 2)));
+    assert_eq!(at(&s, 2, 1, true), Some((1, 1)));
+}

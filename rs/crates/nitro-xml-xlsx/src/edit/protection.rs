@@ -332,6 +332,52 @@ fn all_open(sheet: &ActiveWorksheet, open: &[bool], range: &CellRange) -> bool {
     })
 }
 
+/// Where Tab goes on a protected sheet: the next unlocked cell in reading order, or with `back` the one before, going
+/// round at the ends as Excel does. `None` on an open sheet, or when no cell that holds or formats anything is unlocked.
+pub fn next_open_cell(
+    host: &XlsxHost,
+    sheet: u32,
+    row: u32,
+    col: u32,
+    back: bool,
+) -> Option<(u32, u32)> {
+    let ws = host.sheet(sheet).ok().filter(|ws| is_protected(ws))?;
+    let open = open_styles(&host.workbook);
+    let shown = |at: &(u32, u32)| {
+        let row = ws.row_info.get(&at.0);
+        row.is_none_or(|info| info.hidden != Some(true))
+            && !(ws.columns.iter()).any(|c| (c.min..=c.max).contains(&at.1) && c.hidden == Some(true))
+            // Of a merged block only its first cell can be stood on.
+            && !(ws.merges.iter()).any(|m| {
+                (m.start.row, m.start.col) != *at
+                    && (m.start.row..=m.end.row).contains(&at.0)
+                    && (m.start.col..=m.end.col).contains(&at.1)
+            })
+    };
+    let from = (row, col);
+    // The nearest one past `from`, and the first of all for going round.
+    let (mut near, mut first) = (None::<(u32, u32)>, None::<(u32, u32)>);
+    let better =
+        |a: (u32, u32), b: Option<(u32, u32)>| b.is_none_or(|b| if back { a > b } else { a < b });
+    for cell in &ws.cells {
+        let at = (cell.row, cell.col);
+        let ahead = if back { at < from } else { at > from };
+        if !(ahead && better(at, near) || better(at, first)) {
+            continue;
+        }
+        if !all_open(ws, &open, &span(at.0, at.1, 1, 1)) || !shown(&at) {
+            continue;
+        }
+        if ahead && better(at, near) {
+            near = Some(at);
+        }
+        if better(at, first) {
+            first = Some(at);
+        }
+    }
+    near.or(first)
+}
+
 /// Refuse a change to the locked cells of `range` on a protected sheet.
 pub fn refuse_locked(host: &XlsxHost, sheet: u32, range: &CellRange) -> Result<(), EditError> {
     match host.sheet(sheet) {

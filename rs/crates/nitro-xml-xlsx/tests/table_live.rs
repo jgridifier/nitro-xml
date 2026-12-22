@@ -113,6 +113,7 @@ fn small() -> EditorSession {
         "createTable",
         json!({ "sheet": sheet, "range": "B2:D4", "headers": true }),
     );
+    s.host_mut().load_carried(BLANK).expect("carried");
     s
 }
 
@@ -326,4 +327,203 @@ fn catches_a_renamed_header_leaving_formulas_behind() {
     assert_eq!(table(&s, 0).columns[2], "Price");
     assert!(cell(&s, 0, "E5").contains("[Price]"));
     assert_eq!(value(&s, 0, "E5"), cap);
+}
+
+fn options(s: &mut EditorSession, sheet: u32, at: &str, mut change: Value) -> Result<(), String> {
+    let a = parse_range(at).expect("address").start;
+    change["sheet"] = sheet.into();
+    change["row"] = a.row.into();
+    change["col"] = a.col.into();
+    s.apply_raw("setTableOptions", change)
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn catches_a_total_row_that_covers_what_is_under_the_table() {
+    // Catches: Total Row written over the cells under the table, not adding up, or leaving a gap when it goes; and a
+    // saved table part that does not say it has totals.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    enter(&mut s, at, "C6", "below");
+    enter(&mut s, at, "F5", "beside");
+    options(&mut s, at, "B3", json!({ "totalsRow": true })).expect("on");
+    assert_eq!(range(&s, sheet), "B2:D5");
+    assert_eq!(cell(&s, sheet, "B5"), "Total");
+    assert_eq!(cell(&s, sheet, "D5"), "=SUBTOTAL(109,Table1[Qty])");
+    assert_eq!(value(&s, sheet, "D5"), "30");
+    assert_eq!(cell(&s, sheet, "C6"), "below", "the row was empty");
+    undo(&mut s);
+    assert_eq!(range(&s, sheet), "B2:D4");
+    assert_eq!(cell(&s, sheet, "B5"), "");
+    // Something right under it moves down, and only over the table's columns.
+    enter(&mut s, at, "B8", "far");
+    run(
+        &mut s,
+        "setCellInput",
+        json!({ "sheet": sheet, "row": 4, "col": 2, "text": "note" }),
+    );
+    assert_eq!(
+        range(&s, sheet),
+        "B2:D4",
+        "an agent's entry stays where it is"
+    );
+    options(&mut s, at, "B3", json!({ "totalsRow": true })).expect("on");
+    assert_eq!(cell(&s, sheet, "C6"), "note");
+    assert_eq!(cell(&s, sheet, "F5"), "beside");
+    let saved = s.save(BLANK).expect("save");
+    let xml = part(&saved, "xl/tables/table1.xml");
+    assert!(xml.contains(r#"ref="B2:D5""#), "{xml}");
+    assert!(xml.contains(r#"totalsRowCount="1""#), "{xml}");
+    assert!(xml.contains(r#"totalsRowFunction="sum""#), "{xml}");
+    assert!(xml.contains(r#"totalsRowLabel="Total""#), "{xml}");
+    let mut again = EditorSession::open(&saved).expect("reopen");
+    assert_eq!(value(&again, sheet, "D5"), "30");
+    again.host_mut().load_carried(&saved).expect("carried");
+    options(&mut again, at, "B3", json!({ "totalsRow": false })).expect("off");
+    assert_eq!(range(&again, sheet), "B2:D4");
+    assert_eq!(cell(&again, sheet, "C5"), "note", "it comes back up");
+    assert_eq!(cell(&again, sheet, "B5"), "");
+}
+
+#[test]
+fn catches_a_renamed_table_leaving_formulas_behind() {
+    // Catches: a table renamed in the tab turning the formulas that name it into #NAME?, and names Excel refuses.
+    let mut s = EditorSession::open(COMPS).expect("open");
+    let (cap, median) = (value(&s, 0, "E5"), value(&s, 0, "M19"));
+    for bad in ["two words", "A1", "", "1st"] {
+        let err = options(&mut s, 0, "B6", json!({ "name": bad })).expect_err("refused");
+        assert!(err.contains("table_name"), "{bad}: {err}");
+    }
+    options(&mut s, 0, "B6", json!({ "name": "Peers" })).expect("rename");
+    assert!(
+        cell(&s, 0, "E5").contains("Peers["),
+        "{}",
+        cell(&s, 0, "E5")
+    );
+    assert_eq!(value(&s, 0, "E5"), cap);
+    assert_eq!(value(&s, 0, "M19"), median);
+    enter(&mut s, 0, "D5", "2");
+    assert_ne!(value(&s, 0, "E5"), cap, "still calculated");
+    let xml = part(&s.save(COMPS).expect("save"), "xl/tables/table1.xml");
+    assert!(xml.contains(r#"displayName="Peers""#), "{xml}");
+    undo(&mut s);
+    undo(&mut s);
+    assert!(cell(&s, 0, "E5").contains("Comps["));
+    assert_eq!(value(&s, 0, "E5"), cap);
+}
+
+#[test]
+fn catches_a_resized_table_with_wrong_columns_or_rows() {
+    // Catches: Resize Table naming columns by position instead of keeping them, taking cells another table holds, or
+    // leaving new rows without the column formulas.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    enter(&mut s, at, "E3", "=C3*D3");
+    options(&mut s, at, "C3", json!({ "range": "=$C$2:$F$6" })).expect("resize");
+    assert_eq!(range(&s, sheet), "C2:F6");
+    let t = table(&s, sheet);
+    assert_eq!(t.columns.len(), 4);
+    assert_eq!(&t.columns[..2], ["Price", "Qty"]);
+    assert_eq!(cell(&s, sheet, "E6"), "=C6*D6");
+    assert_eq!(
+        cell(&s, sheet, "B3"),
+        "Bolt",
+        "cells it leaves keep their text"
+    );
+    undo(&mut s);
+    assert_eq!(range(&s, sheet), "B2:E4");
+    for bad in ["B3:E6", "H2:K6", "B2:E2", "nonsense"] {
+        let err = options(&mut s, at, "C3", json!({ "range": bad })).expect_err("refused");
+        assert!(err.contains("table_"), "{bad}: {err}");
+    }
+    options(&mut s, at, "C3", json!({ "range": "B2:C3" })).expect("shrink");
+    let saved = s.save(BLANK).expect("save");
+    let xml = part(&saved, "xl/tables/table1.xml");
+    assert!(xml.contains(r#"ref="B2:C3""#), "{xml}");
+    assert!(xml.contains(r#"<tableColumns count="2""#), "{xml}");
+}
+
+#[test]
+fn catches_a_table_look_change_that_recalculates_or_a_hidden_filter() {
+    // Catches: a stripe option copying the workbook for undo, and filter buttons switched off with rows still hidden.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    let look = json!({ "bandedRows": false, "firstColumn": true, "bandedColumns": true, "lastColumn": true });
+    options(&mut s, at, "C3", look).expect("look");
+    let t = table(&s, sheet);
+    assert!(!t.show_row_stripes && t.show_first_column && t.show_column_stripes);
+    assert!(t.show_last_column);
+    undo(&mut s);
+    assert!(table(&s, sheet).show_row_stripes);
+    // Filter by the cell's value, clear, and the buttons off, from inside the table.
+    let hidden = |s: &EditorSession, row: u32| {
+        s.host().sheets[sheet]
+            .row_info
+            .get(&row)
+            .is_some_and(|r| r.hidden == Some(true))
+    };
+    let cursor = SelectionTarget::cell(at, 2, 1);
+    let press = |s: &mut EditorSession, id: &str| {
+        s.dispatch_chrome(id, &cursor)
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+    };
+    press(&mut s, "data.filter-cell-value");
+    assert!(hidden(&s, 3) && !hidden(&s, 2), "only Bolt is on show");
+    assert!(
+        s.host().sheets[sheet].auto_filter.is_none(),
+        "the table's own filter"
+    );
+    press(&mut s, "data.filter-clear");
+    assert!(!hidden(&s, 3));
+    undo(&mut s);
+    assert!(hidden(&s, 3));
+    press(&mut s, "data.filter");
+    assert!(!table(&s, sheet).auto_filter && !hidden(&s, 3));
+    undo(&mut s);
+    assert!(table(&s, sheet).auto_filter && hidden(&s, 3));
+}
+
+#[test]
+fn catches_a_sort_that_moves_the_total_row() {
+    // Catches: Sort A to Z in a table sorting its total row, or the cells under the table, in with the data.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    options(&mut s, at, "B3", json!({ "totalsRow": true })).expect("on");
+    enter(&mut s, at, "B6", "Aaa");
+    s.dispatch_chrome("data.sort-desc", &SelectionTarget::cell(at, 2, 1))
+        .expect("sort");
+    let column: Vec<String> = ["B2", "B3", "B4", "B5", "B6"]
+        .iter()
+        .map(|c| cell(&s, sheet, c))
+        .collect();
+    assert_eq!(column, ["Item", "Nut", "Bolt", "Total", "Aaa"]);
+}
+
+#[test]
+fn catches_a_table_row_added_over_its_total() {
+    // Catches: a row added at the end of a table replacing its total row or what is under it, or without its formulas.
+    let mut s = small();
+    let sheet = last_sheet(&s);
+    let at = sheet as u32;
+    enter(&mut s, at, "E3", "=C3*D3");
+    let add = json!({ "sheet": sheet, "row": 3, "col": 4 });
+    run(&mut s, "addTableRow", add.clone());
+    assert_eq!(range(&s, sheet), "B2:E5");
+    assert_eq!(cell(&s, sheet, "E5"), "=C5*D5");
+    undo(&mut s);
+    assert_eq!(range(&s, sheet), "B2:E4");
+    assert_eq!(cell(&s, sheet, "E5"), "");
+    options(&mut s, at, "B3", json!({ "totalsRow": true })).expect("on");
+    run(&mut s, "addTableRow", add);
+    assert_eq!(range(&s, sheet), "B2:E6");
+    assert_eq!(cell(&s, sheet, "E5"), "=C5*D5");
+    assert_eq!(cell(&s, sheet, "B5"), "");
+    assert_eq!(cell(&s, sheet, "B6"), "Total");
+    enter(&mut s, at, "C5", "4");
+    enter(&mut s, at, "D5", "5");
+    assert_eq!(value(&s, sheet, "E6"), "100");
 }

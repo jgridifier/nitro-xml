@@ -12,9 +12,8 @@
 //! `convertTableToRange` removes the table and keeps its look as direct cell formatting.
 //!
 //! Refused with an [`EditError`], never worked around: a range that overlaps another table, a
-//! merged cell, a PivotTable or the sheet's own filter; a single empty cell with no data around it;
-//! converting a table whose structured references are used in formulas (they would need rewriting
-//! to cell references, which is not done yet).
+//! merged cell, a PivotTable or the sheet's own filter; a single empty cell with no data around it.
+//! Converting a table writes the structured references formulas make to it as cell references.
 
 use std::collections::HashSet;
 
@@ -52,7 +51,11 @@ pub const TABLE_REFUSAL_CODES: &[&str] = &[
     "table_filter",
     "table_style",
     "table_not_found",
-    "table_structured_refs",
+    "table_header_row",
+    "table_last_row",
+    "table_totals_row",
+    "table_name",
+    "table_name_taken",
     "table_too_large",
 ];
 
@@ -439,23 +442,6 @@ pub fn convert_to_range(
                 )
             })?
     };
-    let needle = format!("{}[", table.display_name.to_lowercase());
-    let uses_refs = host.sheets.iter().any(|s| {
-        s.cells.iter().any(|c| {
-            c.formula
-                .as_deref()
-                .is_some_and(|f| f.to_lowercase().contains(&needle))
-        })
-    });
-    if uses_refs {
-        return Err(refuse(
-            "table_structured_refs",
-            &format!(
-                "Formulas use the structured references of {}. Converting it to a range would need them rewritten to cell references, which isn't supported yet.",
-                table.display_name
-            ),
-        ));
-    }
     let r = &table.range;
     let cells = u64::from(r.end.row - r.start.row + 1) * u64::from(r.end.col - r.start.col + 1);
     if cells > CONVERT_CELL_CAP {
@@ -511,9 +497,50 @@ pub fn convert_to_range(
         }
         host.styles_dirty = true;
     }
+    references_to_cells(host, sheet_index, &table);
     host.sheet_mut(sheet_index).map_err(sheet_err)?.tables[index].removed = true;
     host.dirty_sheets.insert(sheet_index);
     Ok(())
+}
+
+/// Write every reference to `table` in the workbook's formulas and names as the cells it stands for.
+fn references_to_cells(host: &mut XlsxHost, sheet_index: u32, table: &Table) {
+    let Some(name) = host
+        .sheets
+        .get(sheet_index as usize)
+        .map(|s| s.name.clone())
+    else {
+        return;
+    };
+    let prefix = format!("{}!", super::sheet_refs::quote_sheet(&name));
+    let mut touched: Vec<(u32, u32, u32)> = Vec::new();
+    for (index, sheet) in host.sheets.iter_mut().enumerate() {
+        let own = index as u32 == sheet_index;
+        let prefix = if own { "" } else { &prefix };
+        for cell in &mut sheet.cells {
+            let home = own && table.contains(cell.row, cell.col);
+            if let Some(next) = cell
+                .formula
+                .as_deref()
+                .and_then(|f| super::table_refs::to_cells(f, table, prefix, cell.row, home))
+            {
+                cell.formula = Some(next);
+                touched.push((index as u32, cell.row, cell.col));
+            }
+        }
+    }
+    for (index, row, col) in touched {
+        host.mark_touched(index, row, col);
+        host.dirty_sheets.insert(index);
+    }
+    for defined in &mut host.workbook.defined_names {
+        if let Some(next) =
+            super::table_refs::to_cells(&defined.formula, table, &prefix, u32::MAX, false)
+        {
+            defined.formula = next;
+            host.workbook_dirty = true;
+        }
+    }
 }
 
 fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
@@ -572,4 +599,5 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
         }),
     );
     super::table_filter::register(registry);
+    super::table_design::register(registry);
 }

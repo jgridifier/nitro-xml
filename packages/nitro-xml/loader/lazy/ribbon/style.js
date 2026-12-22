@@ -153,6 +153,7 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .fb.szw{padding-left:calc(var(--sp) * 0.75)}
 .fb .szl{font-size:var(--t-sm);color:var(--fg);white-space:nowrap}
 input.rb.szi{all:unset;box-sizing:border-box;width:54px;height:100%;padding:0 calc(var(--sp) * 0.75);font-size:var(--t-sm);color:var(--fg);cursor:text;text-align:right}
+input.rb.szi.tx{width:112px;text-align:left}
 input.rb.szi:disabled{opacity:.42;cursor:default}
 .fb .szs{display:inline-flex;flex-direction:column;height:24px}
 .fb .szb{all:unset;box-sizing:border-box;width:16px;height:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--fg)}

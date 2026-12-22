@@ -675,7 +675,7 @@ const chartLayout = () => ({
 const TABLE_ACCENTS = ["#262626", "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
 const tint = (hex, t) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + 255 * t).toString(16).padStart(2, "0")).join("");
 /** Home > Format as Table: the 60 built-in styles (Light 1-21, Medium 1-28, Dark 1-11) as swatch entries; the engine paints the real look. */
-export const TABLE_STYLES = [
+const tableStyles = () => [
   ...[["Light", 21], ["Medium", 28], ["Dark", 11]].flatMap(([family, count]) =>
     Array.from({ length: count }, (_, n) => {
       const c = TABLE_ACCENTS[n % 7];
@@ -939,7 +939,7 @@ const XLSX_HOME = [
     g: "Styles",
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_MENU, cfm: 1 },
-      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: TABLE_STYLES },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: tableStyles() },
     ],
   },
   {
@@ -1580,6 +1580,42 @@ const PPTX_CHART_DESIGN = [
   { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
   { g: "Type", big: [chartTypeMenu()] },
 ];
+/**
+ * Excel's Table Design tab: the table's name and size, what it can become, its options (`xt` names each in the state the
+ * grid carries for the table under the active cell) and the styles gallery.
+ */
+const xlsxTableDesign = () => [
+  {
+    g: "Properties",
+    rows: [
+      [it("table.name", "table", "Table Name", "Table Name: what formulas call this table", { sz: "tname", txt: 1 })],
+      [{ i: "sizeWidth", l: "Resize Table", t: "Resize Table: add or remove rows and columns", tid: "table.resize", dlg: "tablesize", lbl: 1 }],
+    ],
+  },
+  {
+    g: "Tools",
+    big: [
+      it("data.remove-duplicates", "removeDuplicates", "Remove Duplicates", "Remove Duplicates: delete rows that repeat an earlier row", { tid: "table.remove-duplicates" }),
+      it("table.convert-to-range", "table", "Convert to Range", "Convert to Range: plain cells that keep their look", { tid: "table.to-range" }),
+    ],
+  },
+  {
+    g: "Table Style Options",
+    rows: [
+      [
+        it("table.total-row", "accept", "Total Row", "Total Row: add up the table in a row under it", { cb: 1, xt: "totalsRow" }),
+        it("table.banded-rows", "accept", "Banded Rows", "Shade even and odd rows differently", { cb: 1, xt: "bandedRows" }),
+        it("table.filter-button", "accept", "Filter Button", "Show filter buttons in the header row", { cb: 1, xt: "filterButton" }),
+      ],
+      [
+        it("table.first-column", "accept", "First Column", "Format the first column of the table specially", { cb: 1, xt: "firstColumn" }),
+        it("table.last-column", "accept", "Last Column", "Format the last column of the table specially", { cb: 1, xt: "lastColumn" }),
+        it("table.banded-columns", "accept", "Banded Columns", "Shade even and odd columns differently", { cb: 1, xt: "bandedColumns" }),
+      ],
+    ],
+  },
+  { g: "Table Styles", big: [{ i: "table", l: "Table Styles", t: "Table Styles: pick a look for this table", tid: "table.styles", tbl: 1, m: tableStyles().slice(0, -1) }] },
+];
 /** Excel's Chart Design tab: the same, with the chart's cells picked by Select Data. */
 const XLSX_CHART_DESIGN = [
   chartLayout(),
@@ -2005,7 +2041,10 @@ export function tabsFor(format, unit, edit) {
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
-  if (format === "xlsx" && edit) tabs["Chart Design"] = XLSX_CHART_DESIGN;
+  if (format === "xlsx" && edit) {
+    tabs["Table Design"] = xlsxTableDesign();
+    tabs["Chart Design"] = XLSX_CHART_DESIGN;
+  }
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
     tabs["Table Design"] = PPTX_TABLE_DESIGN;

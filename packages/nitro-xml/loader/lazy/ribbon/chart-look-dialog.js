@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Chart Design > Chart Titles (PowerPoint and Excel) and Excel's Select Data: a few text fields over the selected chart,
-// opened filled in. The dialog only builds `chart.titles=<json>` / `chart.range=<A1 range>`; the engine checks them and
+// Chart Design > Chart Titles (PowerPoint and Excel) and Excel's Select Data and Resize Table: a few text fields over the
+// selected chart or table, opened filled in. The dialog only builds `chart.titles=<json>` / `chart.range=<A1 range>` /
+// `table.resize=<A1 range>`; the engine checks them and
 // owns the refusal text, which stays in the dialog.
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -26,13 +27,19 @@ const DIALOGS = {
     note: "The first row names the series and the first column the categories.",
     command: (chart, { range }) => (range.trim() === (chart.range || "") ? null : "chart.range=" + range.trim()),
   },
+  size: {
+    heading: "Resize Table",
+    fields: () => [["range", "New data range for the table"]],
+    note: "The headers stay in the same row, and the new range must overlap the table.",
+    command: (table, { range }) => (range.trim() === table.range ? null : "table.resize=" + range.trim()),
+  },
 };
 
 /**
  * @param {Element} root the ribbon root the dialog is placed in
  * @param {(id: string) => Promise<unknown>} apply runs a command id
  * @param {HTMLElement} [opener] gets focus back when the dialog closes
- * @param {"titles" | "range"} which
+ * @param {"titles" | "range" | "size"} which
  * @param {Record<string, unknown> | null} chart the selected chart as the engine describes it
  */
 export function openChartLookDialog(root, apply, opener, which, chart) {
@@ -45,7 +52,7 @@ export function openChartLookDialog(root, apply, opener, which, chart) {
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
   el.setAttribute("aria-label", spec.heading);
-  el.dataset.testid = `chart-${which}-dialog`;
+  el.dataset.testid = which === "size" ? "table-size-dialog" : `chart-${which}-dialog`;
   // A title's line breaks have no place in a one-line box: they show as spaces, and an untouched box is not sent.
   const shown = Object.fromEntries(fields.map(([k]) => [k, String(chart[k] || "").replace(/\s*\n\s*/g, " ")]));
   el.innerHTML = `<div class="cfd-b">

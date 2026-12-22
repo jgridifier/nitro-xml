@@ -2496,8 +2496,10 @@ impl Handle {
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             // A move checks the tables, autofilter and the like of the source file, which are read once, on first need;
-            // so does a headerless table, which shifts cells down.
-            if spec.contains("\"createTable\"")
+            // so does a headerless table, a total row or a new last row, which shift cells down.
+            if ["\"createTable\"", "\"totalsRow\"", "\"addTableRow\""]
+                .iter()
+                .any(|word| spec.contains(word))
                 || crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells")
             {
                 xlsx.load_carried(&self.bytes)
@@ -2552,6 +2554,10 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        if key == "Tab" && !shift && xlsx.tab_moves_cells() {
+            xlsx.load_carried(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+        }
         let effect = match xlsx.editor_key(key, shift, ctrl, meta, alt, mac) {
             Ok(effect) => effect,
             // Typing into a PivotTable: nothing changed; say why in the result, like Format Painter does.
@@ -3996,7 +4002,7 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                if id.contains("-shift-") {
+                if id.contains("-shift-") || id.starts_with("table.total-row") {
                     xlsx.load_carried(&self.bytes)
                         .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
                 }
@@ -4045,7 +4051,11 @@ impl Handle {
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
-                    Err(e) if id.starts_with("insert.chart") || id.starts_with("chart.") => {
+                    Err(e)
+                        if id.starts_with("insert.chart")
+                            || id.starts_with("chart.")
+                            || id.starts_with("table.") =>
+                    {
                         return Err(xlsx_edit_error(e))
                     }
                     // Format Painter: a refused copy or paint says why (merge overlap, nothing copied, ...).

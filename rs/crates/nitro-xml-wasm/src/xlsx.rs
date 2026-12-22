@@ -882,9 +882,20 @@ impl XlsxState {
                 .find(|c| c.id == id)
                 .map(nitro_xml_xlsx::edit::chart::InsertedChart::session_part)
         });
+        // A chart's own tab stands alone, as in Excel.
+        let table_state = self
+            .active_sheet()
+            .filter(|_| selected_chart.is_none())
+            .and_then(|s| {
+                let at = s.view.selection.as_ref()?.active;
+                nitro_xml_xlsx::edit::table_design::options_at(s, at.row, at.col)
+            })
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         EditorPaintHints {
             stale,
             chart_state: Some(selected_chart.is_some()),
+            table_state: Some(table_state),
             selected_chart,
             edit: edit_overlay,
             fill_handle: single,

@@ -539,6 +539,64 @@ impl XlsxState {
         Ok(ChromeEffect::Applied { structure: false })
     }
 
+    /// Table Design on the table under the active cell: `table.name=Peers`, `table.resize=A4:F20`, and the options
+    /// (`table.total-row`, ...), which turn over, or take `=on` and `=off`. `None` for any other command.
+    fn table_design(
+        &mut self,
+        id: &str,
+        target: &SelectionTarget,
+    ) -> Option<Result<ChromeEffect, String>> {
+        let (what, value) = match id.split_once('=') {
+            Some((what, value)) => (what, Some(value)),
+            None => (id, None),
+        };
+        let option = match what {
+            "table.name" => "name",
+            "table.resize" => "range",
+            "table.total-row" => "totalsRow",
+            "table.filter-button" => "filterButton",
+            "table.banded-rows" => "bandedRows",
+            "table.banded-columns" => "bandedColumns",
+            "table.first-column" => "firstColumn",
+            "table.last-column" => "lastColumn",
+            _ => return None,
+        };
+        Some(self.set_table_option(option, value, target))
+    }
+
+    fn set_table_option(
+        &mut self,
+        option: &str,
+        value: Option<&str>,
+        target: &SelectionTarget,
+    ) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let now = edit
+            .host()
+            .sheets
+            .get(target.sheet as usize)
+            .and_then(|s| nitro_xml_xlsx::edit::table_design::options_at(s, target.row, target.col))
+            .ok_or("table_not_found: Select a cell in the table you want to change.")?;
+        let next = match (now[option].as_bool(), value) {
+            (Some(on), None) => (!on).into(),
+            (Some(_), Some("on")) => true.into(),
+            (Some(_), Some("off")) => false.into(),
+            (None, Some(text)) => text.into(),
+            _ => return Err(format!("bad_argument: `{option}` can't take that value")),
+        };
+        let mut args = serde_json::json!({
+            "sheet": target.sheet, "row": target.row, "col": target.col,
+        });
+        args[option] = next;
+        edit.apply_raw("setTableOptions", args)
+            .map_err(|e| e.to_string())?;
+        self.sync_model_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
     /// `chart.nudge-*` (arrow keys on a selected chart): move it one pixel, one undo step per press. A chart at the
     /// sheet's top-left edge stays put and nothing is recorded, as in Excel.
     fn nudge_selected_chart(&mut self, way: &str) -> Result<ChromeEffect, String> {
@@ -815,6 +873,12 @@ impl XlsxState {
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     pub(crate) fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
+        // An entry that made a table grow, filled its column or renamed one changed more than the cells it names.
+        let followed = self.edit.as_mut().is_some_and(|e| e.take_followed());
+        if followed && !self.grid_in_host {
+            self.sync_model_from_edit();
+            return;
+        }
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
@@ -1155,6 +1219,9 @@ impl XlsxState {
         )) = id.split_once('=')
         {
             return self.set_selected_chart_look(&what["chart.".len()..], value);
+        }
+        if let Some(result) = self.table_design(id, &target) {
+            return result;
         }
         if let Some(way) = id.strip_prefix("chart.nudge-") {
             return self.nudge_selected_chart(way);
@@ -1805,9 +1872,72 @@ impl XlsxState {
             self.tab_trail = None;
             return step;
         }
+        if let Some((row, col)) = (key == "Tab")
+            .then(|| self.step_in_table(shift, target))
+            .flatten()
+        {
+            let _ = self.nudge_active(row, col);
+            return (row, col);
+        }
         let (row, col) = self.nav_for(key, shift, target);
         let _ = self.nudge_active(row, col);
         (row, col)
+    }
+
+    /// Whether Tab here adds a table row that moves what is under the table (its total row, or other cells) down.
+    pub fn tab_moves_cells(&self) -> bool {
+        let target = self.selection_target();
+        self.edit.as_ref().is_some_and(|e| {
+            nitro_xml_xlsx::edit::table_design::new_row_moves_cells(
+                e.host(),
+                target.sheet,
+                target.row,
+                target.col,
+            )
+        })
+    }
+
+    /// Tab off the last column of a table goes to its next row, and off its last row adds one; Shift+Tab off the first
+    /// column goes back a row. `None` anywhere else: Tab moves one cell. Enter then goes on in the first column.
+    fn step_in_table(&mut self, shift: bool, target: &SelectionTarget) -> Option<(i32, i32)> {
+        use nitro_xml_xlsx::table::table_at;
+        let sheet = self.sheet_ref(self.active)?;
+        let table = table_at(sheet, target.row, target.col)?;
+        let (first_col, last_col) = (table.range.start.col, table.range.end.col);
+        let (top, last) = (table.range.start.row, table.last_data_row());
+        let shown = |row: &u32| {
+            sheet
+                .row_info
+                .get(row)
+                .is_none_or(|info| info.hidden != Some(true))
+        };
+        let (row, col) = if shift {
+            if target.col != first_col {
+                return None;
+            }
+            ((top..target.row).rev().find(shown)?, last_col)
+        } else {
+            if target.col != last_col || target.row > last {
+                return None;
+            }
+            match (target.row + 1..=last).find(shown) {
+                Some(row) => (row, first_col),
+                None => {
+                    let args = serde_json::json!({
+                        "sheet": target.sheet, "row": target.row, "col": target.col,
+                    });
+                    // Refused (merged cells or another table under it): Tab leaves the table.
+                    self.edit.as_mut()?.apply_raw("addTableRow", args).ok()?;
+                    self.sync_model_from_edit();
+                    (last + 1, first_col)
+                }
+            }
+        };
+        self.tab_trail = (!shift).then_some((first_col, row, first_col));
+        Some((
+            row as i32 - target.row as i32,
+            col as i32 - target.col as i32,
+        ))
     }
 
     /// Move the active cell to the next cell of a multi-cell selection (see [`next_in_ranges`]), keeping the ranges

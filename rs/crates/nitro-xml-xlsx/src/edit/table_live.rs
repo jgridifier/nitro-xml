@@ -27,7 +27,7 @@ fn refuse(code: &'static str, message: String) -> EditError {
     EditError::refused(code, message)
 }
 
-fn is_blank(cell: Option<&DumpCell>) -> bool {
+pub(super) fn is_blank(cell: Option<&DumpCell>) -> bool {
     cell.is_none_or(|c| {
         c.formula.is_none()
             && c.spill_anchor().is_none()
@@ -40,7 +40,7 @@ fn is_blank(cell: Option<&DumpCell>) -> bool {
 }
 
 /// A name for a new column that none of `taken` has: `Column1`, `Column2`, ...
-fn free_column_name(taken: &[String]) -> String {
+pub(super) fn free_column_name(taken: &[String]) -> String {
     (1..)
         .map(|n| format!("Column{n}"))
         .find(|name| {
@@ -51,7 +51,7 @@ fn free_column_name(taken: &[String]) -> String {
         .expect("an unused column name exists")
 }
 
-fn next_column_id(table: &Table) -> u32 {
+pub(super) fn next_column_id(table: &Table) -> u32 {
     table
         .column_ids
         .iter()
@@ -61,7 +61,7 @@ fn next_column_id(table: &Table) -> u32 {
 }
 
 /// The filter criteria after the columns `gone(offset)` says went, the others at `moved(offset)`.
-fn remap_filters(
+pub(super) fn remap_filters(
     columns: &[FilterColumn],
     moved: impl Fn(u32) -> Option<u32>,
 ) -> Vec<FilterColumn> {
@@ -249,7 +249,7 @@ fn column_formula<'a>(
 
 /// Give the new data rows `first..=last` of a table what every row of it has: the look of the row `from`, and its
 /// formula in a column that is one formula from top to bottom. A cell that already holds something keeps it.
-fn fill_rows(
+pub(super) fn fill_rows(
     host: &mut XlsxHost,
     sheet_index: u32,
     table_index: usize,
@@ -389,7 +389,7 @@ pub fn growth_for(host: &XlsxHost, sheet_index: u32, entry: &CellRange) -> Optio
 }
 
 /// Whether the table at `index` may take in `area`: no other table, merged cell, PivotTable, data table or sheet filter is there.
-fn free_for_table(sheet: &ActiveWorksheet, index: usize, area: &CellRange) -> bool {
+pub(super) fn free_for_table(sheet: &ActiveWorksheet, index: usize, area: &CellRange) -> bool {
     let others = sheet
         .tables
         .iter()
@@ -568,6 +568,9 @@ pub struct HeaderSync {
     names: Vec<(usize, String)>,
 }
 
+/// A table with renamed columns: its name, its cells, and each old name with the new one.
+type Renamed<'a> = (&'a str, &'a CellRange, Vec<(String, String)>);
+
 /// What the header cells of `sheet_index` ask for; `None` when every table already names its columns by them.
 pub fn plan_headers(host: &XlsxHost, sheet_index: u32) -> Option<HeaderSync> {
     let sheet = host.sheet(sheet_index).ok()?;
@@ -575,8 +578,7 @@ pub fn plan_headers(host: &XlsxHost, sheet_index: u32) -> Option<HeaderSync> {
         sheet: sheet_index,
         ..HeaderSync::default()
     };
-    // Table name, its cells, and its columns' old and new names.
-    let mut renamed: Vec<(&str, &CellRange, Vec<(String, String)>)> = Vec::new();
+    let mut renamed: Vec<Renamed<'_>> = Vec::new();
     for (index, table) in sheet.tables.iter().enumerate().filter(|(_, t)| !t.removed) {
         let Some(names) = header_names(host, sheet, table) else {
             continue;

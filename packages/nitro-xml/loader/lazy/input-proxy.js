@@ -804,10 +804,11 @@ export function attach(el) {
       try {
         r = await shell(op, arg);
       } catch (err) {
-        // A refused Font box value or Fill with nothing to copy: say why in a message box, and still raise the error.
+        // A refused Font box value or Table Design change: say why in a message box, and still raise the error.
         if (op === "cmd" && err && typeof err.code === "string") {
-          const { HOME_REFUSALS, showHomeRefusal } = await import("./xlsx-refusal.js");
-          if (HOME_REFUSALS.has(err.code)) void showHomeRefusal(el, err);
+          const { refusalTitle, showRefusal } = await import("./xlsx-refusal.js");
+          const title = refusalTitle(arg, err.code);
+          if (title) void showRefusal(el, title, err);
         }
         throw err;
       }

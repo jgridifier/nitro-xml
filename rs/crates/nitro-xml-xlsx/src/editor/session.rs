@@ -1299,6 +1299,18 @@ impl EditorSession {
                     ranges: vec![format_range(&area)],
                 }],
             )
+        } else if id == "addTableRow" {
+            let num = |key: &str| args.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
+            crate::edit::table_design::add_row_scopes(
+                &self.session.host,
+                num("sheet"),
+                num("row"),
+                num("col"),
+            )?
+        } else if self.filters_a_table(id, &args) {
+            // A table keeps its own filter: the sheet's snapshot carries the tables.
+            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            (ChangeKind::Structure, vec![EditScope::Sheet { sheet }])
         } else {
             op_meta(id, &args, structure)
         };
@@ -1596,6 +1608,22 @@ impl EditorSession {
         self.session.host.refresh_charts();
     }
 
+    /// Whether a filter command acts on the table under the cell it names, rather than on the sheet's filter.
+    fn filters_a_table(&self, id: &str, args: &Value) -> bool {
+        let num = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        matches!(
+            id,
+            "toggleAutoFilter" | "filterByCellValue" | "clearAutoFilter" | "reapplyAutoFilter"
+        ) && num("sheet")
+            .and_then(|n| self.session.host.sheet(n).ok())
+            .zip(num("row").zip(num("col")))
+            .is_some_and(|(s, (row, col))| crate::table::table_at(s, row, col).is_some())
+    }
+
     /// Whether an entry since the last call changed more than its own cells (a table grew, a column was filled or
     /// renamed): a viewer holding copies of the cells reads them all again.
     pub fn take_followed(&mut self) -> bool {
@@ -1828,6 +1856,9 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         )
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
+    }
+    if id == "setTableOptions" {
+        return crate::edit::table_design::scopes(args, sheet);
     }
     // Column/row size edits change one sheet's column and row records only: the snapshot is those records
     // (a whole-workbook copy took most of a second on 100,000 formulas).

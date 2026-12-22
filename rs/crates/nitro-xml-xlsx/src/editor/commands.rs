@@ -263,7 +263,16 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "sheet.unhide"
         | "insert.table"
         | "home.format-as-table"
-        | "table.convert-to-range" => return MappedCommand::Unmapped,
+        | "table.convert-to-range"
+        // Table Design: `XlsxView::dispatch_chrome` reads the table under the active cell and runs `setTableOptions`.
+        | "table.name"
+        | "table.resize"
+        | "table.total-row"
+        | "table.filter-button"
+        | "table.banded-rows"
+        | "table.banded-columns"
+        | "table.first-column"
+        | "table.last-column" => return MappedCommand::Unmapped,
         // Format Painter copy and paste need the session's clip: `EditorSession::dispatch_chrome` runs them
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
@@ -550,7 +559,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "data.filter-clear" => {
             return op(
                 "clearAutoFilter",
-                json!({ "sheet": target.sheet }),
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col }),
                 false,
                 "Clear Filter",
             );
@@ -558,7 +567,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "data.filter-reapply" => {
             return op(
                 "reapplyAutoFilter",
-                json!({ "sheet": target.sheet }),
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col }),
                 false,
                 "Reapply Filter",
             );

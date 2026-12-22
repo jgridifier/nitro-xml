@@ -177,11 +177,17 @@ export interface XlsxSetChartBoxEdit { command: "setChartBox"; id: number; x: nu
 /** Move a chart by `dx`, `dy` pixels (at 100% zoom); a nudge that would move nothing is refused as `chart_no_change`. */
 export interface XlsxNudgeChartEdit { command: "nudgeChart"; id: number; dx: number; dy: number }
 export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
+/** Excel tables. `row` and `col` name any cell of the table. Refusals: `table_not_found`, `table_overlap`, `table_name`, `table_name_taken`, `table_range`, `table_merged`, `table_filter`, `table_totals_row`. */
+export interface XlsxCreateTableEdit { command: "createTable"; sheet: number; /** A1 range; one cell takes its current region. */ range: string; /** Whether the first row names the columns; guessed when left out. */ headers?: boolean; /** A built-in style name; `TableStyleMedium2` when left out. */ style?: string }
+export interface XlsxSetTableOptionsEdit { command: "setTableOptions"; sheet: number; row: number; col: number; name?: string; /** The whole table with its header row; the header stays in its row. */ range?: string; totalsRow?: boolean; filterButton?: boolean; bandedRows?: boolean; bandedColumns?: boolean; firstColumn?: boolean; lastColumn?: boolean }
+export interface XlsxSetTableStyleEdit { command: "setTableStyle"; sheet: number; row: number; col: number; style: string }
+export interface XlsxTableAtEdit { command: "addTableRow" | "convertTableToRange"; sheet: number; row: number; col: number }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartLookEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
-  | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
+  | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
+  | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit;
 
 /**
  * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
@@ -914,6 +920,8 @@ export type NitroCommandId =
   | "home.format-long-date" | "home.format-fraction" | "home.format-text" | "format.cells-font"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
+  /** Table Design (Excel): `table.name=<name>`, `table.resize=<range>`; the options toggle, or take `=on` / `=off`. */
+  | "table.name" | "table.resize" | "table.total-row" | "table.filter-button" | "table.banded-rows" | "table.banded-columns" | "table.first-column" | "table.last-column"
   | "insert.chart" | "chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines" | "chart.titles" | "chart.range"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
   | "review.new-note" | "review.edit-note" | "review.delete-note" | "review.toggle-note" | "review.show-all-notes"

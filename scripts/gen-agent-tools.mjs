@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -36,6 +36,11 @@ const DESC = {
   setChartBox: "Move and size chart `id` (pixels at 100% zoom).",
   nudgeChart: "Move chart `id` by dx, dy pixels.",
   deleteChart: "Delete chart `id`.",
+  createTable: "Make an Excel table of `range` (one cell takes its current region), with banded rows and filter buttons. `headers` says whether the first row names the columns (guessed when left out). Prefer a table to loose formatting for data people will sort, filter or add to; formulas can then name columns, as in =SUM(Table1[Price]).",
+  setTableOptions: "Change the Excel table at a cell: its name, its range (the header row stays where it is), a total row, filter buttons, banded rows or columns, bold first or last column. Formulas that name the table follow a new name.",
+  setTableStyle: "Give the Excel table at a cell another built-in style, such as TableStyleLight9, TableStyleMedium2 or TableStyleDark3.",
+  addTableRow: "Add an empty row at the end of the Excel table at a cell. It takes the column formulas; a total row and the cells under the table move down.",
+  convertTableToRange: "Turn the Excel table at a cell back into plain cells. They keep their look, and formulas that named the table name its cells.",
   setParagraphText: "Replace the whole text of a paragraph. Address it with `blockId` from get_content (or `blockIndex`).",
   setRunFormatting: "Set bold/italic/underline/size/colour on one run of a paragraph (all runs when `runIndex` is omitted).",
   setParagraphAlign: "Align a paragraph: left, center, right or justify.",
@@ -111,6 +116,20 @@ const EXTRA = {
   nudgeChart: { required: ["id", "dx", "dy"], properties: { id: CHART_ID, dx: { type: "number" }, dy: { type: "number" } } },
   deleteChart: { required: ["id"], properties: { id: CHART_ID } },
 };
+
+const AT = { sheet: { type: "integer", minimum: 0 }, row: { type: "integer", minimum: 0 }, col: { type: "integer", minimum: 0 } };
+const AT_CELL = ["sheet", "row", "col"];
+const ON = { type: "boolean" };
+Object.assign(EXTRA, {
+  createTable: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, headers: ON, style: { type: "string", description: "Built-in style name; TableStyleMedium2 when left out." } } },
+  setTableOptions: {
+    required: AT_CELL,
+    properties: { ...AT, name: { type: "string", maxLength: 255 }, range: { type: "string", description: "The whole table with its header row, e.g. 'A4:F20'." }, totalsRow: ON, filterButton: ON, bandedRows: ON, bandedColumns: ON, firstColumn: ON, lastColumn: ON },
+  },
+  setTableStyle: { required: [...AT_CELL, "style"], properties: { ...AT, style: { type: "string" } } },
+  addTableRow: { required: AT_CELL, properties: { ...AT } },
+  convertTableToRange: { required: AT_CELL, properties: { ...AT } },
+});
 
 // applyStyle's patch is `{ type: "object" }` in edits/schema.json; spell out what the engine reads (style_patch.rs) so a
 // model does not guess flat keys like `bold`, which the engine ignores.

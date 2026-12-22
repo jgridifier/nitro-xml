@@ -434,6 +434,23 @@ pub fn plan_reapply(
         .auto_filter
         .as_ref()
         .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
+    Ok(plan_reapply_on(
+        af,
+        workbook,
+        sheet,
+        sheet_index,
+        all_sheets,
+    ))
+}
+
+/// [`plan_reapply`] for any filter over `sheet`'s cells: the sheet's own, or a table's.
+pub fn plan_reapply_on(
+    af: &AutoFilter,
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+) -> FilterPlan {
     let index = CellIndex::build(sheet);
     let ctx = FilterCtx {
         workbook,
@@ -442,10 +459,10 @@ pub fn plan_reapply(
         sheet_index,
         all_sheets,
     };
-    Ok(FilterPlan {
+    FilterPlan {
         auto_filter: af.clone(),
         hidden: hidden_rows(&ctx, af, None),
-    })
+    }
 }
 
 /// Write a plan to its sheet.
@@ -466,7 +483,11 @@ pub fn commit_hidden_rows(sheet: &mut ActiveWorksheet, plan: FilterPlan) {
 /// The "N of M records found" pair for the status bar: visible and total data rows, when a
 /// column filter is active.
 pub fn record_counts(sheet: &ActiveWorksheet) -> Option<(u32, u32)> {
-    let af = sheet.auto_filter.as_ref()?;
+    record_counts_on(sheet, sheet.auto_filter.as_ref()?)
+}
+
+/// [`record_counts`] for any filter over `sheet`'s cells: the sheet's own, or a table's.
+pub fn record_counts_on(sheet: &ActiveWorksheet, af: &AutoFilter) -> Option<(u32, u32)> {
     if !af.filter_columns.iter().any(column_is_filtered) {
         return None;
     }
@@ -483,7 +504,7 @@ pub fn record_counts(sheet: &ActiveWorksheet) -> Option<(u32, u32)> {
     Some((total - hidden.min(total), total))
 }
 
-/// Toggle AutoFilter on the active sheet. Turning it off shows the filtered rows again.
+/// Toggle AutoFilter on the active sheet: in a table, its own filter buttons. Turning it off shows the filtered rows again.
 pub fn toggle_auto_filter(
     host: &mut XlsxHost,
     sheet_idx: u32,
@@ -491,6 +512,9 @@ pub fn toggle_auto_filter(
     col: u32,
     range_str: Option<&str>,
 ) -> Result<(), EditError> {
+    if let Some((at, on)) = table_index_at(host, sheet_idx, row, col) {
+        return super::table_design::set_filter_button(host, sheet_idx, at, !on);
+    }
     let existing = host
         .sheet(sheet_idx)
         .map_err(sheet_err)?
@@ -525,6 +549,16 @@ pub fn toggle_auto_filter(
     });
     host.dirty_sheets.insert(sheet_idx);
     Ok(())
+}
+
+/// The table at (`row`, `col`), by its place in the sheet's list, and whether it has filter buttons.
+fn table_index_at(host: &XlsxHost, sheet_idx: u32, row: u32, col: u32) -> Option<(usize, bool)> {
+    let sheet = host.sheet(sheet_idx).ok()?;
+    let at = sheet
+        .tables
+        .iter()
+        .position(|t| !t.removed && t.contains(row, col))?;
+    Some((at, sheet.tables[at].auto_filter))
 }
 
 fn run_plan(
@@ -575,6 +609,9 @@ pub fn filter_by_cell_value(
     col: u32,
     range_str: Option<&str>,
 ) -> Result<(), EditError> {
+    if let Some((at, on)) = table_index_at(host, sheet_idx, row, col) {
+        return super::table_filter::filter_by_cell(host, sheet_idx, at, on, (row, col));
+    }
     let had_filter = host
         .sheet(sheet_idx)
         .map_err(sheet_err)?
@@ -597,7 +634,7 @@ fn filter_active_column(
     row: u32,
     col: u32,
 ) -> Result<(), EditError> {
-    let (col_id, text) = {
+    let (col_id, criteria) = {
         let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
         let af = sheet
             .auto_filter
@@ -610,28 +647,39 @@ fn filter_active_column(
                 "Select a cell in the data below the header row to filter by its value.",
             ));
         }
-        let index = CellIndex::build(sheet);
-        let ctx = FilterCtx {
-            workbook: &host.workbook,
-            sheet,
-            index: &index,
-            sheet_index: sheet_idx as usize,
-            all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
-        };
-        (col - r.start.col, ctx.cell(row, col).0)
-    };
-    let criteria = if text.is_empty() {
-        ColumnCriteria::Values {
-            blank: true,
-            values: Vec::new(),
-        }
-    } else {
-        ColumnCriteria::Values {
-            blank: false,
-            values: vec![text],
-        }
+        (
+            col - r.start.col,
+            cell_criteria(host, sheet, sheet_idx, row, col),
+        )
     };
     apply_column_filter(host, sheet_idx, col_id, criteria)
+}
+
+/// The checklist that keeps the rows showing what (`row`, `col`) shows (blanks, for an empty cell).
+pub(super) fn cell_criteria(
+    host: &XlsxHost,
+    sheet: &ActiveWorksheet,
+    sheet_idx: u32,
+    row: u32,
+    col: u32,
+) -> ColumnCriteria {
+    let index = CellIndex::build(sheet);
+    let ctx = FilterCtx {
+        workbook: &host.workbook,
+        sheet,
+        index: &index,
+        sheet_index: sheet_idx as usize,
+        all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+    };
+    let text = ctx.cell(row, col).0;
+    ColumnCriteria::Values {
+        blank: text.is_empty(),
+        values: if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![text]
+        },
+    }
 }
 
 /// Clear all column filters while keeping the arrows on.
@@ -907,6 +955,14 @@ pub fn criteria_from_args(args: &Value) -> Result<ColumnCriteria, EditError> {
     })
 }
 
+/// `row` and `col`, when a command names the active cell: in a table it acts on the table's filter.
+fn optional_cell(args: &Value) -> Result<Option<(u32, u32)>, EditError> {
+    if args.get("row").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    Ok(Some((req_u32(args, "row")?, req_u32(args, "col")?)))
+}
+
 pub fn register_filter_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("toggleAutoFilter", "toggleAutoFilter").with_runner(|host, args| {
@@ -944,7 +1000,10 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
         Command::stub("clearAutoFilter", "clearAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
             let sheet = req_u32(args, "sheet")?;
-            clear_auto_filter(h, sheet)?;
+            match optional_cell(args)?.and_then(|(r, c)| table_index_at(h, sheet, r, c)) {
+                Some((at, _)) => super::table_filter::clear(h, sheet, at)?,
+                None => clear_auto_filter(h, sheet)?,
+            }
             Ok(ChangeSet::new(ChangeKind::Structure, "clearAutoFilter").with_sheet(sheet))
         }),
     );
@@ -952,7 +1011,10 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
         Command::stub("reapplyAutoFilter", "reapplyAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
             let sheet = req_u32(args, "sheet")?;
-            reapply_auto_filter(h, sheet)?;
+            match optional_cell(args)?.and_then(|(r, c)| table_index_at(h, sheet, r, c)) {
+                Some((at, _)) => super::table_filter::reapply(h, sheet, at)?,
+                None => reapply_auto_filter(h, sheet)?,
+            }
             Ok(ChangeSet::new(ChangeKind::Structure, "reapplyAutoFilter").with_sheet(sheet))
         }),
     );

@@ -20,38 +20,40 @@ const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
 const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
-const text = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`;
-const num = (ref, v) => `<c r="${ref}"><v>${v}</v></c>`;
+export const text = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`;
+export const num = (ref, v) => `<c r="${ref}"><v>${v}</v></c>`;
 /**
  * A1:B6 a list with repeats; D1:D2 "First,Last" text; F1:G3 price, units and their product; I1:K3 a grid for a data
  * table (I1 reads G3).
  */
-const workbook = () => {
-	const rows = [
-		[text('A1', 'Name'), text('B1', 'City'), text('D1', 'Ann,007'), text('F1', 'Price'), num('G1', 10), '<c r="I1"><f>G3</f><v>40</v></c>', num('J1', 5), num('K1', 6)],
-		[text('A2', 'Bolt'), text('B2', 'Oslo'), text('D2', 'Bo,012'), text('F2', 'Units'), num('G2', 4), num('I2', 100)],
-		[text('A3', 'bolt'), text('B3', 'Oslo'), text('F3', 'Total'), '<c r="G3"><f>G1*G2</f><v>40</v></c>', num('I3', 200)],
-		[text('A4', 'Nut'), text('B4', 'Rome')],
-		[text('A5', 'Bolt'), text('B5', 'Rome')],
-		[text('A6', 'Screw'), text('B6', 'Oslo')],
-	];
+const toolsRows = [
+	[text('A1', 'Name'), text('B1', 'City'), text('D1', 'Ann,007'), text('F1', 'Price'), num('G1', 10), '<c r="I1"><f>G3</f><v>40</v></c>', num('J1', 5), num('K1', 6)],
+	[text('A2', 'Bolt'), text('B2', 'Oslo'), text('D2', 'Bo,012'), text('F2', 'Units'), num('G2', 4), num('I2', 100)],
+	[text('A3', 'bolt'), text('B3', 'Oslo'), text('F3', 'Total'), '<c r="G3"><f>G1*G2</f><v>40</v></c>', num('I3', 200)],
+	[text('A4', 'Nut'), text('B4', 'Rome')],
+	[text('A5', 'Bolt'), text('B5', 'Rome')],
+	[text('A6', 'Screw'), text('B6', 'Oslo')],
+];
+/** A one-sheet workbook of `rows` (each a list of `text` / `num` cells). */
+export const workbook = (sheet, rows) => {
 	const sheetData = rows.map((cells, i) => `<row r="${i + 1}">${cells.join('')}</row>`).join('');
 	return zip([
 		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
 		['_rels/.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Tools" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="${sheet}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
 		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
 		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`],
 		['xl/worksheets/sheet1.xml', `${XML}<worksheet ${NS}><sheetData>${sheetData}</sheetData></worksheet>`],
 	]);
 };
 
-const step = (label, p) =>
+export const step = (label, p) =>
 	p.catch((e) => {
 		throw new Error(`${label}: ${String(e.message || e).split('\n')[0]}`);
 	});
 
-const open = async (page, base) => {
+/** Open `/xlsx-full.html` with a workbook whose sheet is `sheet` and whose A1 shows `first`. */
+export const open = async (page, base, sheet = 'Tools', rows = toolsRows, first = 'Name') => {
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 	await step('viewer is up', page.waitForFunction(() => {
 		const el = document.querySelector('nitro-xlsx');
@@ -61,17 +63,17 @@ const open = async (page, base) => {
 		window.__errors = [];
 		document.querySelector('nitro-xlsx').addEventListener('error', (e) => window.__errors.push({ code: e.detail && e.detail.code, message: e.detail && e.detail.message }));
 	});
-	await page.locator('input[type=file]').setInputFiles({ name: 'tools.xlsx', mimeType: 'application/octet-stream', buffer: workbook() });
+	await page.locator('input[type=file]').setInputFiles({ name: 'tools.xlsx', mimeType: 'application/octet-stream', buffer: workbook(sheet, rows) });
 	await step('workbook opens', pollUntil(page, () => {
 		const el = document.querySelector('nitro-xlsx');
 		return [...el.shadowRoot.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join();
-	}, null, (t) => t === 'Tools', { timeout: TIMEOUT, label: 'sheet tabs' }));
+	}, null, (t) => t === sheet, { timeout: TIMEOUT, label: 'sheet tabs' }));
 	// The grid is this workbook's (not the demo's, whose geometry differs) once its first cell is painted.
-	await step('the workbook is painted', waitCell(page, 'A1', 'Name'));
+	await step('the workbook is painted', waitCell(page, 'A1', first));
 };
 
 /** Centre of every column and row header, in client pixels. */
-const geom = (page) =>
+export const geom = (page) =>
 	page.evaluate(() => {
 		const sr = document.querySelector('nitro-xlsx').shadowRoot;
 		const m = (s, a, b) => [...sr.querySelectorAll(s)].map((e) => { const r = e.getBoundingClientRect(); return [r[a], r[b]]; });
@@ -84,20 +86,20 @@ const point = (g, ref) => {
 	return { x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 };
 };
 /** What a cell shows ('' when nothing is painted for it). */
-const shown = (page, ref) =>
+export const shown = (page, ref) =>
 	page.evaluate((r) => { const n = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid=cell-${r}]`); return n ? n.textContent.trim() : ''; }, ref);
-const waitCell = (page, ref, want) =>
+export const waitCell = (page, ref, want) =>
 	pollUntil(page, (r) => { const n = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid=cell-${r}]`); return n ? n.textContent.trim() : ''; }, ref, (t) => t === want, { timeout: TIMEOUT, label: `${ref} shows "${want}"` });
-const waitSelection = (page, want) =>
+export const waitSelection = (page, want) =>
 	pollUntil(page, async () => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection, null, (s) => s === want, { timeout: TIMEOUT, label: `selection is ${want}` });
 /** Click a cell and wait until the engine has selected it. */
-const select = async (page, g, ref) => {
+export const select = async (page, g, ref) => {
 	const p = point(g, ref);
 	await page.mouse.click(p.x, p.y);
 	await step(`${ref} is selected`, waitSelection(page, ref));
 };
 /** SHOTS=<dir> keeps a picture of the states a person would look at (for a PR); nothing else reads it. */
-const snap = (page, name) => (process.env.SHOTS ? page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }) : null);
+export const snap = (page, name) => (process.env.SHOTS ? page.screenshot({ path: join(process.env.SHOTS, `${name}.png`) }) : null);
 /** Data tab, then one of its buttons (or an entry of What-If Analysis). */
 const press = async (page, id, entry) => {
 	await page.getByRole('tab', { name: 'Data', exact: true }).click();
@@ -256,7 +258,8 @@ const CHECKS = [
 	},
 ];
 
-export async function runXlsxDataToolsChecks(browserNames) {
+/** Run `checks` ({ id, fn }) each on a fresh page that `opener` got ready; `title` heads the summary. */
+export async function runChecks(browserNames, title, checks, opener) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 	const server = await startServer();
 	const rows = [];
@@ -264,12 +267,12 @@ export async function runXlsxDataToolsChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const c of CHECKS.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
+				for (const c of checks.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 					const page = await context.newPage();
 					let msg;
 					try {
-						await open(page, server.url);
+						await opener(page, server.url);
 						msg = await c.fn(page, server);
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n')[0]}`;
@@ -286,9 +289,11 @@ export async function runXlsxDataToolsChecks(browserNames) {
 		server.close();
 	}
 	const bad = rows.filter((r) => !r.ok);
-	const summary = `xlsx data tools: ${rows.length - bad.length}/${rows.length} ok` + bad.map((r) => `\n  FAIL ${r.case}: ${r.detail}`).join('');
+	const summary = `${title}: ${rows.length - bad.length}/${rows.length} ok` + bad.map((r) => `\n  FAIL ${r.case}: ${r.detail}`).join('');
 	return { ok: bad.length === 0, rows, summary };
 }
+
+export const runXlsxDataToolsChecks = (browserNames) => runChecks(browserNames, 'xlsx data tools', CHECKS, (page, base) => open(page, base));
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const res = await runXlsxDataToolsChecks((process.env.SELECTION_BROWSERS || 'chromium').split(','));

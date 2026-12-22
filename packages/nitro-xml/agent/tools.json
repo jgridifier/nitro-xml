@@ -1104,6 +1104,246 @@
       }
     },
     {
+      "name": "create_table",
+      "format": "xlsx",
+      "command": "createTable",
+      "description": "Make an Excel table of `range` (one cell takes its current region), with banded rows and filter buttons. `headers` says whether the first row names the columns (guessed when left out). Prefer a table to loose formatting for data people will sort, filter or add to; formulas can then name columns, as in =SUM(Table1[Price]).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "range": {
+            "type": "string",
+            "description": "A1 range, optionally with the sheet: 'A1:C3' or 'Sheet1!A1:C3'."
+          },
+          "headers": {
+            "type": "boolean"
+          },
+          "style": {
+            "type": "string",
+            "description": "Built-in style name; TableStyleMedium2 when left out."
+          }
+        }
+      }
+    },
+    {
+      "name": "set_table_options",
+      "format": "xlsx",
+      "command": "setTableOptions",
+      "description": "Change the Excel table at a cell: its name, its range (the header row stays where it is), a total row, filter buttons, banded rows or columns, bold first or last column. Formulas that name the table follow a new name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "range": {
+            "type": "string",
+            "description": "The whole table with its header row, e.g. 'A4:F20'."
+          },
+          "totalsRow": {
+            "type": "boolean"
+          },
+          "filterButton": {
+            "type": "boolean"
+          },
+          "bandedRows": {
+            "type": "boolean"
+          },
+          "bandedColumns": {
+            "type": "boolean"
+          },
+          "firstColumn": {
+            "type": "boolean"
+          },
+          "lastColumn": {
+            "type": "boolean"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "set_table_style",
+      "format": "xlsx",
+      "command": "setTableStyle",
+      "description": "Give the Excel table at a cell another built-in style, such as TableStyleLight9, TableStyleMedium2 or TableStyleDark3.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "style"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "style": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "add_table_row",
+      "format": "xlsx",
+      "command": "addTableRow",
+      "description": "Add an empty row at the end of the Excel table at a cell. It takes the column formulas; a total row and the cells under the table move down.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "convert_table_to_range",
+      "format": "xlsx",
+      "command": "convertTableToRange",
+      "description": "Turn the Excel table at a cell back into plain cells. They keep their look, and formulas that named the table name its cells.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "set_paragraph_text",
       "format": "docx",
       "command": "setParagraphText",

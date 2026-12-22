@@ -5,6 +5,8 @@
 use crate::formula::{
     parse_structured, tokenize, StructuredRef, StructuredSpecial, Token, TokenKind, TokenValue,
 };
+use crate::model::{CellAddress, CellRange};
+use crate::table::Table;
 
 /// Characters a column name escapes with `'` inside a structured reference.
 const ESCAPED: &[char] = &['[', ']', '#', '\'', '@'];
@@ -48,13 +50,13 @@ pub fn structured_text(table: &str, reference: &StructuredRef) -> String {
     }
 }
 
+/// What one reference becomes: from the table it names and the reference itself to the new text.
+type Change<'a> = dyn Fn(Option<&str>, Option<&StructuredRef>) -> Option<String> + 'a;
+
 /// `formula` with `change` run on every structured reference and every table name standing alone. `change` gets the
 /// table named (`None` for `[@Price]`) and the reference (`None` for a bare name) and answers the new text, or `None`
 /// to leave the token as it is. The result is `None` when nothing changed or the formula cannot be read.
-fn map_tables(
-    formula: &str,
-    change: &dyn Fn(Option<&str>, Option<&StructuredRef>) -> Option<String>,
-) -> Option<String> {
+fn map_tables(formula: &str, change: &Change<'_>) -> Option<String> {
     let tokens = tokenize(formula).ok()?;
     let mut out = String::with_capacity(formula.len());
     let mut changed = false;
@@ -159,6 +161,85 @@ pub fn canonical(formula: &str, home: Option<&str>) -> Option<String> {
         let short = named.is_none() || reference.specials.contains(&StructuredSpecial::ThisRow);
         short.then(|| structured_text(table, reference))
     })
+}
+
+/// `formula` with every reference to `table` written as cells (`$C$3:$C$9`; `$C3` for this row), which is what the
+/// table's formulas become when it turns into a range. `prefix` is the sheet to name (`Data!`, empty on the table's
+/// own), `row` the row the formula stands in, and `home` says it stands in the table.
+pub fn to_cells(
+    formula: &str,
+    table: &Table,
+    prefix: &str,
+    row: u32,
+    home: bool,
+) -> Option<String> {
+    if !formula.contains('[') && !contains_ignoring_case(formula, &table.display_name) {
+        return None;
+    }
+    map_tables(formula, &|named, reference| {
+        let mine = match named {
+            Some(name) => same(name, &table.display_name),
+            None => home,
+        };
+        mine.then(|| {
+            cells_of(reference, table, row)
+                .map_or_else(|| "#REF!".to_owned(), |cells| format!("{prefix}{cells}"))
+        })
+    })
+}
+
+/// The cells a reference to `table` names; `None` when there are none (no total row, a row outside the data).
+fn cells_of(reference: Option<&StructuredRef>, table: &Table, row: u32) -> Option<String> {
+    let place = |name: &str| {
+        table
+            .columns
+            .iter()
+            .position(|c| same(c, name))
+            .map(|i| table.range.start.col + i as u32)
+    };
+    let first = reference.and_then(|r| r.column.as_deref());
+    let second = reference.and_then(|r| r.column2.as_deref());
+    let (c1, c2) = match (first, second) {
+        (Some(a), Some(b)) => (place(a)?, place(b)?),
+        (Some(a), None) => (place(a)?, place(a)?),
+        _ => (table.range.start.col, table.range.end.col),
+    };
+    let data = (table.first_data_row(), table.last_data_row());
+    let specials = reference.map_or(&[][..], |r| &r.specials[..]);
+    let label = |c: u32| crate::address::column_label(c);
+    if specials.contains(&StructuredSpecial::ThisRow) {
+        if !(data.0..=data.1).contains(&row) {
+            return None;
+        }
+        let row = row + 1;
+        return Some(if c1 == c2 {
+            format!("${}{row}", label(c1))
+        } else {
+            format!("${}{row}:${}{row}", label(c1), label(c2))
+        });
+    }
+    let rows = specials
+        .iter()
+        .map(|special| match special {
+            StructuredSpecial::All => Some((table.range.start.row, table.range.end.row)),
+            StructuredSpecial::Headers => table
+                .header_row
+                .then_some((table.range.start.row, table.range.start.row)),
+            StructuredSpecial::Totals => table
+                .totals_row
+                .then_some((table.range.end.row, table.range.end.row)),
+            _ => Some(data),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let top = rows.iter().map(|r| r.0).min().unwrap_or(data.0);
+    let bottom = rows.iter().map(|r| r.1).max().unwrap_or(data.1);
+    Some(crate::names::absolute_ref(&CellRange {
+        start: CellAddress { row: top, col: c1 },
+        end: CellAddress {
+            row: bottom,
+            col: c2,
+        },
+    }))
 }
 
 fn contains_ignoring_case(text: &str, needle: &str) -> bool {

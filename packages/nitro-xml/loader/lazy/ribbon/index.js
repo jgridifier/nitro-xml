@@ -113,7 +113,7 @@ export function mountOffice(o) {
     `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
   // Shape Format's Height, Width and Rotation: a labelled number box with spinner buttons (size-box.js).
   const sizeBoxHtml = (x) =>
-    `<span class="fb szw ${x.sz}"><span class="szl" aria-hidden="true">${esc(x.l)}:</span><input type="text" class="rb szi" inputmode="decimal" autocomplete="off" spellcheck="false" tabindex="-1" data-sz="${x.sz}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><span class="szs"><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="1" aria-label="Increase ${lbl(x)}" title="Increase ${lbl(x)}" data-testid="${esc(testId(x))}-up">${svg("chevUp")}</button><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="-1" aria-label="Decrease ${lbl(x)}" title="Decrease ${lbl(x)}" data-testid="${esc(testId(x))}-down">${svg("chevDown")}</button></span></span>`;
+    `<span class="fb szw ${x.sz}"><span class="szl" aria-hidden="true">${esc(x.l)}:</span><input type="text" class="rb szi${x.txt ? " tx" : ""}" ${x.txt ? "" : 'inputmode="decimal" '}autocomplete="off" spellcheck="false" tabindex="-1" data-sz="${x.sz}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" />${x.txt ? "" : `<span class="szs"><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="1" aria-label="Increase ${lbl(x)}" title="Increase ${lbl(x)}" data-testid="${esc(testId(x))}-up">${svg("chevUp")}</button><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="-1" aria-label="Decrease ${lbl(x)}" title="Decrease ${lbl(x)}" data-testid="${esc(testId(x))}-down">${svg("chevDown")}</button></span>`}</span>`;
   // A colour split button is two controls drawn as one (color-menu.js): the face and its arrow.
   const rowHtml = (r) =>
     r
@@ -284,7 +284,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
   const sizeBoxes =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
-      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, table: () => tableState(), refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
   const fontList =
@@ -394,6 +394,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const raw = ch()?.querySelector("[data-pchart]")?.dataset.pchart;
     return raw ? JSON.parse(raw) : null;
   };
+  /** Excel: the table under the active cell as the grid carries it (name, range, options, what its filter shows). */
+  const tableState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.table;
+    return raw ? JSON.parse(raw) : null;
+  };
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
   // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
@@ -469,7 +474,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("chart", !!ch()?.querySelector("[data-pchart]")?.dataset.pchart);
     }
     // Excel's Chart Design follows the grid: the engine marks its root while a chart is selected.
-    if (o.format === "xlsx" && edit) setContext("chart", o.el.shadowRoot?.querySelector(".xg-root")?.dataset.chart === "1");
+    if (o.format === "xlsx" && edit) {
+      setContext("chart", o.el.shadowRoot?.querySelector(".xg-root")?.dataset.chart === "1");
+      // ... and Table Design the table under the active cell.
+      setContext("table", !!tableState());
+    }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
@@ -482,12 +491,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const zoomTxt = (pz && pz.text()) || (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
-    const afOn = xg?.dataset.af === "1";
-    const afFiltered = xg?.dataset.afFiltered === "1";
+    // In a table, Filter, Clear and Reapply act on the table's own filter.
+    const xt = tableState();
+    const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
+    const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
     // "N of M records found" while a filter hides rows (Excel's status bar).
     const found = $("[data-af-found]");
     if (found) {
-      const t = xg?.dataset.afFound || "";
+      const t = (xt && xt.found) || xg?.dataset.afFound || "";
       if (found.textContent !== t) found.textContent = t;
       found.hidden = !t;
     }
@@ -565,6 +576,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
       // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
+      else if (it.xt) b.setAttribute("aria-checked", String(!!xt && !!xt[it.xt]));
       else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
       else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
@@ -706,7 +718,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table"] });
       return true;
     }
     return false;
@@ -823,6 +835,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
       if (it.dlg === "charttitles" || it.dlg === "chartrange")
         return void (group(null), Promise.all([import("./chart-look-dialog.js"), chartState()]).then(([d, chart]) => d.openChartLookDialog(root, (id) => act("cmd", id), docFocus, it.dlg.slice(5), chart), fail));
+      // Table Design > Resize Table is a range box over the table's own state.
+      if (it.dlg === "tablesize") return void (group(null), import("./chart-look-dialog.js").then((d) => d.openChartLookDialog(root, (id) => act("cmd", id), docFocus, "size", tableState()), fail));
       if (it.dlg === "showsetup") return void (group(null), import("./show-setup-dialog.js").then((d) => d.openShowSetupDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
       if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, it.dlg, ch()), fail));
@@ -934,8 +948,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     fontList && fontList.close();
     cfMenu && cfMenu.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
-    const afOn = xg?.dataset.af === "1";
-    const afFiltered = xg?.dataset.afFiltered === "1";
+    // In a table, Filter, Clear and Reapply act on the table's own filter.
+    const xt = tableState();
+    const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
+    const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
     const rdm = cmdReader(ch());
     // Page Layout menus: an entry (`pg: [key, value]`) is checked when the active sheet's setup holds that value.

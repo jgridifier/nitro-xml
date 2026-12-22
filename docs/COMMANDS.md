@@ -500,4 +500,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sheet.rename | Rename Sheet | — | no |
 | sheet.tab-color | Tab Color | — | no |
 | sheet.unhide | Unhide Sheet... | — | no |
+| table.banded-columns | Banded Columns | — | no |
+| table.banded-rows | Banded Rows | — | no |
 | table.convert-to-range | Convert to Range | — | no |
+| table.filter-button | Filter Button | — | no |
+| table.first-column | First Column | — | no |
+| table.last-column | Last Column | — | no |
+| table.name | Table Name | — | no |
+| table.resize | Resize Table | — | no |
+| table.total-row | Total Row | — | no |

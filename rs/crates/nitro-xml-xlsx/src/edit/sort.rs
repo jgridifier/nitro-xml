@@ -233,10 +233,19 @@ fn resolve(
     sheet: &ActiveWorksheet,
     req: &SortRequest<'_>,
 ) -> Option<(CellRange, bool)> {
-    let selected = req
-        .range
-        .and_then(parse_range)
-        .is_some_and(|r| r.start != r.end);
+    let selection = req.range.and_then(parse_range);
+    // In a table the whole table sorts, whatever part of it is selected, and never its total row or what is under it.
+    if let Some(t) = crate::table::table_at(sheet, req.row, req.col) {
+        let within = |r: &CellRange| {
+            t.contains(r.start.row, r.start.col) && t.contains(r.end.row, r.end.col)
+        };
+        if selection.as_ref().is_none_or(within) {
+            let mut range = t.range.clone();
+            range.end.row = t.last_data_row();
+            return Some((range, t.header_row));
+        }
+    }
+    let selected = selection.is_some_and(|r| r.start != r.end);
     let in_af = sheet.auto_filter.as_ref().filter(|af| {
         req.row >= af.range.start.row
             && req.row <= af.range.end.row

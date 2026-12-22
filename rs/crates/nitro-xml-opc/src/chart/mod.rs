@@ -12,8 +12,10 @@ mod parse_series;
 mod parse_space;
 mod parse_text;
 mod parse_util;
+mod restyle;
 mod xml_serialize;
 
 pub use data_cache::{chart_cache_values, chart_source_values};
 pub use model::*;
 pub use parse_space::{parse_chart_space_element, parse_chart_space_xml};
+pub use restyle::{change_chart, describe_chart, ChartChange, CHART_TYPES};

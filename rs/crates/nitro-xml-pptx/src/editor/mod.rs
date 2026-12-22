@@ -815,6 +815,44 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_picture_that_takes_no_border_or_does_not_show_the_one_it_has() {
+        // Catches: Picture Border doing nothing on a picture, a bordered photo of an opened deck drawn without its
+        // border, a weight picked first drawing no line, and the border clipped away on a cropped picture.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        for weight_first in [false, true] {
+            let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+            let png = crate::edit::picture::INSERTED_PNG;
+            let host = &mut editor.session.host;
+            host.add_picture(0, "photo", png, None).expect("picture");
+            editor.select_elements(["photo".to_owned()]);
+            let mut steps = vec![json!({ "color": "0070C0" }), json!({ "weight": 3.0 })];
+            if weight_first {
+                steps = vec![json!({ "weight": 3.0 })];
+            }
+            for step in &steps {
+                editor
+                    .dispatch_command("home.shape-outline", step)
+                    .expect("border");
+            }
+            let crop = json!({ "value": "1:1" });
+            editor
+                .dispatch_command("picture.crop-aspect", &crop)
+                .expect("crop");
+            let saved = editor.save().expect("save");
+            let mut pres = crate::Presentation::open(&saved).expect("reopen");
+            let slide = pres.slide(0).expect("slide");
+            let pic = slide.elements.iter().find(|e| e.type_ == "picture");
+            let pic = pic.expect("picture");
+            assert_eq!(pic.stroke_width_px, Some(4.0));
+            if !weight_first {
+                assert_eq!(pic.stroke_color.as_deref(), Some("#0070C0"));
+            }
+            let painted = crate::render::painted_strings(pic);
+            assert!(painted.iter().any(|s| s.contains("stroke-width=\"4\"")));
+        }
+    }
+
+    #[test]
     fn catches_refused_colour_arguments_changing_the_deck() {
         // Catches: a bad hex, unknown scheme, out-of-range lumMod, absurd weight or unknown dash reaching the model
         // (saved, or half applied) instead of being refused with the deck untouched.

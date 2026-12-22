@@ -468,8 +468,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // PowerPoint offers Table Layout while a table, or a cell of one, is selected (the engine's chrome says so).
     if (o.format === "pptx" && edit) {
       setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
-      // ... and Shape Format while shapes, pictures, lines or groups are (a table has Table Layout).
-      setContext("shape", ch()?.querySelector("[data-pformat]")?.dataset.pformat === "1");
+      // ... Shape Format while shapes, lines, charts or groups are (a table has Table Layout), Picture Format while pictures are.
+      const about = ch()?.querySelector("[data-pformat]")?.dataset;
+      setContext("shape", about?.pformat === "1");
+      setContext("picture", about?.ppicture === "1");
       // ... and Chart Design while a chart is (#1434).
       setContext("chart", !!ch()?.querySelector("[data-pchart]")?.dataset.pchart);
     }

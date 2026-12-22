@@ -1349,6 +1349,17 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
             extras.media_type = Some(media_type);
         }
     }
+    // The border of a video or a sound is not drawn: its player fills the frame.
+    if extras.media_type.is_none() {
+        read_outline(
+            pic,
+            Some(&effective_sp_pr),
+            None,
+            theme,
+            ctx.format_scheme,
+            &mut extras,
+        );
+    }
     extras.box_shadow = crate::outer_shadow::box_shadow_from_sp_pr(&effective_sp_pr, &theme, rot);
     extras.effect_filter = crate::outer_shadow::effect_filter_from_sp_pr(&effective_sp_pr, &theme);
     if let Some(blip) = child_path(pic, &[("blipFill", ns::P), ("blip", ns::A)]) {
@@ -2782,45 +2793,15 @@ fn background_from_bg_ref(
     })
 }
 
-fn shape_paint_extras(
+/// The outline of a shape or a picture: its own `a:ln`, else the theme line its style names (`a:lnRef`).
+fn read_outline(
     shape: &Element,
     effective_sp_pr: Option<&Element>,
     inherited_shape: Option<&Element>,
-    tx_body: Option<&Element>,
-    ph_info: Option<&PlaceholderInfo>,
-    ctx: &ParseCtx,
-    rotation_deg: Option<f64>,
-) -> PaintExtras {
-    let fallback = crate::theme::default_scheme_color_map();
-    let theme = SchemeTheme {
-        colors: ctx.theme_colors.unwrap_or(&fallback),
-        map: ctx.color_map,
-    };
-    let mut extras = PaintExtras::default();
-    match effective_sp_pr.and_then(|sp| parse_drawing_fill(Some(sp))) {
-        Some(DrawingFill::None) => extras.fill_mode = Some("none".to_owned()),
-        Some(DrawingFill::Solid { color }) => {
-            extras.fill_mode = Some("solid".to_owned());
-            extras.fill_color = css_color(&color, theme, false);
-        }
-        Some(ref fill @ DrawingFill::Gradient { .. }) => {
-            extras.fill_mode = Some("gradient".to_owned());
-            extras.fill_gradient = linear_gradient_css(fill, theme);
-        }
-        Some(DrawingFill::Picture { rel_id, .. }) => {
-            extras.image_rel_id = rel_id;
-        }
-        Some(_) | None => {}
-    }
-    if extras.fill_mode.is_none() {
-        apply_fill_ref(
-            shape,
-            inherited_shape,
-            theme,
-            ctx.format_scheme,
-            &mut extras,
-        );
-    }
+    theme: SchemeTheme<'_>,
+    format_scheme: Option<&ThemeFormatScheme>,
+    extras: &mut PaintExtras,
+) {
     let mut ln_blocks_ref = false;
     if let Some(ln) = effective_sp_pr.and_then(|sp| child_local(sp, "ln", ns::A)) {
         if child_local(ln, "noFill", ns::A).is_some() {
@@ -2888,7 +2869,42 @@ fn shape_paint_extras(
         }
     }
     if extras.stroke_color.is_none() && !ln_blocks_ref {
-        apply_ln_ref(
+        apply_ln_ref(shape, inherited_shape, theme, format_scheme, extras);
+    }
+}
+
+fn shape_paint_extras(
+    shape: &Element,
+    effective_sp_pr: Option<&Element>,
+    inherited_shape: Option<&Element>,
+    tx_body: Option<&Element>,
+    ph_info: Option<&PlaceholderInfo>,
+    ctx: &ParseCtx,
+    rotation_deg: Option<f64>,
+) -> PaintExtras {
+    let fallback = crate::theme::default_scheme_color_map();
+    let theme = SchemeTheme {
+        colors: ctx.theme_colors.unwrap_or(&fallback),
+        map: ctx.color_map,
+    };
+    let mut extras = PaintExtras::default();
+    match effective_sp_pr.and_then(|sp| parse_drawing_fill(Some(sp))) {
+        Some(DrawingFill::None) => extras.fill_mode = Some("none".to_owned()),
+        Some(DrawingFill::Solid { color }) => {
+            extras.fill_mode = Some("solid".to_owned());
+            extras.fill_color = css_color(&color, theme, false);
+        }
+        Some(ref fill @ DrawingFill::Gradient { .. }) => {
+            extras.fill_mode = Some("gradient".to_owned());
+            extras.fill_gradient = linear_gradient_css(fill, theme);
+        }
+        Some(DrawingFill::Picture { rel_id, .. }) => {
+            extras.image_rel_id = rel_id;
+        }
+        Some(_) | None => {}
+    }
+    if extras.fill_mode.is_none() {
+        apply_fill_ref(
             shape,
             inherited_shape,
             theme,
@@ -2896,6 +2912,14 @@ fn shape_paint_extras(
             &mut extras,
         );
     }
+    read_outline(
+        shape,
+        effective_sp_pr,
+        inherited_shape,
+        theme,
+        ctx.format_scheme,
+        &mut extras,
+    );
     if let Some(tx) = tx_body {
         let own_tx = child_local(shape, "txBody", ns::P);
         let inherited_tx = inherited_shape.and_then(|s| child_local(s, "txBody", ns::P));

@@ -1388,7 +1388,10 @@ fn supports(el: &EditableElement, needs: Needs) -> bool {
         // A line carries no text and no fill; a picture, table, chart or group has neither a text body nor a fill of
         // its own to set here.
         Needs::Text | Needs::Fill => matches!(el.type_.as_str(), "text" | "shape") && !line,
-        Needs::Outline => matches!(el.type_.as_str(), "text" | "shape" | "connector"),
+        Needs::Outline => matches!(
+            el.type_.as_str(),
+            "text" | "shape" | "connector" | "picture"
+        ),
         Needs::Arrows => el.type_ == "connector" || line,
         Needs::Shadow => matches!(
             el.type_.as_str(),

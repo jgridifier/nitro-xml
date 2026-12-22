@@ -3543,15 +3543,24 @@ impl PptxState {
         } else {
             ""
         };
-        // Something other than a table is selected: the ribbon offers its Shape Format tab (a table has Table Layout).
-        let shape_format = if host_ids.iter().any(|id| {
-            host.slide(self.active as u32)
-                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ != "table"))
-        }) {
-            "1"
-        } else {
-            ""
+        // A picture is selected: the ribbon offers Picture Format. Something other than a picture or a table: Shape
+        // Format (a table has Table Layout).
+        let selected_type = |wanted: &dyn Fn(&str) -> bool| -> &'static str {
+            let Ok(s) = host.slide(self.active as u32) else {
+                return "";
+            };
+            let mut types = host_ids.iter().filter_map(|id| {
+                let el = s.elements.iter().find(|e| e.id == *id)?;
+                Some(el.type_.as_str())
+            });
+            if types.any(wanted) {
+                "1"
+            } else {
+                ""
+            }
         };
+        let picture_format = selected_type(&|t| t == "picture");
+        let shape_format = selected_type(&|t| !matches!(t, "table" | "picture"));
         // Chart Design (#1434, #1449): what the selected chart shows (type, legend, labels, ...), as JSON; empty for
         // anything else and for a chart this editor can't change.
         let chart = host_ids
@@ -3809,7 +3818,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-ppicture=\"{picture_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),

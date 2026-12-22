@@ -159,7 +159,7 @@ fn stroke_uses_css_border(align: Option<&str>) -> bool {
 const STROKE_OUTLINE_SVG_STYLE: &str =
     "position:absolute;inset:0;width:100%;height:100%;min-width:1px;min-height:1px;overflow:visible;pointer-events:none";
 
-fn paint_centered_stroke_overlay<I: StringIntern>(
+pub(super) fn paint_centered_stroke_overlay<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     parent: u32,
     el: &DumpElement,
@@ -368,7 +368,7 @@ fn build_3d_camera_transform(el: &DumpElement) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use nitro_xml_render::measure::{LayoutReadBatch, MeasureBatch, OutlineBatch};
@@ -504,6 +504,11 @@ mod tests {
             custom_prompt: None,
             lock_aspect: None,
         }
+    }
+
+    /// Every string painting `el` writes (attribute values, styles, markup), for tests outside this file.
+    pub(crate) fn painted_strings(el: &DumpElement) -> Vec<String> {
+        paint_shape(el).0
     }
 
     fn paint_shape(el: &DumpElement) -> Intern {

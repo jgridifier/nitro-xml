@@ -2100,9 +2100,21 @@ fn apply_line_ends(shape: &mut Element, head: Option<&LineEnd>, tail: Option<&Li
 /// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
 /// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
 /// the authored `a:prstDash` (a solid line is the default).
+/// Whether a child of `a:ln` says how the line is filled.
+fn is_line_fill(node: &Node) -> bool {
+    matches!(node, Node::Element(e) if e.ns.as_deref() == Some(ns::A)
+        && matches!(e.local.as_str(), "noFill" | "solidFill" | "gradFill" | "pattFill"))
+}
+
 fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
     let has_line_style =
         child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+    // A placeholder can take its line from the layout.
+    let may_inherit = ["nvSpPr", "nvPicPr"].iter().any(|nv| {
+        child_ref(shape, nv, ns::P)
+            .and_then(|nv| child_ref(nv, "nvPr", ns::P))
+            .is_some_and(|nv| child_ref(nv, "ph", ns::P).is_some())
+    });
     let Some(ln) = ensure_ln(shape) else {
         return;
     };
@@ -2123,6 +2135,17 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
         // outline its default 1 pt.
         if color != crate::edit::color::NO_LINE && width.is_none() && !had_width && !has_line_style
         {
+            set_attr(ln, "w", "12700");
+        }
+    } else if (width.is_some() || dash.is_some_and(|d| !d.trim().is_empty()))
+        && !has_line_style
+        && !may_inherit
+        && !ln.children.iter().any(is_line_fill)
+    {
+        // A weight or a dash picked where there is no line yet draws one, in the theme's first accent.
+        ln.children
+            .insert(0, Node::Element(solid_fill_of("scheme:accent1")));
+        if !had_width && width.is_none() {
             set_attr(ln, "w", "12700");
         }
     }

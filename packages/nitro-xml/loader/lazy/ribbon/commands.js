@@ -1544,7 +1544,6 @@ const COLOR_MENU = [
   ["blackwhite", "Black and White: 50%"],
 ].map(([v, l]) => it(`picture.color=${v}`, "picColor", l, `Recolor: ${l}`));
 const PICTURE_TRANSPARENCY = [0, 15, 30, 50, 65, 80, 95].map((p) => it(`picture.transparency=${p}`, "picTransp", `${p}%`, `Picture transparency: ${p}%`));
-// Three labelled rows, not big buttons, so the shared Shape Format tab keeps its width.
 const ADJUST_GROUP = {
   g: "Adjust",
   rows: [
@@ -1559,13 +1558,12 @@ const PICTURE_GROUP = {
     it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
     { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
     it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop and the color and brightness changes"),
-    { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" },
   ],
 };
 /**
  * PowerPoint's Shape Format tab, for what the engine does: Arrange (z-order, Group, Align, Rotate) and Size (Height,
- * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
- * Table Layout). Typed sizes act on every selected shape as one undo step.
+ * Width, Lock Aspect Ratio, Rotation). It shows while shapes, lines, charts or groups are selected (a table has
+ * Table Layout, a picture Picture Format). Typed sizes act on every selected shape as one undo step.
  */
 /** Insert > Illustrations > Chart: each type goes in with PowerPoint's sample data, ready for Edit Data. */
 const chartMenu = menu(
@@ -1727,6 +1725,51 @@ const SHAPE_STYLES_GROUP = {
     ],
   ],
 };
+/** The Arrange group of Shape Format and Picture Format (made anew for each: a tab numbers its own controls). */
+const arrangeGroup = () => ({
+  g: "Arrange",
+  big: [
+    it("home.bring-forward", "forward", "Bring Forward"),
+    it("home.send-backward", "back", "Send Backward"),
+    it("home.group", "group", "Group", "Group the selected shapes"),
+    it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
+    { ...SELECTION_PANE },
+    {
+      ...menu(
+        "alignLeft",
+        "Align",
+        [
+          "arrange.align-left",
+          "arrange.align-center",
+          "arrange.align-right",
+          "arrange.align-top",
+          "arrange.align-middle",
+          "arrange.align-bottom",
+          "arrange.distribute-horizontal",
+          "arrange.distribute-vertical",
+          "arrange.align-to-slide",
+          "arrange.align-to-selection",
+        ].map(arrangeEntry),
+        "Align the selected shapes",
+      ),
+      tid: "format-align",
+    },
+    {
+      ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map(arrangeEntry), "Rotate or flip the selected shapes"),
+      tid: "format-rotate",
+    },
+  ],
+});
+/** The Size group of Shape Format and Picture Format. */
+const sizeGroup = () => ({
+  // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
+  g: "Size",
+  rows: [
+    [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
+    [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
+  ],
+});
+const altText = () => ({ ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" });
 const PPTX_SHAPE_FORMAT = [
   {
     // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
@@ -1735,54 +1778,34 @@ const PPTX_SHAPE_FORMAT = [
   },
   SHAPE_STYLES_GROUP,
   WORDART_GROUP,
-  {
-    g: "Arrange",
-    big: [
-      it("home.bring-forward", "forward", "Bring Forward"),
-      it("home.send-backward", "back", "Send Backward"),
-      it("home.group", "group", "Group", "Group the selected shapes"),
-      it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
-      SELECTION_PANE,
-      {
-        ...menu(
-          "alignLeft",
-          "Align",
-          [
-            "arrange.align-left",
-            "arrange.align-center",
-            "arrange.align-right",
-            "arrange.align-top",
-            "arrange.align-middle",
-            "arrange.align-bottom",
-            "arrange.distribute-horizontal",
-            "arrange.distribute-vertical",
-            "arrange.align-to-slide",
-            "arrange.align-to-selection",
-          ].map(arrangeEntry),
-          "Align the selected shapes",
-        ),
-        tid: "format-align",
-      },
-      {
-        ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map(arrangeEntry), "Rotate or flip the selected shapes"),
-        tid: "format-rotate",
-      },
-    ],
-  },
+  arrangeGroup(),
   {
     g: "Text",
     big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
   },
+  { g: "Accessibility", big: [altText()] },
+  sizeGroup(),
+];
+/** PowerPoint's Picture Format tab, while a picture is selected. */
+const PPTX_PICTURE_FORMAT = [
   ADJUST_GROUP,
   PICTURE_GROUP,
   {
-    // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
-    g: "Size",
+    g: "Picture Styles",
     rows: [
-      [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
-      [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
+      colorSplit("home.shape-outline", "outline", "Picture Border", "outline", { lbl: 1, tid: "picture-border" }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES]).map((b, n) => (n ? { ...b, tid: "picture-border-options" } : b)),
+      [
+        {
+          ...menu("shadow", "Picture Effects", [{ ...menu("shadow", "Shadow", SHADOW_PRESETS.map((x) => ({ ...x })), "Shadow"), tid: "picture-shadow" }], "Picture Effects: shadow"),
+          tid: "picture-effects",
+          lbl: 1,
+        },
+      ],
     ],
   },
+  { g: "Accessibility", big: [altText()] },
+  arrangeGroup(),
+  sizeGroup(),
 ];
 
 /** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
@@ -1815,7 +1838,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Chart Design": "chart" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -2047,6 +2070,7 @@ export function tabsFor(format, unit, edit) {
   }
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
+    tabs["Picture Format"] = PPTX_PICTURE_FORMAT;
     tabs["Table Design"] = PPTX_TABLE_DESIGN;
     tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
     tabs["Chart Design"] = PPTX_CHART_DESIGN;

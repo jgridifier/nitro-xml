@@ -14,7 +14,7 @@ function hostApi(el, sr) {
     const r = await el.shellAction(op, arg);
     return typeof r === "string" ? JSON.parse(r) : r;
   };
-  el.getPivots = () => read("xlsx-pivots", "");
+  el.getPivots = () => read("xlsx-pivot-list", "");
   el.getSlicers = () => read("xlsx-slicer", JSON.stringify({ do: "list" }));
   // The grid carries a number for each sheet whose PivotTables changed: every way to change one, undo included, moves it.
   let was = new Map();

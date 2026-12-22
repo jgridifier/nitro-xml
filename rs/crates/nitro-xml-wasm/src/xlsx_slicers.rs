@@ -231,7 +231,7 @@ impl XlsxState {
             .join(",")
     }
 
-    /// `xlsx-pivots`: every PivotTable of the workbook, read without opening an edit session.
+    /// `xlsx-pivot-list`: every PivotTable of the workbook, read without opening an edit session.
     pub(crate) fn pivot_list(&mut self, bytes: &[u8]) -> Result<Value, String> {
         self.read_every_sheet(bytes)?;
         let pivots = nitro_xml_xlsx::edit::pivots::list_json(self.all_sheets());

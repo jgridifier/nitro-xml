@@ -572,3 +572,18 @@ fn flash_fill_says_when_there_is_no_pattern() {
     let said = r["pe"]["message"].as_str().expect("a sentence");
     assert!(said.starts_with("No pattern was found"), "{said}");
 }
+
+#[test]
+fn the_visual_checks_switch_draws_pivot_tables_as_plain_cells() {
+    // Catches: another operation taking the name `xlsx-pivots`, so the visual gate compared Excel's PivotTable and table
+    // styles with an oracle that draws neither (10% of the picture differed).
+    let bytes = include_bytes!("../../../../fixtures/real/xlsx/poi-ExcelPivotTableSample.xlsx");
+    let mut h = Handle::new(bytes.to_vec());
+    h.open_document("x.xlsx").expect("open");
+    let marks = |h: &mut Handle| painted(h).iter().any(|s| s.contains("xg-pv"));
+    let list = h.shell_action("xlsx-pivot-list", "").expect("list");
+    assert!(list.contains("PivotTable1"), "{list}");
+    assert!(marks(&mut h));
+    h.shell_action("xlsx-pivots", "hide").expect("hide");
+    assert!(!marks(&mut h));
+}

@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "refreshPivotTables", "removePivotTable", "protectSheet", "addComment", "replyToComment", "editComment", "resolveComment", "deleteComment"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "refreshPivotTables", "removePivotTable", "insertSlicer", "setSlicer", "setSlicerItems", "deleteSlicer", "protectSheet", "addComment", "replyToComment", "editComment", "resolveComment", "deleteComment"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -47,7 +47,11 @@ const DESC = {
   createPivotTable: "Summarize a table of data: a PivotTable groups its rows by the fields in `rows` and `columns` and works out `values` for each group. `source` is the data with its column names in the first row ('Data!A1:F500', or a table's name). Example: { sheet: 0, source: 'Data!A1:F500', rows: ['Region'], columns: ['Quarter'], values: [{ field: 'Sales', function: 'sum' }] }. It goes on a new sheet unless `to` names a cell. Prefer it to writing SUMIFS formulas for a summary the user will want to rearrange.",
   setPivotTable: "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `collapse` folds a row field.",
   refreshPivotTables: "Work PivotTables out again after their data changed (they do not follow it by themselves, as in Excel). `all: true` does every one in the workbook.",
-  removePivotTable: "Take a PivotTable and its cells off the sheet. Its data stays.",
+  removePivotTable: "Take a PivotTable and its cells off the sheet. Its data stays, and its slicers go with it.",
+  insertSlicer: "Put filter buttons for people to click beside an Excel table or a PivotTable: one slicer for each of `fields`, on the sheet `sheet`. Name the source with `table` or `pivot` (a PivotTable on that sheet), or give a cell in it. Good on a dashboard.",
+  setSlicer: "Change the slicer `name`: caption, header, columns of buttons, style (SlicerStyleLight1 to 6, SlicerStyleDark1 to 6), order, and its box in pixels at 100% zoom.",
+  setSlicerItems: "Filter with the slicer `name`: the buttons in `items` are pressed and no others; `null` clears the filter. `getSlicers()` lists the slicers with their buttons.",
+  deleteSlicer: "Delete the slicer `name`. What it filtered stays filtered.",
   protectSheet: "Protect a worksheet, so that its locked cells refuse every edit (`sheet_protected`), or take the protection off with `protect: false`. Cells are locked unless their style has protection: { locked: false }: unlock the input cells first with apply_style. `allow` lists what stays possible, e.g. { formatCells: true, sort: true }. Unprotect only when the user asked for it; a sheet with a password must be unprotected by the user.",
   setParagraphText: "Replace the whole text of a paragraph. Address it with `blockId` from get_content (or `blockIndex`).",
   setRunFormatting: "Set bold/italic/underline/size/colour on one run of a paragraph (all runs when `runIndex` is omitted).",
@@ -190,6 +194,17 @@ Object.assign(EXTRA, {
   setPivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" }, source: { type: "string" }, ...PIVOT } },
   refreshPivotTables: { required: ["sheet"], properties: { ...AT, all: ON, pivot: { type: "string" }, replace: ON } },
   removePivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" } } },
+  insertSlicer: { required: ["sheet", "fields"], properties: { ...AT, fields: { type: "array", items: { type: "string" }, minItems: 1 }, table: { type: "string" }, pivot: { type: "string" } } },
+  setSlicer: {
+    required: ["name"],
+    properties: {
+      name: { type: "string" }, caption: { type: "string", maxLength: 255 }, showCaption: ON, columns: { type: "integer", minimum: 1, maximum: 100 }, style: { type: "string" }, descending: ON,
+      crossFilter: { type: "string", enum: ["showItemsWithDataAtTop", "showItemsWithNoData", "none"] }, hideNoData: ON,
+      box: { type: "object", required: ["x", "y", "w", "h"], properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } } },
+    },
+  },
+  setSlicerItems: { required: ["name", "items"], properties: { name: { type: "string" }, items: { type: ["array", "null"], items: { type: "string" } }, replace: ON } },
+  deleteSlicer: { required: ["name"], properties: { name: { type: "string" } } },
   protectSheet: { required: ["sheet"], properties: { sheet: AT.sheet, protect: ON, allow: { type: "object", additionalProperties: ON } } },
 });
 

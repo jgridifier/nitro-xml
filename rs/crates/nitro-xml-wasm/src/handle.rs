@@ -1475,6 +1475,19 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("comments_get_failed", e)));
         }
+        if op == "xlsx-pivots" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .pivot_list(&bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+        }
         if op == "xlsx-slicer" {
             let bytes = std::sync::Arc::clone(&self.bytes);
             let Some(x) = self.xlsx.as_mut() else {

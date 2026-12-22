@@ -1941,7 +1941,7 @@
       "name": "remove_pivot_table",
       "format": "xlsx",
       "command": "removePivotTable",
-      "description": "Take a PivotTable and its cells off the sheet. Its data stays.",
+      "description": "Take a PivotTable and its cells off the sheet. Its data stays, and its slicers go with it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1982,6 +1982,182 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "name": "insert_slicer",
+      "format": "xlsx",
+      "command": "insertSlicer",
+      "description": "Put filter buttons for people to click beside an Excel table or a PivotTable: one slicer for each of `fields`, on the sheet `sheet`. Name the source with `table` or `pivot` (a PivotTable on that sheet), or give a cell in it. Good on a dashboard.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "fields"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "table": {
+            "type": "string"
+          },
+          "pivot": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "set_slicer",
+      "format": "xlsx",
+      "command": "setSlicer",
+      "description": "Change the slicer `name`: caption, header, columns of buttons, style (SlicerStyleLight1 to 6, SlicerStyleDark1 to 6), order, and its box in pixels at 100% zoom.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "showCaption": {
+            "type": "boolean"
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "style": {
+            "type": "string"
+          },
+          "descending": {
+            "type": "boolean"
+          },
+          "crossFilter": {
+            "type": "string",
+            "enum": [
+              "showItemsWithDataAtTop",
+              "showItemsWithNoData",
+              "none"
+            ]
+          },
+          "hideNoData": {
+            "type": "boolean"
+          },
+          "box": {
+            "type": "object",
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "w": {
+                "type": "number"
+              },
+              "h": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "set_slicer_items",
+      "format": "xlsx",
+      "command": "setSlicerItems",
+      "description": "Filter with the slicer `name`: the buttons in `items` are pressed and no others; `null` clears the filter. `getSlicers()` lists the slicers with their buttons.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "items"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "replace": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_slicer",
+      "format": "xlsx",
+      "command": "deleteSlicer",
+      "description": "Delete the slicer `name`. What it filtered stays filtered.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
       }
     },
     {

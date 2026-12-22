@@ -218,8 +218,22 @@ export interface XlsxCreatePivotTableEdit extends XlsxPivotLayout { command: "cr
 export interface XlsxSetPivotTableEdit extends XlsxPivotLayout { command: "setPivotTable"; sheet: number; pivot?: string; row?: number; col?: number; source?: string }
 /** Work PivotTables out again from their data as it is now: one (`pivot`, or `row` and `col`), or with `all` every one in the workbook. */
 export interface XlsxRefreshPivotTablesEdit { command: "refreshPivotTables"; sheet: number; all?: boolean; pivot?: string; row?: number; col?: number; replace?: boolean }
-/** Take a PivotTable and its cells off the sheet; its data stays. */
+/** Take a PivotTable and its cells off the sheet; its data stays, and its slicers go with it. */
 export interface XlsxRemovePivotTableEdit { command: "removePivotTable"; sheet: number; pivot?: string; row?: number; col?: number }
+/** `SlicerStyleLight1` to `6` and `SlicerStyleDark1` to `6`: the theme's six accent colours. */
+export type XlsxSlicerStyle = `SlicerStyle${"Light" | "Dark"}${1 | 2 | 3 | 4 | 5 | 6}`;
+/**
+ * Add filter buttons on the sheet `sheet`, one slicer for each field: of the table `table` or the PivotTable `pivot`, or of the one
+ * at `row`, `col`. A PivotTable's slicer can filter by a field that is not in the report. Refusals: `slicer_no_source`,
+ * `slicer_invalid`, and a PivotTable's own.
+ */
+export interface XlsxInsertSlicerEdit { command: "insertSlicer"; sheet: number; fields: string[]; table?: string; pivot?: string; row?: number; col?: number }
+/** Change the slicer `name` (as `getSlicers()` gives it). `crossFilter` is what becomes of buttons whose rows other filters hide; `box` is its place in pixels at 100% zoom. Refusals: `slicer_not_found`, `slicer_invalid`, `slicer_no_change`. */
+export interface XlsxSetSlicerEdit { command: "setSlicer"; name: string; caption?: string; showCaption?: boolean; /** Buttons side by side, 1 to 100. */ columns?: number; style?: XlsxSlicerStyle; descending?: boolean; crossFilter?: "showItemsWithDataAtTop" | "showItemsWithNoData" | "none"; /** PivotTables only: leave those buttons out. */ hideNoData?: boolean; box?: { x: number; y: number; w: number; h: number } }
+/** Press the buttons named by `items` and no others; `null` clears the filter. `replace` as for `setPivotTable`. */
+export interface XlsxSetSlicerItemsEdit { command: "setSlicerItems"; name: string; items: string[] | null; replace?: boolean }
+/** Delete a slicer. What it filtered stays filtered, except a PivotTable's field that is not in the report. */
+export interface XlsxDeleteSlicerEdit { command: "deleteSlicer"; name: string }
 /** What people may still do on a protected sheet; what is left out is not allowed. `objects` covers charts and notes. */
 export type XlsxProtectionAllowance = "formatCells" | "formatColumns" | "formatRows" | "insertColumns" | "insertRows" | "insertHyperlinks" | "deleteColumns" | "deleteRows" | "sort" | "autoFilter" | "pivotTables" | "objects" | "scenarios" | "selectLockedCells" | "selectUnlockedCells";
 /**
@@ -246,6 +260,7 @@ export type XlsxEditCommand =
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
   | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
   | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
+  | XlsxInsertSlicerEdit | XlsxSetSlicerEdit | XlsxSetSlicerItemsEdit | XlsxDeleteSlicerEdit
   | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;
 
 /**
@@ -1466,6 +1481,13 @@ export class NitroXlsxElement extends ShellViewerElement {
   resolveComment(id: string, done?: boolean): Promise<NitroCellComment | null>;
   /** Delete a comment with its replies, or one reply. Emits `delete`. */
   deleteComment(id: string): Promise<void>;
+  /**
+   * Every PivotTable of the workbook, in sheet order, as it stands now. Works read-only. `nitro-pivot-change` says when
+   * to ask again. Rejects with `no_document`, `open_failed`.
+   */
+  getPivots(): Promise<NitroPivots>;
+  /** Every slicer of the workbook with its buttons, in sheet order. Works read-only. Rejects with `no_document`, `open_failed`. */
+  getSlicers(): Promise<NitroSlicers>;
   /** Sheet list with used ranges; `offset` / `limit` do not apply to workbooks. */
   getContent(): Promise<NitroXlsxContent>;
   /**
@@ -1596,6 +1618,54 @@ export type NitroCellComment = NitroCellCommentReply & {
 };
 /** `<nitro-xlsx>.getComments()` result. */
 export type NitroCellComments = { schema: 1; comments: NitroCellComment[] };
+/** A PivotTable. Fields are named as in its data. */
+export type NitroPivot = {
+  /** Index and name of its sheet. */
+  sheet: number;
+  sheetName: string;
+  name: string;
+  /** The cells it takes, its report filters included. */
+  range: string;
+  style: string | null;
+  fields: string[];
+  /** Why Nitro shows it as saved and can't change it; the keys below are then missing. */
+  readOnlyBecause?: string;
+  /** `Sheet!A1:D20`, or the name of a table or a range. */
+  source?: string;
+  rows?: string[];
+  columns?: string[];
+  filters?: string[];
+  values?: { field: string; function: string; name: string; numberFormat: string }[];
+  /** The fields with items filtered out, by the report or by a slicer. */
+  filtered?: string[];
+};
+/** `getPivots()` result. */
+export type NitroPivots = { schema: 1; pivots: NitroPivot[] };
+/** `nitro-pivot-change`: PivotTables were made, changed, filtered, refreshed or removed, undo and redo included. `sheets` are the indexes of their sheets. */
+export type NitroPivotChangeEvent = CustomEvent<{ sheets: number[] }>;
+/** A slicer. It filters `field` of the table `table` (on sheet `tableSheet`) or of the PivotTables `pivots`. */
+export type NitroSlicer = {
+  name: string;
+  /** Index of the sheet it stands on. */
+  sheet: number;
+  caption: string;
+  showCaption: boolean;
+  columns: number;
+  style: string;
+  descending: boolean;
+  crossFilter: "showItemsWithDataAtTop" | "showItemsWithNoData" | "none";
+  field: string;
+  table?: string;
+  tableSheet?: number;
+  pivots?: { sheet: number; name: string }[];
+  hideNoData?: boolean;
+  /** Whether it filters anything out. */
+  filtered: boolean;
+  /** The buttons in the order shown; `hasData` is false when other filters leave none of its rows. */
+  items: { text: string; selected: boolean; hasData: boolean }[];
+};
+/** `getSlicers()` result. */
+export type NitroSlicers = { schema: 1; slicers: NitroSlicer[] };
 /** A reply in a PowerPoint comment thread. `created` is ISO 8601 (may be empty in old files). */
 export type NitroSlideCommentReply = { id: string; author: string; initials: string; created: string; text: string };
 /** A PowerPoint comment thread: `slide` is zero-based; `pos` is its marker in EMU from the slide's top left, `null` for the whole slide. */
@@ -1740,6 +1810,7 @@ declare global {
     "nitro-goto": NitroGoToEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-pivot-change": NitroPivotChangeEvent;
     "nitro-repaired": NitroRepairEventMap["nitro-repaired"];
     "nitro-edit": CustomEvent<NitroEditEvent>;
     "nitro-command": NitroCommandEvent;

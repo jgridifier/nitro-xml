@@ -13,6 +13,7 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::{json, Value};
 
 use crate::address::{column_label, parse_range, MAX_COL, MAX_ROW};
+use crate::fast_hash::FastMap;
 use crate::model::{
     ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, CustomFilter,
     CustomFilters, DumpCellValue, FilterColumn, RowInfo, WorkbookSlice,
@@ -148,13 +149,13 @@ impl FilterCtx<'_> {
     }
 }
 
-/// A cell's value as a key, for texts worked out once: its bits, or where its (shared) text is.
+/// A cell's value as a key, for texts worked out once.
 #[derive(PartialEq, Eq, Hash)]
-enum ValueKey {
+enum ValueKey<'a> {
     Null,
     Number(u64),
     Bool(bool),
-    Text(usize, usize),
+    Text(&'a str),
 }
 
 /// The displayed texts of one column, each worked out once: a long column seldom has many different ones.
@@ -163,7 +164,7 @@ struct ColumnTexts<'a, 'c> {
     col: u32,
     /// The text of a cell rests on its value and style alone.
     plain: bool,
-    seen: HashMap<(ValueKey, u32), usize>,
+    seen: FastMap<(ValueKey<'c>, u32), usize>,
     texts: Vec<(String, Option<f64>)>,
 }
 
@@ -176,7 +177,7 @@ impl<'a, 'c> ColumnTexts<'a, 'c> {
             plain: sheet.conditional_formats.is_empty()
                 && sheet.pivot_tables.is_empty()
                 && sheet.view.show_formulas != Some(true),
-            seen: HashMap::new(),
+            seen: FastMap::default(),
             texts: Vec::new(),
         }
     }
@@ -189,7 +190,7 @@ impl<'a, 'c> ColumnTexts<'a, 'c> {
             None | Some(DumpCellValue::Null) => Some(ValueKey::Null),
             Some(DumpCellValue::Number(n)) => Some(ValueKey::Number(n.to_bits())),
             Some(DumpCellValue::Bool(b)) => Some(ValueKey::Bool(*b)),
-            Some(DumpCellValue::String(s)) => Some(ValueKey::Text(s.as_ptr() as usize, s.len())),
+            Some(DumpCellValue::String(s)) => Some(ValueKey::Text(s)),
             Some(_) => None,
         };
         let key = key.map(|k| {

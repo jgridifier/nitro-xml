@@ -17,9 +17,9 @@ use nitro_xml_opc::xml::{parse_xml_str, Document, Element};
 
 use crate::address::parse_range;
 use crate::model::{ActiveWorksheet, CellRange};
-use crate::pivot_engine::PivotCache;
+use crate::pivot_engine::{CacheField, PivotCache};
 use crate::pivot_style::{look_for_style, PivotLook};
-use crate::pivot_xml::{custom_formats, read_def, PivotDef};
+use crate::pivot_xml::{custom_formats, listed_items, read_def, PivotDef};
 use crate::xml_util::{att, bool_attr_or, x_children, x_first};
 
 /// Stable code of the refusal for an edit that lands inside a PivotTable.
@@ -126,6 +126,8 @@ pub struct PivotTable {
     pub cache_part: Option<String>,
     /// Worked out this session: save writes its parts.
     pub authored: bool,
+    /// The items the file lists for each field a slicer filters by.
+    pub listed: BTreeMap<String, CacheField>,
 }
 
 /// What a cell is inside a pivot, from its position alone.
@@ -585,6 +587,7 @@ pub fn parse_pivot_table(
         cache: None,
         part: None,
         cache_part: None,
+        listed: BTreeMap::new(),
         authored: false,
     })
 }
@@ -651,9 +654,12 @@ fn style_formats(pkg: &mut Package) -> BTreeMap<u32, String> {
 
 /// The pivot tables a worksheet part owns (`pivotTable` relationships). A part that cannot be
 /// read becomes a warning, never a silent skip.
+///
+/// `sheet_id` is the sheet's own id: a slicer names a PivotTable by it.
 pub fn read_pivot_tables(
     pkg: &mut Package,
     worksheet_part: &str,
+    sheet_id: u32,
     date1904: bool,
     warn: &mut dyn FnMut(String),
 ) -> Vec<PivotTable> {
@@ -674,11 +680,9 @@ pub fn read_pivot_tables(
     if rels.is_empty() {
         return out;
     }
-    // A slicer or a timeline holds a PivotTable's filter in a part of its own: worked out without it, the report would
-    // show other rows than the slicer says.
-    let slicers = pkg
-        .part_names()
-        .any(|n| n.contains("slicerCaches/") || n.contains("timelineCaches/"));
+    // A timeline, or a slicer that can't be read, holds a filter in a part of its own: worked out without it, the
+    // report would show other rows than it says.
+    let links = crate::slicer::pivot_links(pkg);
     let custom = style_formats(pkg);
     for rel in rels {
         let Some(part) = pkg.target(worksheet_part, &rel) else {
@@ -710,11 +714,20 @@ pub fn read_pivot_tables(
         match parse_pivot_table(&xml, &cache_names, warn) {
             Ok(mut p) => {
                 if let (Some((cache_part, cache)), Ok(root)) = (cache, parse_xml_str(&xml)) {
-                    p.def = if slicers {
-                        Err("the workbook has slicers".to_owned())
-                    } else {
-                        read_def(&root, &xml, &cache, date1904, &custom).map(Arc::new)
-                    };
+                    p.def = links.clone().and_then(|links| {
+                        let sliced: Vec<String> = links
+                            .into_iter()
+                            .filter(|l| l.tables.iter().any(|t| *t == (sheet_id, p.name.clone())))
+                            .map(|l| l.field)
+                            .collect();
+                        p.listed = sliced
+                            .iter()
+                            .filter_map(|f| {
+                                Some((f.clone(), listed_items(&cache, f, date1904, &custom)?))
+                            })
+                            .collect();
+                        read_def(&root, &xml, &cache, date1904, &custom, &sliced).map(Arc::new)
+                    });
                     p.cache_part = Some(cache_part);
                 }
                 p.part = Some(part);
@@ -745,7 +758,7 @@ mod tests {
         let bytes = fixture(file);
         let mut pkg = Package::open(&bytes).unwrap();
         let mut warnings = Vec::new();
-        let out = read_pivot_tables(&mut pkg, sheet_part, false, &mut |w| warnings.push(w));
+        let out = read_pivot_tables(&mut pkg, sheet_part, 1, false, &mut |w| warnings.push(w));
         assert!(warnings.is_empty(), "{warnings:?}");
         out
     }

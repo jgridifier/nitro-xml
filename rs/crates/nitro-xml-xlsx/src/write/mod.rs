@@ -398,6 +398,7 @@ pub fn save_xlsx_with_options(
         &mut chart_plans,
         &mut table_plans,
         &mut cross.own_rels,
+        &pivots_plan.slicer_ids,
     )?;
 
     let render = |index: usize,

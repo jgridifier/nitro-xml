@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Slicers (#1466): made, pressed, moved, undone, and in the saved file.
+use nitro_xml_opc::edit::{EditHost, EditScope};
 use nitro_xml_opc::opc::Package;
 use nitro_xml_xlsx::edit::slicers::{buttons, SLICER_ID};
 use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget};
@@ -318,4 +319,80 @@ fn a_slicer_keeps_its_size_and_follows_its_cells() {
     assert!(!text(&saved, "xl/workbook.xml").contains("licer"));
     step(&mut s, true);
     assert_eq!(shown(&s, "Region"), "East *North West (blank)");
+}
+
+// Catches: every edit after a long paste (or a filter that hides many rows) copying each changed cell or row into its undo
+// step, which made one keystroke take half a second and megabytes. Undo still has to take the marks back.
+#[test]
+fn an_undo_step_stays_small_after_a_long_paste() {
+    let mut s = EditorSession::open(PLAIN).expect("open");
+    let rows: Vec<Value> = (0..5_000)
+        .map(|r| {
+            let region = if r == 0 {
+                "Region"
+            } else if r % 50 == 0 {
+                "West"
+            } else {
+                "East"
+            };
+            json!([
+                region,
+                if r == 0 {
+                    "Units".to_owned()
+                } else {
+                    r.to_string()
+                }
+            ])
+        })
+        .collect();
+    run(
+        &mut s,
+        "setCellBlock",
+        json!({ "sheet": 0, "row": 0, "col": 30, "rows": rows }),
+    );
+    run(
+        &mut s,
+        "createTable",
+        json!({ "sheet": 0, "row": 0, "col": 30, "range": "AE1:AF5000", "headers": true }),
+    );
+    run(
+        &mut s,
+        "insertSlicer",
+        json!({ "sheet": 0, "row": 0, "col": 30, "fields": ["Region"] }),
+    );
+    let size = |s: &EditorSession, scope: EditScope| {
+        let kept = s.host().capture(&[scope]).expect("a snapshot");
+        kept.0.len()
+    };
+    run(
+        &mut s,
+        "setSlicerItems",
+        json!({ "name": "Region", "items": ["West"] }),
+    );
+    let parts = vec!["tableFilter".to_owned(), "layout".to_owned()];
+    let pressed = size(&s, EditScope::Parts { sheet: 0, parts });
+    assert!(pressed < 40_000, "a press keeps {pressed} bytes");
+    let hidden = |s: &EditorSession| {
+        let rows = s.host().sheets[0].row_info.values();
+        rows.filter(|i| i.hidden == Some(true)).count()
+    };
+    assert_eq!(hidden(&s), 4_900);
+    run(
+        &mut s,
+        "setCellInput",
+        json!({ "sheet": 0, "row": 0, "col": 40, "text": "x" }),
+    );
+    let ranges = vec!["AO1".to_owned()];
+    let typed = size(&s, EditScope::Cells { sheet: 0, ranges });
+    assert!(typed < 40_000, "a keystroke keeps {typed} bytes");
+
+    let marked = s.host().touched.len();
+    step(&mut s, true);
+    assert_eq!(s.host().touched.len(), marked - 1);
+    step(&mut s, true);
+    assert_eq!(hidden(&s), 0);
+    step(&mut s, false);
+    assert_eq!(hidden(&s), 4_900);
+    step(&mut s, false);
+    assert_eq!(s.host().touched.len(), marked);
 }

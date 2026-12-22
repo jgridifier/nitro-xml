@@ -8,8 +8,7 @@
 //! the time goes with the rows of the source and not with the levels of the report.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::fast_hash::FastMap;
@@ -301,6 +300,8 @@ pub struct PivotReport {
     pub cols: Vec<usize>,
     pub filters: Vec<usize>,
     pub values: Vec<ValueField>,
+    /// Fields a slicer filters by: their items are listed, and filter the rows, on an axis or not.
+    pub sliced: BTreeSet<usize>,
     /// Items filtered out, by field.
     pub hidden: BTreeMap<usize, Vec<PivotValue>>,
     /// Row items whose children are folded away, by field.
@@ -321,6 +322,7 @@ impl Default for PivotReport {
             cols: Vec::new(),
             filters: Vec::new(),
             values: Vec::new(),
+            sliced: BTreeSet::new(),
             hidden: BTreeMap::new(),
             collapsed: BTreeMap::new(),
             order: BTreeMap::new(),
@@ -336,6 +338,11 @@ impl PivotReport {
     /// A field on one of the three axes: its items are listed in the file.
     pub fn on_axis(&self, field: usize) -> bool {
         self.rows.contains(&field) || self.cols.contains(&field) || self.filters.contains(&field)
+    }
+
+    /// Whether the report keeps the field's items: it is on an axis, or a slicer filters by it.
+    pub fn lists(&self, field: usize) -> bool {
+        self.on_axis(field) || self.sliced.contains(&field)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -670,7 +677,8 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
         .rows
         .iter()
         .chain(&report.cols)
-        .chain(&report.filters);
+        .chain(&report.filters)
+        .chain(report.sliced.iter().filter(|f| !report.on_axis(**f)));
     for &f in all {
         let field = &cache.fields[f];
         let list = ordered(field, report.order.get(&f).unwrap_or(&ItemOrder::Ascending));

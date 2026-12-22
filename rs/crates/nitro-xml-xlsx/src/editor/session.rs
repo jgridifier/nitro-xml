@@ -1360,6 +1360,10 @@ impl EditorSession {
             "setPivotTable" | "refreshPivotTables" | "removePivotTable"
         ) {
             crate::edit::pivots::op_scope(&self.session.host, id, &args)?
+        } else if let Some(scopes) =
+            crate::edit::pivot_slicers::op_scope(&self.session.host, id, &args)?
+        {
+            scopes
         } else if crate::edit::comments::COMMANDS.contains(&id) {
             crate::edit::comments::op_scope(&self.session.host, id, &args)?
         } else if id == "flashFill" {
@@ -1405,6 +1409,10 @@ impl EditorSession {
             op_meta(id, &args, structure)
         };
         crate::edit::protection::check(&self.session.host, id, &args, &scopes)?;
+        // Adding or deleting a chart or a slicer changes no value, unless a PivotTable is worked out again with it.
+        let keeps_values = changes_no_values(id, &args)
+            && (!matches!(id, "insertSlicer" | "deleteSlicer" | "deleteChart")
+                || !scopes.iter().any(|s| matches!(s, EditScope::Cells { .. })));
         // Excel sizes columns and rows after a typed value or a format change; the sizes join the edit's snapshot.
         let sizing = autosize::plan(id, &args)?;
         let wrap_cell = if wrap_newlines {
@@ -1445,36 +1453,31 @@ impl EditorSession {
         let calc = self.calculator.get_or_insert_with(|| {
             Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
         });
+        // Rows hidden or shown, by hand or by a filter: no cell changes.
+        let hides_rows = matches!(
+            id,
+            "setHidden"
+                | "setOutline"
+                | "toggleAutoFilter"
+                | "applyColumnFilter"
+                | "clearAutoFilter"
+                | "filterByCellValue"
+                | "applyTableFilter"
+        ) || id == "setSlicerItems" && kind == ChangeKind::Structure;
         // Commands that rewrite formulas other than cell by cell (a cell shift, a sort, a sheet
         // rename) leave the stale-mark table describing formulas that are gone.
         let rewrites_formulas = !matches!(
             kind,
             ChangeKind::Cells | ChangeKind::Format | ChangeKind::Meta
-        ) && !changes_no_values(id, &args)
-            && !matches!(
-                id,
-                "setHidden"
-                    | "setOutline"
-                    | "toggleAutoFilter"
-                    | "applyColumnFilter"
-                    | "clearAutoFilter"
-                    | "filterByCellValue"
-            );
+        ) && !keeps_values
+            && !hides_rows;
         // An engine the idle ticks are still building is not waited for: the edit lands in the
         // host (and paints) now, and what depends on it is calculated when the build is done.
         let defer = self.driven
             && existed
             && !rewrites_formulas
             // Hidden rows (by hand or by a filter) are read by the build as a set it copied already.
-            && !matches!(
-                id,
-                "setHidden"
-                    | "setOutline"
-                    | "toggleAutoFilter"
-                    | "applyColumnFilter"
-                    | "clearAutoFilter"
-                    | "filterByCellValue"
-            )
+            && !hides_rows
             // A sort moves cells the build may already have copied.
             && !matches!(id, "sortRange" | "removeDuplicates")
             && calc.get_mut().expect("calculator lock").is_warming();
@@ -1524,7 +1527,7 @@ impl EditorSession {
         if current_before {
             self.session.history.mark_last_calculated_before();
         }
-        if changes_no_values(id, &args) {
+        if keeps_values {
             self.session.history.mark_last_values_unchanged();
         }
         if let Some(step) = self.session.history.done().last() {
@@ -2024,7 +2027,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             vec![EditScope::Parts {
                 sheet,
                 parts: vec![
-                    crate::edit::host::TABLES_PART.to_owned(),
+                    crate::edit::host::TABLE_FILTER_PART.to_owned(),
                     crate::edit::host::LAYOUT_PART.to_owned(),
                 ],
             }],

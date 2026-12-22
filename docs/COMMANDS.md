@@ -491,6 +491,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
 | insert.pivot-table | PivotTable... | — | no |
+| insert.slicer | Slicer... | — | no |
 | insert.sparkline-column | Column Sparklines... | — | no |
 | insert.sparkline-line | Line Sparklines... | — | no |
 | insert.sparkline-winloss | Win/Loss Sparklines... | — | no |
@@ -526,6 +527,14 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sheet.rename | Rename Sheet | — | no |
 | sheet.tab-color | Tab Color | — | no |
 | sheet.unhide | Unhide Sheet... | — | no |
+| slicer.clear | Clear Slicer Filter | — | no |
+| slicer.columns | Slicer Columns | — | no |
+| slicer.delete | Delete Slicer | — | no |
+| slicer.header | Slicer Header | — | no |
+| slicer.multi | Slicer Multi-Select | — | no |
+| slicer.settings | Slicer Settings... | — | no |
+| slicer.sort | Sort Slicer Buttons | — | no |
+| slicer.style | Slicer Style | — | no |
 | sparkline.axis | Show Axis | — | no |
 | sparkline.clear | Clear Selected Sparklines | — | no |
 | sparkline.clear-group | Clear Sparkline Group | — | no |

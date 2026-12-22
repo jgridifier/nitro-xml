@@ -7,7 +7,7 @@
 //! button of the column, the slicer and the rows never disagree. A slicer whose table or column is gone stays in the
 //! list, not shown and not saved: undoing the command that took the table away brings the slicer back with it.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use nitro_xml_opc::drawingml::EMU_PER_PIXEL;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope};
@@ -18,7 +18,9 @@ use crate::model::{
     ActiveWorksheet, AutoFilter, CellAddress, CellRange, DrawingAnchor, DrawingObject, EditAs,
     WorkbookSlice,
 };
-use crate::slicer::{table_of, CrossFilter, Slicer, SlicerSource, ROW_HEIGHT};
+use crate::slicer::{
+    is_live, pivots_of, table_of, CrossFilter, PivotLink, Slicer, SlicerSource, ROW_HEIGHT,
+};
 use crate::table::{live_tables, Table};
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::sheets_ref::AllSheetsRef;
@@ -130,6 +132,13 @@ impl Slicers {
         self.list.is_empty() && self.opened.is_empty()
     }
 
+    fn add(&mut self, slicer: Slicer) {
+        if !self.ids.contains(&slicer.name) {
+            self.ids.push(slicer.name.clone());
+        }
+        self.list.push(slicer);
+    }
+
     pub(crate) fn opened(&self) -> &[Slicer] {
         &self.opened
     }
@@ -161,7 +170,14 @@ impl Slicers {
 fn source_snap(s: &SlicerSource) -> Value {
     match s {
         SlicerSource::Table { table, column } => json!({ "table": table, "column": column }),
-        SlicerSource::Pivot { tables, field } => json!({ "pivots": tables, "field": field }),
+        SlicerSource::Pivot(l) => json!({
+            "pivots": l.tables,
+            "field": l.field,
+            "cacheId": l.cache_id,
+            "seen": l.seen,
+            "hideNoData": l.hide_no_data,
+            "showMissing": l.show_missing,
+        }),
     }
 }
 
@@ -200,13 +216,18 @@ fn from_json(v: &Value) -> Result<Slicer, String> {
     };
     let source = &v["source"];
     let source = if source["pivots"].is_array() {
-        SlicerSource::Pivot {
+        let flag = |k: &str| source[k].as_bool().ok_or_else(|| bad(k));
+        SlicerSource::Pivot(PivotLink {
             tables: serde_json::from_value(source["pivots"].clone()).map_err(|_| bad("pivots"))?,
             field: source["field"]
                 .as_str()
                 .ok_or_else(|| bad("field"))?
                 .to_owned(),
-        }
+            cache_id: num(source, "cacheId").ok(),
+            seen: serde_json::from_value(source["seen"].clone()).map_err(|_| bad("seen"))?,
+            hide_no_data: flag("hideNoData")?,
+            show_missing: flag("showMissing")?,
+        })
     } else {
         SlicerSource::Table {
             table: num(source, "table")?,
@@ -270,17 +291,30 @@ pub fn buttons(
     sheets: AllSheetsRef<'_>,
     slicer: &Slicer,
 ) -> Option<Buttons> {
-    let (index, sheet, table, col) = table_of(sheets, slicer)?;
     let Buttons {
         mut values,
         filtered,
         formulas,
-    } = rows_of(table).map_or_else(Buttons::default, |af| {
-        slicer_values(&af, workbook, sheet, index, Some(sheets), col)
-    });
+    } = match slicer.pivot() {
+        Some(link) => {
+            let (items, filtered) = super::pivot_slicers::items(workbook, sheets, link)?;
+            Buttons {
+                values: items.into_iter().map(|i| i.button).collect(),
+                filtered,
+                formulas: false,
+            }
+        }
+        None => {
+            let (index, sheet, table, col) = table_of(sheets, slicer)?;
+            rows_of(table).map_or_else(Buttons::default, |af| {
+                slicer_values(&af, workbook, sheet, index, Some(sheets), col)
+            })
+        }
+    };
     if slicer.descending {
         // The blanks stay last.
-        let blanks = values.iter().take_while(|v| !v.text.is_empty()).count();
+        let blank = |v: &SlicerValue| v.text.is_empty() || slicer.is_pivot() && v.text == "(blank)";
+        let blanks = values.iter().take_while(|v| !blank(v)).count();
         values[..blanks].reverse();
     }
     match slicer.cross_filter {
@@ -297,8 +331,27 @@ pub fn buttons(
 
 /// The settings of a slicer that stands on the sheet at `index`, and what it filters.
 pub fn settings(sheets: AllSheetsRef<'_>, index: usize, slicer: &Slicer) -> Option<Value> {
-    let (home, _, table, col) = table_of(sheets, slicer)?;
-    Some(json!({
+    let source = match slicer.pivot() {
+        Some(link) => {
+            let tables = pivots_of(sheets, link).into_iter().filter_map(|(s, i)| {
+                Some(json!({ "sheet": s, "name": sheets.get(s)?.pivot_tables[i].name }))
+            });
+            let tables: Vec<Value> = tables.collect();
+            if tables.is_empty() {
+                return None;
+            }
+            json!({ "pivots": tables, "field": link.field, "hideNoData": link.hide_no_data })
+        }
+        None => {
+            let (home, _, table, col) = table_of(sheets, slicer)?;
+            json!({
+                "table": table.display_name,
+                "tableSheet": home,
+                "field": table.columns.get(col as usize),
+            })
+        }
+    };
+    let mut out = json!({
         "name": slicer.name,
         "sheet": index,
         "caption": slicer.caption,
@@ -307,10 +360,11 @@ pub fn settings(sheets: AllSheetsRef<'_>, index: usize, slicer: &Slicer) -> Opti
         "style": slicer.style.as_deref().unwrap_or(STYLES[0]),
         "descending": slicer.descending,
         "crossFilter": slicer.cross_filter.as_str(),
-        "table": table.display_name,
-        "tableSheet": home,
-        "field": table.columns.get(col as usize),
-    }))
+    });
+    for (k, v) in source.as_object().into_iter().flatten() {
+        out[k] = v.clone();
+    }
+    Some(out)
 }
 
 /// [`settings`] with the buttons, for the page's `getSlicers()`.
@@ -400,7 +454,7 @@ impl XlsxHost {
     /// Whether what `slicer` filters, and the sheet it stands on, are still in the workbook.
     pub fn slicer_is_live(&self, slicer: &Slicer) -> bool {
         self.sheet_index_by_id(slicer.sheet_id).is_some()
-            && table_of(AllSheetsRef::Dense(&self.sheets), slicer).is_some()
+            && is_live(AllSheetsRef::Dense(&self.sheets), slicer)
     }
 
     /// The settings of `slicer` for the Slicer tab (see [`settings`]).
@@ -521,8 +575,74 @@ fn is(name: &str, other: &str) -> bool {
 
 /// `insertSlicer`: one slicer for each of `fields`, on the sheet `sheet`, for the table with that cell or that name.
 fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
-    let invalid = |m: &str| refuse("slicer_invalid", m);
     let sheet = super::filter::req_u32(args, "sheet")?;
+    let fields = fields_of(args)?;
+    host.sheet(sheet).map_err(sheet_err)?;
+    let named = args["table"].as_str();
+    let pivot = named
+        .is_none()
+        .then(|| super::pivot_slicers::named(host, args))
+        .flatten();
+    let (range, sources) = match pivot {
+        Some(at) => {
+            let links = super::pivot_slicers::insert(host, at, &fields)?;
+            let range = host.sheets[at.0].pivot_tables[at.1].extent();
+            let sources = links
+                .into_iter()
+                .map(|l| (l.field.clone(), SlicerSource::Pivot(l)))
+                .collect();
+            (range, sources)
+        }
+        None if !args["pivot"].is_null() => {
+            return Err(refuse(
+                "slicer_no_source",
+                format!(
+                    "There is no PivotTable named {} on this sheet.",
+                    args["pivot"].as_str().unwrap_or_default()
+                ),
+            ))
+        }
+        None => table_columns(host, sheet, named, &fields, args)?,
+    };
+    let own = &host.sheets[sheet as usize];
+    let sheet_id = own.sheet_id;
+    let places = boxes(host, own, &range, sources.len());
+    let mut made = Vec::new();
+    for ((field, source), (x, y)) in sources.into_iter().zip(places) {
+        let name = free(&field, |n| {
+            host.slicers.list.iter().any(|s| is(&s.name, n))
+                || host.slicers.opened.iter().any(|s| is(&s.name, n))
+        });
+        let slicer = Slicer {
+            cache: cache_name(host, &field),
+            name: name.clone(),
+            source,
+            caption: field,
+            show_caption: true,
+            columns: 1,
+            style: Some(STYLES[0].to_owned()),
+            row_height: ROW_HEIGHT,
+            descending: false,
+            cross_filter: CrossFilter::default(),
+            start_item: None,
+            level: 0,
+            locked: false,
+            custom_list_sort: true,
+            sheet_id,
+            anchor: fixed(&host.sheets[sheet as usize], (x, y, WIDTH_PX, HEIGHT_PX)),
+            part: None,
+            cache_part: None,
+        };
+        host.slicers.add(slicer);
+        made.push(name);
+    }
+    host.refresh_slicers();
+    Ok(sheet)
+}
+
+/// The `fields` of `insertSlicer`.
+pub(super) fn fields_of(args: &Value) -> Result<Vec<&str>, EditError> {
+    let invalid = |m: &str| refuse("slicer_invalid", m);
     let fields: Vec<&str> = match (&args["fields"], &args["field"]) {
         (Value::Array(all), _) => all.iter().filter_map(Value::as_str).collect(),
         (_, Value::String(one)) => vec![one],
@@ -531,8 +651,19 @@ fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     if fields.is_empty() {
         return Err(invalid("Pick at least one column for a slicer."));
     }
-    let named = args["table"].as_str();
-    let (table_id, range, columns) = {
+    Ok(fields)
+}
+
+/// The columns of a table new slicers filter: the table's cells, and each column's name and source.
+fn table_columns(
+    host: &XlsxHost,
+    sheet: u32,
+    named: Option<&str>,
+    fields: &[&str],
+    args: &Value,
+) -> Result<(CellRange, Vec<(String, SlicerSource)>), EditError> {
+    let invalid = |m: &str| refuse("slicer_invalid", m);
+    {
         let own = host.sheet(sheet).map_err(sheet_err)?;
         let found = match named {
             Some(n) => host
@@ -559,58 +690,83 @@ fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             ));
         }
         let mut columns = Vec::new();
-        for f in &fields {
+        for f in fields {
             let at = table.columns.iter().position(|c| is(c, f)).ok_or_else(|| {
                 invalid(&format!("{} has no column named {f}.", table.display_name))
             })?;
-            columns.push((table.column_ids[at], table.columns[at].clone()));
+            columns.push((
+                table.columns[at].clone(),
+                SlicerSource::Table {
+                    table: table.id,
+                    column: table.column_ids[at],
+                },
+            ));
         }
-        (table.id, table.range.clone(), columns)
-    };
-    let own = &host.sheets[sheet as usize];
-    let sheet_id = own.sheet_id;
-    let places = boxes(host, own, &range, columns.len());
-    let mut made = Vec::new();
-    for ((column, field), (x, y)) in columns.into_iter().zip(places) {
-        let name = free(&field, |n| {
-            host.slicers.list.iter().any(|s| is(&s.name, n))
-                || host.slicers.opened.iter().any(|s| is(&s.name, n))
-        });
-        let slicer = Slicer {
-            cache: cache_name(host, &field),
-            name: name.clone(),
-            source: SlicerSource::Table {
-                table: table_id,
-                column,
-            },
-            caption: field,
-            show_caption: true,
-            columns: 1,
-            style: Some(STYLES[0].to_owned()),
-            row_height: ROW_HEIGHT,
-            descending: false,
-            cross_filter: CrossFilter::default(),
-            start_item: None,
-            level: 0,
-            locked: false,
-            custom_list_sort: true,
-            sheet_id,
-            anchor: fixed(&host.sheets[sheet as usize], (x, y, WIDTH_PX, HEIGHT_PX)),
-            part: None,
-            cache_part: None,
+        Ok((table.range.clone(), columns))
+    }
+}
+
+/// The slicers of a copied sheet filter the copies of the tables and PivotTables that stand on it (`tables`: old and new
+/// ids; `pivots`: old and new names). One that filters something on another sheet stays with the original.
+pub(super) fn copy_sheet(
+    host: &mut XlsxHost,
+    from: u32,
+    to: u32,
+    tables: &[(u32, u32)],
+    pivots: &[(String, String)],
+) {
+    let own: Vec<Slicer> = host
+        .slicers
+        .list
+        .iter()
+        .filter(|s| s.sheet_id == from && host.slicer_is_live(s))
+        .cloned()
+        .collect();
+    for mut s in own {
+        match &mut s.source {
+            SlicerSource::Table { table, .. } => {
+                let Some((_, new)) = tables.iter().find(|t| t.0 == *table) else {
+                    continue;
+                };
+                *table = *new;
+            }
+            SlicerSource::Pivot(link) => {
+                link.tables = link
+                    .tables
+                    .iter()
+                    .filter(|t| t.0 == from)
+                    .filter_map(|t| Some((to, pivots.iter().find(|p| p.0 == t.1)?.1.clone())))
+                    .collect();
+                if link.tables.is_empty() {
+                    continue;
+                }
+                link.cache_id = None;
+            }
+        }
+        let field = match &s.source {
+            SlicerSource::Pivot(l) => l.field.clone(),
+            SlicerSource::Table { .. } => s.caption.clone(),
         };
-        host.slicers.list.push(slicer);
-        if !host.slicers.ids.contains(&name) {
-            host.slicers.ids.push(name.clone());
-        }
-        made.push(name);
+        s.name = free(&s.name, |n| host.slicers.ids.iter().any(|s| is(s, n)));
+        s.cache = cache_name(host, &field);
+        s.sheet_id = to;
+        s.part = None;
+        s.cache_part = None;
+        host.slicers.add(s);
     }
     host.refresh_slicers();
-    Ok(sheet)
 }
 
 /// What Insert > Slicer lists for the active cell: the columns of its table. With none, `message` says what to do.
 pub fn source_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Value {
+    let at = json!({ "sheet": sheet, "row": row, "col": col });
+    if let Some((s, i)) = super::pivot_slicers::named(host, &at) {
+        let pivot = &host.sheets[s].pivot_tables[i];
+        return match super::pivots::def_of(pivot) {
+            Ok(def) => json!({ "name": pivot.name, "fields": def.fields, "at": at }),
+            Err(e) => json!({ "message": e.to_string() }),
+        };
+    }
     let table = host
         .sheets
         .get(sheet as usize)
@@ -619,7 +775,7 @@ pub fn source_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Value {
         Some(t) if t.header_row => json!({
             "name": t.display_name,
             "fields": t.columns,
-            "at": { "sheet": sheet, "row": row, "col": col },
+            "at": at,
         }),
         Some(_) => {
             json!({ "message": "Turn on the table's header row to filter it with a slicer." })
@@ -636,7 +792,7 @@ fn sheet_of(host: &XlsxHost, slicer: &Slicer) -> Result<u32, EditError> {
         .ok_or_else(|| not_found(&slicer.name))
 }
 
-fn arg_name<'a>(args: &'a Value) -> Result<&'a str, EditError> {
+fn arg_name(args: &Value) -> Result<&str, EditError> {
     args["name"]
         .as_str()
         .ok_or_else(|| refuse("slicer_invalid", "`name` must be the slicer's name."))
@@ -691,6 +847,16 @@ fn set(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             )
         })?;
     }
+    if let Some(on) = flag("hideNoData")? {
+        match &mut s.source {
+            SlicerSource::Pivot(link) => link.hide_no_data = on,
+            SlicerSource::Table { .. } => {
+                return Err(invalid(
+                    "`hideNoData` is only for a PivotTable's slicer.".into(),
+                ))
+            }
+        }
+    }
     if let Some(b) = args.get("box").filter(|b| !b.is_null()) {
         let at = |k: &str| {
             b[k].as_f64()
@@ -708,6 +874,7 @@ fn set(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         ));
     }
     let (cache, descending, cross_filter) = (s.cache.clone(), s.descending, s.cross_filter);
+    let source = s.source.clone();
     for other in &mut host.slicers.list {
         if other.name == s.name {
             *other = s.clone();
@@ -715,6 +882,7 @@ fn set(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             // The order of the buttons belongs to the cache they share.
             other.descending = descending;
             other.cross_filter = cross_filter;
+            other.source = source.clone();
         }
     }
     host.refresh_slicers();
@@ -752,22 +920,25 @@ pub(super) fn set_box(
     Ok(sheet)
 }
 
-/// Delete one. What it filtered stays filtered, as in Excel.
+/// Delete one. What it filtered stays filtered, as in Excel; a PivotTable's field that is on no axis does not.
 pub(super) fn delete(host: &mut XlsxHost, id: u32) -> Result<u32, EditError> {
     let s = host.slicer_by_id(id).ok_or_else(|| not_found(""))?.clone();
     let sheet = sheet_of(host, &s)?;
+    super::pivot_slicers::delete(host, &s)?;
     host.slicers.list.retain(|o| o.name != s.name);
     host.refresh_slicers();
     Ok(sheet)
 }
 
-/// `setSlicerItems`: press the buttons named by `items` (all of them, or none named: no filter).
-fn press(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
-    let name = arg_name(args)?;
-    let s = host.slicer(name).ok_or_else(|| not_found(name))?.clone();
-    let all = buttons(&host.workbook, AllSheetsRef::Dense(&host.sheets), &s)
-        .ok_or_else(|| not_found(name))?;
-    let wanted: Option<HashSet<String>> = match &args["items"] {
+/// The buttons `setSlicerItems` leaves pressed; `None` when that is all of them, or none is named: no filter.
+pub(super) fn wanted(
+    host: &XlsxHost,
+    s: &Slicer,
+    args: &Value,
+) -> Result<Option<HashSet<String>>, EditError> {
+    let all = buttons(&host.workbook, AllSheetsRef::Dense(&host.sheets), s)
+        .ok_or_else(|| not_found(&s.name))?;
+    let named: Option<HashSet<String>> = match &args["items"] {
         Value::Null => None,
         Value::Array(list) => Some(
             list.iter()
@@ -780,7 +951,7 @@ fn press(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         ),
         _ => return Err(refuse("slicer_invalid", "`items` must be a list of texts.")),
     };
-    if let Some(unknown) = wanted
+    if let Some(unknown) = named
         .iter()
         .flatten()
         .find(|w| !all.values.iter().any(|v| v.text == **w))
@@ -790,25 +961,29 @@ fn press(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             format!("{} has no button {unknown}.", s.caption),
         ));
     }
-    let on = |v: &SlicerValue| wanted.as_ref().is_none_or(|w| w.contains(&v.text));
+    let on = |v: &SlicerValue| named.as_ref().is_none_or(|w| w.contains(&v.text));
     let clear = all.values.iter().all(on) || !all.values.iter().any(on);
-    let now: BTreeSet<&str> = all
-        .values
-        .iter()
-        .filter(|v| v.selected)
-        .map(|v| v.text.as_str())
-        .collect();
-    let next: BTreeSet<&str> = all
-        .values
-        .iter()
-        .filter(|v| clear || on(v))
-        .map(|v| v.text.as_str())
-        .collect();
-    if now == next && (all.filtered != clear) {
+    let same = if clear {
+        !all.filtered
+    } else {
+        all.filtered && all.values.iter().all(|v| v.selected == on(v))
+    };
+    if same {
         return Err(refuse(
             "slicer_no_change",
             "Those buttons are already pressed.",
         ));
+    }
+    Ok(named.filter(|_| !clear))
+}
+
+/// `setSlicerItems`: press the buttons named by `items` (all of them, or none named: no filter).
+fn press(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
+    let name = arg_name(args)?;
+    let s = host.slicer(name).ok_or_else(|| not_found(name))?.clone();
+    let wanted = wanted(host, &s, args)?;
+    if let Some(link) = s.pivot() {
+        return super::pivot_slicers::press(host, link, wanted.as_ref(), args);
     }
     let (index, _, table, col) =
         table_of(AllSheetsRef::Dense(&host.sheets), &s).ok_or_else(|| not_found(name))?;
@@ -822,17 +997,12 @@ fn press(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             .ok_or_else(|| not_found(name))?;
         super::table_design::set_filter_button(host, sheet, at, true)?;
     }
-    let criteria = if clear {
-        ColumnCriteria::Clear
-    } else {
-        ColumnCriteria::Values {
-            blank: next.contains(""),
-            values: next
-                .into_iter()
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        }
+    let criteria = match wanted {
+        None => ColumnCriteria::Clear,
+        Some(on) => ColumnCriteria::Values {
+            blank: on.contains(""),
+            values: on.into_iter().filter(|t| !t.is_empty()).collect(),
+        },
     };
     super::table_filter::apply_table_filter(host, sheet, table_id, col, criteria)?;
     Ok(sheet)
@@ -848,7 +1018,7 @@ pub(crate) fn press_scope(host: &XlsxHost, args: &Value) -> Vec<EditScope> {
     vec![EditScope::Parts {
         sheet,
         parts: vec![
-            super::host::TABLES_PART.to_owned(),
+            super::host::TABLE_FILTER_PART.to_owned(),
             super::host::LAYOUT_PART.to_owned(),
         ],
     }]
@@ -870,8 +1040,16 @@ pub fn register_slicer_commands(registry: &mut CommandRegistry) {
     ];
     for (name, kind, run) in all {
         registry.register(Command::stub(name, name).with_runner(move |host, args| {
-            let sheet = run(host_mut(host)?, args)?;
-            Ok(ChangeSet::new(kind.clone(), name).with_sheet(sheet))
+            let host = host_mut(host)?;
+            let pivots = host.pivot_log.now().clone();
+            let sheet = run(host, args)?;
+            // A PivotTable worked out again changes the cells of every sheet it is on.
+            if *host.pivot_log.now() != pivots {
+                return Ok(ChangeSet::new(ChangeKind::Structure, name)
+                    .with_sheet(sheet)
+                    .structural());
+            }
+            Ok(ChangeSet::new(kind, name).with_sheet(sheet))
         }));
     }
 }

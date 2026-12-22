@@ -747,12 +747,32 @@ await el.document.applyEdit(JSON.stringify({ command: "refreshPivotTables", shee
 sheet. A report that would cover other cells is refused with `pivot_would_overwrite` until `replace: true`.
 
 PivotTables that came with a file can be changed the same way. One that uses something Nitro does not work
-out (an outside data source, date groups, calculated fields, "show values as", slicers) is shown as saved
+out (an outside data source, date groups, calculated fields, "show values as", a timeline) is shown as saved
 and stays read-only, and the status bar says so. A report nobody changed keeps its parts byte for byte.
 The cells of a report cannot be typed over ("We can't change this part of the PivotTable.", a `nitro-error`
 with code `pivot_cell_read_only`). Inserting or deleting rows, columns or cells at or above a report's last
 row or column is refused with `pivot_would_move`, although Excel allows it above or left of one, and so are
 sort, filter, merge and fill over it. Renaming or removing a report that a PivotChart draws is refused too.
+
+`getPivots()` lists every report with its source, fields and layout, in a read-only viewer too, and
+`nitro-pivot-change` names the sheets (`detail.sheets`) whose reports changed, by a person, by code or by undo.
+
+### Excel slicers
+
+Insert > Slicer (also on the Table Design and PivotTable Analyze tabs) puts filter buttons on the sheet for the
+fields you tick. A click shows one item, Ctrl+click adds one, Shift+click takes a run; Alt+S keeps several
+pressed and Alt+C clears. A slicer moves, resizes and is deleted like a chart, and its Slicer tab holds the
+styles, columns, order and settings. A PivotTable can be filtered by a field that is not in the report. In a
+read-only viewer a table's slicer still filters what is shown; a PivotTable's needs the editor.
+
+```js
+await el.document.applyEdit(JSON.stringify({ command: "insertSlicer", sheet: 0, pivot: "PivotTable1", fields: ["Rep"] }));
+await el.document.applyEdit(JSON.stringify({ command: "setSlicerItems", name: "Rep", items: ["Ann", "Bo"] }));
+const { slicers } = await el.getSlicers(); // caption, field, buttons, which are pressed
+```
+
+To restyle them, set `--nx-slicer-bg`, `--nx-slicer-ink` and `--nx-slicer-border`, or use
+`::part(slicer)`, `::part(slicer-header)` and `::part(slicer-button)`.
 
 ### Authenticated document URLs
 

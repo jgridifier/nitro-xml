@@ -1741,6 +1741,7 @@ const XLSX_PIVOT_ANALYZE = [
       it("pivot.collapse", "pivotCollapse", "Collapse Field", "Collapse Field: hide the items under every item of this field"),
     ],
   },
+  { g: "Filter", big: [it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this PivotTable by a field", { tid: "pivot.insert-slicer" })] },
   {
     g: "Data",
     big: [

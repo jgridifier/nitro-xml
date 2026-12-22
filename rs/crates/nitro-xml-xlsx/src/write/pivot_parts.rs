@@ -21,7 +21,7 @@ use super::{
 use crate::edit::XlsxHost;
 use crate::pivot_engine::{work_out, PivotCache};
 use crate::pivot_xml::{
-    cache_xml, custom_formats, definition_xml, records_xml, PivotDef, PivotSource,
+    cache_xml, custom_formats, definition_xml, records_xml, slicer_cache_id, PivotDef, PivotSource,
 };
 use crate::xml_util::{att, elements};
 
@@ -61,6 +61,8 @@ struct CacheJob {
     source: PivotSource,
     cache: Arc<PivotCache>,
     axes: BTreeSet<usize>,
+    /// The number slicers know it by.
+    slicers: Option<u32>,
 }
 
 struct TableJob {
@@ -79,6 +81,8 @@ pub(super) struct Plan {
     /// New entries of `<pivotCaches>` (id, relationship id) and the relationship ids of the ones that go.
     add: Vec<(u32, String)>,
     drop: Vec<String>,
+    /// For each PivotTable written again (its sheet's id, its name): the number its slicers name its data by.
+    pub(super) slicer_ids: HashMap<(u32, String), u32>,
 }
 
 fn changed(host: &XlsxHost, index: usize) -> bool {
@@ -173,7 +177,8 @@ fn unique(taken: &mut HashSet<String>, stem: &str) -> String {
 
 fn axes(def: &PivotDef) -> impl Iterator<Item = usize> + '_ {
     let r = &def.report;
-    r.rows.iter().chain(&r.cols).chain(&r.filters).copied()
+    let axes = r.rows.iter().chain(&r.cols).chain(&r.filters);
+    axes.chain(&r.sliced).copied()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -231,6 +236,7 @@ pub(super) fn plan(
                             source: def.source.clone(),
                             cache: Arc::clone(cache),
                             axes: BTreeSet::new(),
+                            slicers: was.xml.as_deref().and_then(slicer_cache_id),
                         });
                         plan.caches.len() - 1
                     })
@@ -249,6 +255,7 @@ pub(super) fn plan(
                         source: def.source.clone(),
                         cache: Arc::clone(cache),
                         axes: BTreeSet::new(),
+                        slicers: None,
                     });
                     next_id += 1;
                     plan.caches.len() - 1
@@ -298,6 +305,7 @@ pub(super) fn plan(
             left.push(part.clone());
         }
     }
+    number_for_slicers(host, source, &mut plan);
     for (part, cache) in &source.caches {
         if cache.users.iter().all(|u| left.contains(u)) {
             plan.removes.push(part.clone());
@@ -310,6 +318,25 @@ pub(super) fn plan(
         }
     }
     plan
+}
+
+/// Data that slicers filter needs a number of its own in the workbook, which their caches name.
+fn number_for_slicers(host: &XlsxHost, source: &Source, plan: &mut Plan) {
+    let links: Vec<_> = host.slicers.list.iter().filter_map(|s| s.pivot()).collect();
+    let xml = source.caches.values().filter_map(|c| c.xml.as_deref());
+    let mut next = xml.filter_map(slicer_cache_id).max().unwrap_or(0) + 1;
+    for job in &plan.tables {
+        let sheet = &host.sheets[job.sheet];
+        let key = (sheet.sheet_id, sheet.pivot_tables[job.at].name.clone());
+        if !links.iter().any(|l| l.tables.contains(&key)) {
+            continue;
+        }
+        let id = *plan.caches[job.cache].slicers.get_or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+        plan.slicer_ids.insert(key, id);
+    }
 }
 
 /// The range a PivotTable nobody changed reads its data from, when that moved or its sheet was renamed.
@@ -394,7 +421,15 @@ pub(super) fn write(
     }
     for job in &plan.caches {
         let rid = Some(job.records_rid.as_str());
-        let xml = cache_xml(&job.source, &job.cache, &job.axes, rid, date1904, &ids);
+        let xml = cache_xml(
+            &job.source,
+            &job.cache,
+            &job.axes,
+            rid,
+            job.slicers,
+            date1904,
+            &ids,
+        );
         writer.add_text(&job.part, xml, Some(CT_CACHE));
         let records = records_xml(&job.cache, &job.axes, date1904);
         writer.add_text(&job.records, records, Some(CT_RECORDS));

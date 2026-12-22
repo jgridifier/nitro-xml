@@ -157,6 +157,7 @@ export const CONTROL_TIPS = {
     "PivotTable Analyze": {
       "pivot.expand": "E",
       "pivot.collapse": "C",
+      "pivot.insert-slicer": "SF",
       "pivot.refresh": "F",
       "pivot.change-source": "I",
       "pivot.clear": "W",

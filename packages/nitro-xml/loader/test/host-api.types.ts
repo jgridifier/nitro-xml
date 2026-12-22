@@ -155,6 +155,13 @@ async function comments(d: NitroDocxElement, x: NitroXlsxElement): Promise<void>
   const cell = await x.addComment({ cell: "D7", text: "hi" });
   const at: string | undefined = cell?.cell;
   const row: number = (await x.getComments()).comments[0].row;
+  const source: string | undefined = (await x.getPivots()).pivots[0].source;
+  const pressed: boolean = (await x.getSlicers()).slicers[0].items[0].selected;
+  x.addEventListener("nitro-pivot-change", (e) => {
+    const sheets: number[] = e.detail.sheets;
+    void sheets;
+  });
+  void [source, pressed];
   // @ts-expect-error a cell's comment has no text range
   void x.addComment({ text: "hi", range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 0, offset: 1 } } });
   void [at, row];

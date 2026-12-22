@@ -27,6 +27,7 @@ pub use format_lines::is_whole_line_range;
 pub mod comments;
 pub mod host;
 pub mod hyperlink_edit;
+pub mod marks;
 pub mod merge;
 pub mod merge3;
 pub mod move_cells;
@@ -36,6 +37,7 @@ pub mod outline;
 pub mod page_layout_ops;
 pub mod painter;
 pub mod paste_cells;
+pub(crate) mod pivot_slicers;
 pub mod pivots;
 pub mod protection;
 pub mod replace;
@@ -338,7 +340,8 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         layout_only: step.change.ranges.is_empty()
             && !step.change.parts.is_empty()
             && step.change.parts.iter().all(|part| {
-                part == crate::edit::host::LAYOUT_PART || part == crate::edit::host::FILTER_PART
+                use crate::edit::host::{FILTER_PART, LAYOUT_PART, TABLE_FILTER_PART};
+                [LAYOUT_PART, FILTER_PART, TABLE_FILTER_PART].contains(&part.as_str())
             }),
     }
 }

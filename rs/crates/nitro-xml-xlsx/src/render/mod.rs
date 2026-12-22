@@ -120,6 +120,8 @@ pub struct EditorPaintHints {
     /// What the Slicer tab shows for the selected slicer (`data-slicer-state`, JSON; empty for none).
     /// `None` (viewers) writes nothing.
     pub slicer_state: Option<String>,
+    /// Which sheets have PivotTables changed here, each with a number that a further change moves (`data-pivots`).
+    pub pivot_log: Option<String>,
     /// Trace Precedents / Dependents arrows on this sheet.
     pub trace: Vec<crate::trace::Arrow>,
 }
@@ -305,6 +307,11 @@ fn paint_context_state<I: StringIntern>(
     if let Some(state) = &hints.slicer_state {
         let key = intern.intern("data-slicer-state");
         let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(log) = &hints.pivot_log {
+        let key = intern.intern("data-pivots");
+        let value = intern.intern(log);
         buf.set_attr(grid::ROOT_ID, key, value);
     }
     if let Some(state) = hints.protect_state {

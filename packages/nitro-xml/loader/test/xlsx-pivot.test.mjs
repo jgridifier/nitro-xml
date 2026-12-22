@@ -54,7 +54,8 @@ describe("PivotTable tabs", () => {
     const ids = all.flatMap((x) => (x.m ? x.m.map((m) => m.c) : [x.c]));
     const own = /^pivot\.(refresh|change-source|field-list|expand|collapse|clear|remove)$/;
     const tools = readFileSync(new URL("../lazy/xlsx-pivot-tools.js", import.meta.url), "utf8");
-    for (const id of ids) {
+    // Insert Slicer is the slicers' own (xlsx-slicer.js).
+    for (const id of ids.filter((i) => i !== "insert.slicer")) {
       if (own.test(id)) assert.ok(tools.includes(`"${id}"`), id);
       else {
         const [name, value = ""] = id.slice("pivot.".length).split("=");

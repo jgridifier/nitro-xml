@@ -5,7 +5,7 @@
 use nitro_xml_xlsx::edit::slicers::describe;
 use nitro_xml_xlsx::model::DrawingObject;
 use nitro_xml_xlsx::render::SlicerPaint;
-use nitro_xml_xlsx::slicer::{table_of, Slicer};
+use nitro_xml_xlsx::slicer::{is_live, table_of, Slicer};
 use nitro_xml_xlsx::view::sheets_ref::AllSheetsRef;
 use serde_json::{json, Value};
 
@@ -35,6 +35,11 @@ impl XlsxState {
 
     /// Before a frame: the buttons of the slicers on the sheet shown, unless they still hold.
     pub(crate) fn ensure_slicers(&mut self, bytes: &[u8]) {
+        let pivots = self.edit.as_ref().map(|e| e.host().pivot_log.now());
+        if pivots.is_some_and(|now| *now != self.slicers_pivots) {
+            self.slicers_pivots = pivots.cloned().unwrap_or_default();
+            self.slicers_for = None;
+        }
         if self.slicers_for == Some(self.active) {
             return;
         }
@@ -48,6 +53,18 @@ impl XlsxState {
         // The buttons are every value of a column: a viewer that holds only the rows in view reads the rest.
         if self.edit.is_none() && self.lazy.is_some() && self.materialise_full(bytes).is_err() {
             return;
+        }
+        // What a slicer filters is often on another sheet, which a viewer has not read yet.
+        if self.edit.is_none() {
+            let all = AllSheetsRef::Sparse(&self.sheets);
+            if self.slicers_here().iter().any(|s| !is_live(all, s)) {
+                for i in 0..self.sheets.len() {
+                    // A sheet that can't be read says so when it is opened; its slicers are not drawn.
+                    if self.ensure_sheet_parsed(bytes, i).is_err() {
+                        break;
+                    }
+                }
+            }
         }
         let paint = {
             let workbook = match &self.edit {
@@ -67,7 +84,9 @@ impl XlsxState {
             return;
         }
         let all = self.all_sheets();
-        let read = self.slicers_here().into_iter().any(|s| {
+        // A PivotTable's slicer reads the PivotTable, not the cells.
+        let of_tables = self.slicers_here().into_iter().filter(|s| !s.is_pivot());
+        let read = of_tables.into_iter().any(|s| {
             let Some((index, _, table, _)) = table_of(all, s) else {
                 return true;
             };
@@ -190,6 +209,7 @@ impl XlsxState {
             "same": same,
             "items": if all { Value::Null } else { json!(items) },
             // For the filter of a page that only shows the file.
+            "pivot": slicer.is_some_and(|s| s.is_pivot()),
             "table": table.map(|(sheet, _, t, col)| json!({ "sheet": sheet, "table": t.id, "colId": col })),
         }))
     }
@@ -199,14 +219,38 @@ impl XlsxState {
         Some(self.edit.as_ref().and_then(|e| e.host().slicer_id(name)))
     }
 
-    /// Every slicer of the workbook, read without opening an edit session.
-    fn slicer_list(&mut self, bytes: &[u8]) -> Result<Value, String> {
+    /// The sheets (index) whose PivotTables this session changed, each with a number that moves with every change.
+    pub(crate) fn pivot_log(&self) -> String {
+        let Some(edit) = &self.edit else {
+            return String::new();
+        };
+        let host = edit.host();
+        let now = host.pivot_log.now().iter();
+        now.filter_map(|(id, at)| Some(format!("{}:{at}", host.sheet_index_by_id(*id)?)))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// `xlsx-pivots`: every PivotTable of the workbook, read without opening an edit session.
+    pub(crate) fn pivot_list(&mut self, bytes: &[u8]) -> Result<Value, String> {
+        self.read_every_sheet(bytes)?;
+        let pivots = nitro_xml_xlsx::edit::pivots::list_json(self.all_sheets());
+        Ok(json!({ "schema": 1, "pivots": pivots }))
+    }
+
+    fn read_every_sheet(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_none() {
             self.materialise_full(bytes)?;
             for i in 0..self.sheets.len() {
                 self.ensure_sheet_parsed(bytes, i)?;
             }
         }
+        Ok(())
+    }
+
+    /// Every slicer of the workbook, read without opening an edit session.
+    fn slicer_list(&mut self, bytes: &[u8]) -> Result<Value, String> {
+        self.read_every_sheet(bytes)?;
         let sheets = self.all_sheets();
         let workbook = match &self.edit {
             Some(edit) => &edit.host().workbook,
@@ -220,6 +264,6 @@ impl XlsxState {
                 }
             }
         }
-        Ok(json!({ "slicers": all }))
+        Ok(json!({ "schema": 1, "slicers": all }))
     }
 }

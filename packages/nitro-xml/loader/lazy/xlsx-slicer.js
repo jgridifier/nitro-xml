@@ -58,8 +58,8 @@ async function insertDialog(el) {
   const { dlg, done } = openDialog(el, {
     testid: "slicer-insert",
     title: "Insert Slicers",
-    html: `<p style="margin:0 0 6px">Add filter buttons for these columns of ${esc(from.name)}:</p>
-<div data-testid="slicer-fields" role="group" aria-label="Columns" style="max-height:260px;overflow:auto;border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:4px;padding:4px 8px">${from.fields.map((f, i) => check(f, `slicer-field-${i}`, false, f)).join("")}</div>${foot("slicer")}`,
+    html: `<p style="margin:0 0 6px">Add filter buttons for these fields of ${esc(from.name)}:</p>
+<div data-testid="slicer-fields" role="group" aria-label="Fields" style="max-height:260px;overflow:auto;border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:4px;padding:4px 8px">${from.fields.map((f, i) => check(f, `slicer-field-${i}`, false, f)).join("")}</div>${foot("slicer")}`,
   });
   dlg.style.width = "min(320px,calc(100vw - 24px))";
   const $ = wire(dlg, "slicer", async () => {
@@ -78,7 +78,7 @@ async function settingsDialog(el, now) {
     title: "Slicer Settings",
     html: `<label>Caption<input type="text" maxlength="255" autocomplete="off" data-testid="slicer-caption"></label>${check("Display header", "slicer-header", now.showCaption)}
 <div role="radiogroup" aria-label="Order" style="margin-top:8px"><b>Order</b>${radio("sl-order", "ascending", "A to Z, smallest first", !now.descending)}${radio("sl-order", "descending", "Z to A, largest first", now.descending)}</div>
-<div style="margin-top:8px"><b>Buttons with no rows left by other filters</b>${check("Dim them", "slicer-dim", now.crossFilter !== "none")}${check("Show them last", "slicer-last", now.crossFilter === "showItemsWithDataAtTop")}</div>${foot("slicer")}`,
+<div style="margin-top:8px"><b>Buttons with no rows left by other filters</b>${check("Dim them", "slicer-dim", now.crossFilter !== "none")}${check("Show them last", "slicer-last", now.crossFilter === "showItemsWithDataAtTop")}${now.pivots ? check("Hide them", "slicer-hide", now.hideNoData) : ""}</div>${foot("slicer")}`,
   });
   dlg.style.width = "min(360px,calc(100vw - 24px))";
   const $ = wire(dlg, "slicer", async ($) => {
@@ -88,11 +88,17 @@ async function settingsDialog(el, now) {
       descending: $("slicer-descending").checked,
       crossFilter: !$("slicer-dim").checked ? "none" : $("slicer-last").checked ? "showItemsWithDataAtTop" : "showItemsWithNoData",
     };
+    if (now.pivots) spec.hideNoData = $("slicer-hide").checked;
     if (Object.keys(spec).some((k) => spec[k] !== now[k])) await change(el, { command: "setSlicer", name: now.name, ...spec });
   });
   $("slicer-caption").value = now.caption;
-  const dim = () => ($("slicer-last").disabled = !$("slicer-dim").checked);
+  const hide = $("slicer-hide");
+  const dim = () => {
+    $("slicer-dim").disabled = !!hide?.checked;
+    $("slicer-last").disabled = !$("slicer-dim").checked || !!hide?.checked;
+  };
   $("slicer-dim").addEventListener("change", dim);
+  hide?.addEventListener("change", dim);
   dim();
   $("slicer-caption").select();
   return done;

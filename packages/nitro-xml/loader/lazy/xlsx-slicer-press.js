@@ -7,6 +7,35 @@
  */
 const part = (n, cls) => n && n.closest && n.closest(cls);
 
+/** `getPivots()`, `getSlicers()` and the `nitro-pivot-change` event. */
+function hostApi(el, sr) {
+  const read = async (op, arg) => {
+    if (!el._d) throw Object.assign(new Error("no workbook is loaded"), { name: "NitroError", code: "no_document" });
+    const r = await el.shellAction(op, arg);
+    return typeof r === "string" ? JSON.parse(r) : r;
+  };
+  el.getPivots = () => read("xlsx-pivots", "");
+  el.getSlicers = () => read("xlsx-slicer", JSON.stringify({ do: "list" }));
+  // The grid carries a number for each sheet whose PivotTables changed: every way to change one, undo included, moves it.
+  let was = new Map();
+  let doc = el._d;
+  const parse = (text) => new Map((text || "").split(",").filter(Boolean).map((p) => p.split(":")));
+  const look = () => {
+    const root = sr.querySelector(".xg-root");
+    if (!root) return;
+    if (el._d !== doc) {
+      // Another file: nothing of it has changed yet.
+      doc = el._d;
+      was = new Map();
+    }
+    const now = parse(root.dataset.pivots);
+    const sheets = [...new Set([...was.keys(), ...now.keys()])].filter((k) => was.get(k) !== now.get(k)).map(Number);
+    was = now;
+    if (sheets.length) el.dispatchEvent(new CustomEvent("nitro-pivot-change", { detail: { sheets }, bubbles: true, composed: true }));
+  };
+  new MutationObserver(look).observe(sr, { subtree: true, attributes: true, attributeFilter: ["data-pivots"] });
+}
+
 export function attach(el) {
   const sr = el.shadowRoot;
   const v = sr && sr.querySelector(".v");
@@ -45,7 +74,11 @@ export function attach(el) {
     const r = await ask(spec);
     if (!("items" in r) || r.same) return;
     if (el._readonly) {
-      if (!r.table) return;
+      if (!r.table) {
+        // The report behind it can only be worked out again where the file can be edited.
+        const { alertBox } = await import("./xlsx-names.js");
+        return alertBox(el, "Slicer", "This slicer filters a PivotTable. Turn on editing to use it.");
+      }
       const values = (r.items || []).filter((t) => t !== "");
       const what = r.items ? { values, blank: r.items.includes("") } : { clear: true };
       await el.shellAction("view-filter", JSON.stringify({ command: "applyTableFilter", ...r.table, ...what }));
@@ -53,10 +86,17 @@ export function attach(el) {
       return;
     }
     const { runEdit, edited } = await import("./xlsx-dialog-kit.js");
-    await runEdit(el, { command: "setSlicerItems", name: spec.name, items: r.items });
+    const edit = { command: "setSlicerItems", name: spec.name, items: r.items };
+    if (r.pivot) {
+      const { tell } = await import("./xlsx-pivot-tools.js");
+      await tell(el, edit);
+      return;
+    }
+    await runEdit(el, edit);
     edited(el);
   }
   el._nxSlicer = act;
+  hostApi(el, sr);
 
   const press = (name, i, e) => {
     const from = e.shiftKey && last.has(name) ? last.get(name) : undefined;

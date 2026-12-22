@@ -186,13 +186,15 @@ fn axis_fields(root: &Element, list: &str, values_last: bool) -> Result<Vec<usiz
 
 /// Read a definition and its cache. The error says, after "because", what keeps the engine from working it out.
 ///
-/// `custom` holds the workbook's own number formats by id ([`custom_formats`]).
+/// `custom` holds the workbook's own number formats by id ([`custom_formats`]); `sliced` names the fields its slicers
+/// filter by.
 pub fn read_def(
     root: &Element,
     xml: &str,
     cache: &Element,
     date1904: bool,
     custom: &BTreeMap<u32, String>,
+    sliced: &[String],
 ) -> Result<PivotDef, String> {
     let (source, names) = read_source(cache)?;
     let fields: Vec<&Element> = x_first(Some(root), "pivotFields")
@@ -212,6 +214,9 @@ pub fn read_def(
         cols: axis_fields(root, "colFields", true)?,
         grand_col: bool_attr_or(Some(root), "rowGrandTotals", true),
         grand_row: bool_attr_or(Some(root), "colGrandTotals", true),
+        sliced: (0..names.len())
+            .filter(|f| sliced.contains(&names[*f]))
+            .collect(),
         ..PivotReport::default()
     };
     let cache_fields = x_first(Some(cache), "cacheFields")
@@ -233,7 +238,7 @@ pub fn read_def(
             return Err("its filters stand in more than one column".to_owned());
         }
     }
-    let on_axis: Vec<usize> = (0..fields.len()).filter(|f| report.on_axis(*f)).collect();
+    let listed: Vec<usize> = (0..fields.len()).filter(|f| report.lists(*f)).collect();
     if report
         .rows
         .iter()
@@ -244,7 +249,7 @@ pub fn read_def(
         return Err("its parts can't be read".to_owned());
     }
     let mut subtotals: Option<bool> = None;
-    for &f in &on_axis {
+    for &f in &listed {
         let e = fields[f];
         let on = |name: &str| bool_attr_or(Some(e), name, false);
         if x_first(Some(e), "autoSortScope").is_some() {
@@ -269,7 +274,8 @@ pub fn read_def(
             return Err("it has subtotals of its own".to_owned());
         }
         // Whether a field that can have a subtotal shows one: the last field of an axis never does.
-        let inner = report.rows.last() == Some(&f)
+        let inner = !report.on_axis(f)
+            || report.rows.last() == Some(&f)
             || report.cols.last() == Some(&f)
             || report.filters.contains(&f);
         if !inner {
@@ -388,6 +394,42 @@ pub fn read_def(
         kept,
         kept_ns: root_namespaces(Some(xml), &[("", ns::X)], &[]),
     })
+}
+
+/// The items a cache lists for the field `name`, in the file's order: what a slicer's buttons stand for until the
+/// PivotTable is worked out here.
+pub fn listed_items(
+    cache: &Element,
+    name: &str,
+    date1904: bool,
+    custom: &BTreeMap<u32, String>,
+) -> Option<CacheField> {
+    let fields = x_first(Some(cache), "cacheFields").map(|f| x_children(f, "cacheField"))?;
+    let field = fields.into_iter().find(|f| {
+        crate::xml_util::decode_escapes(att(Some(f), "name").unwrap_or_default()) == name
+    })?;
+    let id = att(Some(field), "numFmtId").and_then(|id| id.parse().ok());
+    let num_fmt = id.and_then(|id| {
+        let own = custom.get(&id).map(String::as_str);
+        own.or_else(|| builtin_format(id))
+    });
+    // Grouped dates and numbers show their groups.
+    let list = x_first(x_first(Some(field), "fieldGroup"), "groupItems")
+        .or_else(|| x_first(Some(field), "sharedItems"))?;
+    Some(CacheField {
+        name: name.to_owned(),
+        num_fmt: num_fmt.unwrap_or("General").to_owned(),
+        items: elements(list)
+            .map(|v| item_value(v, date1904).unwrap_or(PivotValue::Blank))
+            .collect(),
+        at: Vec::new(),
+    })
+}
+
+/// The number slicers know a cache by (`x14:pivotCacheDefinition/@pivotCacheId`).
+pub fn slicer_cache_id(xml: &str) -> Option<u32> {
+    let at = xml.find("pivotCacheId=\"")? + "pivotCacheId=\"".len();
+    xml[at..].split('"').next()?.parse().ok()
 }
 
 /// The file's word for a subtotal function on a field (`avgSubtotal`, `stdDevPSubtotal`).
@@ -765,12 +807,15 @@ fn shared_items(field: &CacheField, listed: bool, date1904: bool) -> String {
 }
 
 /// `pivotCacheDefinition`. `axes` are the fields any PivotTable of this cache has on an axis; `records` the
-/// relationship id of the records part. Excel works the report out again as it opens the file (`refreshOnLoad`).
+/// relationship id of the records part; `slicers` the number its slicers know it by. Excel works the report out again as
+/// it opens the file (`refreshOnLoad`).
+#[allow(clippy::too_many_arguments)]
 pub fn cache_xml(
     source: &PivotSource,
     cache: &PivotCache,
     axes: &BTreeSet<usize>,
     records: Option<&str>,
+    slicers: Option<u32>,
     date1904: bool,
     ids: FormatIds<'_>,
 ) -> String {
@@ -798,7 +843,14 @@ pub fn cache_xml(
             shared_items(field, shared(field, axes.contains(&f)), date1904)
         ));
     }
-    out.push_str("</cacheFields></pivotCacheDefinition>");
+    out.push_str("</cacheFields>");
+    if let Some(id) = slicers {
+        let ns = crate::slicer::NS_X14;
+        out.push_str(&format!(
+            "<extLst><ext uri=\"{{725AE2AE-9491-48be-B2B4-4EB974FC3084}}\" xmlns:x14=\"{ns}\"><x14:pivotCacheDefinition pivotCacheId=\"{id}\"/></ext></extLst>"
+        ));
+    }
+    out.push_str("</pivotCacheDefinition>");
     out
 }
 

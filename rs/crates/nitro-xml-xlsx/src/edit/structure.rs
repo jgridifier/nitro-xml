@@ -288,8 +288,14 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
         }
     }
     let sparklines = !copy.sparkline_groups.is_empty();
+    let table_ids: Vec<u32> = crate::table::live_tables(&copy).map(|t| t.id).collect();
     copy.tables = super::tables::duplicate_tables(host, &copy.tables);
-    copy.pivot_tables = super::pivots::duplicate(host, &copy.pivot_tables);
+    let table_ids: Vec<(u32, u32)> = table_ids
+        .into_iter()
+        .zip(copy.tables.iter().map(|t| t.id))
+        .collect();
+    let mut pivot_names = Vec::new();
+    copy.pivot_tables = super::pivots::duplicate(host, &copy.pivot_tables, &mut pivot_names);
     // The copy has no drawing to take a note's shape from, and a conversation there is one of its own.
     for note in &mut copy.notes {
         note.shape_at = None;
@@ -321,6 +327,7 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     if sparklines {
         host.spark_authored.insert(id);
     }
+    super::slicers::copy_sheet(host, src_id, id, &table_ids, &pivot_names);
     Ok(at as u32)
 }
 

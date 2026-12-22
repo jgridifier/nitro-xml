@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope};
 use serde_json::{json, Map, Value};
 
+use crate::view::sheets_ref::AllSheetsRef;
+
 use super::cells::{ensure_cell, host_mut, set_style_id, sheet_err, write_value};
 use super::filter::{determine_region, opt_bool, opt_str, req_u32};
 use super::host::XlsxHost;
@@ -102,6 +104,11 @@ impl PivotLog {
             .iter()
             .find(|(id, _)| *id == sheet_id)
             .map(|(_, list)| list.as_slice())
+    }
+
+    /// Which list each changed sheet has: another answer means a PivotTable changed.
+    pub fn now(&self) -> &BTreeMap<u32, usize> {
+        &self.now
     }
 
     /// Whether the sheet's list is one this session made.
@@ -304,6 +311,7 @@ fn follow(def: &PivotDef, cache: &PivotCache) -> PivotDef {
             .iter()
             .filter_map(|(f, v)| Some((at(*f)?, v.clone())))
             .collect(),
+        sliced: r.sliced.iter().filter_map(|f| at(*f)).collect(),
         collapsed: r
             .collapsed
             .iter()
@@ -349,7 +357,7 @@ fn block(row: u32, col: u32, rows: usize, cols: usize) -> CellRange {
 }
 
 /// What a PivotTable is put on the sheet with, besides its report.
-struct Place {
+pub(super) struct Place {
     /// The one it takes the place of.
     index: Option<usize>,
     name: String,
@@ -477,7 +485,7 @@ fn worded(grid: &PivotGrid, def: &PivotDef, cache: &PivotCache, words: &Words) -
 }
 
 /// An item as its field shows it.
-fn shown(book: &WorkbookSlice, field: &CacheField, v: &PivotValue) -> String {
+pub(super) fn shown(book: &WorkbookSlice, field: &CacheField, v: &PivotValue) -> String {
     match v {
         PivotValue::Number(n) | PivotValue::Date(n) => {
             let options = FormatOptions {
@@ -531,7 +539,7 @@ fn overlap() -> EditError {
 }
 
 /// A report worked out and given its cells, not yet on the sheet.
-struct Job {
+pub(super) struct Job {
     sheet: usize,
     place: Place,
     def: PivotDef,
@@ -655,7 +663,7 @@ fn lay_out(
 }
 
 /// Put a report on the sheet.
-fn put(host: &mut XlsxHost, job: Job) -> Result<(), EditError> {
+pub(super) fn put(host: &mut XlsxHost, job: Job) -> Result<(), EditError> {
     let Job {
         sheet,
         place,
@@ -759,7 +767,11 @@ fn put(host: &mut XlsxHost, job: Job) -> Result<(), EditError> {
     ran?;
     host.styles_dirty = true;
     let extent = list[at].extent();
+    let (id, name) = (host.sheets[sheet].sheet_id, list[at].name.clone());
     set_list(host, sheet, list);
+    if let Some(old) = old.filter(|o| o.name != name) {
+        super::pivot_slicers::renamed(host, id, &old.name, Some(&name));
+    }
     super::autosize::fit_pivot(host, sheet as u32, &extent)
 }
 
@@ -1076,9 +1088,9 @@ fn apply_args(
     report.subtotals = opt_bool(args, "subtotals", report.subtotals)?;
     report.grand_row = opt_bool(args, "grandTotalRow", report.grand_row)?;
     report.grand_col = opt_bool(args, "grandTotalColumn", report.grand_col)?;
-    // A field off every axis takes its filter and its folds with it.
+    // A field off every axis takes its filter and its folds with it, unless a slicer still filters by it.
     let on: Vec<usize> = (0..cache.fields.len())
-        .filter(|f| report.on_axis(*f))
+        .filter(|f| report.lists(*f))
         .collect();
     report.hidden.retain(|f, _| on.contains(f));
     report.collapsed.retain(|f, _| report.rows.contains(f));
@@ -1138,7 +1150,7 @@ fn find(host: &XlsxHost, args: &Value) -> Result<(usize, usize), EditError> {
     at.map(|i| (sheet, i)).ok_or_else(missing)
 }
 
-fn def_of(table: &PivotTable) -> Result<&Arc<PivotDef>, EditError> {
+pub(super) fn def_of(table: &PivotTable) -> Result<&Arc<PivotDef>, EditError> {
     table.def.as_ref().map_err(|why| {
         refuse(
             "pivot_unsupported",
@@ -1325,7 +1337,7 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
 }
 
 /// Every PivotTable that shares the cache of the one at (`sheet`, `index`), itself first.
-fn sharing(host: &XlsxHost, sheet: usize, index: usize) -> Vec<(usize, usize)> {
+pub(super) fn sharing(host: &XlsxHost, sheet: usize, index: usize) -> Vec<(usize, usize)> {
     let mut out = vec![(sheet, index)];
     let Some(cache) = host.sheets[sheet].pivot_tables[index].cache_part.clone() else {
         return out;
@@ -1354,7 +1366,10 @@ fn again(host: &XlsxHost, sheet: usize, index: usize, replace: bool) -> Place {
 }
 
 /// The data `source` has now. What [`op_scope`] read is used once more by the command it was read for.
-fn read_now(host: &XlsxHost, source: &PivotSource) -> Result<Arc<PivotCache>, EditError> {
+pub(super) fn read_now(
+    host: &XlsxHost,
+    source: &PivotSource,
+) -> Result<Arc<PivotCache>, EditError> {
     let text = source.text();
     let mut held = host.pivot_log.held.lock().expect("pivot data");
     if let Some((_, cache)) = held.iter().find(|(t, _)| *t == text) {
@@ -1365,14 +1380,15 @@ fn read_now(host: &XlsxHost, source: &PivotSource) -> Result<Arc<PivotCache>, Ed
     Ok(cache)
 }
 
-type Change<'a> =
+pub(super) type Change<'a> =
     &'a dyn Fn(&WorkbookSlice, &PivotCache, &mut PivotReport, &mut Place) -> Result<(), EditError>;
 
-/// The PivotTables of `group` (which share a cache) worked out again, `change` applied to the first. `source` is other
-/// data for them; `fresh` reads the data they have again.
-fn rework(
+/// The PivotTables of `group` (which share a cache) worked out again, `change` applied to those in `changed`. `source` is
+/// other data for them; `fresh` reads the data they have again.
+pub(super) fn rework(
     host: &XlsxHost,
     group: &[(usize, usize)],
+    changed: &[(usize, usize)],
     replace: bool,
     source: Option<&PivotSource>,
     fresh: bool,
@@ -1395,11 +1411,11 @@ fn rework(
         None => read_now(host, &source)?,
     };
     let mut jobs = Vec::with_capacity(group.len());
-    for (n, (s, i)) in group.iter().enumerate() {
+    for (s, i) in group {
         let mut def = follow(def_of(&host.sheets[*s].pivot_tables[*i])?, &cache);
         def.source = source.clone();
         let mut place = again(host, *s, *i, replace);
-        if n == 0 {
+        if changed.contains(&(*s, *i)) {
             change(&host.workbook, &cache, &mut def.report, &mut place)?;
         }
         jobs.push(lay_out(host, *s, place, def, Arc::clone(&cache))?);
@@ -1439,11 +1455,18 @@ fn set_jobs(host: &XlsxHost, args: &Value) -> Result<Vec<Job>, EditError> {
     if apart {
         group.truncate(1);
     }
+    if apart && super::pivot_slicers::shared(host, sheet, index) {
+        return Err(refuse(
+            "pivot_unsupported",
+            format!("{} shares a slicer with another PivotTable, so its data can't be changed here yet. Delete the slicer first.", host.sheets[sheet].pivot_tables[index].name),
+        ));
+    }
     let replace = opt_bool(args, "replace", false)?;
     let fresh = source.is_some();
     rework(
         host,
         &group,
+        &group[..1],
         replace,
         source.as_ref(),
         fresh,
@@ -1465,7 +1488,7 @@ fn refresh_jobs(host: &XlsxHost, args: &Value) -> Result<Vec<Job>, EditError> {
     if !opt_bool(args, "all", false)? {
         let (sheet, index) = find(host, args)?;
         let group = sharing(host, sheet, index);
-        return rework(host, &group, replace, None, true, &|_, _, _, _| Ok(()));
+        return rework(host, &group, &[], replace, None, true, &|_, _, _, _| Ok(()));
     }
     // All of them: the ones the engine doesn't do stay as they are.
     let mut jobs = Vec::new();
@@ -1486,9 +1509,15 @@ fn refresh_jobs(host: &XlsxHost, args: &Value) -> Result<Vec<Job>, EditError> {
                 .filter_map(|(s, i)| def_of(&host.sheets[*s].pivot_tables[*i]).err());
             match blocked.next() {
                 Some(e) => why = e,
-                None => jobs.extend(rework(host, &group, replace, None, true, &|_, _, _, _| {
-                    Ok(())
-                })?),
+                None => jobs.extend(rework(
+                    host,
+                    &group,
+                    &[],
+                    replace,
+                    None,
+                    true,
+                    &|_, _, _, _| Ok(()),
+                )?),
             }
         }
     }
@@ -1505,11 +1534,16 @@ fn run_jobs(
     jobs: fn(&XlsxHost, &Value) -> Result<Vec<Job>, EditError>,
 ) -> Result<u32, EditError> {
     let jobs = jobs(host, args);
-    host.pivot_log.held.lock().expect("pivot data").clear();
-    for job in jobs? {
-        put(host, job)?;
-    }
+    put_all(host, jobs)?;
     Ok(sheet_arg(host, args)? as u32)
+}
+
+pub(super) fn put_all(
+    host: &mut XlsxHost,
+    jobs: Result<Vec<Job>, EditError>,
+) -> Result<(), EditError> {
+    host.pivot_log.held.lock().expect("pivot data").clear();
+    jobs?.into_iter().try_for_each(|job| put(host, job))
 }
 
 fn set(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
@@ -1527,23 +1561,40 @@ pub fn op_scope(
     id: &str,
     args: &Value,
 ) -> Result<(ChangeKind, Vec<EditScope>), EditError> {
-    let mut areas: Vec<(usize, CellRange)> = Vec::new();
     if id == "removePivotTable" {
         let (sheet, index) = find(host, args)?;
-        areas.push((sheet, host.sheets[sheet].pivot_tables[index].extent()));
-    } else {
-        host.pivot_log.held.lock().expect("pivot data").clear();
-        let jobs = if id == "setPivotTable" {
+        let area = host.sheets[sheet].pivot_tables[index].extent();
+        return Ok(scopes_of(vec![(sheet, area)]));
+    }
+    jobs_scope(host, &|| {
+        if id == "setPivotTable" {
             set_jobs(host, args)
         } else {
             refresh_jobs(host, args)
-        }?;
-        for job in jobs {
-            areas.extend(job.was.map(|w| (job.sheet, w)));
-            areas.push((job.sheet, job.whole));
         }
+    })
+}
+
+/// [`op_scope`] of a command that puts the PivotTables `jobs` works out on the sheets.
+pub(super) fn jobs_scope(
+    host: &XlsxHost,
+    jobs: &dyn Fn() -> Result<Vec<Job>, EditError>,
+) -> Result<(ChangeKind, Vec<EditScope>), EditError> {
+    host.pivot_log.held.lock().expect("pivot data").clear();
+    let mut areas = Vec::new();
+    for job in jobs()? {
+        areas.extend(job.was.map(|w| (job.sheet, w)));
+        areas.push((job.sheet, job.whole));
     }
-    let mut scopes = Vec::new();
+    Ok(scopes_of(areas))
+}
+
+fn scopes_of(areas: Vec<(usize, CellRange)>) -> (ChangeKind, Vec<EditScope>) {
+    // The slicers name the PivotTables they filter.
+    let mut scopes = vec![EditScope::Parts {
+        sheet: 0,
+        parts: vec![super::host::SLICERS_PART.to_owned()],
+    }];
     for (sheet, area) in areas {
         scopes.push(EditScope::Cells {
             sheet: sheet as u32,
@@ -1554,7 +1605,7 @@ pub fn op_scope(
             parts: vec![super::autosize::SIZES_PART.to_owned()],
         });
     }
-    Ok((ChangeKind::Cells, scopes))
+    (ChangeKind::Cells, scopes)
 }
 
 /// A range in pieces small enough for a snapshot to list the empty cells of each, so undo can empty them again.
@@ -1589,6 +1640,7 @@ fn remove(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         .map(|c| (c.row, c.col))
         .collect();
     set_list(host, sheet, list);
+    super::pivot_slicers::renamed(host, host.sheets[sheet].sheet_id, &gone.name, None);
     host.begin_value_batch();
     let ran = cells.into_iter().try_for_each(|(row, col)| {
         let ws = host.sheet_mut(sheet as u32).map_err(sheet_err)?;
@@ -1642,7 +1694,13 @@ pub(crate) fn rewrite_sources(host: &mut XlsxHost, rewrite: &dyn Fn(&str, &str) 
 
 /// The PivotTables of a copied sheet: each its own, with a name of its own. One that can't be written anew is left as
 /// plain cells.
-pub(crate) fn duplicate(host: &XlsxHost, list: &[PivotTable]) -> Vec<PivotTable> {
+///
+/// `names` gets the old and the new name of each.
+pub(crate) fn duplicate(
+    host: &XlsxHost,
+    list: &[PivotTable],
+    names: &mut Vec<(String, String)>,
+) -> Vec<PivotTable> {
     let mut used: Vec<String> = host
         .sheets
         .iter()
@@ -1668,6 +1726,7 @@ pub(crate) fn duplicate(host: &XlsxHost, list: &[PivotTable]) -> Vec<PivotTable>
             n += 1;
         };
         used.push(name.to_lowercase());
+        names.push((p.name.clone(), name.clone()));
         out.push(PivotTable {
             name,
             cache: Some(cache),
@@ -1786,6 +1845,52 @@ pub fn pivot_json(host: &XlsxHost, sheet: u32, args: &Value) -> Result<Value, Ed
     out["grandTotalRow"] = json!(r.grand_row);
     out["grandTotalColumn"] = json!(r.grand_col);
     Ok(out)
+}
+
+/// Every PivotTable of `sheets`, for the page's `getPivots()`: read from the reports, without their data.
+pub fn list_json(sheets: AllSheetsRef<'_>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for i in 0..sheets.len() {
+        let Some(sheet) = sheets.get(i) else { continue };
+        for p in &sheet.pivot_tables {
+            let mut one = json!({
+                "sheet": i,
+                "sheetName": sheet.name,
+                "name": p.name,
+                "range": format_range(&p.extent()),
+                "style": p.style.name,
+            });
+            match &p.def {
+                Err(why) => {
+                    one["readOnlyBecause"] = json!(why);
+                    one["fields"] = json!(p.field_names);
+                }
+                Ok(def) => {
+                    let r = &def.report;
+                    let names =
+                        |all: &[usize]| all.iter().map(|f| &def.fields[*f]).collect::<Vec<_>>();
+                    one["source"] = json!(def.source.text());
+                    one["fields"] = json!(def.fields);
+                    one["rows"] = json!(names(&r.rows));
+                    one["columns"] = json!(names(&r.cols));
+                    one["filters"] = json!(names(&r.filters));
+                    one["values"] = r
+                        .values
+                        .iter()
+                        .map(|v| json!({ "field": def.fields[v.field], "function": v.agg.name(), "name": v.name, "numberFormat": v.num_fmt }))
+                        .collect();
+                    let filtered = r
+                        .hidden
+                        .iter()
+                        .filter(|(f, h)| r.lists(**f) && !h.is_empty());
+                    let filtered: Vec<usize> = filtered.map(|(f, _)| *f).collect();
+                    one["filtered"] = json!(names(&filtered));
+                }
+            }
+            out.push(one);
+        }
+    }
+    out
 }
 
 /// The items of one field (`field`), as its filter lists them.

@@ -32,11 +32,25 @@ pub const ROW_HEIGHT: i64 = 251_883;
 pub enum SlicerSource {
     /// A table, by its workbook-wide id, and the id (`tableColumn/@id`) of the column.
     Table { table: u32, column: u32 },
-    /// PivotTables (id of their sheet, name) that share the slicer, and the field.
-    Pivot {
-        tables: Vec<(u32, String)>,
-        field: String,
-    },
+    /// A field of PivotTables.
+    Pivot(PivotLink),
+}
+
+/// What a slicer of PivotTables filters, and what its cache says of the buttons.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PivotLink {
+    /// The PivotTables (id of their sheet, name) it filters together; they share their data.
+    pub tables: Vec<(u32, String)>,
+    pub field: String,
+    /// The number the file gives their data for slicers.
+    pub cache_id: Option<u32>,
+    /// The buttons as the file has them: which item of the data, pressed, with rows left. They hold until the PivotTable
+    /// is worked out here.
+    pub seen: Vec<(u32, bool, bool)>,
+    /// "Hide items with no data".
+    pub hide_no_data: bool,
+    /// "Show items deleted from the data source", kept as it came.
+    pub show_missing: bool,
 }
 
 /// What becomes of a button whose rows another filter hides.
@@ -99,7 +113,44 @@ pub struct Slicer {
 
 impl Slicer {
     pub fn is_pivot(&self) -> bool {
-        matches!(self.source, SlicerSource::Pivot { .. })
+        self.pivot().is_some()
+    }
+
+    pub fn pivot(&self) -> Option<&PivotLink> {
+        match &self.source {
+            SlicerSource::Pivot(link) => Some(link),
+            SlicerSource::Table { .. } => None,
+        }
+    }
+}
+
+/// The PivotTables a slicer filters, as the index of their sheet and their place on it. The ones that are gone, or have
+/// lost the field, are left out.
+pub fn pivots_of(sheets: AllSheetsRef<'_>, link: &PivotLink) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (id, name) in &link.tables {
+        for i in 0..sheets.len() {
+            let Some(sheet) = sheets.get(i).filter(|s| s.sheet_id == *id) else {
+                continue;
+            };
+            let at = sheet.pivot_tables.iter().position(|p| {
+                p.name == *name
+                    && match &p.def {
+                        Ok(def) => def.fields.contains(&link.field),
+                        Err(_) => p.listed.contains_key(&link.field),
+                    }
+            });
+            out.extend(at.map(|at| (i, at)));
+        }
+    }
+    out
+}
+
+/// Whether what a slicer filters is still in the workbook; one that lost it is not drawn and not saved.
+pub fn is_live(sheets: AllSheetsRef<'_>, slicer: &Slicer) -> bool {
+    match slicer.pivot() {
+        Some(link) => !pivots_of(sheets, link).is_empty(),
+        None => table_of(sheets, slicer).is_some(),
     }
 }
 
@@ -134,6 +185,29 @@ struct Cache {
     descending: bool,
     cross_filter: CrossFilter,
     custom_list_sort: bool,
+}
+
+/// What the slicers of PivotTables filter, workbook-wide. The error says, after "because", what this module can't read.
+pub fn pivot_links(pkg: &mut Package) -> Result<Vec<PivotLink>, String> {
+    let has = |pkg: &Package, dir: &str| pkg.part_names().any(|n| n.contains(dir));
+    if has(pkg, "timelineCaches/") {
+        return Err("the workbook has a timeline".to_owned());
+    }
+    if !has(pkg, "slicerCaches/") {
+        return Ok(Vec::new());
+    }
+    let unread = || "one of the workbook's slicers can't be read".to_owned();
+    let book = pkg.target_of_type("", rt::OFFICE_DOCUMENT).ok().flatten();
+    let book = book.ok_or_else(unread)?;
+    let mut out = Vec::new();
+    for part in parts_of_type(pkg, &book, REL_SLICER_CACHE) {
+        let doc = text_of(pkg, &part).and_then(|x| parse_xml_str(&x).ok());
+        let cache = doc.and_then(|d| read_cache(&part, &d.root));
+        if let SlicerSource::Pivot(link) = cache.ok_or_else(unread)?.source {
+            out.push(link);
+        }
+    }
+    Ok(out)
 }
 
 fn text_of(pkg: &mut Package, part: &str) -> Option<String> {
@@ -182,13 +256,24 @@ fn read_cache(part: &str, root: &Element) -> Option<Cache> {
     } else {
         let tab = find(root, "tabular")?;
         let tables = find(root, "pivotTables")?;
-        let source = SlicerSource::Pivot {
+        let link = PivotLink {
             tables: elements(tables)
                 .filter_map(|p| Some((num(p, "tabId")?, att(Some(p), "name")?.to_owned())))
                 .collect(),
             field: att(Some(root), "sourceName")?.to_owned(),
+            cache_id: num(tab, "pivotCacheId"),
+            seen: find(tab, "items")
+                .into_iter()
+                .flat_map(elements)
+                .filter_map(|i| {
+                    let is = |k: &str| bool_attr_or(Some(i), k, false);
+                    Some((num(i, "x")?, is("s"), !is("nd")))
+                })
+                .collect(),
+            hide_no_data: find(root, "slicerCacheHideItemsWithNoData").is_some(),
+            show_missing: bool_attr_or(Some(tab), "showMissing", true),
         };
-        (source, tab)
+        (SlicerSource::Pivot(link), tab)
     };
     let (descending, cross_filter, custom_list_sort) = sorted(at);
     Some(Cache {

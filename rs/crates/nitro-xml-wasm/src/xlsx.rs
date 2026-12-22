@@ -118,6 +118,8 @@ pub struct XlsxState {
     /// what they read.
     pub(crate) slicers: nitro_xml_xlsx::render::SlicerPaint,
     pub(crate) slicers_for: Option<usize>,
+    /// The PivotTables those buttons were worked out from.
+    pub(crate) slicers_pivots: std::collections::BTreeMap<u32, usize>,
     chart_drag: Option<ChartDrag>,
     /// Viewport-sized workbook. `None` after a search or hyperlink lookup upgrades to the full
     /// full materialise path (those need every cell, not the painted window).
@@ -213,6 +215,7 @@ impl XlsxState {
                 selected_chart: None,
                 slicers: Default::default(),
                 slicers_for: None,
+                slicers_pivots: Default::default(),
                 chart_drag: None,
                 lazy: Some(first),
                 edit: None,
@@ -913,6 +916,7 @@ impl XlsxState {
             chart_state: Some(selected_chart.is_some() && self.selected_slicer().is_none()),
             slicers,
             slicer_state: Some(self.slicer_state()),
+            pivot_log: Some(self.pivot_log()),
             table_state: Some(table_state),
             spark_state: Some(
                 self.active_sheet()

@@ -480,8 +480,11 @@ pub fn patch_pivot_caches(src: &str, add: &[(u32, String)], drop: &[String]) -> 
     Some(format!("{}{list}{}", &src[..start], &src[end..]))
 }
 
-/// The direct child `local` of the workbook as `(start, end, qualified name)`, and where the root ends.
-fn child_span(src: &str, local: &str) -> Option<(Option<(usize, usize, String)>, usize)> {
+/// A child of the root as `(start, end, qualified name)`, when there is one, and where the root ends.
+type ChildSpan = (Option<(usize, usize, String)>, usize);
+
+/// The direct child `local` of the workbook.
+fn child_span(src: &str, local: &str) -> Option<ChildSpan> {
     let (root, kids, root_close) = scan_children(src)?;
     if local_of(root) != "workbook" {
         return None;
@@ -551,8 +554,8 @@ pub fn patch_ext_list(
         let mut kept = String::new();
         for (_, inner) in direct_child_xml(&xml) {
             for (_, one) in direct_child_xml(&inner) {
-                let named = |d: &&str| one.contains(&format!("id=\"{d}\""));
-                if !drop.iter().any(|d| named(&d)) {
+                let named = |d: &str| one.contains(&format!("id=\"{d}\""));
+                if !drop.iter().any(|d| named(d)) {
                     kept.push_str(&one);
                 }
             }
@@ -601,12 +604,8 @@ pub fn patch_defined_names(src: &str, add: &[(&str, &str)], drop: &[&str]) -> Op
     let (start, end) = match &found {
         Some((start, end, _)) => {
             for (_, xml) in direct_child_xml(&src[*start..*end]) {
-                let is = |n: &&str| xml.contains(&format!(" name=\"{}\"", escape_attr(n)));
-                if !drop
-                    .iter()
-                    .chain(add.iter().map(|(n, _)| n))
-                    .any(|n| is(&n))
-                {
+                let is = |n: &str| xml.contains(&format!(" name=\"{}\"", escape_attr(n)));
+                if !drop.iter().chain(add.iter().map(|(n, _)| n)).any(|n| is(n)) {
                     body.push_str(&xml);
                 }
             }
@@ -637,7 +636,9 @@ pub fn patch_defined_names(src: &str, add: &[(&str, &str)], drop: &[&str]) -> Op
 
 #[cfg(test)]
 mod tests {
-    use super::{patch_active_tab, patch_calc_pr, patch_pivot_caches};
+    use super::{
+        patch_active_tab, patch_calc_pr, patch_defined_names, patch_ext_list, patch_pivot_caches,
+    };
 
     // Catches: a first PivotTable listed after extLst (Excel calls the file damaged), one entry's removal taking its
     // neighbour, or an empty list left behind.
@@ -662,6 +663,61 @@ mod tests {
         assert_eq!(
             patch_pivot_caches(two, &add, &["rId1".to_owned()]).expect("both"),
             format!("<workbook xmlns:r=\"r\"><sheets/><pivotCaches><pivotCache cacheId=\"2\" r:id=\"rId2\"/>{entry}</pivotCaches></workbook>")
+        );
+    }
+
+    // Catches: a slicer cache listed in another feature's extension, one that goes taking its neighbour or the other
+    // extensions with it, and an empty extension left behind (Excel calls the file damaged).
+    #[test]
+    fn an_extension_list_gains_and_loses_entries_and_keeps_the_rest() {
+        let list = ("x15:slicerCaches", "xmlns:x15=\"N\"");
+        let patch = |src: &str, add: &str, drop: &[&str]| {
+            patch_ext_list(src, "{AB}", list, add, drop).expect("a workbook")
+        };
+        let bare = "<workbook><sheets/></workbook>";
+        let one = patch(bare, "<c r:id=\"rId5\"/>", &[]);
+        assert_eq!(
+            one,
+            "<workbook><sheets/><extLst><ext uri=\"{AB}\"><x15:slicerCaches xmlns:x15=\"N\"><c r:id=\"rId5\"/></x15:slicerCaches></ext></extLst></workbook>"
+        );
+        assert_eq!(patch(&one, "", &["rId5"]), bare);
+        assert_eq!(patch(bare, "", &[]), bare);
+
+        let other = "<extLst><ext uri=\"{CD}\"><k:v xmlns:k=\"K\"/></ext></extLst>";
+        let two = patch(
+            &format!("<workbook><sheets/>{other}</workbook>"),
+            "<c r:id=\"rId5\"/><c r:id=\"rId50\"/>",
+            &[],
+        );
+        let left = patch(&two, "", &["rId5"]);
+        assert!(left.contains("<ext uri=\"{CD}\"><k:v xmlns:k=\"K\"/></ext>"));
+        assert!(
+            left.contains("rId50") && !left.contains("\"rId5\""),
+            "{left}"
+        );
+        assert_eq!(
+            patch(&left, "", &["rId50"]),
+            format!("<workbook><sheets/>{other}</workbook>")
+        );
+    }
+
+    // Catches: a slicer's name put after calcPr (out of the schema's order), written twice by a second save, or its
+    // removal taking a name that only starts the same.
+    #[test]
+    fn defined_names_are_added_in_order_and_removed_by_their_whole_name() {
+        let add = [("Slicer_A", "#N/A")];
+        let one = patch_defined_names("<workbook><sheets/><calcPr/></workbook>", &add, &[]);
+        let one = one.expect("a workbook");
+        assert_eq!(
+            one,
+            "<workbook><sheets/><definedNames><definedName name=\"Slicer_A\">#N/A</definedName></definedNames><calcPr/></workbook>"
+        );
+        assert_eq!(patch_defined_names(&one, &add, &[]).as_ref(), Some(&one));
+        let two = patch_defined_names(&one, &[("Slicer_A1", "#N/A")], &["Slicer_A"]);
+        assert_eq!(two, Some(one.replace("Slicer_A", "Slicer_A1")));
+        assert_eq!(
+            patch_defined_names(&one, &[], &["Slicer_A"]).as_deref(),
+            Some("<workbook><sheets/><calcPr/></workbook>")
         );
     }
 

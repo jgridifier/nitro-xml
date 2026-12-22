@@ -14,7 +14,8 @@ use crate::edit::slicers::file_anchor;
 use crate::edit::XlsxHost;
 use crate::model::DrawingAnchor;
 use crate::slicer::{
-    table_of, Slicer, SlicerSource, NS_DRAWING_SLICER, NS_X14, NS_X15, REL_SLICER, REL_SLICER_CACHE,
+    pivots_of, table_of, PivotLink, Slicer, SlicerSource, NS_DRAWING_SLICER, NS_X14, NS_X15,
+    REL_SLICER, REL_SLICER_CACHE,
 };
 
 use crate::view::sheets_ref::AllSheetsRef;
@@ -36,6 +37,8 @@ const EXT_SHEET_PIVOT: &str = "{A8765BA9-456A-4dab-B4F3-ACF838C121DE}";
 const EXT_BOOK_TABLE: &str = "{46BE6895-7355-4a93-B00E-2C351335B9C9}";
 const EXT_BOOK_PIVOT: &str = "{BBE1A952-AA13-448e-AADC-164F8A28A991}";
 const EXT_TABLE_CACHE: &str = "{2F2917AC-EB37-4324-AD4E-5DD8C200BD13}";
+/// Of a PivotTable's cache: "Hide items with no data".
+const EXT_HIDE_NO_DATA: &str = "{470722E0-AACD-4C17-9CDC-17EF765DBC7E}";
 const NS_MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 /// The slicers a save writes for the sheet at `index`: those whose table is still there.
@@ -178,9 +181,10 @@ fn slicer_xml(s: &Slicer) -> String {
     format!("<slicer{a}/>")
 }
 
-fn cache_xml(host: &XlsxHost, s: &Slicer) -> Result<String, String> {
-    let SlicerSource::Table { table, column } = &s.source else {
-        return Err(format!("the cache of {} cannot be written", s.name));
+fn cache_xml(host: &XlsxHost, s: &Slicer, pivots: &PivotIds) -> Result<String, String> {
+    let (table, column) = match &s.source {
+        SlicerSource::Table { table, column } => (table, column),
+        SlicerSource::Pivot(link) => return pivot_cache_xml(host, s, link, pivots),
     };
     let source = table_of(AllSheetsRef::Dense(&host.sheets), s)
         .and_then(|(_, _, t, col)| t.columns.get(col as usize).cloned())
@@ -200,6 +204,82 @@ fn cache_xml(host: &XlsxHost, s: &Slicer) -> Result<String, String> {
         nitro_xml_opc::xml::ns::X,
         escape_attr(&s.cache),
         escape_attr(&source),
+    ))
+}
+
+fn pivot_cache_xml(
+    host: &XlsxHost,
+    s: &Slicer,
+    link: &PivotLink,
+    pivots: &PivotIds,
+) -> Result<String, String> {
+    let sheets = AllSheetsRef::Dense(&host.sheets);
+    let every = PivotLink {
+        hide_no_data: false,
+        ..link.clone()
+    };
+    let (mut items, _) = crate::edit::pivot_slicers::items(&host.workbook, sheets, &every)
+        .ok_or_else(|| format!("slicer {} has no field", s.name))?;
+    if s.descending {
+        items.reverse();
+    }
+    let live: Vec<(u32, &str)> = pivots_of(sheets, link)
+        .into_iter()
+        .map(|(i, at)| {
+            let sheet = &host.sheets[i];
+            (sheet.sheet_id, sheet.pivot_tables[at].name.as_str())
+        })
+        .collect();
+    let id = live
+        .iter()
+        .find_map(|(id, name)| pivots.get(&(*id, (*name).to_owned())).copied())
+        .or(link.cache_id)
+        .ok_or_else(|| format!("the data of slicer {} has no number", s.name))?;
+    let tables: String = live
+        .iter()
+        .map(|(id, name)| {
+            format!(
+                "<pivotTable tabId=\"{id}\" name=\"{}\"/>",
+                escape_attr(name)
+            )
+        })
+        .collect();
+    let mut a = String::new();
+    if s.descending {
+        a.push_str(" sortOrder=\"descending\"");
+    }
+    if !s.custom_list_sort {
+        a.push_str(" customListSort=\"0\"");
+    }
+    if !link.show_missing {
+        a.push_str(" showMissing=\"0\"");
+    }
+    if s.cross_filter != Default::default() {
+        a.push_str(&format!(" crossFilter=\"{}\"", s.cross_filter.as_str()));
+    }
+    let list: String = items
+        .iter()
+        .map(|i| {
+            let flag = |on: bool, text: &'static str| if on { text } else { "" };
+            format!(
+                "<i x=\"{}\"{}{}/>",
+                i.at,
+                flag(i.button.selected, " s=\"1\""),
+                flag(!i.button.data, " nd=\"1\"")
+            )
+        })
+        .collect();
+    let ext = if link.hide_no_data {
+        format!("<extLst><x:ext uri=\"{EXT_HIDE_NO_DATA}\" xmlns:x15=\"{NS_X15}\"><x15:slicerCacheHideItemsWithNoData/></x:ext></extLst>")
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "{XML_HEADER}<slicerCacheDefinition xmlns=\"{NS_X14}\" xmlns:mc=\"{NS_MC}\" mc:Ignorable=\"x\" xmlns:x=\"{}\" name=\"{}\" sourceName=\"{}\"><pivotTables>{tables}</pivotTables><data><tabular pivotCacheId=\"{id}\"{a}><items count=\"{}\">{list}</items></tabular></data>{ext}</slicerCacheDefinition>",
+        nitro_xml_opc::xml::ns::X,
+        escape_attr(&s.cache),
+        escape_attr(&link.field),
+        items.len(),
     ))
 }
 
@@ -238,6 +318,9 @@ pub(super) fn gather(package: &mut Package<'_>, host: &XlsxHost) -> Result<Sourc
     Ok(out)
 }
 
+/// For each PivotTable a save writes again (its sheet's id, its name): the number of its data ([`super::pivot_parts`]).
+pub(super) type PivotIds = HashMap<(u32, String), u32>;
+
 #[derive(Default)]
 pub(super) struct Plan {
     /// By sheet index: the extensions that list its slicer parts, in place of the ones it came with.
@@ -267,6 +350,7 @@ pub(super) fn plan(
     chart_plans: &mut HashMap<usize, SheetPlanCharts>,
     table_plans: &mut HashMap<usize, TablePlan>,
     own: &mut HashMap<usize, (String, RelSet)>,
+    pivots: &PivotIds,
 ) -> Result<Plan, String> {
     let mut plan = Plan::default();
     if host.slicers.is_empty() {
@@ -370,20 +454,26 @@ pub(super) fn plan(
         }
     }
     for s in used.values() {
+        // A PivotTable written again numbers its values anew.
+        let renumbered = s
+            .pivot()
+            .is_some_and(|l| l.tables.iter().any(|t| pivots.contains_key(t)));
         let same = |o: &&Slicer| {
             (o.descending, o.cross_filter, o.custom_list_sort, &o.source)
                 == (s.descending, s.cross_filter, s.custom_list_sort, &s.source)
         };
         let before = host.slicers.opened().iter().find(|o| o.cache == s.cache);
         match (&s.cache_part, before) {
-            (Some(_), Some(o)) if same(&o) => {}
-            (Some(part), _) => plan
-                .writes
-                .push((part.clone(), cache_xml(host, s)?, CT_CACHE)),
+            (Some(_), Some(o)) if same(&o) && !renumbered => {}
+            (Some(part), _) => {
+                plan.writes
+                    .push((part.clone(), cache_xml(host, s, pivots)?, CT_CACHE))
+            }
             (None, _) => {
                 let part = unique_part(taken, "xl/slicerCaches", "slicerCache");
                 let rid = book_rels.add(REL_SLICER_CACHE, relative_target(book_part, &part), false);
-                plan.writes.push((part, cache_xml(host, s)?, CT_CACHE));
+                plan.writes
+                    .push((part, cache_xml(host, s, pivots)?, CT_CACHE));
                 plan.add.push((!s.is_pivot(), rid, s.cache.clone()));
             }
         }

@@ -160,7 +160,8 @@ fn needs(id: &str, args: &Value) -> Needs {
         "applyColumnFilter" | "clearAutoFilter" | "filterByCellValue" | "reapplyAutoFilter"
         | "applyTableFilter" => Needs::Flag("autoFilter"),
         "setHyperlink" | "removeHyperlink" => Needs::FlagAndOpenCells("insertHyperlinks"),
-        "setNote" | "deleteNote" | "showNote" | "insertChart" | "setChartBox" | "nudgeChart"
+        "setNote" | "deleteNote" | "showNote" | "addComment" | "replyToComment" | "editComment"
+        | "resolveComment" | "deleteComment" | "insertChart" | "setChartBox" | "nudgeChart"
         | "deleteChart" | "setChartType" | "setChartLook" | "setChartRange" | "setChartTitle" => {
             Needs::Flag("objects")
         }

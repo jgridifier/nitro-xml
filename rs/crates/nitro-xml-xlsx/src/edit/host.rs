@@ -2725,6 +2725,35 @@ fn note_to_snap(n: &crate::notes::Note) -> Value {
         "xml": n.xml,
         "visible": n.visible,
         "shapeAt": n.shape_at.map(|(r, c)| json!([r, c])),
+        "thread": n.thread.as_ref().map(|t| json!({
+            "done": t.done,
+            "messages": t.messages.iter().map(|m| json!({
+                "id": m.id, "person": m.person, "author": m.author, "when": m.when, "text": m.text, "xml": m.xml,
+            })).collect::<Vec<_>>(),
+        })),
+    })
+}
+
+fn thread_from_snap(v: &Value) -> Result<crate::threads::Thread, String> {
+    object(v, "thread")?;
+    Ok(crate::threads::Thread {
+        done: req_bool(v, "done")?,
+        messages: req_array(v, "messages")?
+            .iter()
+            .map(|m| {
+                Ok(crate::threads::ThreadMessage {
+                    id: req_str(m, "id")?,
+                    person: req_str(m, "person")?,
+                    author: req_str(m, "author")?,
+                    when: req_str(m, "when")?,
+                    text: req_str(m, "text")?,
+                    xml: match req(m, "xml")? {
+                        Value::Null => None,
+                        _ => Some(req_str(m, "xml")?),
+                    },
+                })
+            })
+            .collect::<Result<_, String>>()?,
     })
 }
 
@@ -2749,6 +2778,10 @@ fn note_from_snap(v: &Value) -> Result<crate::notes::Note, String> {
         xml: req_str(v, "xml")?,
         visible: req_bool(v, "visible")?,
         shape_at,
+        thread: match req(v, "thread")? {
+            Value::Null => None,
+            t => Some(thread_from_snap(t)?),
+        },
     })
 }
 

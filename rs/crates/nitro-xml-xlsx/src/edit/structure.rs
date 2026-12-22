@@ -290,6 +290,18 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     let sparklines = !copy.sparkline_groups.is_empty();
     copy.tables = super::tables::duplicate_tables(host, &copy.tables);
     copy.pivot_tables = super::pivots::duplicate(host, &copy.pivot_tables);
+    // The copy has no drawing to take a note's shape from, and a conversation there is one of its own.
+    for note in &mut copy.notes {
+        note.shape_at = None;
+        if let Some(thread) = &note.thread {
+            let seed = format!("sheet|{}", copy.sheet_id);
+            *note = crate::notes::Note::of_thread(
+                note.row,
+                note.col,
+                super::comments::copy_of(host, thread, &seed),
+            );
+        }
+    }
     copy.state = SheetState::Visible;
     // Selection and scroll belong to the original.
     copy.view = crate::sheet_props::default_sheet_view();

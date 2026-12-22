@@ -360,6 +360,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+Shift+F2"],
+        label: "New comment",
+        command: Some("review.new-comment"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+-"],
         label: "Delete cells",
         command: Some("cells.delete"),

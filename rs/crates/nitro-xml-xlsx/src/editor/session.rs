@@ -214,6 +214,7 @@ impl EditorSession {
         register_shift_cells_commands(&mut registry);
         register_move_cells_commands(&mut registry);
         register_note_commands(&mut registry);
+        crate::edit::register_comment_commands(&mut registry);
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
@@ -1358,6 +1359,8 @@ impl EditorSession {
             "setPivotTable" | "refreshPivotTables" | "removePivotTable"
         ) {
             crate::edit::pivots::op_scope(&self.session.host, id, &args)?
+        } else if crate::edit::comments::COMMANDS.contains(&id) {
+            crate::edit::comments::op_scope(&self.session.host, id, &args)?
         } else if id == "flashFill" {
             crate::edit::flash_fill::op_scope(&self.session.host, &args)?
         } else if id == "setCellBlock"
@@ -1806,6 +1809,11 @@ fn changes_no_values(id: &str, args: &Value) -> bool {
         | "setDataValidation"
         | "clearDataValidation"
         | "setNote"
+        | "addComment"
+        | "replyToComment"
+        | "editComment"
+        | "resolveComment"
+        | "deleteComment"
         | "deleteNote"
         | "showNote"
         | "showAllNotes"

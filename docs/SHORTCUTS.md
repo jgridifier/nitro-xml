@@ -108,6 +108,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+T, Mod+L | insert.table | Create a table |
 | pptx | Mod+Alt+M | review.comment-new | New Comment |
 | docx | Mod+Alt+M | review.new-comment | New comment |
+| xlsx | Mod+Shift+F2 | review.new-comment | New comment |
 | xlsx | Shift+F2 | review.new-note | New note |
 | xlsx | Mod+PageDown | sheet.next | Next sheet |
 | xlsx | Mod+PageUp | sheet.previous | Previous sheet |

@@ -2015,6 +2015,148 @@
       }
     },
     {
+      "name": "add_comment",
+      "format": "xlsx",
+      "command": "addComment",
+      "description": "Add a comment to a cell that has neither a comment nor a note. `getComments()` lists the workbook's comments with their ids.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "author": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "reply_to_comment",
+      "format": "xlsx",
+      "command": "replyToComment",
+      "description": "Reply to a cell's comment. A reply reopens a resolved one.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "parentId",
+          "text"
+        ],
+        "properties": {
+          "parentId": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "author": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "edit_comment",
+      "format": "xlsx",
+      "command": "editComment",
+      "description": "Replace the text of a comment or reply.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "resolve_comment",
+      "format": "xlsx",
+      "command": "resolveComment",
+      "description": "Mark a comment resolved (or reopen it with resolved: false).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          },
+          "resolved": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_comment",
+      "format": "xlsx",
+      "command": "deleteComment",
+      "description": "Delete a comment with its replies, or one reply.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          }
+        }
+      }
+    },
+    {
       "name": "set_paragraph_text",
       "format": "docx",
       "command": "setParagraphText",

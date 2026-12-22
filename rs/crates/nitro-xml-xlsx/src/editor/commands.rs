@@ -328,8 +328,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "formulas.evaluate"
         | "formulas.calculate-now"
         | "edit.repeat" => return MappedCommand::Unmapped,
-        // Insert / Edit Note open the loader's note box, whose commit sends `setNote`.
-        "review.new-note" | "review.edit-note" => return MappedCommand::Unmapped,
+        // Insert / Edit Note open the loader's note box, whose commit sends `setNote`; New Comment its pane (`addComment`).
+        "review.new-note" | "review.edit-note" | "review.new-comment" => return MappedCommand::Unmapped,
         "review.delete-note" => {
             return op(
                 "deleteNote",

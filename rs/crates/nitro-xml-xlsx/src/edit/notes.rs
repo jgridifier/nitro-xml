@@ -3,8 +3,9 @@
 //! notes of the cells it copies. Every command is one undo step (the snapshot of a `notes` part scope carries the
 //! sheet's notes). The notes are written from the model at save, see `write::notes`.
 //!
-//! A threaded comment's shadow note belongs to Excel's conversation part, which this editor does not write: it is
-//! never edited, deleted, shown or hidden, and a paste that would copy or replace it is refused with a code.
+//! A threaded comment's shadow note is written from its conversation (`super::comments`), so the note commands never edit,
+//! show or hide it. Deleting it deletes the comment, and a paste copies the conversation under ids of its own. A shadow
+//! note whose conversation the file does not hold is refused with a code.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::Value;
@@ -28,7 +29,17 @@ fn threaded(at: &Note) -> EditError {
     refuse(
         "note_threaded",
         format!(
-            "{} has a threaded comment, which this editor cannot change yet.",
+            "{} has a comment, not a note. Change it in the Comments pane.",
+            crate::address::format_address(&at.address())
+        ),
+    )
+}
+
+fn orphan(at: &Note) -> EditError {
+    refuse(
+        "note_threaded",
+        format!(
+            "{} has a threaded comment whose conversation is missing from the file, so it cannot be changed.",
             crate::address::format_address(&at.address())
         ),
     )
@@ -117,8 +128,8 @@ pub fn delete_notes(h: &mut XlsxHost, sheet: u32, range: &CellRange) -> Result<(
             && (range.start.col..=range.end.col).contains(&n.col)
     };
     let notes = sheet_notes(h, sheet)?;
-    if let Some(n) = notes.iter().find(|n| inside(n) && n.is_threaded()) {
-        return Err(threaded(n));
+    if let Some(n) = notes.iter().find(|n| inside(n) && n.is_orphan_shadow()) {
+        return Err(orphan(n));
     }
     let before = notes.len();
     notes.retain(|n| !inside(n));
@@ -190,17 +201,17 @@ pub fn plan_paste(
     let hit = src
         .notes
         .iter()
-        .find(|n| n.is_threaded() && in_block(n, from_row, from_col))
+        .find(|n| n.is_orphan_shadow() && in_block(n, from_row, from_col))
         .or_else(|| {
             dest.notes
                 .iter()
-                .find(|n| n.is_threaded() && in_block(n, row, col))
+                .find(|n| n.is_orphan_shadow() && in_block(n, row, col))
         });
     if let Some(n) = hit {
         return Err(refuse(
             "paste_note_threaded",
             format!(
-                "You can't paste here: {} has a threaded comment, and this editor cannot copy or replace those yet.",
+                "You can't paste here: {} has a threaded comment whose conversation is missing from the file.",
                 crate::address::format_address(&n.address())
             ),
         ));
@@ -214,6 +225,14 @@ pub fn plan_paste(
             copy.row = row + (n.row - from_row);
             copy.col = col + (n.col - from_col);
             copy.shape_at = None;
+            if let Some(thread) = &n.thread {
+                let seed = format!("copy|{to_sheet}|{}|{}", copy.row, copy.col);
+                return Note::of_thread(
+                    copy.row,
+                    copy.col,
+                    super::comments::copy_of(h, thread, &seed),
+                );
+            }
             copy
         })
         .collect())

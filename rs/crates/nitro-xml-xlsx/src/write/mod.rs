@@ -360,6 +360,8 @@ pub fn save_xlsx_with_options(
     let notes_plan = notes::plan(
         host,
         note_sources,
+        &book_part,
+        &mut rels,
         &sheet_sources,
         &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
         &reused,
@@ -667,7 +669,6 @@ pub fn save_xlsx_with_options(
     for rel in &book_rels {
         if !(is_sheet_rel(&rel.type_)
             || rel.type_ == rt::CALC_CHAIN
-            || rel.type_ == rt::PERSON
             || rel.type_ == rt::SHEET_METADATA
             || rel.type_ == rt::SHARED_STRINGS
             || rel.type_ == rt::STYLES
@@ -779,7 +780,6 @@ fn is_regenerated(type_: &str) -> bool {
         || type_ == rt::SHARED_STRINGS
         || type_ == rt::THEME
         || type_ == rt::CALC_CHAIN
-        || type_ == rt::PERSON
         || type_ == rt::SHEET_METADATA
 }
 

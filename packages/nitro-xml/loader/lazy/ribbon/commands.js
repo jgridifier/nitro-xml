@@ -1165,8 +1165,27 @@ const XLSX_DATA = [
   },
 ];
 
-/** Review > Notes: Excel's legacy comments. New and Edit open the inline editor in `xlsx-notes.js`; the others are engine commands. */
+/** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
+const COMMENT_NAV = [
+  { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
+  { i: "nextComment", l: "Next", t: "Go to the next comment", cs: 1 },
+  { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
+];
+
+/**
+ * Review > Comments and Notes. New Comment opens a draft for the active cell in the comments pane, or answers the comment
+ * it has (lazy/xlsx-comments.js). Notes are Excel's legacy comments: New and Edit open the inline editor in
+ * `xlsx-notes.js`; the others are engine commands.
+ */
 const XLSX_REVIEW = [
+  {
+    g: "Comments",
+    big: [
+      { i: "commentNew", l: "New Comment", t: "New Comment (Ctrl+Shift+F2): on the active cell", cm: "new" },
+      { i: "commentDel", l: "Delete", t: "Delete the comment of the active cell and its replies", cm: "delete" },
+      ...COMMENT_NAV,
+    ],
+  },
   {
     g: "Notes",
     big: [
@@ -1949,13 +1968,6 @@ const PPTX_PICTURE_FORMAT = [
   sizeGroup(),
 ];
 
-/** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
-const COMMENT_NAV = [
-  { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
-  { i: "nextComment", l: "Next", t: "Go to the next comment", cs: 1 },
-  { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
-];
-
 /**
  * PowerPoint Review > Comments (#1432). New Comment opens a draft in the pane (lazy/pptx-comments.js) pinned to the
  * selected shape, or to the slide; Delete removes the current thread, this slide's or the whole deck's.
@@ -2007,7 +2019,7 @@ export function tabsFor(format, unit, edit) {
       },
     ];
   }
-  if (format === "pptx" && !edit) viewOnly.Review = [{ g: "Comments", big: [...COMMENT_NAV] }];
+  if (format !== "docx" && !edit) viewOnly.Review = [{ g: "Comments", big: [...COMMENT_NAV] }];
   const tabs =
     format === "xlsx" && edit
       ? {

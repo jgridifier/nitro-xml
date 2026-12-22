@@ -705,6 +705,24 @@ own menu instead sets `contextmenu="browser"` on the element (React and the othe
 `contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
 are left to the browser. Removing the attribute brings them back; it is read at each right-click.
 
+### Excel comments and notes
+
+Review > New Comment (Ctrl+Shift+F2) opens the Comments pane beside the grid with a draft for the active cell:
+a comment holds a conversation, with replies, an author and a time per message, and Resolve. They are Excel's
+own threaded comments, so people who open the file in Excel can answer them. Notes (Shift+F2) are the older
+yellow boxes with one text. A comment or note moves, sorts, copies and is deleted with its cell.
+
+```js
+el.reviewAuthor = "Ann Lee";
+const c = await el.addComment({ cell: "D7", text: "Does this include Q4?" });
+await el.replyComment(c.id, "Yes, from the December close.");
+await el.resolveComment(c.id);
+const { comments } = await el.getComments(); // every sheet; works in a read-only viewer too
+```
+
+`nitro-comment-change` tells the host of each change, and `applyEdit` takes the same as commands
+(`XlsxAddCommentEdit` and the ones beside it).
+
 ### Excel PivotTables
 
 Insert > PivotTable makes a report from the list around the active cell, on a new sheet or at a cell you

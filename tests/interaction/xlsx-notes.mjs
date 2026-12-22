@@ -325,19 +325,20 @@ const CHECKS = [
 		},
 	},
 	{
-		id: 'xlsx.notes-a-moved-excel-note-keeps-its-text-and-a-threaded-one-is-refused',
-		// Catches: a threaded comment (Excel's own conversation) moved or dropped by a cut instead of refused with its
-		// code, and the cut Excel note arriving without its text.
+		id: 'xlsx.notes-a-moved-comment-takes-its-conversation-along',
+		// Catches: a threaded comment dropped or left behind by a cut, or arriving without what was said and by whom.
 		fn: async (page) => {
 			await click(page, 'A3');
 			await page.keyboard.press('Control+x');
 			await step('cut outline shows', pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-sel-cut'), null, (v) => v === true, { timeout: TIMEOUT, label: 'cut outline shown' }));
 			await click(page, OTHER);
 			await page.keyboard.press('Control+v');
-			await step('refusal is reported', pollUntil(page, () => window.__errors.map((e) => e.code), null, (codes) => codes.includes('move_cells_note_threaded'), { timeout: TIMEOUT, label: 'the host got move_cells_note_threaded' }));
-			if (await hasMark(page, OTHER)) return 'the threaded comment moved despite the refusal';
-			if (!(await hasMark(page, 'A3'))) return 'A3 lost its threaded comment';
-			return null;
+			await step('the comment arrives', waitMark(page, OTHER, true));
+			await step('the comment leaves', waitMark(page, 'A3', false));
+			await click(page, 'D3');
+			await hover(page, OTHER);
+			await step('the conversation shows', waitTip(page, (t) => t.includes('Fixture Person: Threaded root') && t.includes('Fixture Person: A reply'), 'the hover box shows the conversation'));
+			return noErrors(page);
 		},
 	},
 	{

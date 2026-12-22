@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "refreshPivotTables", "removePivotTable", "protectSheet"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "refreshPivotTables", "removePivotTable", "protectSheet", "addComment", "replyToComment", "editComment", "resolveComment", "deleteComment"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -61,6 +61,10 @@ const DESC = {
   rejectRevision: "Reject one tracked change by its revision id.",
   acceptAllRevisions: "Accept every tracked change in the document.",
   rejectAllRevisions: "Reject every tracked change in the document.",
+  "xlsx:addComment": "Add a comment to a cell that has neither a comment nor a note. `getComments()` lists the workbook's comments with their ids.",
+  "xlsx:replyToComment": "Reply to a cell's comment. A reply reopens a resolved one.",
+  "xlsx:editComment": "Replace the text of a comment or reply.",
+  "xlsx:deleteComment": "Delete a comment with its replies, or one reply.",
   addComment: "Add a comment anchored on a paragraph (or one of its runs).",
   replyToComment: "Reply to an existing comment.",
   resolveComment: "Mark a comment resolved (or reopen it with resolved: false).",
@@ -101,8 +105,14 @@ const DESC = {
 
 const KIND = { type: "string", enum: ["column", "column-stacked", "column-percent", "bar", "bar-stacked", "bar-percent", "line", "line-markers", "line-stacked", "area", "area-stacked", "area-percent", "pie", "doughnut", "scatter", "scatter-lines", "combo", "combo-secondary"] };
 const CHART_ID = { type: "integer", minimum: 1, description: "Chart id, as get_content lists it under the sheet's `charts`." };
-// Chart commands are applyEdit-only (no corpus op yet), so their arguments live here.
+// Chart and Excel comment commands are applyEdit-only (no corpus op yet), so their arguments live here.
+const COMMENT_ID = { type: "string", description: "Id of a comment or reply, as getComments() gives it." };
 const EXTRA = {
+  "xlsx:addComment": { required: ["sheet", "row", "col", "text"], properties: { sheet: { type: "integer", minimum: 0 }, row: { type: "integer", minimum: 0 }, col: { type: "integer", minimum: 0 }, text: { type: "string", minLength: 1 }, author: { type: "string" } } },
+  "xlsx:replyToComment": { required: ["parentId", "text"], properties: { parentId: COMMENT_ID, text: { type: "string", minLength: 1 }, author: { type: "string" } } },
+  "xlsx:editComment": { required: ["id", "text"], properties: { id: COMMENT_ID, text: { type: "string", minLength: 1 } } },
+  "xlsx:resolveComment": { required: ["id"], properties: { id: COMMENT_ID, resolved: { type: "boolean" } } },
+  "xlsx:deleteComment": { required: ["id"], properties: { id: COMMENT_ID } },
   insertChart: { required: ["sheet", "range", "kind"], properties: { sheet: { type: "integer", minimum: 0 }, range: { type: "string" }, kind: KIND } },
   setChartType: { required: ["id", "kind"], properties: { id: CHART_ID, kind: KIND } },
   setChartLook: {
@@ -206,7 +216,9 @@ const STYLE_PATCH = {
   },
 };
 
-function opSchema(command) {
+function opSchema(format, command) {
+  const own = EXTRA[`${format}:${command}`];
+  if (own) return structuredClone(own);
   if (EXTRA[command]) return structuredClone(EXTRA[command]);
   if (command === "applyStyle") {
     const branch = schema.$defs.op.allOf.find((b) => b.if.properties.op.const === "applyStyle");
@@ -266,12 +278,12 @@ function withAddresses(format, s) {
 }
 
 function tool(format, command) {
-  const s = withAddresses(format, inlineRefs(opSchema(command)));
+  const s = withAddresses(format, inlineRefs(opSchema(format, command)));
   return {
     name: snake(command),
     format,
     command,
-    description: DESC[command],
+    description: DESC[`${format}:${command}`] || DESC[command],
     inputSchema: { type: "object", ...s },
   };
 }

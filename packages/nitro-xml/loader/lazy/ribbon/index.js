@@ -170,6 +170,7 @@ ${
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
   ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="sel-pane anim-pane" aria-label="Animation Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
   ${o.format === "xlsx" && full && edit ? `<aside class="sel-pane pv-pane" aria-label="PivotTable Fields" data-testid="pivot-pane" hidden></aside>` : ""}
+  ${o.format === "xlsx" && full ? `<aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -441,6 +442,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let page = { at: 0, n: 0 };
   // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
   let pcmSync = null;
+  // Excel's comments pane, told of every sync the same way.
+  let xcmSync = null;
   // PowerPoint's Selection Pane (lazy/pptx-selection-pane.js), once opened.
   let selPane = null;
   // PowerPoint's Animation Pane (lazy/pptx-animation-pane.js), once opened.
@@ -529,6 +532,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
     if (pcmSync) pcmSync(at);
+    if (xcmSync) xcmSync();
     if (selPane) selPane.sync();
     if (animPane) animPane.sync();
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
@@ -1126,20 +1130,29 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     sync();
   }
-  // ---- comments (lazy/docx-comments.js; PowerPoint: lazy/pptx-comments.js) ----
+  // ---- comments (lazy/docx-comments.js; PowerPoint and Excel: comments-pane.js over pptx-comments.js or xlsx-comments.js) ----
   let comments = null;
   const fail = (e) => o.el._emitError && o.el._emitError(e);
   // A closed dialog hands the keyboard back to the document, as Office does: the next Delete or arrow key acts on the
   // selection, not on the ribbon button that opened it.
   const docFocus = { focus: () => (o.el._v || o.el).focus({ preventScroll: true }) };
   const pptxCm = o.format === "pptx";
+  const xlsxCm = o.format === "xlsx";
   async function commentsModule() {
-    if (pptxCm) {
-      const m = await import("../pptx-comments.js");
+    if (pptxCm || xlsxCm) {
+      const [m, p] = await Promise.all([pptxCm ? import("../pptx-comments.js") : import("../xlsx-comments.js"), import("../comments-pane.js")]);
       const cp = $(".cm-pane");
       if (!comments && cp) {
-        comments = m.mountPane({ pane: cp, marks: $(".cm-marks"), el: o.el, edit, root, send: act, slide: () => Math.max(0, page.at) });
-        o.el._pcmDraft = () => comments.draft();
+        comments = p.mountPane({
+          pane: cp,
+          marks: $(".cm-marks"),
+          el: o.el,
+          edit,
+          root,
+          src: m.paneSource(o.el, act),
+          slide: () => (pptxCm ? Math.max(0, page.at) : (o.el._d?._position?.sheet ?? Math.max(0, page.at))),
+        });
+        o.el[pptxCm ? "_pcmDraft" : "_xcmDraft"] = () => comments.draft();
       }
       return m;
     }
@@ -1152,6 +1165,19 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   if (o.format === "docx" && full) o.el._cmMount = () => commentsModule();
   // PowerPoint: Ctrl+Alt+M (and a bare `review.comment-new`) opens the draft through the element (pptx-comments.js).
   if (pptxCm && full && edit) o.el._pcmDraft = async () => (await commentsModule(), comments.draft());
+  // Excel: Ctrl+Shift+F2 (and a bare `review.new-comment`) the same way (xlsx-comments.js). While its pane shows, it
+  // follows the sheet, the active cell and every edit, undo included.
+  if (xlsxCm && full && edit) o.el._xcmDraft = async () => (await commentsModule(), comments.draft());
+  if (xlsxCm && full) {
+    let due = 0;
+    xcmSync = () => {
+      if (due || !comments || $(".cm-pane").hidden) return;
+      due = setTimeout(() => {
+        due = 0;
+        void comments.refresh().catch(fail);
+      }, 120);
+    };
+  }
   async function toggleCommentsPane() {
     const cp = $(".cm-pane");
     if (!cp) return;
@@ -1199,7 +1225,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function stepComments(delta) {
     try {
       const m = await commentsModule();
-      if (pptxCm) return void (await comments.step(delta));
+      if (pptxCm || xlsxCm) return void (await comments.step(delta));
       await m.stepComment(o.el, delta);
     } catch (e) {
       fail(e);
@@ -1208,7 +1234,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function commentCommand(what) {
     try {
       const m = await commentsModule();
-      if (pptxCm && what === "new") return await comments.draft();
+      if ((pptxCm || xlsxCm) && what === "new") return await comments.draft();
+      // Delete is about the comment of the active cell, whether or not the pane was ever open.
+      if (xlsxCm) await comments.refresh();
       if (what === "new") return await m.newComment(o.el);
       const id = comments.active;
       if (!id) throw Object.assign(new Error("select a comment first"), { name: "NitroError", code: "comment_not_found" });

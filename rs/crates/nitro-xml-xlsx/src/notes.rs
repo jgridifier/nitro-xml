@@ -34,6 +34,8 @@ pub struct Note {
     pub visible: bool,
     /// Where this note's shape stood in the sheet's VML drawing as read; `None` for a note made this session.
     pub shape_at: Option<(u32, u32)>,
+    /// The conversation of a threaded comment, whose shadow this note then is (see [`crate::threads`]).
+    pub thread: Option<crate::threads::Thread>,
 }
 
 impl Note {
@@ -44,9 +46,27 @@ impl Note {
         }
     }
 
-    /// The shadow note of a threaded comment: Excel owns its text, so it is shown but never edited here.
+    /// The shadow note of a threaded comment: its text is written from the conversation, never edited as a note.
     pub fn is_threaded(&self) -> bool {
         self.author.starts_with(THREADED_AUTHOR_PREFIX)
+    }
+
+    /// A shadow note whose conversation the file does not hold: it is shown, and nothing here changes it.
+    pub fn is_orphan_shadow(&self) -> bool {
+        self.is_threaded() && self.thread.is_none()
+    }
+
+    /// The shadow note of a conversation on a cell.
+    pub fn of_thread(row: u32, col: u32, thread: crate::threads::Thread) -> Self {
+        Self {
+            row,
+            col,
+            author: format!("{THREADED_AUTHOR_PREFIX}{}", thread.id()),
+            xml: thread.shadow_xml(),
+            visible: false,
+            shape_at: None,
+            thread: Some(thread),
+        }
     }
 
     /// A note made this session: the author's name in bold on the first line, as Excel types it, then the text.
@@ -58,6 +78,7 @@ impl Note {
             xml: comment_xml(author, text)?,
             visible: false,
             shape_at: None,
+            thread: None,
         })
     }
 
@@ -117,6 +138,9 @@ impl Note {
     /// What the note box shows below the author. A threaded comment's shadow note carries Excel's notice for older
     /// versions before the conversation; only the conversation is shown.
     pub fn display_text(&self) -> String {
+        if let Some(thread) = &self.thread {
+            return thread.display_text();
+        }
         // Excel writes line breaks as CRLF; a text box holds LF.
         let text = self.text().replace("\r\n", "\n").replace('\r', "\n");
         if !self.is_threaded() {
@@ -133,7 +157,7 @@ impl Note {
     }
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -147,7 +171,7 @@ fn escape(s: &str) -> String {
     out
 }
 
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();
     }
@@ -184,7 +208,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// A control character XML 1.0 cannot hold is refused, never dropped.
-fn check_text(text: &str) -> Result<(), String> {
+pub(crate) fn check_text(text: &str) -> Result<(), String> {
     match text
         .chars()
         .find(|c| (*c as u32) < 0x20 && !matches!(c, '\n' | '\t' | '\r'))
@@ -230,7 +254,7 @@ fn comment_xml(author: &str, text: &str) -> Result<String, String> {
 }
 
 /// `(name, raw value)` of each attribute of a start tag.
-fn tag_attrs(tag: &str) -> Vec<(&str, &str)> {
+pub(crate) fn tag_attrs(tag: &str) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
     let Some(sp) = tag.find(|c: char| c.is_whitespace()) else {
         return out;
@@ -253,7 +277,7 @@ fn tag_attrs(tag: &str) -> Vec<(&str, &str)> {
     out
 }
 
-fn attr<'a>(attrs: &[(&'a str, &'a str)], name: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(attrs: &[(&'a str, &'a str)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
 }
 
@@ -676,11 +700,13 @@ pub struct SheetNotes {
     pub vml: Option<String>,
     /// The comments part's text.
     pub comments: Option<String>,
+    /// The sheet's conversations part and its text, read when a note is the shadow of one.
+    pub threaded: Option<(String, String)>,
 }
 
 /// A part whose elements carry a namespace prefix (`<x:comment>`) is written back under the default namespace, so
 /// the prefix of its root is dropped from the chunk.
-fn strip_prefix_of_root(xml: &str, chunk: String) -> String {
+pub(crate) fn strip_prefix_of_root(xml: &str, chunk: String) -> String {
     let root = xml
         .match_indices('<')
         .map(|(at, _)| &xml[at + 1..])
@@ -758,6 +784,7 @@ pub fn read_sheet_notes(pkg: &mut Package, worksheet_part: &str) -> SheetNotes {
         vml_part: None,
         vml: None,
         comments: None,
+        threaded: None,
     };
     out.comments_part = pkg
         .target_of_type(worksheet_part, relationship_types::COMMENTS)
@@ -779,7 +806,34 @@ pub fn read_sheet_notes(pkg: &mut Package, worksheet_part: &str) -> SheetNotes {
     };
     out.notes = read_notes_outlined(&part, xml, out.vml.as_deref());
     out.comments = Some(xml.to_owned());
+    if out.notes.iter().any(Note::is_threaded) {
+        read_threads_outlined(pkg, worksheet_part, &mut out);
+    }
     out
+}
+
+#[inline(never)]
+fn read_threads_outlined(pkg: &mut Package, worksheet_part: &str, out: &mut SheetNotes) {
+    let Some(part) = pkg
+        .target_of_type(worksheet_part, relationship_types::THREADED_COMMENT)
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let Some(text) =
+        nitro_xml_opc::opc::repair::ok_or_note(&part, pkg.text(&part)).map(str::to_owned)
+    else {
+        return;
+    };
+    let persons = crate::threads::persons_part(pkg)
+        .map(|(_, xml)| crate::threads::read_persons(&xml))
+        .unwrap_or_default();
+    crate::threads::attach(
+        &mut out.notes,
+        crate::threads::read_threads(&text, &persons),
+    );
+    out.threaded = Some((part, text));
 }
 
 #[inline(never)]
@@ -796,6 +850,7 @@ fn read_notes_outlined(part: &str, xml: &str, vml: Option<&str>) -> Vec<Note> {
                 xml: raw,
                 visible: shape.is_some_and(|s| s.visible),
                 shape_at: shape.map(|s| (s.row, s.col)),
+                thread: None,
             }
         })
         .collect()

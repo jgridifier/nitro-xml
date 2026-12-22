@@ -479,3 +479,52 @@ fn trace_arrows_go_a_level_further_and_leave_with_their_formula() {
         (Some(""), Some("#DIV/0!"), Some(true))
     );
 }
+
+#[test]
+fn comments_are_listed_without_an_edit_session_and_follow_every_edit() {
+    // Catches: a read-only viewer that opens an edit session to list comments, a new comment without a date, and a list or
+    // a cell's box that still shows the conversation as it was before an edit, a reply or an undo.
+    let bytes =
+        include_bytes!("../../../../fixtures/upstream/xlsx/2ad922a2a025_excel-features.xlsx");
+    let mut h = Handle::new(bytes.to_vec());
+    h.open_document("c.xlsx").expect("open");
+    let list = |h: &mut Handle| -> Value {
+        serde_json::from_str(&h.shell_action("xlsx-comments", "").expect("list")).expect("json")
+    };
+    let first = list(&mut h);
+    assert_eq!(first["comments"][0]["cell"], "A3");
+    assert_eq!(
+        first["comments"][0]["replies"][0]["author"],
+        "Fixture Person"
+    );
+    assert!(
+        h.xlsx.as_ref().expect("xlsx").edit.is_none(),
+        "reading opened an edit session"
+    );
+
+    h.load_editor_chrome();
+    h.set_read_only(false);
+    h.apply_edit(
+        r#"{"command":"addComment","sheet":0,"row":4,"col":1,"text":"New one","author":"Ann"}"#,
+    )
+    .expect("add");
+    let now = list(&mut h);
+    let made = &now["comments"][1];
+    assert_eq!(
+        (&made["cell"], &made["author"]),
+        (&"B5".into(), &"Ann".into())
+    );
+    assert!(made["created"].as_str().expect("date").ends_with('Z'));
+    let id = made["id"].as_str().expect("id").to_owned();
+    h.apply_edit(&format!(
+        r#"{{"command":"replyToComment","parentId":"{id}","text":"Answered","author":"Bo"}}"#
+    ))
+    .expect("reply");
+    let boxes = h.shell_action("xlsx-notes", "").expect("notes");
+    assert!(boxes.contains("Ann: New one\\nBo: Answered"), "{boxes}");
+    h.apply_edit(r#"{"command":"edit.undo"}"#).expect("undo");
+    assert_eq!(
+        list(&mut h)["comments"][1]["replies"],
+        Value::Array(Vec::new())
+    );
+}

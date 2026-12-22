@@ -230,6 +230,14 @@ export type XlsxProtectionAllowance = "formatCells" | "formatColumns" | "formatR
  * `{ password, salt: [16 random bytes] }`. A plain password is never part of an edit.
  */
 export interface XlsxProtectSheetEdit { command: "protectSheet"; sheet: number; protect?: boolean; allow?: Partial<Record<XlsxProtectionAllowance, boolean>>; hash?: string | { algorithmName: string; hashValue: string; saltValue: string; spinCount: number } }
+/** New Comment on a cell that has neither a comment nor a note. `created` is ISO 8601 (default: now). */
+export interface XlsxAddCommentEdit { command: "addComment"; sheet: number; row: number; col: number; text: string; author?: string; created?: string }
+/** `parentId`: the comment (or any reply of it) to answer. A reply reopens a resolved comment. */
+export interface XlsxReplyCommentEdit { command: "replyToComment"; parentId: string; text: string; author?: string; created?: string }
+export interface XlsxEditCommentEdit { command: "editComment"; id: string; text: string }
+export interface XlsxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
+/** A comment goes with its replies; a reply goes alone. */
+export interface XlsxDeleteCommentEdit { command: "deleteComment"; id: string }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
@@ -237,7 +245,8 @@ export type XlsxEditCommand =
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
   | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
-  | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit;
+  | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
+  | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;
 
 /**
  * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
@@ -1433,9 +1442,30 @@ export function defineNitroXlsx(): void;
 export class NitroXlsxElement extends ShellViewerElement {
   /**
    * The author a new note (Review > New Note, Shift+F2) is written as: the note starts with this name and a colon,
-   * as in Excel. Unset or empty, it is "Author". Read when the note is created; a plain property.
+   * as in Excel. Comments and replies are written as this author too. Unset or empty, it is "Author". Read when the
+   * note or comment is created; a plain property.
    */
   reviewAuthor?: string;
+  /**
+   * Every threaded comment of the workbook, in sheet order, then row by row, including unsaved edits. Works read-only,
+   * without loading any sheet. Notes (Excel's older, unthreaded kind) are not among them. Rejects with `no_document`,
+   * `open_failed`.
+   */
+  getComments(): Promise<NitroCellComments>;
+  /**
+   * Add a comment as `reviewAuthor` on `cell` (A1 style) of `sheet` (index); by default the active cell of the active
+   * sheet. One undo step. Rejects with a `NitroError`: `comment_exists`, `comment_note_here` (the cell has a note),
+   * `bad_argument`, `read_only`. Emits `nitro-comment-change` (`add`).
+   */
+  addComment(opts: { text: string; sheet?: number; cell?: string }): Promise<NitroCellComment | null>;
+  /** Reply to the comment `id` as `reviewAuthor`; reopens a resolved one. Emits `reply`. */
+  replyComment(id: string, text: string): Promise<NitroCellCommentReply | null>;
+  /** Replace the text of a comment or reply (its @mentions go). Emits `edit`. */
+  editComment(id: string, text: string): Promise<NitroCellComment | NitroCellCommentReply | null>;
+  /** Resolve the comment `id`, or reopen it with `done: false`. Emits `resolve` or `reopen`. */
+  resolveComment(id: string, done?: boolean): Promise<NitroCellComment | null>;
+  /** Delete a comment with its replies, or one reply. Emits `delete`. */
+  deleteComment(id: string): Promise<void>;
   /** Sheet list with used ranges; `offset` / `limit` do not apply to workbooks. */
   getContent(): Promise<NitroXlsxContent>;
   /**
@@ -1552,6 +1582,20 @@ export class NitroPptxElement extends ShellViewerElement {
   /** Delete a reply, or a thread with its replies. Emits `delete`. */
   deleteComment(id: string): Promise<void>;
 }
+/** A reply in an Excel comment. `created` is ISO 8601 (may be empty). */
+export type NitroCellCommentReply = { id: string; author: string; created: string; text: string };
+/** An Excel comment: `sheet`, `row` and `col` are zero-based, `cell` is the same place as `B7`. */
+export type NitroCellComment = NitroCellCommentReply & {
+  sheet: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  cell: string;
+  resolved: boolean;
+  replies: NitroCellCommentReply[];
+};
+/** `<nitro-xlsx>.getComments()` result. */
+export type NitroCellComments = { schema: 1; comments: NitroCellComment[] };
 /** A reply in a PowerPoint comment thread. `created` is ISO 8601 (may be empty in old files). */
 export type NitroSlideCommentReply = { id: string; author: string; initials: string; created: string; text: string };
 /** A PowerPoint comment thread: `slide` is zero-based; `pos` is its marker in EMU from the slide's top left, `null` for the whole slide. */

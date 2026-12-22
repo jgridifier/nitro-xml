@@ -152,8 +152,12 @@ async function comments(d: NitroDocxElement, x: NitroXlsxElement): Promise<void>
   });
   // @ts-expect-error range and selection are exclusive
   void d.addComment({ text: "hi", selection: true, range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 0, offset: 1 } } });
-  // @ts-expect-error comments exist on <nitro-docx> only
-  void x.getComments();
+  const cell = await x.addComment({ cell: "D7", text: "hi" });
+  const at: string | undefined = cell?.cell;
+  const row: number = (await x.getComments()).comments[0].row;
+  // @ts-expect-error a cell's comment has no text range
+  void x.addComment({ text: "hi", range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 0, offset: 1 } } });
+  void [at, row];
   void reply;
 }
 void comments;

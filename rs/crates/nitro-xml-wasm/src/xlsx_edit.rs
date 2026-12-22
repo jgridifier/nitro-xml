@@ -264,6 +264,21 @@ impl XlsxState {
         Ok(serde_json::json!({ "sheet": sheet, "notes": notes }))
     }
 
+    /// Every threaded comment of the workbook (`xlsx-comments`), from the open edits when there are any, otherwise from
+    /// the comment parts alone: a viewer never opens an edit session for it. `at` is the active cell.
+    pub fn comments_get(&self, bytes: &[u8]) -> Result<serde_json::Value, String> {
+        let comments = match &self.edit {
+            Some(edit) => nitro_xml_xlsx::edit::comments::list_json(edit.host()),
+            None => nitro_xml_xlsx::edit::comments::read_json(bytes, &self.workbook.sheets)?,
+        };
+        let at = self.selection_target();
+        Ok(serde_json::json!({
+            "schema": 1,
+            "comments": comments,
+            "at": { "sheet": at.sheet, "row": at.row, "col": at.col },
+        }))
+    }
+
     /// What a rule spec looks like in the Manage Rules list (`host-cf-describe`), or why it is refused.
     /// Arg `{"sheet": n, "rule": {...}, "id"?: "uid.rule"}`; a read, like [`Self::cf_rules`].
     pub fn cf_describe(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
@@ -1454,9 +1469,15 @@ impl XlsxState {
     }
 
     fn apply_raw_edit_inner(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
+        let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
+        }
+        // A comment or reply is dated now unless the caller gave a time.
+        if matches!(command.as_str(), "addComment" | "replyToComment")
+            && args.get("created").is_none()
+        {
+            args["created"] = crate::docx_review::now_iso().into();
         }
         if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -1580,6 +1601,13 @@ impl XlsxState {
             // Only the sheet's notes changed: no cell is copied.
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_notes_from_edit(sheet);
+        } else if nitro_xml_xlsx::edit::comments::COMMANDS.contains(&command.as_str()) {
+            // A comment is named by its id, on whichever sheet it is.
+            for sheet in 0..self.sheets.len() {
+                if self.sheets[sheet].is_some() {
+                    self.sync_notes_from_edit(sheet as u32);
+                }
+            }
         } else if command == "setCellBlock" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;

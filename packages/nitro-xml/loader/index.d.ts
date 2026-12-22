@@ -193,13 +193,19 @@ export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: nu
 export type XlsxPivotField = string | number;
 export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
 /** A value to work out. Left out, `function` is `sum` for numbers and `count` for anything else, `name` is like "Sum of Sales" and `numberFormat` the format of the data. */
-export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; name?: string; numberFormat?: string }
+export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow"; name?: string; numberFormat?: string }
 /** What a PivotTable shows. Each list replaces the one it had; what is left out stays. A field is on one of `rows`, `columns` and `filters`. */
 export interface XlsxPivotLayout {
   rows?: XlsxPivotField[]; columns?: XlsxPivotField[]; filters?: XlsxPivotField[]; values?: (XlsxPivotField | XlsxPivotValue)[];
   /** The items not shown, by field name, as they read in the report; `[]` shows all of them again. */
   hide?: Record<string, (string | number | boolean | null)[]>;
   sort?: Record<string, "ascending" | "descending">;
+  /**
+   * Shows a column of dates by these units; `[]` shows its single dates again. The smallest unit takes the column's place and the
+   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. Refused with `pivot_cannot_group` for a
+   * column that holds anything but dates.
+   */
+  group?: Record<string, ("days" | "months" | "quarters" | "years")[]>;
   /** Fold one item of a row field, or with no `item` all of them; `collapsed: false` unfolds. */
   collapse?: { field: XlsxPivotField; item?: string | number | boolean | null; collapsed?: boolean };
   layout?: "compact" | "outline" | "tabular"; subtotals?: boolean; /** The row of totals at the end. */ grandTotalRow?: boolean; /** The column of totals at the end. */ grandTotalColumn?: boolean;

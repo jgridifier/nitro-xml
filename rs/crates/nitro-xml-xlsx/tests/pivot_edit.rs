@@ -386,6 +386,135 @@ fn catches_a_saved_pivot_table_that_is_lost_or_changed_when_opened_again() {
     assert!(shown(&again, sheet).is_empty());
 }
 
+/// Orders over two years, one of them with no date.
+fn orders(blank: bool) -> (EditorSession, u32) {
+    let mut s = EditorSession::open(FIXTURE).expect("open");
+    s.apply_raw("addSheet", json!({"name": "Orders"}))
+        .expect("sheet");
+    let sheet = sheet_named(&s, "Orders");
+    let rows = json!([
+        ["Date", "Units"],
+        ["2/14/2026", "1"],
+        ["12/31/2025", "2"],
+        ["2/1/2026", "4"],
+        ["11/3/2025", "8"],
+        ["7/9/2026", "16"],
+        [if blank { "" } else { "7/10/2026" }, "32"],
+    ]);
+    s.apply_raw(
+        "setCellBlock",
+        json!({"sheet": sheet, "row": 0, "col": 0, "rows": rows}),
+    )
+    .expect("seed");
+    (s, sheet)
+}
+
+#[test]
+fn dates_group_by_month_quarter_and_year_and_survive_the_file() {
+    // Catches: a date in the wrong month or year, months in alphabetical order, February of two years as one line, the units
+    // standing beside the date field instead of around it, more than one undo step, and a saved file whose groups are lost
+    // or can't be followed.
+    let (mut s, data) = orders(false);
+    let args =
+        json!({"rows": ["Date"], "values": ["Units"], "group": {"Date": ["months", "years"]}});
+    let sheet = made(&mut s, data, args);
+    let lines = |s: &EditorSession| -> Vec<String> {
+        let all = shown(s, sheet).into_iter().map(|r| r.join("|"));
+        all.filter(|l| !l.is_empty()).skip(1).collect()
+    };
+    let grouped = [
+        "2025|10",
+        "Nov|8",
+        "Dec|2",
+        "2026|53",
+        "Feb|5",
+        "Jul|48",
+        "Grand Total|63",
+    ];
+    assert_eq!(lines(&s), grouped);
+    let at = json!({"pivot": "PivotTable1"});
+    let info = pivot_json(s.host(), sheet, &at).expect("fields");
+    let names: Vec<&str> = (info["fields"].as_array().expect("fields").iter())
+        .map(|f| f["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["Date", "Units", "Years (Date)"]);
+    assert_eq!(
+        (&info["rows"], &info["fields"][0]["group"]),
+        (&json!([2, 0]), &json!(["months", "years"]))
+    );
+    // The filter offers the months there are.
+    let items = items_json(
+        s.host(),
+        sheet,
+        &json!({"pivot": "PivotTable1", "field": "Date"}),
+    )
+    .expect("items");
+    let texts: Vec<&str> = (items["items"].as_array().expect("items").iter())
+        .map(|i| i["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(texts, ["Feb", "Jul", "Nov", "Dec"]);
+
+    let saved = s.save(FIXTURE).expect("save");
+    check_links(&saved);
+    let all = parts(&saved);
+    let xml = |word: &str| {
+        &all.iter()
+            .find(|(n, _)| n.contains(word) && !n.contains("_rels"))
+            .expect(word)
+            .1[..]
+    };
+    let cache = xml("pivotCacheDefinition");
+    assert!(cache.contains("<fieldGroup par=\"2\" base=\"0\"><rangePr groupBy=\"months\" startDate=\"2025-11-03T00:00:00\" endDate=\"2026-07-11T00:00:00\"/><groupItems count=\"14\"><s v=\"&lt;11/3/2025\"/><s v=\"Jan\"/>"), "{cache}");
+    assert!(cache.contains("name=\"Years (Date)\" numFmtId=\"0\" databaseField=\"0\"><fieldGroup base=\"0\"><rangePr groupBy=\"years\""), "{cache}");
+    // A row holds the source's two columns.
+    let records = xml("pivotCacheRecords");
+    assert!(
+        records.contains("<r><x v=\"0\"/><n v=\"1\"/></r>"),
+        "{records}"
+    );
+    let mut again = EditorSession::open(&saved).expect("open");
+    assert_eq!(pivot_json(again.host(), sheet, &at).expect("fields"), info);
+    let refresh = json!({"sheet": sheet, "pivot": "PivotTable1"});
+    again
+        .apply_raw("refreshPivotTables", refresh)
+        .expect("refresh");
+    assert_eq!(lines(&again), grouped);
+
+    let set = |s: &mut EditorSession, units: Value| {
+        let args = json!({"sheet": sheet, "pivot": "PivotTable1", "group": {"Date": units}});
+        s.apply_raw("setPivotTable", args).expect("group");
+    };
+    set(&mut again, json!(["quarters"]));
+    assert_eq!(
+        lines(&again),
+        ["Qtr1|5", "Qtr3|48", "Qtr4|10", "Grand Total|63"]
+    );
+    set(&mut again, json!([]));
+    assert_eq!(lines(&again).len(), 7, "{:?}", lines(&again));
+    assert_eq!(lines(&again)[0], "11/3/2025|8");
+    undo(&mut again);
+    undo(&mut again);
+    assert_eq!(lines(&again), grouped);
+}
+
+#[test]
+fn dates_with_gaps_group_and_other_columns_are_refused() {
+    // Catches: a row with no date left out of the totals, and text or numbers taken for dates.
+    let (mut s, data) = orders(true);
+    let args = json!({"rows": ["Date"], "values": ["Units"], "group": {"Date": ["years"]}});
+    let sheet = made(&mut s, data, args);
+    let last = shown(&s, sheet);
+    let lines: Vec<String> = last.iter().map(|r| r.join("|")).collect();
+    assert!(
+        lines.ends_with(
+            &["<11/3/2025|32", "2025|10", "2026|21", "Grand Total|63"].map(str::to_owned)
+        ),
+        "{lines:?}"
+    );
+    let args = json!({"sheet": sheet, "pivot": "PivotTable1", "group": {"Units": ["years"]}});
+    assert!(refused(&mut s, "setPivotTable", args).contains("Cannot group that selection"));
+}
+
 #[test]
 fn a_number_and_its_share_stand_side_by_side_and_survive_the_file() {
     // Catches: Show Values As that can't stand beside the number itself, a share shown as 0 or without its percent sign,

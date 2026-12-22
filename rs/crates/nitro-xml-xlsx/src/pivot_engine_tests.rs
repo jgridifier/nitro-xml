@@ -22,6 +22,7 @@ fn cache(head: &[&str], rows: &[&[&str]]) -> PivotCache {
     PivotCache {
         fields,
         rows: rows.len(),
+        ..PivotCache::default()
     }
 }
 
@@ -291,6 +292,7 @@ fn a_hundred_thousand_rows_take_a_moment() {
     let data = PivotCache {
         fields: vec![a.finish(), b.finish(), v.finish()],
         rows: 100_000,
+        ..PivotCache::default()
     };
     let report = PivotReport {
         rows: vec![0],

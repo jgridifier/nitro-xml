@@ -1613,6 +1613,22 @@
             },
             "description": "Items to leave out, by field name; [] shows them all again."
           },
+          "group": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "days",
+                  "months",
+                  "quarters",
+                  "years"
+                ]
+              }
+            },
+            "description": "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too."
+          },
           "sort": {
             "type": "object",
             "additionalProperties": {
@@ -1709,7 +1725,7 @@
       "name": "set_pivot_table",
       "format": "xlsx",
       "command": "setPivotTable",
-      "description": "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `collapse` folds a row field.",
+      "description": "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }), `collapse` folds a row field.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1820,6 +1836,22 @@
               "type": "array"
             },
             "description": "Items to leave out, by field name; [] shows them all again."
+          },
+          "group": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "days",
+                  "months",
+                  "quarters",
+                  "years"
+                ]
+              }
+            },
+            "description": "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too."
           },
           "sort": {
             "type": "object",

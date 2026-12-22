@@ -338,6 +338,51 @@ export async function valueSettings(el, info, index) {
   return out;
 }
 
+// ---- dates in groups ----
+
+const UNITS = [["days", "Days"], ["months", "Months"], ["quarters", "Quarters"], ["years", "Years"]];
+
+/** Grouping: which units the dates of the field `f` (or of the column it was made from) are shown by. */
+export async function groupDates(el, spec, info, f) {
+  const field = info.fields[info.fields[f].groupOf ?? f];
+  if (!field.canGroup) return alertBox(el, TITLE, "Cannot group that selection. A column can be grouped when it holds only dates.");
+  const on = field.group.length ? field.group : field.dates.length ? field.dates : ["months"];
+  const { dlg, done } = openDialog(el, {
+    testid: "pivot-group",
+    title: "Grouping",
+    html: `<p style="margin:0 0 8px">Show ${esc(field.name)} by</p>
+<div role="group" aria-label="By">${UNITS.map(([u, l]) => `<label style="display:flex;align-items:center;gap:6px;padding:2px 0"><input type="checkbox" value="${u}"${on.includes(u) ? " checked" : ""} data-testid="pivot-group-${u}">${l}</label>`).join("")}</div>
+<p class="err" role="alert" data-testid="pivot-group-error"></p>
+<div class="foot"><button type="button" class="ok" data-testid="pivot-group-ok">OK</button><button type="button" data-testid="pivot-group-cancel">Cancel</button></div>`,
+  });
+  dlg.style.width = "min(280px,calc(100vw - 24px))";
+  const err = dlg.querySelector(".err");
+  let busy = false;
+  const ok = async () => {
+    const units = [...dlg.querySelectorAll("input:checked")].map((i) => i.value);
+    if (!units.length) return void (err.textContent = "Tick at least one unit.");
+    if (busy) return;
+    busy = true;
+    try {
+      if (await change(el, { ...spec, group: { [field.name]: units } })) dlg.close();
+    } catch (e) {
+      err.textContent = cleanMessage(e);
+    } finally {
+      busy = false;
+    }
+  };
+  dlg.querySelector(".ok").addEventListener("click", ok);
+  dlg.querySelector("[data-testid=pivot-group-cancel]").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
+      e.preventDefault();
+      void ok();
+    }
+  });
+  dlg.querySelector("input").focus();
+  await done;
+}
+
 // ---- the PivotTable tabs ----
 
 /** `pivot.<id>=<value>` as what `setPivotTable` takes; null for an unknown one. */
@@ -408,6 +453,17 @@ export async function run(el, arg) {
       return fold(el, spec, false);
     case "pivot.collapse":
       return fold(el, spec, true);
+    case "pivot.group":
+    case "pivot.ungroup": {
+      // The field under the active cell, else the first column of dates in the report.
+      const { cell } = await activeField(el);
+      const base = (f) => state.fields[f]?.groupOf ?? f;
+      const used = [cell.field, ...state.rows, ...state.columns, ...state.filters].filter((f) => f != null).map(base);
+      const f = used.find((i) => state.fields[i].canGroup);
+      if (f === undefined) return alertBox(el, TITLE, "Cannot group that selection. Put a column of dates in the report first.");
+      if (id === "pivot.group") return groupDates(el, spec, state, f);
+      return state.fields[f].group.length ? tell(el, { ...spec, group: { [state.fields[f].name]: [] } }) : undefined;
+    }
     case "pivot.clear":
       return tell(el, { ...spec, rows: [], columns: [], filters: [], values: [] });
     case "pivot.remove":

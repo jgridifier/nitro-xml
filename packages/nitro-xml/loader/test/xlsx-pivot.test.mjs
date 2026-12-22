@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { CONTEXT_TABS, tabsFor } from "../lazy/ribbon/commands.js";
-import { AREAS, homeOf, moved } from "../lazy/xlsx-pivot-pane.js";
+import { AREAS, autoGroup, homeOf, moved } from "../lazy/xlsx-pivot-pane.js";
 import { FUNCTIONS, optionOf } from "../lazy/xlsx-pivot-tools.js";
 
 const engine = (f) => readFileSync(new URL(`../../../../rs/crates/nitro-xml-xlsx/src/${f}`, import.meta.url), "utf8");
@@ -33,6 +33,20 @@ describe("PivotTable Fields", () => {
     assert.deepEqual(drop({ field: 1, from: { area: "rows", index: 1 }, to: null }).rows, [0, 2]);
   });
 
+  it("groups dates as they are put in rows or columns, and never again by itself", () => {
+    // Catches: a list of every single day, a filter of dates turned into months, or units a person picked thrown away when
+    // the field is moved.
+    const fields = Array.from({ length: 6 }, (_, i) => ({ name: `F${i}`, dates: [], group: [] }));
+    const at = (to, from = null, more = {}) => autoGroup({ ...info(), fields: Object.assign([...fields], { 5: { name: "Date", dates: ["months", "years"], group: [], ...more } }) }, { field: 5, from, to });
+    assert.deepEqual(at({ area: "rows", index: 0 }), { group: { Date: ["months", "years"] } });
+    assert.deepEqual(at({ area: "columns", index: 0 }), { group: { Date: ["months", "years"] } });
+    assert.deepEqual(at({ area: "filters", index: 0 }), {});
+    assert.deepEqual(at(null, { area: "values", index: 1 }), {});
+    assert.deepEqual(at({ area: "rows", index: 0 }, { area: "columns", index: 0 }), {});
+    assert.deepEqual(at({ area: "rows", index: 0 }, null, { group: ["days"] }), {});
+    assert.deepEqual(autoGroup({ ...info(), fields }, { field: 5, from: null, to: { area: "rows", index: 0 } }), {});
+  });
+
   it("sends a ticked field home, and speaks the engine's words", () => {
     // Catches: a total of names, an area or a function the engine does not know (the change would be refused).
     assert.equal(homeOf({ numeric: true }), "values");
@@ -52,7 +66,7 @@ describe("PivotTable tabs", () => {
     assert.deepEqual(tabs, ["PivotTable Analyze", "PivotTable Design"]);
     const all = tabs.flatMap((t) => tabsFor("xlsx", "Sheet", true)[t]).flatMap((g) => [...(g.big || []), ...(g.rows || []).flat()]);
     const ids = all.flatMap((x) => (x.m ? x.m.map((m) => m.c) : [x.c]));
-    const own = /^pivot\.(refresh|change-source|field-list|expand|collapse|clear|remove)$/;
+    const own = /^pivot\.(refresh|change-source|field-list|expand|collapse|group|ungroup|clear|remove)$/;
     const tools = readFileSync(new URL("../lazy/xlsx-pivot-tools.js", import.meta.url), "utf8");
     // Insert Slicer is the slicers' own (xlsx-slicer.js).
     for (const id of ids.filter((i) => i !== "insert.slicer")) {

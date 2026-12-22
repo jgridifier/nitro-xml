@@ -506,12 +506,14 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | pivot.expand | Expand Field | — | no |
 | pivot.field-list | Field List | — | no |
 | pivot.grand-totals | Grand Totals | — | no |
+| pivot.group | Group Field... | — | no |
 | pivot.layout | Report Layout | — | no |
 | pivot.refresh | Refresh | — | no |
 | pivot.remove | Delete PivotTable | — | no |
 | pivot.row-headers | Row Headers | — | no |
 | pivot.style | PivotTable Style | — | no |
 | pivot.subtotals | Subtotals | — | no |
+| pivot.ungroup | Ungroup | — | no |
 | review.delete-note | Delete Note | — | no |
 | review.edit-note | Edit Note | — | no |
 | review.new-comment | New comment | — | no |

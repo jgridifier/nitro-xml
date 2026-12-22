@@ -1742,6 +1742,13 @@ const XLSX_PIVOT_ANALYZE = [
       it("pivot.collapse", "pivotCollapse", "Collapse Field", "Collapse Field: hide the items under every item of this field"),
     ],
   },
+  {
+    g: "Group",
+    big: [
+      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years"),
+      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date of the column again"),
+    ],
+  },
   { g: "Filter", big: [it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this PivotTable by a field", { tid: "pivot.insert-slicer" })] },
   {
     g: "Data",

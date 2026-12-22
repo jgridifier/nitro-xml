@@ -31,6 +31,7 @@ use crate::numfmt::{format_value, is_date_format, CellValue, FormatOptions};
 use crate::pivot::{
     parse_pivot_table, pivot_covering, ItemKind, PivotLayout, PivotStyleInfo, PivotTable,
 };
+use crate::pivot_dates::{holds_dates, natural_units, DateGroup, DateUnit};
 use crate::pivot_engine::{
     work_out, Agg, CacheField, FieldBuilder, ItemOrder, Out, PivotCache, PivotGrid, PivotReport,
     PivotValue, ShowAs, ValueField, EMPTY_SIZE,
@@ -276,14 +277,22 @@ fn read_source(host: &XlsxHost, source: &PivotSource) -> Result<PivotCache, Edit
         }
         fields.push(b.finish());
     }
-    Ok(PivotCache { fields, rows })
+    Ok(PivotCache {
+        fields,
+        rows,
+        ..PivotCache::default()
+    })
 }
 
 /// The report over a source whose columns changed: fields are found again by name, and the ones that are gone leave it.
 fn follow(def: &PivotDef, cache: &PivotCache) -> PivotDef {
     let names: Vec<String> = cache.fields.iter().map(|f| f.name.clone()).collect();
+    let groups = cache.date_groups();
     if names == def.fields {
-        return def.clone();
+        return PivotDef {
+            groups,
+            ..def.clone()
+        };
     }
     let to: Vec<Option<usize>> = def
         .fields
@@ -326,8 +335,89 @@ fn follow(def: &PivotDef, cache: &PivotCache) -> PivotDef {
     };
     PivotDef {
         fields: names,
+        groups,
         report,
         ..def.clone()
+    }
+}
+
+/// The data with its dates grouped as `groups` says; the same data when it is already.
+fn with_groups(cache: Arc<PivotCache>, groups: &[DateGroup], date1904: bool) -> Arc<PivotCache> {
+    if cache.date_groups() == groups {
+        cache
+    } else {
+        Arc::new(cache.grouped(groups, date1904))
+    }
+}
+
+/// `groups` with the ones the command asks for (`group: { Date: ["months", "years"] }`, `[]` for none), and the columns
+/// it names.
+fn group_args(
+    cache: &PivotCache,
+    groups: &[DateGroup],
+    args: &Value,
+) -> Result<(Vec<DateGroup>, Vec<String>), EditError> {
+    let mut out = groups.to_vec();
+    let mut asked = Vec::new();
+    let all = match args.get("group") {
+        None | Some(Value::Null) => return Ok((out, asked)),
+        Some(Value::Object(all)) => all,
+        Some(_) => return Err(bad("`group` must be an object by field name.")),
+    };
+    let plain = cache.ungrouped();
+    for (name, units) in all {
+        let field = &plain.fields[field_of(&plain, &json!(name))?];
+        let units = units
+            .as_array()
+            .and_then(|a| {
+                let each = a.iter().map(|u| u.as_str().and_then(DateUnit::parse));
+                each.collect::<Option<Vec<DateUnit>>>()
+            })
+            .ok_or_else(|| bad("`group` holds days, months, quarters and years for each field."))?;
+        out.retain(|g| g.base != field.name);
+        if units.is_empty() {
+            continue;
+        }
+        let group = DateGroup::new(&field.name, units);
+        let taken = |n: &str| plain.fields.iter().any(|f| f.name.eq_ignore_ascii_case(n));
+        if group.units[1..].iter().any(|(_, n)| taken(n)) {
+            return Err(refuse(
+                "pivot_name_taken",
+                "PivotTable field name already exists.",
+            ));
+        }
+        if plain
+            .grouped(std::slice::from_ref(&group), false)
+            .groups
+            .is_empty()
+        {
+            return Err(refuse(
+                "pivot_cannot_group",
+                "Cannot group that selection. A column can be grouped when it holds only dates.",
+            ));
+        }
+        asked.push(field.name.clone());
+        out.push(group);
+    }
+    Ok((out, asked))
+}
+
+/// The fields of larger units go in front of the date column that was just grouped, largest first.
+fn place_groups(cache: &PivotCache, asked: &[String], report: &mut PivotReport) {
+    for (&base, raw) in &cache.raw {
+        if !asked.contains(&raw.name) {
+            continue;
+        }
+        let mut larger: Vec<(DateUnit, usize)> = (cache.groups.iter())
+            .filter(|g| g.base == base && g.field != base && !report.on_axis(g.field))
+            .map(|g| (g.unit, g.field))
+            .collect();
+        larger.sort_unstable_by(|a, b| b.cmp(a));
+        for axis in [&mut report.rows, &mut report.cols] {
+            if let Some(at) = axis.iter().position(|f| *f == base) {
+                axis.splice(at..at, larger.iter().map(|l| l.1));
+            }
+        }
     }
 }
 
@@ -1267,8 +1357,11 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         None => suggested(host, home, args)?,
     };
     let cache = read_source(host, &source)?;
+    let (groups, asked) = group_args(&cache, &[], args)?;
+    let cache = with_groups(Arc::new(cache), &groups, host.workbook.date1904);
     let mut report = PivotReport::default();
     apply_args(&host.workbook, &cache, &mut report, args)?;
+    place_groups(&cache, &asked, &mut report);
     let mut style = PivotStyleInfo {
         name: Some(STYLE.to_owned()),
         show_row_headers: true,
@@ -1321,6 +1414,7 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     let def = PivotDef {
         source,
         fields: cache.fields.iter().map(|f| f.name.clone()).collect(),
+        groups,
         report,
         row_words: None,
         col_words: None,
@@ -1337,7 +1431,7 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         cache_part: None,
         replace: opt_bool(args, "replace", false)?,
     };
-    let job = lay_out(host, sheet, place, def, Arc::new(cache))?;
+    let job = lay_out(host, sheet, place, def, cache)?;
     put(host, job)?;
     host.workbook.active_sheet = sheet as u32;
     let made = host.sheets[sheet]
@@ -1412,7 +1506,32 @@ pub(super) fn rework(
     fresh: bool,
     change: Change<'_>,
 ) -> Result<Vec<Job>, EditError> {
+    rework_grouped(
+        host,
+        group,
+        changed,
+        replace,
+        source,
+        fresh,
+        &Value::Null,
+        change,
+    )
+}
+
+/// [`rework`] with the dates grouped as `args` says.
+#[allow(clippy::too_many_arguments)]
+fn rework_grouped(
+    host: &XlsxHost,
+    group: &[(usize, usize)],
+    changed: &[(usize, usize)],
+    replace: bool,
+    source: Option<&PivotSource>,
+    fresh: bool,
+    args: &Value,
+    change: Change<'_>,
+) -> Result<Vec<Job>, EditError> {
     let first = group[0];
+    let had = &def_of(&host.sheets[first.0].pivot_tables[first.1])?.groups;
     let source = match source {
         Some(s) => s.clone(),
         None => def_of(&host.sheets[first.0].pivot_tables[first.1])?
@@ -1428,13 +1547,28 @@ pub(super) fn rework(
         Some(cache) => cache,
         None => read_now(host, &source)?,
     };
+    let (groups, asked) = group_args(&cache, had, args)?;
+    let cache = with_groups(cache, &groups, host.workbook.date1904);
+    // Dates that stand as they are, or by other units, have other items: what was hidden or folded is not there now.
+    let other: Vec<&str> = had
+        .iter()
+        .chain(&groups)
+        .filter(|g| !(had.contains(g) && groups.contains(g)))
+        .map(|g| g.base.as_str())
+        .collect();
     let mut jobs = Vec::with_capacity(group.len());
     for (s, i) in group {
         let mut def = follow(def_of(&host.sheets[*s].pivot_tables[*i])?, &cache);
         def.source = source.clone();
+        for (f, _) in (cache.fields.iter().enumerate()).filter(|(_, c)| other.contains(&&*c.name)) {
+            def.report.hidden.remove(&f);
+            def.report.collapsed.remove(&f);
+            def.report.order.remove(&f);
+        }
         let mut place = again(host, *s, *i, replace);
         if changed.contains(&(*s, *i)) {
             change(&host.workbook, &cache, &mut def.report, &mut place)?;
+            place_groups(&cache, &asked, &mut def.report);
         }
         jobs.push(lay_out(host, *s, place, def, Arc::clone(&cache))?);
     }
@@ -1481,13 +1615,14 @@ fn set_jobs(host: &XlsxHost, args: &Value) -> Result<Vec<Job>, EditError> {
     }
     let replace = opt_bool(args, "replace", false)?;
     let fresh = source.is_some();
-    rework(
+    rework_grouped(
         host,
         &group,
         &group[..1],
         replace,
         source.as_ref(),
         fresh,
+        args,
         &|book, cache, report, place| {
             apply_args(book, cache, report, args)?;
             if let Some(n) = new_name {
@@ -1742,10 +1877,9 @@ pub(crate) fn duplicate(
     for p in list.iter().filter(|p| p.def.is_ok()) {
         let Some(cache) = p.cache.clone().or_else(|| {
             let def = p.def.as_ref().ok()?;
-            read_source(host, &def.source)
-                .ok()
-                .filter(|c| c.fields.len() == def.fields.len())
-                .map(Arc::new)
+            let cache = read_source(host, &def.source).ok()?;
+            let cache = with_groups(Arc::new(cache), &def.groups, host.workbook.date1904);
+            (cache.fields.len() == def.fields.len()).then_some(cache)
         }) else {
             continue;
         };
@@ -1788,9 +1922,10 @@ fn cache_of(host: &XlsxHost, p: &PivotTable) -> Result<(Arc<PivotCache>, PivotDe
     match &p.cache {
         Some(c) => Ok((Arc::clone(c), (**def).clone())),
         None => {
-            let cache = read_source(host, &def.source)?;
+            let cache = Arc::new(read_source(host, &def.source)?);
+            let cache = with_groups(cache, &def.groups, host.workbook.date1904);
             let def = follow(def, &cache);
-            Ok((Arc::new(cache), def))
+            Ok((cache, def))
         }
     }
 }
@@ -1856,6 +1991,15 @@ pub fn pivot_json(host: &XlsxHost, sheet: u32, args: &Value) -> Result<Value, Ed
                 "name": c.name,
                 "numeric": c.is_numeric(),
                 "filtered": filtered(f),
+                // The units the dates are grouped by, and for a column of dates that isn't, the ones Excel would use.
+                "group": cache.groups.iter().filter(|g| g.base == f).map(|g| g.unit.name()).collect::<Vec<_>>(),
+                "dates": if cache.raw.contains_key(&f) || f >= cache.columns() {
+                    Vec::new()
+                } else {
+                    natural_units(c, host.workbook.date1904).into_iter().map(DateUnit::name).collect::<Vec<_>>()
+                },
+                "groupOf": cache.groups.iter().find(|g| g.field == f).map(|g| g.base),
+                "canGroup": f < cache.columns() && holds_dates(cache.data(f)),
                 "sort": match r.order.get(&f) { Some(ItemOrder::Descending) => "descending", Some(ItemOrder::Listed(_)) => "listed", _ => "ascending" },
             })
         })
@@ -1935,8 +2079,14 @@ pub fn items_json(host: &XlsxHost, sheet: u32, args: &Value) -> Result<Value, Ed
     let field = &cache.fields[f];
     let order = def.report.order.get(&f).cloned().unwrap_or_default();
     let hidden = def.report.hidden.get(&f).cloned().unwrap_or_default();
+    // A group with no dates in it is not worth a line.
+    let mut used = vec![!field.in_order; field.items.len()];
+    for at in field.at.iter().filter(|_| field.in_order) {
+        used[*at as usize] = true;
+    }
     let items: Vec<Value> = crate::pivot_engine::ordered(field, &order)
         .into_iter()
+        .filter(|x| used[*x as usize])
         .map(|x| {
             let v = &field.items[x as usize];
             json!({

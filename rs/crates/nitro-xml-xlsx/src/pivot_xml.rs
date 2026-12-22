@@ -16,6 +16,7 @@ use crate::numfmt::{
     builtin_format_id, date_to_serial, is_date_format, serial_to_date, UtcDateTime,
 };
 use crate::pivot::{ItemKind, PivotLayout, PivotStyleInfo};
+use crate::pivot_dates::{DateGroup, DateUnit, GroupedField};
 use crate::pivot_engine::{
     Agg, AxisLine, CacheField, ItemOrder, PivotCache, PivotGrid, PivotReport, PivotValue, ShowAs,
     ValueField,
@@ -69,6 +70,8 @@ pub struct PivotDef {
     pub source: PivotSource,
     /// The names of the source's columns, which the report's indexes stand for.
     pub fields: Vec<String>,
+    /// The date columns that are grouped.
+    pub groups: Vec<DateGroup>,
     pub report: PivotReport,
     /// Words a file has in another language or a person changed: over the rows, over the columns, on the grand totals.
     pub row_words: Option<String>,
@@ -128,7 +131,7 @@ fn iso(serial: f64, date1904: bool) -> String {
 }
 
 /// The fields and the source of a cache definition.
-fn read_source(cache: &Element) -> Result<(PivotSource, Vec<String>), String> {
+fn read_source(cache: &Element) -> Result<(PivotSource, Vec<String>, Vec<DateGroup>), String> {
     let source = x_first(Some(cache), "cacheSource");
     let sheet_source = x_first(source, "worksheetSource")
         .filter(|_| att(source, "type") == Some("worksheet"))
@@ -149,22 +152,69 @@ fn read_source(cache: &Element) -> Result<(PivotSource, Vec<String>), String> {
     let fields = x_first(Some(cache), "cacheFields")
         .map(|f| x_children(f, "cacheField"))
         .unwrap_or_default();
-    if fields
-        .iter()
-        .any(|f| x_first(Some(f), "fieldGroup").is_some())
-    {
-        return Err("it groups dates or numbers".to_owned());
-    }
     if fields.iter().any(|f| att(Some(f), "formula").is_some())
         || x_first(Some(cache), "calculatedItems").is_some()
     {
         return Err("it has a calculated field or item".to_owned());
     }
-    let names = fields
+    let names: Vec<String> = fields
         .iter()
         .map(|f| crate::xml_util::decode_escapes(att(Some(f), "name").unwrap_or_default()))
         .collect();
-    Ok((source, names))
+    let groups = read_groups(&fields, &names)?;
+    Ok((source, names, groups))
+}
+
+/// The unit a field's dates are grouped by.
+fn unit_of(field: &Element) -> Result<Option<DateUnit>, String> {
+    let Some(group) = x_first(Some(field), "fieldGroup") else {
+        return Ok(None);
+    };
+    let range = x_first(Some(group), "rangePr").ok_or("it has groups made by hand")?;
+    let own = |name: &str| !bool_attr_or(Some(range), name, true);
+    if own("autoStart")
+        || own("autoEnd")
+        || att(Some(range), "groupInterval").is_some_and(|n| n != "1")
+    {
+        return Err("its groups start, end or step at a set value".to_owned());
+    }
+    match att(Some(range), "groupBy").unwrap_or("range") {
+        "range" => Err("it groups numbers".to_owned()),
+        by => DateUnit::parse(by)
+            .map(Some)
+            .ok_or_else(|| format!("it groups dates by {by}")),
+    }
+}
+
+/// The groups of dates of a cache: in the column itself, and in the fields after the columns.
+fn read_groups(fields: &[&Element], names: &[String]) -> Result<Vec<DateGroup>, String> {
+    let odd = || "its groups can't be read".to_owned();
+    let mut out: Vec<(usize, DateGroup)> = Vec::new();
+    for (f, field) in fields.iter().enumerate() {
+        let Some(unit) = unit_of(field)? else {
+            if !bool_attr_or(Some(field), "databaseField", true) {
+                return Err(odd());
+            }
+            continue;
+        };
+        if bool_attr_or(Some(field), "databaseField", true) {
+            if !out.iter().all(|(_, g)| g.units.len() == 1) {
+                return Err(odd());
+            }
+            let units = vec![(unit, names[f].clone())];
+            let base = names[f].clone();
+            out.push((f, DateGroup { base, units }));
+        } else {
+            let base = index(att(x_first(Some(field), "fieldGroup"), "base"))?;
+            let group = out.iter_mut().find(|(b, _)| *b == base).ok_or_else(odd)?;
+            // They stand as this engine lists them: the columns of the source, then the groups of each, smallest first.
+            if group.1.units.last().is_none_or(|last| last.0 >= unit) {
+                return Err(odd());
+            }
+            group.1.units.push((unit, names[f].clone()));
+        }
+    }
+    Ok(out.into_iter().map(|g| g.1).collect())
 }
 
 /// The field indexes of `rowFields` or `colFields`; `-2` (the values) only where `values_last` lets it stand: at the end.
@@ -196,7 +246,7 @@ pub fn read_def(
     custom: &BTreeMap<u32, String>,
     sliced: &[String],
 ) -> Result<PivotDef, String> {
-    let (source, names) = read_source(cache)?;
+    let (source, names, groups) = read_source(cache)?;
     let fields: Vec<&Element> = x_first(Some(root), "pivotFields")
         .map(|f| x_children(f, "pivotField"))
         .unwrap_or_default();
@@ -285,9 +335,13 @@ pub fn read_def(
             }
             subtotals = Some(shows);
         }
-        let shared: Vec<&Element> = x_first(cache_fields.get(f).copied(), "sharedItems")
+        let own = cache_fields.get(f).copied();
+        let shared: Vec<&Element> = x_first(x_first(own, "fieldGroup"), "groupItems")
+            .or_else(|| x_first(own, "sharedItems"))
             .map(|s| elements(s).collect())
             .unwrap_or_default();
+        let grouped = x_first(own, "fieldGroup").is_some();
+        let mut places = Vec::new();
         let list = x_first(Some(e), "items")
             .map(|l| x_children(l, "item"))
             .unwrap_or_default();
@@ -299,8 +353,10 @@ pub fn read_def(
             if att(Some(item), "n").is_some() {
                 return Err("some of its items were renamed".to_owned());
             }
+            let place = index(att(Some(item), "x"))?;
+            places.push(place);
             let value = shared
-                .get(index(att(Some(item), "x"))?)
+                .get(place)
                 .and_then(|v| item_value(v, date1904))
                 .ok_or("its parts can't be read")?;
             let off = match single.iter().find(|(field, _)| *field == f) {
@@ -318,6 +374,8 @@ pub fn read_def(
         let order = match att(Some(e), "sortType") {
             Some("ascending") => ItemOrder::Ascending,
             Some("descending") => ItemOrder::Descending,
+            // Groups of dates in their own order need no list, which would miss next year's.
+            _ if grouped && places.is_sorted() => ItemOrder::Ascending,
             _ => ItemOrder::Listed(order),
         };
         report.order.insert(f, order);
@@ -386,6 +444,7 @@ pub fn read_def(
     Ok(PivotDef {
         source,
         fields: names,
+        groups,
         report,
         row_words: words("rowHeaderCaption"),
         col_words: words("colHeaderCaption"),
@@ -422,6 +481,7 @@ pub fn listed_items(
             .map(|v| item_value(v, date1904).unwrap_or(PivotValue::Blank))
             .collect(),
         at: Vec::new(),
+        in_order: x_first(Some(field), "fieldGroup").is_some(),
     })
 }
 
@@ -809,6 +869,26 @@ fn shared_items(field: &CacheField, listed: bool, date1904: bool) -> String {
     format!("<sharedItems{attrs}>{list}</sharedItems>")
 }
 
+/// Whether the cache lists the values of the column `f` once and points at them.
+fn lists(cache: &PivotCache, axes: &BTreeSet<usize>, f: usize) -> bool {
+    cache.raw.contains_key(&f) || shared(&cache.fields[f], axes.contains(&f))
+}
+
+/// `fieldGroup`: the groups of a field of dates. `par` is the field of the largest unit, on the column itself.
+fn group_xml(cache: &PivotCache, g: &GroupedField, par: Option<usize>, date1904: bool) -> String {
+    let par = par.map_or_else(String::new, |p| format!(" par=\"{p}\""));
+    let items = &cache.fields[g.field].items;
+    let list: String = items.iter().map(|v| value_xml(v, date1904)).collect();
+    format!(
+        "<fieldGroup{par} base=\"{}\"><rangePr groupBy=\"{}\" startDate=\"{}\" endDate=\"{}\"/><groupItems count=\"{}\">{list}</groupItems></fieldGroup>",
+        g.base,
+        g.unit.name(),
+        iso(g.from, date1904),
+        iso(g.to, date1904),
+        items.len(),
+    )
+}
+
 /// `pivotCacheDefinition`. `axes` are the fields any PivotTable of this cache has on an axis; `records` the
 /// relationship id of the records part; `slicers` the number its slicers know it by. Excel works the report out again as
 /// it opens the file (`refreshOnLoad`).
@@ -835,15 +915,28 @@ pub fn cache_xml(
         cache.fields.len(),
     );
     for (f, field) in cache.fields.iter().enumerate() {
+        let group = cache.groups.iter().find(|g| g.field == f);
+        if let Some(g) = group.filter(|g| g.field != g.base) {
+            out.push_str(&format!(
+                "<cacheField name=\"{}\" numFmtId=\"0\" databaseField=\"0\">{}</cacheField>",
+                escape_attr(&field.name),
+                group_xml(cache, g, None, date1904)
+            ));
+            continue;
+        }
         let fmt = if is_date_format(&field.num_fmt) {
             format_id(&field.num_fmt, ids).unwrap_or(14)
         } else {
             format_id(&field.num_fmt, ids).unwrap_or(0)
         };
         out.push_str(&format!(
-            "<cacheField name=\"{}\" numFmtId=\"{fmt}\">{}</cacheField>",
+            "<cacheField name=\"{}\" numFmtId=\"{fmt}\">{}{}</cacheField>",
             escape_attr(&field.name),
-            shared_items(field, shared(field, axes.contains(&f)), date1904)
+            shared_items(cache.data(f), lists(cache, axes, f), date1904),
+            group.map_or_else(String::new, |g| {
+                let larger = cache.groups.iter().filter(|o| o.base == f && o.field != f);
+                group_xml(cache, g, larger.map(|o| o.field).max(), date1904)
+            })
         ));
     }
     out.push_str("</cacheFields>");
@@ -859,12 +952,13 @@ pub fn cache_xml(
 
 /// `pivotCacheRecords`: the rows, a pointer into the shared values or the value itself for each field.
 pub fn records_xml(cache: &PivotCache, axes: &BTreeSet<usize>, date1904: bool) -> String {
-    let cells: Vec<(bool, Vec<String>)> = cache
-        .fields
+    // A field of groups has no values of its own in a row.
+    let columns: Vec<&CacheField> = (0..cache.columns()).map(|f| cache.data(f)).collect();
+    let cells: Vec<(bool, Vec<String>)> = columns
         .iter()
         .enumerate()
         .map(|(f, field)| {
-            let listed = shared(field, axes.contains(&f));
+            let listed = lists(cache, axes, f);
             let own = field
                 .items
                 .iter()
@@ -888,7 +982,7 @@ pub fn records_xml(cache: &PivotCache, axes: &BTreeSet<usize>, date1904: bool) -
     );
     for r in 0..cache.rows {
         out.push_str("<r>");
-        for (field, (_, own)) in cache.fields.iter().zip(&cells) {
+        for (field, (_, own)) in columns.iter().zip(&cells) {
             out.push_str(&own[field.at[r] as usize]);
         }
         out.push_str("</r>");

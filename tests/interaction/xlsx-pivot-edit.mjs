@@ -141,6 +141,41 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.pivot-edit.group-dates',
+		// Catches: a ticked column of dates listed day by day, months of two years added together, a second undo step for the
+		// grouping, and a Group shortcut, dialog or menu that changes nothing.
+		fn: async (page) => {
+			const days = ['Day', '11/3/2025', '12/31/2025', '2/14/2026', '2/1/2026', '7/9/2026'];
+			await inEl(page, 'xlsx', async (el, sr, d) => { for (const [row, text] of d.entries()) await el.document.applyEdit(JSON.stringify({ command: 'setCellInput', sheet: 0, row, col: 2, text })); }, days);
+			await insert(page);
+			await page.getByTestId('pivot-field-3').check();
+			await area(page, 'values', 'Sum of Sales');
+			await page.getByTestId('pivot-field-2').check();
+			await area(page, 'rows', 'Years (Day),Quarters (Day),Day');
+			await cells(page, 'years, quarters and months', { A4: '2025', B4: '30', A5: 'Qtr4', A6: 'Nov', A7: 'Dec', A8: '2026', B8: '120', A9: 'Qtr1', A10: 'Feb', B10: '70', A12: 'Jul', A13: 'Grand Total', B13: '150' });
+			await snap(page, 'pivot-dates');
+			const g = await geom(page);
+			await select(page, g, 'A5');
+			await page.keyboard.press('Control+z');
+			await area(page, 'rows', '');
+			await page.keyboard.press('Control+y');
+			await area(page, 'rows', 'Years (Day),Quarters (Day),Day');
+
+			await select(page, g, 'A6');
+			await page.keyboard.press('Alt+Shift+ArrowRight');
+			await step('the shortcut opens Grouping', page.getByTestId('pivot-group').waitFor({ timeout: TIMEOUT }));
+			await page.getByTestId('pivot-group-quarters').uncheck();
+			await page.keyboard.press('Enter');
+			await area(page, 'rows', 'Years (Day),Day');
+			await cells(page, 'the quarters leave', { A4: '2025', A5: 'Nov', A7: '2026', A8: 'Feb', B8: '70', A10: 'Grand Total' });
+			await page.locator('.pv-f', { hasText: /^Day/ }).click({ button: 'right' });
+			await page.getByRole('menuitem', { name: 'Ungroup Dates' }).click();
+			await area(page, 'rows', 'Day');
+			await cells(page, 'every date by itself', { A4: '11/3/2025', A8: '7/9/2026', A9: 'Grand Total', B9: '150' });
+			return null;
+		},
+	},
 ];
 
 export const runXlsxPivotEditChecks = (browserNames) => runChecks(browserNames, 'xlsx pivot editing', CHECKS, (page, base) => open(page, base, 'Sales', ROWS, 'Region'));

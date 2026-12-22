@@ -288,6 +288,8 @@ export function attach(el) {
   el.shellAction = async (op, arg) => {
     if (op === "cmd" && (arg === "data.group" || arg === "data.ungroup") && el._readonly === false && !editing()) {
       if (el._nxGridSel) await el._nxGridSel.settled();
+      // In a PivotTable the same keys group its dates, as in Excel.
+      if (sr.querySelector(".xg-root")?.dataset.pivotState) return el.shellAction("cmd", arg.replace("data.", "pivot."));
       if (await groupCells(el, arg)) return { ui: null };
     }
     if (op !== "cmd") return inner(op, arg);

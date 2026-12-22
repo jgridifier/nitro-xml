@@ -142,13 +142,19 @@ pub struct CacheField {
     pub items: Vec<PivotValue>,
     /// The item of each row.
     pub at: Vec<u32>,
+    /// The items are listed in their order already (groups of dates).
+    pub in_order: bool,
 }
 
 /// The rows a PivotTable was last worked out from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PivotCache {
+    /// The source's columns, then the fields that groups of dates add.
     pub fields: Vec<CacheField>,
     pub rows: usize,
+    pub groups: Vec<crate::pivot_dates::GroupedField>,
+    /// The dates themselves, for each column in `fields` that shows groups of them.
+    pub raw: BTreeMap<usize, CacheField>,
 }
 
 /// Builds one [`CacheField`], a row at a time.
@@ -165,6 +171,7 @@ impl FieldBuilder {
                 num_fmt: "General".to_owned(),
                 items: Vec::new(),
                 at: Vec::with_capacity(rows),
+                in_order: false,
             },
             seen: HashMap::new(),
         }
@@ -678,7 +685,13 @@ fn lines_of(tree: &Tree, shape: &Shape) -> Vec<AxisLine> {
 /// The items of `field` in the order the report shows them.
 pub(crate) fn ordered(field: &CacheField, order: &ItemOrder) -> Vec<u32> {
     let mut out: Vec<u32> = (0..field.items.len() as u32).collect();
-    let by_value = |a: &u32, b: &u32| compare(&field.items[*a as usize], &field.items[*b as usize]);
+    let by_value = |a: &u32, b: &u32| {
+        if field.in_order {
+            a.cmp(b)
+        } else {
+            compare(&field.items[*a as usize], &field.items[*b as usize])
+        }
+    };
     match order {
         ItemOrder::Ascending => out.sort_by(by_value),
         ItemOrder::Descending => out.sort_by(|a, b| {
@@ -748,7 +761,8 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
         .values
         .iter()
         .map(|v| {
-            cache.fields[v.field]
+            cache
+                .data(v.field)
                 .items
                 .iter()
                 .map(|item| match item {
@@ -798,7 +812,7 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
             leaves.resize(next + nv.max(1), EMPTY);
         }
         for (i, piece) in pieces.iter().enumerate() {
-            leaves[base + i].add(piece[cache.fields[report.values[i].field].at[r] as usize]);
+            leaves[base + i].add(piece[cache.data(report.values[i].field).at[r] as usize]);
         }
     }
     down.sort();

@@ -19,7 +19,8 @@ mod xml_serialize;
 
 pub use data_cache::{chart_cache_values, chart_source_values};
 pub use data_edit::{
-    chart_data, data_cells, set_chart_data, CellValue, ChartData, ChartDataSeries, DataCell,
+    chart_data, data_cells, set_chart_cells, set_chart_data, CellValue, ChartCells, ChartData,
+    ChartDataSeries, DataCell,
 };
 pub use model::*;
 pub use parse_space::{parse_chart_space_element, parse_chart_space_xml};

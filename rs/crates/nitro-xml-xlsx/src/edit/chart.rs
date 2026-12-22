@@ -34,6 +34,7 @@ use crate::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions}
 use crate::write::xml_out::escape_text;
 
 use super::chart_refs::{shift_anchor, SHIFT_REF_UNSUPPORTED};
+use super::file_charts::{self, is_file_chart};
 use super::host::XlsxHost;
 use super::shift::{shift_range, Axis, AxisShift};
 
@@ -598,7 +599,7 @@ fn value_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> &DumpCellValue {
         .map_or(&NULL, |i| &sheet.cells[i].value)
 }
 
-fn number_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<f64> {
+pub(super) fn number_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<f64> {
     match value_at(sheet, row, col) {
         DumpCellValue::Number(n) => Some(*n),
         DumpCellValue::NumberRaw(s) => s.parse().ok(),
@@ -606,7 +607,7 @@ fn number_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<f64> {
     }
 }
 
-fn text_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<String> {
+pub(super) fn text_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<String> {
     match value_at(sheet, row, col) {
         DumpCellValue::Null => None,
         DumpCellValue::Number(n) => Some(js_number_string(*n)),
@@ -695,7 +696,7 @@ pub fn resolve_layout(sheet: &ActiveWorksheet, range: &CellRange) -> Result<Layo
     })
 }
 
-fn quote_sheet(name: &str) -> String {
+pub(super) fn quote_sheet(name: &str) -> String {
     let plain = !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -721,7 +722,7 @@ fn abs_ref(sheet: &str, range: &CellRange) -> String {
     }
 }
 
-fn ref_formula(sheet: &str, r: &ChartRef) -> String {
+pub(super) fn ref_formula(sheet: &str, r: &ChartRef) -> String {
     match r {
         ChartRef::At(range) => abs_ref(sheet, range),
         ChartRef::Lost => format!("{}!{LOST_REF}", quote_sheet(sheet)),
@@ -729,7 +730,7 @@ fn ref_formula(sheet: &str, r: &ChartRef) -> String {
 }
 
 /// The cells of `r` in reading order (none once the reference is lost).
-fn cells_of(r: &ChartRef) -> Vec<(u32, u32)> {
+pub(super) fn cells_of(r: &ChartRef) -> Vec<(u32, u32)> {
     match r {
         ChartRef::Lost => Vec::new(),
         ChartRef::At(range) => (range.start.row..=range.end.row)
@@ -1076,7 +1077,7 @@ fn arg_px(command: &str, args: &Value, key: &str) -> Result<i64, EditError> {
         .ok_or_else(|| bad_arg(command, format!("`{key}` is required and must be a number")))
 }
 
-fn not_found(id: u32) -> EditError {
+pub(super) fn not_found(id: u32) -> EditError {
     EditError::refused("chart_not_found", format!("There is no chart {id}."))
 }
 
@@ -1140,12 +1141,31 @@ pub fn insert_chart(
     Ok(id)
 }
 
+/// The categories and series Insert Chart and Select Data read out of `range` (one cell stands for the data around it).
+pub(super) fn plotted(
+    sheet: &ActiveWorksheet,
+    range: &str,
+) -> Result<(Option<ChartRef>, Vec<ChartSeries>), EditError> {
+    let parsed = parse_range(range).ok_or_else(|| {
+        EditError::refused("chart_bad_range", format!("`{range}` is not a cell range."))
+    })?;
+    let range = if parsed.start == parsed.end {
+        current_region(sheet, &parsed.start)
+    } else {
+        clamp_to_used(sheet, parsed)
+    };
+    Ok(refs_for(&range, &resolve_layout(sheet, &range)?))
+}
+
 /// Move or resize chart `id` to the plane box `(x, y, w, h)` (pixels at 100% zoom).
 pub fn set_chart_box(
     host: &mut XlsxHost,
     id: u32,
     (x, y, w, h): (i64, i64, i64, i64),
 ) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::set_box(host, id, (x, y, w, h));
+    }
     let pos = host
         .charts
         .iter()
@@ -1165,10 +1185,7 @@ pub fn set_chart_box(
 /// Move chart `id` by `(dx, dy)` pixels at 100% zoom (the arrow keys), keeping its size. A chart cannot cross the
 /// sheet's top-left edge; a nudge that would not move it is refused as `chart_no_change`.
 pub fn nudge_chart(host: &mut XlsxHost, id: u32, (dx, dy): (i64, i64)) -> Result<u32, EditError> {
-    let (pos, _) = chart_pos(host, id)?;
-    let (x, y, w, h) = host
-        .chart_box_px(&host.charts[pos])
-        .ok_or_else(|| not_found(id))?;
+    let (x, y, w, h) = host.any_chart_box(id).ok_or_else(|| not_found(id))?;
     let next = ((x + dx).max(0), (y + dy).max(0), w, h);
     if next == (x, y, w, h) {
         return Err(EditError::refused(
@@ -1194,6 +1211,13 @@ fn chart_pos(host: &XlsxHost, id: u32) -> Result<(usize, usize), EditError> {
 
 /// Change chart `id` to `kind`; the data and the look of the series stay.
 pub fn set_chart_type(host: &mut XlsxHost, id: u32, kind: ChartKind) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        let change = ChartChange {
+            kind: Some(kind.as_str().to_owned()),
+            ..ChartChange::default()
+        };
+        return file_charts::change(host, id, &change);
+    }
     let (pos, index) = chart_pos(host, id)?;
     if host.charts[pos].kind == kind {
         return Err(EditError::refused(
@@ -1213,6 +1237,9 @@ pub fn set_chart_look(
     id: u32,
     change: &ChartChange,
 ) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::change(host, id, change);
+    }
     let (pos, index) = chart_pos(host, id)?;
     let old = host.charts[pos].clone();
     let chart = &mut host.charts[pos];
@@ -1242,24 +1269,18 @@ pub fn set_chart_look(
 /// Point chart `id` at a new source range of its own sheet ("Select Data"): the layout is read again as Insert Chart
 /// reads it, so series, names and categories follow the new cells.
 pub fn set_chart_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::set_range(host, id, range);
+    }
     let (pos, index) = chart_pos(host, id)?;
     let sheet = &host.sheets[index];
-    let parsed = parse_range(range).ok_or_else(|| {
-        EditError::refused("chart_bad_range", format!("`{range}` is not a cell range."))
-    })?;
-    let range = if parsed.start == parsed.end {
-        current_region(sheet, &parsed.start)
-    } else {
-        clamp_to_used(sheet, parsed)
-    };
-    let layout = resolve_layout(sheet, &range)?;
-    let (cat, series) = refs_for(&range, &layout);
+    let (cat, series) = plotted(sheet, range)?;
     let auto = auto_title(sheet, &series);
     let chart = &mut host.charts[pos];
     if chart.cat == cat && chart.series == series {
         return Err(EditError::refused(
             "chart_no_change",
-            format!("Chart {id} already reads {}.", format_range(&range)),
+            format!("Chart {id} already reads those cells."),
         ));
     }
     chart.cat = cat;
@@ -1277,7 +1298,6 @@ const MAX_TITLE_CHARS: usize = 255;
 
 /// Set the title text of chart `id`; empty text removes the title.
 pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32, EditError> {
-    let (pos, index) = chart_pos(host, id)?;
     if title.chars().count() > MAX_TITLE_CHARS {
         return Err(bad_arg(
             "setChartTitle",
@@ -1287,6 +1307,14 @@ pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32,
     if title.chars().any(|c| c.is_control() && c != '\n') {
         return Err(bad_arg("setChartTitle", "`title` has a control character"));
     }
+    if is_file_chart(id) {
+        let change = ChartChange {
+            title: Some(title.to_owned()),
+            ..ChartChange::default()
+        };
+        return file_charts::change(host, id, &change);
+    }
+    let (pos, index) = chart_pos(host, id)?;
     let next = (!title.is_empty()).then(|| title.to_owned());
     let chart = &mut host.charts[pos];
     if chart.title == next && !chart.title_auto {
@@ -1304,6 +1332,9 @@ pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32,
 
 /// Remove chart `id`: it is no longer painted and save writes none of its parts.
 pub fn delete_chart(host: &mut XlsxHost, id: u32) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::delete(host, id);
+    }
     let pos = host
         .charts
         .iter()

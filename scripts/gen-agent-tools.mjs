@@ -28,10 +28,10 @@ const DESC = {
   deleteRows: "Delete `count` rows starting at row `at` (0-based). References into deleted rows become #REF!.",
   insertColumns: "Insert `count` empty columns before column `at` (0-based, A = 0).",
   deleteColumns: "Delete `count` columns starting at column `at` (0-based, A = 0).",
-  insertChart: "Insert a chart of `kind` built from `range` (one cell charts its current region). Returns the chart id via later get_content.",
+  insertChart: "Insert a chart of `kind` built from `range` (one cell charts its current region). get_content then lists it with its id.",
   setChartType: "Change chart `id` to another kind.",
   setChartLook: "Change how chart `id` looks: kind, title, legend side, data labels, gridlines and axis titles. What you leave out stays as it is; empty title text takes that title off.",
-  setChartRange: "Point chart `id` at a new source range on its own sheet.",
+  setChartRange: "Point chart `id` at a new source range on its own sheet (for a chart that came with the file also `Data!A1:C9`).",
   setChartTitle: "Set chart `id`'s title; empty text removes it.",
   setChartBox: "Move and size chart `id` (pixels at 100% zoom).",
   nudgeChart: "Move chart `id` by dx, dy pixels.",
@@ -100,7 +100,7 @@ const DESC = {
 };
 
 const KIND = { type: "string", enum: ["column", "column-stacked", "column-percent", "bar", "bar-stacked", "bar-percent", "line", "line-markers", "line-stacked", "area", "area-stacked", "area-percent", "pie", "doughnut", "scatter", "scatter-lines", "combo", "combo-secondary"] };
-const CHART_ID = { type: "integer", minimum: 1, description: "Chart id (the first chart of a session is 1)." };
+const CHART_ID = { type: "integer", minimum: 1, description: "Chart id, as get_content lists it under the sheet's `charts`." };
 // Chart commands are applyEdit-only (no corpus op yet), so their arguments live here.
 const EXTRA = {
   insertChart: { required: ["sheet", "range", "kind"], properties: { sheet: { type: "integer", minimum: 0 }, range: { type: "string" }, kind: KIND } },

@@ -166,7 +166,9 @@ pub fn save_xlsx_with_options(
                     None
                 };
                 let next = cached.as_deref().unwrap_or(base);
-                if (renamed_or_shifted || cached.is_some())
+                if (renamed_or_shifted
+                    || cached.is_some()
+                    || host.file_charts.is_changed(part_name))
                     && part_text(&mut package, Some(part_name))?.as_deref() != Some(next)
                 {
                     chart_rewrites.push((part_name.clone(), next.to_owned()));
@@ -698,13 +700,7 @@ pub fn save_xlsx_with_options(
         let ct = part_ct.get(&part).map(String::as_str);
         writer.add_text(&part, xml, ct);
     }
-    // Drawings of sheets with no chart made this session: the carried part with its chart anchors moved.
-    // (A sheet that has one writes its drawing in `charts::write`, from the same moved text.)
-    for (index, (part, xml)) in &shifted_drawings {
-        if !chart_written.contains(index) {
-            writer.replace(part, xml.clone().into_bytes());
-        }
-    }
+    charts::write_settled(&mut writer, shifted_drawings, &chart_written);
 
     writer.finish().map_err(|e| e.to_string())
 }

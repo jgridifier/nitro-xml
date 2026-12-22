@@ -194,6 +194,37 @@ pub(super) fn attr_of<'a>(xml: &'a str, span: &Span, name: &str) -> Option<&'a s
     tag[at..].find('"').map(|n| &tag[at..at + n])
 }
 
+/// A chart part whose own elements have no prefix (openpyxl and other libraries write them so), with the `c:` Office
+/// writes; everything here looks for that one. `None` when it needs none, or names more than one default namespace.
+fn prefixed(xml: &str) -> Option<String> {
+    const OWN: &str = " xmlns=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"";
+    let root = xml.find("<chartSpace")?;
+    if xml.matches(" xmlns=").count() != 1
+        || !xml[root..tag_end(xml, root)?].contains(OWN)
+        || xml.contains("<![CDATA[")
+        || xml.contains("<!--")
+    {
+        return None;
+    }
+    let mut out = String::with_capacity(xml.len() * 5 / 4);
+    let mut rest = xml;
+    while let Some(lt) = rest.find('<') {
+        let name = rest[lt + 1..].strip_prefix('/').map_or(lt + 1, |_| lt + 2);
+        let gt = tag_end(rest, lt)?;
+        out.push_str(&rest[..name]);
+        let end = rest[name..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+            .map_or(gt, |n| name + n);
+        if !rest[name..end].contains(':') && !rest[name..].starts_with(['?', '!']) {
+            out.push_str("c:");
+        }
+        out.push_str(&rest[name..=gt]);
+        rest = &rest[gt + 1..];
+    }
+    out.push_str(rest);
+    Some(out.replacen(OWN, &OWN.replace("xmlns=", "xmlns:c="), 1))
+}
+
 /// A chart part being edited. `path` lookups are done again after each change, so spans never go stale.
 pub(super) struct Part {
     pub xml: String,
@@ -202,7 +233,7 @@ pub(super) struct Part {
 impl Part {
     pub(super) fn new(xml: &str) -> Result<Self, String> {
         let part = Self {
-            xml: xml.to_owned(),
+            xml: prefixed(xml).unwrap_or_else(|| xml.to_owned()),
         };
         let root = part.root()?;
         if !part.xml[root.start..].starts_with("<c:chartSpace") {

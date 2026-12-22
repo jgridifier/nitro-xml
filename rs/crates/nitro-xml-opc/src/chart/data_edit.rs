@@ -234,6 +234,23 @@ fn source_xml(
     }
 }
 
+/// The cells a chart reads, as the formulas a chart part holds (`Sheet1!$B$2:$B$5`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartCells {
+    pub categories: Option<String>,
+    /// Name and values of each series.
+    pub series: Vec<(Option<String>, String)>,
+}
+
+/// Where the formulas point after a change of data.
+enum Home<'a> {
+    /// Where they did.
+    Own,
+    /// At a sheet laid out for the chart: categories down column A, one series per column.
+    Sheet(&'a str),
+    Cells(&'a ChartCells),
+}
+
 /// The chart with `data` in place of what it shows. `laid_out`: the sheet written for it, with the
 /// categories down column A and one series per column, where the formulas then point; without one they stay.
 /// A series added at the end looks like the last one, in the theme's next colour.
@@ -242,6 +259,16 @@ pub fn set_chart_data(
     data: &ChartData,
     laid_out: Option<&str>,
 ) -> Result<String, String> {
+    put_data(xml, data, laid_out.map_or(Home::Own, Home::Sheet))
+}
+
+/// The chart reading `cells`, which hold `data`; its look stays as [`set_chart_data`] keeps it.
+pub fn set_chart_cells(xml: &str, data: &ChartData, cells: &ChartCells) -> Result<String, String> {
+    put_data(xml, data, Home::Cells(cells))
+}
+
+fn put_data(xml: &str, data: &ChartData, home: Home<'_>) -> Result<String, String> {
+    let stays = matches!(home, Home::Own);
     let mut part = Part::new(xml)?;
     let spans = series_spans(&part)?;
     if spans.is_empty() {
@@ -268,9 +295,10 @@ pub fn set_chart_data(
         };
         let own = |p: &Part| children(&p.xml, (0, p.xml.len())).into_iter().next();
         let col = column(k as u32 + 1);
-        let name_f = match laid_out {
-            Some(sheet) => Some(format!("{sheet}!${col}$1")),
-            None => read.name.formula.clone(),
+        let name_f = match home {
+            Home::Own => read.name.formula.clone(),
+            Home::Sheet(sheet) => Some(format!("{sheet}!${col}$1")),
+            Home::Cells(at) => at.series.get(k).and_then(|s| s.0.clone()),
         };
         let mut put = |names: &[&str], body: String| {
             let Some(span) = own(&ser).and_then(|s| first(&ser, &s, names)) else {
@@ -288,9 +316,10 @@ pub fn set_chart_data(
         };
         let had_name = put(&["tx"], named.clone());
         let values: Vec<Option<String>> = new.values.iter().map(|v| v.map(number)).collect();
-        let val_f = match laid_out {
-            Some(sheet) => Some(format!("{sheet}!${col}$2:${col}${last_row}")),
-            None => read.values.formula.clone(),
+        let val_f = match home {
+            Home::Own => read.values.formula.clone(),
+            Home::Sheet(sheet) => Some(format!("{sheet}!${col}$2:${col}${last_row}")),
+            Home::Cells(at) => at.series.get(k).map(|s| s.1.clone()),
         };
         put(
             &["val", "yVal"],
@@ -301,8 +330,8 @@ pub fn set_chart_data(
                 true,
             ),
         );
-        if laid_out.is_some() || data.categories != was.categories {
-            if read.categories.levels && laid_out.is_none() {
+        if !stays || data.categories != was.categories {
+            if read.categories.levels && stays {
                 return Err(
                     "chart_data_linked: this chart's categories are on several levels, which can't be changed here"
                         .into(),
@@ -314,19 +343,30 @@ pub fn set_chart_data(
                     .iter()
                     .all(|c| c.trim().parse::<f64>().is_ok());
             let cats: Vec<Option<String>> = data.categories.iter().cloned().map(Some).collect();
-            let cat_f = match laid_out {
-                Some(sheet) => Some(format!("{sheet}!$A$2:$A${last_row}")),
-                None => read.categories.formula.clone(),
+            let cat_f = match home {
+                Home::Own => read.categories.formula.clone(),
+                Home::Sheet(sheet) => Some(format!("{sheet}!$A$2:$A${last_row}")),
+                Home::Cells(at) => at.categories.clone(),
             };
-            put(
-                &["cat", "xVal"],
-                source_xml(
-                    cat_f.as_deref(),
-                    read.categories.format.as_deref(),
-                    &cats,
-                    numbers,
-                ),
+            let body = source_xml(
+                cat_f.as_deref(),
+                read.categories.format.as_deref(),
+                &cats,
+                numbers,
             );
+            let names = ["cat", "xVal"];
+            if matches!(home, Home::Cells(_)) && cat_f.is_none() {
+                // Without category cells the points are counted, as Excel does.
+                if let Some(old) = own(&ser).and_then(|s| first(&ser, &s, &names)) {
+                    ser.xml.replace_range(old.start..old.end, "");
+                }
+            } else if !put(&names, body.clone()) {
+                if let Some(val) = own(&ser).and_then(|s| first(&ser, &s, &["val", "yVal"])) {
+                    let tag = if val.name == "val" { "cat" } else { "xVal" };
+                    ser.xml
+                        .insert_str(val.start, &format!("<c:{tag}>{body}</c:{tag}>"));
+                }
+            }
         }
         let set_val = |ser: &mut Part, tag: &str, v: usize| {
             if let Some(span) = own(ser).and_then(|s| first(ser, &s, &[tag])) {

@@ -1901,11 +1901,19 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             | "setChartRange"
             | "setChartTitle"
     ) {
+        let of_file = args
+            .get("id")
+            .and_then(Value::as_u64)
+            .is_some_and(|id| id >= u64::from(crate::edit::file_charts::FILE_CHART_ID));
         return (
             ChangeKind::Other,
             vec![EditScope::Parts {
                 sheet,
-                parts: vec![crate::edit::host::CHARTS_SCOPE.to_owned()],
+                parts: vec![if of_file {
+                    crate::edit::host::FILE_CHARTS_SCOPE.to_owned()
+                } else {
+                    crate::edit::host::CHARTS_SCOPE.to_owned()
+                }],
             }],
         );
     }

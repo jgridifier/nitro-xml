@@ -188,3 +188,41 @@ fn a_bigger_workbook_gets_a_sheet_for_the_new_data() {
         .unwrap()
         .contains("<c r=\"B2\"><v>1.5</v></c>"));
 }
+
+#[test]
+fn a_chart_can_be_pointed_at_other_cells_and_be_written_without_a_prefix() {
+    // Catches: a new source range whose formulas stay at the old cells, category cells left behind when the new range has
+    // none, and a chart saved by a Python library that can't be changed at all.
+    let plain = file_chart()
+        .replace("<c:", "<")
+        .replace("</c:", "</")
+        .replace("xmlns:c=", "xmlns=");
+    assert!(!plain.contains("c:"), "{plain}");
+    let data = ChartData {
+        categories: vec!["East".into(), "West".into(), "North".into()],
+        series: vec![series("Units", &[1.0, 2.0, 3.0])],
+    };
+    let mut cells = ChartCells {
+        categories: Some("Sales!$A$2:$A$4".into()),
+        series: vec![(Some("Sales!$B$1".into()), "Sales!$B$2:$B$4".into())],
+    };
+    let next = set_chart_cells(&plain, &data, &cells).expect("change");
+    let parsed = parse_chart_space_xml(&next);
+    assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+    assert_eq!(chart_data(&next).unwrap(), data);
+    for f in ["Sales!$A$2:$A$4", "Sales!$B$1", "Sales!$B$2:$B$4"] {
+        assert_eq!(
+            next.matches(&format!("<c:f>{f}</c:f>")).count(),
+            1,
+            "{next}"
+        );
+    }
+    assert_eq!(next.matches("<c:f>").count(), 3, "no other formula stays");
+
+    cells.categories = None;
+    let bare = set_chart_cells(&next, &data, &cells).expect("no categories");
+    assert!(!bare.contains("<c:cat>"));
+    cells.categories = Some("Sales!$A$2:$A$4".into());
+    let back = set_chart_cells(&bare, &data, &cells).expect("and back");
+    assert_eq!(chart_data(&back).unwrap(), data);
+}

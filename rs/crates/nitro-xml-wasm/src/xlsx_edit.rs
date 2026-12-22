@@ -684,34 +684,17 @@ impl XlsxState {
             .filter(|id| {
                 self.edit
                     .as_ref()
-                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+                    .is_some_and(|e| e.host().chart_part(*id).is_some())
             })
             .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())
     }
 
     /// What the loader's chart menu and ribbon tab need about the selected chart.
     pub(crate) fn selected_chart_json(&self) -> Option<serde_json::Value> {
-        let host = self.edit.as_ref()?.host();
-        let chart = host
-            .charts
-            .iter()
-            .find(|c| Some(c.id) == self.selected_chart)?;
-        let sheet = host.sheet_index_by_id(chart.sheet_id);
-        // Legend, labels, gridlines and axis titles as Chart Design ticks them.
-        let mut out = sheet
-            .and_then(|i| host.sheets.get(i))
-            .map(|sh| nitro_xml_xlsx::edit::chart::chart_space_xml(sh, chart))
-            .and_then(|xml| nitro_xml::opc::chart::describe_chart(&xml).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
-        out["id"] = chart.id.into();
-        out["sheet"] = sheet.into();
-        out["kind"] = chart.kind.as_str().into();
-        out["range"] = chart
-            .source_range()
-            .map(|r| nitro_xml_xlsx::address::format_range(&r))
-            .into();
-        out["title"] = chart.title.clone().into();
-        Some(out)
+        self.edit
+            .as_ref()?
+            .host()
+            .describe_chart(self.selected_chart?)
     }
 
     /// Delete key / `chart.delete`: remove the selected chart, one undo step.
@@ -721,7 +704,7 @@ impl XlsxState {
             .filter(|id| {
                 self.edit
                     .as_ref()
-                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+                    .is_some_and(|e| e.host().chart_part(*id).is_some())
             })
             .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())?;
         let edit = self

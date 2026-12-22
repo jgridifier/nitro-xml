@@ -128,6 +128,8 @@ pub struct XlsxHost {
     stale_table: crate::write::StaleTable,
     /// Charts made by Insert Chart this session (#606); save writes them as chart parts.
     pub charts: Vec<super::chart::InsertedChart>,
+    /// The charts the file came with; their text and anchors are in the sheets' drawings.
+    pub file_charts: super::file_charts::FileCharts,
     /// Next id for [`Self::charts`]; ids are never reused within a session.
     pub next_chart_id: u32,
     /// The visible scrolling area `(x, y, w, h)` in plane pixels at 100% zoom, set by the shell just before Insert
@@ -218,6 +220,7 @@ impl XlsxHost {
         for sheet in &mut sheets {
             sheet.ensure_dump_cells(&sst);
         }
+        let file_charts = super::file_charts::FileCharts::of(&sheets);
         Ok(Self {
             workbook,
             sheets,
@@ -250,6 +253,7 @@ impl XlsxHost {
             carried: None,
             ref_cache: Default::default(),
             stale_table: Default::default(),
+            file_charts,
             charts: Vec::new(),
             next_chart_id: 1,
             chart_view_px: None,
@@ -271,6 +275,7 @@ impl XlsxHost {
             sheet.ensure_cell_pos();
         }
         crate::page_layout::unlift_print_areas(&mut workbook);
+        let file_charts = super::file_charts::FileCharts::of(&sheets);
         Ok(Self {
             workbook,
             sheets,
@@ -303,6 +308,7 @@ impl XlsxHost {
             carried: None,
             ref_cache: Default::default(),
             stale_table: Default::default(),
+            file_charts,
             charts: Vec::new(),
             next_chart_id: 1,
             chart_view_px: None,
@@ -1949,6 +1955,7 @@ impl XlsxHost {
     }
 
     fn apply_loaded_charts(&mut self, by_part: LoadedChartsPlan) {
+        self.settle_file_charts(|part| by_part.contains_key(part));
         for sheet in &mut self.sheets {
             for drawing in &mut sheet.drawings {
                 if let crate::model::DrawingObject::Chart {
@@ -1971,14 +1978,19 @@ impl XlsxHost {
         Value::Array(self.charts.iter().map(|c| c.to_json()).collect())
     }
 
-    /// The compact snapshot of a command that only touches charts (Insert Chart, move, delete).
-    fn charts_scope_json(&self) -> Value {
-        json!({
+    /// The compact snapshot of a command that only touches charts (Insert Chart, move, delete); the charts of the file are
+    /// in it only when the command is about one of them (`loaded`).
+    fn charts_scope_json(&self, loaded: bool) -> Value {
+        let mut out = json!({
             "kind": "charts",
             "charts": self.charts_json(),
             "nextChartId": self.next_chart_id,
             "dirtySheets": self.dirty_sheets.iter().copied().collect::<Vec<_>>(),
-        })
+        });
+        if loaded {
+            out["loadedCharts"] = self.loaded_charts_json();
+        }
+        out
     }
 
     /// The compact snapshot of a sheet-settings edit: the named sheets' views and page layouts, and
@@ -2037,6 +2049,10 @@ impl XlsxHost {
     /// chart snapshot (the full one restores it with the rest of the workbook state).
     fn apply_charts_json(&mut self, v: &Value) -> Result<(), String> {
         let plan = Self::parse_charts(v)?;
+        if v.get("loadedCharts").is_some() {
+            let loaded = Self::parse_loaded_charts(v)?;
+            self.apply_loaded_charts(loaded);
+        }
         self.apply_charts(plan);
         Ok(())
     }
@@ -2264,7 +2280,10 @@ impl EditHost for XlsxHost {
         // setCellInput was ~64MiB×2 on cells_1m and trapped the WASM 4GiB ceiling
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
         let json = if scopes_are_chart_only(scopes) {
-            self.charts_scope_json()
+            let loaded = scopes.iter().any(|s| {
+                matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILE_CHARTS_SCOPE))
+            });
+            self.charts_scope_json(loaded)
         } else if scopes_are_settings_only(scopes) {
             self.settings_scope_json(scopes)
         } else if scopes_are_cell_local(scopes) {
@@ -2337,12 +2356,14 @@ impl EditHost for XlsxHost {
 
 /// `EditScope::Parts` entry that selects the compact chart-only snapshot.
 pub const CHARTS_SCOPE: &str = "xl/charts";
+/// The same for a command on a chart that came with the file.
+pub const FILE_CHARTS_SCOPE: &str = "xl/charts/loaded";
 
 /// True when the only scope is the chart set (Insert Chart, move, resize, delete).
 fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
     !scopes.is_empty()
         && scopes.iter().all(
-            |s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().all(|p| p == CHARTS_SCOPE)),
+            |s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().all(|p| p == CHARTS_SCOPE || p == FILE_CHARTS_SCOPE)),
         )
 }
 

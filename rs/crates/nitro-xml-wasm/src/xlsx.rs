@@ -39,6 +39,8 @@ struct ChartDrag {
     start: (i32, i32),
     /// Plane box `(x, y, w, h)` at 100% zoom when the drag began.
     orig: (i64, i64, i64, i64),
+    /// Where the chart was anchored when the drag began.
+    was: nitro_xml_xlsx::model::DrawingAnchor,
     /// Box the pointer has dragged it to; `None` until it moves.
     now: Option<(i64, i64, i64, i64)>,
 }
@@ -882,13 +884,9 @@ impl XlsxState {
             .active_sheet()
             .and_then(|s| s.view.selection.as_ref())
             .is_some_and(|sel| sel.ranges.len() == 1);
-        let selected_chart = self.selected_chart.and_then(|id| {
-            edit.host()
-                .charts
-                .iter()
-                .find(|c| c.id == id)
-                .map(nitro_xml_xlsx::edit::chart::InsertedChart::session_part)
-        });
+        let selected_chart = self
+            .selected_chart
+            .and_then(|id| edit.host().chart_part(id));
         // A chart's own tab stands alone, as in Excel.
         let table_state = self
             .active_sheet()
@@ -981,7 +979,14 @@ impl XlsxState {
         }
     }
 
-    fn on_pointer(&mut self, type_: u8, button: u8, x: f32, y: f32, mods: u8) -> Option<String> {
+    pub(crate) fn on_pointer(
+        &mut self,
+        type_: u8,
+        button: u8,
+        x: f32,
+        y: f32,
+        mods: u8,
+    ) -> Option<String> {
         // A press moves the selection (or starts a new fill): the last fill's options are gone.
         if type_ == 0 {
             self.last_fill = None;
@@ -1143,15 +1148,26 @@ impl XlsxState {
         ))
     }
 
-    /// Inserted chart under `(px, py)` of the active sheet, topmost first; the handles of the selected chart come
+    /// The chart under `(px, py)` of the active sheet, topmost first; the handles of the selected chart come
     /// first (they reach out past its box). With frozen panes the point is read in the plane of the pane it is in,
     /// the one that paints it, so a chart across the freeze line is hit on both sides of it.
     fn chart_hit(&self, px: i32, py: i32) -> Option<ChartDrag> {
         let host = self.edit.as_ref()?.host();
-        if host.charts.is_empty() {
+        let sheet = self.active_sheet()?;
+        // Bottom to top, as they are drawn: the ones made here and the ones the file came with.
+        let charts: Vec<(u32, &nitro_xml_xlsx::model::DrawingAnchor)> = sheet
+            .drawings
+            .iter()
+            .filter_map(|d| match d {
+                nitro_xml_xlsx::model::DrawingObject::Chart {
+                    part_name, anchor, ..
+                } => Some((host.chart_id_of(part_name)?, anchor)),
+                _ => None,
+            })
+            .collect();
+        if charts.is_empty() {
             return None;
         }
-        let sheet = self.active_sheet()?;
         let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
         let input = grid_hit_input(
             &metrics,
@@ -1186,37 +1202,37 @@ impl XlsxState {
         } else {
             vy + self.scroll_y.max(0)
         });
-        let sheet_id = sheet.sheet_id;
-        let drag = |id: u32, handle, orig| ChartDrag {
-            id,
-            handle,
-            start: (px, py),
-            orig,
-            now: None,
+        let drag = |(id, anchor): (u32, &nitro_xml_xlsx::model::DrawingAnchor), handle| {
+            Some(ChartDrag {
+                id,
+                handle,
+                start: (px, py),
+                orig: host.any_chart_box(id)?,
+                was: anchor.clone(),
+                now: None,
+            })
         };
-        let boxed = |chart: &nitro_xml_xlsx::edit::chart::InsertedChart| {
-            let b = nitro_xml_xlsx::view::anchors::anchor_to_pixel_box(&chart.anchor, &metrics);
+        let boxed = |anchor: &nitro_xml_xlsx::model::DrawingAnchor| {
+            let b = nitro_xml_xlsx::view::anchors::anchor_to_pixel_box(anchor, &metrics);
             (b.x.into(), b.y.into(), b.w.into(), b.h.into())
         };
-        let selected = self.selected_chart.and_then(|id| {
-            host.charts
-                .iter()
-                .find(|c| c.id == id && c.sheet_id == sheet_id)
-        });
+        let selected = charts
+            .iter()
+            .find(|(id, _)| Some(*id) == self.selected_chart);
         if let Some(chart) = selected {
-            let b: (i64, i64, i64, i64) = boxed(chart);
+            let b: (i64, i64, i64, i64) = boxed(chart.1);
             for handle in nitro_xml_xlsx::edit::chart::ChartHandle::ALL {
                 let (cx, cy) = handle.center(b);
                 if (qx - cx).abs() <= CHART_HANDLE_HIT_PX && (qy - cy).abs() <= CHART_HANDLE_HIT_PX
                 {
-                    return Some(drag(chart.id, Some(handle), host.chart_box_px(chart)?));
+                    return drag(*chart, Some(handle));
                 }
             }
         }
-        for chart in host.charts.iter().rev().filter(|c| c.sheet_id == sheet_id) {
-            let (x, y, w, h): (i64, i64, i64, i64) = boxed(chart);
+        for chart in charts.iter().rev() {
+            let (x, y, w, h): (i64, i64, i64, i64) = boxed(chart.1);
             if qx >= x && qx < x + w && qy >= y && qy < y + h {
-                return Some(drag(chart.id, None, host.chart_box_px(chart)?));
+                return drag(*chart, None);
             }
         }
         None
@@ -1245,11 +1261,11 @@ impl XlsxState {
             ),
             None => ((x + dx).max(0), (y + dy).max(0), w, h),
         };
+        let part = self.edit.as_ref()?.host().chart_part(id)?;
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
         let anchor =
             nitro_xml_xlsx::edit::chart::anchor_for_box(sheet, next.0, next.1, next.2, next.3);
-        let part = format!("{}{id}", nitro_xml_xlsx::edit::chart::SESSION_PART_PREFIX);
         for d in &mut sheet.drawings {
             if let nitro_xml_xlsx::model::DrawingObject::Chart {
                 part_name,
@@ -1270,6 +1286,8 @@ impl XlsxState {
     fn chart_finish(&mut self) -> Option<String> {
         let d = self.chart_drag.take()?;
         let (x, y, w, h) = d.now?;
+        // The drag showed the chart of a file elsewhere in the model itself: the undo step starts from where it was.
+        self.put_chart_back(&d);
         let args = serde_json::json!({
             "command": "setChartBox", "id": d.id, "x": x, "y": y, "w": w, "h": h,
         });
@@ -1280,10 +1298,18 @@ impl XlsxState {
         self.selection_text()
     }
 
-    fn chart_cancel(&mut self) -> Option<String> {
-        self.chart_drag = None;
+    pub(crate) fn chart_cancel(&mut self) -> Option<String> {
+        if let Some(d) = self.chart_drag.take() {
+            self.put_chart_back(&d);
+        }
         self.restore_chart_preview();
         self.selection_text()
+    }
+
+    fn put_chart_back(&mut self, d: &ChartDrag) {
+        if let Some(edit) = self.edit.as_mut() {
+            nitro_xml_xlsx::edit::file_charts::restore_anchor(edit.host_mut(), d.id, &d.was);
+        }
     }
 
     fn restore_chart_preview(&mut self) {
@@ -2366,12 +2392,26 @@ impl XlsxState {
                     .and_then(nitro_xml_xlsx::sheet_access::used_range)
             };
             let stub = &self.workbook.sheets[index];
-            sheets.push(serde_json::json!({
+            let mut sheet = serde_json::json!({
                 "name": stub.name,
                 "index": index,
                 "hidden": stub.state != nitro_xml_xlsx::model::SheetState::Visible,
                 "usedRange": used.map(|r| nitro_xml_xlsx::format_range(&r)),
-            }));
+            });
+            // What an edit names by id or by name, for a host or an agent that wants to change it.
+            if let Some(host) = self.edit.as_ref().map(|e| e.host()) {
+                let ids = host.chart_ids(index).into_iter();
+                sheet["charts"] = ids.filter_map(|id| host.describe_chart(id)).collect();
+                let pivots = host.sheets.get(index).map_or(&[][..], |s| &s.pivot_tables);
+                sheet["pivotTables"] = pivots
+                    .iter()
+                    .map(|p| {
+                        let range = nitro_xml_xlsx::format_range(&p.extent());
+                        serde_json::json!({ "name": p.name, "range": range })
+                    })
+                    .collect();
+            }
+            sheets.push(sheet);
         }
         Ok(serde_json::json!({
             "schema": 1,

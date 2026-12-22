@@ -181,7 +181,7 @@ pub fn shift_anchor(
 
 /// The name a sheet had when the file was opened: chart parts keep the names they were read with, and a rename is
 /// applied to them only when saving.
-fn name_at_open(host: &XlsxHost, index: usize) -> String {
+pub(crate) fn name_at_open(host: &XlsxHost, index: usize) -> String {
     let sheet = &host.sheets[index];
     if sheet.part_name.is_none() {
         return sheet.name.clone();
@@ -673,11 +673,14 @@ fn edit_as_of(chunk: &str) -> EditAs {
     })
 }
 
-fn shift_anchor_chunk(
+pub(crate) fn shift_anchor_chunk(
     chunk: &str,
     one_cell: bool,
     shifts: &[BandedShift],
 ) -> Result<Option<String>, String> {
+    if tag_at(chunk, 0).is_some_and(|(name, _, _)| name == "absoluteAnchor") {
+        return Ok(None);
+    }
     let Some((from, from_spans)) = read_marker(chunk, "from")? else {
         return Err("a chart anchor has no `from` marker".into());
     };
@@ -725,6 +728,76 @@ pub fn shift_drawing_xml(xml: &str, shifts: &[BandedShift]) -> Result<Option<Str
     if shifts.is_empty() {
         return Ok(None);
     }
+    map_chart_anchors(xml, |chunk, one| shift_anchor_chunk(chunk, one, shifts))
+}
+
+/// `chunk` (a chart's anchor) with `anchor` in place of where it was, in the form Excel has for it.
+pub(crate) fn anchored_chunk(chunk: &str, anchor: &DrawingAnchor) -> Result<String, String> {
+    let bad = || "a chart anchor is unreadable".to_owned();
+    let (_, _, gt) = tag_at(chunk, 0).ok_or_else(bad)?;
+    let name = chunk[1..gt]
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    let p = name.rfind(':').map_or("", |i| &name[..=i]);
+    let mut attrs = chunk[1 + name.len()..gt].to_owned();
+    if let Some(at) = attrs.find(" editAs=\"") {
+        let end = attrs[at + 9..].find('"').ok_or_else(bad)? + at + 10;
+        attrs.replace_range(at..end, "");
+    }
+    // What follows the old markers: the chart itself, and the client data.
+    let mut at = gt + 1;
+    while let Some(open) = chunk[at..].find('<').map(|i| at + i) {
+        let (local, closing, end) = tag_at(chunk, open).ok_or_else(bad)?;
+        if closing || !matches!(local, "from" | "to" | "pos" | "ext") {
+            at = open;
+            break;
+        }
+        if chunk[open..end].ends_with('/') {
+            at = end + 1;
+            continue;
+        }
+        let close = format!("</{p}{local}>");
+        at = chunk[end..].find(&close).ok_or_else(bad)? + end + close.len();
+    }
+    let body = &chunk[at..chunk.rfind("</").ok_or_else(bad)?];
+    let marker = |tag: &str, m: &DrawingMarker| {
+        format!(
+            "<{p}{tag}><{p}col>{}</{p}col><{p}colOff>{}</{p}colOff><{p}row>{}</{p}row><{p}rowOff>{}</{p}rowOff></{p}{tag}>",
+            m.col, m.col_offset, m.row, m.row_offset
+        )
+    };
+    let ext = anchor.ext.unwrap_or_default();
+    let ext = format!("<{p}ext cx=\"{}\" cy=\"{}\"/>", ext.0, ext.1);
+    let (tag, attr, place) = match (&anchor.to, anchor.edit_as) {
+        (Some(to), how) => (
+            "twoCellAnchor",
+            match how {
+                EditAs::OneCell => " editAs=\"oneCell\"",
+                EditAs::Absolute => " editAs=\"absolute\"",
+                _ => "",
+            },
+            marker("from", &anchor.from) + &marker("to", to),
+        ),
+        (None, EditAs::Absolute) => (
+            "absoluteAnchor",
+            "",
+            format!(
+                "<{p}pos x=\"{}\" y=\"{}\"/>{ext}",
+                anchor.from.col_offset, anchor.from.row_offset
+            ),
+        ),
+        (None, _) => ("oneCellAnchor", "", marker("from", &anchor.from) + &ext),
+    };
+    Ok(format!("<{p}{tag}{attrs}{attr}>{place}{body}</{p}{tag}>"))
+}
+
+/// `xml` with every chart's anchor passed through `each` (its text, and whether it is a one-cell anchor), which gives
+/// the text to put there, or `None` to leave it. `Ok(None)` when all stay.
+pub(crate) fn map_chart_anchors(
+    xml: &str,
+    mut each: impl FnMut(&str, bool) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
     let mut out = String::with_capacity(xml.len());
     let mut copied = 0;
     let mut at = 0;
@@ -735,7 +808,10 @@ pub fn shift_drawing_xml(xml: &str, shifts: &[BandedShift]) -> Result<Option<Str
             continue;
         };
         let one = local == "oneCellAnchor";
-        if closing || !(one || local == "twoCellAnchor") || xml[open..gt].ends_with('/') {
+        if closing
+            || !(one || matches!(local, "twoCellAnchor" | "absoluteAnchor"))
+            || xml[open..gt].ends_with('/')
+        {
             at = gt + 1;
             continue;
         }
@@ -754,7 +830,7 @@ pub fn shift_drawing_xml(xml: &str, shifts: &[BandedShift]) -> Result<Option<Str
         let end = close.ok_or("a drawing anchor is not closed")?;
         let chunk = &xml[open..end];
         if chunk.contains(CHART_URI) {
-            if let Some(next) = shift_anchor_chunk(chunk, one, shifts)? {
+            if let Some(next) = each(chunk, one)? {
                 out.push_str(&xml[copied..open]);
                 out.push_str(&next);
                 copied = end;

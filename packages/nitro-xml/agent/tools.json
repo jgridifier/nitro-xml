@@ -811,7 +811,7 @@
       "name": "insert_chart",
       "format": "xlsx",
       "command": "insertChart",
-      "description": "Insert a chart of `kind` built from `range` (one cell charts its current region). Returns the chart id via later get_content.",
+      "description": "Insert a chart of `kind` built from `range` (one cell charts its current region). get_content then lists it with its id.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -871,7 +871,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "kind": {
             "type": "string",
@@ -913,7 +913,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "kind": {
             "type": "string",
@@ -979,7 +979,7 @@
       "name": "set_chart_range",
       "format": "xlsx",
       "command": "setChartRange",
-      "description": "Point chart `id` at a new source range on its own sheet.",
+      "description": "Point chart `id` at a new source range on its own sheet (for a chart that came with the file also `Data!A1:C9`).",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -990,7 +990,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "range": {
             "type": "string"
@@ -1013,7 +1013,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "title": {
             "type": "string",
@@ -1040,7 +1040,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "x": {
             "type": "number"
@@ -1073,7 +1073,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "dx": {
             "type": "number"
@@ -1098,7 +1098,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           }
         }
       }

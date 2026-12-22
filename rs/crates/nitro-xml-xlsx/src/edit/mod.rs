@@ -15,6 +15,7 @@ pub mod data_tools;
 pub mod defined_names;
 pub mod dv;
 pub mod error_fix;
+pub mod file_charts;
 pub mod fill;
 mod fill_pattern;
 mod fill_series;

@@ -157,6 +157,32 @@ const shades = (page) =>
 
 const CHECKS = [
 	{
+		id: 'xlsx.nothing-is-asked-of-the-engine-while-nothing-happens',
+		// Catches: a part of the page that asks the engine again on every answer (the outline did), which keeps a laptop busy,
+		// holds back the unsaved-changes mark and fails with "document disposed" when the file is closed.
+		fn: async (page) => {
+			await page.evaluate(() => {
+				window.__asked = [];
+				const post = Worker.prototype.postMessage;
+				Worker.prototype.postMessage = function (m, ...rest) {
+					window.__asked.push((m && (m.va || m.op || m.type)) || '?');
+					return post.call(this, m, ...rest);
+				};
+			});
+			await press(page, await cellPoint(page, 5, 5));
+			await page.keyboard.type('quiet');
+			await page.keyboard.press('Enter');
+			await step('the cell is in', waitCell(page, 'F6', 'quiet'));
+			// Forty frames in a row with no message, once what the edit set off has settled.
+			await pollUntil(page, async () => {
+				window.__asked.length = 0;
+				for (let i = 0; i < 40; i++) await new Promise((r) => requestAnimationFrame(r));
+				return window.__asked.slice(0, 5);
+			}, null, (seen) => seen.length === 0, { timeout: TIMEOUT, label: 'a quiet page' });
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.range-shade-is-drawn-once-and-under-the-cell-editor',
 		// Catches: a selected range tinted twice, and its grey painted over the text while typing over the range.
 		fn: async (page) => {

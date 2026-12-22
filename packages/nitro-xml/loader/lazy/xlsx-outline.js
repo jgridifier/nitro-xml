@@ -5,7 +5,6 @@
  * (`host-outline`) after an edit or a sheet change and draws them next to the headers on screen. A sheet with no groups
  * costs one small query per edit and nothing per frame.
  */
-import { hostAction } from "./autofilter.js";
 import { cleanMessage, edited, openDialog, runEdit } from "./xlsx-dialog-kit.js";
 import { alertBox } from "./xlsx-names.js";
 
@@ -25,6 +24,16 @@ const colLabel = (i) => {
   for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
   return s;
 };
+
+/**
+ * The sheet's groups, on the channel for plain reads: `hostAction` counts as a change to the document, and this is asked
+ * again whenever that count moves, so asking through it never came to rest.
+ */
+async function readOutline(d) {
+  if (!d._worker || typeof d._request !== "function") return d.shellAction("host-outline", "");
+  const msg = await d._request("cell-text", () => d._worker.postMessage({ type: "cell-text", va: "host-outline", arg: "" }));
+  return JSON.parse(msg.result || "{}");
+}
 
 /** Group or Ungroup: whole rows or columns go straight to the engine; for cells Excel asks which. */
 async function groupCells(el, id) {
@@ -250,10 +259,15 @@ export function attach(el) {
     if (want !== asked && !asking) {
       asking = true;
       try {
-        const res = await hostAction(el, "host-outline");
+        const res = await readOutline(d);
+        if (el.document !== d) return schedule();
         data = { rows: res.rows || [], cols: res.cols || [] };
         asked = want;
         drawn = "";
+      } catch (e) {
+        // The document was closed or replaced meanwhile: its answer is no longer wanted.
+        if (el.document === d && !d._disposed) throw e;
+        return;
       } finally {
         asking = false;
       }

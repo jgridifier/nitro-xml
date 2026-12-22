@@ -110,7 +110,7 @@ export function mountSelStats(el, span, getChrome) {
       const arg = `${sheet}\n${ref}`;
       if (doc.handle) values = JSON.parse(doc.handle.shellAction('host-selection-stats', arg));
       else if (doc._request && doc._worker) {
-        const msg = await doc._request('sa', () => doc._worker.postMessage({ type: 'sa', op: 'host-selection-stats', arg }));
+        const msg = await doc._request('cell-text', () => doc._worker.postMessage({ type: 'cell-text', va: 'host-selection-stats', arg }));
         values = JSON.parse((msg && msg.result) || 'null');
       } else values = null;
     } catch (err) {

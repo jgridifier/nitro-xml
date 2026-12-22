@@ -514,7 +514,7 @@ const CHECKS = [
 			await selectCell(page);
 			await rib(page, 'cells.format').click();
 			const labels = await page.locator('.dm [role=menuitem]').allTextContents();
-			const want = ['Row Height...', 'AutoFit Row Height', 'Column Width...', 'AutoFit Column Width', 'Default Width...', 'Hide & Unhide', 'Rename Sheet', 'Move or Copy Sheet...', 'Tab Color', 'Format Cells...'];
+			const want = ['Row Height...', 'AutoFit Row Height', 'Column Width...', 'AutoFit Column Width', 'Default Width...', 'Hide & Unhide', 'Rename Sheet', 'Move or Copy Sheet...', 'Tab Color', 'Protect Sheet...', 'Format Cells...'];
 			if (JSON.stringify(labels) !== JSON.stringify(want)) return `Format menu is ${JSON.stringify(labels)}`;
 			await item(page, 'format.cells').click();
 			const font = page.getByTestId('fmt-tab-number');
@@ -535,7 +535,7 @@ export async function runXlsxHomeCellsChecks(browserNames) {
 			const browser = await pw[name].launch({ executablePath: process.env.NITRO_CHROME || undefined });
 			try {
 				for (const c of CHECKS.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
-					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+					const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
 					const page = await context.newPage();
 					let msg;
 					try {

@@ -108,6 +108,8 @@ pub struct XlsxHost {
     pub cf_shift_log: Vec<CfShiftEntry>,
     /// Indexes into `cf_shift_log` that are currently applied, in order.
     pub cf_shift_applied: Vec<usize>,
+    /// The PivotTables each sheet has had this session (`edit::pivots`).
+    pub pivot_log: super::pivots::PivotLog,
     /// Tab colours set this session, by sheet id: `Some("RRGGBB")` sets, `None` clears (#684).
     pub tab_color_edits: BTreeMap<u32, Option<String>>,
     /// Sheet renames this session `(old, new)`, in order. Chart parts and carried hyperlinks are
@@ -241,6 +243,7 @@ impl XlsxHost {
             spark_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
+            pivot_log: Default::default(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
@@ -293,6 +296,7 @@ impl XlsxHost {
             spark_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
+            pivot_log: Default::default(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
@@ -1246,6 +1250,7 @@ impl XlsxHost {
             "noteMeta": note_meta,
             "tableMeta": table_meta,
             "cfOps": self.cf_ops_json(),
+            "pivots": self.pivot_log.to_snap(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "cellPatches": patches,
@@ -1280,6 +1285,7 @@ impl XlsxHost {
             .map(cell_style_from_snap)
             .collect::<Result<Vec<_>, _>>()?;
         let active_sheet = req_u32(v, "activeSheet")?;
+        let pivots = self.pivot_log.parse(req(v, "pivots")?)?;
         let mut patches = Vec::new();
         for patch in req_array(v, "cellPatches")? {
             let obj = object(patch, "cell patch")?;
@@ -1539,6 +1545,7 @@ impl XlsxHost {
         for (sheet, tables) in table_metas {
             self.sheets[sheet].tables = tables;
         }
+        super::pivots::restore(self, pivots);
         self.apply_book_state(book);
         self.restore_stale_table(&restored);
         self.apply_cf_ops(cf_plan);
@@ -1570,6 +1577,7 @@ impl XlsxHost {
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
             "cfShifts": self.cf_shift_applied,
+            "pivots": self.pivot_log.to_snap(),
             "tabColors": self.tab_color_edits.iter().map(|(id, c)| (id.to_string(), json!(c))).collect::<Map<_, _>>(),
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             "sheets": self.sheets.iter().map(|sh| {
@@ -1700,6 +1708,7 @@ impl XlsxHost {
         let book = parse_book_state(v)?;
         let cf_plan = self.plan_cf_ops(v)?;
         let cf_shifts = self.parse_cf_shifts(v)?;
+        let pivots = self.pivot_log.parse(req(v, "pivots")?)?;
         let loaded_charts = Self::parse_loaded_charts(v)?;
         let charts = Self::parse_charts(v)?;
         let sheets = req_array(v, "sheets")?;
@@ -1868,6 +1877,7 @@ impl XlsxHost {
         self.link_authored = link_authored;
         self.spark_authored = spark_authored;
         self.apply_cf_shifts(cf_shifts);
+        super::pivots::restore(self, pivots);
         self.workbook.sheets = self
             .sheets
             .iter()

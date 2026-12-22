@@ -339,6 +339,51 @@ fn sparklines_are_drawn_follow_the_tab_and_go_with_undo() {
 }
 
 #[test]
+fn a_pivot_table_opens_on_its_sheet_and_tells_the_pane_what_it_holds() {
+    // Catches: a new report made on a sheet nobody sees, a pane that is not told of a change or of its undo, fold boxes and
+    // field buttons that are not drawn, and a refusal that reaches the page without its code.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["Region","Rep","Sales"],["East","Ann","10"],["West","Bo","20"],["West","Cy","30"]]}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"createPivotTable","sheet":0,"row":1,"col":1}"#,
+    );
+    let drawn = painted(&mut h);
+    let has = |drawn: &[String], what: &str| drawn.iter().any(|s| s.contains(what));
+    assert!(has(&drawn, "pivot-empty"), "the empty report has its box");
+    assert!(
+        has(&drawn, "\"name\":\"PivotTable1\""),
+        "the pane hears of it"
+    );
+    let pane = |h: &mut Handle, what: &str| -> serde_json::Value {
+        let said = h.data_tool_op(what).expect("answer");
+        serde_json::from_str(&said).expect("json")
+    };
+    assert_eq!(pane(&mut h, r#"{"tool":"pivot"}"#)["source"], "S!A1:C4");
+    edit(
+        &mut h,
+        r#"{"command":"setPivotTable","sheet":0,"pivot":"PivotTable1","rows":["Region","Rep"],"values":["Sales"]}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(has(&drawn, "pivot-drill-3-0") && has(&drawn, "pivot-field-button-2-0"));
+    assert!(has(&drawn, "Sum of Sales"));
+    let items = pane(&mut h, r#"{"tool":"pivot-items","field":"Rep"}"#);
+    assert_eq!(items["items"][1]["text"], "Bo");
+    let cell = pane(&mut h, r#"{"tool":"pivot-cell","row":3,"col":0}"#);
+    assert_eq!(
+        (&cell["item"], &cell["collapsed"]),
+        (&"s:East".into(), &false.into())
+    );
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    let info = pane(&mut h, r#"{"tool":"pivot"}"#);
+    assert_eq!(info["rows"], serde_json::json!([]));
+    assert!(has(&painted(&mut h), "pivot-empty"));
+}
+
+#[test]
 fn a_frame_says_where_it_is_scrolled_and_how_far_the_sheet_goes() {
     // Catches: scrollbars sized for the painter's margin instead of the used cells, that count the frozen rows twice, stay
     // at the old place after a scroll, or step by a fixed size instead of to the next row.

@@ -188,6 +188,38 @@ export interface XlsxInsertSparklinesEdit { command: "insertSparklines"; sheet: 
 export interface XlsxSetSparklinesEdit { command: "setSparklines"; sheet: number; row: number; col: number; kind?: "line" | "column" | "winloss"; high?: boolean; low?: boolean; negative?: boolean; first?: boolean; last?: boolean; markers?: boolean; axis?: boolean; /** One scale for the whole group. */ sameScale?: boolean; /** `accent1` to `accent6` or `dark1` (they follow the theme), or `#RRGGBB`. */ color?: string }
 /** Take out the sparklines in `range`, or with `group` the whole groups they belong to. */
 export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: number; range: string; group?: boolean }
+/** A column of a PivotTable's data: its name, or its position from 0. */
+export type XlsxPivotField = string | number;
+export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
+/** A value to work out. Left out, `function` is `sum` for numbers and `count` for anything else, `name` is like "Sum of Sales" and `numberFormat` the format of the data. */
+export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; name?: string; numberFormat?: string }
+/** What a PivotTable shows. Each list replaces the one it had; what is left out stays. A field is on one of `rows`, `columns` and `filters`. */
+export interface XlsxPivotLayout {
+  rows?: XlsxPivotField[]; columns?: XlsxPivotField[]; filters?: XlsxPivotField[]; values?: (XlsxPivotField | XlsxPivotValue)[];
+  /** The items not shown, by field name, as they read in the report; `[]` shows all of them again. */
+  hide?: Record<string, (string | number | boolean | null)[]>;
+  sort?: Record<string, "ascending" | "descending">;
+  /** Fold one item of a row field, or with no `item` all of them; `collapsed: false` unfolds. */
+  collapse?: { field: XlsxPivotField; item?: string | number | boolean | null; collapsed?: boolean };
+  layout?: "compact" | "outline" | "tabular"; subtotals?: boolean; /** The row of totals at the end. */ grandTotalRow?: boolean; /** The column of totals at the end. */ grandTotalColumn?: boolean;
+  /** `PivotStyleLight16` and the like; `null` for none. */
+  style?: string | null; rowHeaders?: boolean; columnHeaders?: boolean; bandedRows?: boolean; bandedColumns?: boolean;
+  name?: string;
+  /** Take the place of cells that hold something; refused with `pivot_would_overwrite` otherwise. */
+  replace?: boolean;
+}
+/**
+ * Make a PivotTable. Its numbers are worked out by these commands alone: editing the data changes nothing until
+ * `refreshPivotTables`, as in Excel. Refusals: `pivot_source`, `pivot_field_names`, `pivot_invalid`, `pivot_name_taken`,
+ * `pivot_nothing_shown`, `pivot_overlap`, `pivot_no_room`, `pivot_too_big`, `pivot_would_overwrite`, `pivot_not_found`, `pivot_unsupported`.
+ */
+export interface XlsxCreatePivotTableEdit extends XlsxPivotLayout { command: "createPivotTable"; /** The sheet a `source` or `to` without a sheet name is on. */ sheet: number; /** `Data!A1:F500` with the column names in its first row, or the name of a table or a range. Left out, the data around `row`, `col`. */ source?: string; row?: number; col?: number; /** Its top left cell, like `G3` or `Summary!A3`; a new sheet when left out. */ to?: string }
+/** Change the PivotTable named `pivot`, or the one at `row`, `col`. `source` gives it other data. */
+export interface XlsxSetPivotTableEdit extends XlsxPivotLayout { command: "setPivotTable"; sheet: number; pivot?: string; row?: number; col?: number; source?: string }
+/** Work PivotTables out again from their data as it is now: one (`pivot`, or `row` and `col`), or with `all` every one in the workbook. */
+export interface XlsxRefreshPivotTablesEdit { command: "refreshPivotTables"; sheet: number; all?: boolean; pivot?: string; row?: number; col?: number; replace?: boolean }
+/** Take a PivotTable and its cells off the sheet; its data stays. */
+export interface XlsxRemovePivotTableEdit { command: "removePivotTable"; sheet: number; pivot?: string; row?: number; col?: number }
 /** What people may still do on a protected sheet; what is left out is not allowed. `objects` covers charts and notes. */
 export type XlsxProtectionAllowance = "formatCells" | "formatColumns" | "formatRows" | "insertColumns" | "insertRows" | "insertHyperlinks" | "deleteColumns" | "deleteRows" | "sort" | "autoFilter" | "pivotTables" | "objects" | "scenarios" | "selectLockedCells" | "selectUnlockedCells";
 /**
@@ -204,7 +236,8 @@ export type XlsxEditCommand =
   | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartLookEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
-  | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit;
+  | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
+  | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit;
 
 /**
  * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
@@ -938,6 +971,13 @@ export type NitroCommandId =
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
   /** Table Design (Excel): `table.name=<name>`, `table.resize=<range>`; the options toggle, or take `=on` / `=off`. */
+  /**
+   * PivotTables (Excel). `pivot.layout=compact|outline|tabular`, `pivot.subtotals=on|off`,
+   * `pivot.grand-totals=both|rows|columns|off`, `pivot.style=PivotStyleLight16` (`pivot.style=none`); the options toggle.
+   */
+  | "insert.pivot-table" | "data.refresh-all" | "pivot.refresh" | "pivot.change-source" | "pivot.field-list"
+  | "pivot.expand" | "pivot.collapse" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
+  | "pivot.style" | "pivot.row-headers" | "pivot.column-headers" | "pivot.banded-rows" | "pivot.banded-columns"
   | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
   | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"
   | "sparkline.markers" | "sparkline.axis" | "sparkline.same-scale" | "sparkline.color" | "sparkline.clear" | "sparkline.clear-group"

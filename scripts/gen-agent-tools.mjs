@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "protectSheet"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "refreshPivotTables", "removePivotTable", "protectSheet"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -44,6 +44,10 @@ const DESC = {
   insertSparklines: "Put a small chart (line, column or winloss) in each cell of `location` (one column or one row, e.g. 'N2:N8'), one for each row or column of `data` (e.g. 'B2:M8'). Good for showing a trend beside a row of numbers.",
   setSparklines: "Change the group of sparklines at a cell: its kind, marked points (high, low, negative, first, last, markers), a zero axis, one shared scale, and its color (accent1 to accent6, dark1 or #RRGGBB).",
   clearSparklines: "Take the sparklines out of the cells of `range`; with `group: true`, the whole groups they belong to.",
+  createPivotTable: "Summarize a table of data: a PivotTable groups its rows by the fields in `rows` and `columns` and works out `values` for each group. `source` is the data with its column names in the first row ('Data!A1:F500', or a table's name). Example: { sheet: 0, source: 'Data!A1:F500', rows: ['Region'], columns: ['Quarter'], values: [{ field: 'Sales', function: 'sum' }] }. It goes on a new sheet unless `to` names a cell. Prefer it to writing SUMIFS formulas for a summary the user will want to rearrange.",
+  setPivotTable: "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `collapse` folds a row field.",
+  refreshPivotTables: "Work PivotTables out again after their data changed (they do not follow it by themselves, as in Excel). `all: true` does every one in the workbook.",
+  removePivotTable: "Take a PivotTable and its cells off the sheet. Its data stays.",
   protectSheet: "Protect a worksheet, so that its locked cells refuse every edit (`sheet_protected`), or take the protection off with `protect: false`. Cells are locked unless their style has protection: { locked: false }: unlock the input cells first with apply_style. `allow` lists what stays possible, e.g. { formatCells: true, sort: true }. Unprotect only when the user asked for it; a sheet with a password must be unprotected by the user.",
   setParagraphText: "Replace the whole text of a paragraph. Address it with `blockId` from get_content (or `blockIndex`).",
   setRunFormatting: "Set bold/italic/underline/size/colour on one run of a paragraph (all runs when `runIndex` is omitted).",
@@ -124,6 +128,39 @@ const EXTRA = {
 const AT = { sheet: { type: "integer", minimum: 0 }, row: { type: "integer", minimum: 0 }, col: { type: "integer", minimum: 0 } };
 const AT_CELL = ["sheet", "row", "col"];
 const ON = { type: "boolean" };
+const FIELDS = { type: "array", items: { type: ["string", "integer"] }, description: "Column names of the data, outermost first." };
+const PIVOT = {
+  rows: FIELDS,
+  columns: FIELDS,
+  filters: FIELDS,
+  values: {
+    type: "array",
+    items: {
+      type: "object",
+      required: ["field"],
+      properties: {
+        field: { type: ["string", "integer"] },
+        function: { type: "string", enum: ["sum", "count", "average", "max", "min", "product", "countNums", "stdDev", "stdDevp", "var", "varp"] },
+        name: { type: "string" },
+        numberFormat: { type: "string", description: "e.g. '#,##0' or '0.0%'" },
+      },
+    },
+  },
+  hide: { type: "object", additionalProperties: { type: "array" }, description: "Items to leave out, by field name; [] shows them all again." },
+  sort: { type: "object", additionalProperties: { type: "string", enum: ["ascending", "descending"] } },
+  collapse: { type: "object", required: ["field"], properties: { field: { type: ["string", "integer"] }, item: {}, collapsed: ON } },
+  layout: { type: "string", enum: ["compact", "outline", "tabular"] },
+  subtotals: ON,
+  grandTotalRow: ON,
+  grandTotalColumn: ON,
+  style: { type: ["string", "null"], description: "PivotStyleLight1 to 28, PivotStyleMedium1 to 28, PivotStyleDark1 to 28; null for none." },
+  rowHeaders: ON,
+  columnHeaders: ON,
+  bandedRows: ON,
+  bandedColumns: ON,
+  name: { type: "string" },
+  replace: { ...ON, description: "Cover cells that hold something. Ask the user first." },
+};
 Object.assign(EXTRA, {
   createTable: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, headers: ON, style: { type: "string", description: "Built-in style name; TableStyleMedium2 when left out." } } },
   setTableOptions: {
@@ -139,6 +176,10 @@ Object.assign(EXTRA, {
     properties: { ...AT, kind: { type: "string", enum: ["line", "column", "winloss"] }, high: ON, low: ON, negative: ON, first: ON, last: ON, markers: ON, axis: ON, sameScale: ON, color: { type: "string" } },
   },
   clearSparklines: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, group: ON } },
+  createPivotTable: { required: ["sheet"], properties: { ...AT, source: { type: "string" }, to: { type: "string" }, ...PIVOT } },
+  setPivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" }, source: { type: "string" }, ...PIVOT } },
+  refreshPivotTables: { required: ["sheet"], properties: { ...AT, all: ON, pivot: { type: "string" }, replace: ON } },
+  removePivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" } } },
   protectSheet: { required: ["sheet"], properties: { sheet: AT.sheet, protect: ON, allow: { type: "object", additionalProperties: ON } } },
 });
 

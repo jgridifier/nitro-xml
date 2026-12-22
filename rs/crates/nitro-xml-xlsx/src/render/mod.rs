@@ -107,6 +107,9 @@ pub struct EditorPaintHints {
     /// What the Sparkline tab shows for the sparkline in the active cell (`data-spark`, JSON; empty for none).
     /// `None` (viewers) writes nothing.
     pub spark_state: Option<String>,
+    /// The PivotTable under the active cell (`data-pivot-state`, JSON; empty outside one), for the Fields pane and the
+    /// PivotTable tabs. `None` (viewers) writes nothing.
+    pub pivot_state: Option<String>,
     /// Whether the sheet is protected (`data-protect`: empty, `1`, or `2` when a password unprotects it), for the Review
     /// tab's Protect Sheet button. `None` (viewers) writes nothing.
     pub protect_state: Option<&'static str>,
@@ -282,6 +285,11 @@ fn paint_context_state<I: StringIntern>(
     }
     if let Some(state) = &hints.spark_state {
         let key = intern.intern("data-spark");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.pivot_state {
+        let key = intern.intern("data-pivot-state");
         let value = intern.intern(state);
         buf.set_attr(grid::ROOT_ID, key, value);
     }

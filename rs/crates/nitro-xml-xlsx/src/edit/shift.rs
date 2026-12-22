@@ -940,6 +940,7 @@ pub(crate) fn rewrite_formulas_with(host: &mut XlsxHost, rewrite: &dyn Fn(&str, 
         }
     }
     super::sparkline_ops::rewrite_refs(host, rewrite);
+    super::pivots::rewrite_sources(host, rewrite);
     for defined in &mut host.workbook.defined_names {
         let formula_sheet = defined
             .local_sheet

@@ -913,6 +913,10 @@ impl XlsxState {
                     .map(|v| v.to_string())
                     .unwrap_or_default(),
             ),
+            pivot_state: Some(self.edited_sheet().map_or_else(String::new, |_| {
+                let at = self.selection_target();
+                nitro_xml_xlsx::edit::pivots::state_at(edit.host(), at.sheet, at.row, at.col)
+            })),
             protect_state: Some(
                 self.edited_sheet()
                     .map_or("", nitro_xml_xlsx::edit::protection::state),

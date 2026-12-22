@@ -169,6 +169,7 @@ ${
   <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
   ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="sel-pane anim-pane" aria-label="Animation Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "xlsx" && full && edit ? `<aside class="sel-pane pv-pane" aria-label="PivotTable Fields" data-testid="pivot-pane" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -405,6 +406,37 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.spark;
     return raw ? JSON.parse(raw) : null;
   };
+  /** Excel: the PivotTable under the active cell (`{name, v, blocked, ...}`), or null. */
+  const pivotState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.pivotState;
+    return raw ? JSON.parse(raw) : null;
+  };
+  // Excel's Fields pane stands beside the grid while the active cell is in a PivotTable, until it is closed.
+  let pivotPane = null;
+  let pivotPaneOn = true;
+  let pivotLoad = null;
+  const syncPivotPane = (state) => {
+    const pane = $(".pv-pane");
+    if (!pane) return;
+    const show = !!state && pivotPaneOn;
+    if (show && !pivotPane) {
+      pivotLoad ||= import("../xlsx-pivot-pane.js").then((m) => {
+        pivotPane = m.mountPivotPane({ pane, el: o.el, root });
+        pane.querySelector(".cm-x").addEventListener("click", () => setPivotPane(false));
+        syncPivotPane(pivotState());
+      });
+      pivotLoad.catch((e) => ((pivotLoad = null), o.el._emitError(e)));
+      return;
+    }
+    if (pane.hidden === show) pane.hidden = !show;
+    if (pivotPane) pivotPane.sync(show ? state : null);
+  };
+  const setPivotPane = (on) => {
+    pivotPaneOn = on;
+    sync();
+    if (!on) (o.el._v || o.el).focus({ preventScroll: true });
+  };
+  if (o.format === "xlsx" && edit && full) o.el.addEventListener("nitro-pivot-fields", () => setPivotPane(!pivotPaneOn));
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
   // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
@@ -488,6 +520,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       setContext("table", !!tableState());
       // ... and Sparkline the sparkline in it.
       setContext("spark", !!sparkState());
+      // ... and the PivotTable tabs and the Fields pane the report it is in.
+      const pivot = pivotState();
+      setContext("pivot", !!pivot);
+      syncPivotPane(pivot);
     }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
@@ -504,6 +540,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // In a table, Filter, Clear and Reapply act on the table's own filter.
     const xt = tableState();
     const spark = sparkState();
+    const pivot = pivotState();
     const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
     const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
     // "N of M records found" while a filter hides rows (Excel's status bar).
@@ -513,10 +550,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (found.textContent !== t) found.textContent = t;
       found.hidden = !t;
     }
-    // The active cell is inside a PivotTable (read-only): Excel's PivotTable context, as a status-bar hint.
+    // The active cell is inside a PivotTable: Excel's PivotTable context, as a status-bar hint.
     const pivotHint = $("[data-pivot-hint]");
     if (pivotHint) {
-      const t = xg?.dataset.pivot ? `PivotTable: ${xg.dataset.pivot} (read-only)` : "";
+      const t = xg?.dataset.pivot ? `PivotTable: ${xg.dataset.pivot}${pivot && !pivot.blocked ? "" : " (read-only)"}` : "";
       if (pivotHint.textContent !== t) pivotHint.textContent = t;
       pivotHint.hidden = !t;
     }
@@ -552,6 +589,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.kd) on = spark?.kind === it.kd;
+        if (it.pvf) on = !!pivot && pivotPaneOn;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
         if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
@@ -600,6 +638,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
       else if (it.xt) b.setAttribute("aria-checked", String(!!xt && !!xt[it.xt]));
       else if (it.st) b.setAttribute("aria-checked", String(!!spark?.[it.st]));
+      else if (it.pv) b.setAttribute("aria-checked", String(!!pivot?.[it.pv]));
       else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
       else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
@@ -741,7 +780,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect", "data-spark"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect", "data-spark", "data-pivot-state"] });
       return true;
     }
     return false;
@@ -2094,6 +2133,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       thumbSize && thumbSize.disconnect();
       liveThumbs && liveThumbs.destroy();
       thumbs && thumbs.stop();
+      pivotPane && pivotPane.destroy();
       notes && notes.destroy();
       delete o.el._nxNotesPane;
       pz && pz.destroy();

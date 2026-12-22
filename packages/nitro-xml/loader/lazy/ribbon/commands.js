@@ -688,7 +688,13 @@ const tableStyles = () => [
 ];
 
 const XLSX_INSERT = [
-  { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
+  {
+    g: "Tables",
+    big: [
+      it("insert.pivot-table", "pivot", "PivotTable", "PivotTable: summarize a long list by dragging its columns around"),
+      it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table"),
+    ],
+  },
   { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: XLSX_CHART_TYPES }] },
   {
     g: "Sparklines",
@@ -1107,6 +1113,7 @@ const XLSX_PAGE_LAYOUT = [
 ];
 
 const XLSX_DATA = [
+  { g: "Refresh", big: [it("data.refresh-all", "refresh", "Refresh All", "Refresh All: work every PivotTable out again from its data as it is now")] },
   {
     g: "Sort & Filter",
     big: [
@@ -1686,6 +1693,68 @@ const XLSX_SPARKLINE = [
     ],
   },
 ];
+/** Excel's two PivotTable tabs: shown while the active cell is in one. `pv` reads a check off the grid's PivotTable state. */
+const XLSX_PIVOT_ANALYZE = [
+  {
+    g: "Active Field",
+    big: [
+      it("pivot.expand", "pivotExpand", "Expand Field", "Expand Field: show the items under every item of this field"),
+      it("pivot.collapse", "pivotCollapse", "Collapse Field", "Collapse Field: hide the items under every item of this field"),
+    ],
+  },
+  {
+    g: "Data",
+    big: [
+      it("pivot.refresh", "refresh", "Refresh", "Refresh: work this PivotTable out again from its data as it is now"),
+      it("pivot.change-source", "pivotSource", "Change Data Source", "Change Data Source: pick other cells or another table for this PivotTable"),
+    ],
+  },
+  {
+    g: "Actions",
+    big: [
+      it("pivot.clear", "clear", "Clear", "Clear: take every field out of this PivotTable"),
+      it("pivot.remove", "tableDel", "Delete", "Delete this PivotTable and its cells; the data it reads stays"),
+    ],
+  },
+  { g: "Show", big: [it("pivot.field-list", "pivotFields", "Field List", "Field List: show or hide the PivotTable Fields pane", { p: 1, pvf: 1 })] },
+];
+const pvc = (id, l, t, pv) => it(`pivot.${id}`, "accept", l, t, { cb: 1, pv });
+const pivotStyles = () => [
+  ...["Light", "Medium", "Dark"].flatMap((family) =>
+    Array.from({ length: 28 }, (_, n) => ({ c: `pivot.style=PivotStyle${family}${n + 1}`, i: "table", tid: `pivot.style-${family.toLowerCase()}-${n + 1}`, l: `${family} ${n + 1}`, t: `PivotTable Style: ${family} ${n + 1}` })),
+  ),
+  it("pivot.style=none", "clear", "Clear", "Clear: take the style off this PivotTable"),
+];
+const xlsxPivotDesign = () => [
+  {
+    g: "Layout",
+    big: [
+      { ...menu("pivotSubtotals", "Subtotals", [
+        it("pivot.subtotals=off", "pivotSubtotals", "Do Not Show Subtotals"),
+        it("pivot.subtotals=on", "pivotSubtotals", "Show Subtotals"),
+      ], "Subtotals: a total for each item of the outer fields"), tid: "pivot.subtotals" },
+      { ...menu("sum", "Grand Totals", [
+        it("pivot.grand-totals=off", "sum", "Off for Rows and Columns"),
+        it("pivot.grand-totals=both", "sum", "On for Rows and Columns"),
+        it("pivot.grand-totals=rows", "sum", "On for Rows Only"),
+        it("pivot.grand-totals=columns", "sum", "On for Columns Only"),
+      ], "Grand Totals: the totals at the end of the rows and the columns"), tid: "pivot.grand-totals" },
+      { ...menu("pivot", "Report Layout", [
+        it("pivot.layout=compact", "pivot", "Show in Compact Form", "Compact form: all row fields in one column"),
+        it("pivot.layout=outline", "pivot", "Show in Outline Form", "Outline form: a column for each row field"),
+        it("pivot.layout=tabular", "pivot", "Show in Tabular Form", "Tabular form: a column for each row field, items beside each other"),
+      ], "Report Layout: how the row fields are laid out"), tid: "pivot.layout" },
+    ],
+  },
+  {
+    g: "PivotTable Style Options",
+    rows: [
+      [pvc("row-headers", "Row Headers", "Set off the row labels", "rowHeaders"), pvc("banded-rows", "Banded Rows", "Shade every other row", "bandedRows")],
+      [pvc("column-headers", "Column Headers", "Set off the column labels", "columnHeaders"), pvc("banded-columns", "Banded Columns", "Shade every other column", "bandedColumns")],
+    ],
+  },
+  { g: "PivotTable Styles", big: [{ i: "table", l: "PivotTable Styles", t: "PivotTable Styles: pick a look for this PivotTable", tid: "pivot.styles", tbl: 1, drawn: "pivot", m: pivotStyles() }] },
+];
 /** Excel's Chart Design tab: the same, with the chart's cells picked by Select Data. */
 const XLSX_CHART_DESIGN = [
   chartLayout(),
@@ -1910,7 +1979,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -2140,6 +2209,8 @@ export function tabsFor(format, unit, edit) {
     tabs["Table Design"] = xlsxTableDesign();
     tabs["Chart Design"] = XLSX_CHART_DESIGN;
     tabs.Sparkline = XLSX_SPARKLINE;
+    tabs["PivotTable Analyze"] = XLSX_PIVOT_ANALYZE;
+    tabs["PivotTable Design"] = xlsxPivotDesign();
   }
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;

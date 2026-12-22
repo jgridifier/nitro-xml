@@ -289,6 +289,7 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     }
     let sparklines = !copy.sparkline_groups.is_empty();
     copy.tables = super::tables::duplicate_tables(host, &copy.tables);
+    copy.pivot_tables = super::pivots::duplicate(host, &copy.pivot_tables);
     copy.state = SheetState::Visible;
     // Selection and scroll belong to the original.
     copy.view = crate::sheet_props::default_sheet_view();
@@ -681,6 +682,9 @@ fn rewrite_formula_refs(host: &mut XlsxHost, old: &str, new: &str) {
     }
     host.dirty_sheets.extend(touched);
     super::sparkline_ops::rewrite_refs(host, &|f, _| {
+        rename_sheet_in_formula(f, old, new).unwrap_or_else(|| f.to_owned())
+    });
+    super::pivots::rewrite_sources(host, &|f, _| {
         rename_sheet_in_formula(f, old, new).unwrap_or_else(|| f.to_owned())
     });
     // Sheets with internal hyperlinks re-render so the carried `<hyperlinks>` can follow the rename.

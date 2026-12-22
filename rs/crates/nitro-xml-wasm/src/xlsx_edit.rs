@@ -1533,6 +1533,7 @@ impl XlsxState {
                 | "duplicateSheet"
                 | "setSheetState"
                 | "setTabColor"
+                | "createPivotTable"
         );
         if structure
             || matches!(
@@ -1542,6 +1543,9 @@ impl XlsxState {
                     | "applyTableFilter"
                     | "sortTable"
                     | "setTableStyle"
+                    | "setPivotTable"
+                    | "refreshPivotTables"
+                    | "removePivotTable"
                     | "insertSparklines"
                     | "setSparklines"
                     | "clearSparklines"

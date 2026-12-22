@@ -605,6 +605,66 @@ pub fn fit_headers(
     Ok(())
 }
 
+/// The columns of a PivotTable widen to what it holds: Excel's "Autofit column widths on update". A column sized by
+/// hand keeps its width, and none gets narrower.
+pub fn fit_pivot(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    /// The button of a header or a filter.
+    const BUTTON_PX: f64 = 18.0;
+    /// A long report is measured by its first rows.
+    const ROWS: u32 = 500;
+    let sheet = host
+        .sheet(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    let index = CellIndex::build(sheet);
+    let last = range.end.row.min(range.start.row + ROWS);
+    let mut wants: Vec<(u32, f64)> = Vec::new();
+    for col in range.start.col..=range.end.col {
+        if column_is_custom(sheet, col) || column_px(sheet, col) == 0 {
+            continue;
+        }
+        let mut need = 0.0_f64;
+        for row in range.start.row..=last {
+            if index.get(sheet, row, col).is_none() {
+                continue;
+            }
+            let view = cell_view(
+                &host.workbook,
+                sheet,
+                &index,
+                row,
+                col,
+                CellViewOptions {
+                    sheet_index: Some(sheet_index as usize),
+                    all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+                    ..CellViewOptions::default()
+                },
+            );
+            need = need.max(text_width(&view.text, &view.font).ceil() + 2.0 * PADDING_PX);
+        }
+        if need > 0.0 {
+            need += BUTTON_PX;
+            if need > f64::from(column_px(sheet, col)) {
+                wants.push((col, need));
+            }
+        }
+    }
+    let sheet = host
+        .sheet_mut(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    for (col, need) in wants {
+        let width = pixels_to_width(need).min(MAX_WIDTH);
+        edit_columns(sheet, &[col], |info| {
+            info.width = Some(width);
+            info.best_fit = Some(true);
+        });
+    }
+    Ok(())
+}
+
 /// Sizes columns and rows for an edit that has just been applied. Returns whether any size changed.
 pub fn apply(host: &mut XlsxHost, plan: &AutoSize) -> Result<bool, EditError> {
     let Computed { widths, heights } = compute(host, plan)?;

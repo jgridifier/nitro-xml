@@ -411,9 +411,104 @@ pub fn patch_active_tab(src: &str, active_tab: u32) -> Option<String> {
     Some(format!("{}{patched}{}", &src[..start], &src[end..]))
 }
 
+/// Elements CT_Workbook allows after `pivotCaches` (ECMA-376 §18.2.27).
+const AFTER_PIVOT_CACHES: &[&str] = &[
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+/// Adds entries (`cacheId`, relationship id) to `<pivotCaches>` and takes out the ones with the relationship ids
+/// `drop`; every other byte is kept. The element is made when absent and goes when nothing is left in it. `None` means
+/// the source is not a well-formed workbook root.
+pub fn patch_pivot_caches(src: &str, add: &[(u32, String)], drop: &[String]) -> Option<String> {
+    let (root, kids, root_close) = scan_children(src)?;
+    if local_of(root) != "workbook" {
+        return None;
+    }
+    let prefix = root.strip_suffix("workbook").unwrap_or("");
+    let entries: String = add
+        .iter()
+        .map(|(id, rid)| {
+            format!(
+                "<{prefix}pivotCache cacheId=\"{id}\" xmlns:r=\"{}\" r:id=\"{}\"/>",
+                ns::R,
+                escape_attr(rid)
+            )
+        })
+        .collect();
+    let Some(at) = kids.iter().position(|k| local_of(k.qname) == "pivotCaches") else {
+        if entries.is_empty() {
+            return Some(src.to_owned());
+        }
+        let at = kids
+            .iter()
+            .find(|k| AFTER_PIVOT_CACHES.contains(&local_of(k.qname)))
+            .map_or(root_close, |k| k.start);
+        return Some(format!(
+            "{}<{prefix}pivotCaches>{entries}</{prefix}pivotCaches>{}",
+            &src[..at],
+            &src[at..]
+        ));
+    };
+    let start = kids[at].start;
+    let mut end = kids[at].tag_end;
+    let mut kept = String::new();
+    if !src[start..end].ends_with("/>") {
+        let region = kids.get(at + 1).map_or(root_close, |next| next.start);
+        end = start + src[start..region].rfind("</")?;
+        end += src[end..].find('>')? + 1;
+        for (_, xml) in direct_child_xml(&src[start..end]) {
+            let rid = xml.split_once(":id=").and_then(|(_, v)| {
+                let quote = v.chars().next()?;
+                v[1..].split(quote).next()
+            });
+            if !rid.is_some_and(|r| drop.iter().any(|d| d == r)) {
+                kept.push_str(&xml);
+            }
+        }
+    }
+    let body = format!("{kept}{entries}");
+    let list = if body.is_empty() {
+        String::new()
+    } else {
+        format!("<{prefix}pivotCaches>{body}</{prefix}pivotCaches>")
+    };
+    Some(format!("{}{list}{}", &src[..start], &src[end..]))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{patch_active_tab, patch_calc_pr};
+    use super::{patch_active_tab, patch_calc_pr, patch_pivot_caches};
+
+    // Catches: a first PivotTable listed after extLst (Excel calls the file damaged), one entry's removal taking its
+    // neighbour, or an empty list left behind.
+    #[test]
+    fn pivot_caches_are_listed_in_schema_order_and_go_with_the_last_one() {
+        let add = [(7, "rId9".to_owned())];
+        let entry = format!(
+            "<pivotCache cacheId=\"7\" xmlns:r=\"{}\" r:id=\"rId9\"/>",
+            nitro_xml_opc::xml::ns::R
+        );
+        let bare = "<workbook><sheets/><calcPr/><extLst/></workbook>";
+        let one = patch_pivot_caches(bare, &add, &[]).expect("made");
+        assert_eq!(
+            one,
+            format!("<workbook><sheets/><calcPr/><pivotCaches>{entry}</pivotCaches><extLst/></workbook>")
+        );
+        assert_eq!(
+            patch_pivot_caches(&one, &[], &["rId9".to_owned()]).expect("gone"),
+            bare
+        );
+        let two = "<workbook xmlns:r=\"r\"><sheets/><pivotCaches><pivotCache cacheId=\"1\" r:id=\"rId1\"/><pivotCache cacheId=\"2\" r:id=\"rId2\"/></pivotCaches></workbook>";
+        assert_eq!(
+            patch_pivot_caches(two, &add, &["rId1".to_owned()]).expect("both"),
+            format!("<workbook xmlns:r=\"r\"><sheets/><pivotCaches><pivotCache cacheId=\"2\" r:id=\"rId2\"/>{entry}</pivotCaches></workbook>")
+        );
+    }
 
     // Catches: a save after switching sheets keeping the opened file's activeTab (the file reopens on the wrong sheet), or the
     // rest of workbook.xml being rewritten to change it.

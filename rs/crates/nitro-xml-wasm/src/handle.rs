@@ -1501,6 +1501,16 @@ impl Handle {
             };
             return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
         }
+        if op == "host-pivot-styles" {
+            // The PivotTable Styles gallery's thumbnails, in the shape of `host-table-styles`.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return Ok(nitro_xml_xlsx::pivot_style::gallery_json(&x.workbook.theme).to_string());
+        }
         if op == "host-cf-gallery" {
             // The Conditional Formatting galleries' previews: the data bar colours, colour scale stops and icon drawings.
             if self.xlsx.is_none() {
@@ -2614,6 +2624,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::fill::FILL_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::pivots::PIVOT_EDIT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::protection::PROTECTION_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::sparkline_ops::SPARKLINE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())

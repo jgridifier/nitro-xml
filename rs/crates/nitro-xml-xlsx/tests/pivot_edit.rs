@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: MIT
+//! PivotTables made, changed, refreshed and removed (#624): the numbers, the cells they leave alone, undo, and the
+//! saved file.
+mod common;
+
+use std::collections::BTreeMap;
+
+use nitro_xml_opc::opc::Package;
+use nitro_xml_xlsx::edit::pivots::{cell_json, items_json, pivot_json, suggest_json};
+use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget};
+use nitro_xml_xlsx::sheet_access::CellIndex;
+use nitro_xml_xlsx::view::cell_view::{cell_view, CellViewOptions};
+use serde_json::{json, Value};
+
+const FIXTURE: &[u8] =
+    include_bytes!("../../../../fixtures/generated/xlsx/structure_first_edit.xlsx");
+const SAMPLE: &[u8] =
+    include_bytes!("../../../../fixtures/real/xlsx/poi-ExcelPivotTableSample.xlsx");
+const CHARTS: &[u8] = include_bytes!("../../../../fixtures/real/xlsx/poi-WithChartSheet.xlsx");
+const CITIES: &[u8] = include_bytes!("../../../../fixtures/real/xlsx/poi-DataTableCities.xlsx");
+
+fn sheet_named(s: &EditorSession, name: &str) -> u32 {
+    let at = s.host().sheets.iter().position(|w| w.name == name);
+    at.expect("sheet") as u32
+}
+
+/// Region, Rep, Date, Units and Sales on a sheet of their own.
+fn sales() -> (EditorSession, u32) {
+    let mut s = EditorSession::open(FIXTURE).expect("open");
+    s.apply_raw("addSheet", json!({"name": "Sales"}))
+        .expect("sheet");
+    let sheet = sheet_named(&s, "Sales");
+    let rows = json!([
+        ["Region", "Rep", "Date", "Units", "Sales"],
+        ["East", "Ann", "1/5/2026", "1", "$10.00"],
+        ["East", "Bo", "1/6/2026", "2", "$20.00"],
+        ["West", "Ann", "1/5/2026", "3", "$30.00"],
+        ["West", "Cy", "1/7/2026", "4", "$40.00"],
+        ["", "Cy", "1/7/2026", "5", "$50.00"],
+    ]);
+    s.apply_raw(
+        "setCellBlock",
+        json!({"sheet": sheet, "row": 0, "col": 0, "rows": rows}),
+    )
+    .expect("seed");
+    (s, sheet)
+}
+
+fn text(s: &EditorSession, sheet: u32, row: u32, col: u32) -> String {
+    let ws = &s.host().sheets[sheet as usize];
+    let index = CellIndex::build(ws);
+    let options = CellViewOptions::default();
+    let view = cell_view(&s.host().workbook, ws, &index, row, col, options);
+    // A currency format keeps the width of a closing bracket.
+    view.text.trim_end().to_owned()
+}
+
+/// What the cells of a sheet show, blank ones left out of the ends.
+fn shown(s: &EditorSession, sheet: u32) -> Vec<Vec<String>> {
+    let ws = &s.host().sheets[sheet as usize];
+    let rows = ws.cells.iter().map(|c| c.row + 1).max().unwrap_or(0);
+    let mut out: Vec<Vec<String>> = (0..rows)
+        .map(|r| {
+            let cols = ws.cells.iter().filter(|c| c.row == r).map(|c| c.col + 1);
+            let mut line: Vec<String> = (0..cols.max().unwrap_or(0))
+                .map(|c| text(s, sheet, r, c))
+                .collect();
+            while line.last().is_some_and(String::is_empty) {
+                line.pop();
+            }
+            line
+        })
+        .collect();
+    while out.last().is_some_and(Vec::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+fn undo(s: &mut EditorSession) {
+    s.dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
+        .expect("undo");
+}
+
+fn refused(s: &mut EditorSession, id: &str, args: Value) -> String {
+    s.apply_raw(id, args).expect_err("refused").to_string()
+}
+
+fn made(s: &mut EditorSession, data: u32, args: Value) -> u32 {
+    let mut all = json!({"sheet": data, "row": 0, "col": 0});
+    for (k, v) in args.as_object().expect("object") {
+        all[k.as_str()] = v.clone();
+    }
+    s.apply_raw("createPivotTable", all).expect("create");
+    s.host().workbook.active_sheet
+}
+
+#[test]
+fn catches_a_refresh_that_changes_the_numbers_excel_saved() {
+    // Catches: totals, order, captions or formats that differ from Excel's own for the same report and data.
+    let mut done = 0;
+    for bytes in [SAMPLE, CHARTS, CITIES] {
+        let mut s = EditorSession::open(bytes).expect("open");
+        for sheet in 0..s.host().sheets.len() as u32 {
+            let names: Vec<(String, bool)> = s.host().sheets[sheet as usize]
+                .pivot_tables
+                .iter()
+                .map(|p| (p.name.clone(), p.def.is_ok()))
+                .collect();
+            for (name, ok) in names {
+                if !ok {
+                    eprintln!("not refreshable: {name}");
+                    continue;
+                }
+                let before = shown(&s, sheet);
+                s.apply_raw("refreshPivotTables", json!({"sheet": sheet, "pivot": name}))
+                    .expect("refresh");
+                assert_eq!(shown(&s, sheet), before, "{name} on sheet {sheet}");
+                done += 1;
+            }
+        }
+    }
+    assert!(done >= 6, "{done} refreshed");
+}
+
+#[test]
+fn catches_a_new_pivot_table_with_wrong_totals_or_in_the_wrong_place() {
+    // Catches: sums under the wrong heading, the format of the source lost, blanks dropped, or the report beside its data.
+    let (mut s, data) = sales();
+    let sheet = made(
+        &mut s,
+        data,
+        json!({"rows": ["Region"], "columns": ["Rep"], "values": ["Sales"]}),
+    );
+    assert_eq!(sheet, data, "it goes in front of its data");
+    let want = [
+        vec![],
+        vec![],
+        vec!["Sum of Sales", "Column Labels"],
+        vec!["Row Labels", "Ann", "Bo", "Cy", "Grand Total"],
+        vec!["East", "$10.00", "$20.00", "", "$30.00"],
+        vec!["West", "$30.00", "", "$40.00", "$70.00"],
+        vec!["(blank)", "", "", "$50.00", "$50.00"],
+        vec!["Grand Total", "$40.00", "$20.00", "$90.00", "$150.00"],
+    ];
+    assert_eq!(shown(&s, sheet), want);
+    undo(&mut s);
+    assert!(s.host().sheets.iter().all(|w| w.pivot_tables.is_empty()));
+    assert_eq!(sheet_named(&s, "Sales"), data);
+}
+
+#[test]
+fn catches_an_undo_that_leaves_the_fields_and_the_cells_apart() {
+    // Catches: a step back that restores the cells but not what the Fields pane shows, or the other way round.
+    let (mut s, data) = sales();
+    let sheet = made(&mut s, data, json!({}));
+    let at = json!({"sheet": sheet, "row": 2, "col": 0});
+    let edit = |s: &mut EditorSession, more: Value| {
+        let mut args = at.clone();
+        for (k, v) in more.as_object().expect("object") {
+            args[k.as_str()] = v.clone();
+        }
+        s.apply_raw("setPivotTable", args).expect("set");
+        (
+            shown(s, sheet),
+            pivot_json(s.host(), sheet, &at).expect("fields"),
+        )
+    };
+    let mut states = vec![(
+        shown(&s, sheet),
+        pivot_json(s.host(), sheet, &at).expect("fields"),
+    )];
+    for change in [
+        json!({"rows": ["Region"]}),
+        json!({"values": ["Units", {"field": "Sales", "function": "average", "name": "Typical sale"}]}),
+        json!({"rows": ["Region", "Rep"]}),
+        json!({"collapse": {"field": "Region", "item": "East"}}),
+        json!({"hide": {"Rep": ["Bo"]}}),
+        json!({"sort": {"Region": "descending"}}),
+        json!({"layout": "tabular", "subtotals": false, "style": "PivotStyleMedium2"}),
+        json!({"filters": ["Date"]}),
+        json!({"grandTotalRow": false}),
+    ] {
+        let next = edit(&mut s, change.clone());
+        assert_ne!(Some(&next), states.last(), "{change}");
+        states.push(next);
+    }
+    while states.len() > 1 {
+        states.pop();
+        undo(&mut s);
+        let at = &states[states.len() - 1];
+        assert_eq!(&shown(&s, sheet), &at.0);
+        let place = json!({"sheet": sheet, "pivot": "PivotTable1"});
+        assert_eq!(pivot_json(s.host(), sheet, &place).expect("fields"), at.1);
+    }
+}
+
+#[test]
+fn catches_a_pivot_table_that_writes_over_other_cells_without_asking() {
+    // Catches: a report growing over a person's notes, a table or another report.
+    let (mut s, data) = sales();
+    let put = json!({"sheet": data, "row": 0, "col": 0, "to": "H1", "rows": ["Region"], "values": ["Sales"]});
+    s.apply_raw(
+        "setCellBlock",
+        json!({"sheet": data, "row": 4, "col": 7, "rows": [["Note"]]}),
+    )
+    .expect("note");
+    let why = refused(&mut s, "createPivotTable", put.clone());
+    assert!(why.contains("already data"), "{why}");
+    assert_eq!(text(&s, data, 4, 7), "Note");
+    let mut over = put.clone();
+    over["replace"] = json!(true);
+    s.apply_raw("createPivotTable", over).expect("replaced");
+    assert_eq!(text(&s, data, 4, 7), "Grand Total");
+    let why = refused(&mut s, "createPivotTable", {
+        let mut a = put;
+        a["to"] = json!("G2");
+        a["replace"] = json!(true);
+        a
+    });
+    assert!(why.contains("overlap"), "{why}");
+}
+
+#[test]
+fn catches_a_refresh_that_misses_new_rows_or_renamed_columns() {
+    // Catches: figures typed after the report was made left out, and a report whose column was renamed.
+    let (mut s, data) = sales();
+    s.apply_raw(
+        "createTable",
+        json!({"sheet": data, "range": "A1:E6", "hasHeaders": true}),
+    )
+    .expect("table");
+    let sheet = made(
+        &mut s,
+        data,
+        json!({"rows": ["Region"], "values": ["Units"]}),
+    );
+    let data = data + 1;
+    let total = |s: &EditorSession| shown(s, sheet).last().expect("row")[1].clone();
+    assert_eq!(total(&s), "15");
+    s.apply_raw(
+        "setCellValue",
+        json!({"sheet": data, "row": 1, "col": 3, "value": 101}),
+    )
+    .expect("typed");
+    assert_eq!(total(&s), "15", "a report waits for Refresh");
+    s.apply_raw("refreshPivotTables", json!({"sheet": sheet, "all": true}))
+        .expect("refresh");
+    assert_eq!(total(&s), "115");
+    let source =
+        &pivot_json(s.host(), sheet, &json!({"pivot": "PivotTable1"})).expect("json")["source"];
+    assert!(
+        source.as_str().is_some_and(|n| n.starts_with("Table")),
+        "{source}"
+    );
+}
+
+#[test]
+fn catches_a_fields_pane_told_the_wrong_thing_about_a_cell() {
+    // Catches: a filter button that opens another field, and a fold box that folds another item.
+    let (mut s, data) = sales();
+    let sheet = made(
+        &mut s,
+        data,
+        json!({"rows": ["Region", "Rep"], "values": ["Units"], "filters": ["Date"]}),
+    );
+    let at = |r, c| cell_json(s.host(), sheet, r, c).unwrap_or(Value::Null);
+    let text = shown(&s, sheet);
+    assert_eq!(text[0], ["Date", "(All)"]);
+    assert_eq!(at(0, 1)["field"], 2);
+    assert_eq!(at(2, 0)["fields"], json!([0, 1]));
+    assert_eq!(text[3][0], "East");
+    assert_eq!(at(3, 0)["item"], "s:East");
+    assert_eq!(
+        at(4, 0),
+        json!({"field": 1, "area": "item", "item": "s:Ann", "collapsed": false})
+    );
+    let args = json!({"pivot": "PivotTable1", "field": "Date"});
+    let items = items_json(s.host(), sheet, &args).expect("items");
+    let names: Vec<&str> = items["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|i| i["text"].as_str())
+        .collect();
+    assert_eq!(names, ["1/5/2026", "1/6/2026", "1/7/2026"]);
+    let from = suggest_json(s.host(), data + 1, &json!({"row": 2, "col": 2})).expect("source");
+    assert_eq!(from["source"], "Sales!A1:E6");
+}
+
+/// Every part of a package, by name.
+fn parts(bytes: &[u8]) -> BTreeMap<String, String> {
+    let mut package = Package::open(bytes).expect("package");
+    let names: Vec<String> = package.part_names().map(str::to_owned).collect();
+    names
+        .into_iter()
+        .filter_map(|n| Some((n.clone(), package.text(&n).ok()??.to_owned())))
+        .collect()
+}
+
+/// Every relationship of the saved file reaches a part, and every part named for PivotTables is typed and reached.
+fn check_links(bytes: &[u8]) {
+    let all = parts(bytes);
+    let mut package = Package::open(bytes).expect("package");
+    let mut reached = Vec::new();
+    for name in all.keys().filter(|n| !n.ends_with(".rels")) {
+        let rels: Vec<_> = package
+            .rels(name)
+            .expect("rels")
+            .values()
+            .cloned()
+            .collect();
+        for rel in rels {
+            if let Some(target) = package.target(name, &rel) {
+                assert!(
+                    package.has(&target),
+                    "{name} points at {target}, which is not there"
+                );
+                reached.push(target);
+            }
+        }
+    }
+    for name in all
+        .keys()
+        .filter(|n| n.contains("pivot") && !n.ends_with(".rels"))
+    {
+        assert!(reached.contains(name), "nothing points at {name}");
+        let ct = package.content_type(name).expect("typed");
+        assert!(ct.contains("pivot"), "{name} is {ct}");
+    }
+}
+
+#[test]
+fn catches_a_saved_pivot_table_that_is_lost_or_changed_when_opened_again() {
+    // Catches: parts Excel can't follow, fields, filters, folds or formats that don't survive the file, and a sheet
+    // that reads differently after a refresh there.
+    let (mut s, data) = sales();
+    let sheet = made(
+        &mut s,
+        data,
+        json!({"rows": ["Region", "Rep"], "columns": ["Date"], "values": ["Sales", {"field": "Units", "function": "max", "numberFormat": "0.000"}], "filters": ["Units"]}),
+    );
+    for change in [
+        json!({"collapse": {"field": "Region", "item": "East"}}),
+        json!({"hide": {"Rep": ["Bo"], "Units": ["5"]}}),
+        json!({"sort": {"Region": "descending"}, "style": "PivotStyleMedium4", "bandedRows": true}),
+    ] {
+        let mut args = json!({"sheet": sheet, "pivot": "PivotTable1"});
+        for (k, v) in change.as_object().expect("object") {
+            args[k.as_str()] = v.clone();
+        }
+        s.apply_raw("setPivotTable", args).expect("set");
+    }
+    let at = json!({"pivot": "PivotTable1"});
+    let saved = s.save(FIXTURE).expect("save");
+    check_links(&saved);
+    let mut again = EditorSession::open(&saved).expect("open");
+    assert_eq!(shown(&again, sheet), shown(&s, sheet));
+    let (was, now) = (
+        pivot_json(s.host(), sheet, &at).expect("fields"),
+        pivot_json(again.host(), sheet, &at).expect("fields"),
+    );
+    assert_eq!(now, was);
+    again
+        .apply_raw(
+            "refreshPivotTables",
+            json!({"sheet": sheet, "pivot": "PivotTable1"}),
+        )
+        .expect("refresh");
+    assert_eq!(shown(&again, sheet), shown(&s, sheet));
+    // Saved over itself, then removed: the parts go with it.
+    let twice = again.save(&saved).expect("save");
+    check_links(&twice);
+    let count = |b: &[u8]| parts(b).keys().filter(|n| n.contains("pivot")).count();
+    assert_eq!(count(&twice), count(&saved));
+    again
+        .apply_raw(
+            "removePivotTable",
+            json!({"sheet": sheet, "pivot": "PivotTable1"}),
+        )
+        .expect("remove");
+    let gone = again.save(&saved).expect("save");
+    check_links(&gone);
+    assert_eq!(count(&gone), 0);
+    assert!(!parts(&gone)["xl/workbook.xml"].contains("pivotCache"));
+    assert!(shown(&again, sheet).is_empty());
+}
+
+#[test]
+fn catches_a_save_that_rewrites_reports_nobody_touched() {
+    // Catches: an unrelated edit, or one report's refresh, changing the parts of the others.
+    let before = parts(CHARTS);
+    let mut s = EditorSession::open(CHARTS).expect("open");
+    let sheet = (0..s.host().sheets.len() as u32)
+        .find(|i| {
+            let list = &s.host().sheets[*i as usize].pivot_tables;
+            list.first().is_some_and(|p| p.def.is_ok())
+        })
+        .expect("a report");
+    let p = s.host().sheets[sheet as usize].pivot_tables[0].clone();
+    s.apply_raw(
+        "refreshPivotTables",
+        json!({"sheet": sheet, "pivot": p.name}),
+    )
+    .expect("refresh");
+    let saved = s.save(CHARTS).expect("save");
+    check_links(&saved);
+    let after = parts(&saved);
+    let changed: Vec<&String> = before
+        .iter()
+        .filter(|(n, xml)| n.contains("pivotTables/pivotTable") && after.get(*n) != Some(xml))
+        .map(|(n, _)| n)
+        .collect();
+    let mine: Vec<&String> = s
+        .host()
+        .sheets
+        .iter()
+        .flat_map(|w| &w.pivot_tables)
+        .filter(|o| o.cache_part == p.cache_part)
+        .filter_map(|o| o.part.as_ref())
+        .collect();
+    assert!(
+        changed.iter().all(|c| mine.contains(c)),
+        "{changed:?} against {mine:?}"
+    );
+    assert!(!changed.is_empty());
+}
+
+#[test]
+fn catches_a_report_that_loses_its_data_when_the_sheet_is_renamed_or_rows_are_inserted() {
+    // Catches: a cache still reading the old name or the old rows, in the editor and in the saved file.
+    let (mut s, data) = sales();
+    made(
+        &mut s,
+        data,
+        json!({"rows": ["Region"], "values": ["Units"]}),
+    );
+    let saved = s.save(FIXTURE).expect("save");
+    let mut s = EditorSession::open(&saved).expect("open");
+    let data = sheet_named(&s, "Sales");
+    s.apply_raw("renameSheet", json!({"index": data, "name": "Q1 'raw' in"}))
+        .expect("rename");
+    s.apply_raw("insertRows", json!({"sheet": data, "at": 0, "count": 2}))
+        .expect("insert");
+    let again = s.save(&saved).expect("save");
+    check_links(&again);
+    let cache = parts(&again)
+        .into_iter()
+        .find(|(n, _)| n.contains("pivotCacheDefinition") && !n.contains("_rels"))
+        .expect("cache")
+        .1;
+    assert!(
+        cache.contains("<worksheetSource ref=\"A3:E8\" sheet=\"Q1 'raw' in\"/>")
+            || cache.contains("<worksheetSource ref=\"A3:E8\" sheet=\"Q1 &apos;raw&apos; in\"/>"),
+        "{cache}"
+    );
+    let sheet = data - 1;
+    let before = shown(&s, sheet);
+    s.apply_raw("refreshPivotTables", json!({"sheet": sheet, "all": true}))
+        .expect("refresh");
+    assert_eq!(shown(&s, sheet), before);
+}
+
+#[test]
+fn catches_a_copied_sheet_whose_report_shares_the_first_ones_parts() {
+    // Catches: two sheets that point at one definition, which Excel repairs by dropping it.
+    let mut s = EditorSession::open(SAMPLE).expect("open");
+    let sheet = (0..s.host().sheets.len() as u32)
+        .find(|i| !s.host().sheets[*i as usize].pivot_tables.is_empty())
+        .expect("a report");
+    s.apply_raw("duplicateSheet", json!({"index": sheet}))
+        .expect("copy");
+    let saved = s.save(SAMPLE).expect("save");
+    check_links(&saved);
+    let again = EditorSession::open(&saved).expect("open");
+    let mut names: Vec<&String> = again
+        .host()
+        .sheets
+        .iter()
+        .flat_map(|w| w.pivot_tables.iter().filter_map(|p| p.part.as_ref()))
+        .collect();
+    let all = names.len();
+    names.dedup();
+    assert_eq!(names.len(), all);
+    assert_eq!(shown(&again, sheet), shown(&s, sheet + 1));
+}

@@ -466,7 +466,7 @@ fn worksheet_from_shell(
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, req.dxfs, req.palette, &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);
-    let pivot_tables = crate::pivot::read_pivot_tables(pkg, req.part_name, &mut warn);
+    let pivot_tables = crate::pivot::read_pivot_tables(pkg, req.part_name, req.date1904, &mut warn);
     let tables = crate::table::read_tables(pkg, req.part_name, &mut warn);
     ActiveWorksheet {
         name: req.name.to_owned(),

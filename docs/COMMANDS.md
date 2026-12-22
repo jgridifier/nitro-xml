@@ -333,6 +333,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | data.goal-seek | Goal Seek... | — | no |
 | data.group | Group... | — | no |
 | data.hide-detail | Hide Detail | — | no |
+| data.refresh-all | Refresh All | — | no |
 | data.remove-duplicates | Remove Duplicates... | — | no |
 | data.show-detail | Show Detail | — | no |
 | data.sort-asc | Sort A to Z | — | no |
@@ -489,10 +490,26 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | insert.chart-line | Line Chart | — | no |
 | insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
+| insert.pivot-table | PivotTable... | — | no |
 | insert.sparkline-column | Column Sparklines... | — | no |
 | insert.sparkline-line | Line Sparklines... | — | no |
 | insert.sparkline-winloss | Win/Loss Sparklines... | — | no |
 | insert.table | Create a table | — | no |
+| pivot.banded-columns | Banded Columns | — | no |
+| pivot.banded-rows | Banded Rows | — | no |
+| pivot.change-source | Change Data Source... | — | no |
+| pivot.clear | Clear PivotTable | — | no |
+| pivot.collapse | Collapse Field | — | no |
+| pivot.column-headers | Column Headers | — | no |
+| pivot.expand | Expand Field | — | no |
+| pivot.field-list | Field List | — | no |
+| pivot.grand-totals | Grand Totals | — | no |
+| pivot.layout | Report Layout | — | no |
+| pivot.refresh | Refresh | — | no |
+| pivot.remove | Delete PivotTable | — | no |
+| pivot.row-headers | Row Headers | — | no |
+| pivot.style | PivotTable Style | — | no |
+| pivot.subtotals | Subtotals | — | no |
 | review.delete-note | Delete Note | — | no |
 | review.edit-note | Edit Note | — | no |
 | review.new-comment | New comment | — | no |

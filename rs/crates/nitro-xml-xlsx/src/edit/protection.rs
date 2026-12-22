@@ -153,6 +153,9 @@ fn needs(id: &str, args: &Value) -> Needs {
         "insertColumns" => Needs::Flag("insertColumns"),
         "deleteRows" => Needs::FlagAndOpenCells("deleteRows"),
         "deleteColumns" => Needs::FlagAndOpenCells("deleteColumns"),
+        // A new PivotTable goes on a sheet of its own; one put on a protected sheet is refused as it is placed.
+        "createPivotTable" => Needs::Nothing,
+        "setPivotTable" | "refreshPivotTables" | "removePivotTable" => Needs::Flag("pivotTables"),
         "sortRange" | "sortTable" => Needs::FlagAndOpenCells("sort"),
         "applyColumnFilter" | "clearAutoFilter" | "filterByCellValue" | "reapplyAutoFilter"
         | "applyTableFilter" => Needs::Flag("autoFilter"),

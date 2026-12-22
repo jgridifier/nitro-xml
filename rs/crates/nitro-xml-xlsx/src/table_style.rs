@@ -293,6 +293,48 @@ impl TableLook {
     }
 }
 
+/// One cell of a style thumbnail: `{fill?, text?, bold?, top?, bottom?, left?, right?}` in the workbook's theme.
+pub(crate) fn drawn_cell(
+    style: &DifferentialStyle,
+    theme: &crate::model::ThemePalette,
+) -> serde_json::Value {
+    use crate::view::colors::resolve_color;
+    use serde_json::{json, Map, Value};
+
+    let hex = |c: Option<&Color>| resolve_color(c, theme, None, &[]);
+    let mut cell = Map::new();
+    if let Some(Fill::Pattern { fg_color, .. }) = &style.fill {
+        if let Some(fill) = hex(fg_color.as_ref()) {
+            cell.insert("fill".into(), json!(fill));
+        }
+    }
+    if let Some(font) = &style.font {
+        if font.bold == Some(true) {
+            cell.insert("bold".into(), json!(true));
+        }
+        if let Some(text) = hex(font.color.as_ref()) {
+            cell.insert("text".into(), json!(text));
+        }
+    }
+    if let Some(border) = &style.border {
+        for (key, e) in [
+            ("top", &border.top),
+            ("bottom", &border.bottom),
+            ("left", &border.left),
+            ("right", &border.right),
+        ] {
+            let Some(e) = e else { continue };
+            if let Some(color) = hex(e.color.as_ref()) {
+                cell.insert(
+                    key.into(),
+                    json!({ "color": color, "medium": e.style != "thin" }),
+                );
+            }
+        }
+    }
+    Value::Object(cell)
+}
+
 /// Rows and columns of the sample table each gallery thumbnail is drawn from: a header row over four
 /// data rows (so both stripes show), three columns (so the outer and the inner lines show).
 const SAMPLE_ROWS: u32 = 5;
@@ -303,15 +345,8 @@ const SAMPLE_COLS: u32 = 3;
 /// workbook theme: `[{name, family, index, cells: [[{fill?, text?, bold?, top?, bottom?, left?, right?}]]}]`.
 /// A cell holds only what its style sets; an edge is `{color, medium}` (`medium` for any line heavier than thin).
 pub fn gallery_json(theme: &crate::model::ThemePalette) -> serde_json::Value {
-    use crate::view::colors::resolve_color;
-    use serde_json::{json, Map, Value};
+    use serde_json::{json, Value};
 
-    let hex = |c: Option<&Color>| resolve_color(c, theme, None, &[]);
-    let edge = |e: &Option<BorderEdge>| -> Option<Value> {
-        let e = e.as_ref()?;
-        let color = hex(e.color.as_ref())?;
-        Some(json!({ "color": color, "medium": e.style != "thin" }))
-    };
     let sample = |info: TableStyleInfo| Table {
         id: 0,
         name: String::new(),
@@ -348,36 +383,8 @@ pub fn gallery_json(theme: &crate::model::ThemePalette) -> serde_json::Value {
                 .map(|row| {
                     (0..SAMPLE_COLS)
                         .map(|col| {
-                            let mut cell = Map::new();
-                            let Some(style) = look.style_at(&table, row, col) else {
-                                return Value::Object(cell);
-                            };
-                            if let Some(Fill::Pattern { fg_color, .. }) = &style.fill {
-                                if let Some(fill) = hex(fg_color.as_ref()) {
-                                    cell.insert("fill".into(), json!(fill));
-                                }
-                            }
-                            if let Some(font) = &style.font {
-                                if font.bold == Some(true) {
-                                    cell.insert("bold".into(), json!(true));
-                                }
-                                if let Some(text) = hex(font.color.as_ref()) {
-                                    cell.insert("text".into(), json!(text));
-                                }
-                            }
-                            if let Some(border) = &style.border {
-                                for (key, e) in [
-                                    ("top", &border.top),
-                                    ("bottom", &border.bottom),
-                                    ("left", &border.left),
-                                    ("right", &border.right),
-                                ] {
-                                    if let Some(v) = edge(e) {
-                                        cell.insert(key.into(), v);
-                                    }
-                                }
-                            }
-                            Value::Object(cell)
+                            look.style_at(&table, row, col)
+                                .map_or_else(|| json!({}), |style| drawn_cell(&style, theme))
                         })
                         .collect()
                 })

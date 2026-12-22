@@ -230,6 +230,7 @@ impl EditorSession {
         crate::edit::register_outline_commands(&mut registry);
         crate::edit::register_protection_commands(&mut registry);
         crate::edit::register_sparkline_commands(&mut registry);
+        crate::edit::register_pivot_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -1352,6 +1353,11 @@ impl EditorSession {
             crate::edit::sort::op_scope(&self.session.host, &args)?
         } else if matches!(id, "removeDuplicates" | "textToColumns" | "createDataTable") {
             crate::edit::data_tools::op_scope(&self.session.host, id, &args)?
+        } else if matches!(
+            id,
+            "setPivotTable" | "refreshPivotTables" | "removePivotTable"
+        ) {
+            crate::edit::pivots::op_scope(&self.session.host, id, &args)?
         } else if id == "flashFill" {
             crate::edit::flash_fill::op_scope(&self.session.host, &args)?
         } else if id == "setCellBlock"
@@ -1943,6 +1949,8 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 | "setTabColor"
                 // Rows inserted or deleted at many places: references move all over the workbook.
                 | "subtotal"
+                // A report on a sheet of its own.
+                | "createPivotTable"
         )
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);

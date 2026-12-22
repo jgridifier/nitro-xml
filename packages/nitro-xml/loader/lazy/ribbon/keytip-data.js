@@ -28,6 +28,8 @@ export const TAB_TIPS = {
   "Table Layout": "JL",
   "Chart Design": "JC",
   Sparkline: "JS",
+  "PivotTable Analyze": "JA",
+  "PivotTable Design": "JY",
 };
 
 /** Office's tips for the Clipboard and Font groups, shared by every format that has the control (Word has no Format Painter). */
@@ -82,7 +84,7 @@ export const CONTROL_TIPS = {
       "home.clear-contents": "E",
       "sort-filter": "S",
     },
-    Insert: { "insert.table": "T", "insert-chart": "C", "insert.sparkline-line": "SL", "insert.sparkline-column": "SO", "insert.sparkline-winloss": "SW" },
+    Insert: { "insert.pivot-table": "V", "insert.table": "T", "insert-chart": "C", "insert.sparkline-line": "SL", "insert.sparkline-column": "SO", "insert.sparkline-winloss": "SW" },
     Formulas: {
       "formulas.insert-function": "FX",
       autosum: "U",
@@ -99,6 +101,7 @@ export const CONTROL_TIPS = {
       "data.sort-desc": "SD",
       "data.sort-custom": "SS",
       "data.filter": "T",
+      "data.refresh-all": "RA",
       "data.filter-clear": "C",
       "data.filter-reapply": "Y",
       "data.validation": "VV",
@@ -139,6 +142,25 @@ export const CONTROL_TIPS = {
       "sparkline.same-scale": "S",
       "sparkline-color": "C",
       clear: "E",
+    },
+    "PivotTable Analyze": {
+      "pivot.expand": "E",
+      "pivot.collapse": "C",
+      "pivot.refresh": "F",
+      "pivot.change-source": "I",
+      "pivot.clear": "W",
+      "pivot.remove": "D",
+      "pivot.field-list": "L",
+    },
+    "PivotTable Design": {
+      "pivot.subtotals": "T",
+      "pivot.grand-totals": "G",
+      "pivot.layout": "P",
+      "pivot.row-headers": "R",
+      "pivot.column-headers": "H",
+      "pivot.banded-rows": "B",
+      "pivot.banded-columns": "U",
+      "pivot.styles": "S",
     },
     Review: { "review.new-note": "N", "review.edit-note": "E", "review.delete-note": "D", "review.toggle-note": "H", "review.show-all-notes": "A", "review.protect-sheet": "PS" },
     View: { "view.gridlines": "VG", "view.headings": "VH", "freeze-panes": "F", "zoom-set": "J" },

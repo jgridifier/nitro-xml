@@ -204,8 +204,11 @@ export function attach(el) {
   const place = () => {
     const on = wanted();
     // The bars' room comes off the grid; its size observer lays it out again.
-    const room = on ? `${SIZE}px` : "";
-    if (v.style.marginRight !== room) v.style.marginRight = v.style.marginBottom = room;
+    // A host's side pane (`ext-ui.js`) stands to the right of the bar and has its own width reserved.
+    const px = (n) => (n ? `${n}px` : "");
+    const [right, bottom] = [px((el._nxPaneRoom || 0) + (on ? SIZE : 0)), px(on ? SIZE : 0)];
+    if (v.style.marginRight !== right) v.style.marginRight = right;
+    if (v.style.marginBottom !== bottom) v.style.marginBottom = bottom;
     if (on && !bars) {
       bars = { y: make("y"), x: make("x") };
       corner = document.createElement("div");
@@ -282,6 +285,7 @@ export function attach(el) {
     { capture: true, passive: false },
   );
 
+  el._nxFitRoom = place;
   place();
   bind();
 }

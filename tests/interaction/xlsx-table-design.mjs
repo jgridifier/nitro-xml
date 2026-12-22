@@ -141,7 +141,11 @@ const CHECKS = [
 			await select(page, g, 'A3');
 			await tab(page, 'Data').click();
 			if ((await cmd(page, 'data.filter').getAttribute('aria-pressed')) !== 'true') return 'Filter is not pressed in a table';
-			await page.evaluate(() => document.querySelector('nitro-xlsx').applyEdit({ command: 'filterByCellValue', sheet: 0, row: 2, col: 0 }));
+			await page.evaluate(async () => {
+				const el = document.querySelector('nitro-xlsx');
+				await el.document.applyEdit(JSON.stringify({ command: 'filterByCellValue', sheet: 0, row: 2, col: 0 }));
+				el._tick();
+			});
 			await table(page, (t) => t && t.found === '1 of 3 records found', 'the table counts what is on show');
 			await step('only Nut shows', waitCell(page, 'A4', ''));
 			const clear = cmd(page, 'data.filter-clear');

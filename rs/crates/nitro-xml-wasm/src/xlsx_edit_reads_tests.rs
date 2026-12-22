@@ -528,3 +528,47 @@ fn comments_are_listed_without_an_edit_session_and_follow_every_edit() {
         Value::Array(Vec::new())
     );
 }
+
+#[test]
+fn flash_fill_says_when_there_is_no_pattern() {
+    // Catches: Flash Fill doing nothing and saying nothing when no pattern fits, because the refusal lost its code on the way.
+    let mut h =
+        Handle::new(include_bytes!("../../../../fixtures/generated/xlsx/cells_1k.xlsx").to_vec());
+    h.open_document("fill.xlsx").expect("open");
+    h.load_editor_chrome();
+    h.set_read_only(false);
+    let x = h.xlsx.as_mut().expect("xlsx");
+    (x.viewport_w, x.viewport_h) = (1200, 800);
+    edit(&mut h, r#"{"command":"addSheet","name":"Tools"}"#);
+    let sheet = h.xlsx.as_ref().unwrap().active;
+    let rows = [
+        ["Name", "City", "", "Ann,007"],
+        ["Bolt", "Oslo", "", "Bo,012"],
+        ["bolt", "Oslo", "", ""],
+        ["Nut", "Rome", "", ""],
+        ["Bolt", "Rome", "", ""],
+        ["Screw", "Oslo", "", ""],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+            edit(&mut h, &serde_json::json!({ "command": "setCellInput", "sheet": sheet, "row": r, "col": c, "text": text }).to_string());
+        }
+    }
+    let ui = |r: String| -> Value { serde_json::from_str(&r).expect("json") };
+    let key = |h: &mut Handle, k: &str| {
+        h.editor_key(k, false, false, false, false, false).expect(k);
+    };
+    let kind = |h: &mut Handle, text: &str| {
+        text.chars().for_each(|c| key(h, &c.to_string()));
+        key(h, "Enter");
+    };
+    h.shell_action("select", "C2").expect("select");
+    kind(&mut h, "Oslo: Bolt");
+    h.shell_action("cmd", "data.flash-fill").expect("fill");
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    kind(&mut h, "something else");
+    let r = ui(h.shell_action("cmd", "data.flash-fill").expect("fill"));
+    assert_eq!(r["pe"]["code"], "flash_fill_no_pattern", "{}", r["pe"]);
+    let said = r["pe"]["message"].as_str().expect("a sentence");
+    assert!(said.starts_with("No pattern was found"), "{said}");
+}

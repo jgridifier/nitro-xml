@@ -51,8 +51,13 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(x, v.y + v.height / 2, { steps: 5 });
 			await waitTop(page, (n) => n > 100 && n < 300, 'half way down the bar is half way down the sheet');
-			const first = await top(page);
-			await step('the tip names the row', page.getByTestId('scrollbar-tip').filter({ hasText: new RegExp(`^Row: ${first}$`) }).waitFor({ timeout: TIMEOUT }));
+			// The sheet and the tip both follow the last move; compare them in one look.
+			await step('the tip names the row', pollUntil(page, () => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				const band = sr.querySelector('.xg-hbox-row').getBoundingClientRect();
+				const on = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].filter((h) => h.getBoundingClientRect().bottom > band.top + 1).map((h) => +h.dataset.index + 1);
+				return [Math.min(...on), sr.querySelector('[data-testid=scrollbar-tip]')?.textContent];
+			}, null, ([row, tip]) => tip === `Row: ${row}`, { timeout: TIMEOUT, label: 'tip' }));
 			await snap(page, 'scrollbars-drag');
 			await page.mouse.move(x, v.y + v.height + 60, { steps: 5 });
 			await step('the end of the bar is the last row', waitCell(page, 'A400', '400'));

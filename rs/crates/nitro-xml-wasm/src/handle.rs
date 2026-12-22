@@ -4109,6 +4109,19 @@ impl Handle {
                     Err(e) if id.starts_with("data.filter") => {
                         return Err(JsValue::from(OoxmlError::with_code("filter_failed", e)));
                     }
+                    // Group, Ungroup, Show / Hide Detail: the loader shows why in a message box (`xlsx-outline.js`).
+                    Err(e)
+                        if matches!(
+                            id,
+                            "data.group"
+                                | "data.ungroup"
+                                | "data.show-detail"
+                                | "data.hide-detail"
+                                | "data.clear-outline"
+                        ) =>
+                    {
+                        return Err(xlsx_edit_error(e))
+                    }
                     // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
                     Err(e) if id.starts_with("sheet.do:") => {
                         return Err(JsValue::from(OoxmlError::with_code(

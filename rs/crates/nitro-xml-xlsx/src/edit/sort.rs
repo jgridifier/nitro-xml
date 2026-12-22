@@ -128,7 +128,7 @@ pub struct SortRequest<'a> {
     pub header: Option<bool>,
 }
 
-fn is_text_cell(c: &DumpCell) -> bool {
+pub(super) fn is_text_cell(c: &DumpCell) -> bool {
     c.formula.is_none() && matches!(&c.value, DumpCellValue::String(s) if !s.trim().is_empty())
 }
 

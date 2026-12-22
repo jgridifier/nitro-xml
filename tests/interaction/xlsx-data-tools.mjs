@@ -21,13 +21,15 @@ const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
 export const text = (ref, s) => `<c r="${ref}" t="inlineStr"><is><t>${s}</t></is></c>`;
+/** The same in bold, as a list's headings usually are: that is how a heading row is told from the rows under it. */
+const bold = (ref, s) => text(ref, s).replace('<c ', '<c s="1" ');
 export const num = (ref, v) => `<c r="${ref}"><v>${v}</v></c>`;
 /**
  * A1:B6 a list with repeats; D1:D2 "First,Last" text; F1:G3 price, units and their product; I1:K3 a grid for a data
  * table (I1 reads G3).
  */
 const toolsRows = [
-	[text('A1', 'Name'), text('B1', 'City'), text('D1', 'Ann,007'), text('F1', 'Price'), num('G1', 10), '<c r="I1"><f>G3</f><v>40</v></c>', num('J1', 5), num('K1', 6)],
+	[bold('A1', 'Name'), bold('B1', 'City'), text('D1', 'Ann,007'), text('F1', 'Price'), num('G1', 10), '<c r="I1"><f>G3</f><v>40</v></c>', num('J1', 5), num('K1', 6)],
 	[text('A2', 'Bolt'), text('B2', 'Oslo'), text('D2', 'Bo,012'), text('F2', 'Units'), num('G2', 4), num('I2', 100)],
 	[text('A3', 'bolt'), text('B3', 'Oslo'), text('F3', 'Total'), '<c r="G3"><f>G1*G2</f><v>40</v></c>', num('I3', 200)],
 	[text('A4', 'Nut'), text('B4', 'Rome')],
@@ -42,7 +44,7 @@ export const workbook = (sheet, rows) => {
 		['_rels/.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
 		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="${sheet}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
 		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
-		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`],
+		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>`],
 		['xl/worksheets/sheet1.xml', `${XML}<worksheet ${NS}><sheetData>${sheetData}</sheetData></worksheet>`],
 	]);
 };
@@ -347,7 +349,7 @@ const CHECKS = [
 			const at = () => page.evaluate(() => {
 				const n = document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A2]');
 				const r = document.createRange();
-				r.selectNodeContents(n);
+				r.selectNodeContents(document.createTreeWalker(n, NodeFilter.SHOW_TEXT).nextNode());
 				return { x: r.getBoundingClientRect().x, h: n.getBoundingClientRect().height };
 			});
 			const row = () => geom(page).then((v) => v.rows[1][1]);

@@ -86,7 +86,7 @@ for (const [format, app] of Object.entries(APPS)) {
 
 		// Catches: a menu that ticks nothing, or the wrong type.
 		const line = await menu(/Change Chart Type/, 'Line');
-		const stacked = page.locator('.ox .dm').getByRole('menuitemradio', { name: 'Stacked Column', exact: true });
+		const stacked = page.locator('.ox .dm [data-testid="ribbon-command-chart.type=column-stacked"]');
 		check(await until(async () => (await stacked.getAttribute('aria-checked')) === 'true'), 'Change Chart Type does not tick Stacked Column');
 		check((await line.getAttribute('aria-checked')) === 'false', 'Change Chart Type ticks Line on a column chart');
 		await line.click();

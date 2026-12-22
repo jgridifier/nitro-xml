@@ -208,3 +208,22 @@ fn subtotals_of_a_long_list_do_not_take_seconds() {
     assert_eq!(num(&s, sheet, 5501, 1), 12_497_500.0);
     assert!(took.as_secs() < 20, "{took:?}");
 }
+
+#[test]
+fn a_list_of_words_keeps_its_first_row_as_labels() {
+    // Catches: "Column A, Column B" in the dialog, and the labels counted as data, for a plain list of words under words.
+    let rows = [
+        ["Name", "City"],
+        ["Bolt", "Oslo"],
+        ["Bolt", "Rome"],
+        ["Nut", "Rome"],
+    ];
+    let (mut s, sheet) = sheet_with(&rows.map(|r| r.map(str::to_owned).to_vec()));
+    let at = json!({"sheet": sheet, "row": 1, "col": 0});
+    let info = subtotal_json(s.host(), sheet, &at).expect("info");
+    assert_eq!(info["columns"][0]["header"], "Name", "{info}");
+    let run = json!({"sheet": sheet, "row": 1, "col": 0, "groupBy": 0, "function": "count", "columns": [1]});
+    s.apply_raw("subtotal", run).expect("subtotal");
+    assert_eq!(s.input_text(sheet, 0, 0), "Name");
+    assert_eq!(s.input_text(sheet, 3, 0), "Bolt Count");
+}

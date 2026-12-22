@@ -97,7 +97,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm button.sg svg .a{stroke:var(--acc)}
 .dm button:disabled{opacity:.42;cursor:default}
 .dm button.hasm::after{content:"\\25B8" / "";margin-left:auto;padding-left:calc(var(--sp) * 2)}
-.dm button[aria-checked=true]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
+.dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";display:inline-block;width:1.2em;margin-left:-1.2em}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
 .fm button{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:2px calc(var(--sp) * 1.5);width:100%;padding:calc(var(--sp) * 1.125) calc(var(--sp) * 2);font-size:var(--t-md);cursor:pointer}
@@ -243,7 +243,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .flm{width:260px;max-height:min(70vh,26rem);padding:calc(var(--sp) * 1) 0}
 .flm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
 .dm.flm button.fli{display:block;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dm.flm button.fli[data-current]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
+.dm.flm button.fli[data-current]::before{content:"\\2713";content:"\\2713" / "";display:inline-block;width:1.2em;margin-left:-1.2em}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
 /* Compact Font (PowerPoint's two rows): every formatting button is an icon; a menu button keeps only its chevron beside it and its name stays in aria-label and the tooltip. */

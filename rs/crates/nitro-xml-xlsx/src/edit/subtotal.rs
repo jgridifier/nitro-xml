@@ -16,7 +16,7 @@ use super::data_tools::{check_movable, refuse, shown};
 use super::filter::{determine_region, opt_bool, opt_bool_opt, opt_str, req_u32};
 use super::host::XlsxHost;
 use super::shift::{shift_rows_many, Axis, AxisShift};
-use super::sort::detect_header;
+use super::sort::{detect_header, is_text_cell};
 use super::style_patch::{apply_style_patch, StylePatch};
 
 /// Excel's deepest outline level.
@@ -61,7 +61,15 @@ fn area_of(host: &XlsxHost, sheet_index: u32, args: &Value) -> Result<Area, Edit
     }
     let header = match opt_bool_opt(args, "header")? {
         Some(h) => h,
-        None => detect_header(sheet, &CellIndex::build(sheet), &range),
+        // Excel's Subtotal reads the first row as the labels; only a row that holds a number is data here.
+        None => {
+            let index = CellIndex::build(sheet);
+            detect_header(sheet, &index, &range)
+                || range.end.row > range.start.row
+                    && (range.start.col..=range.end.col).all(|col| {
+                        get_cell(sheet, &index, range.start.row, col).is_some_and(is_text_cell)
+                    })
+        }
     };
     Ok(Area { range, header })
 }

@@ -1331,7 +1331,7 @@ impl XlsxState {
         let effect = dispatched.map_err(|e| {
             // Only sort and filter show the bare sentence; every other command's refusal keeps its
             // `code: message` text, which the shell parses (Insert Chart's `chart_*` codes).
-            if id.starts_with("data.") {
+            if id.starts_with("data.sort") || id.starts_with("data.filter") {
                 refusal_message(&e)
             } else {
                 e.to_string()

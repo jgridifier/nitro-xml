@@ -32,7 +32,7 @@ const refused = async (page, label) => {
 const unlockB2 = async (page, g) => {
 	await select(page, g, 'B2');
 	await tab(page, 'Home').click();
-	const menu = page.getByRole('button', { name: 'Format', exact: true }).locator('visible=true').first();
+	const menu = cmd(page, 'cells.format');
 	await menu.click();
 	const lock = page.getByRole('menuitemradio', { name: 'Lock Cell' });
 	if ((await lock.getAttribute('aria-checked')) !== 'true') return 'Lock Cell is not ticked for a locked cell';

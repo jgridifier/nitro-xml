@@ -40,9 +40,9 @@ const CHECKS = [
 			await cmd(page, 'insert.sparkline-line').click();
 			const ranges = [await page.getByTestId('sparkline-data').inputValue(), await page.getByTestId('sparkline-location').inputValue()].join(' ');
 			if (ranges !== 'B2:D3 E2:E3') return `the dialog starts with ${ranges}`;
-			await page.getByTestId('sparkline-location').fill('E2:E4');
+			await page.getByTestId('sparkline-location').fill('E2:E5');
 			await page.keyboard.press('Enter');
-			await step('the reason shows', page.getByTestId('sparkline-error').filter({ hasText: '3 sparklines need data' }).waitFor({ timeout: TIMEOUT }));
+			await step('the reason shows', page.getByTestId('sparkline-error').filter({ hasText: '4 sparklines need data' }).waitFor({ timeout: TIMEOUT }));
 			await page.getByTestId('sparkline-location').fill('E2:E3');
 			await page.keyboard.press('Enter');
 			let line = '';

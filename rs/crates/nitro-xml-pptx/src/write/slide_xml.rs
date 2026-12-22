@@ -3293,9 +3293,14 @@ fn new_shape_xml(
 
     let mut c_nv_pr = elem(ns::P, "cNvPr");
     set_attr(&mut c_nv_pr, "id", &id.to_string());
-    let name = ph
-        .and_then(|p| p.name.clone())
-        .unwrap_or_else(|| format!("Rectangle {id}"));
+    let name = ph.and_then(|p| p.name.clone()).unwrap_or_else(|| {
+        // The Selection Pane lists shapes by these names, which are PowerPoint's: TextBox, Oval, Arrow: Right.
+        let kind = match tx_box {
+            Some("1") => "TextBox",
+            _ => crate::edit::shape_gallery::preset_label(prst).unwrap_or("Shape"),
+        };
+        format!("{kind} {id}")
+    });
     set_attr(&mut c_nv_pr, "name", &name);
     let mut c_nv_sp_pr = elem(ns::P, "cNvSpPr");
     if let Some(tx_box) = tx_box {

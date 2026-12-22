@@ -42,6 +42,7 @@ pub mod sort;
 pub mod structure;
 pub mod style_check;
 pub mod style_patch;
+pub mod subtotal;
 pub mod table_design;
 pub mod table_filter;
 pub mod table_live;
@@ -75,6 +76,7 @@ pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
 pub use sort::register_sort_commands;
 pub use structure::register_structure_commands;
+pub use subtotal::register_subtotal_command;
 pub use tables::register_table_commands;
 
 use nitro_xml_opc::edit::{

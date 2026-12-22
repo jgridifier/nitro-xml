@@ -154,6 +154,21 @@ fn merge_font(base: &Font, patch: &Map<String, Value>) -> Font {
     next
 }
 
+/// Increase / Decrease Indent on one cell format: each cell steps from its own indent, so a block of rows at several
+/// levels keeps them apart. Text that is not aligned to a side moves to the left edge first, as in Excel.
+fn step_indent(align: &mut Alignment, by: f64) {
+    let to_a_side = matches!(
+        align.horizontal.as_deref(),
+        Some("left" | "right" | "distributed")
+    );
+    let now = align.indent.filter(|_| to_a_side).unwrap_or(0.0);
+    let next = (now + by).clamp(0.0, super::style_check::MAX_INDENT);
+    if next > 0.0 && !to_a_side {
+        align.horizontal = Some("left".to_owned());
+    }
+    align.indent = (next > 0.0).then_some(next);
+}
+
 fn merge_alignment(base: Option<&Alignment>, patch: &Map<String, Value>) -> Option<Alignment> {
     let mut next = base.cloned().unwrap_or(Alignment {
         horizontal: None,
@@ -186,6 +201,7 @@ fn merge_alignment(base: Option<&Alignment>, patch: &Map<String, Value>) -> Opti
             "indent" => next.indent = entry.as_f64(),
             "textRotation" => next.text_rotation = entry.as_f64(),
             "readingOrder" => next.reading_order = entry.as_f64(),
+            "indentBy" => step_indent(&mut next, entry.as_f64().unwrap_or(0.0)),
             _ => {}
         }
     }

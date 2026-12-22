@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * Data > Text to Columns, Remove Duplicates and What-If Analysis (Goal Seek, Data Table) (#1466). Lazy: loaded by
+ * Data > Text to Columns, Remove Duplicates, Subtotal and What-If Analysis (Goal Seek, Data Table) (#1466). Lazy: loaded by
  * `xlsx-rules.js` with the first of these commands. The engine plans (`host-data-tool`) and does the work, each as one
  * undo step; these dialogs collect the choices and show the plan while they change.
  */
@@ -416,7 +416,86 @@ async function dataTable(el) {
   await d.done;
 }
 
+// ---- Subtotal ----
+
+const FUNCTIONS = [
+  ["sum", "Sum"],
+  ["count", "Count"],
+  ["average", "Average"],
+  ["max", "Max"],
+  ["min", "Min"],
+  ["product", "Product"],
+  ["countNumbers", "Count Numbers"],
+  ["stdDev", "StdDev"],
+  ["stdDevp", "StdDevp"],
+  ["var", "Var"],
+  ["varp", "Varp"],
+];
+
+async function subtotal(el) {
+  let info;
+  try {
+    info = await query(el, { tool: "subtotal" });
+  } catch (e) {
+    await alertBox(el, "Subtotal", cleanMessage(e));
+    return;
+  }
+  const at = { command: "subtotal", sheet: info.sheet, row: info.row, col: info.col, range: info.range, header: info.header };
+  let boxes = [];
+  const d = dialog(
+    el,
+    "subtotal",
+    "Subtotal",
+    `<div class="grid"><label>At each change in:<select data-testid="st-by"></select></label><label>Use function:<select data-testid="st-function">${FUNCTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label></div>
+<p style="margin-top:8px">Add subtotal to:</p>
+<div class="cols" role="group" aria-label="Add subtotal to"></div>
+<label class="c"><input type="checkbox" data-testid="st-replace" checked>Replace current subtotals</label>
+<p class="hint">Sort by the first choice before you start, so equal rows sit together.</p>`,
+    async () => {
+      const columns = boxes.filter(([c, b]) => b.checked && c !== Number(by.value)).map(([c]) => c);
+      await runEdit(el, { ...at, groupBy: Number(by.value), function: fn.value, columns, replace: d.$("[data-testid=st-replace]").checked });
+      edited(el);
+    },
+  );
+  const by = d.$("[data-testid=st-by]");
+  const fn = d.$("[data-testid=st-function]");
+  const name = (c) => c.header || `Column ${c.label}`;
+  by.append(...info.columns.map((c) => new Option(name(c), c.col)));
+  fn.value = info.function;
+  boxes = info.columns.map((c, i) => {
+    const [row, box] = check(name(c), `st-col-${c.label}`, i === info.columns.length - 1);
+    return [c.col, box, row];
+  });
+  d.$(".cols").append(...boxes.map((b) => b[2]));
+  // The column that splits the groups holds their names, so it takes no total of its own.
+  const own = () => {
+    for (const [c, b] of boxes) b.disabled = c === Number(by.value);
+  };
+  by.addEventListener("change", own);
+  own();
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "Remove All";
+  remove.dataset.testid = "subtotal-remove";
+  remove.disabled = !info.has;
+  remove.addEventListener("click", async () => {
+    remove.disabled = true;
+    try {
+      await runEdit(el, { ...at, remove: true });
+      edited(el);
+      d.dlg.close();
+    } catch (e) {
+      remove.disabled = false;
+      d.fail(e);
+    }
+  });
+  d.$(".foot").prepend(remove);
+  by.focus();
+  await d.done;
+}
+
 const TOOLS = {
+  "data.subtotal": subtotal,
   "data.remove-duplicates": removeDuplicates,
   "data.text-to-columns": textToColumns,
   "data.goal-seek": goalSeek,

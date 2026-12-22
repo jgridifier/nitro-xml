@@ -244,11 +244,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
         // Create Table (Ctrl+T, Insert > Table, Home > Format as Table) opens the Create Table dialog; its OK sends
         // `createTable`. Convert to Range sends `convertTableToRange` from the cell the dialog layer reads.
-        // `format.cells-font` (Ctrl+Shift+F, Ctrl+Shift+P) opens the same dialog on its Font tab.
+        // `format.cells-font` (Ctrl+Shift+F, Ctrl+Shift+P) opens the same dialog on its Font tab, Orientation > Format
+        // Cell Alignment on its Alignment tab. Link opens the hyperlink dialog (`setHyperlink`).
         "home.cf-manage"
         | "data.validation"
         | "format.cells"
         | "format.cells-font"
+        | "home.alignment-settings"
+        | "insert.link"
         // Home > Cells > Format: the loader asks the question (Row Height, Column Width, Default Width), fits the
         // columns (AutoFit Column Width) or opens the sheet tab bar's own rename box, Move or Copy dialog, colour menu
         // and Unhide list. The answer arrives as `format.row-height:<points>` and the like (the prefixes above).
@@ -641,11 +644,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }
         "data.text-to-columns"
         | "data.remove-duplicates"
+        | "data.subtotal"
         | "data.goal-seek"
         | "data.data-table" => {
             return MappedCommand::Refused(EditError::refused(
                 "data_tool_needs_options",
-                "This command needs its options: send textToColumns, removeDuplicates or createDataTable with them",
+                "This command needs its options: send textToColumns, removeDuplicates, subtotal or createDataTable with them",
             ));
         }
         "home.autosum"
@@ -1383,6 +1387,27 @@ pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'stat
     on
 }
 
+/// The angle a `home.orientation=<angle>` command names (Home > Orientation).
+pub fn orientation_pick(id: &str) -> Option<&str> {
+    match id.split_once('=')? {
+        ("home.orientation", pick) => Some(pick),
+        _ => None,
+    }
+}
+
+/// The `textRotation` a pick of the Orientation menu stores: 0 to 90 turns up, 91 to 180 down (90 plus the degrees), 255
+/// stacks the letters.
+fn orientation(pick: &str) -> Option<f64> {
+    Some(match pick {
+        "counterclockwise" => 45.0,
+        "clockwise" => 135.0,
+        "vertical" => 255.0,
+        "up" => 90.0,
+        "down" => 180.0,
+        _ => return None,
+    })
+}
+
 fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
     let style_id = host.sheet(target.sheet).ok().and_then(|sheet| {
         sheet
@@ -1431,6 +1456,20 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         "home.align-top" => Some(valign(align.and_then(|a| a.vertical.as_deref()), "top")),
         "home.align-middle" => Some(valign(align.and_then(|a| a.vertical.as_deref()), "center")),
         "home.align-bottom" => Some(valign(align.and_then(|a| a.vertical.as_deref()), "bottom")),
+        // Each cell steps from its own indent (`indentBy`), so rows at several levels stay apart.
+        "home.indent-increase" => Some(json!({ "alignment": { "indentBy": 1 } })),
+        "home.indent-decrease" => Some(json!({ "alignment": { "indentBy": -1 } })),
+        _ if orientation_pick(id).is_some() => {
+            let turn = orientation_pick(id).and_then(orientation)?;
+            let now = align.and_then(|a| a.text_rotation).unwrap_or(0.0);
+            // Picking the angle the cell already has turns the text level again.
+            let next = if now == turn {
+                Value::Null
+            } else {
+                json!(turn)
+            };
+            Some(json!({ "alignment": { "textRotation": next } }))
+        }
         "home.wrap-text" => {
             let on = align.and_then(|a| a.wrap_text) == Some(true);
             Some(json!({

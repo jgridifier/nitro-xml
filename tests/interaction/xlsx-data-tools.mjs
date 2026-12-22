@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
- * Data > Text to Columns, Remove Duplicates and What-If Analysis (Goal Seek, Data Table) (#1466): each dialog opened from
+ * Data > Text to Columns, Remove Duplicates, Subtotal and What-If Analysis (Goal Seek, Data Table) (#1466): each dialog opened from
  * the ribbon, filled in with the mouse and keyboard, run as one undo step, with focus back on the sheet afterwards; and
- * Data > Outline: grouping rows, the buttons beside the headers, and the level numbers.
+ * Data > Outline: grouping rows, the buttons beside the headers, and the level numbers. Home: indent and orientation.
  * (Chromium by default; SELECTION_BROWSERS=chromium,webkit,firefox). Waits on state only: nothing here sleeps.
  * Run: node tests/interaction/xlsx-data-tools.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -254,6 +254,82 @@ const CHECKS = [
 			await page.keyboard.press('Control+z');
 			await step('Undo of Group takes the buttons away', button.waitFor({ state: 'detached', timeout: TIMEOUT }));
 			return (await shown(page, 'A3')) === 'bolt' ? null : `A3="${await shown(page, 'A3')}" after undoing everything`;
+		},
+	},
+	{
+		id: 'xlsx.data-tools.subtotal-adds-totals-groups-the-rows-and-takes-them-out-again',
+		// Catches: no Subtotal button, a dialog that opens without the list's own headers, totals in the wrong rows, no buttons
+		// to close the groups, more than one undo step, and Remove All leaving rows or groups behind.
+		fn: async (page) => {
+			const g = await geom(page);
+			await select(page, g, 'A2');
+			await press(page, 'data.subtotal');
+			await opened(page, 'subtotal');
+			const by = await page.getByTestId('st-by').locator('option').allTextContents();
+			if (by.join() !== 'Name,City') return `columns: ${by.join()}`;
+			if ((await page.getByTestId('st-function').inputValue()) !== 'count') return 'a text column is not counted by default';
+			if (!(await page.getByTestId('subtotal-remove').isDisabled())) return 'Remove All is on with nothing to remove';
+			await snap(page, 'subtotal');
+			await page.getByTestId('subtotal-ok').click();
+			await closed(page, 'subtotal');
+			await step('the first group is counted', waitCell(page, 'B4', '2'));
+			await step('the grand total is under the list', waitCell(page, 'A11', 'Grand Count'));
+			if ((await shown(page, 'A4')) !== 'Bolt Count' || (await shown(page, 'B11')) !== '5') return `A4="${await shown(page, 'A4')}" B11="${await shown(page, 'B11')}"`;
+			await page.getByTestId('outline-row-level-2').click();
+			await step('level 2 keeps only the totals', waitCell(page, 'A3', ''));
+			if ((await shown(page, 'A4')) !== 'Bolt Count') return 'the totals went with the rows';
+			await snap(page, 'subtotal-closed');
+			await page.keyboard.press('Control+z');
+			await step('Undo opens the groups', waitCell(page, 'A3', 'bolt'));
+			await page.keyboard.press('Control+z');
+			await step('one Undo takes every total out', waitCell(page, 'A4', 'Nut'));
+			await page.keyboard.press('Control+y');
+			await step('Redo', waitCell(page, 'A4', 'Bolt Count'));
+			await press(page, 'data.subtotal');
+			await opened(page, 'subtotal');
+			await page.getByTestId('subtotal-remove').click();
+			await closed(page, 'subtotal');
+			await step('Remove All closes the rows up', waitCell(page, 'A6', 'Screw'));
+			return (await page.getByTestId('outline-row-level-2').count()) ? 'the groups are still there' : null;
+		},
+	},
+	{
+		id: 'xlsx.home.indent-and-orientation',
+		// Catches: no indent or orientation buttons on Home, a press that does not move the text, turned text cut off by a
+		// one-line row, and a second pick of the same angle not turning it back.
+		fn: async (page) => {
+			const g = await geom(page);
+			await select(page, g, 'A2');
+			const at = () => page.evaluate(() => {
+				const n = document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A2]');
+				const r = document.createRange();
+				r.selectNodeContents(n);
+				return { x: r.getBoundingClientRect().x, h: n.getBoundingClientRect().height };
+			});
+			const row = () => geom(page).then((v) => v.rows[1][1]);
+			const before = await at();
+			await page.locator('[data-testid="ribbon-command-home.indent-increase"]').click();
+			const moved = async (test, label) => {
+				const end = Date.now() + TIMEOUT;
+				while (!(await test())) {
+					if (Date.now() > end) throw new Error(label);
+					await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+				}
+			};
+			await moved(async () => (await at()).x > before.x + 4, 'the text did not move right');
+			await page.locator('[data-testid="ribbon-command-home.indent-decrease"]').click();
+			await moved(async () => Math.abs((await at()).x - before.x) < 2, 'the text did not move back');
+			const level = await row();
+			const turn = async () => {
+				await page.locator('[data-testid="ribbon-command-home.orientation"]').click();
+				await page.getByRole('menuitem', { name: 'Rotate Text Up', exact: true }).click();
+			};
+			await turn();
+			await moved(async () => (await row()) > level + 8, 'the row did not grow for the turned text');
+			await snap(page, 'orientation-up');
+			await turn();
+			await moved(async () => Math.abs((await row()) - level) < 2, 'the row did not go back to one line');
+			return null;
 		},
 	},
 ];

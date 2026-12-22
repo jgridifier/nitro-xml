@@ -13,7 +13,7 @@ const CLEAR_CAP = 10_000;
 const FORMAT_CMDS = new Set([
   "home.bold", "home.italic", "home.strikethrough", "home.underline", "home.underline-double",
   "home.grow-font", "home.shrink-font", "home.align-left", "home.align-center", "home.align-right",
-  "home.align-top", "home.align-middle", "home.align-bottom", "home.wrap-text",
+  "home.align-top", "home.align-middle", "home.align-bottom", "home.wrap-text", "home.indent-increase", "home.indent-decrease",
   "home.percent", "home.format-percent", "home.comma", "home.accounting",
   "home.format-general", "home.format-number", "home.format-currency",
   "home.format-scientific", "home.format-date", "home.format-time",
@@ -1307,7 +1307,7 @@ export function attach(el) {
         schedulePaint();
         return res;
       }
-      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:")) {
+      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:") || arg.startsWith("home.orientation=")) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {
           await origShell("select", rangeRef(rg));

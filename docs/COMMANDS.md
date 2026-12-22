@@ -337,6 +337,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | data.sort-asc | Sort A to Z | — | no |
 | data.sort-custom | Custom Sort... | — | no |
 | data.sort-desc | Sort Z to A | — | no |
+| data.subtotal | Subtotal... | — | no |
 | data.text-to-columns | Text to Columns... | — | no |
 | data.ungroup | Ungroup... | — | no |
 | data.validation | Data Validation... | — | no |

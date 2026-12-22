@@ -29,7 +29,7 @@ use super::style_patch::{apply_style_patch, StylePatch};
 /// Cells of a scope past which the undo step keeps the whole sheet instead.
 const SCOPE_CELL_CAP: u64 = 262_144;
 
-fn refuse(code: &'static str, message: &str) -> EditError {
+pub(super) fn refuse(code: &'static str, message: &str) -> EditError {
     EditError::refused(code, message)
 }
 
@@ -45,7 +45,7 @@ fn inside(range: &CellRange, row: u32, col: u32) -> bool {
 }
 
 /// Edits that move cells about refuse a PivotTable, merged cells, an array formula or a data table in the way.
-fn check_movable(sheet: &ActiveWorksheet, range: &CellRange) -> Result<(), EditError> {
+pub(super) fn check_movable(sheet: &ActiveWorksheet, range: &CellRange) -> Result<(), EditError> {
     crate::pivot::refuse_pivot_range(sheet, range)?;
     if sheet.merges.iter().any(|m| overlaps(m, range)) {
         return Err(refuse(
@@ -73,7 +73,7 @@ fn check_movable(sheet: &ActiveWorksheet, range: &CellRange) -> Result<(), EditE
 }
 
 /// What a cell shows, as Remove Duplicates and Text to Columns read it.
-fn shown(
+pub(super) fn shown(
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
     index: &CellIndex,

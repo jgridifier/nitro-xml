@@ -1497,6 +1497,7 @@ impl XlsxState {
                     | "setTableStyle"
                     | "insertRows"
                     | "deleteRows"
+                    | "subtotal"
                     | "insertColumns"
                     | "deleteColumns"
                     | "mergeCells"

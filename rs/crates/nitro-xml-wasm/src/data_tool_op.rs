@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! `host-data-tool`: what the Data Tools and What-If dialogs ask before they change anything (#1466). `arg` is
-//! `{"tool": "duplicates" | "split" | "goal-seek" | "selection", ...}`; the cells come from the selection unless the
+//! `{"tool": "duplicates" | "split" | "subtotal" | "goal-seek" | "selection", ...}`; the cells come from the selection unless the
 //! dialog names them. The answers are the engine's plans, so the dialog's counts and previews are what the command
-//! (`removeDuplicates`, `textToColumns`, `createDataTable`) then does.
+//! (`removeDuplicates`, `textToColumns`, `subtotal`, `createDataTable`) then does.
 
 use nitro_xml_xlsx::address::parse_address;
 use nitro_xml_xlsx::edit::data_tools::{duplicates_json, split_json};
+use nitro_xml_xlsx::edit::subtotal::subtotal_json;
 use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
 
@@ -62,6 +63,7 @@ impl XlsxState {
         let answer = match args.get("tool").and_then(Value::as_str) {
             Some("selection") => Ok(json!({ "range": target.range })),
             Some("duplicates") => duplicates_json(edit.host(), sheet, &args),
+            Some("subtotal") => subtotal_json(edit.host(), sheet, &args),
             Some("split") => split_json(edit.host(), sheet, &args),
             Some("goal-seek") => {
                 let cell = |key: &str| {

@@ -141,6 +141,8 @@ fn is_repeatable(id: &str) -> bool {
         "home.align-left",
         "home.align-center",
         "home.align-right",
+        "home.indent-increase",
+        "home.indent-decrease",
         "home.accounting",
         "home.percent",
         "home.comma",
@@ -162,6 +164,7 @@ fn is_repeatable(id: &str) -> bool {
     EXACT.contains(&id)
         || BORDER_COMMANDS.contains(&id)
         || id.starts_with(super::commands::NUMBER_FORMAT_PREFIX)
+        || super::commands::orientation_pick(id).is_some()
         || id.starts_with(super::commands::FORMAT_APPLY_PREFIX)
         || color_pick::split_color_id(id).is_some()
         || super::font_pick::split_font_id(id).is_some()
@@ -222,6 +225,7 @@ impl EditorSession {
         register_table_commands(&mut registry);
         register_error_fix_commands(&mut registry);
         crate::edit::register_data_tool_commands(&mut registry);
+        crate::edit::register_subtotal_command(&mut registry);
         crate::edit::register_outline_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
@@ -1909,6 +1913,8 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 | "duplicateSheet"
                 | "setSheetState"
                 | "setTabColor"
+                // Rows inserted or deleted at many places: references move all over the workbook.
+                | "subtotal"
         )
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);

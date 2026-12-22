@@ -358,8 +358,9 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
 }
 
 /// Points row `row` needs: the sheet's default height at least, the tallest font among its cells (a formatted empty
-/// cell counts, as in Excel), and wrapped text on as many lines as its column's width gives it. Merged cells, rotated
-/// and vertical text are left out, as Excel leaves them out of AutoFit.
+/// cell counts, as in Excel), and wrapped text on as many lines as its column's width gives it. Turned
+/// text takes the height it reaches at its angle, stacked text a line per letter. Merged cells are left out, as Excel
+/// leaves them out of AutoFit.
 fn row_need(
     sheet: &ActiveWorksheet,
     index: &CellIndex,
@@ -375,10 +376,18 @@ fn row_need(
             continue;
         }
         let view = view_of(row, col);
-        if view.rotation != 0.0 || view.vertical_text {
+        let line = line_height_pt(view.font.size_px);
+        if !view.text.is_empty() && (view.rotation != 0.0 || view.vertical_text) {
+            let reach = if view.vertical_text {
+                view.text.chars().count() as f64 * line
+            } else {
+                let angle = view.rotation.abs().to_radians();
+                let long = estimate_width(&view.text, &css_font(&view.font, 100.0));
+                (long + 2.0 * PADDING_PX) * 0.75 * angle.sin() + line * angle.cos()
+            };
+            need = need.max(reach);
             continue;
         }
-        let line = line_height_pt(view.font.size_px);
         let lines = if view.text.is_empty() {
             1
         } else if view.wrap && !view.is_number {
@@ -762,6 +771,63 @@ mod tests {
         type_into(&mut s, "2024-01-15");
         let c = column(&s).expect("column");
         assert_eq!((c.width, c.custom_width), (Some(8.43), Some(true)));
+    }
+
+    #[test]
+    fn catches_indent_flattening_levels_and_turned_text_cut_off_by_its_row() {
+        // Catches: Increase Indent giving every selected row the active cell's level (a model's outline is lost),
+        // Decrease going below zero, centred text keeping its alignment, a second pick of the same angle not turning
+        // the text level, and turned text left in a one-line row.
+        let mut s = open();
+        let at = |row: u32| SelectionTarget::cell(0, row, COL);
+        for (row, patch) in [
+            (ROW, json!({ "indent": 2, "horizontal": "left" })),
+            (ROW + 1, json!({ "horizontal": "center" })),
+        ] {
+            let range = format!("AO{}", row + 1);
+            let args = json!({"sheet": 0, "range": range, "patch": { "alignment": patch }});
+            s.apply_raw("applyStyle", args).expect("style");
+        }
+        let look = |s: &EditorSession, row: u32| {
+            let styles = &s.host().workbook.styles;
+            let cells = &sheet(s).cells;
+            let cell = cells.iter().find(|c| c.row == row && c.col == COL);
+            let style = crate::styles::style_at(styles, cell.and_then(|c| c.style_id));
+            let a = style.alignment.clone();
+            a.map(|a| (a.horizontal, a.indent.unwrap_or(0.0), a.text_rotation))
+        };
+        let left = |n: f64| Some((Some("left".to_owned()), n, None));
+        let both = SelectionTarget {
+            range: format!("AO{}:AO{}", ROW + 1, ROW + 3),
+            ..at(ROW)
+        };
+        s.dispatch_chrome("home.indent-increase", &both)
+            .expect("in");
+        assert_eq!(look(&s, ROW), left(3.0));
+        assert_eq!(look(&s, ROW + 1), left(1.0));
+        assert_eq!(look(&s, ROW + 2), left(1.0), "an empty cell takes it too");
+        for _ in 0..2 {
+            s.dispatch_chrome("home.indent-decrease", &both)
+                .expect("out");
+        }
+        assert_eq!(look(&s, ROW), left(1.0));
+        assert_eq!(look(&s, ROW + 1), left(0.0));
+
+        type_into(&mut s, "Year ended December");
+        s.dispatch_chrome("home.orientation=up", &at(ROW))
+            .expect("up");
+        assert_eq!(look(&s, ROW).and_then(|a| a.2), Some(90.0));
+        let grown = sheet(&s).row_info.get(&ROW).and_then(|r| r.height);
+        assert!(grown.is_some_and(|h| h > 60.0), "{grown:?}");
+        s.dispatch_chrome("home.orientation=up", &at(ROW))
+            .expect("level");
+        assert_eq!(look(&s, ROW).and_then(|a| a.2), None);
+        assert_eq!(sheet(&s).row_info.get(&ROW).and_then(|r| r.height), None);
+        let odd = s.dispatch_chrome("home.orientation=sideways", &at(ROW));
+        assert!(!matches!(
+            odd,
+            Ok(crate::editor::ChromeEffect::Applied { .. })
+        ));
     }
 
     #[test]

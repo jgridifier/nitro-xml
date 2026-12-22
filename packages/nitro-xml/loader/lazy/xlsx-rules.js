@@ -17,7 +17,7 @@ export function attach(el) {
       await import("./xlsx-dv-dialog.js").then((m) => m.open(el)).catch(fail);
       return {};
     }
-    if (op === "cmd" && /^data\.(text-to-columns|remove-duplicates|goal-seek|data-table)$/.test(arg)) {
+    if (op === "cmd" && /^data\.(text-to-columns|remove-duplicates|subtotal|goal-seek|data-table)$/.test(arg)) {
       await import("./xlsx-data-tools.js").then((m) => m.open(el, arg)).catch(fail);
       return {};
     }

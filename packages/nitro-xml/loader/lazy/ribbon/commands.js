@@ -690,6 +690,7 @@ const tableStyles = () => [
 const XLSX_INSERT = [
   { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
   { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: XLSX_CHART_TYPES }] },
+  { g: "Links", big: [it("insert.link", "link", "Link", "Link (Ctrl+K): the cell opens a web page, an email or a place in this workbook")] },
 ];
 
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
@@ -899,6 +900,22 @@ const FORMAT_MENU = [
   it("format.cells", "numFmtNumber", "Format Cells...", "Format Cells (Ctrl+1)"),
 ];
 
+/** Home > Alignment > Orientation: Excel's five angles (a second pick of the same one turns the text level) and the dialog. */
+const ORIENTATION = {
+  i: "orientation",
+  l: "",
+  t: "Orientation: turn the text to an angle or stack its letters",
+  tid: "home.orientation",
+  m: [
+    it("home.orientation=counterclockwise", "orientation", "Angle Counterclockwise"),
+    it("home.orientation=clockwise", "orientation", "Angle Clockwise"),
+    it("home.orientation=vertical", "orientation", "Vertical Text"),
+    it("home.orientation=up", "orientation", "Rotate Text Up"),
+    it("home.orientation=down", "orientation", "Rotate Text Down"),
+    it("home.alignment-settings", "cellText", "Format Cell Alignment...", "Format Cells, Alignment tab"),
+  ],
+};
+
 const XLSX_HOME = [
   XLSX_CLIP,
   {
@@ -924,8 +941,8 @@ const XLSX_HOME = [
   {
     g: "Alignment",
     rows: [
-      [it("home.align-top", "top", "Top align"), it("home.align-middle", "middle", "Middle align"), it("home.align-bottom", "bottom", "Bottom align"), it("home.wrap-text", "wrap", "Wrap text")],
-      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), ...MERGE],
+      [it("home.align-top", "top", "Top align"), it("home.align-middle", "middle", "Middle align"), it("home.align-bottom", "bottom", "Bottom align"), ORIENTATION, it("home.wrap-text", "wrap", "Wrap text")],
+      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), it("home.indent-decrease", "outdent", "Decrease Indent"), it("home.indent-increase", "indent", "Increase Indent"), ...MERGE],
     ],
   },
   {
@@ -1121,6 +1138,7 @@ const XLSX_DATA = [
         ], "Ungroup rows or columns"),
         tid: "ungroup-menu",
       },
+      it("data.subtotal", "subtotal", "Subtotal", "Subtotal: add a total row under each group of equal values, and group the rows"),
     ],
     rows: [
       [it("data.show-detail", "showDetail", "Show Detail", "Show Detail: open the group at the active cell", { lbl: 1 })],

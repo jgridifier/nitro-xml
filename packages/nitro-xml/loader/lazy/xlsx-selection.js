@@ -26,12 +26,12 @@ const STRUCT_CMDS = new Set([
 ]);
 
 const STYLE = `
-.nx-live .xg-root .xg-overlay>.xg-outline,.nx-live .xg-root .xg-overlay>.xg-active,.nx-live .xg-root .xg-overlay>.xg-handle{display:none!important}
-.nx-sel-outline,.nx-sel-active,.nx-sel-handle{display:none}
-.nx-live .nx-sel-outline,.nx-live .nx-sel-active,.nx-live .nx-sel-handle{display:block}
+.nx-live .xg-root .xg-overlay>.xg-shade,.nx-live .xg-root .xg-overlay>.xg-outline,.nx-live .xg-root .xg-overlay>.xg-active,.nx-live .xg-root .xg-overlay>.xg-handle{display:none!important}
+.nx-sel-shade,.nx-sel-outline,.nx-sel-active,.nx-sel-handle{display:none}
+.nx-live .nx-sel-shade,.nx-live .nx-sel-outline,.nx-live .nx-sel-active,.nx-live .nx-sel-handle{display:block}
 .nx-sel-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
-.nx-sel-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.14));pointer-events:none}
+.nx-sel-shade{position:absolute;background:var(--xve-selection,color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent));pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
 @keyframes nx-ants{50%{border-color:#fff}}
@@ -1346,6 +1346,8 @@ export function attach(el) {
       // Rust only paints the last range; keep the overlay for multi-range selections.
       if (state.ranges.length === 1) setLive(false);
     }
+    // The cell editor is the engine's, and only the engine's shade goes under it.
+    if (state.live && !state.dragging && state.ranges.length === 1 && gridEditorMounted()) setLive(false);
     paintOverlayNow();
   };
   const mo = new MutationObserver(onFrame);

@@ -769,7 +769,9 @@ impl XlsxState {
                     return;
                 }
             }
-        } else if self.ensure_sheet_parsed(bytes, self.active).is_err() {
+        } else if !self.grid_in_host && self.ensure_sheet_parsed(bytes, self.active).is_err() {
+            // With the grid in the edit host there is nothing to read from the file: a sheet added in this session
+            // is not in it (the failed read left the previous sheet's cells on screen), and one that is was parsed again.
             return;
         }
         if !self.grid_in_host {

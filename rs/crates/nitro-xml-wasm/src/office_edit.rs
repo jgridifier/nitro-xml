@@ -1185,6 +1185,42 @@ mod tests {
     }
 
     #[test]
+    fn catches_font_boxes_blind_to_inherited_text() {
+        // Catches: the Font and Size boxes and the alignment buttons reading blank on a title that takes its look from
+        // the master, and Increase Font Size turning that 44 pt title into 20 pt (it stepped from an assumed 18).
+        const DECK: &[u8] =
+            include_bytes!("../../../../fixtures/product-test/pptx/pitch_deck.pptx");
+        let mut h = open_editable(DECK, "pitch.pptx");
+        let strip = |h: &Handle| h.pptx.as_ref().unwrap().ribbon_html();
+        let size = |html: &str| {
+            let at = html.find("data-psize=\"").expect("size") + 12;
+            html[at..].split('"').next().unwrap_or("").to_owned()
+        };
+        let pressed = |html: &str, id: &str| {
+            let at = html.find(&format!("data-g=\"{id}\"")).expect("button");
+            let from = html[..at].rfind('<').expect("tag");
+            let to = at + html[at..].find('>').expect("tag end");
+            html[from..to].contains("aria-pressed=\"true\"")
+        };
+        select_first_shape(&mut h);
+        h.shell_action("cmd", "home.bold").expect("start editing");
+        select_first_shape(&mut h);
+        let html = strip(&h);
+        assert_eq!(size(&html), "44");
+        assert!(html.contains("data-pfont=\"Calibri\""), "theme face");
+        assert!(pressed(&html, "home.align-center"));
+        h.shell_action("cmd", "home.grow-font").expect("grow");
+        assert_eq!(size(&strip(&h)), "48");
+        // A slide made here has shapes the file never described: they inherit the same way.
+        h.shell_action("cmd", "insert.slide=Title and Content")
+            .expect("new slide");
+        select_first_shape(&mut h);
+        assert_eq!(size(&strip(&h)), "44", "a new slide's title");
+        h.shell_action("cmd", "home.shrink-font").expect("shrink");
+        assert_eq!(size(&strip(&h)), "40");
+    }
+
+    #[test]
     fn catches_font_box_choice_lost_between_the_id_string_and_the_strip() {
         // Catches: `home.font-name=<face>` / `home.font-size=<pt>` not reaching the engine as arguments (the stub
         // values saved instead), a refused size changing the deck, or the strip not reporting the new values.

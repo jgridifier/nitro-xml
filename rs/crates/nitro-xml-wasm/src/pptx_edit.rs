@@ -519,6 +519,33 @@ impl PptxState {
         (host.len() == painted.len()).then_some((host, painted))
     }
 
+    /// Give the edit session what the painted slide's text inherits (size, font, alignment, list markers), so the ribbon
+    /// and the font size steps know it for shapes the file did not have: a new slide's title, a new text box.
+    fn adopt_inherited_text(&mut self, slide: usize) {
+        let (Some(edit), Some(painted)) = (self.edit.as_mut(), self.pres.slide_if_loaded(slide))
+        else {
+            return;
+        };
+        let Some(host) = edit.session.host.slides.get_mut(slide) else {
+            return;
+        };
+        if host.elements.len() != painted.elements.len() {
+            return;
+        }
+        for (el, from) in host.elements.iter_mut().zip(&painted.elements) {
+            if !from.inherited_level_text.is_empty() && el.level_text != from.inherited_level_text {
+                el.level_text = from.inherited_level_text.clone();
+            }
+            if el.level_bullets.is_empty() && !from.inherited_level_bullets.is_empty() {
+                el.level_bullets = from
+                    .inherited_level_bullets
+                    .iter()
+                    .map(|k| (*k).to_owned())
+                    .collect();
+            }
+        }
+    }
+
     /// The viewer's selection as the edit session names it, for the ribbon (which only borrows `self`). A shape
     /// added in the session (an inserted table) has a session id the painted deck does not share, so reading
     /// `selected_ids` raw would leave it unselected as far as the ribbon is concerned.
@@ -1741,6 +1768,7 @@ impl PptxState {
         };
         for (i, slide) in slides {
             self.pres.install_slide(i, slide);
+            self.adopt_inherited_text(i);
         }
         if let (Some(edit), Some(incr)) = (self.edit.as_ref(), self.incr.as_mut()) {
             incr.commit(&edit.session.host, plan);
@@ -1810,6 +1838,9 @@ impl PptxState {
         next.refit_commits = self.refit_commits;
         next.measure_return = self.measure_return;
         next.edit = edit;
+        if next.pres.slide(active).is_ok() {
+            next.adopt_inherited_text(active);
+        }
         // The view is now the save of this host: the slides' rebuilds start from there.
         if let (Some(edit), Some(incr)) = (next.edit.as_ref(), incr.as_mut()) {
             incr.rebase(&edit.session.host, save_ids.as_ref());
@@ -3422,9 +3453,14 @@ impl PptxState {
         }
         let strip = command_ribbon_pressed("Presentation", &items, &toggles);
         // The selected shapes' shared font name and size (points) ride the same chrome refresh as the
-        // toggles; the ribbon's boxes read them. Absent for no text, an inherited value or a mixed selection.
-        let (face, pt) =
-            nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
+        // toggles; the ribbon's boxes read them: what the caret's run, the selected text or the whole shape shows,
+        // inherited values included. Absent for a mixed selection.
+        let (face, pt) = nitro_xml_pptx::editor::shape_font_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            self.touched_text_range(),
+        );
         // A theme font reference (`+mj-lt`, `+mn-lt`) shows as the theme's face, as PowerPoint's box does; the
         // reference rides along (`data-pfontref`) so the Font list marks its Theme Fonts entry (#1245).
         let (face, face_ref) = match face {

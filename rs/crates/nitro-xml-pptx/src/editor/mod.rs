@@ -613,7 +613,7 @@ mod tests {
         assert!(xml.contains("typeface=\"Verdana\""), "{xml}");
         assert!(xml.contains("sz=\"1050\""), "{xml}");
         let id = editor.session.host.slides[0].elements[0].id.clone();
-        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()], None);
         assert_eq!(face.as_deref(), Some("Verdana"));
         assert_eq!(pt, Some(10.5));
     }
@@ -874,11 +874,11 @@ mod tests {
         second.font_size = Some(40.0);
         segs.push(second);
         assert_eq!(
-            shape_font_state(&editor.session, 0, &[id.as_str()]),
+            shape_font_state(&editor.session, 0, &[id.as_str()], None),
             (None, None)
         );
         assert_eq!(
-            shape_font_state(&editor.session, 0, &["no-such-shape"]),
+            shape_font_state(&editor.session, 0, &["no-such-shape"], None),
             (None, None)
         );
         // A shape-wide choice is written onto every run, so it is what the boxes show.
@@ -888,7 +888,7 @@ mod tests {
         editor
             .dispatch_command("home.font-size", &json!({ "size": 12 }))
             .expect("font size");
-        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()], None);
         assert_eq!((face.as_deref(), pt), (Some("Tahoma"), Some(12.0)));
     }
 

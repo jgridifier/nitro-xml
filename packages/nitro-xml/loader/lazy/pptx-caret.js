@@ -950,6 +950,13 @@ export function attach(el) {
     return td && idOfCell(td);
   };
 
+  /** The one selected shape that holds text (or can), as its id; null for several, a picture, a chart or a table. */
+  const textShapeSelected = () => {
+    const sel = sr.querySelectorAll(".pptx-sel[data-for]");
+    const id = sel.length === 1 ? sel[0].dataset.for : null;
+    return id && /^(text|shape)$/.test(shapeElOf(id)?.getAttribute("data-pptx-kind") || "") ? id : null;
+  };
+
   /** Edit a cell, the caret at the end of its text. */
   const enterCell = async (id) => {
     lastCell = id;
@@ -1423,6 +1430,26 @@ export function attach(el) {
       }
     }
 
+    // F2 or Enter on one selected shape edits its text with all of it selected; F2 again goes back to the shape.
+    const plainKey = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing;
+    if (plainKey && e.key === "F2" && editing && caret && !splitCell(caret.shapeId)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      clearSel();
+      setEditing(false);
+      return;
+    }
+    if (plainKey && !editing && (e.key === "F2" || e.key === "Enter")) {
+      const id = textShapeSelected();
+      if (id) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const go = () => tracked(el._nxPptxSelectRange(id, 0, cpLen(shapeTextOf(id))));
+        (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
+        return;
+      }
+    }
+
     // Tab and Shift+Tab in a table go to the next and the previous cell; Tab in the last cell adds a row. They never
     // leave the table. Like PowerPoint, with the caret at the start of a bulleted or numbered paragraph they change its
     // list level instead (a plain Tab never types a tab in a cell).
@@ -1651,6 +1678,8 @@ export function attach(el) {
   /** Commands that format characters; the font boxes and colour pickers append `=<choice>`. */
   const CHARACTER_FORMATS = /^(home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format)|insert\.link)(=|$)/;
   /** Every format command: the selection the user made is still theirs afterwards. */
+  // Commands that add an object, which is then what is selected.
+  const INSERTS_OBJECT = /^insert\.(chart|smartart|wordart|equation|shape|picture|media)\b/;
   const KEEPS_SELECTION = /^insert\.link=|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
   /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
   const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+|=\{.*\})?|numbering(=\w+|=\{.*\})?|line-spacing(=[\d.]+)?|paragraph(=[\w.:;-]+)?)$/;
@@ -1713,6 +1742,9 @@ export function attach(el) {
       // Formatting changes no text, so the offsets still name the same characters.
       ({ anchor, anchorK, caret, caretK } = keptSelection);
       updateSel(); drawHighlights(); place(true);
+    } else if (op === "cmd" && INSERTS_OBJECT.test(arg) && !(r && r.pe) && editable()) {
+      // The new object is the selection: text edited before the command is left, so Delete and the arrows act on the object.
+      await el._nxPptxInserted(false);
     } else if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; el._nxPptxSel = null;
       const c = await origAction("pptx-caret", "");
@@ -1725,13 +1757,21 @@ export function attach(el) {
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,
-   * so the first typed letter cannot land in another shape, and a new text box takes the caret.
+   * so the first typed letter cannot land in another shape, and a new text box takes the caret. A new table takes it in
+   * its first cell, once the slide has drawn it.
    */
   el._nxPptxInserted = async (textBox) => {
     const mySeq = ++syncSeq;
     clearSel();
     caret = null;
     caretK = null;
+    if (textBox === "table") {
+      setEditing(false); place(true);
+      for (const t0 = performance.now(); !firstCellOfSelectedTable() && performance.now() - t0 < 2000; ) await new Promise((ok) => requestAnimationFrame(ok));
+      const cell = firstCellOfSelectedTable();
+      if (cell && syncSeq === mySeq) await tracked(enterCell(cell));
+      return;
+    }
     if (!textBox) { setEditing(false); place(true); return; }
     const r = await origAction("pptx-caret", "@selected");
     if (syncSeq !== mySeq) return;

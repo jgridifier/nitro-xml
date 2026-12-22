@@ -55,11 +55,12 @@ pub struct TableLook {
 }
 
 impl TableLook {
-    /// What PowerPoint gives a table it inserts: Header Row and Banded Rows on, no style named.
+    /// What PowerPoint gives a table it inserts: Header Row and Banded Rows on, Medium Style 2 - Accent 1.
     pub fn inserted() -> Self {
         Self {
             first_row: true,
             band_row: true,
+            style_id: Some("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}".to_owned()),
             ..Self::default()
         }
     }

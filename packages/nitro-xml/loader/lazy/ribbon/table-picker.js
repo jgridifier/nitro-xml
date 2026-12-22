@@ -79,7 +79,7 @@ export function attachTablePicker(o) {
     patch && o.el._ch && applyChromePatch(o.el._ch, JSON.parse(patch));
     o.el._tick();
     o.touched();
-    if (o.el._nxPptxInserted) await o.el._nxPptxInserted(false);
+    if (o.el._nxPptxInserted) await o.el._nxPptxInserted("table");
   }
 
   function close(focus) {

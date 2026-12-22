@@ -2161,6 +2161,8 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
     TextStyleSnap {
         bold: seg.bold,
         italic: seg.italic,
+        not_bold: seg.not_bold,
+        not_italic: seg.not_italic,
         font_size: seg.font_size,
         color: seg.color.clone(),
         underline: Some(seg.underline),
@@ -3015,6 +3017,8 @@ fn style_first_run(
 fn style_authored(style: &TextStyleSnap) -> bool {
     style.bold
         || style.italic
+        || style.not_bold
+        || style.not_italic
         || style.underline.is_some()
         || style.strike.is_some()
         || style.double_strike.is_some()
@@ -3088,10 +3092,10 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
             None => remove_attr(rpr, "sz"),
         }
     }
-    if style.bold != base.bold {
+    if (style.bold, style.not_bold) != (base.bold, base.not_bold) {
         set_attr(rpr, "b", if style.bold { "1" } else { "0" });
     }
-    if style.italic != base.italic {
+    if (style.italic, style.not_italic) != (base.italic, base.not_italic) {
         set_attr(rpr, "i", if style.italic { "1" } else { "0" });
     }
     if style.underline != base.underline {

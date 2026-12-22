@@ -196,8 +196,8 @@ fn run_of_segment(s: &TextSegmentSnap) -> RunFormat {
 fn run_format_with_shape_style(el: &DumpElement, seg: &TextSegmentSnap, first: bool) -> RunFormat {
     let mut run = run_of_segment(seg);
     if first {
-        run.bold |= el.font_bold;
-        run.italic |= el.font_italic;
+        run.bold |= el.font_bold && !seg.not_bold;
+        run.italic |= el.font_italic && !seg.not_italic;
         run.font_size = run.font_size.or(el.font_size_px);
         run.color = run
             .color
@@ -745,6 +745,8 @@ fn check_target(
 fn apply_run(seg: &mut TextSegmentSnap, run: &RunFormat) {
     seg.bold = run.bold;
     seg.italic = run.italic;
+    seg.not_bold = !run.bold;
+    seg.not_italic = !run.italic;
     seg.underline = run.underline;
     seg.strike = run.strike;
     seg.double_strike = run.double_strike;

@@ -793,9 +793,7 @@ impl PptxHost {
             let mut by_spid: std::collections::HashMap<&str, String> =
                 std::collections::HashMap::new();
             let elements: Vec<EditableElement> = slide
-                .elements
-                .iter()
-                .filter(|el| el.id.starts_with(&path))
+                .own_elements()
                 .enumerate()
                 .map(|(i, el)| {
                     if let (Some(part), Some(xml)) = (&el.chart_part_path, &el.chart_xml) {
@@ -997,6 +995,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         Some(TextStyleSnap {
             bold: editor.map(|e| e.bold).unwrap_or(false),
             italic: editor.map(|e| e.italic).unwrap_or(false),
+            not_bold: false,
+            not_italic: false,
             // Authored `a:rPr` only. Paint-resolved theme sizes stay unset so
             // `gen-pptx-slides-10` (no run properties) keeps fontSize/color null.
             font_size: editor.and_then(|e| e.font_size),
@@ -1392,9 +1392,11 @@ impl PptxHost {
             let style = el.text_style.get_or_insert_with(TextStyleSnap::default);
             if let Some(bold) = patch.bold {
                 style.bold = bold;
+                style.not_bold = !bold;
             }
             if let Some(italic) = patch.italic {
                 style.italic = italic;
+                style.not_italic = !italic;
             }
             if let Some(font_size) = patch.font_size {
                 style.font_size = Some(font_size);

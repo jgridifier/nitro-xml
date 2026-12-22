@@ -516,8 +516,7 @@ impl PptxState {
         let painted: Vec<String> = self
             .pres
             .slide_if_loaded(slide)?
-            .elements
-            .iter()
+            .own_elements()
             .map(|e| e.id.clone())
             .collect();
         (host.len() == painted.len()).then_some((host, painted))
@@ -533,10 +532,10 @@ impl PptxState {
         let Some(host) = edit.session.host.slides.get_mut(slide) else {
             return;
         };
-        if host.elements.len() != painted.elements.len() {
+        if host.elements.len() != painted.own_elements().count() {
             return;
         }
-        for (el, from) in host.elements.iter_mut().zip(&painted.elements) {
+        for (el, from) in host.elements.iter_mut().zip(painted.own_elements()) {
             if !from.inherited_level_text.is_empty() && el.level_text != from.inherited_level_text {
                 el.level_text = from.inherited_level_text.clone();
             }
@@ -6418,6 +6417,77 @@ mod tests {
         );
         assert_eq!(done_len(&state), 0);
         assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    #[test]
+    fn catches_an_inserted_shape_lost_on_a_deck_with_a_logo_on_its_master() {
+        // Catches: the painted slide counting the master's picture as a shape of its own, so on a deck with a logo a shape
+        // added in the session was never matched with its edit: the ribbon said nothing was selected, its text had no
+        // inherited font, and a command on it was refused.
+        let (mut state, original, _) = bullets_state();
+        let bytes: Arc<[u8]> = Arc::from(original);
+        state.dispatch_chrome("insert.shape").expect("insert");
+        state.refresh_view(&bytes).expect("view");
+        let edit = state.edit.as_ref().expect("edit");
+        let added = edit.session.host.slide(0).expect("slide").elements.last();
+        let added = added.expect("shape").id.clone();
+        assert_eq!(state.selected_session_ids(), [added.clone()]);
+        assert_ne!(
+            state.selected_ids,
+            [added.clone()],
+            "the view has its own name for it"
+        );
+        state.dispatch_chrome("home.bold").expect("bold");
+        let edit = state.edit.as_ref().expect("edit");
+        let el = edit.session.host.slide(0).expect("slide").elements.last();
+        let el = el.expect("shape");
+        assert!(!el.level_text.is_empty(), "what typed text inherits");
+        assert!(el.text_style.as_ref().is_some_and(|t| t.bold));
+    }
+
+    #[test]
+    fn catches_bold_from_the_master_that_cannot_be_turned_off() {
+        // Catches: a title the master makes bold showing Bold unpressed and staying bold however often it is pressed,
+        // because only bold written on the run itself counted.
+        let (mut state, original, _) = bullets_state();
+        state
+            .refresh_view(&Arc::from(original.clone()))
+            .expect("view");
+        let title = "ppt/slides/slide1.xml-shape-0".to_owned();
+        state.selected_ids = vec![title.clone()];
+        let pressed = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            nitro_xml_pptx::editor::pressed_commands(&edit.session, 0, Some(&title))
+                .contains(&"home.bold")
+        };
+        let painted = |state: &PptxState| {
+            let slide = state.pres.slide_if_loaded(0).expect("painted");
+            let el = slide.elements.iter().find(|e| e.id == title);
+            el.expect("title").font_bold
+        };
+        assert!(painted(&state));
+        assert!(pressed(&state), "the title shows bold");
+        state.dispatch_chrome("home.bold").expect("off");
+        state
+            .refresh_view(&Arc::from(original.clone()))
+            .expect("view");
+        assert!(!pressed(&state));
+        assert!(!painted(&state));
+        let saved = state.save_bytes(&original).expect("save");
+        let again = PptxState::open(Arc::from(saved)).expect("reopen");
+        assert!(!painted(&again), "b=\"0\" is in the file");
+        state.dispatch_chrome("home.bold").expect("on");
+        assert!(pressed(&state));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state
+            .refresh_view(&Arc::from(original.clone()))
+            .expect("view");
+        assert!(pressed(&state) && painted(&state));
+        assert!(
+            !title_bold_mask(&state).contains('b'),
+            "back to what the file said"
+        );
     }
 
     /// The title's text with a `b` under each bold letter and a `-` under each plain one (spaces stay spaces).

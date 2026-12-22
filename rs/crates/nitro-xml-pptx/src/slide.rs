@@ -3563,8 +3563,9 @@ fn first_run_text_paint(
     let mut color = None;
     let mut size = None;
     let mut font_family = None;
-    let mut bold = false;
-    let mut italic = false;
+    // `None` until something says: a run's `b="0"` keeps a bold list style from showing through.
+    let mut bold = None;
+    let mut italic = None;
     let mut stroke_width_px = None;
     let mut stroke_color = None;
     for para in children_local(tx, "p", ns::A) {
@@ -3583,12 +3584,8 @@ fn first_run_text_paint(
                 font_family =
                     resolve_run_font_family(def, ctx.shape, ctx.inherited_shape, ctx.font_scheme);
             }
-            if !bold {
-                bold = def.map(rpr_bold).unwrap_or(false);
-            }
-            if !italic {
-                italic = def.map(rpr_italic).unwrap_or(false);
-            }
+            bold = bold.or_else(|| def.and_then(|r| rpr_flag(r, "b")));
+            italic = italic.or_else(|| def.and_then(|r| rpr_flag(r, "i")));
             if stroke_width_px.is_none() {
                 if let Some(def) = def {
                     let (w, c) = rpr_text_stroke(def, theme);
@@ -3619,16 +3616,12 @@ fn first_run_text_paint(
                 ctx.font_scheme,
             );
         }
-        if !bold {
-            bold = rpr
-                .map(rpr_bold)
-                .unwrap_or_else(|| def.map(rpr_bold).unwrap_or(false));
-        }
-        if !italic {
-            italic = rpr
-                .map(rpr_italic)
-                .unwrap_or_else(|| def.map(rpr_italic).unwrap_or(false));
-        }
+        let own = |key: &str| {
+            rpr.and_then(|r| rpr_flag(r, key))
+                .or_else(|| def.and_then(|r| rpr_flag(r, key)))
+        };
+        bold = bold.or_else(|| own("b"));
+        italic = italic.or_else(|| own("i"));
         if stroke_width_px.is_none() {
             let stroke_rpr = rpr.or(def);
             if let Some(r) = stroke_rpr {
@@ -3654,12 +3647,8 @@ fn first_run_text_paint(
                 font_family = resolve_theme_latin_typeface(face, ctx.font_scheme);
             }
         }
-        if !bold {
-            bold = style.font_bold.unwrap_or(false);
-        }
-        if !italic {
-            italic = style.font_italic.unwrap_or(false);
-        }
+        bold = bold.or(style.font_bold);
+        italic = italic.or(style.font_italic);
     }
     if font_family.is_none() {
         font_family =
@@ -3673,8 +3662,8 @@ fn first_run_text_paint(
         color,
         size,
         font_family,
-        bold,
-        italic,
+        bold: bold.unwrap_or(false),
+        italic: italic.unwrap_or(false),
         stroke_width_px,
         stroke_color,
     }
@@ -3728,12 +3717,9 @@ fn latin_typeface(rpr: &Element) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn rpr_bold(rpr: &Element) -> bool {
-    matches!(attr(rpr, "b"), Some("1") | Some("true") | Some("on"))
-}
-
-fn rpr_italic(rpr: &Element) -> bool {
-    matches!(attr(rpr, "i"), Some("1") | Some("true") | Some("on"))
+/// `a:rPr/@b` or `@i`: `None` when the run does not say.
+fn rpr_flag(rpr: &Element, key: &str) -> Option<bool> {
+    attr(rpr, key).map(|v| matches!(v, "1" | "true" | "on"))
 }
 
 fn rpr_text_stroke(rpr: &Element, theme: SchemeTheme<'_>) -> (Option<f64>, Option<String>) {

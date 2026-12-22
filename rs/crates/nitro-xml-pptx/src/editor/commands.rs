@@ -3892,6 +3892,11 @@ impl PptxCommandSurface {
             .iter()
             .filter_map(|t| on_slide.elements.iter().find(|e| e.id == *t))
             .collect();
+        // A toggle goes by what the text shows, so a title the master makes bold turns regular.
+        let shown: Vec<_> = els
+            .iter()
+            .map(|el| crate::edit::range::with_shown_marks(el))
+            .collect();
         let at = |el: &EditableElement| json!({ "slideIndex": slide, "elementId": el.id });
         let mut ops: Vec<(&'static str, Value)> = Vec::new();
         if RANGE_STYLE_COMMANDS.contains(&id) {
@@ -3901,7 +3906,7 @@ impl PptxCommandSurface {
                     .map_err(|message| EditError::Other { message })
             };
             let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| -> Result<bool, EditError> {
-                for el in &els {
+                for el in &shown {
                     let on = if has_text(el)? {
                         let total = crate::edit::range::text_len(el);
                         crate::edit::range::range_all(el, 0, total, has)
@@ -4473,8 +4478,9 @@ impl PptxCommandSurface {
                 .ok_or_else(|| EditError::Other {
                     message: format!("{id}: shape {element_id} is not on the slide"),
                 })?;
+            let el = crate::edit::range::with_shown_marks(el);
             let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| {
-                crate::edit::range::range_all(el, from, to, has)
+                crate::edit::range::range_all(&el, from, to, has)
                     .map_err(|message| EditError::Other { message })
             };
             character_format_patch(id, args, &all, &mut patch)?;
@@ -4510,7 +4516,7 @@ impl PptxCommandSurface {
                 message: format!("{id}: the caret {at} is outside the shape's {total} code points"),
             });
         }
-        let base = crate::edit::range::style_at(el, at);
+        let base = crate::edit::range::style_at(&crate::edit::range::with_shown_marks(el), at);
         let fallback_px = el
             .text_style
             .as_ref()
@@ -7472,6 +7478,7 @@ pub fn pressed_commands_for(
     else {
         return Vec::new();
     };
+    let el = crate::edit::range::with_shown_marks(&el).into_owned();
     let ts = el.text_style.as_ref();
     let mut on = Vec::new();
     // With run text, a toggle reads pressed when every run has it (what the next press turns off); else the shape's style.

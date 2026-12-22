@@ -64,6 +64,12 @@ pub struct TextStyleSnap {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
+    /// Regular text is written on the run (`b="0"`), so a bold list style does not show through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_bold: bool,
+    /// The same for italic (`i="0"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_italic: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +206,12 @@ pub struct TextSegmentSnap {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
+    /// Regular text is written on the run (`b="0"`), so a bold list style does not show through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_bold: bool,
+    /// The same for italic (`i="0"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_italic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub underline: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -331,7 +343,7 @@ pub struct LevelBullet {
     pub picture: bool,
 }
 
-/// What a run with no size, font or alignment of its own shows at one list level: the shape's list style over the layout
+/// What a run with no size, font, alignment, bold or italic of its own shows at one list level: the shape's list style over the layout
 /// and master placeholder, the master text styles and the presentation defaults. The ribbon's boxes read it and
 /// Increase / Decrease Font Size step from it. Never written to the file.
 #[derive(Debug, Clone, PartialEq)]
@@ -341,6 +353,8 @@ pub struct LevelText {
     pub typeface: String,
     /// `left`, `center`, `right` or `justify`.
     pub align: &'static str,
+    pub bold: bool,
+    pub italic: bool,
 }
 
 /// The shape's `text` summary as the loader gives it (`text::extract_element_text`): each paragraph's list marker spelled
@@ -430,6 +444,8 @@ impl TextSegmentSnap {
             text: text.into(),
             bold: style.bold,
             italic: style.italic,
+            not_bold: style.not_bold,
+            not_italic: style.not_italic,
             font_size: style.font_size,
             color: style.color,
             baseline: style.baseline.filter(|n| *n != 0),
@@ -445,6 +461,8 @@ impl TextSegmentSnap {
             text: String::new(),
             bold: self.bold,
             italic: self.italic,
+            not_bold: self.not_bold,
+            not_italic: self.not_italic,
             underline: self.underline,
             strike: self.strike,
             double_strike: self.double_strike,
@@ -506,6 +524,8 @@ pub fn remap_text_to_segments(
                 text: "\n".to_owned(),
                 bold: break_style.map(|s| s.bold).unwrap_or(false),
                 italic: break_style.map(|s| s.italic).unwrap_or(false),
+                not_bold: break_style.is_some_and(|s| s.not_bold),
+                not_italic: break_style.is_some_and(|s| s.not_italic),
                 underline: break_style.map(|s| s.underline).unwrap_or(false),
                 strike: break_style.map(|s| s.strike).unwrap_or(false),
                 double_strike: break_style.map(|s| s.double_strike).unwrap_or(false),
@@ -702,6 +722,8 @@ fn remap_paragraph(
             text: String::new(),
             bold: first.bold,
             italic: first.italic,
+            not_bold: first.not_bold,
+            not_italic: first.not_italic,
             underline: first.underline,
             strike: first.strike,
             double_strike: first.double_strike,
@@ -731,6 +753,8 @@ fn remap_paragraph(
             text: para_new.to_owned(),
             bold: first.bold,
             italic: first.italic,
+            not_bold: first.not_bold,
+            not_italic: first.not_italic,
             underline: first.underline,
             strike: first.strike,
             double_strike: first.double_strike,
@@ -778,6 +802,8 @@ fn remap_paragraph(
                 text: seg_text,
                 bold: orig_seg.bold,
                 italic: orig_seg.italic,
+                not_bold: orig_seg.not_bold,
+                not_italic: orig_seg.not_italic,
                 underline: orig_seg.underline,
                 strike: orig_seg.strike,
                 double_strike: orig_seg.double_strike,
@@ -820,6 +846,8 @@ fn remap_paragraph(
             text: para_new.to_owned(),
             bold: first.bold,
             italic: first.italic,
+            not_bold: first.not_bold,
+            not_italic: first.not_italic,
             underline: first.underline,
             strike: first.strike,
             double_strike: first.double_strike,

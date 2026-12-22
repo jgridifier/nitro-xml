@@ -404,6 +404,16 @@ pub struct Slide {
     pub scheme_colors: BTreeMap<String, String>,
 }
 
+impl Slide {
+    /// The slide's own shapes: `elements` begins with what the master and layout draw (a logo, a rule). These are the
+    /// shapes an edit session has, in the same order.
+    pub fn own_elements(&self) -> impl Iterator<Item = &crate::slide::DumpElement> {
+        self.elements
+            .iter()
+            .filter(|el| el.id.starts_with(&self.path))
+    }
+}
+
 pub struct SlideMasterLayout {
     pub path: String,
     pub name: Option<String>,

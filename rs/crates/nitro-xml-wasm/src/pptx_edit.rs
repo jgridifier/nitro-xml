@@ -6431,10 +6431,10 @@ mod tests {
         let edit = state.edit.as_ref().expect("edit");
         let added = edit.session.host.slide(0).expect("slide").elements.last();
         let added = added.expect("shape").id.clone();
-        assert_eq!(state.selected_session_ids(), [added.clone()]);
+        assert_eq!(state.selected_session_ids(), std::slice::from_ref(&added));
         assert_ne!(
             state.selected_ids,
-            [added.clone()],
+            std::slice::from_ref(&added),
             "the view has its own name for it"
         );
         state.dispatch_chrome("home.bold").expect("bold");

@@ -179,8 +179,7 @@
       "cmd": "format.width",
       "args": {
         "value": "2 in"
-      },
-      "gap": "Format > Size does not resize a group"
+      }
     },
     {
       "name": "team: crop first photo",

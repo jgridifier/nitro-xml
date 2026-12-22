@@ -1760,6 +1760,67 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_group_that_cannot_be_resized_or_leaves_its_members_behind() {
+        // Catches: Shape Format > Size refusing a group (#1450), its members keeping their size and place while the
+        // frame grows, and the saved file showing the members elsewhere than the editor did.
+        let close = |a: f64, b: f64| (a - b).abs() < 0.51;
+        let boxes = |host: &PptxHost, id: Option<&str>| -> Vec<[f64; 4]> {
+            let mut els = host.slides[0].elements.iter();
+            let g = els
+                .find(|e| e.type_ == "group" && id.is_none_or(|id| e.id == id))
+                .expect("group");
+            std::iter::once(g)
+                .chain(&g.children)
+                .map(|e| [e.x, e.y, e.width, e.height])
+                .collect()
+        };
+        for from_file in [true, false] {
+            let bytes = connector_group_package();
+            let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+            let (a, b, _) = ids_of_kinds(&editor);
+            let id = if from_file {
+                let els = &editor.session.host.slides[0].elements;
+                let group = els.iter().find(|e| e.type_ == "group").expect("group");
+                group.id.clone()
+            } else {
+                let host = &mut editor.session.host;
+                host.group_shapes(0, &[a, b], "made-here").expect("group");
+                "made-here".to_owned()
+            };
+            let before = boxes(&editor.session.host, Some(&id));
+            editor.select_elements([id.clone()]);
+            let wide = serde_json::json!({ "value": "4 in" });
+            editor
+                .dispatch_command("format.width", &wide)
+                .expect("width");
+            let after = boxes(&editor.session.host, Some(&id));
+            let f = 384.0 / before[0][2];
+            assert!(close(after[0][2], 384.0), "{after:?}");
+            for (was, is) in before.iter().zip(&after).skip(1) {
+                assert!(close(is[0], was[0] * f) && close(is[2], was[2] * f));
+                assert!(close(is[1], was[1]) && close(is[3], was[3]));
+            }
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let again = PptxHost::open(&saved).expect("reopen");
+            let reopened = again.slides[0]
+                .elements
+                .iter()
+                .filter(|e| e.type_ == "group");
+            let found = reopened.map(|g| g.id.clone()).any(|gid| {
+                let read = boxes(&again, Some(&gid));
+                read.iter()
+                    .zip(&after)
+                    .all(|(r, a)| r.iter().zip(a).all(|(r, a)| close(*r, *a)))
+            });
+            assert!(found, "from_file {from_file}: the saved group is elsewhere");
+            editor
+                .dispatch_command("edit.undo", &serde_json::Value::Null)
+                .expect("undo");
+            assert_eq!(boxes(&editor.session.host, Some(&id)), before);
+        }
+    }
+
+    #[test]
     fn copied_connector_glues_only_to_ends_copied_in_the_same_operation() {
         // Catches: a copied connector re-gluing to an unrelated earlier copy of its end (PowerPoint
         // keeps it on the original), or a connector copied with both ends staying on the originals.

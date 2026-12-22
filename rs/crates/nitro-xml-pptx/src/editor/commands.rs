@@ -1452,7 +1452,7 @@ pub fn command_applies(
             })
         });
     }
-    // The Size boxes need a shape that is not a table or a group.
+    // The Size boxes need a shape that is not a table.
     if crate::editor::format::FORMAT_COMMANDS.contains(&id) {
         return crate::editor::format::format_applies(session, slide, ids);
     }

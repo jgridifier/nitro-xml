@@ -627,8 +627,17 @@ impl EditableElement {
         self.lock_aspect.unwrap_or(self.type_ == "picture")
     }
 
-    /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`).
+    /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`). The members of a group scale with its box.
     pub fn set_box(&mut self, x: f64, y: f64, width: f64, height: f64, rotation: f64) {
+        if self.type_ == "group" && (width != self.width || height != self.height) {
+            let factor = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
+            let (fx, fy) = (factor(width, self.width), factor(height, self.height));
+            // Members sit in the group's own space, from its top-left corner.
+            for child in &mut self.children {
+                let (cx, cy, cw, ch) = (child.x, child.y, child.width, child.height);
+                child.set_box(cx * fx, cy * fy, cw * fx, ch * fy, child.rotation);
+            }
+        }
         self.geometry_dirty = true;
         self.inherit_geometry = false;
         self.x = x;

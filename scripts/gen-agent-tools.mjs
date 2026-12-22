@@ -155,6 +155,7 @@ const PIVOT = {
       properties: {
         field: { type: ["string", "integer"] },
         function: { type: "string", enum: ["sum", "count", "average", "max", "min", "product", "countNums", "stdDev", "stdDevp", "var", "varp"] },
+        showAs: { type: "string", enum: ["normal", "percentOfTotal", "percentOfCol", "percentOfRow"], description: "Show the number as its share of a total" },
         name: { type: "string" },
         numberFormat: { type: "string", description: "e.g. '#,##0' or '0.0%'" },
       },

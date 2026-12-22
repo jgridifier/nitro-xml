@@ -275,6 +275,12 @@ export const FUNCTIONS = [
   ["var", "Var"],
   ["varp", "Varp"],
 ];
+const SHOW_AS = [
+  ["normal", "No calculation"],
+  ["percentOfTotal", "% of Grand Total"],
+  ["percentOfCol", "% of Column Total"],
+  ["percentOfRow", "% of Row Total"],
+];
 const FORMATS = [
   ["General", "General"],
   ["#,##0", "1,234"],
@@ -295,6 +301,7 @@ export async function valueSettings(el, info, index) {
     html: `<p style="margin:0 0 8px">Source name: ${esc(info.fields[v.field].name)}</p>
 <label style="margin-bottom:8px">Custom name<input type="text" autocomplete="off" data-testid="pivot-value-name"></label>
 <label style="margin-bottom:8px">Summarize values by<select data-testid="pivot-value-function">${FUNCTIONS.map(([f, l]) => `<option value="${f}"${f === v.function ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+<label style="margin-bottom:8px">Show values as<select data-testid="pivot-value-show-as">${SHOW_AS.map(([f, l]) => `<option value="${f}"${f === (v.showAs || "normal") ? " selected" : ""}>${l}</option>`).join("")}</select></label>
 <label>Number format<select data-testid="pivot-value-format">${own ? "" : `<option value="${esc(v.numberFormat)}" selected>${esc(v.numberFormat)}</option>`}${FORMATS.map(([f, l]) => `<option value="${esc(f)}"${f === v.numberFormat ? " selected" : ""}>${l}</option>`).join("")}</select></label>
 <div class="foot"><button type="button" class="ok" data-testid="pivot-value-ok">OK</button><button type="button" data-testid="pivot-value-cancel">Cancel</button></div>`,
   });
@@ -304,9 +311,15 @@ export async function valueSettings(el, info, index) {
   let named = false;
   $("name").addEventListener("input", () => (named = true));
   let out = null;
+  // A share is a percentage; the box shows the format it will have.
+  const percent = () => $("format").value.endsWith("%");
+  $("show-as").addEventListener("change", () => {
+    const share = $("show-as").value !== "normal";
+    if (share !== percent()) $("format").value = share ? "0.00%" : own ? v.numberFormat.endsWith("%") ? "General" : v.numberFormat : v.numberFormat;
+  });
   const ok = () => {
     const fn = $("function").value;
-    out = { field: v.field, function: fn, numberFormat: $("format").value };
+    out = { field: v.field, function: fn, showAs: $("show-as").value, numberFormat: $("format").value };
     // Another function renames "Sum of Sales" by itself; a name of the person's own stays.
     const plain = new RegExp(`^(${FUNCTIONS.map(([, l]) => l).join("|")}) of `).test(v.name);
     if (named || (fn === v.function) || !plain) out.name = $("name").value.trim() || undefined;

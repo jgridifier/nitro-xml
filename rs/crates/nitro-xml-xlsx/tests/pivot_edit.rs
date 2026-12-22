@@ -387,6 +387,45 @@ fn catches_a_saved_pivot_table_that_is_lost_or_changed_when_opened_again() {
 }
 
 #[test]
+fn a_number_and_its_share_stand_side_by_side_and_survive_the_file() {
+    // Catches: Show Values As that can't stand beside the number itself, a share shown as 0 or without its percent sign,
+    // the number keeping the percent sign once it is a number again, and a file that comes back with plain numbers.
+    let (mut s, data) = sales();
+    let args = json!({"rows": ["Region"], "values": ["Sales", {"field": "Sales", "showAs": "percentOfTotal", "name": "Share"}]});
+    let sheet = made(&mut s, data, args);
+    let column = |s: &EditorSession, c: usize| -> Vec<String> {
+        shown(s, sheet)
+            .into_iter()
+            .filter_map(|r| r.get(c).cloned())
+            .collect()
+    };
+    let share = column(&s, 2);
+    assert!(
+        share.ends_with(&["33.33%", "100.00%"].map(str::to_owned)),
+        "{share:?}"
+    );
+    assert!(
+        column(&s, 1).contains(&"$150.00".to_owned()),
+        "{:?}",
+        column(&s, 1)
+    );
+    let saved = s.save(FIXTURE).expect("save");
+    check_links(&saved);
+    let again = EditorSession::open(&saved).expect("open");
+    let at = json!({"pivot": "PivotTable1"});
+    let info = pivot_json(again.host(), sheet, &at).expect("fields");
+    assert_eq!(info["values"][1]["showAs"], "percentOfTotal");
+    assert_eq!(shown(&again, sheet), shown(&s, sheet));
+    let back = json!({"sheet": sheet, "pivot": "PivotTable1", "values": [{"field": "Sales", "name": "Share", "showAs": "normal"}]});
+    s.apply_raw("setPivotTable", back).expect("back");
+    assert!(
+        column(&s, 1).contains(&"$150.00".to_owned()),
+        "{:?}",
+        column(&s, 1)
+    );
+}
+
+#[test]
 fn catches_a_save_that_rewrites_reports_nobody_touched() {
     // Catches: an unrelated edit, or one report's refresh, changing the parts of the others.
     let before = parts(CHARTS);

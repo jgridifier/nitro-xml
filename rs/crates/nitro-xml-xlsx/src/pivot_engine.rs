@@ -273,11 +273,43 @@ impl Agg {
     }
 }
 
+/// Show Values As: a number as it is, or as its share of a total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShowAs {
+    #[default]
+    Normal,
+    OfTotal,
+    OfRow,
+    OfColumn,
+}
+
+impl ShowAs {
+    /// The name in the file (`dataField/@showDataAs`), which is also the name in a command.
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Normal, "normal"),
+        (Self::OfTotal, "percentOfTotal"),
+        (Self::OfRow, "percentOfRow"),
+        (Self::OfColumn, "percentOfCol"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|a| a.0 == self)
+            .map_or("normal", |a| a.1)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|a| a.1 == name).map(|a| a.0)
+    }
+}
+
 /// A field in the Values area.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueField {
     pub field: usize,
     pub agg: Agg,
+    pub show: ShowAs,
     /// The caption (`Sum of Sales`).
     pub name: String,
     pub num_fmt: String,
@@ -943,10 +975,32 @@ pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, S
             continue;
         }
         for (j, across) in col_lines.iter().enumerate() {
-            if let Some(&at) = totals.get(&(line.node, across.node)) {
-                row[label_cols + j] =
-                    sums[at + across.value].finish(report.values[across.value].agg, across.value);
-            }
+            let value = &report.values[across.value];
+            let at = |row: usize, col: usize| {
+                totals
+                    .get(&(row, col))
+                    .map(|at| sums[at + across.value].finish(value.agg, across.value))
+            };
+            // Node 0 is the total of its axis.
+            let whole = match value.show {
+                ShowAs::Normal => {
+                    if let Some(number) = at(line.node, across.node) {
+                        row[label_cols + j] = number;
+                    }
+                    continue;
+                }
+                ShowAs::OfTotal => at(0, 0),
+                ShowAs::OfRow => at(line.node, 0),
+                ShowAs::OfColumn => at(0, across.node),
+            };
+            row[label_cols + j] = match (at(line.node, across.node), whole) {
+                (Some(Out::Error(e)), _) | (_, Some(Out::Error(e))) => Out::Error(e),
+                (_, Some(Out::Number(0.0, _))) => Out::Error("#DIV/0!"),
+                (Some(Out::Number(n, v)), Some(Out::Number(all, _))) => Out::Number(n / all, v),
+                // Nothing there is none of it, as Excel shows it.
+                (_, Some(Out::Number(..))) => Out::Number(0.0, across.value),
+                _ => Out::Empty,
+            };
         }
     }
     Ok(PivotGrid {

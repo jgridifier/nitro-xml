@@ -17,7 +17,7 @@ use crate::numfmt::{
 };
 use crate::pivot::{ItemKind, PivotLayout, PivotStyleInfo};
 use crate::pivot_engine::{
-    Agg, AxisLine, CacheField, ItemOrder, PivotCache, PivotGrid, PivotReport, PivotValue,
+    Agg, AxisLine, CacheField, ItemOrder, PivotCache, PivotGrid, PivotReport, PivotValue, ShowAs,
     ValueField,
 };
 use crate::write::fragments::{direct_child_xml, root_namespaces};
@@ -348,11 +348,9 @@ pub fn read_def(
 
     if let Some(data) = x_first(Some(root), "dataFields") {
         for d in x_children(data, "dataField") {
-            if att(Some(d), "showDataAs").is_some_and(|s| s != "normal")
-                || x_first(Some(d), "extLst").is_some()
-            {
-                return Err("it shows values as a percentage, a rank or a difference".to_owned());
-            }
+            let show = ShowAs::parse(att(Some(d), "showDataAs").unwrap_or("normal"))
+                .filter(|_| x_first(Some(d), "extLst").is_none())
+                .ok_or("it shows values as a running total, a rank or a difference")?;
             let field = index(att(Some(d), "fld"))?;
             let agg = Agg::parse(att(Some(d), "subtotal").unwrap_or("sum"))
                 .ok_or("its parts can't be read")?;
@@ -362,6 +360,7 @@ pub fn read_def(
             report.values.push(ValueField {
                 field,
                 agg,
+                show,
                 name: att(Some(d), "name").map_or_else(
                     || format!("{} of {}", agg.word(), names[field]),
                     crate::xml_util::decode_escapes,
@@ -688,10 +687,14 @@ pub fn definition_xml(
             let fmt = format_id(&v.num_fmt, ids)
                 .map_or_else(String::new, |id| format!(" numFmtId=\"{id}\""));
             out.push_str(&format!(
-                "<dataField{} fld=\"{}\"{} baseField=\"0\" baseItem=\"0\"{fmt}/>",
+                "<dataField{} fld=\"{}\"{}{} baseField=\"0\" baseItem=\"0\"{fmt}/>",
                 attr_str("name", Some(&v.name)),
                 v.field,
                 attr_str("subtotal", agg),
+                attr_str(
+                    "showDataAs",
+                    (v.show != ShowAs::Normal).then(|| v.show.name())
+                ),
             ));
         }
         out.push_str("</dataFields>");

@@ -45,6 +45,7 @@ fn value(field: usize, agg: Agg, name: &str) -> ValueField {
     ValueField {
         field,
         agg,
+        show: ShowAs::Normal,
         name: name.to_owned(),
         num_fmt: "General".to_owned(),
     }
@@ -303,4 +304,56 @@ fn a_hundred_thousand_rows_take_a_moment() {
     let last = grid.cells.last().unwrap().last().unwrap();
     assert_eq!(*last, Out::Number(4_999_950_000.0, 0));
     assert!(took.as_secs_f64() < 5.0, "took {took:?} in a debug build");
+}
+
+#[test]
+fn a_value_shown_as_its_share_of_a_total() {
+    // Catches: a share of the wrong total, subtotals and grand totals left as numbers, and a share of nothing as a number.
+    let share = |show: ShowAs, rows: &[usize]| {
+        let mut report = sum_report(rows, &[2]);
+        report.values[0].show = show;
+        let mut lines = text(&work_out(&sales(), &report).unwrap());
+        for line in &mut lines[2..] {
+            let cells = line.split('|').map(|c| match c.parse::<f64>() {
+                Ok(n) => format!("{:.1}", n * 100.0),
+                Err(_) => c.to_owned(),
+            });
+            *line = cells.collect::<Vec<_>>().join("|");
+        }
+        lines.split_off(2)
+    };
+    assert_eq!(
+        share(ShowAs::OfTotal, &[0]),
+        [
+            "East|22.6|24.1|46.7",
+            "West|27.3|26.0|53.3",
+            "Grand Total|49.9|50.1|100.0"
+        ]
+    );
+    assert_eq!(
+        share(ShowAs::OfRow, &[0]),
+        [
+            "East|48.4|51.6|100.0",
+            "West|51.2|48.8|100.0",
+            "Grand Total|49.9|50.1|100.0"
+        ]
+    );
+    assert_eq!(
+        share(ShowAs::OfColumn, &[0]),
+        [
+            "East|45.4|48.1|46.7",
+            "West|54.6|51.9|53.3",
+            "Grand Total|100.0|100.0|100.0"
+        ]
+    );
+    // A subtotal is a share of the same total as its lines.
+    let deep = share(ShowAs::OfColumn, &[0, 1]);
+    assert_eq!(
+        deep[..3],
+        [
+            "East|45.4|48.1|46.7",
+            "Cards|18.6|19.5|19.0",
+            "Loans|26.8|28.6|27.7"
+        ]
+    );
 }

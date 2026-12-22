@@ -1586,6 +1586,16 @@
                     "varp"
                   ]
                 },
+                "showAs": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "percentOfTotal",
+                    "percentOfCol",
+                    "percentOfRow"
+                  ],
+                  "description": "Show the number as its share of a total"
+                },
                 "name": {
                   "type": "string"
                 },
@@ -1783,6 +1793,16 @@
                     "var",
                     "varp"
                   ]
+                },
+                "showAs": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "percentOfTotal",
+                    "percentOfCol",
+                    "percentOfRow"
+                  ],
+                  "description": "Show the number as its share of a total"
                 },
                 "name": {
                   "type": "string"

@@ -33,7 +33,7 @@ use crate::pivot::{
 };
 use crate::pivot_engine::{
     work_out, Agg, CacheField, FieldBuilder, ItemOrder, Out, PivotCache, PivotGrid, PivotReport,
-    PivotValue, ValueField, EMPTY_SIZE,
+    PivotValue, ShowAs, ValueField, EMPTY_SIZE,
 };
 use crate::pivot_xml::{definition_xml, shown_one, PivotDef, PivotSource};
 use crate::sheet_access::CellIndex;
@@ -980,7 +980,18 @@ fn apply_args(
                 None if source.is_numeric() => Agg::Sum,
                 None => Agg::Count,
             };
-            let old = was.iter().find(|w| w.field == field && w.agg == agg);
+            let given = v.get("name").and_then(Value::as_str);
+            let same = |w: &&ValueField| w.field == field && w.agg == agg;
+            // The same field can be there twice (the number and its share): its name says which one is meant.
+            let old = (was
+                .iter()
+                .find(|w| same(w) && Some(w.name.as_str()) == given))
+            .or_else(|| was.iter().find(same));
+            let show = match v.get("showAs").and_then(Value::as_str) {
+                Some(name) => ShowAs::parse(name)
+                    .ok_or_else(|| bad(format!("Values can't be shown as {name}.")))?,
+                None => old.map_or(ShowAs::Normal, |o| o.show),
+            };
             let name = match v
                 .get("name")
                 .and_then(Value::as_str)
@@ -1003,7 +1014,13 @@ fn apply_args(
                     crate::numfmt::choices::validate(f).map_err(bad)?;
                     f.to_owned()
                 }
-                None => match (old, agg) {
+                // A share is a percentage, and a number that was a share takes its column's format back.
+                None if show != old.map_or(ShowAs::Normal, |o| o.show)
+                    && show != ShowAs::Normal =>
+                {
+                    "0.00%".to_owned()
+                }
+                None => match (old.filter(|o| o.show == show), agg) {
                     (Some(o), _) => o.num_fmt.clone(),
                     // A total of money is money; a count is not.
                     (None, Agg::Count | Agg::CountNums) => "General".to_owned(),
@@ -1013,6 +1030,7 @@ fn apply_args(
             report.values.push(ValueField {
                 field,
                 agg,
+                show,
                 name,
                 num_fmt,
             });
@@ -1848,7 +1866,7 @@ pub fn pivot_json(host: &XlsxHost, sheet: u32, args: &Value) -> Result<Value, Ed
     out["values"] = r
         .values
         .iter()
-        .map(|v| json!({ "field": v.field, "function": v.agg.name(), "name": v.name, "numberFormat": v.num_fmt }))
+        .map(|v| json!({ "field": v.field, "function": v.agg.name(), "showAs": v.show.name(), "name": v.name, "numberFormat": v.num_fmt }))
         .collect();
     out["layout"] = json!(match r.layout {
         PivotLayout::Compact => "compact",
@@ -1891,7 +1909,7 @@ pub fn list_json(sheets: AllSheetsRef<'_>) -> Vec<Value> {
                     one["values"] = r
                         .values
                         .iter()
-                        .map(|v| json!({ "field": def.fields[v.field], "function": v.agg.name(), "name": v.name, "numberFormat": v.num_fmt }))
+                        .map(|v| json!({ "field": def.fields[v.field], "function": v.agg.name(), "showAs": v.show.name(), "name": v.name, "numberFormat": v.num_fmt }))
                         .collect();
                     let filtered = r
                         .hidden

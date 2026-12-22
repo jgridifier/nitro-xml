@@ -7,7 +7,7 @@ use nitro_xml_opc::opc::{relationship_types as rt, relationships_part_for, Packa
 use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::chart::{chart_space_xml, InsertedChart};
-use crate::edit::chart_refs::{anchored_chunk, map_chart_anchors, shift_anchor_chunk};
+use crate::edit::chart_refs::{anchored_chunk, map_anchors, settle_anchor_chunk};
 use crate::edit::XlsxHost;
 use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
 
@@ -144,7 +144,7 @@ pub(super) fn shifted_drawings(
             internal_target(&drawing, rel)
         };
         // A chart a command moved stands where the model has it: the shifts before and after are in that already.
-        let settled = map_chart_anchors(&dxml, |chunk, _| {
+        let settled = map_anchors(&dxml, |chunk, _| {
             if let Some(name) = super::slicers::name_in(chunk) {
                 return match slicers.get(&name) {
                     None => Ok(None),
@@ -170,7 +170,7 @@ pub(super) fn shifted_drawings(
         let moved = if shifts.is_empty() {
             None
         } else {
-            map_chart_anchors(base, |chunk, one| {
+            map_anchors(base, |chunk, one| {
                 // The model knows where the slicers it has read are; one it could not read follows the shifts here.
                 if super::slicers::name_in(chunk).is_some_and(|n| host.slicers.was_read(&n)) {
                     return Ok(None);
@@ -179,7 +179,7 @@ pub(super) fn shifted_drawings(
                 if chart.is_some_and(|c| held.contains_key(c.as_str())) {
                     return Ok(None);
                 }
-                shift_anchor_chunk(chunk, one, &shifts)
+                settle_anchor_chunk(chunk, one, &shifts)
             })
             .map_err(|e| format!("{drawing}: {e}"))?
         };

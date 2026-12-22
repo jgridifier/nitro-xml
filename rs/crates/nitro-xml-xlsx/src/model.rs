@@ -1205,6 +1205,16 @@ impl DrawingObject {
             DrawingObject::Slicer(s) => &s.anchor,
         }
     }
+
+    /// The box of a picture or a shape, which this editor shows but has no commands for.
+    pub fn picture_box_mut(&mut self) -> Option<&mut DrawingAnchor> {
+        match self {
+            DrawingObject::Unsupported { anchor, .. } | DrawingObject::Image { anchor, .. } => {
+                Some(anchor)
+            }
+            DrawingObject::Chart { .. } | DrawingObject::Slicer(_) => None,
+        }
+    }
 }
 
 /// One `<dataValidation>` rule (view-IR only; not in Stage-16 worksheet JSON). The part itself is

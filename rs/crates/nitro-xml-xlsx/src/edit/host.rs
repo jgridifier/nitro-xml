@@ -11,9 +11,9 @@ use serde_json::{json, Map, Value};
 use crate::cf::author::{self as cf_author, CfOp};
 use crate::model::{
     ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo,
-    CustomFilter, CustomFilters, DataValidation, DefinedName, DumpCell, DumpCellValue,
-    FilterColumn, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, SortCondition,
-    SortState, WorkbookSlice,
+    CustomFilter, CustomFilters, DataValidation, DefinedName, DrawingAnchor, DrawingObject,
+    DumpCell, DumpCellValue, FilterColumn, FreezePane, HyperlinkInfo, RowInfo, SheetSelection,
+    SheetView, SortCondition, SortState, WorkbookSlice,
 };
 use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
@@ -1662,6 +1662,7 @@ impl XlsxHost {
             "nextChartId": self.next_chart_id,
             "slicers": self.slicers.to_json(),
             "loadedCharts": self.loaded_charts_json(),
+            "pictures": self.picture_boxes_json(),
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
                 "row": rec.row,
@@ -1751,6 +1752,7 @@ impl XlsxHost {
         let cf_shifts = self.parse_cf_shifts(v)?;
         let pivots = self.pivot_log.parse(req(v, "pivots")?)?;
         let loaded_charts = Self::parse_loaded_charts(v)?;
+        let pictures = Self::parse_picture_boxes(v)?;
         let charts = Self::parse_charts(v)?;
         let sheets = req_array(v, "sheets")?;
         let mut restored = Vec::with_capacity(sheets.len());
@@ -1934,6 +1936,7 @@ impl XlsxHost {
         self.stale_table.reset();
         self.apply_book_state(book);
         self.apply_loaded_charts(loaded_charts);
+        self.apply_picture_boxes(pictures);
         self.apply_charts(charts);
         Ok(())
     }
@@ -1962,6 +1965,58 @@ impl XlsxHost {
             }
         }
         Value::Array(out)
+    }
+
+    /// Where the pictures and shapes of each sheet are, in the order of its drawings: they move with the rows and
+    /// columns under them.
+    fn picture_boxes_json(&self) -> Value {
+        let mut out = Map::new();
+        for sheet in &self.sheets {
+            let boxes: Vec<Value> = sheet
+                .drawings
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d,
+                        DrawingObject::Image { .. } | DrawingObject::Unsupported { .. }
+                    )
+                })
+                .map(|d| super::chart::anchor_to_json(d.anchor()))
+                .collect();
+            if !boxes.is_empty() {
+                out.insert(sheet.sheet_id.to_string(), Value::Array(boxes));
+            }
+        }
+        Value::Object(out)
+    }
+
+    fn parse_picture_boxes(v: &Value) -> Result<BTreeMap<u32, Vec<DrawingAnchor>>, String> {
+        let bad = || "snapshot pictures are unreadable".to_owned();
+        let sheets = v["pictures"].as_object().ok_or_else(bad)?;
+        sheets
+            .iter()
+            .map(|(id, boxes)| {
+                let boxes = boxes.as_array().ok_or_else(bad)?;
+                let boxes: Result<Vec<_>, _> =
+                    boxes.iter().map(super::chart::anchor_from_json).collect();
+                Ok((id.parse().map_err(|_| bad())?, boxes?))
+            })
+            .collect()
+    }
+
+    fn apply_picture_boxes(&mut self, saved: BTreeMap<u32, Vec<DrawingAnchor>>) {
+        for sheet in &mut self.sheets {
+            let Some(boxes) = saved.get(&sheet.sheet_id) else {
+                continue;
+            };
+            let slots = sheet
+                .drawings
+                .iter_mut()
+                .filter_map(DrawingObject::picture_box_mut);
+            for (slot, was) in slots.zip(boxes) {
+                slot.clone_from(was);
+            }
+        }
     }
 
     fn parse_loaded_charts(v: &Value) -> Result<LoadedChartsPlan, String> {

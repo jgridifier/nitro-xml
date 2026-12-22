@@ -15,6 +15,8 @@ function steps(el) {
     [D, () => import("./docx-comments.js"), "attach", 0],
     [P, () => import("./pptx-comments.js"), "attach", 0],
     [X, () => import("./xlsx-selection.js"), "attach", 1],
+    // Bars on editable sheets (or `scrollbars="show"`), Ctrl+wheel zoom on every one.
+    [X, () => import("./xlsx-scrollbars.js"), "attach", 0],
     [E, () => import("./input-proxy.js"), "attach", 1],
     [X && E, () => import("./xlsx-drag-move.js"), "attach", 0],
     [X && E, () => import("./xlsx-validation.js"), "attach", 0],

@@ -16,6 +16,7 @@ mod navigate;
 mod paint_encode;
 mod pivot;
 mod print_page;
+mod scroll_state;
 mod selection;
 mod selection_ops;
 mod sparkline;
@@ -178,6 +179,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     paint_context_state(buf, intern, hints);
+    scroll_state::paint(buf, intern, sheet, &metrics, viewport);
     table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
@@ -252,6 +254,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     paint_context_state(buf, intern, hints);
+    scroll_state::paint(buf, intern, sheet, &metrics, viewport);
     table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);

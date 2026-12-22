@@ -337,3 +337,44 @@ fn sparklines_are_drawn_follow_the_tab_and_go_with_undo() {
     h.shell_action("cmd", "sparkline.clear").expect("clear");
     assert_eq!(marks(&mut h), (0, 0));
 }
+
+#[test]
+fn a_frame_says_where_it_is_scrolled_and_how_far_the_sheet_goes() {
+    // Catches: scrollbars sized for the painter's margin instead of the used cells, that count the frozen rows twice, stay
+    // at the old place after a scroll, or step by a fixed size instead of to the next row.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":99,"col":2,"rows":[["1"]]}"#,
+    );
+    let state = |h: &mut Handle, dx: i32, dy: i32| -> Vec<i32> {
+        let x = h.xlsx.as_mut().expect("xlsx");
+        x.scroll_x += dx;
+        x.scroll_y += dy;
+        painted(h)
+            .iter()
+            .map(|s| {
+                s.split(' ')
+                    .filter_map(|n| n.parse().ok())
+                    .collect::<Vec<i32>>()
+            })
+            .find(|v| v.len() == 12)
+            .expect("data-scroll")
+    };
+    let at_start = state(&mut h, 0, 0);
+    assert_eq!(at_start[..4], [0, 0, 192, 2000]);
+    assert_eq!(at_start[6..], [0, 0, 64, 0, 20, 0]);
+    let moved = state(&mut h, 100, 50);
+    assert_eq!(moved[..4], [100, 50, 192, 2000]);
+    assert_eq!(moved[6..], [1, 2, 28, 36, 10, 10]);
+    let whole = state(&mut h, 28, 10);
+    assert_eq!(whole[6..], [2, 3, 64, 64, 20, 20]);
+    let x = h.xlsx.as_mut().expect("xlsx");
+    (x.scroll_x, x.scroll_y) = (0, 0);
+    h.shell_action("cmd", "view.freeze-top-row")
+        .expect("freeze");
+    let frozen = state(&mut h, 0, 0);
+    assert_eq!(frozen[2..4], [192, 1980]);
+    assert_eq!(frozen[5], at_start[5] + 20);
+    assert_eq!(frozen[7], 1);
+}

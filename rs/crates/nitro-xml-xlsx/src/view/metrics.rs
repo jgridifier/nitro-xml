@@ -17,6 +17,9 @@ pub struct GridMetrics {
     pub headers: Option<bool>,
     pub last_row: u32,
     pub last_col: u32,
+    /// Last row and column with anything in them (`last_row` and `last_col` add a margin).
+    pub used_row: u32,
+    pub used_col: u32,
     pub(crate) cols: AxisMetrics,
     pub(crate) rows: AxisMetrics,
 }
@@ -134,6 +137,8 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
         headers: options.headers,
         last_row,
         last_col,
+        used_row: last_row_used.min(MAX_ROW),
+        used_col: last_col_used.min(MAX_COL),
         cols,
         rows,
     }

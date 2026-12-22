@@ -689,6 +689,13 @@ sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed col
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
 
+### Excel scrollbars
+
+Editable sheets have scrollbars like Excel's: drag the thumb (a tip names the row or column), hold an arrow, or press the
+track to go a screen. `scrollbars="hide"` removes them, for example on a small embed, and `scrollbars="show"` adds them to
+a read-only viewer; both can change at any time. They use the `--nx-bg-subtle`, `--nx-border-strong` and `--nx-ink-muted`
+theme colours. Ctrl+wheel and a trackpad pinch zoom the sheet in steps of 15%.
+
 ### Right-click menus
 
 Right-click (or Shift+F10 / the Menu key) opens Nitro's own Office-style menu: cells, row and

@@ -145,6 +145,8 @@ mod tests {
             headers: None,
             last_row: 10,
             last_col: 10,
+            used_row: 10,
+            used_col: 10,
             cols,
             rows,
         };

@@ -1859,6 +1859,7 @@ impl XlsxState {
             let edit = self.edit.as_mut().expect("edit");
             edit.begin_edit(target, Some(key.to_owned()))
                 .map_err(|e| e.to_string())?;
+            edit.complete_entry();
             return Ok(EditorKeyEffect::Handled);
         }
         Ok(EditorKeyEffect::Ignored)
@@ -2190,6 +2191,7 @@ pub(crate) fn apply_surface_key(
                 field.insert(key);
                 edit.cell_mut()
                     .set_buffer(field.text().to_owned(), field.anchor(), field.focus());
+                edit.complete_entry();
                 Surface::Edited
             } else {
                 Surface::Ignored

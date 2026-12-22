@@ -71,6 +71,8 @@ pub struct EditOverlay {
     pub col: u32,
     pub text: String,
     pub caret: usize,
+    /// The other end of the selected text; the caret's place when nothing is selected.
+    pub anchor: usize,
     /// Function names listed under the cell while a name is being typed, and the highlighted row.
     pub suggestions: Vec<String>,
     pub suggestion: usize,

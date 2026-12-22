@@ -54,7 +54,7 @@ pub fn cell_style_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32>
         .unwrap_or_else(|| base_style_id(sheet, row, col))
 }
 
-pub(super) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
+pub(crate) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
     find_cell_index(sheet, row, col).map(|i| &sheet.cells[i])
 }
 

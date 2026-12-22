@@ -154,6 +154,31 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.autocomplete.finishes-an-entry-of-the-column',
+		// Catches: an entry of the column not offered while it is typed again, the offered part not shown as selected, and
+		// Backspace unable to turn it down.
+		fn: async (page) => {
+			const g = await geom(page);
+			await select(page, g, 'A5');
+			await page.keyboard.type('bo');
+			const marked = () => pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit-marked')?.textContent || '', null, (t) => t === 'lt', { timeout: TIMEOUT, label: 'the rest is offered' });
+			await step('Bolt is offered', marked());
+			await snap(page, 'autocomplete');
+			await page.keyboard.press('Enter');
+			await step('Enter takes it as the column spells it', waitCell(page, 'A5', 'Bolt'));
+			await page.keyboard.press('Control+z');
+			await page.keyboard.press('Control+z');
+			await step('Undo', waitCell(page, 'A5', ''));
+			await select(page, g, 'A5');
+			await page.keyboard.type('bo');
+			await step('offered again', marked());
+			await page.keyboard.press('Backspace');
+			await page.keyboard.press('Enter');
+			await step('Backspace turns it down', waitCell(page, 'A5', 'bo'));
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.status-bar.adds-up-what-is-selected-and-paging-goes-sideways',
 		// Catches: no Average, Count and Sum for a selection, values that stay after the cells change, and Alt+PageDown not
 		// moving a screen to the right.

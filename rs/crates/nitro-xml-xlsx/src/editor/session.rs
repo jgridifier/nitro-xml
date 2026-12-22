@@ -958,6 +958,62 @@ impl EditorSession {
         Ok(())
     }
 
+    /// AutoComplete (Excel's "Enable AutoComplete for cell values"): after a key was typed, offer the one text entry of
+    /// the cells right above and below, down to the first blank, that starts with what is typed.
+    pub fn complete_entry(&mut self) {
+        /// Cells read above, and below: a column of any length must not slow a key down.
+        const REACH: u32 = 5_000;
+        let Some(typed) = self.cell.completable() else {
+            return;
+        };
+        let (row, col) = (self.cell.row(), self.cell.col());
+        let Ok(sheet) = self.session.host.sheet(self.cell.sheet()) else {
+            return;
+        };
+        let typed: Vec<char> = typed.chars().collect();
+        let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+        let starts = |entry: &str| {
+            let mut chars = entry.chars();
+            typed
+                .iter()
+                .all(|t| chars.next().is_some_and(|c| same(c, *t)))
+                && chars.next().is_some()
+        };
+        let mut found: Option<&str> = None;
+        let up = (row.saturating_sub(REACH)..row).rev();
+        let down = row + 1..=row.saturating_add(REACH);
+        for side in [
+            &mut up.into_iter() as &mut dyn Iterator<Item = u32>,
+            &mut down.into_iter(),
+        ] {
+            for at in side {
+                let Some(cell) = crate::edit::cells::get_cell(sheet, at, col) else {
+                    break;
+                };
+                let entry = match &cell.value {
+                    crate::model::DumpCellValue::String(s) if cell.formula.is_none() => &**s,
+                    crate::model::DumpCellValue::Null if cell.formula.is_none() => break,
+                    _ => continue,
+                };
+                if entry.is_empty() {
+                    break;
+                }
+                if entry.contains('\n') || !starts(entry) {
+                    continue;
+                }
+                match found {
+                    None => found = Some(entry),
+                    Some(other) if other.to_lowercase() == entry.to_lowercase() => {}
+                    // Two different entries start this way: nothing is offered until one is left.
+                    Some(_) => return,
+                }
+            }
+        }
+        if let Some(entry) = found.map(str::to_owned) {
+            self.cell.complete(&entry);
+        }
+    }
+
     /// AutoSum on one cell: Excel does not write the total, it enters the formula for editing with the
     /// proposed range pointed at, so Enter commits it and a click or arrow changes the range.
     /// Returns false when the command is not an AutoSum or the selection is more than one cell.

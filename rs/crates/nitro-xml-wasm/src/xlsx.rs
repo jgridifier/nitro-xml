@@ -852,6 +852,7 @@ impl XlsxState {
                 col: edit.cell().col(),
                 text: edit.cell().text().to_owned(),
                 caret: edit.cell().focus(),
+                anchor: edit.cell().anchor(),
                 suggestions: edit
                     .cell()
                     .suggestions()

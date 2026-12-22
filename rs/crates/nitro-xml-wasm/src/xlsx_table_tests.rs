@@ -120,3 +120,65 @@ fn catches_table_design_commands_that_miss_the_table() {
     assert_eq!(state(&mut h)["range"], "B2:D5");
     assert_eq!(state(&mut h)["totalsRow"], true);
 }
+
+/// What the cell editor holds, with the selected part in brackets.
+fn typed(h: &mut Handle) -> String {
+    let edit = view(h).edit.as_ref().expect("edit");
+    let cell = edit.cell();
+    let (a, b) = (
+        cell.focus().min(cell.anchor()),
+        cell.focus().max(cell.anchor()),
+    );
+    let text = cell.text();
+    if a == b {
+        text.to_owned()
+    } else {
+        format!("{}[{}]{}", &text[..a], &text[a..b], &text[b..])
+    }
+}
+
+#[test]
+fn catches_autocomplete_that_guesses_or_cannot_be_refused() {
+    // Catches: a column's earlier entries not offered while typing one of them, one offered when two fit, an offer that
+    // Backspace or the next letter cannot take away, and one for a number or in a formula.
+    let mut h = sheet();
+    for (row, text) in [(9, "Bolt"), (10, "Bracket"), (11, "Nut M8"), (12, "2024")] {
+        let last = view(&mut h).workbook.sheets.len() - 1;
+        h.apply_edit(&format!(
+            r#"{{"command":"setCellInput","sheet":{last},"row":{row},"col":6,"text":"{text}"}}"#
+        ))
+        .expect("edit");
+    }
+    let type_keys = |h: &mut Handle, keys: &str| {
+        for k in keys.chars() {
+            h.editor_key(&k.to_string(), false, false, false, false, false)
+                .expect("key");
+        }
+    };
+    view(&mut h).apply_selection_ref("G14").expect("G14");
+    type_keys(&mut h, "b");
+    assert_eq!(typed(&mut h), "b", "Bolt and Bracket both fit");
+    type_keys(&mut h, "o");
+    assert_eq!(typed(&mut h), "bo[lt]");
+    assert_eq!(key(&mut h, "Enter", false), "G15");
+    assert_eq!(shown(&mut h, "G14"), "Bolt", "as the column spells it");
+    type_keys(&mut h, "nu");
+    assert_eq!(typed(&mut h), "nu[t M8]");
+    key(&mut h, "Backspace", false);
+    assert_eq!(typed(&mut h), "nu");
+    key(&mut h, "Enter", false);
+    assert_eq!(shown(&mut h, "G15"), "nu", "refused with Backspace");
+    type_keys(&mut h, "bolts");
+    assert_eq!(typed(&mut h), "bolts");
+    key(&mut h, "Escape", false);
+    type_keys(&mut h, "20");
+    assert_eq!(typed(&mut h), "20", "a number is never completed");
+    key(&mut h, "Escape", false);
+    type_keys(&mut h, "=nu");
+    assert_eq!(typed(&mut h), "=nu");
+    key(&mut h, "Escape", false);
+    // A blank cell ends the column's block, and F2 edits what is there without offers.
+    view(&mut h).apply_selection_ref("G20").expect("G20");
+    type_keys(&mut h, "bo");
+    assert_eq!(typed(&mut h), "bo");
+}

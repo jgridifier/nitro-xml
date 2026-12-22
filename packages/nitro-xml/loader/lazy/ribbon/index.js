@@ -845,7 +845,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
       if (m && m.ap) return void toggleAnimationPane();
-      return void (m && (act("cmd", m.c).catch(fail), back(e)));
+      // A choice made with the keyboard goes back to the document too, as in Office: Delete or an arrow key next acts on what was just
+      // inserted, not on the button whose menu it came from.
+      return void (m && (act("cmd", m.c).catch(fail), docFocus.focus()));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);

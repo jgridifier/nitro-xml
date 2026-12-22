@@ -309,6 +309,28 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'pptx.keytips.a-chart-inserted-by-key-tip-can-be-deleted-at-once',
+		// Catches: the keyboard left on the ribbon button after a menu item was chosen with Enter, so the next Delete, arrow or letter
+		// never reached the chart that was just inserted.
+		fn: async (page) => {
+			const charts = () => page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[aria-roledescription=slide] svg[role=img]').length);
+			const before = await charts();
+			await press(page, 'Alt', 'n');
+			await waitTips(page, 'Insert badges', has('C'));
+			await press(page, 'c');
+			await step('the Chart menu opens', menuOpen(page).locator('button').first().waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await press(page, 'Enter');
+			await until('the chart is on the slide', async () => (await charts()) === before + 1, charts);
+			await step('the slide has the keyboard', page.waitForFunction(() => {
+				const el = document.querySelector('nitro-pptx');
+				return document.activeElement === el || el.contains(document.activeElement);
+			}, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await press(page, 'Delete');
+			await until('Delete removes the chart', async () => (await charts()) === before, charts);
+			return null;
+		},
+	},
+	{
 		id: 'pptx.keytips.a-control-in-a-folded-group-still-runs',
 		// Catches: a control folded into its group's chip (a window narrower than the Home tab) losing its KeyTip, or its tip
 		// doing nothing because the group's popup never opened.

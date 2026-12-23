@@ -111,7 +111,16 @@ const CHECKS = [
 			await buttons(page, 'Region', 'East North West');
 			await step('the cells keep their text', waitCell(page, 'B3', 'Nut'));
 			const left = await inEl(page, 'xlsx', async (el) => (await el.getSlicers()).slicers.map((s) => s.field).join());
-			return left === 'Region' ? null : `getSlicers lists ${left}`;
+			if (left !== 'Region') return `getSlicers lists ${left}`;
+
+			// Catches: Delete that does nothing while the button pressed last has the focus.
+			await press(page, 'Region', 'East');
+			await buttons(page, 'Region', 'East -North -West');
+			await page.keyboard.press('Delete');
+			await buttons(page, 'Region', null);
+			await page.keyboard.press('Control+z');
+			await buttons(page, 'Region', 'East -North -West');
+			return null;
 		},
 	},
 	{

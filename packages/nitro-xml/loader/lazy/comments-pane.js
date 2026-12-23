@@ -2,6 +2,7 @@
 // The comments pane of PowerPoint and Excel: the threads of the current slide or sheet, with Reply, Edit, Resolve and
 // Delete, the New Comment draft and Previous / Next. What a comment is and how it changes comes from `src`
 // (`paneSource` in pptx-comments.js and xlsx-comments.js). Lazy: loaded when the pane is first needed.
+import { undoKey } from "./undo-key.js";
 
 const nitroError = (code, message) => Object.assign(new Error(message), { name: "NitroError", code });
 /** The comment or reply `id`, a reply with its thread's `slide` and `parentId`. */
@@ -60,6 +61,7 @@ export function mountPane({ pane, marks, el, edit, root, slide, src }) {
     root && root.dispatchEvent(new CustomEvent("nitro-comments-pane", { detail: { open } }));
   };
   pane.querySelector(".cm-x").addEventListener("click", () => show(false));
+  pane.addEventListener("keydown", (e) => void undoKey(el, e));
 
   function editor(initial, label, onSubmit, onCancel) {
     const box = mk("div", "cm-ed");

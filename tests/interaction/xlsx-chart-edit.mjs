@@ -241,9 +241,15 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(x + 60, y + 25, { steps: 4 });
 			await page.mouse.up();
+			// A drag reaches the model on the frame after the release.
+			const drawingOf = (z) => zipEntries(z)['xl/drawings/drawing1.xml']().toString('utf8');
 			const moved = async (want) => {
-				const drawing = zipEntries(await saved(page))['xl/drawings/drawing1.xml']().toString('utf8');
-				return (drawing === zipEntries(bytes)['xl/drawings/drawing1.xml']().toString('utf8')) !== want;
+				const end = Date.now() + TIMEOUT;
+				do {
+					if ((drawingOf(await saved(page)) !== drawingOf(bytes)) === want) return true;
+					await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+				} while (Date.now() < end);
+				return false;
 			};
 			if (!(await moved(true))) return 'the drag is not in the saved file';
 			await chartMenu(page);

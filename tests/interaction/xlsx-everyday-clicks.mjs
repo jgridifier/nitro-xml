@@ -195,7 +195,9 @@ const CHECKS = [
 			}, null, ([a, b]) => a !== b, { timeout: TIMEOUT, label: 'one layer draws the shade' });
 			await page.keyboard.type('a text far wider than its cell');
 			await step('editor grows', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit')?.offsetWidth ?? 0, null, (w) => w > 120, { timeout: TIMEOUT, label: 'wide editor' }));
-			const now = await shades(page);
+			// The page's layer hands over to the engine's with the frame that opens the editor.
+			let now = await shades(page);
+			for (const end = Date.now() + TIMEOUT; (now.over !== 0 || now.engine === 0) && Date.now() < end; now = await shades(page)) await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
 			if (now.over !== 0 || now.engine === 0) return `the shade lies over the text: ${JSON.stringify(now)}`;
 			await page.keyboard.press('Escape');
 			await step('the range stays selected', waitSelection(page, 'B2:D5'));

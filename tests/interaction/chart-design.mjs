@@ -83,6 +83,10 @@ for (const [format, app] of Object.entries(APPS)) {
 		await app.insert(run);
 		await tab.click();
 		await saved('stacked columns', (x) => x.includes('<c:grouping val="stacked"/>') && x.includes('<c:overlap val="100"/>'));
+		// PowerPoint's new charts have their legend at the bottom, Excel's have none.
+		const legend = (x) => /<c:legendPos val="(\w+)"/.exec(x)?.[1];
+		let first;
+		await saved('the new chart', (x) => ((first = legend(x)), true));
 
 		// Catches: a menu that ticks nothing, or the wrong type.
 		const line = await menu(/Change Chart Type/, 'Line');
@@ -124,6 +128,7 @@ for (const [format, app] of Object.entries(APPS)) {
 			await saved('switched', (x) => series(x) === 4);
 			await turn.click();
 			await saved('switched back', (x) => series(x) === 3);
+			for (let i = 0; i < 2; i++) await run((el) => el.shellAction('cmd', 'edit.undo'));
 		}
 		if (format === 'xlsx') {
 			// Catches: Select Data closing on a refused range, or a good one not reaching the chart.
@@ -152,7 +157,7 @@ for (const [format, app] of Object.entries(APPS)) {
 
 		// Catches: a Chart Design step that takes more than one undo. Titles, gridlines, labels, legend, type.
 		for (let i = 0; i < 5; i++) await run((el) => el.shellAction('cmd', 'edit.undo'));
-		await saved('undo', (x) => x.includes('<c:grouping val="stacked"/>') && !x.includes('<c:legendPos val="b"/>') && !x.includes('Revenue &amp; costs'));
+		await saved('undo', (x) => x.includes('<c:grouping val="stacked"/>') && legend(x) === first && !x.includes('Revenue &amp; costs'));
 
 		// Catches: the tab staying behind after the selection leaves the chart.
 		await app.leave(run, page);

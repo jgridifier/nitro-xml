@@ -5,6 +5,7 @@
  * (right-click, or the arrow on it); every change is worked out at once and is one undo step. Lazy; mounted by the ribbon.
  */
 import { fieldMenu, FUNCTIONS, groupDates, query, tell, valueSettings } from "./xlsx-pivot-tools.js";
+import { undoKey } from "./undo-key.js";
 import { cleanMessage } from "./xlsx-dialog-kit.js";
 
 const mk = (tag, cls, text) => {
@@ -135,8 +136,8 @@ export function mountPivotPane({ pane, el, root }) {
   let sheet = 0;
   let drawnFor = "";
   let turn = 0;
-  // The pane's keys are its own: Delete here is not Delete in the sheet.
-  pane.addEventListener("keydown", (e) => e.stopPropagation());
+  // The pane's keys are its own: Delete here is not Delete in the sheet. Undo is the document's.
+  pane.addEventListener("keydown", (e) => void (undoKey(el, e, busy) || e.stopPropagation()));
 
   const spec = () => ({ command: "setPivotTable", sheet, pivot: info.name });
   let busy = Promise.resolve();

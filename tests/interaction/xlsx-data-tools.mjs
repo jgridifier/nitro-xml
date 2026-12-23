@@ -78,7 +78,7 @@ export const open = async (page, base, sheet = 'Tools', rows = toolsRows, first 
 export const geom = (page) =>
 	page.evaluate(() => {
 		const sr = document.querySelector('nitro-xlsx').shadowRoot;
-		const m = (s, a, b) => [...sr.querySelectorAll(s)].map((e) => { const r = e.getBoundingClientRect(); return [r[a], r[b]]; });
+		const m = (s, a, b) => [...sr.querySelectorAll(s)].map((e) => { const r = e.getBoundingClientRect(); return [r[a], r[b]]; }).sort((p, q) => p[0] - q[0]); // frozen headers come last in the grid
 		return { cols: m('.xg-hdr-col .xg-hd', 'x', 'width'), rows: m('.xg-hdr-row .xg-hd', 'y', 'height') };
 	});
 const COL = (ref) => ref.charCodeAt(0) - 65;

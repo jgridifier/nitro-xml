@@ -5,6 +5,8 @@
  * selects, moves and resizes a slicer as it does a chart. The engine says which buttons a press leaves on; the filter is
  * then one `setSlicerItems` edit, or a filter of the view where the file can't be edited.
  */
+import { undoKey } from "./undo-key.js";
+
 const part = (n, cls) => n && n.closest && n.closest(cls);
 
 /** `getPivots()`, `getSlicers()` and the `nitro-pivot-change` event. */
@@ -192,6 +194,20 @@ export function attach(el) {
         return void act({ do: e.code === "KeyS" ? "multi" : "clear", name });
       }
       if (!list || e.altKey) return;
+      if (undoKey(el, e, queue)) return e.stopImmediatePropagation();
+      if (e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.shiftKey && el._readonly === false) {
+        // The slicer pressed last is the selected one: Delete takes it away, as with the focus on the sheet.
+        take(e);
+        queue = queue
+          .then(async () => {
+            const { edited, focusGrid, runEdit } = await import("./xlsx-dialog-kit.js");
+            await runEdit(el, { command: "deleteSlicer", name });
+            edited(el);
+            focusGrid(el);
+          })
+          .catch(fail);
+        return;
+      }
       const all = [...list.querySelectorAll(".xg-sl-item")];
       if (!all.length) return;
       const total = Number(all[0].getAttribute("aria-setsize"));

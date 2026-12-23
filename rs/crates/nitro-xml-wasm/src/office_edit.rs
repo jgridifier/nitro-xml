@@ -510,6 +510,33 @@ mod tests {
     }
 
     #[test]
+    fn catches_undo_on_another_slide_leaving_the_view_there() {
+        // Catches: Undo and Redo of an edit on a slide out of view changing it unseen, and a deleted last slide coming
+        // back without being shown.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let active = |h: &crate::handle::Handle| h.pptx.as_ref().unwrap().active;
+        let count = h.pptx.as_ref().unwrap().pres.slide_count();
+        select_first_shape(&mut h);
+        h.shell_action("cmd", "home.delete").expect("delete");
+        let go = |h: &mut crate::handle::Handle, n: usize| {
+            h.pptx.as_mut().unwrap().set_active_slide(n).expect("slide")
+        };
+        go(&mut h, 2);
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(active(&h), 0);
+        go(&mut h, 2);
+        h.shell_action("cmd", "edit.redo").expect("redo");
+        assert_eq!(active(&h), 0);
+        go(&mut h, count - 1);
+        h.shell_action("cmd", "home.delete-slide")
+            .expect("delete slide");
+        go(&mut h, 0);
+        h.shell_action("cmd", "edit.undo")
+            .expect("undo delete slide");
+        assert_eq!(active(&h), count - 1);
+    }
+
+    #[test]
     fn catches_pptx_underline_align_and_typing_missing_after_reopen() {
         // Catches: underline, center, and a typed character never reaching the saved slide XML.
         let mut h = open_editable(PPTX, "slides.pptx");

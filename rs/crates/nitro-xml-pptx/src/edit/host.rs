@@ -445,7 +445,7 @@ pub struct EditableElement {
     pub clone_origin: Option<CloneOrigin>,
     /// A member of a group from the file: its place among the group's shapes there, and how many there were, so its
     /// source XML is still found after other members left or the group was taken apart.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_slot: Option<(usize, usize)>,
     /// Copies made by one duplicate or paste share a group number, so a copied connector can be
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.

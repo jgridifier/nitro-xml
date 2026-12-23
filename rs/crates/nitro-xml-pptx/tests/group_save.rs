@@ -156,6 +156,10 @@ fn catches_shapes_losing_their_look_when_a_file_group_is_ungrouped() {
         let id = group_id(&ed, 0);
         select(&mut ed, &[&id]);
         run(&mut ed, "home.ungroup", json!({}));
+        // An Undo in between restores a snapshot, which has to know the members' places too.
+        run(&mut ed, "edit.undo", json!({}));
+        select(&mut ed, &[&id]);
+        run(&mut ed, "home.ungroup", json!({}));
         if regroup {
             run(&mut ed, "home.group", json!({}));
         }
@@ -295,4 +299,31 @@ fn catches_ungrouping_a_turned_group_moving_its_members() {
     // The group's middle is (250, 125): the left shape is now above it, the right one below.
     assert_eq!(at(&ids[0]), (200.0, 0.0, 90.0));
     assert_eq!(at(&ids[1]), (200.0, 200.0, 90.0));
+}
+
+#[test]
+fn catches_undo_changing_a_slide_nobody_sees() {
+    // Catches: Undo and Redo of an edit on another slide leaving the view where it was, so nothing seemed to happen.
+    let mut ed = PptxEditor::open(PLAIN).expect("open");
+    ed.set_slide(1).expect("slide 2");
+    let id = ed.session.host.slides[1].elements[1].id.clone();
+    select(&mut ed, &[&id]);
+    run(&mut ed, "home.delete", json!({}));
+    ed.set_slide(3).expect("slide 4");
+    run(&mut ed, "edit.undo", json!({}));
+    assert_eq!(ed.selection.slide_index, 1);
+    ed.set_slide(0).expect("slide 1");
+    run(&mut ed, "edit.redo", json!({}));
+    assert_eq!(ed.selection.slide_index, 1);
+    // A change on the slide in view stays there.
+    run(&mut ed, "edit.undo", json!({}));
+    assert_eq!(ed.selection.slide_index, 1);
+    // A deleted slide that comes back is shown.
+    run(&mut ed, "home.delete-slide", json!({}));
+    ed.set_slide(3).expect("last slide");
+    run(&mut ed, "edit.undo", json!({}));
+    assert_eq!(
+        (ed.session.host.slides.len(), ed.selection.slide_index),
+        (5, 1)
+    );
 }

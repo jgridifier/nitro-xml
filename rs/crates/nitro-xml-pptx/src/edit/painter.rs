@@ -1049,19 +1049,16 @@ fn paint_paragraphs(
             None => {}
         }
         if para.complete {
-            // The first segment is what the writer reads; the first run keeps the same values should the marker in
-            // front of it be turned off again.
+            // The writer reads them off the paragraph's first segment that is not a soft line break.
             let range = paragraph_ranges(&el.text_segments)
                 .get(p)
                 .ok_or_else(|| bad(format!("paragraph {p} is gone")))?
                 .clone();
-            let run = el.text_segments[range.clone()]
+            let holder = el.text_segments[range]
                 .iter()
-                .position(|s| !s.is_list_marker && !s.is_line_break)
+                .position(|s| !s.is_line_break)
                 .map_or(at, |i| at + i);
-            for i in [at, run] {
-                set_paragraph_look(&mut el.text_segments[i], para);
-            }
+            set_paragraph_look(&mut el.text_segments[holder], para);
             continue;
         }
         let seg = &mut el.text_segments[at];
@@ -1383,7 +1380,10 @@ pub fn register_painter_commands(registry: &mut CommandRegistry) {
 mod tests {
     use super::*;
     use crate::edit::host::EditableSlide;
-    use crate::edit::text::{parse_editor_text, EditorText};
+    use crate::edit::text::{
+        paragraph_level, paragraph_line_spacings, paragraph_spaces, parse_editor_text,
+        set_paragraph_settings, EditorText, ParagraphChange,
+    };
     use crate::editor::PptxEditor;
     use crate::presentation::Presentation;
     use nitro_xml_opc::opc::Package;
@@ -2051,6 +2051,50 @@ mod tests {
             let err = FormatClip::from_json(&broken).expect_err(at);
             assert_eq!(err.kind(), "painter_bad_argument", "{at}");
         }
+    }
+
+    #[test]
+    fn turning_bullets_on_or_off_keeps_the_paragraphs_spacing_indent_and_level() {
+        // Catches: the list marker the Bullets command puts in front (or takes away) becoming the paragraph's first
+        // segment without its spacing, line spacing, indents or level, so they are lost from the model and the file.
+        let target = slide_of(PLAIN);
+        let mut el = model(&target);
+        let change = ParagraphChange {
+            before_pt: Some(12.0),
+            after_pt: Some(6.0),
+            line_multiple: Some(1.5),
+            indent_pt: Some(18.0),
+            first_line_pt: Some(-18.0),
+            ..ParagraphChange::default()
+        };
+        set_paragraph_settings(&mut el, &change, None, None).expect("spacing");
+        let held = |el: &EditableElement| {
+            (
+                paragraph_spaces(&el.text_segments),
+                paragraph_line_spacings(&el.text_segments),
+                el.text_segments[0].indent_left_emu,
+            )
+        };
+        let want = held(&el);
+        set_element_bullets(&mut el, "bullet", None, None).expect("bullets on");
+        assert!(el.text_segments[0].is_list_marker);
+        assert_eq!(held(&el), want);
+        let saved = written(&target, el.clone());
+        assert!(saved.contains("<a:buChar"), "{saved}");
+        assert_eq!(held(&model(&saved)), want, "{saved}");
+
+        // Set on the bulleted paragraph, then the bullets turned off: the marker goes, what it held stays.
+        set_paragraph_level(&mut el, 0, 2).expect("level");
+        let after = ParagraphChange {
+            before_pt: Some(24.0),
+            ..ParagraphChange::default()
+        };
+        set_paragraph_settings(&mut el, &after, None, None).expect("spacing");
+        let want = held(&el);
+        set_element_bullets(&mut el, "none", None, None).expect("bullets off");
+        assert!(!el.text_segments[0].is_list_marker);
+        assert_eq!(held(&el), want);
+        assert_eq!(paragraph_level(&el, 0), 2);
     }
 
     #[test]

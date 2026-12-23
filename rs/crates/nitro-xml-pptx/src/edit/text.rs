@@ -713,6 +713,7 @@ fn toggle_paragraph(
         body.bullet_info = Some(info);
         let mut out = vec![body];
         out.extend(rest);
+        hold_paragraph_properties(&mut out, paragraph);
         return out;
     }
     let marker_style = if is_bullet_marker(source)
@@ -738,14 +739,38 @@ fn toggle_paragraph(
         ext: marker_style.ext,
         align,
         bullet_info: Some(info),
-        // The paragraph's level is read off its first segment, which is now the marker.
-        level: body.level,
         is_list_marker: true,
         ..TextSegmentSnap::default()
     };
     let mut out = vec![marker, body];
     out.extend(rest);
+    hold_paragraph_properties(&mut out, paragraph);
     out
+}
+
+/// Put the `a:pPr` values the old paragraph held on the segment that holds them in the rebuilt one, and nowhere else:
+/// the level is read off the first segment, the rest off the first that is not a soft line break. A list marker put in
+/// front, or taken away, is a new holder. (`align` and the bullet are set where the paragraph is rebuilt.)
+fn hold_paragraph_properties(out: &mut [TextSegmentSnap], old: &[TextSegmentSnap]) {
+    let level = old.first().and_then(|s| s.level);
+    let held = old
+        .iter()
+        .find(|s| !s.is_line_break)
+        .cloned()
+        .unwrap_or_default();
+    let at = out.iter().position(|s| !s.is_line_break).unwrap_or(0);
+    for (i, seg) in out.iter_mut().enumerate() {
+        let own = if i == at {
+            held.clone()
+        } else {
+            TextSegmentSnap::default()
+        };
+        seg.level = if i == 0 { level } else { None };
+        seg.indent_left_emu = own.indent_left_emu;
+        seg.line_spacing_pct = own.line_spacing_pct;
+        seg.para_space = own.para_space;
+        seg.para_ext = own.para_ext;
+    }
 }
 
 /// `setElementBullets`. An element without text properties is left unchanged.

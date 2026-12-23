@@ -180,10 +180,10 @@ try {
 	await press('Tab', 1);
 	await press('Tab', 1);
 	await press('Tab', 1);
-	check((await selText()) === 'Median open time', 'Tab did not step on to the third row');
+	check((await selText()) === 'Reports filed', 'Tab did not step on to the third row');
 	await press('Tab', 1);
 	await press('Shift+Tab');
-	check((await selText()) === 'Median open time', 'Shift+Tab did not come back one cell');
+	check((await selText()) === 'Reports filed', 'Shift+Tab did not come back one cell');
 	// One key at a time: a second key typed before the selection replace settles would replace again.
 	await page.keyboard.type('Z');
 	for (let i = 0; i < 40 && (await tableRows())[2]?.[0] !== 'Z'; i++) await page.waitForTimeout(100);
@@ -213,7 +213,7 @@ try {
 	await page.keyboard.type('D');
 	await page.waitForTimeout(300);
 	rows = await tableRows();
-	check(rows[2]?.[1] === '410 msD', `ArrowDown left the column: ${JSON.stringify(rows[2])}`);
+	check(rows[2]?.[1] === '36D', `ArrowDown left the column: ${JSON.stringify(rows[2])}`);
 	await press('ArrowUp');
 	await press('ArrowUp');
 	await page.keyboard.type('U');

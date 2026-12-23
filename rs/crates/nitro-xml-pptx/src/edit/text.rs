@@ -17,7 +17,7 @@ use crate::level_style::parse_level_bullet_from_ppr;
 use super::host::{EditableElement, PptxHost};
 use super::shapes::{
     arg_bool_opt, arg_f64_opt, arg_id, arg_str, arg_u32, arg_u32_opt, host_mut, map_err,
-    BulletInfoSnap, TextSegmentSnap, TextStyleSnap,
+    BulletInfoSnap, ParaExt, RunExt, TextSegmentSnap, TextStyleSnap, XmlSnap,
 };
 
 /// The deepest list level a paragraph can have (`a:pPr/@lvl` is 0 to 8).
@@ -68,6 +68,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         let indent_left_emu = paragraph_indent_emu(p_pr);
         let line_spacing_pct = paragraph_line_spacing(p_pr);
         let para_space = paragraph_space(p_pr);
+        let para_ext = para_ext_from_ppr(p_pr);
         let level = p_pr
             .and_then(|pp| attr(pp, "lvl"))
             .and_then(|v| v.parse::<u8>().ok())
@@ -82,6 +83,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 indent_left_emu,
                 line_spacing_pct,
                 para_space,
+                para_ext,
                 level,
                 ..TextSegmentSnap::default()
             });
@@ -124,6 +126,8 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 field: field.filter(|_| !run.text.is_empty()),
                 ..TextSegmentSnap::default()
             };
+            seg.ext = run_ext(xml_runs.get(ri).copied());
+            seg.ext.fill_base = seg.ext.fill.as_ref().and(seg.color.clone());
             if ri == 0 {
                 seg.level = level;
             }
@@ -133,6 +137,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 seg.indent_left_emu = indent_left_emu;
                 seg.line_spacing_pct = line_spacing_pct;
                 seg.para_space = para_space;
+                seg.para_ext = para_ext.clone();
                 if !seeded {
                     out.bold = seg.bold;
                     out.italic = seg.italic;
@@ -235,6 +240,106 @@ fn paragraph_indent_emu(p_pr: Option<&Element>) -> Option<i64> {
     p_pr.and_then(|pp| attr(pp, "marL"))
         .and_then(|v| v.parse().ok())
         .filter(|n| *n != 0)
+}
+
+/// The character properties of a run that have no field of their own (see [`RunExt`]), as authored.
+fn run_ext(run: Option<&Element>) -> RunExt {
+    let Some(rpr) = run.and_then(|r| child_local(r, "rPr", ns::A)) else {
+        return RunExt::default();
+    };
+    let snap = |name: &str| child_local(rpr, name, ns::A).and_then(XmlSnap::from_element);
+    let colour_of = |fill: Option<&Element>| {
+        fill?.children.iter().find_map(|n| match n {
+            Node::Element(c) => XmlSnap::from_element(c),
+            Node::Text(_) => None,
+        })
+    };
+    RunExt {
+        kern: attr(rpr, "kern").and_then(|v| v.parse().ok()),
+        underline_style: attr(rpr, "u")
+            .filter(|u| !u.eq_ignore_ascii_case("none"))
+            .map(str::to_owned),
+        underline_line: snap("uLn"),
+        underline_color: colour_of(
+            child_local(rpr, "uFill", ns::A).and_then(|f| child_local(f, "solidFill", ns::A)),
+        ),
+        // A plain `srgbClr` is the model's own `color`; anything else is carried whole.
+        fill: colour_of(child_local(rpr, "solidFill", ns::A))
+            .filter(|c| c.name != "srgbClr" || !c.children.is_empty()),
+        fill_base: None,
+        effects: snap("effectLst"),
+    }
+}
+
+/// The paragraph properties of an `a:pPr` that have no field of their own (see [`ParaExt`]), as authored.
+fn para_ext_from_ppr(p_pr: Option<&Element>) -> ParaExt {
+    let Some(p_pr) = p_pr else {
+        return ParaExt::default();
+    };
+    let one_of = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| child_local(p_pr, n, ns::A))
+            .and_then(XmlSnap::from_element)
+    };
+    ParaExt {
+        painted: false,
+        space_before: one_of(&["spcBef"]),
+        space_after: one_of(&["spcAft"]),
+        bullet_color: one_of(&["buClr", "buClrTx"]),
+        bullet_size: one_of(&["buSzPct", "buSzPts", "buSzTx"]),
+        bullet_font: one_of(&["buFont", "buFontTx"]),
+    }
+}
+
+/// Give the list marker of paragraph `paragraph` the character, or numbering scheme and start, of another list
+/// (Format Painter). Sizes and colours are cleared: the painted [`ParaExt`] says what they are.
+pub(crate) fn set_marker_look(
+    el: &mut EditableElement,
+    paragraph: usize,
+    bullet_char: Option<&str>,
+    auto_num: Option<(&str, u32)>,
+) {
+    let Some(range) = paragraph_ranges(&el.text_segments).get(paragraph).cloned() else {
+        return;
+    };
+    let Some(seg) = el.text_segments[range]
+        .iter_mut()
+        .find(|s| s.is_list_marker)
+    else {
+        return;
+    };
+    let mut info = seg.bullet_info.clone().unwrap_or_default();
+    if let Some(c) = bullet_char {
+        info.char = Some(c.to_owned());
+        info.auto_num_type = None;
+        info.auto_num_start_at = None;
+        info.paragraph_index = None;
+    }
+    if let Some((scheme, start_at)) = auto_num {
+        info.char = None;
+        info.auto_num_type = Some(scheme.to_owned());
+        info.auto_num_start_at = Some(start_at);
+        info.paragraph_index.get_or_insert(0);
+    }
+    info.size_pct = None;
+    info.color = None;
+    seg.text = marker_text(&info);
+    seg.bullet_info = Some(info);
+}
+
+/// Take paragraph `paragraph`'s own list marker away, so it shows what it inherits.
+pub(crate) fn drop_own_bullet(el: &mut EditableElement, paragraph: usize) {
+    let Some(range) = paragraph_ranges(&el.text_segments).get(paragraph).cloned() else {
+        return;
+    };
+    for i in range.rev() {
+        if el.text_segments[i].is_list_marker {
+            el.text_segments.remove(i);
+        } else {
+            el.text_segments[i].bullet_info = None;
+        }
+    }
 }
 
 /// `a:spcBef` / `a:spcAft` / `a:lnSpc` in points and `@indent` of a paragraph (#1426).
@@ -608,6 +713,7 @@ fn toggle_paragraph(
         body.bullet_info = Some(info);
         let mut out = vec![body];
         out.extend(rest);
+        hold_paragraph_properties(&mut out, paragraph);
         return out;
     }
     let marker_style = if is_bullet_marker(source)
@@ -630,16 +736,41 @@ fn toggle_paragraph(
         all_caps: marker_style.all_caps,
         font_size: marker_style.font_size,
         color: marker_style.color,
+        ext: marker_style.ext,
         align,
         bullet_info: Some(info),
-        // The paragraph's level is read off its first segment, which is now the marker.
-        level: body.level,
         is_list_marker: true,
         ..TextSegmentSnap::default()
     };
     let mut out = vec![marker, body];
     out.extend(rest);
+    hold_paragraph_properties(&mut out, paragraph);
     out
+}
+
+/// Put the `a:pPr` values the old paragraph held on the segment that holds them in the rebuilt one, and nowhere else:
+/// the level is read off the first segment, the rest off the first that is not a soft line break. A list marker put in
+/// front, or taken away, is a new holder. (`align` and the bullet are set where the paragraph is rebuilt.)
+fn hold_paragraph_properties(out: &mut [TextSegmentSnap], old: &[TextSegmentSnap]) {
+    let level = old.first().and_then(|s| s.level);
+    let held = old
+        .iter()
+        .find(|s| !s.is_line_break)
+        .cloned()
+        .unwrap_or_default();
+    let at = out.iter().position(|s| !s.is_line_break).unwrap_or(0);
+    for (i, seg) in out.iter_mut().enumerate() {
+        let own = if i == at {
+            held.clone()
+        } else {
+            TextSegmentSnap::default()
+        };
+        seg.level = if i == 0 { level } else { None };
+        seg.indent_left_emu = own.indent_left_emu;
+        seg.line_spacing_pct = own.line_spacing_pct;
+        seg.para_space = own.para_space;
+        seg.para_ext = own.para_ext;
+    }
 }
 
 /// `setElementBullets`. An element without text properties is left unchanged.
@@ -942,6 +1073,8 @@ pub fn set_run_style(
         }
         if let Some(underline) = patch.underline {
             seg.underline = underline;
+            // The button draws a single line: a style the run had before does not come back with it.
+            seg.ext.underline_style = None;
         }
         if let Some(strike) = patch.strike {
             seg.strike = strike;

@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use nitro_xml_opc::drawingml::{resolve_xfrm_emu, EMU_PER_PIXEL};
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+use nitro_xml_opc::xml::{ns, Attr, Element, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -106,6 +107,9 @@ pub struct TextStyleSnap {
     /// `a:rPr/a:hlinkClick` to this address (Insert > Link). `Some("")` removes the link; `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Character properties with no field above (see [`RunExt`]).
+    #[serde(default, skip_serializing_if = "RunExt::is_empty")]
+    pub ext: RunExt,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +202,177 @@ impl ParaSpace {
     }
 }
 
+/// A DrawingML element (`a:` namespace, no namespaced attributes) held as data, so Format Painter can carry a colour
+/// with its modifiers, an underline line, an effect list or a spacing without the editor model naming every child.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct XmlSnap {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<XmlSnap>,
+}
+
+impl XmlSnap {
+    /// `None` when the element or a descendant is outside the `a:` namespace, has a namespaced attribute (a picture
+    /// relationship) or holds text: the element is never half-copied.
+    pub fn from_element(el: &Element) -> Option<Self> {
+        if el.ns.as_deref() != Some(ns::A) || el.attrs.iter().any(|a| a.ns.is_some()) {
+            return None;
+        }
+        let mut children = Vec::new();
+        for child in &el.children {
+            match child {
+                Node::Element(c) => children.push(Self::from_element(c)?),
+                Node::Text(t) if t.trim().is_empty() => {}
+                Node::Text(_) => return None,
+            }
+        }
+        Some(Self {
+            name: el.local.clone(),
+            attrs: el
+                .attrs
+                .iter()
+                .map(|a| (a.local.clone(), a.value.clone()))
+                .collect(),
+            children,
+        })
+    }
+
+    pub fn to_element(&self) -> Element {
+        Element {
+            ns: Some(ns::A.into()),
+            local: self.name.clone(),
+            attrs: self
+                .attrs
+                .iter()
+                .map(|(name, value)| Attr {
+                    ns: None,
+                    local: name.clone(),
+                    value: value.clone(),
+                })
+                .collect(),
+            children: self
+                .children
+                .iter()
+                .map(|c| Node::Element(c.to_element()))
+                .collect(),
+        }
+    }
+
+    /// Whether every element and attribute name is a plain XML name, so a host's clip cannot write markup of its own.
+    pub fn has_plain_names(&self) -> bool {
+        let plain = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric());
+        plain(&self.name)
+            && self.attrs.iter().all(|(k, _)| plain(k))
+            && self.children.iter().all(Self::has_plain_names)
+    }
+}
+
+/// Character properties of a run the editor model has no field of its own for, as authored in `a:rPr`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RunExt {
+    /// `a:rPr/@kern` (hundredths of a point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kern: Option<i32>,
+    /// `a:rPr/@u` of an underlined run (`sng`, `dbl`, `wavy`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_style: Option<String>,
+    /// `a:rPr/a:uLn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_line: Option<XmlSnap>,
+    /// The colour element inside `a:rPr/a:uFill/a:solidFill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<XmlSnap>,
+    /// The colour element inside `a:rPr/a:solidFill` when it says more than a plain `srgbClr` (a scheme colour, or a
+    /// colour with `lumMod`, `lumOff`, `tint`, `shade`... modifiers). It counts only while the run's `color` is still
+    /// [`RunExt::fill_base`]: picking another colour replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<XmlSnap>,
+    /// The run's `color` when `fill` was read or painted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_base: Option<String>,
+    /// `a:rPr/a:effectLst` (text shadow, glow, reflection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<XmlSnap>,
+}
+
+impl RunExt {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The properties as they apply to a run whose colour is now `color`: a `fill` the colour replaced is gone.
+    pub fn for_color(&self, color: Option<&str>) -> Self {
+        let mut out = self.clone();
+        let held = self.fill.is_some() && self.fill_base.as_deref() == color;
+        if !held {
+            out.fill = None;
+        }
+        out.fill_base = None;
+        out
+    }
+}
+
+/// Paragraph properties on the first segment of a paragraph that have no field of their own, as authored in `a:pPr`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ParaExt {
+    /// Format Painter painted this paragraph: what the model has no value for is removed from its `a:pPr` on save, so it
+    /// is inherited again. Not part of the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub painted: bool,
+    /// `a:pPr/a:spcBef` (in points or percent). `para_space.before` wins when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_before: Option<XmlSnap>,
+    /// `a:pPr/a:spcAft`. `para_space.after` wins when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_after: Option<XmlSnap>,
+    /// `a:pPr/a:buClr` or `a:buClrTx`. `bullet_info.color` wins when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bullet_color: Option<XmlSnap>,
+    /// `a:pPr/a:buSzPct`, `a:buSzPts` or `a:buSzTx`. `bullet_info.size_pct` wins when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bullet_size: Option<XmlSnap>,
+    /// `a:pPr/a:buFont` or `a:buFontTx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bullet_font: Option<XmlSnap>,
+}
+
+impl ParaExt {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A shape's own `a:spPr/a:effectLst` (shadow, glow, soft edge, reflection).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub enum EffectsSnap {
+    /// It has none of its own: the theme style's show.
+    #[default]
+    Absent,
+    Set(XmlSnap),
+    /// It refers to a picture, which is not copied.
+    Unsupported,
+}
+
+impl EffectsSnap {
+    pub fn of_sp_pr(sp_pr: Option<&Element>) -> Self {
+        let list = sp_pr.and_then(|p| {
+            p.children.iter().find_map(|n| match n {
+                Node::Element(e) if e.ns.as_deref() == Some(ns::A) && e.local == "effectLst" => {
+                    Some(e)
+                }
+                _ => None,
+            })
+        });
+        match list {
+            None => Self::Absent,
+            Some(e) => XmlSnap::from_element(e).map_or(Self::Unsupported, Self::Set),
+        }
+    }
+}
+
 /// One text segment. Style flags are the snapshot fields (`seg.bold`, not `seg.style`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct TextSegmentSnap {
@@ -241,6 +416,12 @@ pub struct TextSegmentSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// Character properties with no field above (kern, underline style and colour, scheme fill, text effects).
+    #[serde(default, skip_serializing_if = "RunExt::is_empty")]
+    pub ext: RunExt,
+    /// Paragraph properties with no field of their own, on the first segment of a paragraph.
+    #[serde(default, skip_serializing_if = "ParaExt::is_empty")]
+    pub para_ext: ParaExt,
     /// The address Insert > Link put on this run (#558): `Some("")` removes the run's link, `None` keeps what the file
     /// has. A link read from the file is not here; the writer keeps it as authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -475,6 +656,7 @@ impl TextSegmentSnap {
             spacing: self.spacing,
             highlight: self.highlight.clone(),
             link: self.link.clone(),
+            ext: self.ext.clone(),
             ..Self::default()
         }
     }
@@ -537,6 +719,7 @@ pub fn remap_text_to_segments(
                 typeface: break_style.and_then(|s| s.typeface.clone()),
                 spacing: break_style.and_then(|s| s.spacing),
                 highlight: break_style.and_then(|s| s.highlight.clone()),
+                ext: break_style.map(|s| s.ext.clone()).unwrap_or_default(),
                 is_paragraph_break: true,
                 ..TextSegmentSnap::default()
             });
@@ -625,6 +808,8 @@ fn remap_fields(
                 first.level = None;
                 first.line_spacing_pct = None;
                 first.bullet_info = None;
+                first.para_space = ParaSpace::default();
+                first.para_ext = ParaExt::default();
             }
         }
         out.extend(part);
@@ -639,6 +824,8 @@ fn remap_fields(
             kept_field.level = None;
             kept_field.line_spacing_pct = None;
             kept_field.bullet_info = None;
+            kept_field.para_space = ParaSpace::default();
+            kept_field.para_ext = ParaExt::default();
         }
         out.push(kept_field);
         from = to + 1;
@@ -661,6 +848,8 @@ fn remap_fields(
         out[0].level = orig[0].level;
         out[0].line_spacing_pct = orig[0].line_spacing_pct;
         out[0].bullet_info = orig[0].bullet_info.clone();
+        out[0].para_space = orig[0].para_space;
+        out[0].para_ext = orig[0].para_ext.clone();
     }
     out
 }
@@ -742,6 +931,9 @@ fn remap_paragraph(
             indent_left_emu: first.indent_left_emu,
             level: first.level,
             line_spacing_pct: first.line_spacing_pct,
+            para_space: first.para_space,
+            para_ext: first.para_ext.clone(),
+            ext: first.ext.clone(),
             src: first.src,
             ..TextSegmentSnap::default()
         }];
@@ -773,6 +965,9 @@ fn remap_paragraph(
             indent_left_emu: first.indent_left_emu,
             level: first.level,
             line_spacing_pct: first.line_spacing_pct,
+            para_space: first.para_space,
+            para_ext: first.para_ext.clone(),
+            ext: first.ext.clone(),
             src: first.src,
             ..TextSegmentSnap::default()
         }];
@@ -834,6 +1029,17 @@ fn remap_paragraph(
                 } else {
                     None
                 },
+                para_space: if i == 0 {
+                    orig_seg.para_space
+                } else {
+                    ParaSpace::default()
+                },
+                para_ext: if i == 0 {
+                    orig_seg.para_ext.clone()
+                } else {
+                    ParaExt::default()
+                },
+                ext: orig_seg.ext.clone(),
                 src: orig_seg.src,
                 ..TextSegmentSnap::default()
             });
@@ -866,6 +1072,9 @@ fn remap_paragraph(
             indent_left_emu: first.indent_left_emu,
             level: first.level,
             line_spacing_pct: first.line_spacing_pct,
+            para_space: first.para_space,
+            para_ext: first.para_ext.clone(),
+            ext: first.ext.clone(),
             src: first.src,
             ..TextSegmentSnap::default()
         });

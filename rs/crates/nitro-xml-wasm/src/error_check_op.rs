@@ -9,7 +9,7 @@
 //! The check reads the viewer's model, the one the painter marks cells from, so the tag and the green triangle
 //! never disagree. A fix runs on the edit session's full sheet.
 
-use nitro_xml_xlsx::error_check::{check, Finding};
+use nitro_xml_xlsx::error_check::{check_sheet, Finding};
 use nitro_xml_xlsx::format_address;
 use nitro_xml_xlsx::model::CellAddress;
 use serde_json::{json, Value};
@@ -77,7 +77,7 @@ impl Handle {
         let sheet = &*sheet;
         let get = |r: u32, c: u32| sheet.find_cell_pos(r, c).and_then(|i| sheet.cells.get(i));
         let (row, col) = (target.row, target.col);
-        Ok(match check(&sheet.ignored_errors, &get, row, col) {
+        Ok(match check_sheet(sheet, &get, row, col) {
             Some(f) => json!({
                 "sheet": target.sheet,
                 "row": row,

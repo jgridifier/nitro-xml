@@ -2027,12 +2027,16 @@ impl PptxCommandSurface {
             "file.save" => Err(EditError::Other {
                 message: "file.save must go through PptxEditor::save".into(),
             }),
-            "edit.undo" => {
-                session.undo()?;
-                Ok(())
-            }
-            "edit.redo" => {
-                session.redo()?;
+            "edit.undo" | "edit.redo" => {
+                let before = session.host.slides.clone();
+                let done = if id == "edit.undo" {
+                    session.undo()?
+                } else {
+                    session.redo()?
+                };
+                if done.is_some() {
+                    show_changed_slide(&before, &session.host.slides, selection);
+                }
                 Ok(())
             }
             "home.select-all" => {
@@ -2705,10 +2709,18 @@ impl PptxCommandSurface {
                         message: "home.group needs at least two selected shapes".into(),
                     });
                 }
-                let group_id = args
-                    .get("groupId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("group-editor");
+                // Every group on the slide has an id of its own, or moving one would move the first.
+                let group_id = match args.get("groupId").and_then(|v| v.as_str()) {
+                    Some(id) => id.to_owned(),
+                    None => crate::edit::host::unused_element_id(
+                        &session
+                            .host
+                            .slide(selection.slide_index)
+                            .map_err(|message| EditError::Other { message })?
+                            .elements,
+                        "group-editor",
+                    ),
+                };
                 let op_args = json!({
                     "slideIndex": selection.slide_index,
                     "elementIds": selection.element_ids,
@@ -2716,7 +2728,7 @@ impl PptxCommandSurface {
                 });
                 let result = self.run_shape_op("groupShapes", &op_args, session);
                 if result.is_ok() {
-                    selection.select(std::iter::once(group_id.to_string()));
+                    selection.select(std::iter::once(group_id));
                 }
                 result
             }
@@ -7677,6 +7689,37 @@ pub fn register_editor_commands(registry: &mut CommandRegistry) {
         let mut cmd = Command::stub(m.id, m.label);
         cmd.editing = m.editing;
         registry.register(cmd);
+    }
+}
+
+/// Undo and Redo go to the slide they changed when that is not the one in view, as in PowerPoint: a slide that came
+/// back, else the first one whose content changed.
+fn show_changed_slide(
+    before: &[crate::edit::host::EditableSlide],
+    now: &[crate::edit::host::EditableSlide],
+    selection: &mut SelectionState,
+) {
+    if let Some(back) = now
+        .iter()
+        .position(|s| !before.iter().any(|old| old.id == s.id))
+    {
+        selection.set_slide(back as u32);
+        return;
+    }
+    if before.len() != now.len() {
+        return;
+    }
+    // Compared as a snapshot holds them: what the painter fills in later is not a change.
+    let changed = |i: usize| {
+        before[i].id != now[i].id
+            || serde_json::to_vec(&before[i]).ok() != serde_json::to_vec(&now[i]).ok()
+    };
+    let current = selection.slide_index as usize;
+    if current < now.len() && changed(current) {
+        return;
+    }
+    if let Some(i) = (0..now.len()).find(|&i| changed(i)) {
+        selection.set_slide(i as u32);
     }
 }
 

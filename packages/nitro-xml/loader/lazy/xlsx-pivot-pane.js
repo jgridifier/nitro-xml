@@ -21,7 +21,8 @@ export const AREAS = [
   ["values", "Values"],
 ];
 const CSS = `
-.pv-pane{width:272px}
+.pv-pane{width:272px;-webkit-user-select:none;user-select:none}
+.pv-find{-webkit-user-select:text;user-select:text}
 .pv-hint{margin:0;padding:8px 12px 4px;font-size:var(--t-sm);color:var(--mut)}
 .pv-find{margin:0 12px 6px;font:inherit;font-size:var(--t-sm);padding:4px 6px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);color:inherit}
 .pv-fields{flex:1 1 40%;min-height:72px;overflow-y:auto;list-style:none;margin:0;padding:0 6px 4px}

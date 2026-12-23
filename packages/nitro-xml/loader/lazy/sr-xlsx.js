@@ -30,9 +30,10 @@ export function describeCell(el, ref) {
  */
 export function announceSelection(el, ref, range) {
   announce(el, () => {
-    if (range) return `${range.replaceAll(":", " to ")} selected`;
-    const text = describeCell(el, ref);
-    if (el._nxpTa && !el.shadowRoot.querySelector(".xg-edit, .xfb-editing")) el._nxpTa.setAttribute("aria-label", text);
+    const cell = describeCell(el, ref);
+    const text = range ? `${range.replaceAll(":", " to ")} selected` : cell;
+    // The field's name is the active cell, which a range has too.
+    if (el._nxpTa && !el.shadowRoot.querySelector(".xg-edit, .xfb-editing")) el._nxpTa.setAttribute("aria-label", cell);
     return text;
   });
 }

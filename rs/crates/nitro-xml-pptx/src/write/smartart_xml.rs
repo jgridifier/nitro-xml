@@ -42,7 +42,7 @@ pub(super) fn rewrites(
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     let mut nodes: Option<Vec<Element>> = None;
-    for el in &slide.elements {
+    for el in crate::edit::host::walk_elements(&slide.elements) {
         let Some(snap) = el.smartart.as_ref() else {
             continue;
         };

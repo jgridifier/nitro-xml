@@ -312,8 +312,9 @@ fn save_slides(
 /// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
+    let all = crate::edit::host::walk_elements(&slide.elements);
     if slide.layout_target.is_some()
-        || slide.elements.iter().any(|el| {
+        || all.iter().any(|el| {
             el.image.is_some()
                 || el.new_chart.is_some()
                 || el.file_chart.as_ref().is_some_and(|c| c.is_changed())
@@ -324,9 +325,7 @@ pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
         return false;
     }
     let own = slide.origin_part();
-    slide
-        .elements
-        .iter()
+    all.iter()
         .filter(|el| el.clone_xml)
         .filter_map(|el| el.clone_origin.as_ref())
         .all(|origin| own == Some(origin.part.as_str()))
@@ -367,7 +366,10 @@ pub fn rewrite_plain_slide(
     if !slide_rewrite_is_plain(slide) {
         return Err(format!("{} is not a plain slide rewrite", slide.path));
     }
-    let clones = if slide.elements.iter().any(|el| el.clone_xml) {
+    let clones = if crate::edit::host::walk_elements(&slide.elements)
+        .iter()
+        .any(|el| el.clone_xml)
+    {
         let mut source_pkg = Package::open(original).map_err(|e| e.to_string())?;
         // Same-slide copies only: nothing is added to the relationships.
         let mut rels = IndexMap::new();

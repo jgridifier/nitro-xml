@@ -1413,10 +1413,21 @@ export function attach(el) {
     };
     setTimeout(settle, 50);
   }, true);
+  // The formula bar names the sheet it reads. When that changes by a command (an undo of an edit on another sheet, a
+  // PivotTable put on a sheet of its own), this overlay's selection belongs to the sheet left behind.
+  const barSheet = () => el._ch?.querySelector(".xfb")?.dataset.sheet;
+  let onSheet = barSheet();
   const chMo = new MutationObserver(() => {
+    const sheet = barSheet();
+    const moved = sheet !== undefined && onSheet !== undefined && sheet !== onSheet;
+    if (sheet !== undefined) onSheet = sheet;
     if (isEditing()) return;
+    if (moved) {
+      state.colMap.clear();
+      state.rowMap.clear();
+    }
     updateNameBox();
-    void adoptEngineSelection().catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error));
+    void adoptEngineSelection(moved).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error));
   });
   if (el._ch) chMo.observe(el._ch, { childList: true, subtree: true });
 

@@ -243,6 +243,7 @@ impl PptxHost {
                 el.clone_origin = Some(CloneOrigin {
                     part: deco.part.clone(),
                     index: deco.shape_index,
+                    path: Vec::new(),
                 });
                 el.clone_xml = true;
                 // Its runs as the layout has them, as the baseline, so the save keeps them as they are.

@@ -744,9 +744,8 @@ pub fn paint<I: StringIntern>(
     // less the cells told to be ignored. The visual-parity harness switches this off with the pivots (the oracle
     // marks an error value in a formula and nothing else).
     let get_cell = |row: u32, col: u32| index.get(sheet, row, col);
-    let flagged = |row: u32, col: u32| {
-        crate::error_check::check(&sheet.ignored_errors, &get_cell, row, col).is_some()
-    };
+    let flagged =
+        |row: u32, col: u32| crate::error_check::check_sheet(sheet, &get_cell, row, col).is_some();
     let items = {
         let mut canvas_measure = CanvasTextMeasure::new(intern, measures);
         let input = BuildInput {

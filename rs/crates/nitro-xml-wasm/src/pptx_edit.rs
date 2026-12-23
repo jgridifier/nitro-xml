@@ -631,7 +631,8 @@ impl PptxState {
         // Session ids; `refresh_view` renames them for the repainted deck.
         self.selected_ids = edit.selection.element_ids.clone();
         let slide = edit.selection.slide_index as usize;
-        if slide < self.pres.slide_count() {
+        // The session's count: a slide just added at the end is not in the view until its refresh.
+        if slide < edit.session.host.slides.len() {
             self.active = slide;
         }
     }

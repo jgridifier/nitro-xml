@@ -11,7 +11,7 @@ use nitro_xml_opc::xml::Element;
 
 use crate::address::format_range;
 use crate::formula_translate::translate_formula;
-use crate::model::{CellRange, DumpCell, DumpCellValue};
+use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue};
 use crate::numfmt::{is_date_format, parse_cell_input, CellValue, FormatOptions};
 use crate::sheet_props::parse_sqref;
 use crate::xml_util::{att, bool_attr, x_children};
@@ -294,6 +294,22 @@ fn same_pattern(from: &str, at: (u32, u32), to: &str, there: (u32, u32)) -> bool
         there.1 as i32 - at.1 as i32,
     );
     normalized(&moved) == normalized(to)
+}
+
+/// [`check`] for a cell of `sheet`, read through `get`. A PivotTable's cells are the report's own: a year among its
+/// labels is text by design, and none of the fixes could be made there.
+pub fn check_sheet<'a>(
+    sheet: &ActiveWorksheet,
+    get: &dyn Fn(u32, u32) -> Option<&'a DumpCell>,
+    row: u32,
+    col: u32,
+) -> Option<Finding> {
+    let found = check(&sheet.ignored_errors, get, row, col)?;
+    let in_report = sheet
+        .pivot_tables
+        .iter()
+        .any(|p| p.contains(row, col) || p.contains_page_area(row, col));
+    (!in_report).then_some(found)
 }
 
 /// Why a cell is flagged, or `None`. `get` reads the sheet's cells; `ignored` is the sheet's `<ignoredErrors>`.

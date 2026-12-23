@@ -2866,6 +2866,19 @@ impl Handle {
             self.editor.set_office_ribbon(String::new());
             return;
         }
+        // An edit can move the selection too (a PivotTable put on a new sheet, an undo on another one): the ref the loader
+        // reads must be that of the cell the bar shows, not of the sheet left behind.
+        // A sheet nobody has selected on (the rows listed behind a PivotTable's number) opens on A1, as a press on its tab does.
+        if let Some(xlsx) = self.xlsx.as_mut() {
+            let sel = match xlsx.selection_ref_now() {
+                None if self.shell.selection_ref != "A1" => xlsx.apply_selection_ref("A1").ok(),
+                now => now,
+            };
+            if let Some(sel) = sel.filter(|sel| *sel != self.shell.selection_ref) {
+                self.shell.selection_ref = sel;
+                self.shell.dirty_ui = true;
+            }
+        }
         let html = self
             .xlsx
             .as_ref()

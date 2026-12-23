@@ -415,16 +415,25 @@ fn has_edge(edge: &Option<BorderEdge>) -> bool {
         .is_some_and(|e| e.style != "none" && !e.style.is_empty())
 }
 
-/// A font colour the cell sets itself: anything but the default text colour (`dk1`, automatic or none).
-fn font_color_is_set(font: &Font) -> bool {
+/// A font colour the cell sets itself: anything but the default text colour (`dk1`, automatic, none, or the colour
+/// `normal`, the workbook's default font, has: many writers spell that one out as plain black).
+fn font_color_is_set(font: &Font, normal: Option<&Font>) -> bool {
+    if normal.is_some_and(|n| n.color == font.color) {
+        return false;
+    }
     font.color.as_ref().is_some_and(|c| {
         !(c.auto == Some(true) || (c.theme == Some(1.0) && c.tint.is_none() && c.rgb.is_none()))
     })
 }
 
 /// The table style under the cell's own formatting, which wins as direct formatting does in
-/// Excel: a fill, a border edge or a text colour the cell sets itself replaces the style's.
-pub fn under_cell_style(table_style: &DifferentialStyle, cell: &CellStyle) -> DifferentialStyle {
+/// Excel: a fill, a border edge or a text colour the cell sets itself replaces the style's. `normal` is the
+/// workbook's default font.
+pub fn under_cell_style(
+    table_style: &DifferentialStyle,
+    cell: &CellStyle,
+    normal: Option<&Font>,
+) -> DifferentialStyle {
     let mut out = table_style.clone();
     let cell_fill = match &cell.fill {
         Fill::Pattern { pattern, .. } => pattern != "none" && !pattern.is_empty(),
@@ -449,7 +458,7 @@ pub fn under_cell_style(table_style: &DifferentialStyle, cell: &CellStyle) -> Di
         }
     }
     if let Some(font) = out.font.as_mut() {
-        if font_color_is_set(&cell.font) {
+        if font_color_is_set(&cell.font, normal) {
             font.color = None;
         }
         if cell.font.bold == Some(true) {
@@ -600,11 +609,30 @@ mod tests {
             indexed: None,
             auto: None,
         });
-        let merged = under_cell_style(&header, &cell);
+        let merged = under_cell_style(&header, &cell, None);
         assert!(merged.fill.is_none());
         assert!(merged
             .font
             .as_ref()
             .is_some_and(|f| f.color.is_none() && f.bold == Some(true)));
+    }
+
+    #[test]
+    fn the_workbooks_own_default_colour_does_not_hide_the_header_text() {
+        // Catches: black header text on the dark header of a table, in a workbook whose default font spells out black.
+        let t = table("TableStyleMedium2", "A1:B3");
+        let header = look_for_table(&t).unwrap().style_at(&t, 0, 0).unwrap();
+        let mut cell = crate::workbook::default_cell_style();
+        cell.font.color = Some(Color {
+            rgb: Some("FF000000".into()),
+            theme: None,
+            tint: None,
+            indexed: None,
+            auto: None,
+        });
+        let normal = cell.font.clone();
+        let text = |normal| under_cell_style(&header, &cell, normal).font.unwrap().color;
+        assert_eq!(text(Some(&normal)).unwrap().theme, Some(0.0));
+        assert!(text(None).is_none(), "black set on the cell itself wins");
     }
 }

@@ -27,4 +27,6 @@ export function setRibbonCollapsed(on) {
 /** While `data-peek` is set (collapsed ribbon opened from a tab), the body floats over the document under the tab row. */
 export const COLLAPSE_CSS = `
 .ox[data-peek] .rbn{position:absolute;left:0;right:0;z-index:35;box-shadow:var(--sh);border-bottom:1px solid var(--bd)}
+/* A menu opened from the floating body hangs over it, or its first item is under the body. */
+.ox[data-peek] .dm{z-index:36}
 `;

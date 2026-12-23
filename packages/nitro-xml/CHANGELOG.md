@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-The Breaking entries below shipped in **0.4.0** (0.3.0 was tagged but never published). Later entries ship in **0.5.0**; the root `CHANGELOG.md` lists what 0.5.0 adds.
+The Breaking entries below shipped in **0.4.0** (0.3.0 was tagged but never published). Later entries ship in **0.5.0** and **0.6.0**; the root `CHANGELOG.md` lists what each adds.
 
 ### Breaking
 

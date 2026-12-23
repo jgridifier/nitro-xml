@@ -1,6 +1,41 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## 0.6.0 — 2026-12-23
+
+Everything merged since `v0.5.0` (54 commits). No breaking API changes. Packages versioned 0.6.0
+together: `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/node`, `@nitro-xml/vue`,
+`@nitro-xml/angular`, `@nitro-xml/svelte`, and `nitro-xml` on PyPI (not yet published there).
+`@nitro-xml/server` stays in the publish manifest with no package in the tree yet.
+
+- **Agent kit and host integration** (#1342): `nitro-xml/agent` wraps a viewer element or engine
+  handle with MCP-style tools for the edit commands, address resolution (`Data!C2`, ranges, sheet
+  names, Word block ids) and a preview that runs a plan on a scratch copy. Also an MCP server,
+  brand themes, fonts by name, document-matched chrome and `::part()` styling.
+- **Merge**: Word comments and lists, and PowerPoint decks (#1396); Word footnotes, endnotes,
+  headers and footers (#1420).
+- **Excel**: all 60 built-in table styles drawn from their ECMA-376 definitions (#1346); What-If
+  data tables calculate, stay through edits and save back (#1453); PivotTables and slicers, plus
+  Remove Duplicates, Text to Columns, Subtotal, Goal Seek, Group, Protect Sheet, sparklines,
+  Flash Fill and Evaluate Formula (#1468); everyday editing fixes from the top 50 test (#1467,
+  #1470).
+- **PowerPoint**: Cut, Copy and Paste whole slides on the slide rail (#1435); everyday editing
+  controls including text boxes, pictures, bullets, Paragraph, Table Design, Header & Footer,
+  Background, Change Shape, Transitions and sections (#1437); Design > Slide Size (#1438) and
+  Design > Variants for Colors and Fonts (#1439); Animations tab and Animation Pane (#1440,
+  #1446); sections, comments, charts, icons, media, WordArt, shape styles, links and the
+  Selection Pane (#1444); Header & Footer > Apply to All updates the slide masters (#1447);
+  Format Painter carries spacing, bullets, underline style, kerning and scheme colours (#1472);
+  groups keep their content (#1470). Undo and Redo history dropdowns for Excel and PowerPoint (#1311).
+- **Word and equations**: text inside smart tags and inline content controls (#1393); paragraphs
+  inside block-level content controls shown and saved (#1406); edits to paragraphs with simple
+  fields or spelling marks saved in tracked changes (#1389); one equation engine for typed math
+  and Office Math, Insert > Equation in PowerPoint and Word, and Insert > SmartArt (#1464, #1465).
+- **Other fixes**: horizontal bar charts put the first category at the bottom, as Office does
+  (#1394); theme entries in the PowerPoint Font list store `+mj-lt` / `+mn-lt` (#1402); text body
+  insets sit inside the shape (#1379); the caret is drawn only while the document has focus
+  (#1408); the empty line after a trailing line break is drawn at rest (#1407).
+
 ## 0.5.0 — 2026-12-14
 
 Everything merged since `v0.4.0` (172 commits). No breaking API changes. Packages versioned 0.5.0

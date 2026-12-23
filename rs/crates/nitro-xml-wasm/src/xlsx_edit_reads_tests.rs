@@ -587,3 +587,28 @@ fn the_visual_checks_switch_draws_pivot_tables_as_plain_cells() {
     h.shell_action("xlsx-pivots", "hide").expect("hide");
     assert!(!marks(&mut h));
 }
+
+#[test]
+fn catches_a_command_that_opens_another_sheet_leaving_the_old_selection() {
+    // Catches: after a PivotTable goes on a sheet of its own, or an undo goes back to another sheet, the selection the page
+    // reads staying on the cell of the sheet left behind while the formula bar shows the new one.
+    let mut h = editable();
+    let told = |h: &mut Handle| -> (String, String) {
+        let said = h.shell_action("ui", "").expect("ui");
+        let v: serde_json::Value = serde_json::from_str(&said).expect("json");
+        let text = |k: &str| v["ui"][k].as_str().unwrap_or_default().to_owned();
+        (text("selection"), text("active"))
+    };
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["Region","Sales"],["East","10"],["West","20"]]}"#,
+    );
+    h.shell_action("select", "B3").expect("select");
+    edit(
+        &mut h,
+        r#"{"command":"createPivotTable","sheet":0,"row":2,"col":1}"#,
+    );
+    assert_eq!(told(&mut h), ("A3".to_owned(), "A3".to_owned()));
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    assert_eq!(told(&mut h), ("B3".to_owned(), "B3".to_owned()));
+}

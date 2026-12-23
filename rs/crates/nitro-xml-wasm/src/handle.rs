@@ -2866,6 +2866,14 @@ impl Handle {
             self.editor.set_office_ribbon(String::new());
             return;
         }
+        // An edit can move the selection too (a PivotTable put on a new sheet, an undo on another one): the ref the loader
+        // reads must be that of the cell the bar shows, not of the sheet left behind.
+        if let Some(sel) = self.xlsx.as_ref().and_then(|x| x.selection_ref_now()) {
+            if self.shell.selection_ref != sel {
+                self.shell.selection_ref = sel;
+                self.shell.dirty_ui = true;
+            }
+        }
         let html = self
             .xlsx
             .as_ref()

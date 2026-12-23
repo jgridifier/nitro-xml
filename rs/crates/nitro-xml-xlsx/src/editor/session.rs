@@ -482,6 +482,14 @@ impl EditorSession {
         crate::edit::table_refs::shown(formula, home).map_or(text.clone(), |f| format!("={f}"))
     }
 
+    /// Whether the formula bar and Evaluate Formula keep a cell's formula from view (Format Cells > Protection > Hidden
+    /// on a protected sheet).
+    pub fn hides_formula(&self, sheet: u32, row: u32, col: u32) -> bool {
+        let host = &self.session.host;
+        host.sheet(sheet)
+            .is_ok_and(|ws| crate::edit::protection::hides_formula(&host.workbook, ws, row, col))
+    }
+
     /// The defined name a sole selection is exactly (what the Name Box shows instead of its address).
     fn defined_name_of(&self, target: &SelectionTarget, address: &str) -> Option<String> {
         if !target.extra_ranges.is_empty() {
@@ -510,11 +518,12 @@ impl EditorSession {
         let (text, caret, editing) = if self.cell.is_editing() {
             (self.cell.text().to_owned(), self.cell.focus(), true)
         } else {
-            (
-                self.shown_text(target.sheet, target.row, target.col),
-                0,
-                false,
-            )
+            let text = if self.hides_formula(target.sheet, target.row, target.col) {
+                String::new()
+            } else {
+                self.shown_text(target.sheet, target.row, target.col)
+            };
+            (text, 0, false)
         };
         let active = format_address(&CellAddress {
             row: target.row,

@@ -115,6 +115,14 @@ impl Handle {
                 return Ok("{}".into());
             }
             "start" => {
+                let hidden = (x.edit.as_ref())
+                    .is_some_and(|e| e.hides_formula(target.sheet, target.row, target.col));
+                if hidden {
+                    return Err(refuse(
+                        "sheet_protected",
+                        "This cell's formula is hidden. To see it, unprotect the sheet (Review > Unprotect Sheet).",
+                    ));
+                }
                 x.evaluation = nitro_xml_xlsx::editor::evaluation(host, target.sheet, at);
             }
             "step" | "restart" => {}

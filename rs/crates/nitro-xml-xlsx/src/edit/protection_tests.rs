@@ -254,3 +254,29 @@ fn tab_goes_from_input_to_input_on_a_protected_sheet() {
     assert_eq!(at(&s, 0, 2, true), Some((2, 2)));
     assert_eq!(at(&s, 2, 1, true), Some((1, 1)));
 }
+
+#[test]
+fn catches_a_hidden_formula_that_still_shows_on_a_protected_sheet() {
+    // Catches: Format Cells > Protection > Hidden that does nothing once the sheet is protected.
+    let (mut s, sheet) = protected_sheet(json!({}));
+    let bar = |s: &EditorSession, row: u32| {
+        s.formula_bar(&SelectionTarget::cell(sheet, row, 2), false)
+            .text
+    };
+    let unprotect = json!({ "sheet": sheet, "protect": false });
+    s.apply_raw("protectSheet", unprotect.clone()).unwrap();
+    let hide =
+        json!({ "sheet": sheet, "range": "C2:C2", "patch": { "protection": { "hidden": true } } });
+    s.apply_raw("applyStyle", hide).unwrap();
+    assert_eq!(bar(&s, 1), "=B2*2", "only a protected sheet hides it");
+    s.apply_raw("protectSheet", json!({ "sheet": sheet }))
+        .unwrap();
+    assert_eq!(bar(&s, 1), "");
+    assert_eq!(bar(&s, 2), "=B3*2");
+    // The file keeps the setting.
+    let saved = s.save(FIXTURE).unwrap();
+    let again = EditorSession::open(&saved).unwrap();
+    assert_eq!(bar(&again, 1), "");
+    s.apply_raw("protectSheet", unprotect).unwrap();
+    assert_eq!(bar(&s, 1), "=B2*2");
+}

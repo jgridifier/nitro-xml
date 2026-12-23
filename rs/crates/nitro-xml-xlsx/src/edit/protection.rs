@@ -332,6 +332,16 @@ fn all_open(sheet: &ActiveWorksheet, open: &[bool], range: &CellRange) -> bool {
     })
 }
 
+/// Whether the formula of a cell is kept from view: its format says Hidden and its sheet is protected.
+pub fn hides_formula(book: &WorkbookSlice, sheet: &ActiveWorksheet, row: u32, col: u32) -> bool {
+    is_protected(sheet)
+        && get_cell(sheet, row, col)
+            .filter(|cell| cell.formula.is_some())
+            .and_then(|cell| book.styles.get(cell.style_id.unwrap_or(0) as usize))
+            .and_then(|style| style.protection.as_ref())
+            .is_some_and(|p| p.hidden == Some(true))
+}
+
 /// Where Tab goes on a protected sheet: the next unlocked cell in reading order, or with `back` the one before, going
 /// round at the ends as Excel does. `None` on an open sheet, or when no cell that holds or formats anything is unlocked.
 pub fn next_open_cell(

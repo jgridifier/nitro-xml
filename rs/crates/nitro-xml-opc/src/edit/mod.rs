@@ -9,6 +9,8 @@ pub mod commands;
 pub mod error;
 pub mod guid;
 pub mod history;
+#[doc(hidden)]
+pub mod push_sites;
 pub mod replay;
 pub mod script;
 pub mod transaction;

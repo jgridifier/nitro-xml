@@ -7,6 +7,7 @@
 // nothing in the element's default mode changes.
 import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
+import { hostRead } from "../s.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
 import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
@@ -82,7 +83,12 @@ export function mountOffice(o) {
   let reviewCount = 0;
   let reviewDoc = null;
   const tabsSpec = tabsFor(o.format, app.unit, edit);
-  const qat = edit && full ? QAT.map((x, i) => ({ ...x, k: "q:" + i })) : [];
+  // Undo and Redo are split buttons in a spreadsheet and a deck: the arrow lists the steps (undo-list.js). PowerPoint's Redo
+  // has no list on Windows, so only Excel gets one for Redo. The arrow follows its button's enabled state (`c`).
+  const stepLists = edit && full && (o.format === "xlsx" || o.format === "pptx");
+  const qat = (edit && full ? QAT : [])
+    .flatMap((x) => (stepLists && (x.c === "edit.undo" || (x.c === "edit.redo" && o.format === "xlsx")) ? [x, { c: x.c, i: "chevDown", l: x.l + " options", t: `${x.l} list: pick how many steps`, tid: x.c + "-options", uh: x.c === "edit.undo" ? "undo" : "redo" }] : [x]))
+    .map((x, i) => ({ ...x, k: "q:" + i }));
   /** @type {Map<string, any>} control by key */
   const byKey = new Map();
   for (const x of qat) byKey.set(x.k, x);
@@ -137,7 +143,7 @@ export function mountOffice(o) {
   <span class="tile" aria-hidden="true">${app.tile}</span>
   <button type="button" class="ib" data-q="open" aria-label="Open file" title="Open file">${svg("open")}</button>
   <span class="sep" aria-hidden="true"></span>
-  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
+  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib${x.uh ? " uha" : ""}" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}"${x.uh ? ` data-uh="${x.uh}" aria-haspopup="menu" aria-expanded="false"` : ""}>${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
   <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}${seg("view", "View")}</div>
@@ -229,7 +235,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     // Rail with several slides selected: Delete, Duplicate and Hide Slide act on the whole set, as one undo step.
     if (op === "cmd" && rail) {
-      if (arg === "edit.undo" || arg === "edit.redo") rail.clear();
+      if (/^edit\.(undo|redo)(-n:\d+)?$/.test(arg)) rail.clear();
       else {
         const multi = rail.command(arg);
         if (multi) return multi;
@@ -347,6 +353,72 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     );
     return cfLoad.then((c) => c.press(btn, it)).catch(fail);
   };
+  // Undo / Redo lists: a menu of the engine's steps under the arrow, a chunk fetched on the first press.
+  let uhList = null;
+  let uhLoad = null;
+  const uhPress = (btn, it) => {
+    uhLoad ||= import("./undo-list.js").then(
+      (m) =>
+        (uhList = m.attachUndoList({
+          root,
+          el: o.el,
+          run: (id) => act("cmd", id),
+          refocus: () => (o.el._v || o.el).focus({ preventScroll: true }),
+          fail: (e) => o.el._emitError && o.el._emitError(e),
+          sync: () => sync(),
+        })),
+      (e) => ((uhLoad = null), Promise.reject(e)),
+    );
+    return uhLoad.then((l) => l.press(btn, it)).catch(fail);
+  };
+  // How many steps Undo and Redo can take, read from the engine (`host-undo-history`): the chrome's command state does not
+  // know the history, so a button and its arrow stay off until the engine has said there is a step. `null` is unknown
+  // (a new document, or a read that failed): off. Asked on the first sync after the chrome is ready, and again after
+  // every command and every position change the unsaved-changes tracker sees.
+  let stacks = null;
+  let stacksAsking = false;
+  let stacksAgain = false;
+  let stacksFailed = false;
+  const askStacks = () => {
+    if (!stepLists) return;
+    if (stacksAsking) {
+      stacksAgain = true;
+      return;
+    }
+    stacksAsking = true;
+    hostRead(o.el, "host-undo-history", "").then(
+      (r) => {
+        stacksAsking = false;
+        stacksFailed = false;
+        stacks = { undo: r.undo.length, redo: r.redo.length };
+        if (stacksAgain) {
+          stacksAgain = false;
+          askStacks();
+        }
+        sync();
+      },
+      (e) => {
+        stacksAsking = false;
+        stacksAgain = false;
+        // Off rather than a stale count. `stacksFailed` keeps the sync below from asking again in a loop.
+        stacks = null;
+        stacksFailed = true;
+        o.el._emitError(e);
+        sync();
+      },
+    );
+  };
+  // Alt+Down on Undo or Redo (the button or its arrow) opens that list, like Excel's split buttons.
+  root.addEventListener("keydown", (e) => {
+    if (!stepLists || !e.altKey || e.key !== "ArrowDown") return;
+    const t = e.target.closest?.(".qat button[data-k]");
+    const it = t && byKey.get(t.dataset.k);
+    const kind = it && (it.uh || (it.c === "edit.undo" ? "undo" : it.c === "edit.redo" ? "redo" : ""));
+    const arrow = kind && root.querySelector(`.qat [data-uh="${kind}"]`);
+    if (!arrow || arrow.disabled) return;
+    e.preventDefault();
+    void uhPress(arrow, byKey.get(arrow.dataset.k));
+  });
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
   let pzLoad = null;
@@ -597,7 +669,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           cmd.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
-          (it.c === "data.filter-reapply" && !afOn);
+          (it.c === "data.filter-reapply" && !afOn) ||
+          (stepLists && (it.c === "edit.undo" || it.c === "edit.redo") && !(stacks && stacks[it.c === "edit.undo" ? "undo" : "redo"] > 0));
+        // The first sync with the chrome in place asks the engine how deep the history is.
+        if (stepLists && stacks === null && !stacksAsking && !stacksFailed && ready(ch())) askStacks();
         b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.kd) on = spark?.kind === it.kd;
@@ -919,6 +994,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, it.dlg, ch()), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
+      if (it.uh) return void (group(null), uhPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
       if (it.shg && shapes) return void (group(null), shapes.press(t, !!it.chg));
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: null, fail }), fail));
@@ -2005,7 +2081,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dirty = d;
       root.toggleAttribute("data-dirty", d);
       setState(d ? "Unsaved changes" : state === "saved" ? "Saved" : "No changes", d ? "dirty" : "clean");
-    }, null, (e) => o.el._emitError(e));
+    }, (edited) => edited && askStacks(), (e) => o.el._emitError(e));
     // A document opened into this element by any path (loadBuffer, a URL) starts clean: the frame's baseline is the new document's.
     // `rebase`: the element holds a new document, so this frame's baseline is that document's. `force`: the document needs
     // a save before it is clean (a repaired file), so the frame reads unsaved like the element does.
@@ -2029,17 +2105,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     o.el.shellAction = async (op, arg) => {
       const was = order();
       const r = await shell(op, arg);
-      if (op === "cmd" || op.startsWith("formula-")) track.touch();
+      if (op === "cmd" || op.startsWith("formula-")) (track.touch(), askStacks());
       // New, delete, duplicate, move, undo and redo change the slide list the thumbnails were rendered from;
       // in Normal view only a changed slide order (which includes the count) matters, whatever command did it
       // (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || order() !== was)) await refreshThumbs();
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || /^edit\.(undo|redo)(-n:\d+)?$/.test(arg) || order() !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
     };
     o.el.addEventListener("nitro-edit", () => {
       track.touch();
+      askStacks();
       sync();
     });
   }
@@ -2125,6 +2202,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     doc(name, status) {
       $("[data-doc]").textContent = name || app.name;
       if (edit && name) {
+        // A new document: what the last one could undo says nothing about it.
+        stacks = null;
+        stacksFailed = false;
         state = "";
         dirty = false;
         setState("No changes", "clean");

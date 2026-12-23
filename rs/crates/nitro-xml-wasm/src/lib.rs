@@ -53,6 +53,7 @@ mod shell;
 mod spell_ops;
 mod text;
 mod transport;
+mod undo_history;
 mod word_nav;
 mod xlsx;
 mod xlsx_edit;

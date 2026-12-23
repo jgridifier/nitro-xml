@@ -635,7 +635,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                     "ascending": true,
                 }),
                 false,
-                "Sort A to Z",
+                "Sort",
             );
         }
         // The Custom Sort dialog (loader) builds `levels` itself; invoked without it (a host calling the
@@ -651,7 +651,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                     "ascending": true,
                 }),
                 false,
-                "Custom Sort",
+                "Sort",
             );
         }
         "data.sort-desc" => {
@@ -665,7 +665,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                     "ascending": false,
                 }),
                 false,
-                "Sort Z to A",
+                "Sort",
             );
         }
         "cells.insert-shift-down"
@@ -940,7 +940,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             "patch": patch,
         }),
         false,
-        "Format",
+        super::undo_names::style_command_label(id),
     )
 }
 
@@ -1011,10 +1011,10 @@ fn shift_op(id: &str, target: &SelectionTarget) -> MappedCommand {
         )
     };
     let (cmd, label) = match (rows, insert) {
-        (true, true) => ("insertRows", "Insert Sheet Rows"),
-        (true, false) => ("deleteRows", "Delete Sheet Rows"),
-        (false, true) => ("insertColumns", "Insert Sheet Columns"),
-        (false, false) => ("deleteColumns", "Delete Sheet Columns"),
+        (true, true) => ("insertRows", "Insert Rows"),
+        (true, false) => ("deleteRows", "Delete Rows"),
+        (false, true) => ("insertColumns", "Insert Columns"),
+        (false, false) => ("deleteColumns", "Delete Columns"),
     };
     op(
         cmd,

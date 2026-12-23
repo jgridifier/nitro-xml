@@ -204,6 +204,8 @@ export function attach(el) {
       const cell = n && cellEl(n.row, n.col);
       const rect = cell && cell.querySelector(".xg-cm") && rectOf(cell);
       if (!rect || keep.has(`${n.row},${n.col}`)) continue;
+      // The open comments pane shows the conversation: a box over the numbers beside the cell would only repeat it.
+      if (n.threaded && el.closest(".ox")?.querySelector(".cm-pane:not([hidden])")) continue;
       fill(tip, n);
       putBeside(tip, rect);
       break;

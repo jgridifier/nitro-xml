@@ -254,7 +254,11 @@ async function textToColumns(el) {
   other.dataset.testid = "tc-other-char";
   other.setAttribute("aria-label", "Other delimiter");
   other.value = known ? "" : guess;
-  list.append(otherRow, other);
+  // The box stays beside its check mark when the line wraps.
+  const pair = document.createElement("span");
+  pair.style.cssText = "display:inline-flex;align-items:center;gap:6px;white-space:nowrap";
+  pair.append(otherRow, other);
+  list.append(pair);
   q("consecutive").checked = guess === " ";
   q("destination").value = first.destination;
   const fixed = () => q("fixed").checked;

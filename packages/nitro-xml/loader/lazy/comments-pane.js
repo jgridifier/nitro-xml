@@ -60,7 +60,11 @@ export function mountPane({ pane, marks, el, edit, root, slide, src }) {
     pane.hidden = !open;
     root && root.dispatchEvent(new CustomEvent("nitro-comments-pane", { detail: { open } }));
   };
-  pane.querySelector(".cm-x").addEventListener("click", () => show(false));
+  pane.querySelector(".cm-x").addEventListener("click", () => {
+    show(false);
+    // The pressed button is gone with the pane: the keyboard goes back to the document.
+    (el._v || el).focus({ preventScroll: true });
+  });
   pane.addEventListener("keydown", (e) => void undoKey(el, e));
 
   function editor(initial, label, onSubmit, onCancel) {

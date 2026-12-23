@@ -245,6 +245,7 @@ export function mountCommentsPane({ pane, el, edit, root }) {
   pane.querySelector(".cm-x").addEventListener("click", () => {
     pane.hidden = true;
     root && root.dispatchEvent(new CustomEvent("nitro-comments-pane", { detail: { open: false } }));
+    (el._v || el).focus({ preventScroll: true });
   });
 
   function editor(initial, label, onSubmit, onCancel) {

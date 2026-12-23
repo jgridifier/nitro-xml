@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { posix } from 'node:path';
 import { canonicalizeXml } from '../roundtrip/compare.mjs';
+import { withPowerPointNames } from './shape-names.mjs';
 
 const X = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -132,6 +133,18 @@ export async function expectedPptxGeometry(bytes, script) {
         }
         xfrm.appendChild(off); xfrm.appendChild(ext); props.insertBefore(xfrm, props.firstChild);
         zip.file(part, new XMLSerializer().serializeToString(doc));
+    }
+    return zip.generateAsync({ type: 'uint8array' });
+}
+
+// Upstream names every added shape "Rectangle N"; the expected slides of an addShape get PowerPoint's names.
+export async function expectedPptxNames(bytes, script) {
+    const added = flattenOps(script.ops || []).filter(op => op.op === 'addShape');
+    if (!added.length) return bytes;
+    const zip = await JSZip.loadAsync(bytes);
+    const slides = await indexedParts(zip, 'pptx');
+    for (const part of new Set(added.map(op => slides[op.slideIndex]))) {
+        zip.file(part, withPowerPointNames(await zip.file(part).async('string')));
     }
     return zip.generateAsync({ type: 'uint8array' });
 }

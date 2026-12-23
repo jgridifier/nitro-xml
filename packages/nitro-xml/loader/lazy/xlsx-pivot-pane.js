@@ -321,12 +321,26 @@ export function mountPivotPane({ pane, el, root }) {
           more.setAttribute("aria-expanded", "false");
           more.dataset.testid = `pivot-field-more-${i}`;
           more.addEventListener("click", () => toggleMenu(more, () => fieldChoices(i, more), true));
+          let asked = false;
           li.addEventListener("contextmenu", (e) => {
+            asked = true;
             e.preventDefault();
             openMenu(more, fieldChoices(i, more), true);
           });
-          // A right press is for the menu alone: Safari sends a click after it, which would untick the field.
-          li.addEventListener("click", (e) => e.button && (e.preventDefault(), e.stopPropagation()), true);
+          // A right press is for the menu alone: in Safari a label takes the end of it for a click and unticks its field.
+          for (const type of ["pointerdown", "keydown"]) li.addEventListener(type, () => (asked = false), true);
+          for (const type of ["click", "auxclick"]) {
+            li.addEventListener(
+              type,
+              (e) => {
+                if (!asked && !e.button) return;
+                asked = false;
+                e.preventDefault();
+                e.stopPropagation();
+              },
+              true,
+            );
+          }
           c.addEventListener("change", () => {
             if (c.checked) return void drop({ field: i, to: end(homeOf(f)) });
             // Unticked, it leaves the report wherever it stands.

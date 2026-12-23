@@ -336,7 +336,9 @@ const CHECKS = [
 			await page.getByTestId('subtotal-remove').click();
 			await closed(page, 'subtotal');
 			await step('Remove All closes the rows up', waitCell(page, 'A6', 'Screw'));
-			return (await page.getByTestId('outline-row-level-2').count()) ? 'the groups are still there' : null;
+			// The outline is drawn after the frame that shows the cells.
+			await step('the groups are gone', page.getByTestId('outline-row-level-2').waitFor({ state: 'detached', timeout: TIMEOUT }));
+			return null;
 		},
 	},
 	{

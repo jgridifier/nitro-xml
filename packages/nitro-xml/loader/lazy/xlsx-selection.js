@@ -1167,8 +1167,8 @@ export function attach(el) {
     if (!el.document) return;
     if (isEditing()) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
-    // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
-    if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
+    // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement), and so does a slicer's list.
+    if (e.composedPath().some((n) => n === el._ch || (n.classList && (n.classList.contains("nx") || n.classList.contains("xg-sl-list"))) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
     // Ctrl+arrows, Ctrl+Home/End: the viewer moves the selection itself (after this handler), so read it back.
     // A jump may scroll the view (to the first unfrozen cell, or the last used one): repaint once the engine's frame lands.

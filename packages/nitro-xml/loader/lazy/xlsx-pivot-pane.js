@@ -325,6 +325,8 @@ export function mountPivotPane({ pane, el, root }) {
             e.preventDefault();
             openMenu(more, fieldChoices(i, more), true);
           });
+          // A right press is for the menu alone: Safari sends a click after it, which would untick the field.
+          li.addEventListener("click", (e) => e.button && (e.preventDefault(), e.stopPropagation()), true);
           c.addEventListener("change", () => {
             if (c.checked) return void drop({ field: i, to: end(homeOf(f)) });
             // Unticked, it leaves the report wherever it stands.

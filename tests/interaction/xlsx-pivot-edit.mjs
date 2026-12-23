@@ -182,6 +182,9 @@ const CHECKS = [
 			await area(page, 'rows', 'Years (Day),Day');
 			await cells(page, 'the quarters leave', { A4: '2025', A5: 'Nov', A7: '2026', A8: 'Feb', B8: '70', A10: 'Grand Total' });
 			await page.locator('.pv-f', { hasText: /^Day/ }).click({ button: 'right' });
+			await step('the menu opens', page.getByRole('menuitem', { name: 'Ungroup Dates' }).waitFor({ timeout: TIMEOUT }));
+			// Catches: a right press that unticks the field under its menu (Safari sends a click after it).
+			if (!(await page.locator('.pv-f', { hasText: /^Day/ }).locator('input').isChecked())) return 'the right press unticks the field';
 			await page.getByRole('menuitem', { name: 'Ungroup Dates' }).click();
 			await area(page, 'rows', 'Day');
 			await cells(page, 'every date by itself', { A4: '11/3/2025', A8: '7/9/2026', A9: 'Grand Total', B9: '150' });

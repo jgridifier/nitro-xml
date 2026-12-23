@@ -92,9 +92,13 @@ const CHECKS = [
 			// The keyboard: the last button pressed has the focus.
 			await press(page, 'Product', 'Bolt');
 			await buttons(page, 'Product', 'Bolt -Nut');
+			const place = () => inEl(page, 'xlsx', (el, sr) => { const s = sr.querySelector('.xg-slicer[data-slicer="Product"]').style; return `${s.left} ${s.top}`; });
+			const stood = await place();
 			await page.keyboard.press('ArrowDown');
 			await page.keyboard.press('Space');
 			await buttons(page, 'Product', '-Bolt Nut');
+			// Catches: a key pressed in the list that the sheet takes too, so the arrows also push the slicer along.
+			if ((await place()) !== stood) return `the arrows moved the slicer from ${stood} to ${await place()}`;
 			await rows(page, 'Space presses the button under the arrows', '1,3,5');
 			await page.keyboard.press('Alt+c');
 			await rows(page, 'Alt+C clears', '1,2,3,4,5,6');

@@ -39,8 +39,15 @@ const drag = async (page, from, to) => {
 };
 /** A box or a button drawn over a cell of the report, pressed with the mouse. */
 const pressMark = async (page, id) => {
-	const box = await page.getByTestId(id).boundingBox();
-	await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+	// Read in the page: a frame draws the grid anew, and a box asked for by node can be of one that is gone.
+	const at = () => inEl(page, 'xlsx', (el, sr, t) => {
+		const r = sr.querySelector(`[data-testid="${t}"]`)?.getBoundingClientRect();
+		return r && r.width ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null;
+	}, id);
+	let p = null;
+	for (const end = Date.now() + TIMEOUT; !(p = await at()) && Date.now() < end; ) await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+	if (!p) throw new Error(`${id} is not on the sheet`);
+	await page.mouse.click(p.x, p.y);
 };
 /** Insert > PivotTable with the active cell in the list, on a new sheet, whose name comes back. */
 const insert = async (page) => {

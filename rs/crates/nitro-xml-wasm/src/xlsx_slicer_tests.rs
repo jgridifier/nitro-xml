@@ -187,3 +187,25 @@ fn a_viewer_shows_and_uses_slicers_without_an_edit() {
     assert_eq!(list["slicers"][1]["items"][1]["selected"], true, "{list}");
     assert!(v.xlsx.as_ref().unwrap().edit.is_none());
 }
+
+#[test]
+fn the_last_slicer_leaves_the_grid_when_it_is_deleted_and_when_its_insert_is_undone() {
+    // Catches: the only slicer of a workbook staying on the sheet, with nothing behind it, after Delete.
+    let mut h = orders();
+    let drawn = |h: &Handle| {
+        let x = h.xlsx.as_ref().expect("xlsx");
+        let sheet = &x.edit.as_ref().expect("edit").host().sheets[x.active];
+        sheet.drawings.len()
+    };
+    assert_eq!(drawn(&h), 2);
+    edit(&mut h, json!({ "command": "deleteSlicer", "name": "Rep" }));
+    edit(
+        &mut h,
+        json!({ "command": "deleteSlicer", "name": "Region" }),
+    );
+    assert_eq!(drawn(&h), 0);
+    for want in [1, 2, 0, 0] {
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(drawn(&h), want);
+    }
+}

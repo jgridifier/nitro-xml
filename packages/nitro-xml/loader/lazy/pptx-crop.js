@@ -123,6 +123,8 @@ export function toggle(el) {
   let timer = 0;
   let raf = 0;
   let drawn = "";
+  let waiting = null;
+  let calm = 0;
 
   /** Where the picture's box is on the page now: in the layer's pixels, with its turn and its mirroring. */
   const place = () => {
@@ -134,6 +136,9 @@ export function toggle(el) {
     return { x: r.left - o.left + n("left") * k, y: r.top - o.top + n("top") * k, w: n("width") * k, h: n("height") * k, turn: p.style.transform, k };
   };
   let box = place();
+  /** How wide the whole image is, in slide pixels, when `at` shows it cropped by `c`: no crop changes it. */
+  const imageWidth = (at, c) => at.w / at.k / (1 - c[0] - c[2]);
+  let width = imageWidth(box, base);
   const draw = () => {
     const [l, t, r, b] = base;
     // The whole image, at the scale the committed crop gives it.
@@ -207,12 +212,14 @@ export function toggle(el) {
   // The slide moves under the frame when it is scrolled, zoomed or repainted.
   const follow = () => {
     raf = requestAnimationFrame(follow);
-    if (held || sent || timer) return;
+    if (held || sent || timer) return void (calm = 0);
     const now = told(el);
     const next = place();
     if (!now || now.id !== at.id || !next || !image(at.id)) return end(false);
     const key = JSON.stringify([now.crop, next, v.offsetLeft, v.offsetTop, v.offsetWidth, v.offsetHeight]);
-    if (key === drawn) return;
+    // The crop is told before the slide shows it: until then the picture's box and its crop make an image of another size.
+    if (key === drawn) return void (waiting && ++calm > (Math.abs(imageWidth(next, now.crop) - width) < 1 ? 1 : 30) && start(waiting));
+    calm = 0;
     drawn = key;
     [box, base, crop, pan] = [next, now.crop, now.crop, false];
     copy();
@@ -224,33 +231,48 @@ export function toggle(el) {
     e.preventDefault();
     e.stopPropagation();
     if (timer) void commit();
-    if (sent) return;
     const sides = e.target.dataset.sides || "";
-    // The move on the page as a move along the picture's own axes.
-    const m = new DOMMatrix(box.turn || "none").inverse();
-    held = { id: e.pointerId, sides, x: e.clientX, y: e.clientY, m, from: crop };
-    pan = !sides;
+    const press = { id: e.pointerId, sides, x: e.clientX, y: e.clientY, at: null, up: "" };
     win.setPointerCapture(e.pointerId);
     (sides.length === 1 ? e.target : win).focus({ preventScroll: true });
+    // The crop before this one is still on its way: the drag begins once the slide shows it, with the moves made since.
+    if (sent || drawn === "") waiting = press;
+    else start(press);
   });
-  on(win, "pointermove", (e) => {
-    if (!held || e.pointerId !== held.id) return;
+  function start(press) {
+    waiting = null;
+    // The move on the page as a move along the picture's own axes.
+    width = imageWidth(box, base);
+    held = { ...press, m: new DOMMatrix(box.turn || "none").inverse(), from: crop };
+    pan = !press.sides;
+    if (press.at) dragTo(press.at);
+    if (press.up) release(press.up);
+  }
+  function dragTo([cx, cy]) {
     const { m, sides, from } = held;
-    const [px, py] = [e.clientX - held.x, e.clientY - held.y];
+    const [px, py] = [cx - held.x, cy - held.y];
     const [dx, dy] = [m.a * px + m.c * py, m.b * px + m.d * py];
     const [w, h] = [box.w / (1 - base[0] - base[2]), box.h / (1 - base[1] - base[3])];
     crop = dragged(from, sides, dx / w, dy / h);
     draw();
-  });
-  const release = (e) => {
-    if (!held || e.pointerId !== held.id) return;
+  }
+  function release(how) {
     held = null;
-    if (e.type === "pointercancel") crop = base;
+    if (how === "pointercancel") crop = base;
     void commit();
     drawn = "";
-  };
-  on(win, "pointerup", release);
-  on(win, "pointercancel", release);
+  }
+  on(win, "pointermove", (e) => {
+    const at = [e.clientX, e.clientY];
+    if (waiting?.id === e.pointerId && !waiting.up) waiting.at = at;
+    else if (held?.id === e.pointerId) dragTo(at);
+  });
+  for (const type of ["pointerup", "pointercancel"]) {
+    on(win, type, (e) => {
+      if (waiting?.id === e.pointerId) waiting.up = type;
+      else if (held?.id === e.pointerId) release(type);
+    });
+  }
   on(layer, "keydown", (e) => {
     e.stopPropagation();
     const step = { ArrowLeft: [-0.01, 0], ArrowRight: [0.01, 0], ArrowUp: [0, -0.01], ArrowDown: [0, 0.01] }[e.key];

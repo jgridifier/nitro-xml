@@ -396,9 +396,6 @@ pub fn is_slicer(id: u32) -> bool {
 impl XlsxHost {
     /// What the drawings show follows the list: moved, restyled, added and deleted slicers.
     pub fn refresh_slicers(&mut self) {
-        if self.slicers.is_empty() {
-            return;
-        }
         for sheet in &mut self.sheets {
             let mut want: Vec<Slicer> = self
                 .slicers

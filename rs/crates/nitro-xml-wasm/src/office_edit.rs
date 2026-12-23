@@ -3618,6 +3618,36 @@ mod tests {
     }
 
     #[test]
+    fn the_crop_handles_are_told_the_picture_by_its_id_on_the_slide() {
+        // Catches: a picture added in this session that can't be cropped by hand, as the page looks for another id.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        insert_pptx_picture(&mut h);
+        let told = |h: &Handle| -> serde_json::Value {
+            let html = h.pptx.as_ref().expect("pptx").ribbon_html();
+            let at = html.split("data-pcrop=\"").nth(1).expect("crop");
+            let json = at.split('"').next().expect("end").replace("&quot;", "\"");
+            serde_json::from_str(&json).unwrap_or_else(|e| panic!("{json}: {e}"))
+        };
+        let on_slide = |h: &Handle, id: &serde_json::Value| {
+            let slide = h.pptx.as_ref().expect("pptx").pres.slide_if_loaded(0);
+            let own = slide.expect("slide").own_elements();
+            own.into_iter().filter(|e| *id == *e.id).count()
+        };
+        let first = told(&h);
+        assert_eq!(on_slide(&h, &first["id"]), 1, "{first}");
+        h.shell_action(
+            "cmd",
+            r#"picture.crop={"left":25,"top":0,"right":0,"bottom":0}"#,
+        )
+        .expect("crop");
+        let next = told(&h);
+        assert_eq!(next["id"], first["id"]);
+        assert_eq!(next["crop"], serde_json::json!([0.25, 0.0, 0.0, 0.0]));
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(told(&h), first);
+    }
+
+    #[test]
     fn catches_pptx_picture_refusals_changing_the_deck_or_the_undo_stack() {
         // Catches: a non-image, a truncated image or a missing `data` being dropped silently or half-applied, leaving a broken
         // picture in the deck or an extra undo step.

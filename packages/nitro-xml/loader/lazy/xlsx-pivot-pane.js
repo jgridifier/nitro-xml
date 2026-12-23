@@ -163,12 +163,13 @@ export function mountPivotPane({ pane, el, root }) {
     menu = null;
     node.remove();
     opener.setAttribute("aria-expanded", "false");
-    back && opener.focus();
+    // The list may have been drawn anew under the menu: the button of the same field then.
+    back && (opener.isConnected ? opener : pane.querySelector(`[data-testid="${opener.dataset.testid}"]`))?.focus();
   };
   const onAway = (e) => menu && !e.composedPath().includes(menu.node) && !e.composedPath().includes(menu.opener) && closeMenu(false);
   document.addEventListener("pointerdown", onAway, true);
-  function openMenu(opener, items) {
-    if (menu && menu.opener === opener) return closeMenu(true);
+  /** `stays`: a field's menu holds while the report it is about is worked out again; a chip may have moved by then. */
+  function openMenu(opener, items, stays) {
     closeMenu(false);
     const node = mk("div", "pv-menu");
     node.setAttribute("role", "menu");
@@ -207,21 +208,24 @@ export function mountPivotPane({ pane, el, root }) {
     node.style.left = `${Math.max(8, Math.min(r.left - b.left, b.width - node.offsetWidth - 8))}px`;
     node.style.top = `${below + node.offsetHeight > b.height ? Math.max(8, r.top - b.top - node.offsetHeight - 2) : below}px`;
     opener.setAttribute("aria-expanded", "true");
-    menu = { node, opener };
+    menu = { node, opener, stays };
     node.querySelector("button:not(:disabled)")?.focus();
   }
   const end = (area) => ({ area, index: info[area].length });
   const usedIn = (f) => ["filters", "columns", "rows"].find((a) => info[a].includes(f));
-  const filterItems = (f, opener) => fieldMenu(el, { pivot: info.name, sheet, fields: [f], anchor: opener.getBoundingClientRect() }).then(refresh);
+  const filterItems = (f, anchor) => fieldMenu(el, { pivot: info.name, sheet, fields: [f], anchor }).then(refresh);
+  /** A press on the button of an open menu closes it. */
+  const toggleMenu = (opener, items, stays) => (menu && menu.opener === opener ? closeMenu(true) : openMenu(opener, items(), stays));
 
   function fieldChoices(f, opener) {
+    const anchor = opener.getBoundingClientRect();
     return [
       ["Add to Filters", () => drop({ field: f, to: end("filters") })],
       ["Add to Columns", () => drop({ field: f, to: end("columns") })],
       ["Add to Rows", () => drop({ field: f, to: end("rows") })],
       ["Add to Values", () => drop({ field: f, to: end("values") })],
       null,
-      ["Filter and sort...", () => filterItems(f, opener), !usedIn(f)],
+      ["Filter and sort...", () => filterItems(f, anchor), !usedIn(f)],
       ...groupChoices(f),
     ];
   }
@@ -250,7 +254,7 @@ export function mountPivotPane({ pane, el, root }) {
       null,
       ...others,
       null,
-      area === "values" ? ["Value Field Settings...", () => settings(index)] : ["Filter and sort...", () => filterItems(f, opener)],
+      area === "values" ? ["Value Field Settings...", () => settings(index)] : ["Filter and sort...", () => filterItems(f, opener.getBoundingClientRect())],
       ...(area === "values" ? [] : groupChoices(f)),
       ["Remove Field", () => drop({ field: f, from })],
     ];
@@ -277,7 +281,7 @@ export function mountPivotPane({ pane, el, root }) {
     b.setAttribute("aria-expanded", "false");
     const said = area === "values" ? ` (${(FUNCTIONS.find((i) => i[0] === x.function) || ["", x.function])[1]})` : "";
     b.setAttribute("aria-label", `${name}${said}, ${index + 1} of ${info[area].length} in ${AREAS.find((a) => a[0] === area)[1]}`);
-    b.addEventListener("click", () => !dragged && openMenu(b, chipChoices(area, index, b)));
+    b.addEventListener("click", () => !dragged && toggleMenu(b, () => chipChoices(area, index, b)));
     b.addEventListener("keydown", (e) => {
       const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
       if (e.key === "Delete" || e.key === "Backspace") void drop({ field: f, from: { area, index } }, ".pv-find");
@@ -316,10 +320,10 @@ export function mountPivotPane({ pane, el, root }) {
           more.setAttribute("aria-haspopup", "menu");
           more.setAttribute("aria-expanded", "false");
           more.dataset.testid = `pivot-field-more-${i}`;
-          more.addEventListener("click", () => openMenu(more, fieldChoices(i, more)));
+          more.addEventListener("click", () => toggleMenu(more, () => fieldChoices(i, more), true));
           li.addEventListener("contextmenu", (e) => {
             e.preventDefault();
-            openMenu(more, fieldChoices(i, more));
+            openMenu(more, fieldChoices(i, more), true);
           });
           c.addEventListener("change", () => {
             if (c.checked) return void drop({ field: i, to: end(homeOf(f)) });
@@ -453,9 +457,10 @@ export function mountPivotPane({ pane, el, root }) {
     sync(state) {
       const key = state ? JSON.stringify(state) : "";
       if (key === drawnFor) return;
-      if (drawnFor && state && JSON.parse(drawnFor).name !== state.name) info = null;
+      const same = !!drawnFor && !!state && JSON.parse(drawnFor).name === state.name;
+      if (drawnFor && state && !same) info = null;
       drawnFor = key;
-      closeMenu(false);
+      if (!same || !menu?.stays) closeMenu(false);
       if (state) refresh().catch((e) => el._emitError(e));
       else info = null;
     },

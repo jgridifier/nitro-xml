@@ -3573,12 +3573,13 @@ impl PptxState {
         let picture_format = selected_type(&|t| t == "picture");
         let shape_format = selected_type(&|t| !matches!(t, "table" | "picture"));
         // Crop's handles (pptx-crop.js): the one selected picture and its crop, left, top, right and bottom as fractions.
+        // The page finds it on the slide, so by its id there.
         let crop = match (&host_ids[..], host.slide(self.active as u32)) {
-            ([id], Ok(s)) => (s.elements.iter())
+            ([id], Ok(s)) if self.selected_ids.len() == 1 => (s.elements.iter())
                 .find(|e| e.id == *id && e.type_ == "picture")
                 .map(|e| {
                     let told =
-                        serde_json::json!({ "id": e.id, "crop": e.crop.unwrap_or_default() });
+                        serde_json::json!({ "id": self.selected_ids[0], "crop": e.crop.unwrap_or_default() });
                     esc(&told.to_string())
                 })
                 .unwrap_or_default(),

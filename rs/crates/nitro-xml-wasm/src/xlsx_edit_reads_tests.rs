@@ -609,6 +609,23 @@ fn catches_a_command_that_opens_another_sheet_leaving_the_old_selection() {
         r#"{"command":"createPivotTable","sheet":0,"row":2,"col":1}"#,
     );
     assert_eq!(told(&mut h), ("A3".to_owned(), "A3".to_owned()));
+    let sheet = h.xlsx.as_ref().expect("xlsx").active;
+    edit(
+        &mut h,
+        &format!(
+            r#"{{"command":"setPivotTable","sheet":{sheet},"pivot":"PivotTable1","rows":["Region"],"values":["Sales"]}}"#
+        ),
+    );
+    // The rows behind a number go on a new sheet that has no selection of its own.
+    h.shell_action("select", "B5").expect("select");
+    edit(
+        &mut h,
+        &format!(r#"{{"command":"showPivotDetails","sheet":{sheet},"row":4,"col":1}}"#),
+    );
+    assert_eq!(told(&mut h), ("A1".to_owned(), "A1".to_owned()));
+    h.shell_action("cmd", "edit.undo").expect("undo the list");
+    assert_eq!(told(&mut h), ("B5".to_owned(), "B5".to_owned()));
+    h.shell_action("cmd", "edit.undo").expect("undo the fields");
     h.shell_action("cmd", "edit.undo").expect("undo");
     assert_eq!(told(&mut h), ("B3".to_owned(), "B3".to_owned()));
 }

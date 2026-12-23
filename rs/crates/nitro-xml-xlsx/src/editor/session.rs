@@ -6,6 +6,7 @@
 
 use nitro_xml_opc::edit::{
     ChangeKind, CommandRegistry, EditError, EditHistory, EditHost, EditScope, EditSession,
+    HistoryEntry,
 };
 use serde_json::Value;
 use std::sync::Mutex;
@@ -74,6 +75,19 @@ pub enum ChromeEffect {
     Unmapped,
 }
 
+/// What an undo or redo put back, so a viewer re-reads just that (see [`EditorSession::restored_scope`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoredScope {
+    /// A sheet's view or page settings: gridlines, headings, formulas, freeze panes, zoom, page setup.
+    Settings { sheet: u32 },
+    /// A sheet's column widths, row heights, hidden rows and columns and default sizes. Hiding rows can change
+    /// what SUBTOTAL and AGGREGATE return, so formula values may have changed unless `values_unchanged`.
+    Layout { sheet: u32, values_unchanged: bool },
+    /// Cells of one sheet in `ranges`, and the sizes an entry changed; recalculation may have changed
+    /// formula values on any sheet.
+    Cells { sheet: u32, ranges: Vec<String> },
+}
+
 /// Open workbook plus the formula-bar buffer.
 pub struct EditorSession {
     session: EditSession<XlsxHost, EditHistory>,
@@ -99,6 +113,10 @@ pub struct EditorSession {
     /// The last command F4 (Repeat) can run again on a new selection: a format, an insert or delete of
     /// rows or columns, or a Format Painter paste.
     last_repeat: Option<String>,
+    /// What the last undo or redo put back, when the viewer can re-read just that (see [`Self::restored_scope`]).
+    restored: Option<RestoredScope>,
+    /// See [`Self::take_followed`].
+    followed: bool,
 }
 
 /// Command id of Excel's Repeat (F4 outside editing; inside a formula F4 cycles a reference instead).
@@ -123,6 +141,8 @@ fn is_repeatable(id: &str) -> bool {
         "home.align-left",
         "home.align-center",
         "home.align-right",
+        "home.indent-increase",
+        "home.indent-decrease",
         "home.accounting",
         "home.percent",
         "home.comma",
@@ -144,6 +164,7 @@ fn is_repeatable(id: &str) -> bool {
     EXACT.contains(&id)
         || BORDER_COMMANDS.contains(&id)
         || id.starts_with(super::commands::NUMBER_FORMAT_PREFIX)
+        || super::commands::orientation_pick(id).is_some()
         || id.starts_with(super::commands::FORMAT_APPLY_PREFIX)
         || color_pick::split_color_id(id).is_some()
         || super::font_pick::split_font_id(id).is_some()
@@ -193,6 +214,7 @@ impl EditorSession {
         register_shift_cells_commands(&mut registry);
         register_move_cells_commands(&mut registry);
         register_note_commands(&mut registry);
+        crate::edit::register_comment_commands(&mut registry);
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
@@ -203,6 +225,14 @@ impl EditorSession {
         register_link_commands(&mut registry);
         register_table_commands(&mut registry);
         register_error_fix_commands(&mut registry);
+        crate::edit::register_data_tool_commands(&mut registry);
+        crate::edit::register_flash_fill_command(&mut registry);
+        crate::edit::register_subtotal_command(&mut registry);
+        crate::edit::register_outline_commands(&mut registry);
+        crate::edit::register_protection_commands(&mut registry);
+        crate::edit::register_sparkline_commands(&mut registry);
+        crate::edit::register_pivot_commands(&mut registry);
+        crate::edit::register_slicer_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -215,6 +245,8 @@ impl EditorSession {
             format_clip: None,
             last_paint: None,
             last_repeat: None,
+            restored: None,
+            followed: false,
         }
     }
 
@@ -278,6 +310,61 @@ impl EditorSession {
             .expect("calculator lock")
             .now(&mut self.session.host, false);
         self.session.host.refresh_charts();
+    }
+
+    /// Goal Seek (What-If Analysis): the value the cell `input` needs for the formula in `goal` to give `target`.
+    /// Nothing is written; the caller enters the answer if the person keeps it.
+    pub fn goal_seek(
+        &mut self,
+        sheet: u32,
+        goal: CellAddress,
+        target: f64,
+        input: CellAddress,
+    ) -> Result<crate::formula::goal_seek::Found, EditError> {
+        let refuse = |code: &'static str, message: &str| Err(EditError::refused(code, message));
+        let ws = self
+            .session
+            .host
+            .sheet(sheet)
+            .map_err(|message| EditError::Other { message })?;
+        let cell = |at: CellAddress| ws.find_cell_pos(at.row, at.col).map(|i| &ws.cells[i]);
+        if cell(goal).is_none_or(|c| c.formula.is_none()) {
+            return refuse("goal_seek_formula", "Cell must contain a formula.");
+        }
+        if cell(input).is_some_and(|c| {
+            c.formula.is_some()
+                || !matches!(
+                    c.value,
+                    crate::model::DumpCellValue::Null
+                        | crate::model::DumpCellValue::Number(_)
+                        | crate::model::DumpCellValue::NumberRaw(_)
+                )
+        }) {
+            return refuse("goal_seek_input", "Cell must contain a value.");
+        }
+        crate::edit::cells::refuse_in_pivot(&self.session.host, sheet, input.row, input.col)?;
+        crate::edit::protection::refuse_locked_cell(
+            &self.session.host,
+            sheet,
+            input.row,
+            input.col,
+        )?;
+        self.flush_deferred();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
+        });
+        let calc = calc.get_mut().expect("calculator lock");
+        calc.finish_warm(&self.session.host);
+        self.session.host.finish_stale_table();
+        if !calc.values_current() {
+            calc.now(&mut self.session.host, false);
+        }
+        calc.goal_seek(sheet, goal, target, input).ok_or_else(|| {
+            EditError::refused(
+                "goal_seek_value",
+                "The formula gives an error or text, not a number, so there is nothing to seek from.",
+            )
+        })
     }
 
     /// Finish the engine build now, and calculate the edits taken during it. For what restores
@@ -382,6 +469,27 @@ impl EditorSession {
         cell_input_text(&self.session.host.workbook, ws, row, col)
     }
 
+    /// A cell's text for a person: as [`Self::input_text`], with a table's formulas in Excel's short form (`[@Price]`).
+    /// Typed back, it is the same formula.
+    pub fn shown_text(&self, sheet: u32, row: u32, col: u32) -> String {
+        let text = self.input_text(sheet, row, col);
+        let Some(formula) = text.strip_prefix('=').filter(|f| f.contains('[')) else {
+            return text;
+        };
+        let home = (self.session.host.sheet(sheet).ok())
+            .and_then(|ws| crate::table::table_at(ws, row, col))
+            .map(|t| t.display_name.as_str());
+        crate::edit::table_refs::shown(formula, home).map_or(text.clone(), |f| format!("={f}"))
+    }
+
+    /// Whether the formula bar and Evaluate Formula keep a cell's formula from view (Format Cells > Protection > Hidden
+    /// on a protected sheet).
+    pub fn hides_formula(&self, sheet: u32, row: u32, col: u32) -> bool {
+        let host = &self.session.host;
+        host.sheet(sheet)
+            .is_ok_and(|ws| crate::edit::protection::hides_formula(&host.workbook, ws, row, col))
+    }
+
     /// The defined name a sole selection is exactly (what the Name Box shows instead of its address).
     fn defined_name_of(&self, target: &SelectionTarget, address: &str) -> Option<String> {
         if !target.extra_ranges.is_empty() {
@@ -410,11 +518,12 @@ impl EditorSession {
         let (text, caret, editing) = if self.cell.is_editing() {
             (self.cell.text().to_owned(), self.cell.focus(), true)
         } else {
-            (
-                self.input_text(target.sheet, target.row, target.col),
-                0,
-                false,
-            )
+            let text = if self.hides_formula(target.sheet, target.row, target.col) {
+                String::new()
+            } else {
+                self.shown_text(target.sheet, target.row, target.col)
+            };
+            (text, 0, false)
         };
         let active = format_address(&CellAddress {
             row: target.row,
@@ -523,6 +632,12 @@ impl EditorSession {
         match map_chrome_command(id, target, &self.session.host) {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
+                let restored = self
+                    .session
+                    .history
+                    .done()
+                    .last()
+                    .and_then(restored_scope_of);
                 let step = self
                     .session
                     .history
@@ -538,12 +653,27 @@ impl EditorSession {
                         StepMode::Undo,
                     );
                 }
-                self.session.host.restale_after_restore();
                 self.cell.cancel();
-                self.session.host.refresh_charts();
-                Ok(ChromeEffect::Applied { structure: true })
+                let structure = restored.is_none();
+                if !matches!(
+                    restored,
+                    Some(RestoredScope::Settings { .. } | RestoredScope::Layout { .. })
+                ) {
+                    // Gridlines, headings, freeze panes, zoom, page setup or sizes change no cell, chart or
+                    // formula; anything else may have.
+                    self.session.host.restale_after_restore();
+                    self.session.host.refresh_charts();
+                }
+                self.restored = restored;
+                Ok(ChromeEffect::Applied { structure })
             }
             MappedCommand::Redo => {
+                let restored = self
+                    .session
+                    .history
+                    .undone()
+                    .last()
+                    .and_then(restored_scope_of);
                 let step = self
                     .session
                     .history
@@ -559,10 +689,19 @@ impl EditorSession {
                         StepMode::Redo,
                     );
                 }
-                self.session.host.restale_after_restore();
                 self.cell.cancel();
-                self.session.host.refresh_charts();
-                Ok(ChromeEffect::Applied { structure: true })
+                let structure = restored.is_none();
+                if !matches!(
+                    restored,
+                    Some(RestoredScope::Settings { .. } | RestoredScope::Layout { .. })
+                ) {
+                    // Gridlines, headings, freeze panes, zoom, page setup or sizes change no cell, chart or
+                    // formula; anything else may have.
+                    self.session.host.restale_after_restore();
+                    self.session.host.refresh_charts();
+                }
+                self.restored = restored;
+                Ok(ChromeEffect::Applied { structure })
             }
             MappedCommand::Refused(e) => Err(e),
             MappedCommand::Unmapped => Ok(ChromeEffect::Unmapped),
@@ -618,6 +757,13 @@ impl EditorSession {
         self.apply_op("paintFormat", args, "Format Painter", false)?;
         self.last_paint = Some(extent);
         Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// What the last `edit.undo` or `edit.redo` put back, when it was only a sheet's settings, its sizes or some
+    /// of its cells; `None` when the viewer must re-read the workbook (the command then reports `structure`).
+    /// The viewer re-reads just that instead of copying the grid.
+    pub fn restored_scope(&self) -> Option<&RestoredScope> {
+        self.restored.as_ref()
     }
 
     /// The cells the last Format Painter paint wrote.
@@ -808,6 +954,8 @@ impl EditorSession {
                 | "deleteRows"
                 | "insertColumns"
                 | "deleteColumns"
+                | "insertCells"
+                | "deleteCells"
                 | "mergeCells"
                 | "unmerge"
                 | "moveCells"
@@ -830,6 +978,12 @@ impl EditorSession {
             target.row,
             target.col,
         )?;
+        crate::edit::protection::refuse_locked_cell(
+            &self.session.host,
+            target.sheet,
+            target.row,
+            target.col,
+        )?;
         if self.cell.is_editing()
             && (self.cell.sheet() != target.sheet
                 || self.cell.row() != target.row
@@ -843,11 +997,67 @@ impl EditorSession {
         let edit_mode = seed.is_none();
         let text = match seed {
             Some(s) => s,
-            None => self.input_text(target.sheet, target.row, target.col),
+            None => self.shown_text(target.sheet, target.row, target.col),
         };
         self.cell
             .begin(target.sheet, target.row, target.col, text, edit_mode);
         Ok(())
+    }
+
+    /// AutoComplete (Excel's "Enable AutoComplete for cell values"): after a key was typed, offer the one text entry of
+    /// the cells right above and below, down to the first blank, that starts with what is typed.
+    pub fn complete_entry(&mut self) {
+        /// Cells read above, and below: a column of any length must not slow a key down.
+        const REACH: u32 = 5_000;
+        let Some(typed) = self.cell.completable() else {
+            return;
+        };
+        let (row, col) = (self.cell.row(), self.cell.col());
+        let Ok(sheet) = self.session.host.sheet(self.cell.sheet()) else {
+            return;
+        };
+        let typed: Vec<char> = typed.chars().collect();
+        let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+        let starts = |entry: &str| {
+            let mut chars = entry.chars();
+            typed
+                .iter()
+                .all(|t| chars.next().is_some_and(|c| same(c, *t)))
+                && chars.next().is_some()
+        };
+        let mut found: Option<&str> = None;
+        let up = (row.saturating_sub(REACH)..row).rev();
+        let down = row + 1..=row.saturating_add(REACH);
+        for side in [
+            &mut up.into_iter() as &mut dyn Iterator<Item = u32>,
+            &mut down.into_iter(),
+        ] {
+            for at in side {
+                let Some(cell) = crate::edit::cells::get_cell(sheet, at, col) else {
+                    break;
+                };
+                let entry = match &cell.value {
+                    crate::model::DumpCellValue::String(s) if cell.formula.is_none() => &**s,
+                    crate::model::DumpCellValue::Null if cell.formula.is_none() => break,
+                    _ => continue,
+                };
+                if entry.is_empty() {
+                    break;
+                }
+                if entry.contains('\n') || !starts(entry) {
+                    continue;
+                }
+                match found {
+                    None => found = Some(entry),
+                    Some(other) if other.to_lowercase() == entry.to_lowercase() => {}
+                    // Two different entries start this way: nothing is offered until one is left.
+                    Some(_) => return,
+                }
+            }
+        }
+        if let Some(entry) = found.map(str::to_owned) {
+            self.cell.complete(&entry);
+        }
     }
 
     /// AutoSum on one cell: Excel does not write the total, it enters the formula for editing with the
@@ -1165,6 +1375,34 @@ impl EditorSession {
             painter::op_scope(&args)?
         } else if id == "pasteCells" {
             crate::edit::paste_cells::op_scope(&self.session.host, &args)?
+        } else if let Some(scopes) = (id == "fillRange")
+            .then(|| crate::edit::fill::fill_scopes(&self.session.host, &args))
+            .flatten()
+        {
+            (ChangeKind::Cells, scopes)
+        } else if id == "sortRange" {
+            crate::edit::sort::op_scope(&self.session.host, &args)?
+        } else if matches!(id, "removeDuplicates" | "textToColumns" | "createDataTable") {
+            crate::edit::data_tools::op_scope(&self.session.host, id, &args)?
+        } else if matches!(
+            id,
+            "setPivotTable" | "refreshPivotTables" | "removePivotTable"
+        ) {
+            crate::edit::pivots::op_scope(&self.session.host, id, &args)?
+        } else if let Some(scopes) =
+            crate::edit::pivot_slicers::op_scope(&self.session.host, id, &args)?
+        {
+            scopes
+        } else if crate::edit::comments::COMMANDS.contains(&id) {
+            crate::edit::comments::op_scope(&self.session.host, id, &args)?
+        } else if id == "flashFill" {
+            crate::edit::flash_fill::op_scope(&self.session.host, &args)?
+        } else if id == "setCellBlock"
+            && crate::edit::cells::clears_data_table(&self.session.host, &args)
+        {
+            // Clearing a data table's results deletes the table, which the cells alone don't bring back.
+            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            (ChangeKind::Structure, vec![EditScope::Sheet { sheet }])
         } else if id == "fillSeries" {
             // A stop value on one seed decides how far the series runs: the host's values say, so plan it now.
             let area = crate::edit::series_area(&self.session.host, &args)?;
@@ -1181,9 +1419,29 @@ impl EditorSession {
                     ranges: vec![format_range(&area)],
                 }],
             )
+        } else if id == "addTableRow" {
+            let num = |key: &str| args.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
+            crate::edit::table_design::add_row_scopes(
+                &self.session.host,
+                num("sheet"),
+                num("row"),
+                num("col"),
+            )?
+        } else if id == "setSlicerItems" {
+            let scopes = crate::edit::slicers::press_scope(&self.session.host, &args);
+            (ChangeKind::Structure, scopes)
+        } else if self.filters_a_table(id, &args) {
+            // A table keeps its own filter: the sheet's snapshot carries the tables.
+            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            (ChangeKind::Structure, vec![EditScope::Sheet { sheet }])
         } else {
             op_meta(id, &args, structure)
         };
+        crate::edit::protection::check(&self.session.host, id, &args, &scopes)?;
+        // Adding or deleting a chart or a slicer changes no value, unless a PivotTable is worked out again with it.
+        let keeps_values = changes_no_values(id, &args)
+            && (!matches!(id, "insertSlicer" | "deleteSlicer" | "deleteChart")
+                || !scopes.iter().any(|s| matches!(s, EditScope::Cells { .. })));
         // Excel sizes columns and rows after a typed value or a format change; the sizes join the edit's snapshot.
         let sizing = autosize::plan(id, &args)?;
         let wrap_cell = if wrap_newlines {
@@ -1205,22 +1463,52 @@ impl EditorSession {
                 }
             }
         }
+        // A view or page setup setting changes nothing a formula or a chart reads: no calculation
+        // engine is built, finished or run for it.
+        if matches!(id, "setSheetView" | "setPageLayout" | "protectSheet")
+            && sizing.is_none()
+            && wrap_cell.is_none()
+        {
+            let registry = &self.registry;
+            self.session.run(label, kind, scopes, |host| {
+                registry.run(id, host.as_any(), &args).map(|_| ())
+            })?;
+            // Its undo and redo skip recalculation too.
+            self.session.history.mark_last_values_unchanged();
+            return Ok(());
+        }
         // No engine at open: allocate only when a command first needs calculation.
         let existed = self.calculator.is_some();
         let calc = self.calculator.get_or_insert_with(|| {
             Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
         });
+        // Rows hidden or shown, by hand or by a filter: no cell changes.
+        let hides_rows = matches!(
+            id,
+            "setHidden"
+                | "setOutline"
+                | "toggleAutoFilter"
+                | "applyColumnFilter"
+                | "clearAutoFilter"
+                | "filterByCellValue"
+                | "applyTableFilter"
+        ) || id == "setSlicerItems" && kind == ChangeKind::Structure;
         // Commands that rewrite formulas other than cell by cell (a cell shift, a sort, a sheet
         // rename) leave the stale-mark table describing formulas that are gone.
         let rewrites_formulas = !matches!(
             kind,
             ChangeKind::Cells | ChangeKind::Format | ChangeKind::Meta
-        );
+        ) && !keeps_values
+            && !hides_rows;
         // An engine the idle ticks are still building is not waited for: the edit lands in the
         // host (and paints) now, and what depends on it is calculated when the build is done.
         let defer = self.driven
             && existed
             && !rewrites_formulas
+            // Hidden rows (by hand or by a filter) are read by the build as a set it copied already.
+            && !hides_rows
+            // A sort moves cells the build may already have copied.
+            && !matches!(id, "sortRange" | "removeDuplicates")
             && calc.get_mut().expect("calculator lock").is_warming();
         // Cells are only ever appended while a build is under way; a removal would shift the ones
         // the build has yet to copy, so an edit that removes cells is calculated in full instead.
@@ -1241,6 +1529,7 @@ impl EditorSession {
             self.session.host.finish_stale_table();
             Vec::new()
         };
+        let current_before = !defer && calc.get_mut().expect("calculator lock").results_current();
         let registry = &self.registry;
         let ran = self.session.run(label, kind, scopes, |host| {
             registry.run(id, host.as_any(), &args)?;
@@ -1264,6 +1553,12 @@ impl EditorSession {
             self.session.host.reset_stale_table();
         }
         ran?;
+        if current_before {
+            self.session.history.mark_last_calculated_before();
+        }
+        if keeps_values {
+            self.session.history.mark_last_values_unchanged();
+        }
         if let Some(step) = self.session.history.done().last() {
             let step = crate::edit::editor_step_from_history(step);
             let calc = calc.get_mut().expect("calculator lock");
@@ -1289,11 +1584,294 @@ impl EditorSession {
                     self.session.host.settle_deferred_stale(&[]);
                 }
                 calc.after_step(&mut self.session.host, &step, StepMode::Apply);
+                self.widen_for_result(sizing.as_ref())?;
             }
         }
         // Chart caches follow the cells, including values the calculator just recomputed.
         self.session.host.refresh_charts();
+        self.tables_follow(id, &args)
+    }
+}
+
+impl EditorSession {
+    /// What an entry means for the tables of its sheet, as in Excel: a changed header cell renames the column (in the
+    /// entry's own undo step); an entry right under or beside a table joins it, and a formula alone in a table column
+    /// fills the column (each its own undo step, so one Undo keeps the entry and takes only that back).
+    fn tables_follow(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
+        use crate::edit::table_live;
+        let Some(sheet) = args
+            .get("sheet")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32)
+            .filter(|n| {
+                self.session
+                    .host
+                    .sheet(*n)
+                    // As in Excel, a table on a protected sheet does not follow what is typed.
+                    .is_ok_and(|s| {
+                        !crate::edit::protection::is_protected(s)
+                            && crate::table::live_tables(s).next().is_some()
+                    })
+            })
+        else {
+            return Ok(());
+        };
+        let ranges: Vec<CellRange> = match self.session.history.done().last() {
+            Some(step) if step.change.kind == ChangeKind::Cells => step
+                .change
+                .ranges
+                .iter()
+                .filter_map(|r| crate::edit::host::parse_edit_scope_range(r))
+                .collect(),
+            _ => return Ok(()),
+        };
+        let on_header = |t: &crate::table::Table| {
+            t.header_row
+                && ranges.iter().any(|r| {
+                    (r.start.row..=r.end.row).contains(&t.range.start.row)
+                        && r.start.col <= t.range.end.col
+                        && r.end.col >= t.range.start.col
+                })
+        };
+        let header = self
+            .session
+            .host
+            .sheet(sheet)
+            .is_ok_and(|s| crate::table::live_tables(s).any(on_header));
+        if let Some(plan) = header
+            .then(|| table_live::plan_headers(&self.session.host, sheet))
+            .flatten()
+        {
+            self.rename_headers(plan)?;
+        }
+        let typed = args.get("typed").and_then(Value::as_bool) == Some(true);
+        let entered = match id {
+            "setCellInput" => typed,
+            "setCellBlock" | "pasteCells" => true,
+            _ => false,
+        };
+        let [entry] = ranges.as_slice() else {
+            return Ok(());
+        };
+        if !entered {
+            return Ok(());
+        }
+        if let Some(growth) = table_live::growth_for(&self.session.host, sheet, entry) {
+            self.run_after_entry("growTable", growth.scopes(), |host| {
+                table_live::grow(host, &growth)
+            })?;
+        }
+        let (row, col) = (entry.start.row, entry.start.col);
+        if typed && entry.start == entry.end {
+            if let Some(area) = table_live::column_fill_at(&self.session.host, sheet, row, col) {
+                let scopes = vec![EditScope::Cells {
+                    sheet,
+                    ranges: vec![format_range(&area)],
+                }];
+                self.run_after_entry("fillTableColumn", scopes, |host| {
+                    table_live::fill_column(host, sheet, &area, row)
+                })?;
+            }
+        }
         Ok(())
+    }
+
+    /// Rename table columns after their header cells, inside the undo step of the entry that changed them.
+    fn rename_headers(
+        &mut self,
+        plan: crate::edit::table_live::HeaderSync,
+    ) -> Result<(), EditError> {
+        self.flush_deferred();
+        let scopes = plan.scopes();
+        let host = &mut self.session.host;
+        let before = host.capture(&scopes)?;
+        plan.apply(host)?;
+        host.settle();
+        host.reset_stale_table();
+        let after = host.capture(&scopes)?;
+        self.session
+            .history
+            .extend_last_change(HistoryEntry { before, after }, &scopes);
+        self.calculate_last(false);
+        self.followed = true;
+        Ok(())
+    }
+
+    /// Run an edit an entry brought about as its own undo step.
+    fn run_after_entry(
+        &mut self,
+        label: &str,
+        scopes: Vec<EditScope>,
+        mut edit: impl FnMut(&mut XlsxHost) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        self.flush_deferred();
+        let current = self
+            .calculator
+            .as_mut()
+            .is_some_and(|c| c.get_mut().expect("calculator lock").results_current());
+        self.session
+            .run(label, ChangeKind::Cells, scopes, |host| edit(host))?;
+        self.calculate_last(current);
+        self.followed = true;
+        Ok(())
+    }
+
+    /// Recalculate for the newest history step.
+    fn calculate_last(&mut self, current_before: bool) {
+        if current_before {
+            self.session.history.mark_last_calculated_before();
+        }
+        let step = self
+            .session
+            .history
+            .done()
+            .last()
+            .map(crate::edit::editor_step_from_history);
+        if let (Some(calc), Some(step)) = (&mut self.calculator, step) {
+            calc.get_mut().expect("calculator lock").after_step(
+                &mut self.session.host,
+                &step,
+                StepMode::Apply,
+            );
+        }
+        self.session.host.refresh_charts();
+    }
+
+    /// Whether a filter command acts on the table under the cell it names, rather than on the sheet's filter.
+    fn filters_a_table(&self, id: &str, args: &Value) -> bool {
+        let num = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        matches!(
+            id,
+            "toggleAutoFilter" | "filterByCellValue" | "clearAutoFilter" | "reapplyAutoFilter"
+        ) && num("sheet")
+            .and_then(|n| self.session.host.sheet(n).ok())
+            .zip(num("row").zip(num("col")))
+            .is_some_and(|(s, (row, col))| crate::table::table_at(s, row, col).is_some())
+    }
+
+    /// Whether an entry since the last call changed more than its own cells (a table grew, a column was filled or
+    /// renamed): a viewer holding copies of the cells reads them all again.
+    pub fn take_followed(&mut self) -> bool {
+        std::mem::take(&mut self.followed)
+    }
+
+    /// Widens the column of a formula just typed whose result does not fit, inside the entry's own undo step.
+    fn widen_for_result(&mut self, sizing: Option<&autosize::AutoSize>) -> Result<(), EditError> {
+        let host = &mut self.session.host;
+        let Some(plan) = sizing.and_then(|p| autosize::result_plan(host, p)) else {
+            return Ok(());
+        };
+        let scopes = [EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![autosize::SIZES_PART.to_owned()],
+        }];
+        let before = host.capture(&scopes)?;
+        if autosize::apply(host, &plan)? {
+            let after = host.capture(&scopes)?;
+            self.session
+                .history
+                .extend_last(HistoryEntry { before, after });
+        }
+        Ok(())
+    }
+}
+
+/// What `step` can have changed, when the viewer can re-read just that: a sheet's view or page settings, its
+/// column and row records, or cells of one sheet (with the sizes an entry may have changed).
+fn restored_scope_of(step: &nitro_xml_opc::edit::HistoryStep) -> Option<RestoredScope> {
+    use crate::edit::autosize::{ROW_PART_PREFIX, SIZES_PART};
+    use crate::edit::host::{LAYOUT_PART, SETTINGS_PART};
+    let change = &step.change;
+    let sheet = change.sheet?;
+    let only = |name: &str| !change.parts.is_empty() && change.parts.iter().all(|p| p == name);
+    if change.ranges.is_empty() && change.values_unchanged && only(SETTINGS_PART) {
+        return Some(RestoredScope::Settings { sheet });
+    }
+    if change.ranges.is_empty() && only(LAYOUT_PART) {
+        return Some(RestoredScope::Layout {
+            sheet,
+            values_unchanged: change.values_unchanged,
+        });
+    }
+    let sizes_only = change
+        .parts
+        .iter()
+        .all(|p| p == SIZES_PART || p.starts_with(ROW_PART_PREFIX));
+    if !step.structural
+        && !change.ranges.is_empty()
+        && sizes_only
+        && matches!(change.kind, ChangeKind::Cells | ChangeKind::Format)
+    {
+        return Some(RestoredScope::Cells {
+            sheet,
+            ranges: change.ranges.clone(),
+        });
+    }
+    None
+}
+
+/// Commands that change no cell value and nothing a formula reads: formats, borders, sizes, the view, page
+/// setup, notes, validation, conditional formats and charts. Their steps skip recalculation when applied,
+/// undone or redone (Excel does not recalculate for them either). `formatCells` merges, and a merge clears
+/// cells, so it counts only without `merge`.
+fn changes_no_values(id: &str, args: &Value) -> bool {
+    match id {
+        "formatCells" => args.get("merge").is_none_or(Value::is_null),
+        // SUBTOTAL and AGGREGATE skip hidden rows, never hidden columns.
+        "setHidden" => args.get("axis").and_then(Value::as_str) == Some("col"),
+        "setOutline" => {
+            args.get("axis").and_then(Value::as_str) == Some("col")
+                || args.get("action").and_then(Value::as_str) == Some("group")
+        }
+        "applyStyle"
+        | "applyCellStyle"
+        | "applyBorders"
+        | "paintFormat"
+        | "setColumnWidth"
+        | "setRowHeight"
+        | "autoFitRowHeight"
+        | "setDefaultColumnWidth"
+        | "setSheetView"
+        | "setPageLayout"
+        | "protectSheet"
+        | "insertSparklines"
+        | "setSparklines"
+        | "clearSparklines"
+        | "setTabColor"
+        | "setDataValidation"
+        | "clearDataValidation"
+        | "setNote"
+        | "addComment"
+        | "replyToComment"
+        | "editComment"
+        | "resolveComment"
+        | "deleteComment"
+        | "deleteNote"
+        | "showNote"
+        | "showAllNotes"
+        | "updateCfRule"
+        | "deleteCfRule"
+        | "moveCfRule"
+        | "setCfRuleRange"
+        | "applyCfChanges"
+        | "addConditionalFormat"
+        | "clearConditionalFormats"
+        | "insertChart"
+        | "setChartBox"
+        | "nudgeChart"
+        | "deleteChart"
+        | "setChartType"
+        | "setChartLook"
+        | "setChartRange"
+        | "setChartTitle"
+        | "insertSlicer"
+        | "setSlicer"
+        | "deleteSlicer" => true,
+        _ => false,
     }
 }
 
@@ -1363,17 +1941,59 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
         id,
         "insertChart"
             | "setChartBox"
+            | "nudgeChart"
             | "deleteChart"
             | "setChartType"
+            | "setChartLook"
             | "setChartRange"
             | "setChartTitle"
+            | "insertSlicer"
+            | "setSlicer"
+            | "deleteSlicer"
     ) {
+        let of_file = args
+            .get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| u32::try_from(id).ok())
+            .is_some_and(crate::edit::file_charts::is_file_chart);
         return (
             ChangeKind::Other,
             vec![EditScope::Parts {
                 sheet,
-                parts: vec![crate::edit::host::CHARTS_SCOPE.to_owned()],
+                parts: vec![if of_file {
+                    crate::edit::host::FILE_CHARTS_SCOPE.to_owned()
+                } else {
+                    crate::edit::host::CHARTS_SCOPE.to_owned()
+                }],
             }],
+        );
+    }
+    // Inserted or deleted lines: the snapshot is the workbook, and the shift tells the recalculation where to look.
+    if let (
+        "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns",
+        Some(at),
+        Some(count),
+    ) = (
+        id,
+        args.get("at").and_then(Value::as_u64),
+        args.get("count").and_then(Value::as_u64),
+    ) {
+        let count = i32::try_from(count).unwrap_or(i32::MAX);
+        return (
+            ChangeKind::Sheets,
+            vec![
+                EditScope::Workbook,
+                EditScope::Shift {
+                    sheet,
+                    axis: if id.ends_with("Rows") { "row" } else { "col" }.to_owned(),
+                    at: at as u32,
+                    count: if id.starts_with("insert") {
+                        count
+                    } else {
+                        -count
+                    },
+                },
+            ],
         );
     }
     if structure
@@ -1386,20 +2006,36 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 | "duplicateSheet"
                 | "setSheetState"
                 | "setTabColor"
+                // Rows inserted or deleted at many places: references move all over the workbook.
+                | "subtotal"
+                // A report on a sheet of its own.
+                | "createPivotTable"
+                | "showPivotDetails"
         )
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
-    // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
+    if id == "setTableOptions" {
+        return crate::edit::table_design::scopes(args, sheet);
+    }
+    // Column/row size edits change one sheet's column and row records only: the snapshot is those records
+    // (a whole-workbook copy took most of a second on 100,000 formulas).
     if matches!(
         id,
         "setColumnWidth"
             | "setRowHeight"
             | "autoFitRowHeight"
             | "setHidden"
+            | "setOutline"
             | "setDefaultColumnWidth"
     ) {
-        return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+        return (
+            ChangeKind::Structure,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::LAYOUT_PART.to_owned()],
+            }],
+        );
     }
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.
     if matches!(
@@ -1414,11 +2050,24 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
+    // A table's own filter lives in the table, and hides rows.
+    if id == "applyTableFilter" {
+        return (
+            ChangeKind::Structure,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![
+                    crate::edit::host::TABLE_FILTER_PART.to_owned(),
+                    crate::edit::host::LAYOUT_PART.to_owned(),
+                ],
+            }],
+        );
+    }
     // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet. A table's own filter, sort and
     // style live in the table (carried by the sheet snapshot) as well as in the rows it hides.
     if matches!(
         id,
-        "sortRange" | "reapplyAutoFilter" | "applyTableFilter" | "sortTable" | "setTableStyle"
+        "sortRange" | "reapplyAutoFilter" | "sortTable" | "setTableStyle"
     ) {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
@@ -1429,6 +2078,15 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             vec![EditScope::Parts {
                 sheet,
                 parts: vec![crate::edit::host::DV_PART.to_owned()],
+            }],
+        );
+    }
+    if matches!(id, "insertSparklines" | "setSparklines" | "clearSparklines") {
+        return (
+            ChangeKind::Format,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::SPARK_PART.to_owned()],
             }],
         );
     }
@@ -1472,11 +2130,20 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             }],
         );
     }
+    // A view setting (gridlines, headings, formulas, zoom, freeze panes) or a page setup setting
+    // (Page Layout tab) changes one sheet's settings: the undo snapshot is those settings, not the
+    // workbook (a whole-workbook copy took seconds per click on a large file).
+    if matches!(id, "setSheetView" | "setPageLayout" | "protectSheet") {
+        return (
+            ChangeKind::Meta,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::SETTINGS_PART.to_owned()],
+            }],
+        );
+    }
     // Defining a name changes the workbook part and what the calculator resolves: the whole-workbook snapshot.
-    if matches!(
-        id,
-        "setSheetView" | "defineName" | "setPageLayout" | "setPrintArea" | "setPrintTitles"
-    ) {
+    if matches!(id, "defineName" | "setPrintArea" | "setPrintTitles") {
         return (ChangeKind::Meta, vec![EditScope::Workbook]);
     }
     if id == "fillRange" {
@@ -1545,17 +2212,20 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 .unwrap_or(0);
             if h == 0 || w == 0 {
                 Vec::new()
-            } else if h * w > 4_096 {
-                // Too many cells for per-cell absences: fall back to the whole-workbook snapshot.
-                return (kind, vec![EditScope::Workbook]);
             } else {
                 let (r0, c0) = (num("row") as u32, num("col") as u32);
-                let a = CellAddress { row: r0, col: c0 };
-                let b = CellAddress {
-                    row: r0 + h as u32 - 1,
-                    col: c0 + w as u32 - 1,
+                let block = crate::model::CellRange {
+                    start: CellAddress { row: r0, col: c0 },
+                    end: CellAddress {
+                        row: r0.saturating_add(h as u32 - 1),
+                        col: c0.saturating_add(w as u32 - 1),
+                    },
                 };
-                vec![format!("{}:{}", format_address(&a), format_address(&b))]
+                match crate::edit::paste_cells::banded_ranges(&block) {
+                    Some(ranges) => ranges,
+                    // Too many cells for per-cell absences: fall back to the whole-workbook snapshot.
+                    None => return (kind, vec![EditScope::Workbook]),
+                }
             }
         }
         _ => Vec::new(),
@@ -2387,6 +3057,87 @@ mod tests {
     }
 
     #[test]
+    fn catches_autosum_menu_functions_and_totals_not_surviving_save() {
+        // Catches: #613 — an AutoSum menu entry writing the wrong function, the text header being summed,
+        // an earlier total folded into a new total, a one-row selection's total not landing to its right,
+        // or the totals (formula or cached value) being lost on save and reopen.
+        use crate::model::DumpCellValue;
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let set = |s: &mut EditorSession, r: u32, c: u32, t: &str| {
+            s.apply_raw("setCellInput", json!({"sheet":0,"row":r,"col":c,"text":t}))
+                .unwrap();
+        };
+        // Columns AB..AF (27..=31): a text header in row 101, then 2, 4, 6 in rows 102-104.
+        let menu = [
+            ("home.autosum", "SUM", 12.0),
+            ("home.autosum-average", "AVERAGE", 4.0),
+            ("home.autosum-count", "COUNT", 3.0),
+            ("home.autosum-max", "MAX", 6.0),
+            ("home.autosum-min", "MIN", 2.0),
+        ];
+        for (i, _) in menu.iter().enumerate() {
+            let c = 27 + i as u32;
+            set(&mut session, 100, c, "Qty");
+            for (r, v) in [(101, "2"), (102, "4"), (103, "6")] {
+                set(&mut session, r, c, v);
+            }
+        }
+        let column = |c: u32| crate::address::format_address(&CellAddress { row: 0, col: c });
+        for (i, (id, func, _)) in menu.iter().enumerate() {
+            let c = 27 + i as u32;
+            let col = column(c).trim_end_matches('1').to_owned();
+            session
+                .dispatch_chrome(id, &SelectionTarget::cell(0, 104, c))
+                .unwrap();
+            assert!(session.commit_edit().unwrap(), "{id}");
+            assert_eq!(
+                session.input_text(0, 104, c),
+                format!("={func}({col}102:{col}104)"),
+                "{id}: the header in row 101 stays out"
+            );
+        }
+        // Under a total the run above ends at that total, and nothing is to its left: an empty call.
+        session
+            .dispatch_chrome("home.autosum", &SelectionTarget::cell(0, 105, 27))
+            .unwrap();
+        assert_eq!(session.cell().text(), "=SUM()");
+        session.cancel_edit();
+        // One row selected: the total goes in the next column, written at once.
+        let mut row = SelectionTarget::cell(0, 101, 27);
+        row.range = "AB102:AF102".into();
+        session
+            .dispatch_chrome("home.autosum-average", &row)
+            .unwrap();
+        assert_eq!(session.input_text(0, 101, 32), "=AVERAGE(AB102:AF102)");
+
+        let saved = session.save_settled(&bytes).expect("save");
+        let reopened = EditorSession::open(&saved).expect("reopen");
+        let value = |r: u32, c: u32| {
+            reopened.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == r && cell.col == c)
+                .map(|cell| cell.value.clone())
+        };
+        for (i, (id, func, want)) in menu.iter().enumerate() {
+            let c = 27 + i as u32;
+            assert!(
+                reopened
+                    .input_text(0, 104, c)
+                    .starts_with(&format!("={func}(")),
+                "{id} formula after reopen"
+            );
+            assert!(
+                matches!(value(104, c), Some(DumpCellValue::Number(n)) if n == *want),
+                "{id} value after reopen: {:?}",
+                value(104, c)
+            );
+        }
+        assert!(matches!(value(101, 32), Some(DumpCellValue::Number(n)) if n == 2.0));
+    }
+
+    #[test]
     fn enter_closes_the_parentheses_a_formula_left_open() {
         // Catches: `=SUM(X15:X17` committing as typed (#NAME?) instead of Excel's `=SUM(X15:X17)`, or
         // a plain-text cell that merely contains "(" being given a ")".
@@ -2504,5 +3255,910 @@ mod tests {
         assert!(session.cell().is_editing());
         assert_eq!(session.cell().text(), "7");
         assert_eq!(session.input_text(0, 3000, 40), "");
+    }
+
+    #[test]
+    fn format_size_and_view_edits_do_not_recalculate() {
+        // Catches: bold on a whole column, a column width or the zoom rebuilding and recalculating the whole
+        // workbook (seconds on 100,000 formulas). A recalculation would give RAND a new value.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 20, "text": "=RAND()"}),
+            )
+            .expect("formula");
+        let rand = |session: &EditorSession| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == 0 && cell.col == 20)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("U1 holds a number")
+        };
+        let before = rand(&session);
+        let undo = SelectionTarget::cell(0, 0, 0);
+        for (id, args) in [
+            (
+                "applyStyle",
+                serde_json::json!({"sheet": 0, "range": "B:B", "patch": {"font": {"bold": true}}}),
+            ),
+            (
+                "applyStyle",
+                serde_json::json!({"sheet": 0, "range": "B2:C9", "patch": {"numFmt": "0.00"}}),
+            ),
+            (
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1], "width": 20}),
+            ),
+            ("setSheetView", serde_json::json!({"sheet": 0, "zoom": 120})),
+            (
+                "setHidden",
+                serde_json::json!({"sheet": 0, "axis": "col", "indices": [3], "hidden": true}),
+            ),
+        ] {
+            session.apply_raw(id, args).expect(id);
+            assert_eq!(rand(&session), before, "{id} must not recalculate");
+            session.dispatch_chrome("edit.undo", &undo).expect("undo");
+            assert_eq!(rand(&session), before, "undo of {id} must not recalculate");
+            session.dispatch_chrome("edit.redo", &undo).expect("redo");
+            assert_eq!(rand(&session), before, "redo of {id} must not recalculate");
+        }
+        // A value edit still recalculates the volatile formula.
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 21, "text": "5"}),
+            )
+            .expect("value");
+        assert_ne!(rand(&session), before, "a value edit recalculates RAND");
+    }
+
+    #[test]
+    fn a_sort_recalculates_from_its_cells_and_its_undo_restores_them() {
+        // Catches: a sort that keeps a moved formula's stored result although it now reads another row, or a
+        // formula outside the range that reads the sorted cells; or an undo that leaves sorted cells, cells
+        // the sort filled, or a moved note behind (the sort now snapshots and recalculates only its range).
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let set = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect(text);
+        };
+        // AY holds 30 down to 1 with gaps in AZ; AZ reads its own row and BC, which the sort leaves in place.
+        for row in 0..30u32 {
+            set(&mut session, row, 50, &(30 - row).to_string());
+            set(&mut session, row, 54, &(row * 10).to_string());
+            if row % 3 != 0 {
+                set(
+                    &mut session,
+                    row,
+                    51,
+                    &format!("=AY{}*2+BC{}", row + 1, row + 1),
+                );
+            }
+        }
+        let outside = [
+            "=SUM(AY1:AY5)",
+            "=AY3",
+            "=MATCH(1,AY1:AY30,0)",
+            "=SUM(AZ1:AZ30)",
+            "=AZ2",
+            "=COUNTA(AZ1:AZ10)",
+        ];
+        for (row, formula) in outside.iter().enumerate() {
+            set(&mut session, row as u32, 56, formula);
+        }
+        let check = |session: &EditorSession, what: &str| {
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let cell = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .expect("formula cell");
+                assert_eq!(
+                    cell.value, want,
+                    "{what}: {:?} at R{row}C{col}",
+                    cell.formula
+                );
+            }
+        };
+        check(&session, "typed");
+        // A snapshot keeps a typed number as its text; both are the same number.
+        let shown = |value: &crate::model::DumpCellValue| match value {
+            crate::model::DumpCellValue::NumberRaw(raw) => raw
+                .parse::<f64>()
+                .map(|n| format!("{:?}", crate::model::DumpCellValue::Number(n)))
+                .unwrap_or_else(|_| format!("{value:?}")),
+            other => format!("{other:?}"),
+        };
+        let before: Vec<_> = {
+            let mut cells: Vec<_> = session.host().sheets[0]
+                .cells
+                .iter()
+                .map(|c| (c.row, c.col, c.formula.clone(), shown(&c.value)))
+                .collect();
+            cells.sort();
+            cells
+        };
+        session
+            .apply_raw(
+                "sortRange",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 50, "range": "AY1:AZ30", "header": false}),
+            )
+            .expect("sort");
+        let step = session.session.history.done().last().expect("sort step");
+        assert!(
+            matches!(step.change.kind, ChangeKind::Cells) && !step.structural,
+            "a sort of 60 cells snapshots its cells, not the workbook"
+        );
+        let first = session.host().sheets[0]
+            .cells
+            .iter()
+            .find(|c| c.row == 0 && c.col == 50)
+            .map(|c| format!("{:?}", c.value));
+        assert!(first.is_some_and(|v| v.contains('1')), "sorted A to Z");
+        check(&session, "sorted");
+        let undo = SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &undo).expect("undo");
+        check(&session, "undone");
+        let after: Vec<_> = {
+            let mut cells: Vec<_> = session.host().sheets[0]
+                .cells
+                .iter()
+                .map(|c| (c.row, c.col, c.formula.clone(), shown(&c.value)))
+                .collect();
+            cells.sort();
+            cells
+        };
+        let gone: Vec<_> = before.iter().filter(|c| !after.contains(c)).collect();
+        let extra: Vec<_> = after.iter().filter(|c| !before.contains(c)).collect();
+        assert!(
+            gone.is_empty() && extra.is_empty(),
+            "undo puts every cell back, and empties those the sort filled: missing {gone:?}, extra {extra:?}"
+        );
+        session.dispatch_chrome("edit.redo", &undo).expect("redo");
+        check(&session, "redone");
+    }
+
+    #[test]
+    fn a_filter_recalculates_the_subtotals_and_its_undo_shows_the_rows_again() {
+        // Catches: a filter that leaves SUBTOTAL or AGGREGATE counting the rows it hid (or, undone, not
+        // counting the rows it shows again); filters now recalculate only what reads hidden rows. Also
+        // SUBTOTAL(9) counting rows a filter hid (Excel skips them for every function number) while still
+        // counting a row hidden by hand.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let set = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect(text);
+        };
+        set(&mut session, 0, 50, "kind");
+        set(&mut session, 0, 51, "amount");
+        for row in 1..=20u32 {
+            set(&mut session, row, 50, if row % 2 == 0 { "a" } else { "b" });
+            set(&mut session, row, 51, &row.to_string());
+        }
+        let outside = [
+            "=SUBTOTAL(9,AZ2:AZ21)",
+            "=SUBTOTAL(109,AZ2:AZ21)",
+            "=SUBTOTAL(3,AY2:AY21)",
+            "=AGGREGATE(9,5,AZ2:AZ21)",
+            "=SUM(AZ2:AZ21)",
+        ];
+        for (row, formula) in outside.iter().enumerate() {
+            set(&mut session, row as u32, 56, formula);
+        }
+        let check = |session: &EditorSession, what: &str| {
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let cell = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .expect("formula cell");
+                assert_eq!(
+                    cell.value, want,
+                    "{what}: {:?} at R{row}C{col}",
+                    cell.formula
+                );
+            }
+        };
+        let at = |session: &EditorSession, row: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|c| c.row == row && c.col == 56)
+                .map(|c| format!("{:?}", c.value))
+                .unwrap_or_default()
+        };
+        // SUBTOTAL(109, ...).
+        let total = |session: &EditorSession| at(session, 1);
+        check(&session, "typed");
+        let all = total(&session);
+        let all_nine = at(&session, 0);
+        assert_eq!(all_nine, "Number(210.0)");
+        session
+            .apply_raw(
+                "toggleAutoFilter",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 50, "range": "AY1:AZ21"}),
+            )
+            .expect("filter on");
+        session
+            .apply_raw(
+                "applyColumnFilter",
+                serde_json::json!({"sheet": 0, "colId": 0, "values": ["a"]}),
+            )
+            .expect("filter a");
+        let step = session.session.history.done().last().expect("filter step");
+        assert!(
+            step.change.ranges.is_empty(),
+            "a filter changes no cell ranges"
+        );
+        check(&session, "filtered");
+        assert_ne!(total(&session), all, "SUBTOTAL leaves out the hidden rows");
+        // Only the even rows 2..20 hold "a": 110.
+        assert_eq!(
+            at(&session, 0),
+            "Number(110.0)",
+            "SUBTOTAL(9) leaves out rows a filter hid"
+        );
+        assert_eq!(
+            at(&session, 2),
+            "Number(10.0)",
+            "SUBTOTAL(3) counts shown rows"
+        );
+        // The same file saved and calculated from its bytes knows which rows the filter hid.
+        let saved = session.save(&cells_1k()).expect("save");
+        let mut reopened = crate::formula::load_calc_engine(&saved).expect("load");
+        reopened.recalculate_all();
+        let reloaded = reopened
+            .export_calculated()
+            .into_iter()
+            .find(|cell| cell.sheet == 0 && cell.row == 0 && cell.col == 56)
+            .map(|cell| format!("{:?}", cell.value));
+        assert_eq!(
+            reloaded.as_deref(),
+            Some("Number(110.0)"),
+            "SUBTOTAL(9) after reopening"
+        );
+        let undo = SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &undo).expect("undo");
+        check(&session, "undone");
+        assert_eq!(total(&session), all, "undo counts every row again");
+        session.dispatch_chrome("edit.redo", &undo).expect("redo");
+        check(&session, "redone");
+        session
+            .apply_raw("clearAutoFilter", serde_json::json!({"sheet": 0}))
+            .expect("clear");
+        check(&session, "cleared");
+        assert_eq!(total(&session), all, "a cleared filter shows every row");
+        // A later typed value marks only its own readers, not every formula.
+        assert!(!session.host().all_formulas_stale);
+        set(&mut session, 2, 51, "100");
+        check(&session, "typed after filter");
+        // A row hidden by hand, with no filter: SUBTOTAL(9) still counts it, SUBTOTAL(109) does not.
+        let nine = at(&session, 0);
+        session
+            .apply_raw(
+                "setHidden",
+                serde_json::json!({"sheet": 0, "axis": "row", "indices": [2], "hidden": true}),
+            )
+            .expect("hide");
+        check(&session, "hidden by hand");
+        assert_eq!(
+            at(&session, 0),
+            nine,
+            "SUBTOTAL(9) counts a row hidden by hand"
+        );
+        assert_ne!(total(&session), nine, "SUBTOTAL(109) skips it");
+    }
+
+    #[test]
+    fn row_and_column_shifts_and_their_undo_keep_every_result_right() {
+        // Catches: an inserted or deleted row or column (or its undo) keeping a stored result it changed: a
+        // range that grew or lost its last row, ROW() of a moved cell, a reference deleted to #REF!, or a
+        // formula on another sheet that reads the moved cells.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let set = |session: &mut EditorSession, sheet: u32, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": sheet, "row": row, "col": col, "text": text}),
+                )
+                .expect(text);
+        };
+        for row in 0..30u32 {
+            set(&mut session, 0, row, 50, &(row + 1).to_string());
+        }
+        session
+            .apply_raw("addSheet", serde_json::json!({"at": 1}))
+            .expect("sheet");
+        let name = session.host().sheets[0].name.clone();
+        let formulas = [
+            "=SUM(AY1:AY30)",
+            "=ROW()",
+            "=ROW(AY10)",
+            "=AY15*2",
+            "=COUNTA(AY5:AY12)",
+            "=ROWS(AY1:AY30)",
+            "=SUM(AY20:AY25)",
+            "=AY25",
+            "=MATCH(7,AY1:AY30,0)",
+            "=INDEX(AY1:AY30,5)",
+            "=AVERAGE(AY10:AY12)",
+            "=COUNTBLANK(AY1:AY40)",
+            "=COLUMN(AY1)",
+            "=SUM(AY21:AY22)",
+            "=BA1+1",
+            "=RAND()",
+        ];
+        for (row, formula) in formulas.iter().enumerate() {
+            set(&mut session, 0, row as u32, 52, formula);
+        }
+        set(&mut session, 1, 0, 0, &format!("='{name}'!AY10*3"));
+        set(&mut session, 1, 1, 0, &format!("=SUM('{name}'!AY1:AY30)"));
+        set(&mut session, 1, 2, 0, &format!("=ROW('{name}'!AY10)"));
+        let check = |session: &EditorSession, what: &str| {
+            let number = |value: &crate::model::DumpCellValue| match value {
+                crate::model::DumpCellValue::NumberRaw(raw) => raw
+                    .parse::<f64>()
+                    .map(crate::model::DumpCellValue::Number)
+                    .unwrap_or_else(|_| value.clone()),
+                other => other.clone(),
+            };
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let cell = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .expect("formula cell");
+                if cell.formula.as_deref().is_some_and(|f| f.contains("RAND")) {
+                    continue;
+                }
+                assert_eq!(
+                    number(&cell.value),
+                    number(&want),
+                    "{what}: {:?} at sheet {sheet} R{row}C{col}",
+                    cell.formula
+                );
+            }
+        };
+        check(&session, "typed");
+        let undo = SelectionTarget::cell(0, 0, 0);
+        let steps = [
+            ("insertRows", 5, 2),
+            ("deleteRows", 20, 3),
+            ("insertColumns", 51, 1),
+            ("deleteRows", 0, 1),
+            ("deleteColumns", 50, 1),
+            ("insertRows", 40, 1),
+        ];
+        for (id, at, count) in steps {
+            session
+                .apply_raw(
+                    id,
+                    serde_json::json!({"sheet": 0, "at": at, "count": count}),
+                )
+                .expect(id);
+            check(&session, id);
+        }
+        for (id, ..) in steps.iter().rev() {
+            session.dispatch_chrome("edit.undo", &undo).expect("undo");
+            check(&session, &format!("undo of {id}"));
+        }
+        for (id, ..) in steps {
+            session.dispatch_chrome("edit.redo", &undo).expect("redo");
+            check(&session, &format!("redo of {id}"));
+        }
+    }
+
+    #[test]
+    fn a_paste_past_4096_cells_snapshots_and_recalculates_its_cells() {
+        // Catches: a 5,000-cell paste copying the whole workbook for undo and recalculating every formula, or
+        // the banded cell snapshot leaving pasted cells behind on undo or a formula reading them stale.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        for (row, text) in ["=SUM(BI1:BI5000)", "=BI4999*2", "=COUNT(BI:BI)"]
+            .iter()
+            .enumerate()
+        {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": 62, "text": text}),
+                )
+                .expect(text);
+        }
+        let value = |session: &EditorSession, row: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == row && cell.col == 62)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .unwrap_or(f64::NAN)
+        };
+        let pasted = |session: &EditorSession| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .filter(|cell| cell.col == 60)
+                .count()
+        };
+        let block: Vec<Value> = (1..=5000).map(|i| json!([i.to_string()])).collect();
+        session
+            .apply_raw(
+                "setCellBlock",
+                json!({"sheet": 0, "row": 0, "col": 60, "rows": block}),
+            )
+            .expect("paste");
+        let step = session.session.history.done().last().expect("step");
+        assert!(!step.structural, "a paste is not a whole-workbook step");
+        assert_eq!(step.change.ranges.len(), 2, "two bands of rows");
+        let full = (value(&session, 0), value(&session, 1), value(&session, 2));
+        assert_eq!(full, (12_502_500.0, 9998.0, 5000.0));
+        let undo = SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &undo).expect("undo");
+        assert!(
+            matches!(session.restored_scope(), Some(RestoredScope::Cells { .. })),
+            "undo puts back only the pasted cells"
+        );
+        assert_eq!(pasted(&session), 0, "undo removes every pasted cell");
+        assert_eq!(
+            (value(&session, 0), value(&session, 1), value(&session, 2)),
+            (0.0, 0.0, 0.0)
+        );
+        session.dispatch_chrome("edit.redo", &undo).expect("redo");
+        assert_eq!(pasted(&session), 5000);
+        assert_eq!(
+            (value(&session, 0), value(&session, 1), value(&session, 2)),
+            full
+        );
+    }
+
+    #[test]
+    fn size_and_hide_undo_restore_only_the_sheet_layout() {
+        // Catches: undoing a column width, row height or hidden row copying the whole workbook back (and the
+        // viewer re-reading every cell), or the sheet-sized snapshot losing a height, a hidden flag or SUBTOTAL's
+        // answer over hidden rows.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        for row in 0..5u32 {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": 30, "text": "1"}),
+                )
+                .expect("number");
+        }
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 6, "col": 30, "text": "=SUBTOTAL(109,AE1:AE5)"}),
+            )
+            .expect("subtotal");
+        let total = |session: &EditorSession| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == 6 && cell.col == 30)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("AE7 holds a number")
+        };
+        let layout = |session: &EditorSession| {
+            let sh = &session.host().sheets[0];
+            serde_json::json!({
+                "columns": sh.columns.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+                "rows": sh.row_info.iter().map(|(r, i)| (r, i.to_json())).collect::<Vec<_>>(),
+                "default": sh.default_col_width,
+            })
+        };
+        assert_eq!(total(&session), 5.0);
+        let undo = SelectionTarget::cell(0, 0, 0);
+        for (id, args, hidden_total) in [
+            (
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1, 2], "width": 31}),
+                5.0,
+            ),
+            (
+                "setRowHeight",
+                serde_json::json!({"sheet": 0, "rows": [3], "height": 40}),
+                5.0,
+            ),
+            (
+                "setHidden",
+                serde_json::json!({"sheet": 0, "axis": "row", "indices": [1, 2], "hidden": true}),
+                3.0,
+            ),
+            (
+                "setDefaultColumnWidth",
+                serde_json::json!({"sheet": 0, "width": 12}),
+                5.0,
+            ),
+        ] {
+            let before = layout(&session);
+            session.apply_raw(id, args).expect(id);
+            let after = layout(&session);
+            assert_ne!(before, after, "{id} changes the layout");
+            assert_eq!(total(&session), hidden_total, "{id}");
+            session.dispatch_chrome("edit.undo", &undo).expect("undo");
+            assert!(
+                matches!(
+                    session.restored_scope(),
+                    Some(RestoredScope::Layout { sheet: 0, .. })
+                ),
+                "undo of {id} restores only the layout, got {:?}",
+                session.restored_scope()
+            );
+            assert_eq!(layout(&session), before, "undo of {id}");
+            assert_eq!(total(&session), 5.0, "undo of {id}");
+            session.dispatch_chrome("edit.redo", &undo).expect("redo");
+            assert_eq!(layout(&session), after, "redo of {id}");
+            assert_eq!(total(&session), hidden_total, "redo of {id}");
+            session
+                .dispatch_chrome("edit.undo", &undo)
+                .expect("undo again");
+            assert_eq!(layout(&session), before, "second undo of {id}");
+        }
+    }
+
+    #[test]
+    fn criteria_sums_follow_edits_to_the_blocks_they_read() {
+        // Catches: SUMIFS reusing a block of numbers it read before an edit, an undo or a formula inside
+        // the block changed, and so showing a stale total.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let rows: Vec<serde_json::Value> = (1..=40)
+            .map(|i| serde_json::json!([format!("{i}")]))
+            .collect();
+        session
+            .apply_raw(
+                "setCellBlock",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 23, "rows": rows}),
+            )
+            .expect("block");
+        let input = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect("input");
+        };
+        // Y1 reads a block of plain numbers; Z1 reads one that holds a formula (X40 = X1*10).
+        input(&mut session, 0, 24, "=SUMIFS(X1:X39,X1:X39,\">0\")");
+        input(&mut session, 39, 23, "=X1*10");
+        input(&mut session, 0, 25, "=SUMIFS(X1:X40,X1:X40,\">0\")");
+        let value = |session: &EditorSession, col: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == 0 && cell.col == col)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("a number")
+        };
+        assert_eq!(value(&session, 24), 780.0);
+        assert_eq!(value(&session, 25), 790.0);
+        input(&mut session, 4, 23, "100");
+        assert_eq!(value(&session, 24), 875.0, "Y1 sees the new X5");
+        let undo = SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &undo).expect("undo");
+        assert_eq!(value(&session, 24), 780.0, "Y1 after undo");
+        input(&mut session, 5, 23, "0");
+        assert_eq!(
+            value(&session, 24),
+            774.0,
+            "Y1 after an edit that follows an undo"
+        );
+        input(&mut session, 0, 23, "2");
+        assert_eq!(
+            value(&session, 25),
+            774.0 + 1.0 + 20.0,
+            "Z1 sees X1 and the formula that reads it"
+        );
+    }
+
+    #[test]
+    fn repeated_criteria_share_one_match_and_still_follow_edits() {
+        // Catches: SUMIFS, COUNTIFS and AVERAGEIFS that repeat a criterion over one range sharing a match
+        // the run kept, and so showing a total from before an edit, an undo, or a formula inside the range
+        // that changed in the same recalculation.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let rows: Vec<serde_json::Value> = (1..=40)
+            .map(|i| serde_json::json!([format!("{i}"), format!("{i}")]))
+            .collect();
+        // W1:W40 and X1:X40 hold 1 to 40.
+        session
+            .apply_raw(
+                "setCellBlock",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 22, "rows": rows}),
+            )
+            .expect("block");
+        let input = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect("input");
+        };
+        // W5 reads X1, so W1:W40 holds a formula.
+        input(&mut session, 4, 22, "=X1*3");
+        let limit = |i: u32| (i % 3) * 10;
+        for i in 0..30 {
+            let k = limit(i);
+            input(
+                &mut session,
+                i,
+                26,
+                &format!("=SUMIFS($X$1:$X$40,$X$1:$X$40,\">\"&{k})"),
+            );
+            input(
+                &mut session,
+                i,
+                27,
+                &format!("=COUNTIFS($X$1:$X$40,\">\"&{k})"),
+            );
+            input(
+                &mut session,
+                i,
+                28,
+                &format!("=AVERAGEIFS($X$1:$X$40,$X$1:$X$40,\">\"&{k})"),
+            );
+            input(
+                &mut session,
+                i,
+                29,
+                &format!("=SUMIFS($W$1:$W$40,$W$1:$W$40,\">\"&{k})"),
+            );
+        }
+        let value = |session: &EditorSession, row: u32, col: u32| {
+            session.host().sheets[0]
+                .cells
+                .iter()
+                .find(|cell| cell.row == row && cell.col == col)
+                .and_then(|cell| match &cell.value {
+                    crate::model::DumpCellValue::Number(n) => Some(*n),
+                    crate::model::DumpCellValue::NumberRaw(raw) => raw.parse().ok(),
+                    _ => None,
+                })
+                .expect("a number")
+        };
+        // What every formula should show when X holds `xs` and W holds `ws`.
+        let check = |session: &EditorSession, xs: &[f64], ws: &[f64], when: &str| {
+            for i in 0..30 {
+                let k = f64::from(limit(i));
+                let over: Vec<f64> = xs.iter().copied().filter(|x| *x > k).collect();
+                let sum: f64 = over.iter().sum();
+                let w_sum: f64 = ws.iter().filter(|w| **w > k).sum();
+                assert_eq!(value(session, i, 26), sum, "SUMIFS row {i} {when}");
+                assert_eq!(
+                    value(session, i, 27),
+                    over.len() as f64,
+                    "COUNTIFS row {i} {when}"
+                );
+                assert_eq!(
+                    value(session, i, 28),
+                    sum / over.len() as f64,
+                    "AVERAGEIFS row {i} {when}"
+                );
+                assert_eq!(value(session, i, 29), w_sum, "W SUMIFS row {i} {when}");
+            }
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let got = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .map(|cell| cell.value.clone());
+                assert_eq!(got, Some(want), "{row},{col} {when}");
+            }
+        };
+        let xs: Vec<f64> = (1..=40).map(f64::from).collect();
+        let ws_of = |xs: &[f64]| -> Vec<f64> {
+            let mut ws: Vec<f64> = (1..=40).map(f64::from).collect();
+            ws[4] = xs[0] * 3.0;
+            ws
+        };
+        check(&session, &xs, &ws_of(&xs), "at first");
+        input(&mut session, 0, 23, "100");
+        let mut edited = xs.clone();
+        edited[0] = 100.0;
+        check(&session, &edited, &ws_of(&edited), "after X1 = 100");
+        session
+            .dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 23))
+            .expect("undo");
+        check(&session, &xs, &ws_of(&xs), "after undo");
+        input(&mut session, 9, 23, "-5");
+        let mut edited = xs.clone();
+        edited[9] = -5.0;
+        check(&session, &edited, &ws_of(&edited), "after X10 = -5");
+    }
+
+    #[test]
+    fn inserted_and_deleted_rows_keep_every_formula_following_its_cells() {
+        // Catches: a row insert, row delete, column insert, or the undo of one, moving the formulas'
+        // precedents along instead of reading every formula again, and losing a reference the move grew or a
+        // delete cut short, so a later edit to a cell next to the change leaves a total stale.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let rows: Vec<serde_json::Value> = (1..=20)
+            .map(|i| serde_json::json!([format!("{i}")]))
+            .collect();
+        // X1:X20 hold 1 to 20.
+        session
+            .apply_raw(
+                "setCellBlock",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 23, "rows": rows}),
+            )
+            .expect("block");
+        let input = |session: &mut EditorSession, row: u32, col: u32, text: &str| {
+            session
+                .apply_raw(
+                    "setCellInput",
+                    serde_json::json!({"sheet": 0, "row": row, "col": col, "text": text}),
+                )
+                .expect("input");
+        };
+        for i in 0..20 {
+            input(&mut session, i, 24, &format!("=X{}*2", i + 1));
+        }
+        for (row, formula) in [
+            "=SUM(X1:X20)",
+            "=SUM($X$5:$X$8)",
+            "=X10+X11",
+            "=SUM(X1:X6)",
+            "=SUM(X9:X20)",
+            "=ROW(X12)",
+            "=SUM(X:X)",
+            "=SUMIFS(X1:X20,X1:X20,\">5\")",
+            "=SUM(Y7:Y9)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            input(&mut session, row as u32, 26, formula);
+        }
+        let check = |session: &EditorSession, when: &str| {
+            let host = session.host();
+            for ((sheet, row, col), want) in crate::editor::session_calc::full_formula_values(host)
+            {
+                let got = host.sheets[sheet as usize]
+                    .cells
+                    .iter()
+                    .find(|cell| cell.row == row && cell.col == col)
+                    .map(|cell| cell.value.clone());
+                assert_eq!(got, Some(want), "{row},{col} {when}");
+            }
+        };
+        let undo = |session: &mut EditorSession| {
+            session
+                .dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
+                .expect("undo");
+        };
+        // Every edit next to or inside the lines a step moved, typed after the step and after its undo.
+        let probe = |session: &mut EditorSession, when: &str| {
+            for row in [4, 5, 6, 7, 8, 9, 10, 11] {
+                input(session, row, 23, "1000");
+                check(session, &format!("{when}, X{} = 1000", row + 1));
+                undo(session);
+                check(session, &format!("{when}, X{} undone", row + 1));
+            }
+        };
+        check(&session, "at first");
+        for (op, args) in [
+            (
+                "insertRows",
+                serde_json::json!({"sheet": 0, "at": 6, "count": 2}),
+            ),
+            (
+                "deleteRows",
+                serde_json::json!({"sheet": 0, "at": 5, "count": 3}),
+            ),
+            (
+                "deleteRows",
+                serde_json::json!({"sheet": 0, "at": 0, "count": 1}),
+            ),
+            (
+                "insertColumns",
+                serde_json::json!({"sheet": 0, "at": 23, "count": 1}),
+            ),
+        ] {
+            session.apply_raw(op, args.clone()).expect(op);
+            check(&session, &format!("after {op} {args}"));
+            probe(&mut session, &format!("after {op} {args}"));
+            undo(&mut session);
+            check(&session, &format!("after undoing {op} {args}"));
+            probe(&mut session, &format!("after undoing {op} {args}"));
+        }
+    }
+
+    #[test]
+    fn view_toggles_snapshot_only_the_sheet_view() {
+        // Catches: Gridlines / Headings / Freeze Panes / zoom / Print Gridlines copying the whole workbook
+        // into the undo history (twice) and building the calculation engine, which took 15-30 s a click
+        // on a 2-million-cell workbook, while undo and redo still put the settings back.
+        let mut s = EditorSession::open(&cells_1k()).expect("open");
+        let engine_before = s.calculator.is_some();
+        let target = SelectionTarget::cell(0, 4, 2);
+        for id in [
+            "view.gridlines",
+            "view.headings",
+            "view.formulas",
+            "view.freeze-panes",
+        ] {
+            let r = s.dispatch_chrome(id, &target).expect(id);
+            assert!(matches!(r, ChromeEffect::Applied { .. }), "{id}: {r:?}");
+            let step = s.session.history.done().last().expect("an undo step");
+            for e in &step.entries {
+                let (before, after) = (e.before.0.len(), e.after.0.len());
+                assert!(
+                    before < 2_048 && after < 2_048,
+                    "{id}: snapshot {before} / {after} bytes, not just the view"
+                );
+            }
+        }
+        s.apply_raw("setSheetView", json!({ "sheet": 0, "zoom": 150 }))
+            .expect("zoom");
+        // Page Layout > Gridlines > Print is the same kind of setting.
+        let print_before = s.host().sheets[0].page_layout.clone();
+        let r = s
+            .dispatch_chrome("page.gridlines-print", &target)
+            .expect("print gridlines");
+        assert!(matches!(r, ChromeEffect::Applied { .. }), "{r:?}");
+        let step = s.session.history.done().last().expect("an undo step");
+        assert!(step
+            .entries
+            .iter()
+            .all(|e| e.before.0.len() < 2_048 && e.after.0.len() < 2_048));
+        assert_ne!(s.host().sheets[0].page_layout, print_before);
+        assert_eq!(s.calculator.is_some(), engine_before, "no engine built");
+        let view = &s.host().sheets[0].view;
+        assert!(!view.show_grid_lines && !view.show_headers && view.freeze.is_some());
+        assert_eq!(view.zoom, 150.0);
+        assert_eq!(s.host().dirty_sheets.len(), 1);
+
+        for _ in 0..6 {
+            s.dispatch_chrome("edit.undo", &target).expect("undo");
+        }
+        assert_eq!(s.host().sheets[0].page_layout, print_before);
+        let view = &s.host().sheets[0].view;
+        assert!(view.show_grid_lines && view.show_headers && view.freeze.is_none());
+        assert_eq!(view.show_formulas, None);
+        assert_ne!(view.zoom, 150.0);
+        assert!(
+            s.host().dirty_sheets.is_empty(),
+            "undo clears the dirty sheet"
+        );
+        s.dispatch_chrome("edit.redo", &target).expect("redo");
+        assert!(!s.host().sheets[0].view.show_grid_lines);
+        assert_eq!(s.host().dirty_sheets.len(), 1);
     }
 }

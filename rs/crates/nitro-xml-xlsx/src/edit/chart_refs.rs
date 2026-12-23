@@ -181,7 +181,7 @@ pub fn shift_anchor(
 
 /// The name a sheet had when the file was opened: chart parts keep the names they were read with, and a rename is
 /// applied to them only when saving.
-fn name_at_open(host: &XlsxHost, index: usize) -> String {
+pub(crate) fn name_at_open(host: &XlsxHost, index: usize) -> String {
     let sheet = &host.sheets[index];
     if sheet.part_name.is_none() {
         return sheet.name.clone();
@@ -424,6 +424,11 @@ pub struct ChartShiftPlan {
     session: Vec<(usize, InsertedChart)>,
     /// `(sheet index, drawing index, chart part text, anchor)` of loaded charts that change.
     loaded: Vec<(usize, usize, Option<String>, Option<DrawingAnchor>)>,
+    /// Slicers whose box moves, by their place in the host's list.
+    slicers: Vec<(usize, DrawingAnchor)>,
+    /// `(drawing index, anchor)` of the pictures and shapes that move, all on one sheet.
+    pictures: Vec<(usize, DrawingAnchor)>,
+    pictures_on: usize,
 }
 
 fn is_session(part_name: &str) -> bool {
@@ -472,7 +477,10 @@ pub fn plan_shift(
     };
     let band_i = banded.band.map(|(a, b)| (a as i32, b as i32));
     let area = banded.band.map(|b| affected_area(shift, b));
-    let mut plan = ChartShiftPlan::default();
+    let mut plan = ChartShiftPlan {
+        pictures_on: target,
+        ..ChartShiftPlan::default()
+    };
     for (si, sheet) in host.sheets.iter().enumerate() {
         for (di, drawing) in sheet.drawings.iter().enumerate() {
             let DrawingObject::Chart {
@@ -482,6 +490,13 @@ pub fn plan_shift(
                 ..
             } = drawing
             else {
+                // A picture that can't follow (cells moved under a part of it) stays where it is; it reads no cell.
+                if si == target && !matches!(drawing, DrawingObject::Slicer(_)) {
+                    let next = shift_anchor(drawing.anchor(), shift, banded.band).ok();
+                    if let Some(next) = next.filter(|n| n != drawing.anchor()) {
+                        plan.pictures.push((di, next));
+                    }
+                }
                 continue;
             };
             if is_session(part_name) {
@@ -500,6 +515,14 @@ pub fn plan_shift(
         }
     }
     let sheet_id = host.sheets[target].sheet_id;
+    for (i, slicer) in host.slicers.list.iter().enumerate() {
+        if slicer.sheet_id == sheet_id {
+            let next = shift_anchor(&slicer.anchor, shift, banded.band)?;
+            if next != slicer.anchor {
+                plan.slicers.push((i, next));
+            }
+        }
+    }
     for (ci, chart) in host.charts.iter().enumerate() {
         if chart.sheet_id != sheet_id {
             continue;
@@ -572,7 +595,17 @@ impl ChartShiftPlan {
             }
             host.charts[ci] = chart;
         }
+        for (i, anchor) in self.slicers {
+            host.slicers.list[i].anchor = anchor;
+        }
+        for (di, anchor) in self.pictures {
+            let drawing = &mut host.sheets[self.pictures_on].drawings[di];
+            if let Some(slot) = drawing.picture_box_mut() {
+                *slot = anchor;
+            }
+        }
         host.refresh_charts();
+        host.refresh_slicers();
     }
 }
 
@@ -673,11 +706,14 @@ fn edit_as_of(chunk: &str) -> EditAs {
     })
 }
 
-fn shift_anchor_chunk(
+pub(crate) fn shift_anchor_chunk(
     chunk: &str,
     one_cell: bool,
     shifts: &[BandedShift],
 ) -> Result<Option<String>, String> {
+    if tag_at(chunk, 0).is_some_and(|(name, _, _)| name == "absoluteAnchor") {
+        return Ok(None);
+    }
     let Some((from, from_spans)) = read_marker(chunk, "from")? else {
         return Err("a chart anchor has no `from` marker".into());
     };
@@ -719,12 +755,101 @@ fn shift_anchor_chunk(
     Ok(Some(out))
 }
 
-/// A drawing part's chart anchors after `shifts` (in order); `Ok(None)` when none moves. Pictures and shapes are
-/// copied as they are.
+/// A drawing part's anchors after `shifts` (in order); `Ok(None)` when none moves.
 pub fn shift_drawing_xml(xml: &str, shifts: &[BandedShift]) -> Result<Option<String>, String> {
     if shifts.is_empty() {
         return Ok(None);
     }
+    map_anchors(xml, |chunk, one| settle_anchor_chunk(chunk, one, shifts))
+}
+
+/// [`shift_anchor_chunk`] of a chart, a slicer, a picture or a shape. The last two stay when they can't follow, as they
+/// do on the sheet.
+pub(crate) fn settle_anchor_chunk(
+    chunk: &str,
+    one_cell: bool,
+    shifts: &[BandedShift],
+) -> Result<Option<String>, String> {
+    let data = chunk.contains(CHART_URI) || chunk.contains(crate::slicer::NS_DRAWING_SLICER);
+    let mut out: Option<String> = None;
+    for shift in shifts {
+        let now = out.as_deref().unwrap_or(chunk);
+        match shift_anchor_chunk(now, one_cell, std::slice::from_ref(shift)) {
+            Ok(next) => out = next.or(out),
+            Err(e) if data => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+/// `chunk` (a chart's anchor) with `anchor` in place of where it was, in the form Excel has for it.
+pub(crate) fn anchored_chunk(chunk: &str, anchor: &DrawingAnchor) -> Result<String, String> {
+    let bad = || "a chart anchor is unreadable".to_owned();
+    let (_, _, gt) = tag_at(chunk, 0).ok_or_else(bad)?;
+    let name = chunk[1..gt]
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    let p = name.rfind(':').map_or("", |i| &name[..=i]);
+    let mut attrs = chunk[1 + name.len()..gt].to_owned();
+    if let Some(at) = attrs.find(" editAs=\"") {
+        let end = attrs[at + 9..].find('"').ok_or_else(bad)? + at + 10;
+        attrs.replace_range(at..end, "");
+    }
+    // What follows the old markers: the chart itself, and the client data.
+    let mut at = gt + 1;
+    while let Some(open) = chunk[at..].find('<').map(|i| at + i) {
+        let (local, closing, end) = tag_at(chunk, open).ok_or_else(bad)?;
+        if closing || !matches!(local, "from" | "to" | "pos" | "ext") {
+            at = open;
+            break;
+        }
+        if chunk[open..end].ends_with('/') {
+            at = end + 1;
+            continue;
+        }
+        let close = format!("</{p}{local}>");
+        at = chunk[end..].find(&close).ok_or_else(bad)? + end + close.len();
+    }
+    let body = &chunk[at..chunk.rfind("</").ok_or_else(bad)?];
+    let marker = |tag: &str, m: &DrawingMarker| {
+        format!(
+            "<{p}{tag}><{p}col>{}</{p}col><{p}colOff>{}</{p}colOff><{p}row>{}</{p}row><{p}rowOff>{}</{p}rowOff></{p}{tag}>",
+            m.col, m.col_offset, m.row, m.row_offset
+        )
+    };
+    let ext = anchor.ext.unwrap_or_default();
+    let ext = format!("<{p}ext cx=\"{}\" cy=\"{}\"/>", ext.0, ext.1);
+    let (tag, attr, place) = match (&anchor.to, anchor.edit_as) {
+        (Some(to), how) => (
+            "twoCellAnchor",
+            match how {
+                EditAs::OneCell => " editAs=\"oneCell\"",
+                EditAs::Absolute => " editAs=\"absolute\"",
+                _ => "",
+            },
+            marker("from", &anchor.from) + &marker("to", to),
+        ),
+        (None, EditAs::Absolute) => (
+            "absoluteAnchor",
+            "",
+            format!(
+                "<{p}pos x=\"{}\" y=\"{}\"/>{ext}",
+                anchor.from.col_offset, anchor.from.row_offset
+            ),
+        ),
+        (None, _) => ("oneCellAnchor", "", marker("from", &anchor.from) + &ext),
+    };
+    Ok(format!("<{p}{tag}{attrs}{attr}>{place}{body}</{p}{tag}>"))
+}
+
+/// `xml` with every anchor passed through `each` (its text, and whether it is a one-cell anchor), which gives
+/// the text to put there, or `None` to leave it. `Ok(None)` when all stay.
+pub(crate) fn map_anchors(
+    xml: &str,
+    mut each: impl FnMut(&str, bool) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
     let mut out = String::with_capacity(xml.len());
     let mut copied = 0;
     let mut at = 0;
@@ -735,7 +860,10 @@ pub fn shift_drawing_xml(xml: &str, shifts: &[BandedShift]) -> Result<Option<Str
             continue;
         };
         let one = local == "oneCellAnchor";
-        if closing || !(one || local == "twoCellAnchor") || xml[open..gt].ends_with('/') {
+        if closing
+            || !(one || matches!(local, "twoCellAnchor" | "absoluteAnchor"))
+            || xml[open..gt].ends_with('/')
+        {
             at = gt + 1;
             continue;
         }
@@ -753,12 +881,10 @@ pub fn shift_drawing_xml(xml: &str, shifts: &[BandedShift]) -> Result<Option<Str
         }
         let end = close.ok_or("a drawing anchor is not closed")?;
         let chunk = &xml[open..end];
-        if chunk.contains(CHART_URI) {
-            if let Some(next) = shift_anchor_chunk(chunk, one, shifts)? {
-                out.push_str(&xml[copied..open]);
-                out.push_str(&next);
-                copied = end;
-            }
+        if let Some(next) = each(chunk, one)? {
+            out.push_str(&xml[copied..open]);
+            out.push_str(&next);
+            copied = end;
         }
         at = end;
     }
@@ -1177,7 +1303,7 @@ mod tests {
     #[test]
     fn catches_saved_chart_and_drawing_out_of_step_with_the_edited_rows() {
         // Catches: a save that writes the original chart part and drawing anchors after rows were shifted (the file
-        // opens with the chart over the wrong cells), moves pictures that Excel would not, drops a fully deleted
+        // opens with the chart over the wrong cells), leaves the picture and the shape under them behind, drops a fully deleted
         // series, loses a relationship or content type, or writes a #REF! chart that cannot be shifted again.
         let original = fixture(FEATURES);
         let mut s = EditorSession::open(&original).expect("open");
@@ -1194,9 +1320,9 @@ mod tests {
         );
         assert!(src.contains("<xdr:row>15</xdr:row>"));
         assert_eq!(
-            drawing.matches("<xdr:row>13</xdr:row>").count(),
+            drawing.matches("<xdr:row>15</xdr:row>").count(),
             src.matches("<xdr:row>13</xdr:row>").count(),
-            "other drawings are copied as they were"
+            "the picture (oneCell) and the shape (twoCell) under the new rows move down with their cells"
         );
         let names = |b: &[u8]| {
             let mut v: Vec<String> = Package::open(b)

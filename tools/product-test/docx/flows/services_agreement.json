@@ -1,0 +1,131 @@
+{
+  "doc": "services_agreement.docx",
+  "description": "A lawyer redlines the services agreement: track changes on, edits clause text, adds and answers comments, formats a defined term, adds a fee row, then saves for the other side.",
+  "steps": [
+    {
+      "name": "set the reviewer name",
+      "action": "cmd",
+      "arg": "review.author=Jared (Counsel)"
+    },
+    {
+      "name": "turn on Track Changes",
+      "action": "cmd",
+      "arg": "review.track-on"
+    },
+    {
+      "name": "click at the end of the cap clause",
+      "caret": {
+        "find": "months before the claim.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "type a carve-out sentence",
+      "type": " For breaches of Section 3, the cap is two times (2x) the Fees."
+    },
+    {
+      "name": "fix a typo with Backspace",
+      "key": "Backspace",
+      "repeat": 6
+    },
+    {
+      "name": "retype the end",
+      "type": "Fees."
+    },
+    {
+      "name": "select 'thirty (30)' in the payment clause",
+      "select": {
+        "find": "thirty (30) days of the date"
+      }
+    },
+    {
+      "name": "type over the selection",
+      "action": "docx-sel-replace",
+      "arg": "$sel:102"
+    },
+    {
+      "name": "finish the new term",
+      "type": "orty-five (45) days of the date"
+    },
+    {
+      "name": "start a new clause paragraph",
+      "caret": {
+        "find": "on its subject.",
+        "at": "end"
+      }
+    },
+    {
+      "name": "press Enter and type a clause",
+      "type": "\n8.4  Each party will comply with applicable anti-bribery laws."
+    },
+    {
+      "name": "comment on the warranty",
+      "select": {
+        "find": "ninety (90) days"
+      }
+    },
+    {
+      "name": "add a comment",
+      "action": "comment-op",
+      "arg": {
+        "op": "add",
+        "author": "Jared (Counsel)",
+        "selection": "$sel",
+        "text": "Customer asks for 180 days."
+      }
+    },
+    {
+      "name": "reply to opposing counsel's comment",
+      "action": "comment-op",
+      "arg": {
+        "op": "reply",
+        "author": "Jared (Counsel)",
+        "id": "0",
+        "text": "We can offer 1.5x; 2x only for data breaches."
+      }
+    },
+    {
+      "name": "bold a defined term in the intro",
+      "select": {
+        "find": "Effective Date"
+      }
+    },
+    {
+      "name": "Bold",
+      "action": "docx-sel-format",
+      "arg": "bold|$sel"
+    },
+    {
+      "name": "Undo the bold",
+      "action": "cmd",
+      "arg": "edit.undo"
+    },
+    {
+      "name": "Redo the bold",
+      "action": "cmd",
+      "arg": "edit.redo"
+    },
+    {
+      "name": "turn off Track Changes",
+      "action": "cmd",
+      "arg": "review.track-off"
+    },
+    {
+      "name": "click in the fee table's last role",
+      "caret": {
+        "table": 1,
+        "row": -2,
+        "col": 0
+      }
+    },
+    {
+      "name": "insert a row below",
+      "action": "cmd",
+      "arg": "tablelayout.row-below"
+    },
+    {
+      "name": "type the new role",
+      "type": "Compliance Reviewer"
+    }
+  ]
+}

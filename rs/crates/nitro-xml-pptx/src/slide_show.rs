@@ -75,6 +75,8 @@ pub struct SlideShow {
     pub steps: Vec<Step>,
     /// Debug notes: everything that was skipped and why.
     pub notes: Vec<String>,
+    /// The main sequence as the Animations tab edits it (#1431), targets as `spid`.
+    pub authored: Vec<crate::edit::animation::SlideAnimation>,
 }
 
 impl SlideShow {
@@ -164,6 +166,7 @@ pub fn parse_slide_show(sld: &Element) -> SlideShow {
     if let Some(timing) = child_local(sld, "timing", ns::P) {
         out.steps = parse_timing(timing, &mut notes);
     }
+    out.authored = crate::edit::animation::read_animations(sld);
     out.notes = notes;
     out
 }

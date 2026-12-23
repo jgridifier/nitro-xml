@@ -69,9 +69,15 @@ export function prewarmWorker(workerUrl) {
 if (typeof Worker === "undefined") return null;
 if (prewarmedWorker) return prewarmedWorker;
 try {
-prewarmedWorker = workerUrl ? new Worker(workerUrl, { type: "module" }) : new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-prewarmedWorker.postMessage({ type: "prewarm" });
-return prewarmedWorker;
+const w = prewarmedWorker = workerUrl ? new Worker(workerUrl, { type: "module" }) : new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+try {
+const t = new TransformStream({}, {}, { highWaterMark: 1e9 });
+w.postMessage({ type: "prewarm", module: t.readable }, [t.readable]);
+fetch(defaultWasmUrl()).then(r => r.body.pipeTo(t.writable), e => t.writable.abort(e)).catch(() => {/*the worker fetches it*/});
+} catch {
+w.postMessage({ type: "prewarm" });
+}
+return w;
 } catch {
 return null;
 }

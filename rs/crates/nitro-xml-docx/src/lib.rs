@@ -19,6 +19,7 @@
 )]
 
 mod body;
+mod body_blocks;
 mod borders;
 mod breaks;
 mod chart_host;
@@ -29,6 +30,7 @@ mod default_styles;
 mod drawing;
 pub mod dump;
 pub mod edit;
+pub mod edit_list;
 pub mod editor;
 mod equation;
 mod field_runs;
@@ -37,10 +39,14 @@ mod hyperlink;
 mod json_util;
 mod layout;
 mod ligatures;
+pub mod merge3;
+mod merge3_fnotes;
+mod merge3_notes;
 mod model_dump;
 mod note_format;
 mod notes;
 mod numbering;
+pub mod para_ids;
 mod paragraph_alignment;
 mod paragraph_scan;
 pub mod proofing_lang;

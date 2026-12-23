@@ -30,17 +30,24 @@ pub fn resolve_xfrm_emu(px: f64, stored_emu: Option<i64>, emu_per_px: f64) -> i6
 /// Merge a solid / none fill onto an editor element.
 ///
 /// `color`: `None` leaves the colour, `Some(None)` clears it, `Some(Some(hex))` sets it.
-/// `mode`: `None` leaves fill mode; `"solid"` / `"none"` replace it.
+/// `mode`: `"solid"` / `"none"` replace the fill mode. When `mode` is `None`, a new colour makes the
+/// fill solid and a cleared colour makes it none, as PowerPoint's Shape Fill does; without that an
+/// `applyEdit` that sends only `fillColor` changed nothing on a shape with no fill of its own.
 pub fn patch_shape_fill(
     fill_color: &mut Option<String>,
     fill_mode: &mut Option<String>,
     color: Option<Option<String>>,
     mode: Option<&str>,
 ) {
+    let implied = match &color {
+        Some(Some(_)) => Some("solid"),
+        Some(None) => Some("none"),
+        None => None,
+    };
     if let Some(next) = color {
         *fill_color = next;
     }
-    if let Some(mode) = mode {
+    if let Some(mode) = mode.or(implied) {
         *fill_mode = Some(mode.to_owned());
     }
 }

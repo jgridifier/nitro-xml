@@ -764,6 +764,40 @@ pub fn effective_run_font_pt(host: &DocxHost, block_index: usize, run_index: usi
     run_font_pt(&resolved)
 }
 
+/// The font a run shows: its own `fontFamily`, else its character or paragraph style's, else the
+/// document default. `None` when nothing names one (or only a theme slot such as `+mn-lt` does).
+pub fn effective_run_font_family(
+    host: &DocxHost,
+    block_index: usize,
+    run_index: usize,
+) -> Option<String> {
+    let block = host.paragraph(block_index).ok();
+    let style_id = block
+        .and_then(|b| b.get("style"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let run = block
+        .and_then(|b| b.get("runs"))
+        .and_then(|r| r.as_array())
+        .and_then(|runs| runs.get(run_index))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let resolved = resolve_run_formatting(
+        &run,
+        RunFormattingContext {
+            paragraph_style_id: style_id,
+            paragraph_catalog: host.paragraph_styles.clone(),
+            run_catalog: host.character_styles.clone(),
+        },
+    );
+    resolved
+        .get("fontFamily")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('+'))
+        .map(str::to_string)
+}
+
 /// Direct `w:spacing`, or the style's spacing, or 0 when nothing sets it.
 pub fn effective_character_spacing_twips(
     host: &DocxHost,

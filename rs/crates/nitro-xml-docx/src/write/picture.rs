@@ -254,7 +254,7 @@ fn set_bare(element: &mut Element, local: &str, value: &str) {
     });
 }
 
-fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
+pub(crate) fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
     let mut out = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
     );

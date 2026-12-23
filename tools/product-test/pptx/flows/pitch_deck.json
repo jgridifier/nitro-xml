@@ -1,0 +1,338 @@
+{
+  "deck": "pitch_deck.pptx",
+  "about": "A founder revising a seed pitch the night before a partner meeting.",
+  "steps": [
+    {
+      "name": "retitle cover",
+      "slide": 0,
+      "select": {
+        "text": "Lumen Analytics"
+      },
+      "cmd": "setShapeText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "text": "Lumen"
+      }
+    },
+    {
+      "name": "tagline bold",
+      "slide": 0,
+      "select": {
+        "text": "Forecasting"
+      },
+      "cmd": "home.bold"
+    },
+    {
+      "name": "problem body bigger",
+      "slide": 1,
+      "select": {
+        "text": "Finance teams forecast"
+      },
+      "cmd": "home.font-size",
+      "args": {
+        "size": 20
+      }
+    },
+    {
+      "name": "problem body line spacing",
+      "slide": 1,
+      "select": {
+        "text": "Finance teams forecast"
+      },
+      "cmd": "home.line-spacing",
+      "args": {
+        "spacing": 1.15
+      }
+    },
+    {
+      "name": "rewrite speaker notes",
+      "slide": 1,
+      "cmd": "setNotesText",
+      "args": {
+        "slideIndex": 1,
+        "text": "Survey: 410 FP&A leads, March 2026.\nPause on the 71%."
+      }
+    },
+    {
+      "name": "new Why now slide after Traction",
+      "slide": 5,
+      "cmd": "insert.slide",
+      "args": {
+        "layout": "Title Only"
+      }
+    },
+    {
+      "name": "title the new slide",
+      "slide": 6,
+      "select": {
+        "type": "text"
+      },
+      "cmd": "setShapeText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "text": "Why now"
+      }
+    },
+    {
+      "name": "text box on new slide",
+      "slide": 6,
+      "cmd": "insert.text-box",
+      "args": {
+        "text": "Cloud ERP adoption crossed 50% of mid-market in 2026"
+      }
+    },
+    {
+      "name": "chart on new slide",
+      "slide": 6,
+      "cmd": "insert.chart",
+      "args": {
+        "kind": "line"
+      }
+    },
+    {
+      "name": "new chart as bars",
+      "slide": 6,
+      "select": {
+        "type": "chart"
+      },
+      "cmd": "chart.type",
+      "args": {
+        "kind": "bar"
+      }
+    },
+    {
+      "name": "pricing table: add a row",
+      "slide": 4,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "table.insert-row",
+      "args": {
+        "cellRow": 3,
+        "cellCol": 0
+      }
+    },
+    {
+      "name": "pricing table: fill new cell",
+      "slide": 4,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "setSlideCellText",
+      "args": {
+        "slideIndex": "$slide",
+        "id": "$id",
+        "row": 4,
+        "col": 0,
+        "text": "Nonprofit"
+      }
+    },
+    {
+      "name": "pricing table: banded rows",
+      "slide": 4,
+      "select": {
+        "type": "table"
+      },
+      "cmd": "tabledesign.banded-rows"
+    },
+    {
+      "name": "traction: callout fill",
+      "slide": 5,
+      "select": {
+        "text": "6x MRR"
+      },
+      "cmd": "home.shape-fill",
+      "args": {
+        "color": "00B050"
+      }
+    },
+    {
+      "name": "traction: animate callout",
+      "slide": 5,
+      "select": {
+        "text": "6x MRR"
+      },
+      "cmd": "animations.add",
+      "args": {
+        "value": "fade"
+      }
+    },
+    {
+      "name": "traction: change existing chart to columns",
+      "slide": 5,
+      "select": {
+        "type": "chart"
+      },
+      "cmd": "chart.type",
+      "args": {
+        "kind": "column"
+      }
+    },
+    {
+      "name": "competition: nudge our dot group",
+      "slide": 7,
+      "select": {
+        "name": "Competitor Lumen"
+      },
+      "cmd": "format.width",
+      "args": {
+        "value": "2 in"
+      }
+    },
+    {
+      "name": "team: crop first photo",
+      "slide": 9,
+      "select": {
+        "type": "picture"
+      },
+      "cmd": "picture.crop",
+      "args": {
+        "left": 10
+      }
+    },
+    {
+      "name": "team: alt text",
+      "slide": 9,
+      "select": {
+        "type": "picture"
+      },
+      "cmd": "format.alt-text",
+      "args": {
+        "value": "Maya Chen, CEO"
+      }
+    },
+    {
+      "name": "team: grayscale photo",
+      "slide": 9,
+      "select": {
+        "type": "picture",
+        "nth": 1
+      },
+      "cmd": "picture.color",
+      "args": {
+        "value": "grayscale"
+      }
+    },
+    {
+      "name": "use of funds: insert logo picture",
+      "slide": 11,
+      "cmd": "insert.picture",
+      "args": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGNk6OlhIAUwkaR6VMOohiGlAQCLAQE4yw6SQAAAAABJRU5ErkJggg=="
+      }
+    },
+    {
+      "name": "duplicate financials",
+      "slide": 10,
+      "cmd": "insert.duplicate-slide"
+    },
+    {
+      "name": "move the copy to the end",
+      "cmd": "insert.move-slide-to",
+      "args": {
+        "from": 11,
+        "to": 15
+      }
+    },
+    {
+      "name": "delete the copy",
+      "slide": -1,
+      "cmd": "home.delete-slide"
+    },
+    {
+      "name": "undo the delete",
+      "cmd": "edit.undo"
+    },
+    {
+      "name": "redo the delete",
+      "cmd": "edit.redo"
+    },
+    {
+      "name": "hide appendix detail",
+      "cmd": "home.hide-slides",
+      "args": {
+        "slides": [
+          14
+        ]
+      }
+    },
+    {
+      "name": "footer + slide numbers on all",
+      "slide": 1,
+      "cmd": "insert.header-footer",
+      "args": {
+        "slideNumber": true,
+        "footer": "Lumen \u00b7 Confidential",
+        "applyTo": "all",
+        "notOnTitle": true
+      }
+    },
+    {
+      "name": "theme colours",
+      "cmd": "design.colors",
+      "args": {
+        "scheme": "Blue Warm"
+      }
+    },
+    {
+      "name": "heading font",
+      "cmd": "design.fonts",
+      "args": {
+        "heading": "Georgia",
+        "body": "Calibri"
+      }
+    },
+    {
+      "name": "fade on every slide",
+      "slide": 0,
+      "cmd": "transitions.set",
+      "args": {
+        "effect": "fade",
+        "applyTo": "all"
+      }
+    },
+    {
+      "name": "comment on traction",
+      "slide": 5,
+      "cmd": "review.comment-new",
+      "args": {
+        "text": "Double-check Dec MRR against billing"
+      }
+    },
+    {
+      "name": "new section for the ask",
+      "slide": 12,
+      "cmd": "home.section-add",
+      "args": {
+        "name": "Ask"
+      }
+    },
+    {
+      "name": "link on ask slide",
+      "slide": 12,
+      "select": {
+        "text": "maya@"
+      },
+      "cmd": "insert.link",
+      "args": {
+        "url": "https://lumen.example/data-room"
+      }
+    },
+    {
+      "name": "copy problem slide",
+      "slide": 1,
+      "cmd": "home.copy-slide"
+    },
+    {
+      "name": "paste at the end",
+      "slide": -1,
+      "cmd": "home.paste-slides"
+    },
+    {
+      "name": "save from the ribbon",
+      "cmd": "file.save"
+    }
+  ]
+}

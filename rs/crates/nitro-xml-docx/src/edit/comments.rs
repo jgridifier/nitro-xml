@@ -19,19 +19,24 @@ fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
         })
 }
 
-fn next_comment_id(explicit: Option<&str>) -> String {
+/// A fresh comment id, unique among `existing`. No wall clock: `SystemTime::now` panics on
+/// wasm32-unknown-unknown, which aborted every Add Comment that did not pass its own id.
+fn next_comment_id(explicit: Option<&str>, existing: &[Value]) -> String {
     if let Some(id) = explicit {
         return id.to_owned();
     }
-    let n = COMMENT_SERIAL.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "dve-comment-{}-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0),
-        n
-    )
+    let taken = |id: &str| {
+        existing
+            .iter()
+            .any(|c| c.get("id").and_then(|v| v.as_str()) == Some(id))
+    };
+    loop {
+        let n = COMMENT_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let id = format!("dve-comment-{n}");
+        if !taken(&id) {
+            return id;
+        }
+    }
 }
 
 fn comments_vec(host: &mut DocxHost) -> &mut Vec<Value> {
@@ -74,7 +79,7 @@ pub fn reply_to_comment(
     text: &str,
     id: Option<&str>,
 ) -> Vec<Value> {
-    let new_id = next_comment_id(id);
+    let new_id = next_comment_id(id, comments);
     let mut row = Map::new();
     row.insert("id".into(), json!(new_id));
     row.insert("author".into(), json!(author));
@@ -179,7 +184,10 @@ pub fn add_comment(
             message: format!("block {block_index} is not a paragraph"),
         });
     }
-    let comment_id = next_comment_id(id);
+    // The writer compares each paragraph with the model as opened; snapshot it before the runs
+    // gain this comment's id, or the save rebuilds every paragraph from scratch.
+    host.ensure_base_blocks();
+    let comment_id = next_comment_id(id, host.comments.as_deref().unwrap_or(&[]));
     let mut comment = Map::new();
     comment.insert("id".into(), json!(comment_id.clone()));
     comment.insert("author".into(), json!(author));
@@ -331,6 +339,7 @@ pub fn register_comment_commands(registry: &mut CommandRegistry) {
                     message: format!("comment {id} missing"),
                 });
             }
+            h.ensure_base_blocks();
             h.comments = Some(delete_comment(&comments, id));
             for_each_run_mut(&mut h.blocks, |run| remove_comment_anchor(run, id));
             h.mark_all_blocks_touched();
@@ -362,5 +371,28 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("missing"));
+    }
+
+    #[test]
+    fn generated_comment_id_skips_ids_already_in_the_document() {
+        // Catches: a new comment reusing the id of one already in the file (the serial restarts every session), which merges two threads.
+        let n = COMMENT_SERIAL.load(Ordering::Relaxed);
+        let existing: Vec<Value> = (n..n + 4)
+            .map(|i| json!({ "id": format!("dve-comment-{i}") }))
+            .collect();
+        let id = next_comment_id(None, &existing);
+        assert!(!existing.iter().any(|c| c["id"] == id), "{id} collides");
+        assert_eq!(next_comment_id(Some("c7"), &existing), "c7");
+    }
+
+    #[test]
+    fn add_comment_without_an_id_does_not_read_the_clock() {
+        // Catches: Add Comment panicking in the browser, where SystemTime::now aborts on wasm32-unknown-unknown.
+        let src = include_str!("comments.rs");
+        let body =
+            &src[src.find("fn next_comment_id").unwrap()..src.find("fn comments_vec").unwrap()];
+        assert!(
+            !body.contains(concat!("System", "Time")) && !body.contains(concat!("Instant", "::"))
+        );
     }
 }

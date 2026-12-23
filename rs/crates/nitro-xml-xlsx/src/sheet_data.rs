@@ -60,9 +60,20 @@ impl<'a> CellContext<'a> {
 pub struct SheetDataState {
     masters: HashMap<String, SharedMaster>,
     anchors: Vec<DynamicAnchor>,
+    /// Leave spill marking to the caller ([`Self::mark_spills`] once the last block is read): a
+    /// caller that reads one growing store in many slices would otherwise mark it after each slice.
+    defer_spills: bool,
 }
 
 impl SheetDataState {
+    /// A state for reading one store in many slices; call [`Self::mark_spills`] after the last.
+    pub fn deferring_spills() -> Self {
+        Self {
+            defer_spills: true,
+            ..Self::default()
+        }
+    }
+
     /// Marks cells of `store` that fall inside a dynamic-array anchor's range seen so far.
     pub fn mark_spills(&self, store: &mut CellStore) {
         mark_spills(store, &self.anchors);
@@ -139,8 +150,15 @@ fn read_sheet_data_xml_dom(
 ) {
     // Lazy viewport rows keep `x14ac:dyDescent` (and similar) without the outer worksheet
     // xmlns declarations, so the wrapper must re-declare x14ac/mc or parsing drops cells.
+    // A part written with a prefix (`<x:row>`, as the Open XML SDK can write it) needs that prefix
+    // declared too, or the whole block fails to parse.
+    let prefix = main_prefix(sheet_data_inner)
+        .map(|p| {
+            format!(" xmlns:{p}=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"")
+        })
+        .unwrap_or_default();
     let wrapped = format!(
-        r#"<sheetData xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">{}</sheetData>"#,
+        r#"<sheetData xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14ac="http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"{prefix}>{}</sheetData>"#,
         sheet_data_inner
     );
     let doc = match parse_xml_str(&wrapped) {
@@ -154,6 +172,19 @@ fn read_sheet_data_xml_dom(
         }
     };
     read_sheet_data_element_with_state(ctx, &doc.root, store, row_info, state);
+}
+
+/// The prefix on the first `<p:row>` of `sheetData` inner XML (`None` when rows are unprefixed).
+fn main_prefix(inner: &str) -> Option<&str> {
+    let at = inner.find(":row")?;
+    let lt = inner[..at].rfind('<')?;
+    let prefix = &inner[lt + 1..at];
+    (!prefix.is_empty()
+        && !matches!(prefix, "x14ac" | "mc")
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'))
+    .then_some(prefix)
 }
 
 /// Pull-parse `sheetData` inner XML. Returns `false` when the caller should use the DOM path.
@@ -179,7 +210,11 @@ fn read_sheet_data_xml_stream(
     let mut reader = Reader::from_str(sheet_data_inner);
     reader.config_mut().trim_text(false);
 
-    let SheetDataState { masters, anchors } = state;
+    let SheetDataState {
+        masters,
+        anchors,
+        defer_spills,
+    } = state;
     let mut row_index: i64 = -1;
     let mut col_index: i64 = -1;
     let mut in_row = false;
@@ -405,14 +440,18 @@ fn read_sheet_data_xml_stream(
                     }
                     b"row" => in_row = false,
                     b"sheetData" => {
-                        mark_spills(store, anchors);
+                        if !*defer_spills {
+                            mark_spills(store, anchors);
+                        }
                         return true;
                     }
                     _ => {}
                 }
             }
             Event::Eof => {
-                mark_spills(store, anchors);
+                if !*defer_spills {
+                    mark_spills(store, anchors);
+                }
                 return true;
             }
             _ => {}
@@ -835,8 +874,8 @@ fn apply_stream_formula(
         };
         let translated = translate_formula(
             &master.formula,
-            (row - master.row) as i32,
-            (col - master.col) as i32,
+            row as i32 - master.row as i32,
+            col as i32 - master.col as i32,
         );
         if let Some(idx) = cell_idx {
             store.set_formula(idx, translated);
@@ -844,7 +883,8 @@ fn apply_stream_formula(
         return;
     }
     if kind == "dataTable" {
-        ctx.warn("What-if data table formulas are not supported; their cached values were kept.");
+        // The table itself is read from the part by `data_table::scan_worksheet` and calculated by the engine; the
+        // cell keeps its cached value.
         if let Some(idx) = cell_idx {
             store.clear_legacy_dynamic(idx);
         }
@@ -890,7 +930,11 @@ fn read_sheet_data_element_with_state(
     row_info: &mut HashMap<u32, RowInfo>,
     state: &mut SheetDataState,
 ) {
-    let SheetDataState { masters, anchors } = state;
+    let SheetDataState {
+        masters,
+        anchors,
+        defer_spills,
+    } = state;
     let mut row_index: i64 = -1;
     for row_el in x_children(sheet_data, "row") {
         let r = num_attr(Some(row_el), "r");
@@ -947,7 +991,9 @@ fn read_sheet_data_element_with_state(
             }
         }
     }
-    mark_spills(store, anchors);
+    if !*defer_spills {
+        mark_spills(store, anchors);
+    }
 }
 
 fn read_value(
@@ -1108,8 +1154,8 @@ fn read_formula(
         let master = master.unwrap();
         let translated = translate_formula(
             &master.formula,
-            (row - master.row) as i32,
-            (col - master.col) as i32,
+            row as i32 - master.row as i32,
+            col as i32 - master.col as i32,
         );
         if let Some(idx) = cell_idx {
             store.set_formula(idx, translated);
@@ -1117,7 +1163,8 @@ fn read_formula(
         return;
     }
     if kind == "dataTable" {
-        ctx.warn("What-if data table formulas are not supported; their cached values were kept.");
+        // The table itself is read from the part by `data_table::scan_worksheet` and calculated by the engine; the
+        // cell keeps its cached value.
         if let Some(idx) = cell_idx {
             store.clear_legacy_dynamic(idx);
         }

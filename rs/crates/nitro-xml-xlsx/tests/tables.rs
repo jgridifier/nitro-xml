@@ -417,23 +417,45 @@ fn convert_to_range_keeps_the_look_as_cell_formatting_and_drops_the_part() {
 }
 
 #[test]
-fn convert_refuses_a_table_whose_structured_references_formulas_use() {
-    // Catches: Convert to Range leaving formulas that name the table as #REF! because the
-    // structured references were not rewritten.
+fn convert_writes_structured_references_as_cells() {
+    // Catches: Convert to Range refused as soon as a formula names the table, or leaving formulas that name it as
+    // #REF! because the structured references were not rewritten.
     let (mut s, sheet) = data_session();
     s.apply_raw("createTable", json!({"sheet": sheet, "range": "A1:C4"}))
         .unwrap();
+    for (row, col, input) in [
+        (0, 6, "=SUM(Table1[Qty])"),
+        (1, 6, "=Table1[[#Headers],[Qty]]"),
+        (2, 6, "=ROWS(Table1[#All])"),
+        (3, 6, "=ROWS(Table1)"),
+    ] {
+        s.apply_raw(
+            "setCellInput",
+            json!({"sheet": sheet, "row": row, "col": col, "text": input}),
+        )
+        .unwrap();
+    }
+    let read = |s: &EditorSession, row: u32| {
+        s.host().sheets[sheet as usize]
+            .cells
+            .iter()
+            .find(|c| c.row == row && c.col == 6)
+            .map(|c| (c.formula.clone().unwrap_or_default(), c.value.clone()))
+            .unwrap()
+    };
+    let before: Vec<_> = (0..4).map(|row| read(&s, row).1).collect();
     s.apply_raw(
-        "setCellInput",
-        json!({"sheet": sheet, "row": 0, "col": 6, "text": "=SUM(Table1[Qty])"}),
+        "convertTableToRange",
+        json!({"sheet": sheet, "row": 1, "col": 1}),
     )
     .unwrap();
-    let err = s
-        .apply_raw(
-            "convertTableToRange",
-            json!({"sheet": sheet, "row": 1, "col": 1}),
-        )
-        .unwrap_err();
-    assert!(err.to_string().contains("table_structured_refs"), "{err}");
-    assert_eq!(tables_of(&s, sheet).len(), 1);
+    assert!(tables_of(&s, sheet).is_empty());
+    let after: Vec<_> = (0..4).map(|row| read(&s, row).1).collect();
+    assert_eq!(before, after, "every value stays");
+    let sum = read(&s, 0).0;
+    assert!(sum.starts_with("SUM($") && !sum.contains("Table1"), "{sum}");
+    assert_eq!(read(&s, 2).0, "ROWS($A$1:$C$4)");
+    assert_eq!(read(&s, 3).0, "ROWS($A$2:$C$4)");
+    undo(&mut s);
+    assert_eq!(read(&s, 0).0, "SUM(Table1[Qty])");
 }

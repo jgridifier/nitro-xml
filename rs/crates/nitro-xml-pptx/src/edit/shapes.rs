@@ -64,6 +64,12 @@ pub struct TextStyleSnap {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
+    /// Regular text is written on the run (`b="0"`), so a bold list style does not show through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_bold: bool,
+    /// The same for italic (`i="0"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_italic: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,10 +103,51 @@ pub struct TextStyleSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`. `Some("")` removes it; `None` leaves the file alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// `a:rPr/a:hlinkClick` to this address (Insert > Link). `Some("")` removes the link; `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit_mode: Option<String>,
+}
+
+/// The text box settings of `a:bodyPr` the editor changes (#1423): Align Text, Text Direction, Wrap text in shape and the
+/// internal margins. Each field is what the shape itself states; `None` inherits (the layout's placeholder, else the
+/// defaults: top, horizontal, wrapped, 0.1" left and right and 0.05" top and bottom). AutoFit stays on
+/// [`TextStyleSnap::auto_fit_mode`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TextBodyProps {
+    /// `@anchor`: `t`, `ctr` or `b`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// `@vert`: `horz`, `vert`, `vert270`, `wordArtVert`, `eaVert`, `mongolianVert` or `wordArtVertRtl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vert: Option<String>,
+    /// `@wrap`: `square` is true, `none` false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<bool>,
+    /// `@lIns`, `@tIns`, `@rIns`, `@bIns` in EMU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_left: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_top: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_right: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset_bottom: Option<i64>,
+    /// `@numCol`: text columns (Home > Columns); `None` is one column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
+    /// `@spcCol` in EMU: the gap between text columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_gap: Option<i64>,
+}
+
+impl TextBodyProps {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Bullet metadata carried on the first segment of a paragraph (`bulletInfo`).
@@ -116,6 +163,39 @@ pub struct BulletInfoSnap {
     pub paragraph_index: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub none: bool,
+    /// Size set in the Bullets and Numbering dialog, as a percentage of the text (`a:buSzPct`, 25 to 400). `None`
+    /// leaves the file's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_pct: Option<u32>,
+    /// Colour set in the Bullets and Numbering dialog: an encoded colour (see `edit::color`) saved as `a:buClr`, or
+    /// [`BULLET_COLOR_AUTO`] for "follow the text" (`a:buClrTx`). `None` leaves the file's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// [`BulletInfoSnap::color`] for Automatic: the marker takes the text's colour.
+pub const BULLET_COLOR_AUTO: &str = "auto";
+
+/// A paragraph's own spacing and first-line indent (#1426): `a:spcBef/a:spcPts`, `a:spcAft/a:spcPts` and
+/// `a:lnSpc/a:spcPts` in hundredths of a point, `a:pPr/@indent` in EMU (negative is a hanging indent). `None` is no
+/// value of its own (the layout's shows), and leaves the file's alone on save.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct ParaSpace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i32>,
+    /// Exactly this line spacing (PowerPoint's "Exactly"); a multiple is `line_spacing_pct`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_exact: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_line: Option<i64>,
+}
+
+impl ParaSpace {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// One text segment. Style flags are the snapshot fields (`seg.bold`, not `seg.style`).
@@ -126,6 +206,12 @@ pub struct TextSegmentSnap {
     pub bold: bool,
     #[serde(default)]
     pub italic: bool,
+    /// Regular text is written on the run (`b="0"`), so a bold list style does not show through.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_bold: bool,
+    /// The same for italic (`i="0"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_italic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub underline: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -155,6 +241,14 @@ pub struct TextSegmentSnap {
     /// `a:rPr/a:highlight` as `RRGGBB`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
+    /// The address Insert > Link put on this run (#558): `Some("")` removes the run's link, `None` keeps what the file
+    /// has. A link read from the file is not here; the writer keeps it as authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// The address the opened file links this run to (`a:rPr/a:hlinkClick`, the relationship id until the package
+    /// resolves it), so Insert > Link starts from it. Read only: the writer keeps the file's link and writes `link`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_link: Option<String>,
     /// Clear All Formatting ran on this run: the writer drops its direct `a:rPr` formatting (all but `lang`, `dirty`
     /// and `err`) before writing the style above. Not part of the file; omitted when unset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -165,6 +259,9 @@ pub struct TextSegmentSnap {
     /// First-paragraph `a:lnSpc/a:spcPct/@val` (`100000` = single, `150000` = 1.5, `200000` = double).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_spacing_pct: Option<i32>,
+    /// The Paragraph dialog's spacing and first-line indent (#1426), on the first segment of a paragraph.
+    #[serde(default, skip_serializing_if = "ParaSpace::is_empty")]
+    pub para_space: ParaSpace,
     /// Paragraph `a:pPr/@algn` on the first segment of a paragraph (`center`, not `ctr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<String>,
@@ -235,6 +332,111 @@ pub fn stored_text_of(segments: &[TextSegmentSnap]) -> String {
         .collect()
 }
 
+/// The list marker a paragraph resolves to: its own `a:pPr` bullet, else its list level's from the shape's list style,
+/// the layout and master placeholder and the master text styles. Never written to the file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LevelBullet {
+    pub none: bool,
+    pub char: Option<String>,
+    pub auto_num_type: Option<String>,
+    pub auto_num_start_at: u32,
+    pub picture: bool,
+}
+
+/// What a run with no size, font, alignment, bold or italic of its own shows at one list level: the shape's list style over the layout
+/// and master placeholder, the master text styles and the presentation defaults. The ribbon's boxes read it and
+/// Increase / Decrease Font Size step from it. Never written to the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelText {
+    pub font_size_px: f64,
+    /// As the style names it, so a theme reference (`+mj-lt`) stays one.
+    pub typeface: String,
+    /// `left`, `center`, `right` or `justify`.
+    pub align: &'static str,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// The shape's `text` summary as the loader gives it (`text::extract_element_text`): each paragraph's list marker spelled
+/// out (`"• "`, `"1. "`), a paragraph break or an `a:br` one `\n`, a field showing its cached text. An edit rebuilds
+/// `text` with this, so a host or agent reads the same summary before an edit, after it and after save and reopen
+/// (#1382). `inherited` is the marker each list level 0..=8 gives a paragraph with no bullet of its own.
+pub fn summary_text_of(segments: &[TextSegmentSnap], inherited: &[LevelBullet]) -> String {
+    use crate::auto_number::{
+        break_auto_number_run, format_auto_number_bullet, next_auto_number, AutoNumberSequence,
+    };
+    let mut paragraphs: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    for s in segments {
+        if s.is_paragraph_break || (s.text == "\n" && !s.is_line_break) {
+            paragraphs.push(Vec::new());
+        } else {
+            paragraphs.last_mut().expect("one paragraph").push(s);
+        }
+    }
+    let mut seq = AutoNumberSequence::default();
+    let mut out = String::new();
+    for (pi, para) in paragraphs.iter().enumerate() {
+        if pi > 0 {
+            out.push('\n');
+        }
+        let first = para.first().copied();
+        let level = first.and_then(|s| s.level).unwrap_or(0) as i32;
+        // A marker the editor added is its own segment; otherwise the paragraph's `a:pPr` bullet rides on its first run.
+        let explicit = para
+            .iter()
+            .find(|s| s.is_list_marker)
+            .copied()
+            .or(first.filter(|s| !s.is_line_break))
+            .and_then(|s| s.bullet_info.as_ref())
+            .map(|b| LevelBullet {
+                none: b.none,
+                char: b.char.clone(),
+                auto_num_type: b.auto_num_type.clone(),
+                auto_num_start_at: b.auto_num_start_at.unwrap_or(1),
+                picture: false,
+            });
+        let bullet = explicit.or_else(|| inherited.get(level.clamp(0, 8) as usize).cloned());
+        // An empty paragraph (no run, field or break) is one empty segment.
+        let renderable = para.iter().any(|s| {
+            !s.is_list_marker && (!s.text.is_empty() || s.is_line_break || s.field.is_some())
+        });
+        let scheme = bullet
+            .as_ref()
+            .filter(|b| !b.none && b.char.is_none() && !b.picture)
+            .and_then(|b| b.auto_num_type.clone());
+        let mut ordinal = None;
+        match &scheme {
+            Some(scheme) if renderable => {
+                let start = bullet.as_ref().map_or(1, |b| b.auto_num_start_at);
+                ordinal = Some(next_auto_number(&mut seq, level, scheme, start));
+            }
+            Some(_) => {}
+            None => break_auto_number_run(&mut seq, level),
+        }
+        if let Some(b) = bullet
+            .as_ref()
+            .filter(|b| !b.none && (renderable || scheme.is_none()))
+        {
+            if let Some(ch) = &b.char {
+                out.push_str(ch);
+                out.push(' ');
+            } else if let (Some(scheme), Some(n)) = (&b.auto_num_type, ordinal) {
+                out.push_str(&format_auto_number_bullet(scheme, n));
+            } else if !b.picture && b.auto_num_type.is_none() {
+                out.push_str("\u{2022} ");
+            }
+        }
+        for s in para.iter().filter(|s| !s.is_list_marker) {
+            if s.is_line_break {
+                out.push('\n');
+            } else {
+                out.push_str(&s.text);
+            }
+        }
+    }
+    out
+}
+
 impl TextSegmentSnap {
     pub(super) fn from_style(text: impl Into<String>, style: Option<&TextStyleSnap>) -> Self {
         let style = style.cloned().unwrap_or_default();
@@ -242,6 +444,8 @@ impl TextSegmentSnap {
             text: text.into(),
             bold: style.bold,
             italic: style.italic,
+            not_bold: style.not_bold,
+            not_italic: style.not_italic,
             font_size: style.font_size,
             color: style.color,
             baseline: style.baseline.filter(|n| *n != 0),
@@ -257,6 +461,8 @@ impl TextSegmentSnap {
             text: String::new(),
             bold: self.bold,
             italic: self.italic,
+            not_bold: self.not_bold,
+            not_italic: self.not_italic,
             underline: self.underline,
             strike: self.strike,
             double_strike: self.double_strike,
@@ -268,6 +474,7 @@ impl TextSegmentSnap {
             typeface: self.typeface.clone(),
             spacing: self.spacing,
             highlight: self.highlight.clone(),
+            link: self.link.clone(),
             ..Self::default()
         }
     }
@@ -317,6 +524,8 @@ pub fn remap_text_to_segments(
                 text: "\n".to_owned(),
                 bold: break_style.map(|s| s.bold).unwrap_or(false),
                 italic: break_style.map(|s| s.italic).unwrap_or(false),
+                not_bold: break_style.is_some_and(|s| s.not_bold),
+                not_italic: break_style.is_some_and(|s| s.not_italic),
                 underline: break_style.map(|s| s.underline).unwrap_or(false),
                 strike: break_style.map(|s| s.strike).unwrap_or(false),
                 double_strike: break_style.map(|s| s.double_strike).unwrap_or(false),
@@ -513,6 +722,8 @@ fn remap_paragraph(
             text: String::new(),
             bold: first.bold,
             italic: first.italic,
+            not_bold: first.not_bold,
+            not_italic: first.not_italic,
             underline: first.underline,
             strike: first.strike,
             double_strike: first.double_strike,
@@ -524,6 +735,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -541,6 +753,8 @@ fn remap_paragraph(
             text: para_new.to_owned(),
             bold: first.bold,
             italic: first.italic,
+            not_bold: first.not_bold,
+            not_italic: first.not_italic,
             underline: first.underline,
             strike: first.strike,
             double_strike: first.double_strike,
@@ -552,6 +766,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -587,6 +802,8 @@ fn remap_paragraph(
                 text: seg_text,
                 bold: orig_seg.bold,
                 italic: orig_seg.italic,
+                not_bold: orig_seg.not_bold,
+                not_italic: orig_seg.not_italic,
                 underline: orig_seg.underline,
                 strike: orig_seg.strike,
                 double_strike: orig_seg.double_strike,
@@ -598,6 +815,7 @@ fn remap_paragraph(
                 typeface: orig_seg.typeface.clone(),
                 spacing: orig_seg.spacing,
                 highlight: orig_seg.highlight.clone(),
+                link: orig_seg.link.clone(),
                 format_cleared: orig_seg.format_cleared,
                 align: if i == 0 { orig_seg.align.clone() } else { None },
                 indent_left_emu: if i == 0 {
@@ -628,6 +846,8 @@ fn remap_paragraph(
             text: para_new.to_owned(),
             bold: first.bold,
             italic: first.italic,
+            not_bold: first.not_bold,
+            not_italic: first.not_italic,
             underline: first.underline,
             strike: first.strike,
             double_strike: first.double_strike,
@@ -639,6 +859,7 @@ fn remap_paragraph(
             typeface: first.typeface.clone(),
             spacing: first.spacing,
             highlight: first.highlight.clone(),
+            link: first.link.clone(),
             format_cleared: first.format_cleared,
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
@@ -943,7 +1164,7 @@ fn string_list(args: &Value, key: &str) -> Result<Vec<String>, EditError> {
         .collect())
 }
 
-fn change(host: &PptxHost, slide: u32, kind: ChangeKind, label: &str) -> ChangeSet {
+pub(super) fn change(host: &PptxHost, slide: u32, kind: ChangeKind, label: &str) -> ChangeSet {
     let mut cs = ChangeSet::new(kind, label);
     if let Ok(slide) = host.slide(slide) {
         cs.dirty_parts.push(slide.path.clone());
@@ -1036,6 +1257,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                         .and_then(|v| v.as_i64())
                         .map(|n| n as i32),
                     highlight: args.get("highlight").and_then(|v| v.as_str()),
+                    link: args.get("link").and_then(|v| v.as_str()),
                     clear: false,
                 },
             )
@@ -1186,6 +1408,39 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         }),
     );
     registry.register(
+        Command::stub("setShapeEffects", "setShapeEffects").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let shadow = args.get("shadow").and_then(|v| v.as_str());
+            let transparency = args
+                .get("fillTransparency")
+                .and_then(|v| v.as_u64())
+                .map(|t| t.min(255) as u8);
+            h.set_shape_effects(
+                slide,
+                arg_id(args),
+                arg_u32_opt(args, "elementIndex"),
+                shadow,
+                transparency,
+                args.get("fillGradient").and_then(|v| v.as_str()),
+            )
+            .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Format, "setShapeEffects"))
+        }),
+    );
+    registry.register(
+        Command::stub("setTextEffects", "setTextEffects").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let slide = arg_u32(args, "slideIndex")?;
+            let id = arg_id(args)
+                .ok_or_else(|| map_err("setTextEffects needs an elementId".to_owned()))?;
+            let text = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+            h.set_text_effects(slide, id, text("textOutline"), text("textShadow"))
+                .map_err(map_err)?;
+            Ok(change(h, slide, ChangeKind::Format, "setTextEffects"))
+        }),
+    );
+    registry.register(
         Command::stub("setShapeLine", "setShapeLine").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
@@ -1212,6 +1467,8 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             Ok(change(h, slide, ChangeKind::Format, "setShapeLine"))
         }),
     );
+    super::equation::register(registry);
+    super::smartart::register(registry);
 }
 
 #[cfg(test)]

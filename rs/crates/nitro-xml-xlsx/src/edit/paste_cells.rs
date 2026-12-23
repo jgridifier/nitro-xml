@@ -40,6 +40,7 @@ use super::cells::{
 };
 use super::host::{
     validation_from_snap, validation_to_snap, CfCopyRecord, XlsxHost, DV_PART, NOTES_PART,
+    SPARK_PART,
 };
 use super::move_cells::{overlap, range_of, rect_of, subtract, MoveRect, Rect};
 use super::move_cells_cfdv::copied_cf_cross;
@@ -67,7 +68,45 @@ const CF_TILE_CAP: u64 = 256;
 /// Most cells one copy snapshots (the same cap as the text clipboard of a copy).
 pub const CLIP_CELL_CAP: u64 = 100_000;
 /// Pastes up to this many cells snapshot just those cells for undo; larger ones snapshot the sheet.
-const CELL_SCOPE_CAP: u64 = 4_096;
+const CELL_SCOPE_CAP: u64 = 65_536;
+
+/// Most cells of one band of [`banded_ranges`]: the most a cell snapshot records empty cells for, and the most
+/// a recalculation takes cell by cell from one range.
+const BAND_CELLS: u32 = 4_096;
+
+/// `range` as bands of whole rows of at most 4,096 cells, so its undo snapshot and its recalculation go cell by
+/// cell (a 5,000-cell paste copied the whole workbook and recalculated every formula); `None` past
+/// [`CELL_SCOPE_CAP`] cells or 4,096 columns.
+pub(crate) fn banded_ranges(range: &CellRange) -> Option<Vec<String>> {
+    banded_ranges_up_to(range, CELL_SCOPE_CAP)
+}
+
+/// [`banded_ranges`] with another cap on the cells.
+pub(crate) fn banded_ranges_up_to(range: &CellRange, cap: u64) -> Option<Vec<String>> {
+    let rows = range.end.row.checked_sub(range.start.row)? + 1;
+    let cols = range.end.col.checked_sub(range.start.col)? + 1;
+    if u64::from(rows) * u64::from(cols) > cap || cols > BAND_CELLS {
+        return None;
+    }
+    let band = (BAND_CELLS / cols).max(1);
+    let mut out = Vec::new();
+    let mut top = range.start.row;
+    while top <= range.end.row {
+        let bottom = top.saturating_add(band - 1).min(range.end.row);
+        out.push(format_range(&CellRange {
+            start: CellAddress {
+                row: top,
+                col: range.start.col,
+            },
+            end: CellAddress {
+                row: bottom,
+                col: range.end.col,
+            },
+        }));
+        top = bottom + 1;
+    }
+    Some(out)
+}
 
 fn refuse(code: &'static str, message: impl AsRef<str>) -> EditError {
     EditError::refused(code, message.as_ref())
@@ -447,6 +486,13 @@ fn parse_args(args: &Value) -> Result<Plan, EditError> {
 }
 
 /// What the undo step snapshots: the target cells (and the validations) of a small paste, else the sheet.
+/// The sheet and cells a `pasteCells` with these arguments writes.
+pub(crate) fn target(args: &Value) -> Option<(u32, CellRange)> {
+    parse_args(args)
+        .ok()
+        .map(|plan| (plan.sheet, range_of(plan.dest())))
+}
+
 pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditScope>), EditError> {
     let plan = parse_args(args)?;
     let dest = plan.dest();
@@ -476,12 +522,13 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
             return Ok((kind, vec![EditScope::Workbook]));
         }
     }
-    if merged || area > CELL_SCOPE_CAP {
-        return Ok((kind, vec![EditScope::Sheet { sheet: plan.sheet }]));
-    }
+    let ranges = match banded_ranges(&range_of(dest)) {
+        Some(ranges) if !merged && area <= CELL_SCOPE_CAP => ranges,
+        _ => return Ok((kind, vec![EditScope::Sheet { sheet: plan.sheet }])),
+    };
     let mut scopes = vec![EditScope::Cells {
         sheet: plan.sheet,
-        ranges: vec![format_range(&range_of(dest))],
+        ranges,
     }];
     if plan.mode == PasteMode::All
         && (!plan.clip.validations.is_empty()
@@ -493,6 +540,12 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
         scopes.push(EditScope::Parts {
             sheet: plan.sheet,
             parts: vec![DV_PART.to_owned()],
+        });
+    }
+    if copies_sparklines(host, &plan) {
+        scopes.push(EditScope::Parts {
+            sheet: plan.sheet,
+            parts: vec![SPARK_PART.to_owned()],
         });
     }
     // A paste copies the notes of the copied cells and replaces the ones it lands on: the sheet's notes are snapshotted.
@@ -738,9 +791,37 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             copies,
         )?;
     }
+    paste_sparklines(host, &plan);
     host.dirty_sheets.insert(plan.sheet);
     host.styles_dirty = true;
     Ok(plan.sheet)
+}
+
+fn copies_sparklines(host: &XlsxHost, plan: &Plan) -> bool {
+    plan.mode == PasteMode::All
+        && super::sparkline_ops::any_in(host, plan.clip.sheet, &range_of(plan.clip.source()))
+}
+
+/// The sparklines of the copied cells go along, in every copy of the block.
+fn paste_sparklines(host: &mut XlsxHost, plan: &Plan) {
+    if !copies_sparklines(host, plan) {
+        return;
+    }
+    let (h, w) = (plan.clip.height(), plan.clip.width());
+    let (rows, cols) = plan.span();
+    let at = |row: u32, col: u32| CellAddress { row, col };
+    let pairs: Vec<_> = (0..rows)
+        .flat_map(|i| (0..cols).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            (
+                at(plan.clip.row + i % h, plan.clip.col + j % w),
+                at(plan.row + i, plan.col + j),
+            )
+        })
+        // The copied block pasted over itself.
+        .filter(|(a, b)| plan.clip.sheet != plan.sheet || a != b)
+        .collect();
+    super::sparkline_ops::copy_cells(host, plan.clip.sheet, plan.sheet, &pairs);
 }
 
 /// Whether a rule covers the copied block, or one of the sheet's own covers the cells the paste lands on.

@@ -29,11 +29,12 @@ export async function boot(opts) {
     import(LOADER + "index.js"),
     import(LOADER + "lazy/ribbon/index.js"),
   ]);
-  // The PowerPoint demo defaults to the Office look; xlsx and docx keep Nitro Quiet. `?theme=office|quiet|dark`
+  // The PowerPoint demo defaults to the Office look; xlsx and docx keep Nitro Quiet. `?theme=office|quiet|dark|auto`
   // switches either (docs/theme.md).
   const asked = new URLSearchParams(location.search).get("theme");
-  const theme = ["office", "quiet", "dark"].includes(asked) ? asked : format === "pptx" ? "office" : "quiet";
-  document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+  const theme = ["office", "quiet", "dark", "auto"].includes(asked) ? asked : format === "pptx" ? "office" : "quiet";
+  const dark = theme === "dark" || (theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
   await loader.initCore({ fontSource: false });
   loader[DEFINE[format]]();
 
@@ -83,7 +84,10 @@ export async function boot(opts) {
       const sr = el.shadowRoot;
       if (!sr) continue;
       const msg = sr.querySelector(".msg");
-      if (msg && !msg.hidden && msg.textContent) return msg.textContent;
+      // The loading skeleton ("Opening…") lives in .msg too; it is not a failure, so keep waiting
+      // (a second load started straight after this one, as a test's reload does, shows it again).
+      const loading = msg && msg.querySelector('[data-state="loading"], .vw-sk');
+      if (msg && !msg.hidden && msg.textContent && !loading) return msg.textContent;
       const painted =
         sr.querySelector(".dve-print-page") ||
         sr.querySelector(".xg-root") ||

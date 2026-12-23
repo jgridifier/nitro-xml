@@ -64,6 +64,14 @@ pub struct DumpElement {
     /// `adec:decorative val=1` on `p:cNvPr`: the shape is hidden from assistive tech (paint only).
     #[serde(skip)]
     pub alt_decorative: bool,
+    /// `p:cNvPr/@hidden`: hidden in the Selection Pane. PowerPoint neither shows nor plays it, and it can't be
+    /// clicked on the slide; it stays in the element list so ids and the file keep it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// `p:cNvPr/a:hlinkClick`: the whole shape links (Insert > Link with the shape selected). The relationship id
+    /// while parsing, the address (web or mail only) before paint; a click in the slide show follows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape_link: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -193,6 +201,12 @@ pub struct DumpElement {
     /// list style chain. For the edit host's Bullets / Numbering buttons (not in the dump).
     #[serde(skip)]
     pub inherited_level_bullets: Vec<&'static str>,
+    /// The full marker behind each of `inherited_level_bullets`, so the edit host can rebuild the `text` summary.
+    #[serde(skip)]
+    pub inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
+    /// The size, font and alignment list levels 0..=8 give text that names none, for the ribbon.
+    #[serde(skip)]
+    pub inherited_level_text: Vec<crate::edit::shapes::LevelText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_r_id: Option<String>,
     /// Chart part XML. Not part of the issue-24 dump.
@@ -246,6 +260,10 @@ pub struct DumpElement {
     /// Video/audio picture: the poster still paints, but the issue-24 dump reports `media`.
     #[serde(skip)]
     pub is_media: bool,
+    /// The equation this shape's text is, when its text body is one equation (Insert > Equation, #1441). Not in the
+    /// dump.
+    #[serde(skip)]
+    pub equation: Option<crate::inline_equation::DumpEquation>,
     /// `a:videoFile` / `p:video` relationship id (paint only).
     #[serde(skip)]
     pub media_rel_id: Option<String>,
@@ -282,6 +300,10 @@ pub struct DumpElement {
     /// CSS `filter` from `a:effectLst/a:glow` (and legacy metal+bevel compensation). Not in the issue-24 dump.
     #[serde(skip)]
     pub effect_filter: Option<String>,
+    /// Picture Format > Adjust (`a:blip` `a:lum`, `a:grayscl`, `a:biLevel`, `a:alphaModFix`); painted through
+    /// `effect_filter`. `None` when the picture has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     /// `a:scene3d/a:camera/@prst` (paint only).
     #[serde(skip)]
     pub scene_3d_camera_preset: Option<String>,
@@ -455,6 +477,7 @@ enum SpTreeParseOutcome {
     Other(String),
 }
 
+#[derive(Clone)]
 pub struct ParsedSpTree {
     pub elements: Vec<DumpElement>,
     pub other_kinds: Vec<String>,
@@ -1049,6 +1072,7 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
         in_group,
         extras,
     )?;
+    el.equation = tx_body.and_then(crate::inline_equation::sole_equation);
     if let Some(tx) = tx_body {
         el.editor_text = Some(crate::edit::text::parse_editor_text(tx));
     }
@@ -1325,8 +1349,30 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
             extras.media_type = Some(media_type);
         }
     }
+    // The border of a video or a sound is not drawn: its player fills the frame.
+    if extras.media_type.is_none() {
+        read_outline(
+            pic,
+            Some(&effective_sp_pr),
+            None,
+            theme,
+            ctx.format_scheme,
+            &mut extras,
+        );
+    }
     extras.box_shadow = crate::outer_shadow::box_shadow_from_sp_pr(&effective_sp_pr, &theme, rot);
     extras.effect_filter = crate::outer_shadow::effect_filter_from_sp_pr(&effective_sp_pr, &theme);
+    if let Some(blip) = child_path(pic, &[("blipFill", ns::P), ("blip", ns::A)]) {
+        let adjust = crate::picture_adjust::PictureAdjust::read(blip);
+        if adjust != crate::picture_adjust::PictureAdjust::default() {
+            // The colour adjustments come first, then any glow drawn around the result.
+            extras.effect_filter = crate::outer_shadow::merge_effect_filters(
+                adjust.css_filter(),
+                extras.effect_filter.take(),
+            );
+            extras.picture_adjust = Some(adjust);
+        }
+    }
     build_dump(
         "picture",
         id,
@@ -2065,6 +2111,11 @@ fn build_dump(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let alt_decorative = c_nv_pr.is_some_and(is_marked_decorative);
+    let hidden = c_nv_pr.is_some_and(|n| matches!(attr(n, "hidden"), Some("1" | "true")));
+    let shape_link = c_nv_pr
+        .and_then(|n| child_local(n, "hlinkClick", ns::A))
+        .and_then(relationship_id_attr)
+        .filter(|id| !id.is_empty());
     Some(DumpElement {
         type_: type_.to_owned(),
         id,
@@ -2072,6 +2123,8 @@ fn build_dump(
         name,
         alt_text,
         alt_decorative,
+        hidden,
+        shape_link,
         placeholder_type: ph_info.as_ref().and_then(|p| p.type_.clone()),
         placeholder_sz: ph_info.as_ref().and_then(|p| p.sz.clone()),
         placeholder_idx: ph_info.as_ref().and_then(|p| p.idx.clone()),
@@ -2128,6 +2181,8 @@ fn build_dump(
         text_paint_paragraphs: extras.text_paint_paragraphs,
         text_paint_edit_tail: extras.text_paint_edit_tail,
         inherited_level_bullets: extras.inherited_level_bullets,
+        inherited_level_bullet_info: extras.inherited_level_bullet_info,
+        inherited_level_text: extras.inherited_level_text,
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
         auto_fit_mode: extras.auto_fit_mode,
@@ -2156,6 +2211,7 @@ fn build_dump(
         ole_name: extras.ole_name,
         ole_cls_id: extras.ole_cls_id,
         is_media: false,
+        equation: None,
         media_rel_id: extras.media_rel_id,
         media_src: None,
         media_type: extras.media_type,
@@ -2168,6 +2224,7 @@ fn build_dump(
         material_overlay: extras.material_overlay,
         text_shadow: extras.text_shadow,
         effect_filter: extras.effect_filter,
+        picture_adjust: extras.picture_adjust,
         scene_3d_camera_preset: extras.scene_3d_camera_preset,
         scene_3d_camera_rot_x: extras.scene_3d_camera_rot_x,
         scene_3d_camera_rot_y: extras.scene_3d_camera_rot_y,
@@ -2512,6 +2569,8 @@ struct PaintExtras {
     text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     text_paint_edit_tail: Option<Vec<crate::text_layout::TextPaintParagraph>>,
     inherited_level_bullets: Vec<&'static str>,
+    inherited_level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
+    inherited_level_text: Vec<crate::edit::shapes::LevelText>,
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
     auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
@@ -2535,6 +2594,7 @@ struct PaintExtras {
     material_overlay: Option<String>,
     text_shadow: Option<String>,
     effect_filter: Option<String>,
+    picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
     scene_3d_camera_preset: Option<String>,
     scene_3d_camera_rot_x: Option<i32>,
     scene_3d_camera_rot_y: Option<i32>,
@@ -2733,45 +2793,15 @@ fn background_from_bg_ref(
     })
 }
 
-fn shape_paint_extras(
+/// The outline of a shape or a picture: its own `a:ln`, else the theme line its style names (`a:lnRef`).
+fn read_outline(
     shape: &Element,
     effective_sp_pr: Option<&Element>,
     inherited_shape: Option<&Element>,
-    tx_body: Option<&Element>,
-    ph_info: Option<&PlaceholderInfo>,
-    ctx: &ParseCtx,
-    rotation_deg: Option<f64>,
-) -> PaintExtras {
-    let fallback = crate::theme::default_scheme_color_map();
-    let theme = SchemeTheme {
-        colors: ctx.theme_colors.unwrap_or(&fallback),
-        map: ctx.color_map,
-    };
-    let mut extras = PaintExtras::default();
-    match effective_sp_pr.and_then(|sp| parse_drawing_fill(Some(sp))) {
-        Some(DrawingFill::None) => extras.fill_mode = Some("none".to_owned()),
-        Some(DrawingFill::Solid { color }) => {
-            extras.fill_mode = Some("solid".to_owned());
-            extras.fill_color = css_color(&color, theme, false);
-        }
-        Some(ref fill @ DrawingFill::Gradient { .. }) => {
-            extras.fill_mode = Some("gradient".to_owned());
-            extras.fill_gradient = linear_gradient_css(fill, theme);
-        }
-        Some(DrawingFill::Picture { rel_id, .. }) => {
-            extras.image_rel_id = rel_id;
-        }
-        Some(_) | None => {}
-    }
-    if extras.fill_mode.is_none() {
-        apply_fill_ref(
-            shape,
-            inherited_shape,
-            theme,
-            ctx.format_scheme,
-            &mut extras,
-        );
-    }
+    theme: SchemeTheme<'_>,
+    format_scheme: Option<&ThemeFormatScheme>,
+    extras: &mut PaintExtras,
+) {
     let mut ln_blocks_ref = false;
     if let Some(ln) = effective_sp_pr.and_then(|sp| child_local(sp, "ln", ns::A)) {
         if child_local(ln, "noFill", ns::A).is_some() {
@@ -2839,7 +2869,42 @@ fn shape_paint_extras(
         }
     }
     if extras.stroke_color.is_none() && !ln_blocks_ref {
-        apply_ln_ref(
+        apply_ln_ref(shape, inherited_shape, theme, format_scheme, extras);
+    }
+}
+
+fn shape_paint_extras(
+    shape: &Element,
+    effective_sp_pr: Option<&Element>,
+    inherited_shape: Option<&Element>,
+    tx_body: Option<&Element>,
+    ph_info: Option<&PlaceholderInfo>,
+    ctx: &ParseCtx,
+    rotation_deg: Option<f64>,
+) -> PaintExtras {
+    let fallback = crate::theme::default_scheme_color_map();
+    let theme = SchemeTheme {
+        colors: ctx.theme_colors.unwrap_or(&fallback),
+        map: ctx.color_map,
+    };
+    let mut extras = PaintExtras::default();
+    match effective_sp_pr.and_then(|sp| parse_drawing_fill(Some(sp))) {
+        Some(DrawingFill::None) => extras.fill_mode = Some("none".to_owned()),
+        Some(DrawingFill::Solid { color }) => {
+            extras.fill_mode = Some("solid".to_owned());
+            extras.fill_color = css_color(&color, theme, false);
+        }
+        Some(ref fill @ DrawingFill::Gradient { .. }) => {
+            extras.fill_mode = Some("gradient".to_owned());
+            extras.fill_gradient = linear_gradient_css(fill, theme);
+        }
+        Some(DrawingFill::Picture { rel_id, .. }) => {
+            extras.image_rel_id = rel_id;
+        }
+        Some(_) | None => {}
+    }
+    if extras.fill_mode.is_none() {
+        apply_fill_ref(
             shape,
             inherited_shape,
             theme,
@@ -2847,6 +2912,14 @@ fn shape_paint_extras(
             &mut extras,
         );
     }
+    read_outline(
+        shape,
+        effective_sp_pr,
+        inherited_shape,
+        theme,
+        ctx.format_scheme,
+        &mut extras,
+    );
     if let Some(tx) = tx_body {
         let own_tx = child_local(shape, "txBody", ns::P);
         let inherited_tx = inherited_shape.and_then(|s| child_local(s, "txBody", ns::P));
@@ -2978,6 +3051,14 @@ fn shape_paint_extras(
         extras.text_paint_paragraphs = Some(paragraphs);
         extras.text_paint_edit_tail = Some(edit_tail).filter(|tail| !tail.is_empty());
         extras.inherited_level_bullets = crate::text::inherited_level_bullet_kinds(
+            own_tx,
+            inherited_tx,
+            is_body_ph,
+            effective_levels.as_ref(),
+            ctx.presentation_level_styles,
+        );
+        extras.inherited_level_text = crate::text::inherited_level_text(effective_levels.as_ref());
+        extras.inherited_level_bullet_info = crate::text::inherited_level_bullet_info(
             own_tx,
             inherited_tx,
             is_body_ph,
@@ -3506,8 +3587,9 @@ fn first_run_text_paint(
     let mut color = None;
     let mut size = None;
     let mut font_family = None;
-    let mut bold = false;
-    let mut italic = false;
+    // `None` until something says: a run's `b="0"` keeps a bold list style from showing through.
+    let mut bold = None;
+    let mut italic = None;
     let mut stroke_width_px = None;
     let mut stroke_color = None;
     for para in children_local(tx, "p", ns::A) {
@@ -3526,12 +3608,8 @@ fn first_run_text_paint(
                 font_family =
                     resolve_run_font_family(def, ctx.shape, ctx.inherited_shape, ctx.font_scheme);
             }
-            if !bold {
-                bold = def.map(rpr_bold).unwrap_or(false);
-            }
-            if !italic {
-                italic = def.map(rpr_italic).unwrap_or(false);
-            }
+            bold = bold.or_else(|| def.and_then(|r| rpr_flag(r, "b")));
+            italic = italic.or_else(|| def.and_then(|r| rpr_flag(r, "i")));
             if stroke_width_px.is_none() {
                 if let Some(def) = def {
                     let (w, c) = rpr_text_stroke(def, theme);
@@ -3562,16 +3640,12 @@ fn first_run_text_paint(
                 ctx.font_scheme,
             );
         }
-        if !bold {
-            bold = rpr
-                .map(rpr_bold)
-                .unwrap_or_else(|| def.map(rpr_bold).unwrap_or(false));
-        }
-        if !italic {
-            italic = rpr
-                .map(rpr_italic)
-                .unwrap_or_else(|| def.map(rpr_italic).unwrap_or(false));
-        }
+        let own = |key: &str| {
+            rpr.and_then(|r| rpr_flag(r, key))
+                .or_else(|| def.and_then(|r| rpr_flag(r, key)))
+        };
+        bold = bold.or_else(|| own("b"));
+        italic = italic.or_else(|| own("i"));
         if stroke_width_px.is_none() {
             let stroke_rpr = rpr.or(def);
             if let Some(r) = stroke_rpr {
@@ -3597,12 +3671,8 @@ fn first_run_text_paint(
                 font_family = resolve_theme_latin_typeface(face, ctx.font_scheme);
             }
         }
-        if !bold {
-            bold = style.font_bold.unwrap_or(false);
-        }
-        if !italic {
-            italic = style.font_italic.unwrap_or(false);
-        }
+        bold = bold.or(style.font_bold);
+        italic = italic.or(style.font_italic);
     }
     if font_family.is_none() {
         font_family =
@@ -3616,8 +3686,8 @@ fn first_run_text_paint(
         color,
         size,
         font_family,
-        bold,
-        italic,
+        bold: bold.unwrap_or(false),
+        italic: italic.unwrap_or(false),
         stroke_width_px,
         stroke_color,
     }
@@ -3671,12 +3741,9 @@ fn latin_typeface(rpr: &Element) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn rpr_bold(rpr: &Element) -> bool {
-    matches!(attr(rpr, "b"), Some("1") | Some("true") | Some("on"))
-}
-
-fn rpr_italic(rpr: &Element) -> bool {
-    matches!(attr(rpr, "i"), Some("1") | Some("true") | Some("on"))
+/// `a:rPr/@b` or `@i`: `None` when the run does not say.
+fn rpr_flag(rpr: &Element, key: &str) -> Option<bool> {
+    attr(rpr, key).map(|v| matches!(v, "1" | "true" | "on"))
 }
 
 fn rpr_text_stroke(rpr: &Element, theme: SchemeTheme<'_>) -> (Option<f64>, Option<String>) {
@@ -3877,16 +3944,36 @@ fn linear_gradient_css(fill: &DrawingFill, theme: SchemeTheme<'_>) -> Option<Str
 
 fn linear_gradient_css_in(fill: &DrawingFill, theme: &dyn DrawingColorTheme) -> Option<String> {
     let DrawingFill::Gradient {
-        stops, angle, path, ..
+        stops,
+        angle,
+        path,
+        fill_to_rect,
+        ..
     } = fill
     else {
         return None;
     };
-    if path.is_some() && angle.is_none() {
-        return None;
-    }
     if stops.is_empty() {
         return None;
+    }
+    // A path gradient (From Center, From Corner) spreads from the centre of `a:fillToRect`: the first stop is at that
+    // point, the last at the shape's farthest corner.
+    if let (Some(path), None) = (path.as_deref(), angle) {
+        let (cx, cy) = fill_to_rect.as_ref().map_or((0.5, 0.5), |r| {
+            ((r.l + 1.0 - r.r) / 2.0, (r.t + 1.0 - r.b) / 2.0)
+        });
+        let shape = if path == "circle" { "circle " } else { "" };
+        let mut parts = Vec::new();
+        for stop in stops {
+            let color = css_color_in(&stop.color, theme, false)?;
+            parts.push(format!("{color} {}%", format_pct(stop.position)));
+        }
+        return Some(format!(
+            "radial-gradient({shape}farthest-corner at {}% {}%, {})",
+            format_pct(cx * 100.0),
+            format_pct(cy * 100.0),
+            parts.join(", ")
+        ));
     }
     let ooxml_deg = angle.unwrap_or(90.0);
     let css_deg = norm_deg(ooxml_deg + 90.0);
@@ -3941,6 +4028,26 @@ mod tests {
             font_scheme: None,
             table_style_map: None,
         }
+    }
+
+    // Catches: a From Center or From Corner (path) gradient painted flat, or spread from the wrong point.
+    #[test]
+    fn path_gradient_paints_radial_from_fill_to_rect() {
+        let xml = r#"<p:cSld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:bg><p:bgPr><a:gradFill>
+            <a:gsLst>
+              <a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs>
+              <a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs>
+            </a:gsLst>
+            <a:path path="circle"><a:fillToRect l="100000" t="0" r="0" b="100000"/></a:path>
+          </a:gradFill></p:bgPr></p:bg>
+        </p:cSld>"#;
+        let doc = parse_xml_str(xml).unwrap();
+        let paint = first_paintable_background(&[Some(&doc.root)], &theme(), None, None).unwrap();
+        assert_eq!(
+            paint.gradient.as_deref(),
+            Some("radial-gradient(circle farthest-corner at 100% 0%, #FF0000 0%, #0000FF 100%)")
+        );
     }
 
     // Catches: OOXML ang=0 (left-to-right) passed straight into CSS as 0deg.

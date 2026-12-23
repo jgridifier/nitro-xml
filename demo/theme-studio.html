@@ -1,0 +1,261 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nitro XML · theme studio</title>
+  <style>
+    :root { color-scheme: light; --pg: #f6f7f9; --pg-fg: #1f2328; --pg-muted: #5b636d; --pg-line: #d8dce2; --pg-acc: #2563eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; grid-template-columns: 320px minmax(0, 1fr); background: var(--pg); color: var(--pg-fg); font: 14px/1.4 system-ui, sans-serif; }
+    aside { overflow: auto; padding: 20px 18px; background: #fff; border-right: 1px solid var(--pg-line); display: flex; flex-direction: column; gap: 18px; }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    p { margin: 4px 0 0; color: var(--pg-muted); font-size: 13px; }
+    h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--pg-muted); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .hint { margin: 0 0 8px; }
+    button, select { font: inherit; color: inherit; }
+    button { height: 32px; padding: 0 12px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+    button:hover { background: var(--pg); }
+    button[aria-pressed="true"] { border-color: var(--pg-acc); box-shadow: 0 0 0 1px var(--pg-acc) inset; }
+    .sw { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgb(0 0 0 / .15); }
+    :focus-visible { outline: 2px solid var(--pg-acc); outline-offset: 2px; }
+    .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: 34px; }
+    input[type="color"] { width: 40px; height: 28px; padding: 2px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; }
+    input[type="range"] { width: 120px; }
+    select { height: 30px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; padding: 0 6px; max-width: 160px; }
+    .checks { font-size: 12px; color: var(--pg-muted); display: grid; gap: 2px; }
+    .checks b { color: var(--pg-fg); font-weight: 600; }
+    .out { display: flex; flex-direction: column; gap: 8px; }
+    .out button { align-self: flex-start; background: var(--pg-acc); border-color: var(--pg-acc); color: #fff; }
+    .out button:hover { filter: brightness(.95); background: var(--pg-acc); }
+    pre { margin: 0; padding: 10px; max-height: 220px; overflow: auto; background: var(--pg); border: 1px solid var(--pg-line); border-radius: 6px; font: 11.5px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+    main { min-width: 0; min-height: 0; padding: 20px; display: flex; flex-direction: column; gap: 10px; }
+    main > :last-child { flex: 1; min-width: 0; min-height: 0; border: 1px solid var(--pg-line); border-radius: 10px; overflow: hidden; }
+    @media (max-width: 800px) {
+      body { grid-template-columns: 1fr; grid-template-rows: auto minmax(70vh, 1fr); height: auto; min-height: 100vh; }
+      aside { border-right: 0; border-bottom: 1px solid var(--pg-line); }
+      main { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div>
+      <h1>Theme studio</h1>
+      <p>Pick a brand colour and Nitro builds a full theme for the whole editor: ribbon, panes, selection and focus ring, with text kept readable. <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md">Docs</a></p>
+    </div>
+    <section aria-labelledby="h-fmt">
+      <h2 id="h-fmt">File</h2>
+      <div class="chips" id="formats"></div>
+    </section>
+    <section aria-labelledby="h-presets">
+      <h2 id="h-presets">Start from</h2>
+      <div class="chips" id="presets"></div>
+    </section>
+    <section aria-labelledby="h-build">
+      <h2 id="h-build">Build your own</h2>
+      <div id="controls"></div>
+    </section>
+    <section aria-labelledby="h-docfonts">
+      <h2 id="h-docfonts">Document fonts</h2>
+      <p class="hint">Draw the file's own font names with another font, and choose the names the Font box lists.</p>
+      <div class="chips" id="docfonts"></div>
+    </section>
+    <section aria-labelledby="h-checks">
+      <h2 id="h-checks">Contrast</h2>
+      <div class="checks" id="checks" aria-live="polite"></div>
+    </section>
+    <section class="out" aria-labelledby="h-code">
+      <h2 id="h-code">Code</h2>
+      <pre id="code"></pre>
+      <button type="button" id="copy">Copy code</button>
+    </section>
+  </aside>
+  <main id="stage"></main>
+  <script type="module">
+    import { initCore, defineNitroDocx, defineNitroXlsx, defineNitroPptx } from "./nitro-xml/loader/index.js";
+    import { createTheme, contrastRatio, themeFromDocument } from "./nitro-xml/loader/lazy/theme.js";
+
+    const FORMATS = { docx: ["Word", "./samples/notes.docx"], xlsx: ["Excel", "./samples/sample.xlsx"], pptx: ["PowerPoint", "./samples/deck.pptx"] };
+    // Brand starting points. Each is only createTheme options, so the code panel shows exactly what to ship.
+    const BRANDS = {
+      Forest: { accent: "#0b6e4f", mode: "light", font: "", radius: 6, density: "comfortable", titlebar: "accent" },
+      Sunrise: { accent: "#ffb400", mode: "light", font: "Georgia, 'Times New Roman', serif", radius: 10, density: "comfortable", titlebar: "neutral" },
+      Ocean: { accent: "#4c9aff", mode: "dark", font: "", radius: 8, density: "compact", titlebar: "neutral" },
+      Plum: { accent: "#8e3b8e", mode: "dark", font: "", radius: 2, density: "comfortable", titlebar: "accent" },
+    };
+    const PRESETS = ["office", "quiet", "dark", "auto"];
+    const FONTS = { "Built in": "", "System UI": "system-ui, sans-serif", Serif: "Georgia, 'Times New Roman', serif", Rounded: "'Trebuchet MS', 'Segoe UI', sans-serif" };
+
+    // Document font mappings: each Office name the samples use is drawn with the chosen font (installed fonts here,
+    // so the demo needs no web request), and the Font box lists the brand's names first.
+    const OFFICE_NAMES = ["Calibri", "Calibri Light", "Aptos", "Aptos Display", "Arial", "Segoe UI", "Cambria"];
+    const DOC_FONTS = {
+      file: ["As in the file", null],
+      serif: ["Serif brand", ["Georgia", "DejaVu Serif", "Liberation Serif"]],
+      mono: ["Mono brand", ["Courier New", "DejaVu Sans Mono", "Liberation Mono"]],
+      rounded: ["Rounded brand", ["Trebuchet MS", "Verdana", "DejaVu Sans"]],
+    };
+    let docFonts = "file";
+
+    const q = new URLSearchParams(location.search);
+    let format = FORMATS[q.get("format")] ? q.get("format") : "docx";
+    let opts = { ...BRANDS.Forest };
+    let preset = null; // a preset string wins over opts while chosen
+    let matchFile = false; // build from the open file's own Office theme (themeFromDocument)
+    let docTheme; // what getDocumentTheme() returned for the open file: object, null, or undefined while loading
+    let el, loaded;
+
+    const stage = document.getElementById("stage");
+    const code = document.getElementById("code");
+    const checks = document.getElementById("checks");
+
+    function chips(host, items, onPick) {
+      for (const [id, label, swatch] of items) {
+        const b = Object.assign(document.createElement("button"), { type: "button" });
+        b.dataset.id = id;
+        if (swatch) b.append(Object.assign(document.createElement("span"), { className: "sw", style: `background:${swatch}` }));
+        b.append(label);
+        b.addEventListener("click", () => onPick(id));
+        host.append(b);
+      }
+    }
+    const press = (host, id) => { for (const b of host.children) b.setAttribute("aria-pressed", String(b.dataset.id === id)); };
+
+    function mount() {
+      el?.remove();
+      el = document.createElement("nitro-" + format);
+      el.setAttribute("mode", "full");
+      // Fonts are read when the file opens, so they are set before the source.
+      const use = DOC_FONTS[docFonts][1];
+      if (use) {
+        el.fonts = OFFICE_NAMES.map((family) => ({ family, use }));
+        el.fontNames = [use[0], ...OFFICE_NAMES];
+      }
+      el.setAttribute("src", FORMATS[format][1]);
+      el.setAttribute("aria-label", FORMATS[format][0] + " editor preview");
+      loaded = new Promise((r) => el.addEventListener("nitro-load", r, { once: true }));
+      docTheme = undefined;
+      stage.append(el);
+      press(formats, format);
+      paint();
+      if (matchFile) readFileTheme();
+    }
+    async function readFileTheme() {
+      const mine = el;
+      await loaded;
+      const t = await mine.getDocumentTheme().catch(() => null);
+      if (mine !== el) return;
+      docTheme = t;
+      paint();
+    }
+
+    const inputs = {};
+    const controls = document.getElementById("controls");
+    function row(label, key, input) {
+      const r = document.createElement("div");
+      r.className = "row";
+      const l = Object.assign(document.createElement("label"), { textContent: label });
+      l.htmlFor = input.id = "o-" + key;
+      r.append(l, input);
+      controls.append(r);
+      inputs[key] = input;
+      input.addEventListener("input", () => {
+        opts[key] = input.type === "range" ? +input.value : input.value;
+        preset = null;
+        // Mode, radius, density and title bar sit on top of the file's theme; a colour or font of your own leaves it.
+        if (key === "accent" || key === "font") matchFile = false;
+        press(presets, matchFile ? "f:file" : null);
+        paint();
+      });
+    }
+    const select = (pairs) => Object.assign(document.createElement("select"), { innerHTML: pairs.map(([v, n]) => `<option value="${v.replace(/"/g, "&quot;")}">${n}</option>`).join("") });
+    row("Brand colour", "accent", Object.assign(document.createElement("input"), { type: "color" }));
+    row("Mode", "mode", select([["light", "Light"], ["dark", "Dark"]]));
+    row("Title bar", "titlebar", select([["neutral", "Neutral"], ["accent", "Brand colour"]]));
+    row("Font", "font", select(Object.entries(FONTS).map(([n, v]) => [v, n])));
+    row("Corner radius", "radius", Object.assign(document.createElement("input"), { type: "range", min: 0, max: 12, step: 1 }));
+    row("Density", "density", select([["comfortable", "Comfortable"], ["compact", "Compact"]]));
+
+    const SHAPE = ["mode", "radius", "density", "titlebar"];
+    const shapeOnly = () => Object.fromEntries(Object.entries(clean()).filter(([k]) => SHAPE.includes(k)));
+    const clean = () => Object.fromEntries(Object.entries(opts).filter(([k, v]) => v !== "" && !(k === "density" && v === "comfortable") && !(k === "titlebar" && v === "neutral")));
+    function snippet() {
+      const tag = "nitro-" + format;
+      if (preset) return `<${tag} src="file.${format}" theme="${preset}"></${tag}>`;
+      if (matchFile) {
+        const o = JSON.stringify(shapeOnly(), null, 2).replace(/"([a-z]+)":/g, "$1:").replace(/\n/g, "\n  ");
+        return `import { themeFromDocument } from "nitro-xml/theme";\n\nconst el = document.querySelector("${tag}");\nel.addEventListener("nitro-load", async () => {\n  el.theme = themeFromDocument(await el.getDocumentTheme(), ${o});\n});`;
+      }
+      const o = JSON.stringify(clean(), null, 2).replace(/"([a-z]+)":/g, "$1:");
+      return `import { createTheme } from "nitro-xml/theme";\n\nconst el = document.querySelector("${tag}");\nel.theme = createTheme(${o});${fontSnippet()}`;
+    }
+    function fontSnippet() {
+      const use = DOC_FONTS[docFonts][1];
+      if (!use) return "";
+      return `\n\n// Before the file loads: draw the file's fonts with yours, and list yours in the Font box.\nel.fonts = ${JSON.stringify(OFFICE_NAMES)}.map((family) => ({ family, use: ${JSON.stringify(use)} }));\nel.fontNames = ${JSON.stringify([use[0], ...OFFICE_NAMES])};`;
+    }
+    function paint() {
+      for (const [k, i] of Object.entries(inputs)) i.value = opts[k];
+      code.textContent = snippet();
+      checks.replaceChildren();
+      if (!el) return;
+      if (preset) { el.theme = preset; checks.textContent = "Built-in presets meet WCAG AA."; return; }
+      if (matchFile && docTheme === undefined) { checks.textContent = "Reading the file's theme…"; return; }
+      const t = matchFile ? themeFromDocument(docTheme, shapeOnly()) : createTheme(clean());
+      el.theme = t;
+      if (matchFile) {
+        const d = document.createElement("div");
+        d.textContent = docTheme
+          ? `From the file: accent ${t.accent}${docTheme.fonts?.body ? ", font " + docTheme.fonts.body : ""}.`
+          : "This file has no Office theme, so the defaults are used.";
+        checks.append(d);
+      }
+      const line = (label, a, b, need) => {
+        const r = contrastRatio(a, b);
+        const d = document.createElement("div");
+        d.innerHTML = `${label}: <b>${r.toFixed(1)}:1</b> ${r >= need ? "passes" : "below " + need + ":1"}`;
+        checks.append(d);
+      };
+      line("Text on page", t.ink, t.bg, 4.5);
+      line("Muted text", t["ink-muted"], t.bg, 4.5);
+      line("Text on brand colour", t["accent-contrast"], t.accent, 4.5);
+      line("Focus ring", t.focus, t.bg, 3);
+    }
+
+    const formats = document.getElementById("formats");
+    chips(formats, Object.entries(FORMATS).map(([id, [n]]) => [id, n]), (id) => { format = id; mount(); });
+    const presets = document.getElementById("presets");
+    chips(presets, [["f:file", "Match the file"], ...Object.entries(BRANDS).map(([n, o]) => ["b:" + n, n, o.accent]), ...PRESETS.map((p) => ["p:" + p, p[0].toUpperCase() + p.slice(1)])], (id) => {
+      matchFile = id === "f:file";
+      if (matchFile) { preset = null; readFileTheme(); }
+      else if (id.startsWith("b:")) { opts = { ...BRANDS[id.slice(2)] }; preset = null; } else preset = id.slice(2);
+      press(presets, id);
+      paint();
+    });
+    press(presets, "b:Forest");
+    const docfonts = document.getElementById("docfonts");
+    chips(docfonts, Object.entries(DOC_FONTS).map(([id, [n]]) => [id, n]), (id) => { docFonts = id; press(docfonts, id); mount(); });
+    press(docfonts, docFonts);
+
+    const copy = document.getElementById("copy");
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(snippet());
+        copy.textContent = "Copied";
+      } catch {
+        // Clipboard access can be denied (insecure context, iframe): select the text so Ctrl+C works.
+        getSelection().selectAllChildren(code);
+        copy.textContent = "Select and copy";
+      }
+      setTimeout(() => (copy.textContent = "Copy code"), 1600);
+    });
+
+    await initCore({ fontSource: false });
+    defineNitroDocx(); defineNitroXlsx(); defineNitroPptx();
+    mount();
+  </script>
+</body>
+</html>

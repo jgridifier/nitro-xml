@@ -64,6 +64,19 @@ describe("noop save (worker dirty tracking)", () => {
     });
   });
 
+  it("saves a drag that no command of the page announced", () => {
+    // Catches: a chart moved by the mouse as the only change of a file, and lost by the save.
+    const [original, edited] = [new Uint8Array([80, 75, 3, 4]), new Uint8Array([80, 75, 3, 4, 99])];
+    const saved = (position) => {
+      const posted = [];
+      const handle = { takePackageBytes: () => original, saveDocument: () => edited, editPosition: () => position };
+      postSave(handle, { postMessage: (m) => posted.push(m) }, "saved", false);
+      return posted[0].bytes;
+    };
+    assert.deepEqual(saved(1), edited);
+    assert.deepEqual(saved(0), original);
+  });
+
   it("worker saves edits from every command route and resets on reopen", async () => {
     // Catches: docx/pptx keyboard and mut-frame edits returning the unopened model
     // because only apply-edit marked the noop shortcut dirty. A corpus cannot

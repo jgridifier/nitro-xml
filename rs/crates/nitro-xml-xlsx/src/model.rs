@@ -1113,7 +1113,7 @@ pub struct ConditionalFormat {
 }
 
 /// Cell marker inside a spreadsheet drawing anchor (EMUs for offsets).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DrawingMarker {
     pub row: u32,
     pub col: u32,
@@ -1144,6 +1144,15 @@ impl EditAs {
             "absolute" => Self::Absolute,
             _ => return None,
         })
+    }
+
+    /// The attribute's value, or `None` for the default.
+    pub fn attr(self) -> Option<&'static str> {
+        match self {
+            Self::OneCell => Some("oneCell"),
+            Self::Absolute => Some("absolute"),
+            Self::TwoCell | Self::Unrecognised => None,
+        }
     }
 }
 
@@ -1183,6 +1192,8 @@ pub enum DrawingObject {
         /// `data:` URL for the picture part (embedded at load so the painter can emit `<img>`).
         data_url: Option<String>,
     },
+    /// The filter buttons of a table or a PivotTable.
+    Slicer(Box<crate::slicer::Slicer>),
 }
 
 impl DrawingObject {
@@ -1191,6 +1202,17 @@ impl DrawingObject {
             DrawingObject::Unsupported { anchor, .. }
             | DrawingObject::Chart { anchor, .. }
             | DrawingObject::Image { anchor, .. } => anchor,
+            DrawingObject::Slicer(s) => &s.anchor,
+        }
+    }
+
+    /// The box of a picture or a shape, which this editor shows but has no commands for.
+    pub fn picture_box_mut(&mut self) -> Option<&mut DrawingAnchor> {
+        match self {
+            DrawingObject::Unsupported { anchor, .. } | DrawingObject::Image { anchor, .. } => {
+                Some(anchor)
+            }
+            DrawingObject::Chart { .. } | DrawingObject::Slicer(_) => None,
         }
     }
 }
@@ -1367,6 +1389,9 @@ pub struct ActiveWorksheet {
     /// Tables (`xl/tables/*`): painted with their built-in style, and created or converted to a
     /// range by the edit commands. Omitted from [`Self::to_json`].
     pub tables: Vec<crate::table::Table>,
+    /// What-If Analysis data tables (`<f t="dataTable">`, #1451): calculated by the engine and written
+    /// back on the top-left result cell. Omitted from [`Self::to_json`].
+    pub data_tables: Vec<crate::data_table::DataTable>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

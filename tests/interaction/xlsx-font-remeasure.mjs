@@ -131,8 +131,9 @@ const CHECKS = [
 			if (Math.abs(h - lines * LINE_PX) > 1) return `row 3 is ${h}px for ${lines} painted lines, want ${lines * LINE_PX}px (errors ${JSON.stringify(await page.evaluate(() => window.__nitroErrors))})`;
 
 			// A loadingdone that changes nothing sends nothing, and a burst of them is one pass.
+			const unfired = await counts(page); // read before firing: the pass may run on the very next frame
 			await fire(page, 1);
-			await waitCounts(page, 'the draining pass finishes', '_nxFontAdvancesPasses', (await counts(page)).passes);
+			await waitCounts(page, 'the draining pass finishes', '_nxFontAdvancesPasses', unfired.passes);
 			await frames(page);
 			const settled = await counts(page);
 			await fire(page, 3);

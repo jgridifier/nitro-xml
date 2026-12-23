@@ -63,6 +63,7 @@ tests/bidi/out/
 tests/text/out/
 tests/interaction/out/
 scripts/e2e/ui/out/
+scripts/e2e/host-api/out/
 __pycache__/
 *.pyc
 tests/export/out/

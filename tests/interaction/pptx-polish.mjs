@@ -201,14 +201,14 @@ const CHECKS = [
 			await page.keyboard.press('Escape');
 			await step('title is selected', until(page, 'select mode', () => mode(page), (m) => m === 'select'));
 
-			// The menu: PowerPoint's six values, none checked while the paragraphs inherit their spacing.
+			// The menu: PowerPoint's six values and Line Spacing Options…, none checked while the paragraphs inherit their spacing.
 			const open = async () => {
 				if ((await page.locator('.dm:not([hidden])').count()) === 0) await page.locator('.ox [data-testid="ribbon-command-spacing"]').click();
 				await step('menu open', page.waitForSelector('.dm:not([hidden]) [data-testid^="ribbon-command-home.line-spacing="]', WAIT));
 				return page.evaluate(() => [...document.querySelectorAll('.dm:not([hidden]) [role^=menuitem]')].map((b) => ({ label: b.textContent, checked: b.getAttribute('aria-checked') })));
 			};
 			let rows = await open();
-			if (JSON.stringify(rows.map((r) => r.label)) !== JSON.stringify(['1.0', '1.15', '1.5', '2.0', '2.5', '3.0'])) return `Line Spacing rows: ${JSON.stringify(rows)}`;
+			if (JSON.stringify(rows.map((r) => r.label)) !== JSON.stringify(['1.0', '1.15', '1.5', '2.0', '2.5', '3.0', 'Line Spacing Options…'])) return `Line Spacing rows: ${JSON.stringify(rows)}`;
 			if (rows.some((r) => r.checked === 'true')) return `a value is checked before any is set: ${JSON.stringify(rows)}`;
 			await shot(page, 'line-spacing-menu.png');
 			// A selected shape: every paragraph.
@@ -314,7 +314,7 @@ const CHECKS = [
 			const m = await step('thumbnail menu opens', until(page, 'thumbnail menu', () => menu(page, 'Slide')));
 			if ((await current(page)) !== 2) return `right-click on thumbnail 3 made slide ${(await current(page)) + 1} current`;
 			const labels = m.rows.map((r) => r.label);
-			if (JSON.stringify(labels) !== JSON.stringify(['New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout', 'Hide Slide'])) return `thumbnail menu rows: ${JSON.stringify(m.rows)}`;
+			if (JSON.stringify(labels) !== JSON.stringify(['Cut', 'Copy', 'Paste', 'New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout', 'Add Section', 'Hide Slide'])) return `thumbnail menu rows: ${JSON.stringify(m.rows)}`;
 			const hide = m.rows.find((r) => r.label === 'Hide Slide');
 			if (hide.role !== 'menuitemcheckbox' || hide.checked !== 'false') return `Hide Slide is not an unchecked toggle: ${JSON.stringify(hide)}`;
 			// Layout: a submenu of the deck's layouts, the slide's own checked.

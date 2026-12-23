@@ -14,8 +14,9 @@ const EAGER_SLICE_MS = 30; // after edit intent or a commit: finish sooner
 const SAVE_SLICE_MS = 200;
 const SHOW_AFTER_MS = 1000;
 
-export function startCalcWarm(handle, worker) {
-  const run = { done: false, applied: false, eager: false, committedAt: 0 };
+/** `now`: an edit is about to be handled; start the build before it, so a commit does not wait for the whole build. */
+export function startCalcWarm(handle, worker, now) {
+  const run = { done: false, applied: false, eager: !!now, committedAt: 0 };
   worker._calcWarmRun = run;
   // Edit intent (a key, a paste): the build is wanted soon.
   worker._calcWarmIntent = () => {
@@ -47,6 +48,13 @@ export function startCalcWarm(handle, worker) {
     }
     if (shown) worker.postMessage({ type: "calc", p: -1, r: run.applied ? 1 : 0 });
   };
+  // Start the build before anything else is handled, so a commit that follows is taken without waiting for it.
+  // `now` (an edit is waiting) then goes on at the eager pace.
+  try {
+    slice(0);
+  } catch {
+    // The loop below tries again and reports.
+  }
   (async () => {
     await turn();
     let shown = false;
@@ -65,7 +73,9 @@ export function startCalcWarm(handle, worker) {
       run.done = true;
       console.error("nitro-xml: building the calculation engine in the background failed", err);
     }
-    // Clear the status, and repaint when edits taken during the build were just calculated.
-    if (shown || run.applied) worker.postMessage({ type: "calc", p: -1, r: run.applied ? 1 : 0 });
+    // Clear the status, and repaint when edits were taken during the build: they were just calculated, or (taken
+    // once the engine itself was built) calculated at once, when the grid only repainted the cell typed in.
+    const repaint = run.applied || !!run.committedAt;
+    if (shown || repaint) worker.postMessage({ type: "calc", p: -1, r: repaint ? 1 : 0 });
   })();
 }

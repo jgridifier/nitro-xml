@@ -33,10 +33,11 @@ pub use formula_bar::{formula_bar_html, FormulaBarView};
 pub use input_text::{cell_input_text, cell_inputs_block};
 pub use number_dialog::{number_dialog, number_format_category};
 pub use session::{
-    ChromeEffect, EditorSession, ReplaceReport, CALCULATE_NOW_ID, FORMAT_PASTE_ID, REPEAT_ID,
+    ChromeEffect, EditorSession, ReplaceReport, RestoredScope, CALCULATE_NOW_ID, FORMAT_PASTE_ID,
+    REPEAT_ID,
 };
 pub use session_calc::{
-    formula_cells_json, link_graph, CalcHint, EditorStep, SessionCalculator, ShiftAxis, StepMode,
-    WarmProgress,
+    evaluation, formula_cells_json, link_graph, CalcHint, EditorStep, SessionCalculator, ShiftAxis,
+    StepMode, WarmProgress,
 };
 pub use stale_mark::mark_stale_class;

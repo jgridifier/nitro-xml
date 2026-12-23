@@ -199,6 +199,25 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.keytips.a-command-run-with-focus-nowhere-hands-the-keyboard-to-the-grid',
+		// Catches: Alt, H, 1 on a page where nothing has focus yet bolding the cell but leaving the keyboard nowhere, so the next
+		// arrow key or letter is lost.
+		fn: async (page) => {
+			await selectCell(page, 'O5');
+			await page.evaluate(() => {
+				document.activeElement?.blur();
+				document.querySelector('nitro-xlsx').shadowRoot.activeElement?.blur();
+			});
+			await until('nothing has focus', () => page.evaluate(() => document.activeElement === document.body));
+			await press(page, 'Alt', 'h', '1');
+			await waitMode(page, '');
+			await step('the grid has the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await press(page, 'ArrowDown');
+			await waitSelection(page, 'O6');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.keytips.alt-h-fc-opens-font-color',
 		// Catches: a two-letter tip whose second letter is lost (F alone running something), and FC opening nothing.
 		fn: async (page) => {
@@ -309,14 +328,38 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'pptx.keytips.a-chart-inserted-by-key-tip-can-be-deleted-at-once',
+		// Catches: the keyboard left on the ribbon button after a menu item was chosen with Enter, so the next Delete, arrow or letter
+		// never reached the chart that was just inserted.
+		fn: async (page) => {
+			const charts = () => page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[aria-roledescription=slide] svg[role=img]').length);
+			const before = await charts();
+			await press(page, 'Alt', 'n');
+			await waitTips(page, 'Insert badges', has('C'));
+			await press(page, 'c');
+			await step('the Chart menu opens', menuOpen(page).locator('button').first().waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await press(page, 'Enter');
+			await until('the chart is on the slide', async () => (await charts()) === before + 1, charts);
+			await step('the slide has the keyboard', page.waitForFunction(() => {
+				const el = document.querySelector('nitro-pptx');
+				return document.activeElement === el || el.contains(document.activeElement);
+			}, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await press(page, 'Delete');
+			await until('Delete removes the chart', async () => (await charts()) === before, charts);
+			return null;
+		},
+	},
+	{
 		id: 'pptx.keytips.a-control-in-a-folded-group-still-runs',
 		// Catches: a control folded into its group's chip (a window narrower than the Home tab) losing its KeyTip, or its tip
 		// doing nothing because the group's popup never opened.
 		fn: async (page) => {
 			await selectBody(page);
 			if (/\balgn="ctr"/.test(await bodyXml(page))) return 'the card body starts centred';
-			const folded = await page.evaluate(() => document.querySelector('.ox [data-testid="ribbon-command-home.align-center"]').offsetParent === null);
-			if (!folded) return 'the Paragraph group is not folded at this width, so this check proves nothing';
+			// The Home tab fits at 1280 with Paragraph open (#1313), so narrow the window until Paragraph is folded into its chip.
+			// `until` throws after TIMEOUT if it never folds, so this check cannot pass without a folded group.
+			await page.setViewportSize({ width: 1100, height: 800 });
+			await until('the Paragraph group folds into its chip at 1100 wide', () => page.evaluate(() => document.querySelector('.ox [data-testid="ribbon-command-home.align-center"]').offsetParent === null));
 			await press(page, 'Alt', 'h');
 			await waitTips(page, 'the folded Align Center badge', has('AC'));
 			await press(page, 'a', 'c');

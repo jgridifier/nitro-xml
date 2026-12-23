@@ -16,8 +16,14 @@ use super::xml_out::{attr_bool, attr_f64, attr_str, attr_u32, encode_escapes, es
 
 pub(super) const MAX_CELL_TEXT: usize = 32_767;
 
-fn style_attr(style_id: Option<u32>, style_count: usize) -> Option<u32> {
-    style_id.filter(|id| *id > 0 && (*id as usize) < style_count)
+/// The `s` (or `style`) a model style id is written as. `xf_of[id]` is the `cellXfs` index that the
+/// saved `styles.xml` holds for it: the id itself when the styles part is rewritten, or the first
+/// source `xf` it came from when the part is kept as it was (the model folds duplicate `xf`s together).
+pub(super) fn style_attr(style_id: Option<u32>, xf_of: &[u32]) -> Option<u32> {
+    style_id
+        .filter(|id| *id > 0)
+        .and_then(|id| xf_of.get(id as usize).copied())
+        .filter(|xf| *xf > 0)
 }
 
 pub(super) fn stored_error(code: &str) -> &str {
@@ -64,17 +70,18 @@ fn is_dynamic_formula(cell: &DumpCell, spills: &Spills) -> bool {
 
 fn cell_xml(
     strings: &mut SharedStringTable,
-    style_count: usize,
+    xf_of: &[u32],
     dynamic_cm: u32,
     dynamic_used: &mut bool,
     spills: &Spills,
     cell: &DumpCell,
+    table_f: Option<&String>,
 ) -> String {
     let addr = format_address(&CellAddress {
         row: cell.row,
         col: cell.col,
     });
-    let s = style_attr(cell.style_id, style_count);
+    let s = style_attr(cell.style_id, xf_of);
     let mut f = String::new();
     let mut cm: Option<u32> = None;
     if let Some(formula) = &cell.formula {
@@ -103,6 +110,9 @@ fn cell_xml(
         } else {
             f = format!("<f>{formula}</f>");
         }
+    } else if let Some(table) = table_f {
+        // The data table (#1451) is stored on its top-left result cell.
+        f = table.clone();
     }
     let mut t: Option<&str> = None;
     let mut v = String::new();
@@ -165,8 +175,8 @@ fn cell_xml(
     format!("<c{attrs}>{f}{value}</c>")
 }
 
-fn row_open(row: u32, info: Option<&RowInfo>, style_count: usize) -> String {
-    let s = info.and_then(|info| style_attr(info.style_id, style_count));
+fn row_open(row: u32, info: Option<&RowInfo>, xf_of: &[u32]) -> String {
+    let s = info.and_then(|info| style_attr(info.style_id, xf_of));
     format!(
         "{}{}{}{}{}{}{}{}",
         attr_u32("r", Some(row + 1)),
@@ -193,12 +203,17 @@ fn row_open(row: u32, info: Option<&RowInfo>, style_count: usize) -> String {
 /// `<sheetData>` for one worksheet.
 pub fn sheet_data_xml(
     strings: &mut SharedStringTable,
-    style_count: usize,
+    xf_of: &[u32],
     dynamic_cm: u32,
     dynamic_used: &mut bool,
     sheet: &ActiveWorksheet,
 ) -> String {
     let spills = spill_extents(sheet);
+    let tables: HashMap<(u32, u32), String> = sheet
+        .data_tables
+        .iter()
+        .map(|t| ((t.range.start.row, t.range.start.col), t.f_xml()))
+        .collect();
     let mut by_row: BTreeMap<u32, BTreeMap<u32, &DumpCell>> = BTreeMap::new();
     for cell in &sheet.cells {
         by_row.entry(cell.row).or_default().insert(cell.col, cell);
@@ -217,13 +232,15 @@ pub fn sheet_data_xml(
         let body = by_row.get(&row).map(|cols| {
             cols.values()
                 .map(|cell| {
+                    let table = tables.get(&(cell.row, cell.col));
                     cell_xml(
                         strings,
-                        style_count,
+                        xf_of,
                         dynamic_cm,
                         dynamic_used,
                         &spills,
                         cell,
+                        table,
                     )
                 })
                 .collect::<String>()
@@ -232,7 +249,7 @@ pub fn sheet_data_xml(
         if body.is_empty() && info.is_none() {
             continue;
         }
-        let attrs = row_open(row, info, style_count);
+        let attrs = row_open(row, info, xf_of);
         if body.is_empty() {
             out.push_str(&format!("<row{attrs}/>"));
         } else {

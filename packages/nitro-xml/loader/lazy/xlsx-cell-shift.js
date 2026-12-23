@@ -230,9 +230,12 @@ export function attach(el) {
     }
     // Ctrl+1 / More Number Formats / Format Cells: the dialog is its own lazy chunk (xlsx-format-cells.js).
     // Ctrl+Shift+F and Ctrl+Shift+P (`format.cells-font`) open it on the Font tab.
-    if (op === "cmd" && (arg === "format.cells" || arg === "format.cells-font") && !editing()) {
+    // Orientation > Format Cell Alignment (`home.alignment-settings`) opens it on the Alignment tab.
+    const tab = op === "cmd" ? { "format.cells": 0, "home.alignment-settings": 1, "format.cells-font": 2 }[arg] : undefined;
+    if (tab !== undefined && !editing()) {
       const { formatCells } = await import("./xlsx-format-cells.js");
-      await formatCells({ inner, modal, refocus, confirmMerge, tab: arg === "format.cells" ? 0 : 2 });
+      const fontNames = (await import("./font-names.js")).fontNamesFor(el);
+      await formatCells({ inner, modal, refocus, confirmMerge, tab, fontNames });
       return { ui: null };
     }
     const m = op === "cmd" && /^cells\.(insert|delete)(?:-rows|-columns)?$/.exec(arg);

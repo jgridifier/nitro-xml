@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Formula reference scan used to mark dependents stale (no recalculation in E1).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use regex::Regex;
@@ -129,6 +129,9 @@ struct TableFormula {
     count: u32,
     alive: bool,
 }
+
+/// A cell `(sheet, row, col)` and the formula it holds after an undo or redo, if any.
+pub type RestoredFormula = ((u32, u32, u32), Option<String>);
 
 /// What every formula reads, flat, so the formulas that read one edited cell are found with a
 /// pass over compact records rather than a regex scan of every formula's text. It is only as
@@ -264,6 +267,31 @@ impl StaleTable {
         }
     }
 
+    /// [`Self::replace`] for many cells in one pass over the table (an undo restores a block of cells at once).
+    pub fn replace_many(
+        &mut self,
+        cache: &mut RefCache,
+        names: &[&str],
+        cells: &[RestoredFormula],
+    ) {
+        let at: std::collections::HashSet<(u32, u32, u32)> =
+            cells.iter().map(|(at, _)| *at).collect();
+        for old in &mut self.formulas {
+            if old.alive && at.contains(&old.at) {
+                old.alive = false;
+            }
+        }
+        for (at, formula) in cells {
+            if let Some(formula) = formula {
+                self.push(cache, names, *at, formula);
+            }
+        }
+        let dead = self.formulas.iter().filter(|f| !f.alive).count();
+        if dead > 1024 && dead * 2 > self.formulas.len() {
+            self.compact();
+        }
+    }
+
     fn compact(&mut self) {
         let mut refs = Vec::with_capacity(self.refs.len());
         let mut formulas = Vec::with_capacity(self.formulas.len());
@@ -276,6 +304,43 @@ impl StaleTable {
         }
         self.refs = refs;
         self.formulas = formulas;
+    }
+
+    /// Every formula that reads any of the cells in `cells`, in one pass over the table (a pasted block).
+    pub fn readers_of_many(
+        &self,
+        cells: &BTreeSet<(u32, u32, u32)>,
+        out: &mut Vec<(u32, u32, u32)>,
+    ) {
+        if cells.is_empty() {
+            return;
+        }
+        // The block's bounds on each sheet, so most references are ruled out without a set lookup.
+        let mut bounds: BTreeMap<u32, (u32, u32, u32, u32)> = BTreeMap::new();
+        for &(sheet, row, col) in cells {
+            let b = bounds.entry(sheet).or_insert((row, row, col, col));
+            b.0 = b.0.min(row);
+            b.1 = b.1.max(row);
+            b.2 = b.2.min(col);
+            b.3 = b.3.max(col);
+        }
+        for formula in self.formulas.iter().filter(|f| f.alive) {
+            let refs = &self.refs[formula.first as usize..(formula.first + formula.count) as usize];
+            if refs.iter().any(|r| {
+                let Some(&(r0, r1, c0, c1)) = bounds.get(&r.sheet) else {
+                    return false;
+                };
+                if r.rows.1 < r0 || r1 < r.rows.0 || r.cols.1 < c0 || c1 < r.cols.0 {
+                    return false;
+                }
+                let (lo, hi) = (r.rows.0.max(r0), r.rows.1.min(r1));
+                cells
+                    .range((r.sheet, lo, 0)..=(r.sheet, hi, u32::MAX))
+                    .any(|&(_, _, col)| r.cols.0 <= col && col <= r.cols.1)
+            }) {
+                out.push(formula.at);
+            }
+        }
     }
 
     /// Every formula that reads the cell `at`.

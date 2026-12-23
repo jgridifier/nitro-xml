@@ -11,14 +11,14 @@ use serde_json::{json, Value};
 
 use super::host::{make_run, CellPath, DocxHost};
 
-fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
+pub(super) fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
     host.downcast_mut::<DocxHost>()
         .ok_or_else(|| EditError::Other {
             message: "expected DocxHost".into(),
         })
 }
 
-fn block_index(args: &Value) -> Result<usize, EditError> {
+pub(super) fn block_index(args: &Value) -> Result<usize, EditError> {
     args.get("blockIndex")
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
@@ -84,6 +84,7 @@ pub fn split_paragraph(
     let align = block.get("align").cloned();
     let style = block.get("style").cloned();
     let numbering = block.get("numbering").cloned();
+    let para_id = block.get("paraId").cloned();
 
     let mut left_para = json!({
         "type": "paragraph",
@@ -113,6 +114,16 @@ pub fn split_paragraph(
         obj.insert("numbering".into(), n);
     }
 
+    // The stable id stays with the text: on the left half, or on the right one when the split is
+    // at the start (Enter before the first character). The other half gets a fresh id on settle.
+    if let Some(id) = para_id {
+        let keeper = if offset == 0 {
+            &mut right_para
+        } else {
+            &mut left_para
+        };
+        keeper["paraId"] = id;
+    }
     host.blocks[block_index] = left_para;
     host.blocks.insert(block_index + 1, right_para);
     host.mark_touched(block_index);
@@ -337,6 +348,21 @@ pub fn insert_text(
         target = Some((i, t.len()));
         start += t.len();
     }
+    // A picture, break, field or note reference is a run of its own: typed text goes into a new
+    // run beside it (with its formatting), never into it, or the paragraph can no longer be saved.
+    if let Some((i, at)) = target.filter(|(i, _)| is_atom_run(&runs[*i])) {
+        let place = atom_insert_place(runs, i, at);
+        let mut fresh = runs[i].clone();
+        if let Some(obj) = fresh.as_object_mut() {
+            for k in RUN_ONLY_KEYS {
+                obj.remove(*k);
+            }
+        }
+        fresh["text"] = json!(text);
+        runs.insert(place, fresh);
+        host.mark_touched(block_index);
+        return Ok(());
+    }
     match target {
         Some((i, at)) => {
             let t = run_text(&runs[i]).unwrap_or("");
@@ -365,6 +391,18 @@ pub fn insert_break_run(
     offset: usize,
     kind: &str,
 ) -> Result<(), EditError> {
+    insert_atom_run(host, block_index, offset, "break", json!(kind)).map(|_| ())
+}
+
+/// Insert a run holding only `key: value` (a break, an equation) at a byte `offset`, after the text before it and
+/// with that text's formatting. Tracked, it is an insertion by the author. Returns the new run's index.
+pub(crate) fn insert_atom_run(
+    host: &mut DocxHost,
+    block_index: usize,
+    offset: usize,
+    key: &str,
+    value: Value,
+) -> Result<usize, EditError> {
     ensure_rewritable(host, block_index)?;
     let rev = host
         .tracking
@@ -409,23 +447,59 @@ pub fn insert_break_run(
             }
             let place = if at == 0 { i } else { i + 1 };
             fresh["text"] = json!("");
-            fresh["break"] = json!(kind);
+            fresh[key] = value;
             if let Some(rev) = rev {
                 fresh["revision"] = rev;
             }
             runs.insert(place, fresh);
             host.mark_touched(block_index);
-            return Ok(());
+            return Ok(place);
         }
     };
     brk["text"] = json!("");
-    brk["break"] = json!(kind);
+    brk[key] = value;
     if let Some(rev) = rev {
         brk["revision"] = rev;
     }
     runs.push(brk);
+    let place = runs.len() - 1;
     host.mark_touched(block_index);
-    Ok(())
+    Ok(place)
+}
+
+/// A run that holds something other than text (a picture, a break, a field character, a note
+/// reference, an equation): text never goes inside it.
+fn is_atom_run(run: &Value) -> bool {
+    [
+        "image",
+        "break",
+        "fieldChar",
+        "fieldCode",
+        "noteReference",
+        "equation",
+    ]
+    .iter()
+    .any(|k| run.get(*k).is_some_and(|v| !v.is_null()))
+}
+
+/// Where typed text goes beside the atom run `i` the caret is at (`at` bytes into its text): before
+/// it at its start, after it otherwise. A paragraph that holds no text at all (a picture on its own
+/// line) takes the text after its atoms, as Word does when you click beside a picture and type a
+/// caption.
+fn atom_insert_place(runs: &[Value], i: usize, at: usize) -> usize {
+    let no_text = runs.iter().all(|r| run_text(r).is_none_or(str::is_empty));
+    if no_text {
+        let mut place = i;
+        while place < runs.len() && is_atom_run(&runs[place]) {
+            place += 1;
+        }
+        return place;
+    }
+    if at == 0 {
+        i
+    } else {
+        i + 1
+    }
 }
 
 /// Keys of a run that belong to that run alone and must not follow into a new run beside it.
@@ -518,6 +592,24 @@ fn split_run(runs: &mut Vec<Value>, i: usize, at: usize) -> Result<(), EditError
     Ok(())
 }
 
+/// The run holding byte `offset` for tracked typing (the run before the caret wins at a boundary).
+fn tracked_hit(runs: &[Value], offset: usize) -> Option<(usize, usize)> {
+    let mut pos = 0usize;
+    let mut hit: Option<(usize, usize)> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let Some(t) = run_text(run) else { continue };
+        if offset > pos && offset <= pos + t.len() {
+            return Some((i, offset - pos));
+        }
+        if offset <= pos {
+            return Some((i, 0));
+        }
+        hit = Some((i, t.len()));
+        pos += t.len();
+    }
+    hit
+}
+
 /// Tracked typing: new text becomes its own `insert` run (extending the author's own insertion
 /// when the caret is inside one), keeping the surrounding formatting.
 fn insert_text_tracked(
@@ -531,7 +623,22 @@ fn insert_text_tracked(
         .as_ref()
         .map(|t| t.author.clone())
         .unwrap_or_default();
-    let rev = revision_json(host, "insert");
+    // Typing on inside the author's own insertion needs no new revision: its id is a scan of
+    // every run in the document, so it is made only when needed (a long document's tracked
+    // keystrokes went from ~60 ms to ~2 ms).
+    let extends_own = {
+        let block = host
+            .paragraph_mut(block_index)
+            .map_err(|e| EditError::Other { message: e })?;
+        let runs = block.get("runs").and_then(|r| r.as_array());
+        let hit = runs.and_then(|runs| tracked_hit(runs, offset));
+        matches!((runs, hit), (Some(runs), Some((i, _))) if tracked_by(&runs[i], "insert", &author))
+    };
+    let rev = if extends_own {
+        Value::Null
+    } else {
+        revision_json(host, "insert")
+    };
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
@@ -541,23 +648,7 @@ fn insert_text_tracked(
         }
     }
     let runs = runs_mut(block)?;
-    // Locate the run holding `offset` (the run before the caret wins at a boundary).
-    let mut pos = 0usize;
-    let mut hit: Option<(usize, usize)> = None;
-    for (i, run) in runs.iter().enumerate() {
-        let Some(t) = run_text(run) else { continue };
-        if offset > pos && offset <= pos + t.len() {
-            hit = Some((i, offset - pos));
-            break;
-        }
-        if offset <= pos {
-            hit = Some((i, 0));
-            break;
-        }
-        hit = Some((i, t.len()));
-        pos += t.len();
-    }
-    let Some((i, at)) = hit else {
+    let Some((i, at)) = tracked_hit(runs, offset) else {
         let mut run = json!({ "text": text });
         run["revision"] = rev;
         runs.push(run);
@@ -577,7 +668,13 @@ fn insert_text_tracked(
         if at > 0 && at < len {
             split_run(runs, i, at)?;
         }
-        let place = if at == 0 { i } else { i + 1 };
+        let place = if is_atom_run(&runs[i]) {
+            atom_insert_place(runs, i, at)
+        } else if at == 0 {
+            i
+        } else {
+            i + 1
+        };
         // Formatting follows the character before the caret (or the run itself at the start).
         let mut fresh = runs[i].clone();
         if let Some(obj) = fresh.as_object_mut() {
@@ -825,8 +922,24 @@ pub fn split_paragraph_runs(
     let mut right_para = block;
     right_para["id"] = json!(new_id);
     right_para["runs"] = json!(right);
+    // The stable id stays with the text (#698): with the left half, or with the right one when
+    // the split is at the start. The half without one gets a fresh id on settle.
+    let id_moves_right = offset == 0;
+    if !id_moves_right {
+        if let Some(o) = right_para.as_object_mut() {
+            o.remove("paraId");
+        }
+    }
+    let drop_left_id = |p: &mut Value| {
+        if id_moves_right {
+            if let Some(o) = p.as_object_mut() {
+                o.remove("paraId");
+            }
+        }
+    };
     if let Some(path) = cell_path {
         let paras = cell_paragraphs_mut(host, path)?;
+        drop_left_id(&mut paras[path.para]);
         paras[path.para]["runs"] = json!(left);
         if let Some(mark) = tracked_mark {
             paras[path.para]["markRevision"] = mark;
@@ -835,6 +948,7 @@ pub fn split_paragraph_runs(
         host.mark_touched(block_index);
         return Ok(());
     }
+    drop_left_id(&mut host.blocks[block_index]);
     host.blocks[block_index]["runs"] = json!(left);
     if let Some(mark) = tracked_mark {
         // The new paragraph mark ends the left half; the right half keeps the original mark.
@@ -905,7 +1019,7 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
     );
 }
 
-fn usize_arg(args: &Value, key: &str) -> Result<usize, EditError> {
+pub(super) fn usize_arg(args: &Value, key: &str) -> Result<usize, EditError> {
     args.get(key)
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
@@ -914,7 +1028,7 @@ fn usize_arg(args: &Value, key: &str) -> Result<usize, EditError> {
         })
 }
 
-fn text_change(label: String) -> ChangeSet {
+pub(super) fn text_change(label: String) -> ChangeSet {
     let mut cs = ChangeSet::new(ChangeKind::Other, label);
     cs.dirty_parts = vec!["word/document.xml".into()];
     cs
@@ -958,6 +1072,29 @@ mod tests {
         assert_eq!(host.blocks[0]["runs"][0]["bold"], json!(true));
         insert_text(&mut host, 0, 0, ">").unwrap();
         assert_eq!(texts(&host, 0)[0], ">Bold!");
+    }
+
+    #[test]
+    fn catches_typing_beside_a_picture_going_into_the_picture_run() {
+        // Catches: text typed next to a picture (a caption on the picture's own line) put inside the
+        // picture's run, which the saver cannot write: every later refresh and Save failed.
+        let picture = json!({ "image": { "relId": "rId9" }, "text": "", "italic": true });
+        let mut host = DocxHost::stub(vec![para(json!([picture.clone()]))]);
+        insert_text(&mut host, 0, 0, "Figure 1").unwrap();
+        let runs = host.blocks[0]["runs"].as_array().unwrap().clone();
+        assert_eq!(runs.len(), 2);
+        assert!(runs[0].get("image").is_some() && runs[0]["text"] == "");
+        assert_eq!(runs[1]["text"], "Figure 1");
+        assert!(runs[1].get("image").is_none());
+        assert_eq!(
+            runs[1]["italic"],
+            json!(true),
+            "the new run keeps the formatting beside it"
+        );
+        // With text around it, the caret before the picture types before it.
+        let mut host = DocxHost::stub(vec![para(json!([picture, { "text": "after" }]))]);
+        insert_text(&mut host, 0, 0, "x").unwrap();
+        assert_eq!(texts(&host, 0), vec!["x", "", "after"]);
     }
 
     #[test]

@@ -441,6 +441,22 @@ The `fonts` array is loaded via `FontFace` on the main thread **and** forwarded
 to the WASM worker. No request to `fonts.googleapis.com` or `fonts.gstatic.com`
 is made when `fonts` is set or `fontSource` is `"off"` / `"page"`.
 
+### Choosing fonts by name (`fontNames`, `{ family, use }`)
+
+People pick a font by name in the Font box of every format (Word included). You decide which names the pickers list
+with `el.fontNames` (or `setDefaultFontNames()` from `nitro-xml/theme` for every element), and which font each name draws with by adding mappings to `fonts`:
+
+```js
+el.fontNames = ["Inter", "Brand Serif", "Arial"];
+el.fonts = [
+  { family: "Inter", url: "/fonts/Inter.woff2" },
+  { family: "Calibri", use: "Inter" },              // the document's Calibri is drawn with Inter
+  { family: "Cambria", use: ["Caladea", "Georgia"] } // tried in order; a web font only when fontSource is a URL
+];
+```
+
+Full guide: [docs/fonts.md](../../../docs/fonts.md).
+
 ### Focus — load never steals focus (`autofocus`, `{focus:true}`) — #567
 
 `loadBuffer` / `loadFile` / `loadUrl` **never move focus** by default. The editor

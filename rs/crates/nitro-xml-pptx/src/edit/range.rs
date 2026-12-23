@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::host::{EditableElement, PptxHost, TextStylePatch};
 use super::shapes::{
-    arg_bool_opt, arg_f64_opt, arg_id, arg_str, arg_u32, arg_u32_opt, host_mut, map_err,
+    arg_bool_opt, arg_f64_opt, arg_id, arg_str, arg_u32, arg_u32_opt, host_mut, map_err, LevelText,
     TextSegmentSnap,
 };
 use crate::editor::step_shape_font_px;
@@ -22,12 +22,12 @@ pub enum FontStep {
     Shrink,
 }
 
-fn is_separator(seg: &TextSegmentSnap) -> bool {
+pub(super) fn is_separator(seg: &TextSegmentSnap) -> bool {
     seg.is_paragraph_break || (seg.text == "\n" && !seg.is_line_break)
 }
 
 /// Whether the segment is run text a character format applies to (not a break, a separator or a field).
-fn is_styled_text(seg: &TextSegmentSnap) -> bool {
+pub(super) fn is_styled_text(seg: &TextSegmentSnap) -> bool {
     !is_separator(seg)
         && !seg.is_list_marker
         && !seg.is_line_break
@@ -37,7 +37,7 @@ fn is_styled_text(seg: &TextSegmentSnap) -> bool {
 
 /// Code points the segment takes in the flat text. A list marker takes none: the caret never counts it (it is drawn,
 /// not typed), so the offsets a selection carries skip it.
-fn width(seg: &TextSegmentSnap) -> usize {
+pub(super) fn width(seg: &TextSegmentSnap) -> usize {
     if seg.is_list_marker {
         0
     } else if is_separator(seg) || seg.is_line_break || seg.field.is_some() {
@@ -45,6 +45,43 @@ fn width(seg: &TextSegmentSnap) -> usize {
     } else {
         seg.text.chars().count()
     }
+}
+
+/// The address Insert > Link starts from (#558): with `range` (text being edited), the link on the run the
+/// caret is in, or the one link every selected run shares; else the shape's own link. An edit made this session
+/// wins over the file's; `None` when there is no link.
+pub fn current_link(el: &EditableElement, range: Option<(usize, usize)>) -> Option<String> {
+    let live = |edited: &Option<String>, file: &Option<String>| match edited {
+        Some(url) => Some(url.clone()).filter(|u| !u.is_empty()),
+        None => file.clone(),
+    };
+    let Some((from, to)) = range else {
+        return live(&el.shape_link, &el.orig_shape_link);
+    };
+    let mut seen: Vec<Option<String>> = Vec::new();
+    let mut pos = 0;
+    for seg in &el.text_segments {
+        let width = width(seg);
+        let (start, end) = (pos, pos + width);
+        pos = end;
+        if !is_styled_text(seg) {
+            continue;
+        }
+        // A caret reads the run before it (the one typing would extend), or the first one at the start.
+        let hit = if from == to {
+            (start < from && from <= end) || (from == 0 && start == 0)
+        } else {
+            start < to && end > from
+        };
+        if hit {
+            seen.push(live(&seg.link, &seg.file_link));
+            if from == to {
+                break;
+            }
+        }
+    }
+    let first = seen.first()?.clone();
+    seen.iter().all(|l| *l == first).then_some(first).flatten()
 }
 
 /// How many code points the shape's flat text has.
@@ -189,6 +226,8 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
         // `dirty` and `err` stay).
         seg.bold = false;
         seg.italic = false;
+        seg.not_bold = false;
+        seg.not_italic = false;
         seg.underline = false;
         seg.strike = false;
         seg.double_strike = false;
@@ -208,11 +247,16 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
     if let Some(v) = patch.highlight {
         seg.highlight = (!v.is_empty()).then(|| v.to_owned());
     }
+    if let Some(v) = patch.link {
+        seg.link = Some(v.to_owned());
+    }
     if let Some(v) = patch.bold {
         seg.bold = v;
+        seg.not_bold = !v;
     }
     if let Some(v) = patch.italic {
         seg.italic = v;
+        seg.not_italic = !v;
     }
     if let Some(v) = patch.underline {
         seg.underline = v;
@@ -265,6 +309,7 @@ pub(super) fn patch_from_args(args: &Value) -> TextStylePatch<'_> {
             .and_then(Value::as_i64)
             .and_then(|n| i32::try_from(n).ok()),
         highlight: args.get("highlight").and_then(Value::as_str),
+        link: args.get("link").and_then(Value::as_str),
         clear: arg_bool_opt(args, "clear").unwrap_or(false),
     }
 }
@@ -332,6 +377,8 @@ pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
     TextSegmentSnap {
         bold: own.is_some_and(|s| s.bold),
         italic: own.is_some_and(|s| s.italic),
+        not_bold: own.is_some_and(|s| s.not_bold),
+        not_italic: own.is_some_and(|s| s.not_italic),
         underline: own.and_then(|s| s.underline).unwrap_or(false),
         strike: own.and_then(|s| s.strike).unwrap_or(false),
         double_strike: own.and_then(|s| s.double_strike).unwrap_or(false),
@@ -387,8 +434,107 @@ pub fn with_pending_style(mut seg: TextSegmentSnap, style: &Value) -> TextSegmen
     seg
 }
 
+/// What each segment inherits from its paragraph's list level; `None` for a shape whose levels are not known yet.
+pub fn inherited_text(el: &EditableElement) -> Vec<Option<&LevelText>> {
+    let mut out = Vec::with_capacity(el.text_segments.len());
+    for range in super::text::paragraph_ranges(&el.text_segments) {
+        let level = el.text_segments[range.clone()]
+            .first()
+            .and_then(|s| s.level)
+            .unwrap_or(0);
+        out.resize(range.end, el.level_text.get(usize::from(level)));
+        if range.end < el.text_segments.len() {
+            // The paragraph break itself.
+            out.push(el.level_text.get(usize::from(level)));
+        }
+    }
+    out
+}
+
+/// The shape with bold and italic on every run that shows them, its own or its list level's (a title bold in the
+/// master). The toggles and their buttons go by what the text shows; the shape itself when its styles add neither.
+pub fn with_shown_marks(el: &EditableElement) -> std::borrow::Cow<'_, EditableElement> {
+    use std::borrow::Cow;
+    if !el.level_text.iter().any(|l| l.bold || l.italic) {
+        return Cow::Borrowed(el);
+    }
+    let levels: Vec<(bool, bool)> = inherited_text(el)
+        .into_iter()
+        .map(|l| l.map_or((false, false), |l| (l.bold, l.italic)))
+        .collect();
+    let mut out = el.clone();
+    for (seg, (bold, italic)) in out.text_segments.iter_mut().zip(levels) {
+        seg.bold |= bold && !seg.not_bold;
+        seg.italic |= italic && !seg.not_italic;
+    }
+    if let Some(level) = el.level_text.first() {
+        let style = out.text_style.get_or_insert_with(Default::default);
+        style.bold |= level.bold && !style.not_bold;
+        style.italic |= level.italic && !style.not_italic;
+    }
+    Cow::Owned(out)
+}
+
+/// What the text at `offset` inherits from its paragraph's list level.
+pub fn inherited_text_at(el: &EditableElement, offset: usize) -> Option<&LevelText> {
+    let levels = inherited_text(el);
+    let mut pos = 0;
+    for (seg, level) in el.text_segments.iter().zip(&levels) {
+        pos += width(seg);
+        if pos >= offset && !(is_separator(seg) && pos == offset) {
+            return *level;
+        }
+    }
+    levels.last().copied().flatten().or(el.level_text.first())
+}
+
+/// The size in px a step over the whole shape starts from when it has no run text: the shape's own, else what typed
+/// text would inherit.
+pub fn whole_shape_px(el: &EditableElement) -> Option<f64> {
+    el.text_style
+        .as_ref()
+        .and_then(|s| s.font_size)
+        .or_else(|| inherited_text_at(el, 0).map(|l| l.font_size_px))
+}
+
+/// The font (as named: a theme reference stays one) and size in px of every run the shape's text shows, or of those
+/// `range` covers (a caret reads the run it follows): the run's own, else the shape's, else its list level's.
+/// Empty for a shape with no run text.
+pub fn shown_fonts(
+    el: &EditableElement,
+    range: Option<(usize, usize)>,
+) -> Vec<(Option<String>, Option<f64>)> {
+    let own = el.text_style.as_ref();
+    let shown = |seg: &TextSegmentSnap, level: Option<&LevelText>| {
+        (
+            seg.typeface
+                .clone()
+                .or_else(|| own.and_then(|s| s.typeface.clone()))
+                .or_else(|| level.map(|l| l.typeface.clone())),
+            seg.font_size
+                .or_else(|| own.and_then(|s| s.font_size))
+                .or(level.map(|l| l.font_size_px)),
+        )
+    };
+    if let Some((from, _)) = range.filter(|(from, to)| from == to) {
+        return vec![shown(&style_at(el, from), inherited_text_at(el, from))];
+    }
+    let levels = inherited_text(el);
+    let mut pos = 0;
+    let mut out = Vec::new();
+    for (seg, level) in el.text_segments.iter().zip(levels) {
+        let (start, end) = (pos, pos + width(seg));
+        pos = end;
+        let touched = range.is_none_or(|(from, to)| start < to && end > from);
+        if is_styled_text(seg) && touched {
+            out.push(shown(seg, level));
+        }
+    }
+    out
+}
+
 /// Apply a character format to the run text of `from..to`. `step` moves each run's own size one Office step; a run
-/// with no authored size starts from the shape's (`fallback_px`).
+/// with no authored size starts from the shape's (`fallback_px`), else from the size its list level gives it.
 pub fn style_range(
     el: &mut EditableElement,
     from: usize,
@@ -406,12 +552,22 @@ pub fn style_range(
             "setShapeRangeStyle: the range {from}..{to} covers no text"
         ));
     }
+    let level_px: Vec<Option<f64>> = if step.is_some() {
+        inherited_text(el)
+            .iter()
+            .map(|l| l.map(|l| l.font_size_px))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for i in hit {
         let seg = &mut el.text_segments[i];
         apply_patch(seg, patch);
         if let Some(step) = step {
             seg.font_size = Some(step_shape_font_px(
-                seg.font_size.or(fallback_px),
+                seg.font_size
+                    .or(fallback_px)
+                    .or_else(|| level_px.get(i).copied().flatten()),
                 step == FontStep::Grow,
             ));
         }
@@ -553,11 +709,10 @@ pub fn change_case(
         let n = seg.text.chars().count();
         seg.text = recased[starts[i]..starts[i] + n].iter().collect();
     }
-    el.text = Some(if el.text_segments.iter().any(|s| s.field.is_some()) {
-        super::shapes::stored_text_of(&el.text_segments)
-    } else {
-        super::shapes::flat_text_of(&el.text_segments)
-    });
+    el.text = Some(super::shapes::summary_text_of(
+        &el.text_segments,
+        &el.level_bullet_info,
+    ));
     Ok(())
 }
 

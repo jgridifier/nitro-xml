@@ -8,11 +8,9 @@
 #![allow(clippy::needless_range_loop)]
 #![allow(clippy::too_many_arguments)]
 
-use super::criteria::{
-    criteria_pairs, lift_criteria, matching_cells, matching_values, CriteriaPair,
-};
+use super::criteria::{criteria_pairs, lift_criteria, matching_cells, CriteriaPair};
 use super::dist::{self, f_cdf};
-use super::helpers::{collect_numbers, int_of, make_criteria, num, numbers_of, omitted, scalar_of};
+use super::helpers::{collect_numbers, int_of, make_criteria, num, omitted, scalar_of};
 use super::host::CallCtx;
 use super::math::{self, combin};
 use super::ops::{flag, js_is_integer};
@@ -223,22 +221,16 @@ fn fn_averageif(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
         range: args.first().cloned().unwrap_or_else(Value::blank),
         criteria: args.get(1).cloned().unwrap_or_else(Value::blank),
     }];
-    Ok(Value::number(stats::mean(&numbers_of(&matching_values(
-        ctx,
-        &pairs,
-        args.get(2),
-        false,
-    )?))?))
+    Ok(Value::number(stats::mean(
+        matching_cells(ctx, &pairs, args.get(2), false)?.numbers(),
+    )?))
 }
 fn fn_averageifs(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
     let target = args.first().cloned().unwrap_or_else(Value::blank);
     lift_criteria(ctx, &criteria_pairs(args, 1)?, |pairs| {
-        Ok(Value::number(stats::mean(&numbers_of(&matching_values(
-            ctx,
-            pairs,
-            Some(&target),
-            true,
-        )?))?))
+        Ok(Value::number(stats::mean(
+            matching_cells(ctx, pairs, Some(&target), true)?.numbers(),
+        )?))
     })
 }
 fn fn_max(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
@@ -263,7 +255,7 @@ fn ifs_extreme(ctx: &CallCtx<'_>, args: &[Value], max: bool) -> Fx<Value> {
     let target = args.first().cloned().unwrap_or_else(Value::blank);
     lift_criteria(ctx, &criteria_pairs(args, 1)?, |pairs| {
         Ok(Value::number(stats::extreme(
-            &numbers_of(&matching_values(ctx, pairs, Some(&target), true)?),
+            matching_cells(ctx, pairs, Some(&target), true)?.numbers(),
             max,
         )))
     })

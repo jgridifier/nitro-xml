@@ -30,6 +30,7 @@ import { attachTableGallery } from "./table-gallery.js";
 import { attachShapeGallery } from "./shape-gallery.js";
 import { attachTablePicker } from "./table-picker.js";
 import { attachFontList } from "./font-list.js";
+import { fontNamesFor } from "../font-names.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { attachKeyTips } from "./keytips.js";
 import { cmdReader, ready } from "../cmd-state.js";
@@ -106,13 +107,13 @@ export function mountOffice(o) {
   const tabButton = (n, first) =>
     `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${(size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}${x.arr ? " arr" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal || x.arr ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${(size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" && !x.arr ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}</button>`;
   // PowerPoint's font name / size: a typed value and a list, both bound to one command (font-box.js).
   const boxHtml = (x) =>
     `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
   // Shape Format's Height, Width and Rotation: a labelled number box with spinner buttons (size-box.js).
   const sizeBoxHtml = (x) =>
-    `<span class="fb szw ${x.sz}"><span class="szl" aria-hidden="true">${esc(x.l)}:</span><input type="text" class="rb szi" inputmode="decimal" autocomplete="off" spellcheck="false" tabindex="-1" data-sz="${x.sz}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><span class="szs"><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="1" aria-label="Increase ${lbl(x)}" title="Increase ${lbl(x)}" data-testid="${esc(testId(x))}-up">${svg("chevUp")}</button><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="-1" aria-label="Decrease ${lbl(x)}" title="Decrease ${lbl(x)}" data-testid="${esc(testId(x))}-down">${svg("chevDown")}</button></span></span>`;
+    `<span class="fb szw ${x.sz}"><span class="szl" aria-hidden="true">${esc(x.l)}:</span><input type="text" class="rb szi${x.txt ? " tx" : ""}" ${x.txt ? "" : 'inputmode="decimal" '}autocomplete="off" spellcheck="false" tabindex="-1" data-sz="${x.sz}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" />${x.txt ? "" : `<span class="szs"><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="1" aria-label="Increase ${lbl(x)}" title="Increase ${lbl(x)}" data-testid="${esc(testId(x))}-up">${svg("chevUp")}</button><button type="button" class="szb" tabindex="-1" data-sz="${x.sz}" data-dir="-1" aria-label="Decrease ${lbl(x)}" title="Decrease ${lbl(x)}" data-testid="${esc(testId(x))}-down">${svg("chevDown")}</button></span>`}</span>`;
   // A colour split button is two controls drawn as one (color-menu.js): the face and its arrow.
   const rowHtml = (r) =>
     r
@@ -122,7 +123,7 @@ export function mountOffice(o) {
     tabsSpec[name]
       .map(
         (g) =>
-          `<div class="rg" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
+          `<div class="rg${g.cmp ? " cmp" : ""}" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
             .map((x, i, all) =>
               x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
             )
@@ -150,6 +151,7 @@ ${
         .map((n, i) => tabButton(n, i === 0))
         .join("")}</div><span class="grow"></span></div>
 <div class="fm" role="menu" hidden aria-label="File">
+  ${edit && o.format === "xlsx" ? `<button type="button" role="menuitem" data-f="new" data-testid="file-new">${svg("table")}New workbook<small>Start with an empty workbook</small></button>` : ""}
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
   <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
   ${edit ? `<button type="button" role="menuitem" data-f="save">${svg("save")}Save a copy<small>Download a copy to your device</small></button>` : ""}
@@ -164,8 +166,11 @@ ${
 <div class="body" role="main" aria-label="${esc(app.name)} document">
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
-  <div class="stage"><div class="over" hidden></div></div>
+  <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="sel-pane" aria-label="Selection" hidden></aside><aside class="sel-pane anim-pane" aria-label="Animation Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
+  ${o.format === "xlsx" && full && edit ? `<aside class="sel-pane pv-pane" aria-label="PivotTable Fields" data-testid="pivot-pane" hidden></aside>` : ""}
+  ${o.format === "xlsx" && full ? `<aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -276,13 +281,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   let rail = null; // the rail's multi-selection (thumb-select.js), once the rail exists
   const fontBoxes =
-    (o.format === "pptx" || o.format === "xlsx") && edit && full
+    (o.format === "pptx" || o.format === "xlsx" || o.format === "docx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
   // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
   const sizeBoxes =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
-      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, table: () => tableState(), refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
   const fontList =
@@ -291,7 +296,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   const shapes =
     o.format === "pptx" && edit && full
-      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), change: (kind) => act("cmd", "format.change-shape=" + kind).catch(fail), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
   const tablePick =
@@ -386,8 +391,68 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const raw = ch()?.querySelector('.t button[aria-current="true"]')?.dataset.pl;
     return raw ? JSON.parse(raw) : {};
   };
+  /** The selected chart as the engine describes it: type, titles, legend, labels, gridlines (Excel: its range too). */
+  const chartState = async () => {
+    if (o.format === "xlsx") return (await o.el.shellAction("ui")).ui?.chart || null;
+    const raw = ch()?.querySelector("[data-pchart]")?.dataset.pchart;
+    return raw ? JSON.parse(raw) : null;
+  };
+  /** Excel: the table under the active cell as the grid carries it (name, range, options, what its filter shows). */
+  const tableState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.table;
+    return raw ? JSON.parse(raw) : null;
+  };
+  /** Excel: the sparkline group of the active cell. */
+  const sparkState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.spark;
+    return raw ? JSON.parse(raw) : null;
+  };
+  /** Excel: the PivotTable under the active cell (`{name, v, blocked, ...}`), or null. */
+  const pivotState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.pivotState;
+    return raw ? JSON.parse(raw) : null;
+  };
+  /** Excel: the settings of the selected slicer, or null. */
+  const slicerState = () => {
+    const raw = o.el.shadowRoot?.querySelector(".xg-root")?.dataset.slicerState;
+    return raw ? JSON.parse(raw) : null;
+  };
+  // Excel's Fields pane stands beside the grid while the active cell is in a PivotTable, until it is closed.
+  let pivotPane = null;
+  let pivotPaneOn = true;
+  let pivotLoad = null;
+  const syncPivotPane = (state) => {
+    const pane = $(".pv-pane");
+    if (!pane) return;
+    const show = !!state && pivotPaneOn;
+    if (show && !pivotPane) {
+      pivotLoad ||= import("../xlsx-pivot-pane.js").then((m) => {
+        pivotPane = m.mountPivotPane({ pane, el: o.el, root });
+        pane.querySelector(".cm-x").addEventListener("click", () => setPivotPane(false));
+        syncPivotPane(pivotState());
+      });
+      pivotLoad.catch((e) => ((pivotLoad = null), o.el._emitError(e)));
+      return;
+    }
+    if (pane.hidden === show) pane.hidden = !show;
+    if (pivotPane) pivotPane.sync(show ? state : null);
+  };
+  const setPivotPane = (on) => {
+    pivotPaneOn = on;
+    sync();
+    if (!on) (o.el._v || o.el).focus({ preventScroll: true });
+  };
+  if (o.format === "xlsx" && edit && full) o.el.addEventListener("nitro-pivot-fields", () => setPivotPane(!pivotPaneOn));
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
+  // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
+  let pcmSync = null;
+  // Excel's comments pane, told of every sync the same way.
+  let xcmSync = null;
+  // PowerPoint's Selection Pane (lazy/pptx-selection-pane.js), once opened.
+  let selPane = null;
+  // PowerPoint's Animation Pane (lazy/pptx-animation-pane.js), once opened.
+  let animPane = null;
   // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
   const showRedlines = () =>
     Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
@@ -449,31 +514,58 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // PowerPoint offers Table Layout while a table, or a cell of one, is selected (the engine's chrome says so).
     if (o.format === "pptx" && edit) {
       setContext("table", ch()?.querySelector("[data-ptable]")?.dataset.ptable === "1");
-      // ... and Shape Format while shapes, pictures, lines or groups are (a table has Table Layout).
-      setContext("shape", ch()?.querySelector("[data-pformat]")?.dataset.pformat === "1");
+      // ... Shape Format while shapes, lines, charts or groups are (a table has Table Layout), Picture Format while pictures are.
+      const about = ch()?.querySelector("[data-pformat]")?.dataset;
+      setContext("shape", about?.pformat === "1");
+      setContext("picture", about?.ppicture === "1");
+      // ... and Chart Design while a chart is (#1434).
+      setContext("chart", !!ch()?.querySelector("[data-pchart]")?.dataset.pchart);
+    }
+    // Excel's Chart Design follows the grid: the engine marks its root while a chart is selected.
+    if (o.format === "xlsx" && edit) {
+      setContext("chart", o.el.shadowRoot?.querySelector(".xg-root")?.dataset.chart === "1");
+      // ... and Table Design the table under the active cell.
+      setContext("table", !!tableState());
+      // ... and Sparkline the sparkline in it.
+      setContext("spark", !!sparkState());
+      // ... and Slicer the slicer that is selected.
+      setContext("slicer", !!slicerState());
+      // ... and the PivotTable tabs and the Fields pane the report it is in.
+      const pivot = pivotState();
+      setContext("pivot", !!pivot);
+      syncPivotPane(pivot);
     }
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
+    if (pcmSync) pcmSync(at);
+    if (xcmSync) xcmSync();
+    if (selPane) selPane.sync();
+    if (animPane) animPane.sync();
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     pzTry();
     const zoomTxt = (pz && pz.text()) || (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
-    const afOn = xg?.dataset.af === "1";
-    const afFiltered = xg?.dataset.afFiltered === "1";
+    // In a table, Filter, Clear and Reapply act on the table's own filter.
+    const xt = tableState();
+    const spark = sparkState();
+    const slicer = slicerState();
+    const pivot = pivotState();
+    const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
+    const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
     // "N of M records found" while a filter hides rows (Excel's status bar).
     const found = $("[data-af-found]");
     if (found) {
-      const t = xg?.dataset.afFound || "";
+      const t = (xt && xt.found) || xg?.dataset.afFound || "";
       if (found.textContent !== t) found.textContent = t;
       found.hidden = !t;
     }
-    // The active cell is inside a PivotTable (read-only): Excel's PivotTable context, as a status-bar hint.
+    // The active cell is inside a PivotTable: Excel's PivotTable context, as a status-bar hint.
     const pivotHint = $("[data-pivot-hint]");
     if (pivotHint) {
-      const t = xg?.dataset.pivot ? `PivotTable: ${xg.dataset.pivot} (read-only)` : "";
+      const t = xg?.dataset.pivot ? `PivotTable: ${xg.dataset.pivot}${pivot && !pivot.blocked ? "" : " (read-only)"}` : "";
       if (pivotHint.textContent !== t) pivotHint.textContent = t;
       pivotHint.hidden = !t;
     }
@@ -496,15 +588,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
         const m = rd(it.c);
+        // A button that picks a value (`insert.media=video`) is there and enabled as its command is; only its pressed
+        // state is its own.
+        const cmd = it.c.includes("=") ? rd(it.c.slice(0, it.c.indexOf("="))) : m;
         dis =
           dis ||
           !ready(ch()) ||
-          m.dis ||
+          cmd.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn);
-        b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
+        b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
         on = it.c === "data.filter" ? afOn : m.on;
+        if (it.kd) on = spark?.kind === it.kd;
+        if (it.pvf) on = !!pivot && pivotPaneOn;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
         // A toggle that mirrors a per-sheet view flag (Formulas > Show Formulas) reads it off the active tab.
         if (it.vw && it.p) on = at >= 0 && tb[at].dataset[it.vw] === "1";
@@ -516,6 +613,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
       else if (it.cp) on = !($(".cm-pane")?.hidden ?? true);
+      else if (it.sel) on = !($(".sel-pane:not(.anim-pane)")?.hidden ?? true);
+      else if (it.ap) on = !($(".anim-pane")?.hidden ?? true);
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
@@ -525,7 +624,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       } else if (it.nt) {
         on = notesBtn?.getAttribute("aria-pressed") === "true";
         dis = dis || !notesBtn || notesBtn.disabled;
-      } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
+      } else if (it.gl) on = o.el.hasAttribute("data-gridlines");
+      else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
@@ -535,8 +635,24 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const shown = ch()?.querySelector(".nx-cs")?.dataset.nf || it.l;
         if (face && face.textContent !== shown) face.textContent = shown;
       }
+      // Excel's button turns into Unprotect Sheet while the sheet is protected.
+      if (it.prot) {
+        const shown = xg?.dataset.protect ? "Unprotect Sheet" : it.l;
+        const face = b.querySelector("span");
+        if (face && face.textContent !== shown) {
+          face.textContent = shown;
+          b.setAttribute("aria-label", shown);
+          b.title = shown === it.l ? it.t : "Unprotect Sheet: let people change every cell again";
+        }
+      }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb && it.pg) b.setAttribute("aria-checked", String(pageLayoutState()[it.pg] === true));
+      // A check that mirrors a flag the engine's chrome reports (PowerPoint's Table Style Options: `data-pthr` ...).
+      else if (it.xt) b.setAttribute("aria-checked", String(!!xt && !!xt[it.xt]));
+      else if (it.slc) b.setAttribute("aria-checked", String(slicer?.[it.slc[0]] === it.slc[1]));
+      else if (it.st) b.setAttribute("aria-checked", String(!!spark?.[it.st]));
+      else if (it.pv) b.setAttribute("aria-checked", String(!!pivot?.[it.pv]));
+      else if (it.cb && it.pck) b.setAttribute("aria-checked", String(ch()?.querySelector(`[data-${it.pck}]`)?.dataset[it.pck] === "1"));
       else if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
     // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.
@@ -571,21 +687,43 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         pane.dataset.sig = sig;
         // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
         railFocus = pane.contains(root.getRootNode().activeElement);
+        // What each slide's thumbnail shows now, by slide: a new, deleted or moved slide leaves the others as they are.
+        const shown = new Map([...pane.children].map((b) => [b.dataset.sk, b.querySelector(".th")?._thumb]).filter(([k, r]) => k && r));
         pane.innerHTML = tb
           .map((b, i) => `<button type="button" role="option" aria-selected="${i === at}" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         // A thumbnail that has already rendered mounts in the same frame, so a rebuilt rail never flashes its labels.
-        if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
+        // One the renderer has not drawn yet keeps its last picture until it has (`data-old`).
+        [...pane.children].forEach((b, i) => {
+          if (tb[i].dataset.sk) b.dataset.sk = tb[i].dataset.sk;
+          if (!thumbs) return;
+          const box = b.querySelector(".th");
+          const ready = thumbs.peek(b.dataset.g);
+          const last = !ready && shown.get(b.dataset.sk);
+          thumbs.mount(box, ready || last, false);
+          if (last) box.dataset.old = "1";
+        });
         lazyThumbs();
       }
       // Slides hidden from the show are dimmed, as PowerPoint draws them (`data-phidden` on the chrome lists their indexes).
       const hid = (ch()?.querySelector("[data-phidden]")?.dataset.phidden || "").split(",");
+      // Sections (#1433): the first slide of each section carries its header (`data-sec`, drawn above the thumbnail).
+      const heads = new Map();
+      try {
+        for (const [name, first, count] of JSON.parse(ch()?.querySelector("[data-psections]")?.dataset.psections || "[]")) if (count) heads.set(first, name);
+      } catch (e) {
+        // The engine wrote the list; one that does not parse is a bug to report, and the rail draws without headers.
+        o.el._emitError && o.el._emitError(e);
+      }
       // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
       [...pane.children].forEach((b, i) => {
         const hidden = hid.includes(String(i));
         b.toggleAttribute("data-hidden", hidden);
         b.dataset.lb ||= b.getAttribute("aria-label");
-        b.setAttribute("aria-label", hidden ? `${b.dataset.lb} (hidden)` : b.dataset.lb);
+        const head = heads.get(i);
+        if (head != null) b.dataset.sec = head;
+        else delete b.dataset.sec;
+        b.setAttribute("aria-label", `${head != null ? `Section ${head}, ` : ""}${b.dataset.lb}${hidden ? " (hidden)" : ""}`);
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
         b.setAttribute("aria-selected", String(i === at));
@@ -655,14 +793,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const xg = dom?.querySelector(".xg-root");
     if (xg && watchedXg !== xg) {
       watchedXg = xg;
-      moGrid.observe(xg, { attributes: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot"] });
+      moGrid.observe(xg, { attributes: true, attributeOldValue: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found", "data-pivot", "data-chart", "data-table", "data-protect", "data-spark", "data-pivot-state", "data-slicer-state"] });
       return true;
     }
     return false;
   };
   const moGrid = new MutationObserver((recs) => {
     const rebound = bindGrid();
-    if (rebound || recs.some((r) => r.type === "attributes")) sync();
+    // A frame writes these attributes whether or not they changed: only a changed one is worth a sync.
+    if (rebound || recs.some((r) => r.type === "attributes" && r.oldValue !== r.target.getAttribute(r.attributeName))) sync();
   });
   // The engine announces a chrome change (`nx-chrome`, after a full ribbon / shell / overlay patch; a formula-bar-only
   // patch changes none of what sync reads) and the document announces its loads and first paint: no poll, no chrome
@@ -750,29 +889,54 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false, true);
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
-      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), opener), fail);
-      return void (m && (act("cmd", m.c).catch(fail), back(e)));
+      if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), docFocus, ch(), m.v), fail);
+      if (m && (m.dlg === "themecolors" || m.dlg === "themefonts"))
+        return void import("./theme-variant-dialog.js").then((d) => d.openThemeVariantDialog(root, (id) => act("cmd", id), docFocus, ch(), m.dlg === "themecolors" ? "colors" : "fonts"), fail);
+      if (m && m.dlg === "bullets") return void import("./bullets-dialog.js").then((d) => d.openBulletsDialog(root, (id) => act("cmd", id), docFocus, m.v), fail);
+      if (m && m.dlg === "paragraph") return void import("./paragraph-dialog.js").then((d) => d.openParagraphDialog(root, (id) => act("cmd", id), docFocus, ch()), fail);
+      if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
+      if (m && m.sel) return void toggleSelectionPane();
+      if (m && m.ap) return void toggleAnimationPane();
+      // A choice made with the keyboard goes back to the document too, as in Office: Delete or an arrow key next acts on what was just
+      // inserted, not on the button whose menu it came from.
+      return void (m && (act("cmd", m.c).catch(fail), docFocus.focus()));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
+      if (it.dlg === "headerfooter") return void (group(null), import("./header-footer-dialog.js").then((d) => d.openHeaderFooterDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
+      if (it.dlg === "smartart") return void (group(null), import("./smartart-dialog.js").then((d) => d.openSmartArtDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "equation") return void (group(null), import("./equation-dialog.js").then((d) => d.openEquationDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "symbol") return void (group(null), import("./symbol-dialog.js").then((d) => d.openSymbolDialog(root, o.el, docFocus, fail), fail));
+      if (it.dlg === "icons") return void (group(null), import("./icon-dialog.js").then((d) => d.openIconDialog(root, o.el, docFocus, fail), fail));
+      if (it.dlg === "chartdata") return void (group(null), import("./chart-data-dialog.js").then((d) => d.openChartDataDialog(root, (id) => act("cmd", id), docFocus, o.el), fail));
+      if (it.dlg === "charttitles" || it.dlg === "chartrange")
+        return void (group(null), Promise.all([import("./chart-look-dialog.js"), chartState()]).then(([d, chart]) => d.openChartLookDialog(root, (id) => act("cmd", id), docFocus, it.dlg.slice(5), chart), fail));
+      // Table Design > Resize Table is a range box over the table's own state.
+      if (it.dlg === "tablesize") return void (group(null), import("./chart-look-dialog.js").then((d) => d.openChartLookDialog(root, (id) => act("cmd", id), docFocus, "size", tableState()), fail));
+      if (it.dlg === "showsetup") return void (group(null), import("./show-setup-dialog.js").then((d) => d.openShowSetupDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
+      if (it.dlg === "background") return void (group(null), import("./background-dialog.js").then((d) => d.openBackgroundDialog(root, (id) => act("cmd", id), docFocus, ch()), fail));
+      if (it.dlg) return void (group(null), import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, it.dlg, ch()), fail));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.cfm) return void (group(null), cfPress(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
-      if (it.shg && shapes) return void (group(null), shapes.press(t));
-      if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: t, fail }), fail));
+      if (it.shg && shapes) return void (group(null), shapes.press(t, !!it.chg));
+      if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: null, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
-      if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it.box === "font" ? fontMenu(it) : it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
       if (it.cp) return void toggleCommentsPane();
+      if (it.sel) return void (group(null), toggleSelectionPane());
+      if (it.ap) return void (group(null), toggleAnimationPane());
       if (it.cs) return void stepComments(it.cs);
       if (it.cm) return void commentCommand(it.cm);
       if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.nt) return void toggleNotes();
+      if (it.gl) return void (o.el.toggleAttribute("data-gridlines"), sync());
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
@@ -786,6 +950,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      // A sheet picked with the mouse is ready to type in.
       // A sheet tab press leaves focus on <body> like any ribbon button: give it back so Ctrl+S, typing and arrows reach the sheet.
       else if (t.closest(".sheets")) back(e);
       return;
@@ -809,6 +974,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.dataset.f) {
       menu(false);
       if (t.dataset.f === "open") pick.click();
+      else if (t.dataset.f === "new") import("../blank-xlsx.js").then((m) => accept(m.blankFile())).catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "sample") o.onSample();
       else if (t.dataset.f === "save") act("cmd", "file.save").catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
@@ -832,6 +998,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   document.addEventListener("pointerdown", (e) => menuEl && !menuEl.hidden && !e.composedPath().some((n) => n === menuEl || n === $(".file")) && menu(false));
   // Dropdown (number format): one popup, filled from the control's own entries.
   const dm = $(".dm");
+  // The Font box's list: the element's names (`fontNames`, font-names.js) as the list opens, so a host can change them
+  // while the document is open. Each entry is a key like any other control's, so a press runs `home.font-name=<name>`.
+  function fontMenu(it) {
+    const m = fontNamesFor(o.el).map((v, i) => {
+      const y = { c: `home.font-name=${v}`, i: it.i, l: v, t: `${it.t}: ${v}`, tx: 1, k: `${it.k}:f:${i}` };
+      byKey.set(y.k, y);
+      return y;
+    });
+    return m.length ? { ...it, m } : it;
+  }
   function dropdown(open, focus, btn, it) {
     if (!dm) return;
     if (!open) {
@@ -849,19 +1025,25 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     fontList && fontList.close();
     cfMenu && cfMenu.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
-    const afOn = xg?.dataset.af === "1";
-    const afFiltered = xg?.dataset.afFiltered === "1";
+    // In a table, Filter, Clear and Reapply act on the table's own filter.
+    const xt = tableState();
+    const afOn = xt ? xt.filterButton : xg?.dataset.af === "1";
+    const afFiltered = xt ? !!xt.found : xg?.dataset.afFiltered === "1";
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
     const rdm = cmdReader(ch());
     // Page Layout menus: an entry (`pg: [key, value]`) is checked when the active sheet's setup holds that value.
     const pl = it.m.some((m) => m.pg || m.pgNeed) ? pageLayoutState() : {};
+    // The Slicer tab's menus tick what the selected slicer has (`slc: [key, value]`).
+    const sl = it.m.some((m) => m.slc) ? slicerState() : null;
     const mode = (m) => {
+      if (m.slc) return String(sl?.[m.slc[0]] === m.slc[1]);
       if (m.pg) return String(String(pl[m.pg[0]]) === String(m.pg[1]));
       // A value item (`chk`, Line Spacing) is checked when it is the value the engine reports for the selection (`data-p…` on the chrome).
       if (m.chk) {
         const s = ch() && ch().querySelector(`[data-${m.chk}]`);
         const have = s ? s.dataset[m.chk] : "";
-        return String(have !== "" && Number(have) === Number(m.v));
+        // A word value (Align Text's `middle`) matches as text, a number (Line Spacing's `1.0` against `1`) as a number.
+        return String(have !== "" && (have === String(m.v) || Number(have) === Number(m.v)));
       }
       const c = m.c && rdm(m.c);
       return c && c.pr ? String(c.on) : null;
@@ -872,10 +1054,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // An item follows its command's enabled state in the engine's chrome (Align, Rotate, Flip need a selected shape).
         // A Page Layout entry is also off when its state key is unset (Clear Print Area without one) or it only reports (Custom margins).
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && rdm(m.c).dis) || !!m.pgOnly || !!(m.pgNeed && !pl[m.pgNeed]);
-        const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.l;
+        const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.prot && xg?.dataset.protect ? "Unprotect Sheet..." : m.l;
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : m.m ? ' class="hasm" aria-haspopup="menu"' : ""}${dis ? " disabled" : ""}>${m.ss ? `<i class="ssw" aria-hidden="true" style="background:${m.ss[0]};border-color:${m.ss[1]};color:${m.ss[2]}${m.ss[3] ? ";box-shadow:2px 2px 2px rgba(0,0,0,.4)" : ""}">Abc</i>` : m.wa ? `<i class="wsw" aria-hidden="true" style="color:${m.wa[0]}${m.wa[1] ? `;-webkit-text-stroke:1px ${m.wa[1]}` : ""}${m.wa[2] ? ";text-shadow:2px 2px 2px rgba(0,0,0,.45)" : ""}">A</i>` : m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.cs ? `<i class="csw" aria-hidden="true">${m.cs.map((c) => `<b style="background:#${c}"></b>`).join("")}</i>` : m.i ? svg(m.i) : ""}<span>${esc(label)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
@@ -891,6 +1073,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         (e) => o.el._emitError(e),
       );
     }
+    // Chart Design's menus tick what the selected chart has (`ct: [key, value]`), and grey what it can't have: a pie has
+    // no gridlines, and only a pie or doughnut has percentages.
+    if (it.m.some((m) => m.ct))
+      chartState().then((chart) => {
+        if (dm.hidden || dm._for !== btn || !chart) return;
+        dm.querySelectorAll("button").forEach((b, i) => {
+          const m = it.m[i];
+          b.setAttribute("role", "menuitemradio");
+          b.setAttribute("aria-checked", String(chart[m.ct[0]] === m.ct[1]));
+          b.disabled = m.need === "axes" ? !chart.axes : m.need === "round" ? chart.axes : false;
+        });
+      }, fail);
     const r = (btn.closest(".fb") || btn).getBoundingClientRect();
     const b = root.getBoundingClientRect();
     dm.style.left = r.left - b.left + "px";
@@ -948,10 +1142,32 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     sync();
   }
-  // ---- comments (lazy/docx-comments.js) ----
+  // ---- comments (lazy/docx-comments.js; PowerPoint and Excel: comments-pane.js over pptx-comments.js or xlsx-comments.js) ----
   let comments = null;
   const fail = (e) => o.el._emitError && o.el._emitError(e);
+  // A closed dialog hands the keyboard back to the document, as Office does: the next Delete or arrow key acts on the
+  // selection, not on the ribbon button that opened it.
+  const docFocus = { focus: () => (o.el._v || o.el).focus({ preventScroll: true }) };
+  const pptxCm = o.format === "pptx";
+  const xlsxCm = o.format === "xlsx";
   async function commentsModule() {
+    if (pptxCm || xlsxCm) {
+      const [m, p] = await Promise.all([pptxCm ? import("../pptx-comments.js") : import("../xlsx-comments.js"), import("../comments-pane.js")]);
+      const cp = $(".cm-pane");
+      if (!comments && cp) {
+        comments = p.mountPane({
+          pane: cp,
+          marks: $(".cm-marks"),
+          el: o.el,
+          edit,
+          root,
+          src: m.paneSource(o.el, act),
+          slide: () => (pptxCm ? Math.max(0, page.at) : (o.el._d?._position?.sheet ?? Math.max(0, page.at))),
+        });
+        o.el[pptxCm ? "_pcmDraft" : "_xcmDraft"] = () => comments.draft();
+      }
+      return m;
+    }
     const m = await import("../docx-comments.js");
     const cp = $(".cm-pane");
     if (!comments && cp) comments = m.mountCommentsPane({ pane: cp, el: o.el, edit, root });
@@ -959,6 +1175,21 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
   // New Comment from the keyboard can arrive before the pane was ever opened; it mounts it first.
   if (o.format === "docx" && full) o.el._cmMount = () => commentsModule();
+  // PowerPoint: Ctrl+Alt+M (and a bare `review.comment-new`) opens the draft through the element (pptx-comments.js).
+  if (pptxCm && full && edit) o.el._pcmDraft = async () => (await commentsModule(), comments.draft());
+  // Excel: Ctrl+Shift+F2 (and a bare `review.new-comment`) the same way (xlsx-comments.js). While its pane shows, it
+  // follows the sheet, the active cell and every edit, undo included.
+  if (xlsxCm && full && edit) o.el._xcmDraft = async () => (await commentsModule(), comments.draft());
+  if (xlsxCm && full) {
+    let due = 0;
+    xcmSync = () => {
+      if (due || !comments || $(".cm-pane").hidden) return;
+      due = setTimeout(() => {
+        due = 0;
+        void comments.refresh().catch(fail);
+      }, 120);
+    };
+  }
   async function toggleCommentsPane() {
     const cp = $(".cm-pane");
     if (!cp) return;
@@ -971,9 +1202,42 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     sync();
   }
+  async function toggleSelectionPane() {
+    const sp = $(".sel-pane:not(.anim-pane)");
+    if (!sp) return;
+    try {
+      if (!selPane) {
+        const m = await import("../pptx-selection-pane.js");
+        selPane = m.mountSelectionPane({ pane: sp, el: o.el, edit, root, send: act });
+      }
+      sp.hidden = !sp.hidden;
+      if (!sp.hidden) await selPane.refresh(true);
+    } catch (e) {
+      fail(e);
+    }
+    sync();
+  }
+  root.addEventListener("nitro-selection-pane", () => sync());
+  async function toggleAnimationPane() {
+    const ap = $(".anim-pane");
+    if (!ap) return;
+    try {
+      if (!animPane) {
+        const m = await import("../pptx-animation-pane.js");
+        animPane = m.mountAnimationPane({ pane: ap, el: o.el, edit, root, send: act });
+      }
+      ap.hidden = !ap.hidden;
+      if (!ap.hidden) await animPane.refresh(true);
+    } catch (e) {
+      fail(e);
+    }
+    sync();
+  }
+  root.addEventListener("nitro-animation-pane", () => sync());
   async function stepComments(delta) {
     try {
       const m = await commentsModule();
+      if (pptxCm || xlsxCm) return void (await comments.step(delta));
       await m.stepComment(o.el, delta);
     } catch (e) {
       fail(e);
@@ -982,9 +1246,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   async function commentCommand(what) {
     try {
       const m = await commentsModule();
+      if ((pptxCm || xlsxCm) && what === "new") return await comments.draft();
+      // Delete is about the comment of the active cell, whether or not the pane was ever open.
+      if (xlsxCm) await comments.refresh();
       if (what === "new") return await m.newComment(o.el);
       const id = comments.active;
       if (!id) throw Object.assign(new Error("select a comment first"), { name: "NitroError", code: "comment_not_found" });
+      if (pptxCm) return void (await act("cmd", `review.comment-delete=${JSON.stringify({ id })}`), await comments.refresh(true));
       if (what === "delete") await o.el.deleteComment(id);
       else {
         const t = (await o.el.getComments()).comments.find((c) => c.id === id);
@@ -1009,6 +1277,36 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         await comments.refresh();
       }
       sync();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  // PowerPoint: the pane follows the slide and the engine's comment data. A deck that has comments mounts it (its
+  // markers show on the slide) and, when there is room, opens it, once per load.
+  let pcmTried = false;
+  if (pptxCm && full) {
+    pcmSync = (at) => {
+      const d = ch()?.querySelector("[data-pcmslides]");
+      const key = `${at}|${d ? d.dataset.pcmslides + d.dataset.pcomments : ""}`;
+      if (comments) return comments.sync(key);
+      if (!pcmTried && d && d.dataset.pcmslides) {
+        pcmTried = true;
+        void openPptxComments();
+      }
+    };
+    o.el.addEventListener("nitro-load", () => {
+      pcmTried = false;
+      if (o.el._readonly) void openPptxComments();
+    });
+  }
+  async function openPptxComments() {
+    try {
+      await commentsModule();
+      const n = await comments.refresh(true);
+      if (n && root.clientWidth >= 900 && $(".cm-pane").hidden) {
+        $(".cm-pane").hidden = false;
+        sync();
+      }
     } catch (e) {
       fail(e);
     }
@@ -1328,7 +1626,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           if (!h.isIntersecting) continue;
           const box = h.target.querySelector(".th");
           io.unobserve(h.target);
-          if (!box || box.dataset.live) continue;
+          if (!box || (box.dataset.live && !box.dataset.old)) continue;
           // A failed render leaves the slot as it was (the cache drops the job, so a later request retries); report it once.
           thumbs
             .render(h.target.dataset.g)
@@ -1492,12 +1790,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             return;
           }
         }
-        // The slide shortcuts the rail's context menu lists work with focus on the rail too: Ctrl+M, Ctrl+D, Delete.
+        // The slide shortcuts the rail's context menu lists work with focus on the rail too: Ctrl+M, Ctrl+D, Delete, and the
+        // slide clipboard (#1422) Ctrl+X, Ctrl+C, Ctrl+V.
         if (rb && edit && !e.altKey && !e.shiftKey && typeof e.key === "string") {
           const mod = e.ctrlKey || e.metaKey;
           const k = e.key.toLowerCase();
-          const cmd = mod ? (k === "m" ? "insert.slide" : k === "d" ? "insert.duplicate-slide" : null) : e.key === "Delete" || e.key === "Backspace" ? "home.delete-slide" : null;
-          if (cmd && (cmd !== "home.delete-slide" || $(".pl").children.length > 1)) {
+          const clip = { x: "home.cut-slide", c: "home.copy-slide", v: "home.paste-slides" };
+          const cmd = mod ? (k === "m" ? "insert.slide" : k === "d" ? "insert.duplicate-slide" : clip[k] || null) : e.key === "Delete" || e.key === "Backspace" ? "home.delete-slide" : null;
+          if (cmd && ((cmd !== "home.delete-slide" && cmd !== "home.cut-slide") || $(".pl").children.length > 1)) {
             e.preventDefault();
             e.stopPropagation();
             act("cmd", cmd).catch((err) => o.el._emitError(err));
@@ -1793,6 +2093,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // ---- empty / loading / error states ----
   function drop(kind, text) {
     over.hidden = false;
+    // No workbook on screen yet (opening, nothing open, or failed): keep Excel's "Ready" and the sheet tabs hidden
+    // until ready(), so a placeholder Sheet1 tab and "Ready" never show while the file is still opening (#1331).
+    // A drag over an open file leaves this alone.
+    if (kind !== "drag") root.toggleAttribute("data-nofile", true);
     // Lines paint under this veil, before ready(). While it hit-tests, the first
     // click of a cold WebKit load lands on "Opening…" and the caret never appears.
     over.style.pointerEvents = kind === "loading" ? "none" : "";
@@ -1857,7 +2161,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     loading: (t) => drop("loading", t),
     empty: () => drop("empty"),
     error: (m) => drop("error", m),
-    ready: () => (over.hidden = true),
+    ready: () => {
+      over.hidden = true;
+      root.removeAttribute("data-nofile");
+    },
     destroy() {
       for (const ev of WATCH_EVENTS) o.el.removeEventListener(ev, kick);
       if (full) frameChrome(false);
@@ -1866,6 +2173,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       thumbSize && thumbSize.disconnect();
       liveThumbs && liveThumbs.destroy();
       thumbs && thumbs.stop();
+      pivotPane && pivotPane.destroy();
       notes && notes.destroy();
       delete o.el._nxNotesPane;
       pz && pz.destroy();
@@ -1892,7 +2200,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   if (full) selectTab("Home");
   // Alt KeyTips (keytips.js): Alt or F10 badges the tabs, letters pick a tab and run a control.
-  const keyTips = full ? attachKeyTips({ root }) : null;
+  const keyTips = full ? attachKeyTips({ root, refocus: docFocus.focus }) : null;
   const destroyFrame = ui.destroy;
   ui.destroy = () => (keyTips && keyTips.destroy(), destroyFrame.call(ui));
   return ui;

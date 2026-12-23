@@ -27,6 +27,45 @@ pub struct TableModel {
     pub columns: Vec<TableColumnModel>,
 }
 
+/// A table's Table Style Options (`a:tblPr` flags) and the table style it names (`a:tableStyleId`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TableLook {
+    /// Header Row: the first row takes the style's `firstRow` part.
+    #[serde(default)]
+    pub first_row: bool,
+    /// Total Row.
+    #[serde(default)]
+    pub last_row: bool,
+    /// First Column.
+    #[serde(default)]
+    pub first_col: bool,
+    /// Last Column.
+    #[serde(default)]
+    pub last_col: bool,
+    /// Banded Rows.
+    #[serde(default)]
+    pub band_row: bool,
+    /// Banded Columns.
+    #[serde(default)]
+    pub band_col: bool,
+    /// The style's GUID, `None` when the table names none (plain grid).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<String>,
+}
+
+impl TableLook {
+    /// What PowerPoint gives a table it inserts: Header Row and Banded Rows on, Medium Style 2 - Accent 1.
+    pub fn inserted() -> Self {
+        Self {
+            first_row: true,
+            band_row: true,
+            style_id: Some("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}".to_owned()),
+            ..Self::default()
+        }
+    }
+}
+
 /// A grid column's tie to the `a:gridCol` of the opened file, whose attributes and extension list (`a16:colId`) are
 /// kept on save, as a row keeps its `a:tr` ([`TableRowModel::source_row`]). Kept in undo snapshots.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -37,6 +76,61 @@ pub struct TableColumnModel {
     /// of the copied one, and keeps the rest of the column's extension list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh_col_id: bool,
+}
+
+/// A cell's shading (Table Design > Shading, #1427): a solid colour (`RRGGBB`) or no fill.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum CellFill {
+    None,
+    Solid { color: String },
+}
+
+/// One edge of a cell (Table Design > Borders): a line `width` EMU wide in `color` (`RRGGBB`), or no line when
+/// `color` is `None`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CellEdge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub width: i64,
+}
+
+/// Which edges Table Design > Borders sets on the selected cells, as PowerPoint's Borders menu names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderSet {
+    None,
+    All,
+    Outside,
+    Inside,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    InsideHorizontal,
+    InsideVertical,
+}
+
+impl BorderSet {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "none" => Self::None,
+            "all" => Self::All,
+            "outside" => Self::Outside,
+            "inside" => Self::Inside,
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "inside-horizontal" => Self::InsideHorizontal,
+            "inside-vertical" => Self::InsideVertical,
+            _ => return None,
+        })
+    }
+}
+
+fn no_edges(e: &[Option<CellEdge>; 4]) -> bool {
+    e.iter().all(Option::is_none)
 }
 
 /// Where a cell's text sits between its top and bottom edge (`a:tcPr@anchor`).
@@ -120,6 +214,16 @@ pub struct TableCellModel {
     /// the file names none (the text sits at the top), in which case the cell's `a:tcPr` is left as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<CellAnchor>,
+    /// Shading an edit set (`a:tcPr` fill); `None` keeps the cell's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<CellFill>,
+    /// Edges an edit set, left, right, top and bottom (`a:lnL` .. `a:lnB`); `None` keeps the cell's own.
+    #[serde(default, skip_serializing_if = "no_edges")]
+    pub edges: [Option<CellEdge>; 4],
+    /// Cell Margins an edit set, left, right, top and bottom in EMU (`a:tcPr@marL` .. `@marB`); `None` keeps the
+    /// cell's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margins: Option<[i64; 4]>,
 }
 
 fn span_is_one(n: &u32) -> bool {
@@ -139,6 +243,9 @@ impl TableCellModel {
             formats: Vec::new(),
             paragraph_formats: Vec::new(),
             anchor: None,
+            fill: None,
+            edges: Default::default(),
+            margins: None,
         }
     }
 
@@ -234,6 +341,9 @@ impl TableModel {
                             formats: super::cell_format::opened_formats(cell),
                             paragraph_formats: super::cell_format::opened_paragraph_formats(cell),
                             anchor: cell.rich.style.v_align.and_then(CellAnchor::from_css),
+                            fill: None,
+                            edges: Default::default(),
+                            margins: None,
                         })
                         .collect(),
                     source_row: Some(ri),
@@ -863,6 +973,207 @@ pub fn set_cell_anchor(
     Ok(())
 }
 
+/// Table Layout > Cell Margins presets, left, right, top and bottom in EMU, as PowerPoint's menu sets them.
+pub fn margin_preset(name: &str) -> Option<[i64; 4]> {
+    const IN: i64 = 914_400;
+    Some(match name {
+        "normal" => [IN / 10, IN / 10, IN / 20, IN / 20],
+        "none" => [0, 0, 0, 0],
+        "narrow" => [IN / 20; 4],
+        "wide" => [IN * 3 / 20; 4],
+        _ => return None,
+    })
+}
+
+/// Table Layout > Cell Margins: `margins` (left, right, top, bottom EMU) on each cell of `cells`.
+pub fn set_cell_margins(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+    margins: [i64; 4],
+) -> Result<(), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    for &(r, c) in cells {
+        table.rows[r].cells[c].margins = Some(margins);
+    }
+    Ok(())
+}
+
+/// Height the writer gives a row that names none (slide px).
+pub const DEFAULT_ROW_PX: f64 = 40.0;
+
+/// What Table Layout > Cell Size changes: the height of some rows, the width of some columns, or spreads either evenly.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellSize {
+    /// Each of these rows this tall (px).
+    Height(Vec<usize>, f64),
+    /// Each of these columns this wide (px).
+    Width(Vec<usize>, f64),
+    /// These rows share their total height evenly.
+    DistributeRows(Vec<usize>),
+    /// These columns share their total width evenly.
+    DistributeColumns(Vec<usize>),
+}
+
+/// Apply `size` to a table element: rows keep their own heights (px) and the frame grows or shrinks by what they
+/// changed; columns are fractions of the frame's width, so a new width moves the frame's width and every fraction.
+pub fn resize_table(el: &mut EditableElement, size: &CellSize) -> Result<(), EditError> {
+    let frame_w = el.width;
+    let table = require_table(el).map_err(map_err)?;
+    let (rows, cols) = (table.rows.len(), table.column_widths.len());
+    let check = |list: &[usize], n: usize, what: &str| -> Result<(), EditError> {
+        if list.is_empty() {
+            return Err(EditError::refused(
+                "table_cell_range",
+                format!("Pick the {what}s to size."),
+            ));
+        }
+        match list.iter().find(|i| **i >= n) {
+            Some(i) => Err(EditError::refused(
+                "table_cell_range",
+                format!("The table has no {what} {}.", i + 1),
+            )),
+            None => Ok(()),
+        }
+    };
+    let row_px = |t: &TableModel, r: usize| {
+        t.rows[r]
+            .height
+            .filter(|h| *h > 0.0)
+            .unwrap_or(DEFAULT_ROW_PX)
+    };
+    let mut height_delta = 0.0;
+    let mut new_width = None;
+    let mut columns = |list: &[usize], set_px: Option<f64>| -> Result<(), EditError> {
+        check(list, cols, "column")?;
+        let sum: f64 = table.column_widths.iter().sum();
+        let sum = if sum > 0.0 { sum } else { 1.0 };
+        let mut px: Vec<f64> = table
+            .column_widths
+            .iter()
+            .map(|f| f / sum * frame_w)
+            .collect();
+        let each =
+            set_px.unwrap_or_else(|| list.iter().map(|&c| px[c]).sum::<f64>() / list.len() as f64);
+        for &c in list {
+            px[c] = each;
+        }
+        let total: f64 = px.iter().sum();
+        table.column_widths = px.iter().map(|w| w / total).collect();
+        new_width = Some(total);
+        Ok(())
+    };
+    match size {
+        CellSize::Width(list, px) => columns(list, Some(*px))?,
+        CellSize::DistributeColumns(list) => columns(list, None)?,
+        CellSize::Height(list, px) => {
+            check(list, rows, "row")?;
+            for &r in list {
+                height_delta += px - row_px(table, r);
+                table.rows[r].height = Some(*px);
+            }
+        }
+        CellSize::DistributeRows(list) => {
+            check(list, rows, "row")?;
+            let total: f64 = list.iter().map(|&r| row_px(table, r)).sum();
+            let each = total / list.len() as f64;
+            for &r in list {
+                table.rows[r].height = Some(each);
+            }
+        }
+    }
+    if height_delta != 0.0 {
+        el.height = (el.height + height_delta).max(1.0);
+    }
+    if let Some(w) = new_width {
+        el.width = w;
+    }
+    Ok(())
+}
+
+/// Table Design > Shading: `fill` on each cell of `cells` (a covered cell too, so a later split keeps the colour).
+pub fn set_cell_fill(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+    fill: CellFill,
+) -> Result<(), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    for &(r, c) in cells {
+        table.rows[r].cells[c].fill = Some(fill.clone());
+    }
+    Ok(())
+}
+
+/// Table Design > Borders: the edges `set` names on the rectangle `cells` spans get `line` (or no line). An edge two
+/// cells share is set on both, so neither cell's own line shows through.
+pub fn set_cell_borders(
+    table: &mut TableModel,
+    cells: &[(usize, usize)],
+    set: BorderSet,
+    line: CellEdge,
+) -> Result<(), EditError> {
+    for &(r, c) in cells {
+        cell_at(table, r, c).ok_or_else(|| out_of_range(r, c))?;
+    }
+    let Some(&(r0, c0)) = cells.iter().min() else {
+        return Ok(());
+    };
+    let r1 = cells.iter().map(|c| c.0).max().unwrap_or(r0);
+    let c1 = cells.iter().map(|c| c.1).max().unwrap_or(c0);
+    let (top, bottom, left, right) = (0usize, 1usize, 2usize, 3usize);
+    let none = CellEdge {
+        color: None,
+        width: line.width,
+    };
+    let put = |t: &mut TableModel, r: usize, c: usize, side: usize, edge: &CellEdge| {
+        // side: 0 top, 1 bottom, 2 left, 3 right; edges are stored left, right, top, bottom.
+        let (slot, nr, nc, nslot) = match side {
+            0 => (2, r.checked_sub(1), Some(c), 3),
+            1 => (3, Some(r + 1), Some(c), 2),
+            2 => (0, Some(r), c.checked_sub(1), 1),
+            _ => (1, Some(r), Some(c + 1), 0),
+        };
+        t.rows[r].cells[c].edges[slot] = Some(edge.clone());
+        if let (Some(nr), Some(nc)) = (nr, nc) {
+            if let Some(cell) = t.rows.get_mut(nr).and_then(|row| row.cells.get_mut(nc)) {
+                cell.edges[nslot] = Some(edge.clone());
+            }
+        }
+    };
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            for side in [top, bottom, left, right] {
+                let outer = match side {
+                    0 => r == r0,
+                    1 => r == r1,
+                    2 => c == c0,
+                    _ => c == c1,
+                };
+                let horizontal = side == top || side == bottom;
+                let on = match set {
+                    BorderSet::None | BorderSet::All => true,
+                    BorderSet::Outside => outer,
+                    BorderSet::Inside => !outer,
+                    BorderSet::Top => side == top && r == r0,
+                    BorderSet::Bottom => side == bottom && r == r1,
+                    BorderSet::Left => side == left && c == c0,
+                    BorderSet::Right => side == right && c == c1,
+                    BorderSet::InsideHorizontal => horizontal && !outer,
+                    BorderSet::InsideVertical => !horizontal && !outer,
+                };
+                if on {
+                    let edge = if set == BorderSet::None { &none } else { &line };
+                    put(table, r, c, side, edge);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn require_table(el: &mut EditableElement) -> Result<&mut TableModel, String> {
     if el.type_ != "table" {
         return Err("element is not a table".into());
@@ -964,6 +1275,60 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
 }
 
 impl PptxHost {
+    /// Set the Table Style Options and style of the tables `looks` names (`(element id, look)`), as one change.
+    /// Refused, with nothing changed, when an id is missing or not a table.
+    pub fn set_table_looks(
+        &mut self,
+        slide_index: u32,
+        looks: &[(String, TableLook)],
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for (id, _) in looks {
+                if !slide
+                    .elements
+                    .iter()
+                    .any(|e| e.id == *id && e.type_ == "table")
+                {
+                    return Err(format!("element {id} is not a table on this slide"));
+                }
+            }
+            for (id, look) in looks {
+                if let Some(el) = slide.elements.iter_mut().find(|e| e.id == *id) {
+                    el.table_look = Some(look.clone());
+                }
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Change Shape (#1430): give each shape in `ids` the preset `prst`. Only shapes (not pictures, tables or lines)
+    /// change; anything else is an error and changes nothing.
+    pub fn set_shape_types(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        prst: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let ok = slide.elements.iter().any(|e| {
+                    e.id == *id
+                        && matches!(e.type_.as_str(), "shape" | "text")
+                        && !crate::render::is_open_line_preset(e.shape_type.as_deref())
+                });
+                if !ok {
+                    return Err(format!("element {id} is not a shape on this slide"));
+                }
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.shape_type = Some(prst.to_owned());
+            }
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_slide_cell_text(
         &mut self,
         slide_index: u32,
@@ -1125,7 +1490,63 @@ impl PptxHost {
         })
     }
 
+    /// Table Design > Shading on `cells` of the table.
+    pub fn shade_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+        fill: CellFill,
+    ) -> Result<(), EditError> {
+        self.edit_table_structure(slide_index, element_id, |table| {
+            set_cell_fill(table, cells, fill)
+        })
+    }
+
+    /// Table Design > Borders on `cells` of the table.
+    pub fn border_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+        set: BorderSet,
+        line: CellEdge,
+    ) -> Result<(), EditError> {
+        self.edit_table_structure(slide_index, element_id, |table| {
+            set_cell_borders(table, cells, set, line)
+        })
+    }
+
     /// Run `edit` on the table `element_id` of the slide; a table it changed is written back on save.
+    /// Table Layout > Cell Size and Distribute Rows / Columns (see [`resize_table`]).
+    pub fn resize_slide_table(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        size: &CellSize,
+    ) -> Result<(), EditError> {
+        {
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, None).map_err(map_err)?;
+            resize_table(&mut slide.elements[idx], size)?;
+            slide.elements[idx].table_authored = true;
+        }
+        self.touch(slide_index).map_err(map_err)
+    }
+
+    /// Table Layout > Cell Margins.
+    pub fn margin_slide_cells(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        cells: &[(usize, usize)],
+        margins: [i64; 4],
+    ) -> Result<(), EditError> {
+        self.edit_table_structure(slide_index, element_id, |table| {
+            set_cell_margins(table, cells, margins)
+        })
+    }
+
     fn edit_table_structure(
         &mut self,
         slide_index: u32,

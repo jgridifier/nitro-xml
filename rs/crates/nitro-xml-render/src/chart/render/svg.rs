@@ -204,6 +204,10 @@ pub fn render_chart_svg(
     }
     if area.w > 4.0 && area.h > 4.0 {
         let body = match model.type_ {
+            _ if model.live.is_some() => {
+                let plot = model.live.as_ref().expect("live plot");
+                super::live::live_svg(plot, &model, area)
+            }
             ChartSummaryType::Pie | ChartSummaryType::Doughnut => pie_svg(&model, area),
             ChartSummaryType::Radar => radar_svg(&model, area),
             _ => cartesian_svg(&model, area, &mut picture_defs, plot_layout),

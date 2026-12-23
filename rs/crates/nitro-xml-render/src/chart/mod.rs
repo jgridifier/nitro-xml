@@ -23,11 +23,12 @@ pub use render::chart_axis_nice::{
     axis_target_intervals, nice_value_axis_bounds, VALUE_AXIS_HEADROOM,
 };
 pub use render::chart_blip_rel_ids;
+pub use render::live::draws as draws_live;
 pub use render::manual_layout_resolve::{resolve_manual_layout_rect, ChartLayoutRect};
 pub use render::theme_palette::{DEFAULT_THEME_COLORS, THEME_SLOTS};
 pub use render::{
     chart_space_kind, group_shows_data_labels, note_undrawn_axis_options, note_undrawn_data_labels,
-    note_undrawn_plot, note_unmodelled_elements, undrawn_axis_options_message,
+    note_undrawn_plot, note_undrawn_shared, note_unmodelled_elements, undrawn_axis_options_message,
     undrawn_plot_message, ChartSvgMeasureOptions, ChartThemeFonts, DRAWN_CHART_TYPES,
 };
 
@@ -60,6 +61,9 @@ pub struct ChartSvgOptions {
     /// Join line points across a blank (`c:dispBlanksAs val="span"`) instead of breaking the line.
     /// Off for S1 oracle parity (upstream always breaks the line).
     pub span_blanks: bool,
+    /// Draw combo charts, data labels, axis titles and bounds, plain lines and scatter lines, which the ported painter
+    /// leaves out. Off for S1 oracle parity; the live viewers set it.
+    pub live_plots: bool,
 }
 
 impl Default for ChartSvgOptions {
@@ -82,6 +86,7 @@ impl Default for ChartSvgOptions {
             legend_font_size_pt: None,
             title_font_size_pt: None,
             span_blanks: false,
+            live_plots: false,
         }
     }
 }
@@ -114,6 +119,7 @@ pub fn render_chart_space_svg(space: &ChartSpace, options: &RenderChartSpaceOpti
             legend_font_size_pt: options.svg.legend_font_size_pt,
             title_font_size_pt: options.svg.title_font_size_pt,
             span_blanks: options.svg.span_blanks,
+            live_plots: options.svg.live_plots,
         },
     )
 }
@@ -169,6 +175,7 @@ pub fn render_chart_space_svg_probing(
             legend_font_size_pt: options.svg.legend_font_size_pt,
             title_font_size_pt: options.svg.title_font_size_pt,
             span_blanks: options.svg.span_blanks,
+            live_plots: options.svg.live_plots,
         },
     )
 }
@@ -210,6 +217,7 @@ pub fn paint_chart_space(
                 legend_font_size_pt: options.svg.legend_font_size_pt,
                 title_font_size_pt: options.svg.title_font_size_pt,
                 span_blanks: options.svg.span_blanks,
+                live_plots: options.svg.live_plots,
             },
         },
     );

@@ -29,7 +29,7 @@ const el = (tag, props = {}, ...kids) => {
 };
 
 /** `inner(op, arg)` is the viewer's shellAction; `modal` is the shared dialog shell of xlsx-cell-shift.js. */
-export async function formatCells({ inner, modal, refocus, confirmMerge, tab = 0 }) {
+export async function formatCells({ inner, modal, refocus, confirmMerge, tab = 0, fontNames }) {
   const ask = (choice) => inner("format-cells", choice ? JSON.stringify({ choice }) : "");
   const first = await ask(null);
   // `num` is the Number tab (the engine's last answer, and whether it was used); `model` is every other field.
@@ -37,6 +37,8 @@ export async function formatCells({ inner, modal, refocus, confirmMerge, tab = 0
   const model = makeModel(first.state, first.theme);
   // Ctrl+Shift+F / Ctrl+Shift+P open the dialog on the Font tab (index 2) instead of Number.
   model.tab = tab;
+  // The Font tab lists the host's names (`fontNames`, font-names.js) when it set them.
+  if (fontNames && fontNames.length) model.fontNames = fontNames;
   let error = null;
   for (;;) {
     const answer = await dialog(modal, ask, num, model, error);

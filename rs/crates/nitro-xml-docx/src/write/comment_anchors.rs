@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use nitro_xml_opc::xml::{ns, Element, Node};
 
-use super::element::{is_body_block, make_w, set_w_attr};
+use super::element::{make_w, set_w_attr};
 use super::inline::replaceable_inline_indices;
 use crate::edit::host::DocxHost;
 use crate::layout::review_markup::paragraph_refs;
@@ -130,21 +130,17 @@ fn reference_run(id: &str) -> Element {
 /// Element paths (child indices from `body`) of every paragraph, in the order of
 /// [`paragraph_refs`] over `blocks`.
 fn paragraph_paths(body: &Element, blocks: &[Value]) -> Result<Vec<Vec<usize>>, String> {
-    let kids: Vec<usize> = body
-        .children
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| matches!(n, Node::Element(e) if is_body_block(e)).then_some(i))
-        .collect();
+    // Blocks inside block-level content controls and custom XML too, as the reader numbers them.
+    let kids = crate::body_blocks::block_paths(body);
     if kids.len() != blocks.len() {
         return Err("comment anchors: body blocks do not match the model".into());
     }
     let mut out = Vec::new();
-    for (block, &bi) in blocks.iter().zip(&kids) {
+    for (block, bi) in blocks.iter().zip(&kids) {
         match block.get("type").and_then(|t| t.as_str()) {
-            Some("paragraph") => out.push(vec![bi]),
+            Some("paragraph") => out.push(bi.clone()),
             Some("table") => {
-                let Node::Element(tbl) = &body.children[bi] else {
+                let Some(tbl) = crate::body_blocks::at_path(body, bi) else {
                     return Err("comment anchors: table element missing".into());
                 };
                 let rows: Vec<usize> = child_indices(tbl, "tr");
@@ -177,7 +173,9 @@ fn paragraph_paths(body: &Element, blocks: &[Value]) -> Result<Vec<Vec<usize>>, 
                             );
                         }
                         for &pi in &paras {
-                            out.push(vec![bi, ri, ci, pi]);
+                            let mut path = bi.clone();
+                            path.extend([ri, ci, pi]);
+                            out.push(path);
                         }
                     }
                 }
@@ -222,6 +220,17 @@ pub fn reanchor(
     deleted: &HashSet<String>,
     xml_id: &dyn Fn(&str) -> String,
 ) -> Result<(), String> {
+    reanchor_blocks(root, &host.blocks, refresh, deleted, xml_id)
+}
+
+/// [`reanchor`] for the body blocks `blocks` (the model of exactly the blocks under `root`'s body).
+pub(crate) fn reanchor_blocks(
+    root: &mut Element,
+    blocks: &[Value],
+    refresh: &HashSet<String>,
+    deleted: &HashSet<String>,
+    xml_id: &dyn Fn(&str) -> String,
+) -> Result<(), String> {
     if refresh.is_empty() && deleted.is_empty() {
         return Ok(());
     }
@@ -232,7 +241,7 @@ pub fn reanchor(
     strip(body, &strip_ids, &mut refs);
 
     // First and last carrying run of each refreshed id: (paragraph ordinal, run ordinal).
-    let paras = paragraph_refs(&host.blocks);
+    let paras = paragraph_refs(blocks);
     let mut span: BTreeMap<String, (RunAt, RunAt)> = BTreeMap::new();
     for (pi, p) in paras.iter().enumerate() {
         for (ri, run) in p
@@ -252,7 +261,7 @@ pub fn reanchor(
     if span.is_empty() {
         return Ok(());
     }
-    let paths = paragraph_paths(body, &host.blocks)?;
+    let paths = paragraph_paths(body, blocks)?;
     // (position among the paragraph's children, 0 = end / 1 = start, id order, node)
     let mut inserts: HashMap<usize, Vec<Insert>> = HashMap::new();
     let order = |id: &str| xml_id(id).parse::<u64>().unwrap_or(u64::MAX);

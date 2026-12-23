@@ -7,14 +7,16 @@
 pub mod change_set;
 pub mod commands;
 pub mod error;
+pub mod guid;
 pub mod history;
 pub mod replay;
 pub mod script;
 pub mod transaction;
 
-pub use change_set::{ChangeKind, ChangeSet, EditScope};
+pub use change_set::{ChangeKind, ChangeSet, EditScope, ShiftChange};
 pub use commands::{Command, CommandRegistry};
 pub use error::EditError;
+pub use guid::guid_from;
 pub use history::{
     EditHistory, HistoryEntry, HistoryHooks, HistoryStep, NullHistory, RecordingHistory,
 };

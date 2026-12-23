@@ -11,14 +11,19 @@ const STEP_IN = 0.1;
 const SHOWN = {
   height: { read: (d) => d.pfh, show: (v) => `${v}"`, command: "format.height" },
   width: { read: (d) => d.pfw, show: (v) => `${v}"`, command: "format.width" },
+  // Table Layout > Cell Size (#1427): the picked cell's row height and column width.
+  cellh: { read: (d) => d.ptch, show: (v) => `${v}"`, command: "tablelayout.height" },
+  cellw: { read: (d) => d.ptcw, show: (v) => `${v}"`, command: "tablelayout.width" },
   rotation: { read: (d) => d.pfr, show: (v) => `${v}°`, command: "format.rotation" },
+  // Excel's Table Design > Table Name: text, so no steps.
+  tname: { grid: (t) => t.name, show: (v) => v, command: "table.name" },
   // Excel's Page Layout > Scale: the active sheet's print scale, from the setup on its tab (`data-pl`); off while Width or Height fit the page.
   scale: { page: (s) => s.s, show: (v) => `${v}%`, command: "page.scale", sep: ":", min: 10, max: 400, step: 5, off: (s) => s.fw > 0 || s.fh > 0 || s.s == null },
 };
 
 /**
  * @param {{ root: HTMLElement, act: (op: string, arg?: string) => Promise<unknown>, ch: () => Element | null,
- *   refocus: () => void, fail: (e: unknown) => void, sync: () => void }} o
+ *   table: () => Record<string, unknown> | null, refocus: () => void, fail: (e: unknown) => void, sync: () => void }} o
  */
 export function attachSizeBoxes(o) {
   const inputs = () => [...o.root.querySelectorAll("input.szi")];
@@ -29,6 +34,10 @@ export function attachSizeBoxes(o) {
   };
   const raw = (input) => {
     const box = SHOWN[input.dataset.sz];
+    if (box.grid) {
+      const t = o.table();
+      return t ? box.grid(t) : "";
+    }
     if (box.page) {
       const s = pageState();
       return s && box.page(s) != null ? String(box.page(s)) : "";
@@ -72,6 +81,7 @@ export function attachSizeBoxes(o) {
   const step = (input, dir) => {
     if (input.disabled || input.dataset.pending) return;
     const box = SHOWN[input.dataset.sz];
+    if (box.grid) return;
     if (box.page) {
       // A step stops at the ends of the range the engine accepts, rather than asking for a value it would refuse.
       const now = Number(raw(input));

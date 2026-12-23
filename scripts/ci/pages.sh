@@ -30,6 +30,8 @@ mkdir -p _site/demo/nitro-xml/loader _site/demo/nitro-xml/pkg
 cp -R "$ROOT/packages/nitro-xml/loader/." "_site/demo/nitro-xml/loader/"
 rm -rf "_site/demo/nitro-xml/loader/test"
 cp -R "$ROOT/packages/nitro-xml/pkg/." "_site/demo/nitro-xml/pkg/"
+# The theme builder and agent kit import ../loader, so they sit beside it as in the package.
+for d in theme agent; do [ -d "$ROOT/packages/nitro-xml/$d" ] && cp -R "$ROOT/packages/nitro-xml/$d" "_site/demo/nitro-xml/"; done
 
 # Build stamp shown in the demo footer.
 printf '{"sha":"%s","date":"%s"}\n' "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)" "$(date -u +%F)" > _site/demo/build.json

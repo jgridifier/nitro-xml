@@ -247,45 +247,56 @@ fn is_js_space(ch: char) -> bool {
 
 /// Formats a reference spec (without its sheet prefix).
 pub fn format_ref_spec(spec: &RefSpec) -> String {
-    let start = corner_text(&spec.start, spec.kind);
-    if spec.kind == RefKind::Cell {
-        return start;
-    }
-    format!("{start}:{}", corner_text(&spec.end, spec.kind))
+    let mut out = String::new();
+    push_ref_spec(&mut out, spec);
+    out
 }
 
-fn corner_text(corner: &crate::formula::ast::RefCorner, kind: RefKind) -> String {
-    match kind {
-        RefKind::Cols => format!(
-            "{}{}",
-            if corner.col_abs { "$" } else { "" },
-            column_label(corner.col as u32)
-        ),
-        RefKind::Rows => format!(
-            "{}{}",
-            if corner.row_abs { "$" } else { "" },
-            corner.row + 1
-        ),
-        RefKind::Cell | RefKind::Area => format!(
-            "{}{}{}{}",
-            if corner.col_abs { "$" } else { "" },
-            column_label(corner.col as u32),
-            if corner.row_abs { "$" } else { "" },
-            corner.row + 1
-        ),
+fn push_ref_spec(out: &mut String, spec: &RefSpec) {
+    push_corner(out, &spec.start, spec.kind);
+    if spec.kind != RefKind::Cell {
+        out.push(':');
+        push_corner(out, &spec.end, spec.kind);
+    }
+}
+
+fn push_corner(out: &mut String, corner: &crate::formula::ast::RefCorner, kind: RefKind) {
+    use std::fmt::Write;
+    if kind != RefKind::Rows {
+        if corner.col_abs {
+            out.push('$');
+        }
+        out.push_str(&column_label(corner.col as u32));
+    }
+    if kind != RefKind::Cols {
+        if corner.row_abs {
+            out.push('$');
+        }
+        let _ = write!(out, "{}", corner.row + 1);
     }
 }
 
 /// The text of a reference token rewritten to `spec` (`#REF!` when `spec` is absent).
 pub fn rewrite_ref(prefix_text: &str, spill: bool, spec: Option<&RefSpec>) -> String {
+    let mut out = String::new();
+    push_rewritten_ref(&mut out, prefix_text, spill, spec);
+    out
+}
+
+/// [`rewrite_ref`] onto the end of `out`: a formula rewrite builds its text without a string per reference.
+pub fn push_rewritten_ref(
+    out: &mut String,
+    prefix_text: &str,
+    spill: bool,
+    spec: Option<&RefSpec>,
+) {
+    out.push_str(prefix_text);
     match spec {
-        None => format!("{prefix_text}#REF!"),
+        None => out.push_str("#REF!"),
         Some(spec) => {
-            let body = format_ref_spec(spec);
+            push_ref_spec(out, spec);
             if spill {
-                format!("{prefix_text}{body}#")
-            } else {
-                format!("{prefix_text}{body}")
+                out.push('#');
             }
         }
     }

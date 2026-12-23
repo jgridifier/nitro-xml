@@ -12,6 +12,7 @@ import { readyCases } from './registry.mjs';
 import { startVisualServer } from './server.mjs';
 import { prepareAll } from './prepare.mjs';
 import { comparePngBuffers } from './compare.mjs';
+import { pinHarnessClock } from './clock.mjs';
 
 const VISUAL = dirname(fileURLToPath(import.meta.url));
 const OUT = join(VISUAL, 'out');
@@ -37,6 +38,7 @@ async function shot(browser, base, c, side, dpr) {
 			deviceScaleFactor: dpr,
 		});
 		try {
+			await pinHarnessClock(context);
 			const page = await context.newPage();
 			await page.goto(hostUrl(base, c, side), { waitUntil: 'networkidle', timeout: 180_000 });
 			await page.waitForFunction(
@@ -78,6 +80,7 @@ async function printRaster(browser, base, c, side) {
 			deviceScaleFactor: 1,
 		});
 		try {
+			await pinHarnessClock(context);
 			const page = await context.newPage();
 			await page.goto(hostUrl(base, c, side), { waitUntil: 'networkidle', timeout: 180_000 });
 			await page.waitForFunction(

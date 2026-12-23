@@ -485,21 +485,99 @@ fn fit_to_page_shrinks_the_printout_to_the_pages_asked_for() {
 }
 
 #[test]
-fn print_titles_are_said_not_to_repeat_in_the_print() {
-    // Catches: a print that silently drops the titles the sheet asks for instead of saying so.
-    use nitro_xml_xlsx::print::plan_sheet;
-    let bytes = tall_book(120);
+fn the_dialogs_rows_and_columns_are_one_undo_step_in_excels_form() {
+    // Catches: setting Columns to repeat at left wiping the rows (or the reverse), the two fields written as two names or
+    // in the order Excel does not use, one field's refusal leaving the other applied, and the unreadable-name warning
+    // missing from the tab's state.
+    let bytes = common::workbook_with_head("", "", "");
     let mut s = EditorSession::open(&bytes).unwrap();
-    s.dispatch_chrome("page.print-titles:1:1", &at(0, "A1"))
-        .unwrap();
-    s.dispatch_chrome("page.print-area-set", &at(0, "A1:A60"))
-        .unwrap();
-    let h = s.host();
-    let plan = plan_sheet(&h.workbook, 0, &h.sheets[0]).unwrap();
-    assert!(
-        plan.setup.notes.iter().any(|n| n.contains("print titles")),
-        "{:?}",
-        plan.setup.notes
+    let book = |s: &EditorSession| common::part(&s.save(&bytes).unwrap(), "xl/workbook.xml");
+    run(
+        &mut s,
+        r#"page.print-titles-set:{"rows":"$1:$2","cols":"$A:$A"}"#,
     );
-    assert_eq!(plan.range.end.row, 59, "the print area applies");
+    assert!(
+        book(&s).contains(r#"localSheetId="0">Sheet1!$A:$A,Sheet1!$1:$2</definedName>"#),
+        "{}",
+        book(&s)
+    );
+    let shown = state(&s, 0);
+    assert_eq!(
+        (shown["pt"].clone(), shown["pc"].clone()),
+        (json!("$1:$2"), json!("$A:$A"))
+    );
+    // Rows only keeps the columns; an empty field clears just that field.
+    run(&mut s, "page.print-titles:3:4");
+    assert!(
+        book(&s).contains("Sheet1!$A:$A,Sheet1!$3:$4<"),
+        "{}",
+        book(&s)
+    );
+    run(&mut s, r#"page.print-titles-set:{"rows":"3:4","cols":""}"#);
+    assert!(book(&s).contains(">Sheet1!$3:$4<"), "{}", book(&s));
+    // A bad columns field refuses the whole command: the valid rows beside it are not applied.
+    let err = refusal(
+        &mut s,
+        r#"page.print-titles-set:{"rows":"1:1","cols":"1:2"}"#,
+        &at(0, "A1"),
+    );
+    assert!(
+        err.contains("print_titles_invalid: ") && err.contains("columns"),
+        "{err}"
+    );
+    assert!(book(&s).contains(">Sheet1!$3:$4<"), "{}", book(&s));
+    run(&mut s, r#"page.print-titles-set:{"rows":"","cols":""}"#);
+    assert!(!book(&s).contains("Print_Titles"), "{}", book(&s));
+    run(&mut s, "edit.undo");
+    assert!(
+        book(&s).contains(">Sheet1!$3:$4<"),
+        "one step back: {}",
+        book(&s)
+    );
+}
+
+#[test]
+fn a_print_titles_name_that_cannot_be_read_is_refused_on_print_and_the_file_is_left_alone() {
+    // Catches: a malformed name printed as if the sheet had no titles (the person never learns why they are missing), and
+    // a refusal that rewrites the name.
+    use nitro_xml_xlsx::print::plan_sheet;
+    let names =
+        r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">Sheet1!$A$1:$B$2</definedName>"#;
+    let bytes = common::workbook_with_head("", "", names);
+    let s = EditorSession::open(&bytes).unwrap();
+    let h = s.host();
+    let err = plan_sheet(&h.workbook, 0, &h.sheets[0]).unwrap_err();
+    assert_eq!(err.code, "print_titles_invalid");
+    assert!(err.message.contains("Sheet1"), "{}", err.message);
+    assert!(state(&s, 0)["pe"].is_string());
+    let saved = s.save(&bytes).unwrap();
+    assert_eq!(
+        common::part(&saved, "xl/workbook.xml"),
+        common::part(&bytes, "xl/workbook.xml"),
+        "nothing was edited, nothing is rewritten"
+    );
+}
+
+#[test]
+fn print_titles_excel_wrote_reach_the_plan() {
+    // Catches: the plan reading only the rows form (columns-only or both ignored), or a quoted sheet name not matching.
+    use nitro_xml_xlsx::print::plan_sheet;
+    for (formula, rows, cols) in [
+        ("Sheet1!$1:$2", Some((0, 1)), None),
+        ("Sheet1!$C:$D", None, Some((2, 3))),
+        ("Sheet1!$C:$D,Sheet1!$1:$2", Some((0, 1)), Some((2, 3))),
+    ] {
+        let names = format!(
+            r#"<definedName name="_xlnm.Print_Titles" localSheetId="0">{formula}</definedName>"#
+        );
+        let bytes = common::workbook_with_head("", "", &names);
+        let s = EditorSession::open(&bytes).unwrap();
+        let h = s.host();
+        let plan = plan_sheet(&h.workbook, 0, &h.sheets[0]).unwrap();
+        assert_eq!(
+            (plan.setup.titles.rows, plan.setup.titles.cols),
+            (rows, cols),
+            "{formula}"
+        );
+    }
 }

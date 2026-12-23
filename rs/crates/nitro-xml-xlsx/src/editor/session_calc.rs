@@ -11,10 +11,10 @@ use serde_json::{json, Value};
 
 use crate::edit::host::XlsxHost;
 use crate::formula::{
-    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
-    CellPos,
+    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalcTableSeed,
+    CalculatedCell, CellPos, LineShift,
 };
-use crate::model::{DumpCell, DumpCellValue};
+use crate::model::{CellAddress, CellRange, DumpCell, DumpCellValue};
 
 /// Row or column shift the upstream engine would apply in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,16 @@ pub struct EditorStep {
     pub sheet: Option<u32>,
     pub ranges: Vec<String>,
     pub hint: Option<CalcHint>,
+    /// The step changed no cell value and nothing a formula reads (a format, a size, the view): it needs
+    /// no recalculation, however many cells it covers.
+    pub values_unchanged: bool,
+    /// The step changed only sizes and hidden rows or columns: no formula and no cell, so the graph stands and
+    /// only formulas that read a row shown or hidden are recalculated.
+    pub layout_only: bool,
+    /// The step changed a sheet's tables (a range, a name, a column): the formulas that name one are read again.
+    pub tables: bool,
+    /// Every formula value was current when the step began (see `ChangeSet::calculated_before`).
+    pub calculated_before: bool,
 }
 
 /// Recalculates the workbook after edit steps and copies formula values back.
@@ -260,7 +270,25 @@ impl SessionCalculator {
             && !self.stale_graph
     }
 
+    /// [`Self::values_current`], and no formula still holds a value from the file that opening was to
+    /// recalculate: a step that begins now can keep every stored result.
+    pub fn results_current(&self) -> bool {
+        self.values_current() && !self.clock_pending
+    }
+
     /// Whether the engine is still being built.
+    /// See [`CalcEngine::goal_seek`].
+    pub(crate) fn goal_seek(
+        &mut self,
+        sheet: u32,
+        goal: CellAddress,
+        target: f64,
+        input: CellAddress,
+    ) -> Option<crate::formula::goal_seek::Found> {
+        self.engine.prepare(None);
+        self.engine.goal_seek(sheet, goal, target, input)
+    }
+
     pub fn is_warming(&self) -> bool {
         self.warming.is_some()
     }
@@ -374,6 +402,60 @@ impl SessionCalculator {
         if !self.enabled {
             self.engine.discard_preparation();
             return;
+        }
+        // Excel does not recalculate for a format, a column width or the zoom either. Bold on a whole column
+        // used to rebuild and recalculate the whole workbook: seconds on a large one.
+        if step.values_unchanged {
+            return;
+        }
+        if step.layout_only && !self.stale_graph && !is_manual(host) {
+            self.warming = None;
+            for (index, sheet) in host.sheets.iter().enumerate() {
+                let hidden = sheet
+                    .row_info
+                    .iter()
+                    .filter(|(_, info)| info.hidden == Some(true))
+                    .map(|(row, _)| *row)
+                    .collect();
+                let filtered = filtered_rows_of(host, index);
+                self.engine
+                    .recalculate_hidden_rows(index as u32, hidden, filtered);
+            }
+            self.finish(host);
+            return;
+        }
+        if step.calculated_before
+            && !self.stale_graph
+            && !is_manual(host)
+            && host.workbook.iterate.is_none()
+        {
+            let restored_whole = std::mem::take(&mut host.restored_whole);
+            match (mode, &step.hint) {
+                // Every cell is back as it was when the step began, when every value was current: keep them
+                // and recalculate only the volatile formulas (an undone row insert recalculated all of them).
+                (StepMode::Undo, hint) if restored_whole => {
+                    // Undoing an insert deletes the lines it added; undoing a delete inserts them again.
+                    let shift = hint.as_ref().and_then(|hint| line_shift(hint, true));
+                    self.reloaded(host, &[], &|_| false, shift);
+                    return;
+                }
+                // Cells moved with their values: only formulas that read the inserted or deleted lines, or
+                // that report where a cell is, can have another result.
+                (StepMode::Apply | StepMode::Redo, Some(CalcHint::Shift { .. })) => {
+                    let hint = step.hint.clone().expect("matched");
+                    let areas = shift_areas(&hint);
+                    let shift = line_shift(&hint, false);
+                    self.reloaded(host, &areas, &reads_position, shift);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if step.tables && !step.structural && !self.stale_graph {
+            match touched_cells(step) {
+                Some(cells) if !is_manual(host) => return self.tables_changed(host, cells),
+                _ => self.stale_graph = true,
+            }
         }
         let structural = step.structural;
         let hint = if structural {
@@ -541,6 +623,14 @@ impl SessionCalculator {
         self.engine.invalidate();
     }
 
+    /// Recalculates after a step that changed `cells` and a sheet's tables: the formulas that name a table are read
+    /// again with the tables as they are now, and everything else keeps its place in the graph.
+    fn tables_changed(&mut self, host: &mut XlsxHost, mut cells: Vec<CellPos>) {
+        let tables = host.sheets.iter().map(table_seeds).collect();
+        cells.extend(self.engine.set_tables(tables));
+        self.incremental(host, &cells);
+    }
+
     fn incremental(&mut self, host: &mut XlsxHost, cells: &[CellPos]) {
         for cell in cells {
             sync_host_cell(&mut self.engine, host, *cell);
@@ -550,6 +640,34 @@ impl SessionCalculator {
             return;
         }
         self.engine.recalculate_from(cells);
+        self.finish(host);
+    }
+
+    /// Reload the engine from the host and keep its stored values (see `CalcEngine::recalculate_reloaded`);
+    /// a workbook with array formulas or spills is recalculated in full.
+    fn reloaded(
+        &mut self,
+        host: &mut XlsxHost,
+        areas: &[(u32, CellRange)],
+        touched: &dyn Fn(&str) -> bool,
+        shift: Option<LineShift>,
+    ) {
+        self.warming = None;
+        match shift {
+            Some(shift) => self.engine.replace_book_shifted(book_seed(host), shift),
+            None => self.reload(host),
+        }
+        let arrays = host.sheets.iter().any(|sheet| {
+            sheet
+                .cells
+                .iter()
+                .any(|cell| cell.array_range().is_some() || cell.spill_anchor().is_some())
+        });
+        if arrays {
+            self.engine.recalculate_all();
+        } else {
+            self.engine.recalculate_reloaded(areas, touched);
+        }
         self.finish(host);
     }
 
@@ -602,6 +720,83 @@ fn hint_for(step: &EditorStep, mode: StepMode) -> Option<CalcHint> {
             }
         }
     }
+}
+
+/// `hint` as the engine's [`LineShift`], or the shift that undoes it when `undo`.
+fn line_shift(hint: &CalcHint, undo: bool) -> Option<LineShift> {
+    let CalcHint::Shift {
+        sheet,
+        axis,
+        at,
+        count,
+    } = hint
+    else {
+        return None;
+    };
+    Some(LineShift {
+        sheet: *sheet,
+        rows: *axis == ShiftAxis::Row,
+        at: *at,
+        count: if undo { -*count } else { *count },
+        restored: undo && *count < 0,
+    })
+}
+
+/// The lines a shift inserted, or the lines either side of the ones it deleted: a range that met the change
+/// meets these afterwards (a range that ended on a deleted row now ends on the row above it).
+fn shift_areas(hint: &CalcHint) -> Vec<(u32, CellRange)> {
+    let CalcHint::Shift {
+        sheet,
+        axis,
+        at,
+        count,
+    } = hint
+    else {
+        return Vec::new();
+    };
+    let (first, last) = if *count > 0 {
+        (*at, at.saturating_add(*count as u32 - 1))
+    } else {
+        (at.saturating_sub(1), *at)
+    };
+    let range = match axis {
+        ShiftAxis::Row => CellRange {
+            start: CellAddress { row: first, col: 0 },
+            end: CellAddress {
+                row: last,
+                col: crate::address::MAX_COL,
+            },
+        },
+        ShiftAxis::Col => CellRange {
+            start: CellAddress { row: 0, col: first },
+            end: CellAddress {
+                row: crate::address::MAX_ROW,
+                col: last,
+            },
+        },
+    };
+    vec![(*sheet, range)]
+}
+
+/// A formula whose result depends on where a cell is, or that lost a reference: moving cells can change it
+/// without changing anything it reads.
+fn reads_position(formula: &str) -> bool {
+    // Asked of every formula after an inserted row, so without a copy of each one in capitals.
+    let text = formula.as_bytes();
+    [
+        "ROW",
+        "COLUMN",
+        "CELL(",
+        "ADDRESS(",
+        "FORMULATEXT(",
+        "#REF!",
+    ]
+    .iter()
+    .any(|needle| {
+        let needle = needle.as_bytes();
+        text.windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+    })
 }
 
 fn is_manual(host: &XlsxHost) -> bool {
@@ -707,6 +902,30 @@ fn parse_rc(text: &str) -> Option<(u32, u32)> {
     Some((row.parse().ok()?, col.parse().ok()?))
 }
 
+/// The hidden rows of sheet `index` that its AutoFilter hid.
+fn filtered_rows_of(host: &XlsxHost, index: usize) -> std::collections::BTreeSet<u32> {
+    crate::edit::filter::filtered_rows(
+        &host.workbook,
+        &host.sheets[index],
+        index,
+        Some(crate::view::sheets_ref::AllSheetsRef::Dense(&host.sheets)),
+    )
+}
+
+/// The sheet's tables as the engine resolves structured references with them.
+fn table_seeds(sheet: &crate::model::ActiveWorksheet) -> Vec<CalcTableSeed> {
+    crate::table::live_tables(sheet)
+        .map(|t| CalcTableSeed {
+            name: t.name.clone(),
+            display_name: t.display_name.clone(),
+            range: t.range.clone(),
+            header_row: t.header_row,
+            totals_row: t.totals_row,
+            columns: t.columns.clone(),
+        })
+        .collect()
+}
+
 /// Everything of the workbook the engine needs apart from its cells, which
 /// [`SessionCalculator::warm_step`] copies in slices.
 fn book_meta(host: &XlsxHost) -> CalcBookSeed {
@@ -723,7 +942,8 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
         sheets: host
             .sheets
             .iter()
-            .map(|sheet| CalcSheetSeed {
+            .enumerate()
+            .map(|(index, sheet)| CalcSheetSeed {
                 merges: sheet.merges.clone(),
                 hidden_rows: sheet
                     .row_info
@@ -731,6 +951,9 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
                     .filter(|(_, info)| info.hidden == Some(true))
                     .map(|(row, _)| *row)
                     .collect(),
+                filtered_rows: filtered_rows_of(host, index).into_iter().collect(),
+                tables: table_seeds(sheet),
+                data_tables: sheet.data_tables.clone(),
                 cells: Vec::new(),
             })
             .collect(),
@@ -749,6 +972,40 @@ pub fn link_graph(host: &XlsxHost) -> CalcEngine {
     engine.finish_seeding(true);
     engine.prepare(None);
     engine
+}
+
+/// Evaluate Formula for the formula at `at`, on a copy of the workbook as it is now. `None` for a cell without a formula.
+pub fn evaluation(
+    host: &XlsxHost,
+    sheet: u32,
+    at: CellAddress,
+) -> Option<crate::formula::evaluate::Evaluation> {
+    let grid = host.sheets.get(sheet as usize)?;
+    let formula = grid.cells[grid.find_cell_pos(at.row, at.col)?]
+        .formula
+        .clone()?;
+    crate::formula::evaluate::Evaluation::new(
+        link_graph(host),
+        host.sheets.iter().map(|s| s.name.clone()).collect(),
+        host.workbook.defined_names.clone(),
+        sheet,
+        at,
+        &formula,
+    )
+}
+
+/// Every formula's value from a recalculation of the whole workbook as it is now, for tests to check a
+/// targeted recalculation against.
+#[cfg(test)]
+pub(crate) fn full_formula_values(host: &XlsxHost) -> Vec<((u32, u32, u32), DumpCellValue)> {
+    let mut engine = CalcEngine::from_book(book_seed(host));
+    engine.recalculate_all();
+    engine
+        .export_calculated()
+        .into_iter()
+        .filter(|cell| cell.has_formula)
+        .map(|cell| ((cell.sheet, cell.row, cell.col), cell.value))
+        .collect()
 }
 
 fn book_seed(host: &XlsxHost) -> CalcBookSeed {
@@ -818,6 +1075,17 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell], record: bool) {
                     sheet.cells[i].value = cell.value.clone();
                     changed = true;
                 }
+            }
+        } else if cell.data_table {
+            // A data table result (#1451): a value, kept on the cell that holds it or a new one.
+            if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
+                if sheet.cells[i].value != cell.value {
+                    sheet.cells[i].value = cell.value.clone();
+                    changed = true;
+                }
+            } else {
+                changed = true;
+                sheet.push_cell(DumpCell::plain(cell.row, cell.col, cell.value.clone()));
             }
         } else if cell.spill_anchor.is_some() {
             if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
@@ -935,6 +1203,10 @@ mod tests {
                 sheet: Some(0),
                 ranges: vec!["R0C2".to_owned()],
                 hint: None,
+                values_unchanged: false,
+                layout_only: false,
+                tables: false,
+                calculated_before: false,
             },
             StepMode::Apply,
         );

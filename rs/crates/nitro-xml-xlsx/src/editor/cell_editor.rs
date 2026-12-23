@@ -48,6 +48,8 @@ pub struct CellEditor {
     edit_mode: bool,
     /// Highlighted row of the function-name list.
     suggest_sel: usize,
+    /// AutoComplete: the entry of this column whose end is offered behind the caret, as that cell spells it.
+    completion: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +119,7 @@ impl CellEditor {
         self.point = None;
         self.edit_mode = edit_mode;
         self.suggest_sel = 0;
+        self.completion = None;
     }
 
     /// Start editing a formula whose reference at `start..end` is the one being pointed at
@@ -197,6 +200,7 @@ impl CellEditor {
         self.editing = true;
         self.point = None;
         self.suggest_sel = 0;
+        self.completion = None;
     }
 
     pub fn cancel(&mut self) {
@@ -206,6 +210,32 @@ impl CellEditor {
         self.focus = 0;
         self.point = None;
         self.suggest_sel = 0;
+        self.completion = None;
+    }
+
+    /// What has been typed so far when AutoComplete may finish it: text (not a formula) typed over the cell, with the
+    /// caret at its end.
+    pub fn completable(&self) -> Option<&str> {
+        let end = self.text.len();
+        let plain = !self.text.starts_with(['=', '+', '-', '@']) && !self.text.contains('\n');
+        (self.editing
+            && !self.edit_mode
+            && self.anchor == end
+            && self.focus == end
+            && plain
+            && !self.text.trim().is_empty())
+        .then_some(self.text.as_str())
+    }
+
+    /// Offer the rest of `entry` (which starts with what is typed, in any letter case) selected behind the caret: the
+    /// next key replaces it, and committing takes the entry as its cell spells it.
+    pub fn complete(&mut self, entry: &str) {
+        let typed = self.text.len();
+        self.text
+            .extend(entry.chars().skip(self.text.chars().count()));
+        self.anchor = self.text.len();
+        self.focus = typed;
+        self.completion = Some(entry.to_owned());
     }
 
     /// Leave edit mode and return the text to commit with `setCellInput`.
@@ -213,7 +243,8 @@ impl CellEditor {
         if !self.editing {
             return None;
         }
-        let out = (self.sheet, self.row, self.col, self.text.clone());
+        let text = self.completion.take().unwrap_or_else(|| self.text.clone());
+        let out = (self.sheet, self.row, self.col, text);
         self.editing = false;
         self.point = None;
         self.suggest_sel = 0;

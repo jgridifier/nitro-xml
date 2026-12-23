@@ -7,8 +7,9 @@ use nitro_xml_opc::opc::{relationship_types as rt, relationships_part_for, Packa
 use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::chart::{chart_space_xml, InsertedChart};
+use crate::edit::chart_refs::{anchored_chunk, map_anchors, settle_anchor_chunk};
 use crate::edit::XlsxHost;
-use crate::model::{ActiveWorksheet, DrawingMarker};
+use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
 
 use super::xml_out::{escape_attr, relative_target, XML_HEADER};
 use super::{internal_target, owned_rels, part_text, RelSet};
@@ -49,13 +50,50 @@ fn source_drawing(
     Ok(Some((target, dxml, drels)))
 }
 
-/// For every sheet whose rows or columns were shifted this session: the carried drawing part with its chart anchors
-/// moved the same way (`(part, text)` by sheet index). Sheets whose anchors do not move are left out.
+/// The carried drawing part of a sheet whose charts moved or went.
+pub(super) struct Settled {
+    pub part: String,
+    pub xml: String,
+    /// Its relationships, when a chart was deleted.
+    rels: Option<Vec<Relationship>>,
+    /// The parts of the deleted charts.
+    gone: Vec<String>,
+}
+
+/// The relationship id a chart's anchor names its part by.
+fn chart_rid(chunk: &str) -> Option<&str> {
+    let at = chunk.find("chart\"")?;
+    let tag = chunk[at..].find("chart ").map(|i| at + i)?;
+    let end = chunk[tag..].find('>')? + tag;
+    let id = chunk[tag..end].find(":id=\"")? + tag + 5;
+    Some(&chunk[id..id + chunk[id..end].find('"')?])
+}
+
+/// Everything a deleted chart had to itself: its part and the style, colour and data parts only it names.
+fn parts_of_chart(package: &mut Package<'_>, part: &str) -> Result<Vec<String>, String> {
+    let mut out = vec![part.to_owned()];
+    for rel in owned_rels(package, part)? {
+        let beside = [
+            "/chartStyle",
+            "/chartColorStyle",
+            "/chartUserShapes",
+            "/themeOverride",
+        ];
+        if beside.iter().any(|t| rel.type_.ends_with(t)) {
+            out.extend(internal_target(part, &rel));
+        }
+    }
+    Ok(out)
+}
+
+/// For every sheet whose rows or columns were shifted this session, or that holds a chart of the file a command moved or
+/// deleted: the carried drawing part with its chart anchors where they are now, by sheet index. Sheets whose anchors do
+/// not move are left out.
 pub(super) fn shifted_drawings(
     package: &mut Package<'_>,
     host: &XlsxHost,
     sheet_sources: &HashMap<String, String>,
-) -> Result<HashMap<usize, (String, String)>, String> {
+) -> Result<HashMap<usize, Settled>, String> {
     let mut out = HashMap::new();
     for (index, sheet) in host.sheets.iter().enumerate() {
         let shifts: Vec<_> = host
@@ -77,23 +115,123 @@ pub(super) fn shifted_drawings(
                 rect: None,
             })
             .collect();
-        let (Some(part), false) = (&sheet.part_name, shifts.is_empty()) else {
+        let deleted = host.file_charts.removed_from(sheet.sheet_id);
+        let held: HashMap<&str, &DrawingAnchor> = sheet
+            .drawings
+            .iter()
+            .filter_map(|d| match d {
+                DrawingObject::Chart {
+                    part_name, anchor, ..
+                } if host.file_charts.is_changed(part_name) => Some((part_name.as_str(), anchor)),
+                _ => None,
+            })
+            .collect();
+        let slicers = super::slicers::boxes(host, index);
+        let still =
+            shifts.is_empty() && deleted.is_empty() && held.is_empty() && slicers.is_empty();
+        let (Some(part), false) = (&sheet.part_name, still) else {
             continue;
         };
         let Some(xml) = sheet_sources.get(part) else {
             continue;
         };
         let rels = owned_rels(package, part)?;
-        let Some((drawing, dxml, _)) = source_drawing(package, part, xml, &rels)? else {
+        let Some((drawing, dxml, drels)) = source_drawing(package, part, xml, &rels)? else {
             continue;
         };
-        let moved = crate::edit::chart_refs::shift_drawing_xml(&dxml, &shifts)
-            .map_err(|e| format!("{drawing}: {e}"))?;
-        if let Some(next) = moved {
-            out.insert(index, (drawing, next));
+        let target = |rid: &str| {
+            let rel = drels.iter().find(|r| r.id == rid)?;
+            internal_target(&drawing, rel)
+        };
+        // A chart a command moved stands where the model has it: the shifts before and after are in that already.
+        let settled = map_anchors(&dxml, |chunk, _| {
+            if let Some(name) = super::slicers::name_in(chunk) {
+                return match slicers.get(&name) {
+                    None => Ok(None),
+                    Some(None) => Ok(Some(String::new())),
+                    Some(Some(now)) => anchored_chunk(chunk, now).map(Some),
+                };
+            }
+            let Some(chart) = chart_rid(chunk).and_then(target) else {
+                return Ok(None);
+            };
+            if deleted.contains(&chart.as_str()) {
+                return Ok(Some(String::new()));
+            }
+            match held.get(chart.as_str()) {
+                Some(now) if host.file_charts.anchor_at_open(&chart) != Some(*now) => {
+                    anchored_chunk(chunk, now).map(Some)
+                }
+                _ => Ok(None),
+            }
+        })
+        .map_err(|e| format!("{drawing}: {e}"))?;
+        let base = settled.as_deref().unwrap_or(&dxml);
+        let moved = if shifts.is_empty() {
+            None
+        } else {
+            map_anchors(base, |chunk, one| {
+                // The model knows where the slicers it has read are; one it could not read follows the shifts here.
+                if super::slicers::name_in(chunk).is_some_and(|n| host.slicers.was_read(&n)) {
+                    return Ok(None);
+                }
+                let chart = chart_rid(chunk).and_then(target);
+                if chart.is_some_and(|c| held.contains_key(c.as_str())) {
+                    return Ok(None);
+                }
+                settle_anchor_chunk(chunk, one, &shifts)
+            })
+            .map_err(|e| format!("{drawing}: {e}"))?
+        };
+        let Some(xml) = moved.or(settled) else {
+            continue;
+        };
+        let mut gone = Vec::new();
+        for chart in &deleted {
+            gone.extend(parts_of_chart(package, chart)?);
         }
+        let rels = (!deleted.is_empty()).then(|| {
+            let lost = |r: &Relationship| {
+                internal_target(&drawing, r).is_some_and(|t| deleted.contains(&t.as_str()))
+            };
+            drels.iter().filter(|r| !lost(r)).cloned().collect()
+        });
+        out.insert(
+            index,
+            Settled {
+                part: drawing,
+                xml,
+                rels,
+                gone,
+            },
+        );
     }
     Ok(out)
+}
+
+/// Write the drawings of sheets with no chart made this session (`charted` has one, and [`write`] writes its drawing
+/// from the same text), and drop the parts of deleted charts.
+pub(super) fn write_settled(
+    writer: &mut PackageWriter<'_>,
+    settled: HashMap<usize, Settled>,
+    charted: &HashSet<usize>,
+) {
+    for (index, s) in settled {
+        if !charted.contains(&index) {
+            writer.replace(&s.part, s.xml.into_bytes());
+            if let Some(source) = &s.rels {
+                let mut rels = RelSet::reserving(source);
+                source.iter().for_each(|r| rels.keep(r));
+                writer.add_text(relationships_part_for(&s.part), rels.xml(), None);
+            }
+        }
+        for part in &s.gone {
+            let ct = writer.content_types_mut();
+            ct.overrides.remove(&format!("/{part}"));
+            writer.remove(part);
+            writer.remove(&relationships_part_for(part));
+        }
+    }
 }
 
 /// Read, before the package is dropped, what each charted sheet already has.
@@ -101,7 +239,7 @@ pub(super) fn gather(
     package: &mut Package<'_>,
     host: &XlsxHost,
     sheet_sources: &HashMap<String, String>,
-    shifted: &HashMap<usize, (String, String)>,
+    shifted: &HashMap<usize, Settled>,
 ) -> Result<HashMap<usize, SheetSource>, String> {
     let mut out = HashMap::new();
     let mut indexes = HashSet::new();
@@ -115,6 +253,7 @@ pub(super) fn gather(
         })?;
         indexes.insert(index);
     }
+    indexes.extend(super::slicers::sheets_with_new(host));
     for index in indexes {
         // A sheet added this session has no part in the source package, hence nothing to carry.
         let Some(part) = host.sheets[index].part_name.clone() else {
@@ -125,8 +264,11 @@ pub(super) fn gather(
         })?;
         let sheet_rels = owned_rels(package, &part)?;
         let mut drawing = source_drawing(package, &part, xml, &sheet_rels)?;
-        if let (Some((_, dxml, _)), Some((_, next))) = (&mut drawing, shifted.get(&index)) {
-            dxml.clone_from(next);
+        if let (Some((_, dxml, drels)), Some(next)) = (&mut drawing, shifted.get(&index)) {
+            dxml.clone_from(&next.xml);
+            if let Some(rels) = &next.rels {
+                drels.clone_from(rels);
+            }
         }
         out.insert(
             index,
@@ -238,7 +380,7 @@ pub(super) fn plan(
     }
 }
 
-fn marker_xml(tag: &str, m: &DrawingMarker) -> String {
+pub(super) fn marker_xml(tag: &str, m: &DrawingMarker) -> String {
     format!(
         "<xdr:{tag}><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
         m.col, m.col_offset, m.row, m.row_offset
@@ -287,9 +429,11 @@ pub(super) fn write(
     writer: &mut PackageWriter<'_>,
     mut plan: SheetPlanCharts,
     charts: &[&InsertedChart],
-    sheet: &ActiveWorksheet,
+    host: &XlsxHost,
+    index: usize,
     taken: &mut HashSet<String>,
 ) -> Result<(), String> {
+    let sheet = &host.sheets[index];
     let first_shape = plan.drawing_xml.as_deref().map_or(1, max_shape_id) + 1;
     let mut anchors = String::new();
     for (shape_id, chart) in (first_shape..).zip(charts) {
@@ -301,6 +445,10 @@ pub(super) fn write(
             false,
         );
         anchors.push_str(&anchor_xml(chart, shape_id, &rid)?);
+    }
+    let next_shape = first_shape + charts.len() as u32;
+    for (shape_id, slicer) in (next_shape..).zip(super::slicers::new_on(host, index)) {
+        anchors.push_str(&super::slicers::anchor_xml(host, slicer, shape_id)?);
     }
     let xml = match plan.drawing_xml.take() {
         Some(src) => match src.rfind("</").filter(|&i| src[i..].contains("wsDr")) {

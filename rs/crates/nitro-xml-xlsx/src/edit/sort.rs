@@ -14,7 +14,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope};
 use serde_json::Value;
 
 use crate::address::{format_range, parse_range};
@@ -128,7 +128,7 @@ pub struct SortRequest<'a> {
     pub header: Option<bool>,
 }
 
-fn is_text_cell(c: &DumpCell) -> bool {
+pub(super) fn is_text_cell(c: &DumpCell) -> bool {
     c.formula.is_none() && matches!(&c.value, DumpCellValue::String(s) if !s.trim().is_empty())
 }
 
@@ -233,10 +233,19 @@ fn resolve(
     sheet: &ActiveWorksheet,
     req: &SortRequest<'_>,
 ) -> Option<(CellRange, bool)> {
-    let selected = req
-        .range
-        .and_then(parse_range)
-        .is_some_and(|r| r.start != r.end);
+    let selection = req.range.and_then(parse_range);
+    // In a table the whole table sorts, whatever part of it is selected, and never its total row or what is under it.
+    if let Some(t) = crate::table::table_at(sheet, req.row, req.col) {
+        let within = |r: &CellRange| {
+            t.contains(r.start.row, r.start.col) && t.contains(r.end.row, r.end.col)
+        };
+        if selection.as_ref().is_none_or(within) {
+            let mut range = t.range.clone();
+            range.end.row = t.last_data_row();
+            return Some((range, t.header_row));
+        }
+    }
+    let selected = selection.is_some_and(|r| r.start != r.end);
     let in_af = sheet.auto_filter.as_ref().filter(|af| {
         req.row >= af.range.start.row
             && req.row <= af.range.end.row
@@ -404,7 +413,6 @@ pub fn sort_range(
         }
     }
     host.dirty_sheets.insert(sheet_idx);
-    host.all_formulas_stale = true;
     Ok(SortOutcome {
         range,
         header,
@@ -466,9 +474,14 @@ fn move_rows(
             }
         }
     }
+    // Every moved cell is an edited cell: the formulas that read it, and a moved formula itself, are stale
+    // (marking every formula in the workbook stale made each later edit rescan them all).
+    host.begin_value_batch();
     for (r, c) in touched {
         host.mark_touched(sheet_idx, r, c);
+        host.note_value_edit(sheet_idx, r, c);
     }
+    host.end_value_batch();
     Ok(())
 }
 
@@ -508,6 +521,67 @@ pub fn reapply_sort(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError
         },
     )
     .map(|_| ())
+}
+
+/// Most cells a sort snapshots cell by cell for undo and recalculates from; a larger one snapshots the sheet and
+/// recalculates everything.
+const SORT_CELL_CAP: u64 = 262_144;
+
+/// The sheet and cells a `sortRange` with these arguments moves.
+pub(crate) fn target(host: &XlsxHost, args: &Value) -> Option<(u32, CellRange)> {
+    let sheet = req_u32(args, "sheet").ok()?;
+    let req = SortRequest {
+        row: req_u32(args, "row").ok()?,
+        col: req_u32(args, "col").ok()?,
+        range: opt_str(args, "range").ok()?,
+        levels: Vec::new(),
+        ascending: true,
+        header: opt_bool_opt(args, "header").ok()?,
+    };
+    let (range, _) = resolve(&host.workbook, host.sheet(sheet).ok()?, &req)?;
+    Some((sheet, range))
+}
+
+/// The undo scope of a `sortRange`: the cells of the range it will sort (in bands, so cells it fills are emptied
+/// again on undo) with the sheet's AutoFilter, hyperlinks and notes, which move or remember the sort. A sort was
+/// a whole-workbook snapshot and a recalculation of every formula.
+pub(crate) fn op_scope(
+    host: &XlsxHost,
+    args: &Value,
+) -> Result<(ChangeKind, Vec<EditScope>), EditError> {
+    let sheet = req_u32(args, "sheet")?;
+    let whole = (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+    let Ok(ws) = host.sheet(sheet) else {
+        return Ok(whole);
+    };
+    let req = SortRequest {
+        row: req_u32(args, "row")?,
+        col: req_u32(args, "col")?,
+        range: opt_str(args, "range")?,
+        levels: Vec::new(),
+        ascending: true,
+        header: opt_bool_opt(args, "header")?,
+    };
+    let Some((range, _)) = resolve(&host.workbook, ws, &req) else {
+        return Ok(whole);
+    };
+    match super::paste_cells::banded_ranges_up_to(&range, SORT_CELL_CAP) {
+        Some(ranges) => Ok((
+            ChangeKind::Cells,
+            vec![
+                EditScope::Cells { sheet, ranges },
+                EditScope::Parts {
+                    sheet,
+                    parts: vec![
+                        super::host::FILTER_PART.to_owned(),
+                        super::host::LINK_PART.to_owned(),
+                        super::host::NOTES_PART.to_owned(),
+                    ],
+                },
+            ],
+        )),
+        None => Ok(whole),
+    }
 }
 
 fn levels_from_args(args: &Value) -> Result<Vec<SortLevel>, EditError> {

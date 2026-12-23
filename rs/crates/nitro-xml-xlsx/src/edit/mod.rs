@@ -11,35 +11,51 @@ pub mod cells;
 pub mod cf_commands;
 pub mod chart;
 pub mod chart_refs;
+pub mod data_tools;
 pub mod defined_names;
 pub mod dv;
 pub mod error_fix;
+pub mod file_charts;
 pub mod fill;
 mod fill_pattern;
 mod fill_series;
 pub mod filter;
+pub mod flash_fill;
 pub mod format_cells;
 mod format_lines;
 pub use format_lines::is_whole_line_range;
+pub mod comments;
 pub mod host;
 pub mod hyperlink_edit;
+pub mod marks;
 pub mod merge;
+pub mod merge3;
 pub mod move_cells;
 pub mod move_cells_cfdv;
 pub mod notes;
+pub mod outline;
 pub mod page_layout_ops;
 pub mod painter;
 pub mod paste_cells;
+pub(crate) mod pivot_slicers;
+pub mod pivots;
+pub mod protection;
 pub mod replace;
 pub mod sheet_refs;
 pub mod shift;
 pub mod shift_cells;
+pub mod slicers;
 mod snap;
 pub mod sort;
+pub mod sparkline_ops;
 pub mod structure;
 pub mod style_check;
 pub mod style_patch;
+pub mod subtotal;
+pub mod table_design;
 pub mod table_filter;
+pub mod table_live;
+pub mod table_refs;
 pub mod tables;
 pub mod wrap_metrics;
 
@@ -47,6 +63,8 @@ pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
 pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
+pub use comments::register_comment_commands;
+pub use data_tools::register_data_tool_commands;
 pub use defined_names::register_name_commands;
 pub use dv::register_dv_commands;
 pub use error_fix::register_error_fix_commands;
@@ -54,19 +72,26 @@ pub use fill::{
     double_click_extent, fill_area, register_fill_commands, series_area, FillExtent, FillMode,
 };
 pub use filter::{autofilter_menu_json, register_filter_commands};
+pub use flash_fill::register_flash_fill_command;
 pub use host::XlsxHost;
 pub use hyperlink_edit::register_link_commands;
 pub use merge::register_merge_commands;
 pub use move_cells::register_move_cells_commands;
 pub use notes::register_note_commands;
+pub use outline::register_outline_commands;
 pub use page_layout_ops::register_page_layout_commands;
 pub use painter::register_painter_commands;
 pub use paste_cells::register_paste_cells_commands;
+pub use pivots::register_pivot_commands;
+pub use protection::register_protection_commands;
 pub use replace::register_replace_commands;
 pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
+pub use slicers::register_slicer_commands;
 pub use sort::register_sort_commands;
+pub use sparkline_ops::register_sparkline_commands;
 pub use structure::register_structure_commands;
+pub use subtotal::register_subtotal_command;
 pub use tables::register_table_commands;
 
 use nitro_xml_opc::edit::{
@@ -187,6 +212,7 @@ fn open_xlsx_edit(
     register_shift_cells_commands(&mut registry);
     register_move_cells_commands(&mut registry);
     register_note_commands(&mut registry);
+    register_comment_commands(&mut registry);
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);
@@ -294,7 +320,29 @@ pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
         structural: step.structural,
         sheet: step.change.sheet,
         ranges: step.change.ranges.clone(),
-        hint: None,
+        hint: step.change.shift.as_ref().map(|shift| CalcHint::Shift {
+            sheet: shift.sheet,
+            axis: if shift.axis == "col" {
+                ShiftAxis::Col
+            } else {
+                ShiftAxis::Row
+            },
+            at: shift.at,
+            count: shift.count,
+        }),
+        calculated_before: step.change.calculated_before,
+        values_unchanged: step.change.values_unchanged,
+        tables: step
+            .change
+            .parts
+            .iter()
+            .any(|part| part == crate::edit::host::TABLES_PART),
+        layout_only: step.change.ranges.is_empty()
+            && !step.change.parts.is_empty()
+            && step.change.parts.iter().all(|part| {
+                use crate::edit::host::{FILTER_PART, LAYOUT_PART, TABLE_FILTER_PART};
+                [LAYOUT_PART, FILTER_PART, TABLE_FILTER_PART].contains(&part.as_str())
+            }),
     }
 }
 

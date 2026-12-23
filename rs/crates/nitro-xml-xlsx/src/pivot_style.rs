@@ -310,9 +310,71 @@ impl PivotLook {
     }
 }
 
+/// A report of two outer items with an inner one each, and a grand total.
+const SAMPLE: &str = r#"<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="Sample" cacheId="1"><location ref="A1:C6" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/><pivotFields count="2"><pivotField axis="axisRow"/><pivotField axis="axisRow"/></pivotFields><rowFields count="2"><field x="0"/><field x="1"/></rowFields><rowItems count="5"><i><x/></i><i r="1"><x/></i><i><x v="1"/></i><i r="1"><x/></i><i t="grand"><x/></i></rowItems><colItems count="2"><i><x/></i><i><x v="1"/></i></colItems><pivotTableStyleInfo showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0" showLastColumn="1"/></pivotTableDefinition>"#;
+
+/// The built-in styles for the PivotTable Styles gallery, in the shape of [`crate::table_style::gallery_json`]: each as
+/// the look of a small sample report in the workbook's theme.
+pub fn gallery_json(theme: &crate::model::ThemePalette) -> serde_json::Value {
+    use serde_json::{json, Value};
+
+    let names = ["a".to_owned(), "b".to_owned()];
+    let Ok(sample) = crate::pivot::parse_pivot_table(SAMPLE, &names, &mut |_| {}) else {
+        return json!({ "rows": 0, "cols": 0, "styles": [] });
+    };
+    let (rows, cols) = (sample.location.end.row + 1, sample.location.end.col + 1);
+    let families = ["Light", "Medium", "Dark"].into_iter();
+    let styles: Vec<Value> = families
+        .flat_map(|family| (1..=28).map(move |index| (family, index)))
+        .filter_map(|(family, index)| {
+            let name = format!("PivotStyle{family}{index}");
+            let look = look_for_style(&name)?;
+            let cell = |row: u32, col: u32| {
+                let role = sample.role(row, col)?;
+                let style = look.style_at(&sample, &role)?;
+                Some(crate::table_style::drawn_cell(&style, theme))
+            };
+            let cells: Vec<Vec<Value>> = (0..rows)
+                .map(|r| {
+                    (0..cols)
+                        .map(|c| cell(r, c).unwrap_or_else(|| json!({})))
+                        .collect()
+                })
+                .collect();
+            Some(json!({ "name": name, "family": family, "index": index, "cells": cells }))
+        })
+        .collect();
+    json!({ "rows": rows, "cols": cols, "styles": styles })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gallery_draws_every_style_and_no_two_neighbours_alike() {
+        // Catches: a gallery short of styles, or thumbnails that don't show what sets one style apart from the next.
+        let theme = crate::workbook::default_theme();
+        let all = gallery_json(&theme);
+        let styles = all["styles"].as_array().expect("styles");
+        assert_eq!(
+            (styles.len(), &all["rows"], &all["cols"]),
+            (84, &6.into(), &3.into())
+        );
+        for pair in styles.windows(2) {
+            assert_ne!(
+                pair[0]["cells"], pair[1]["cells"],
+                "{} and {}",
+                pair[0]["name"], pair[1]["name"]
+            );
+        }
+        let default = styles
+            .iter()
+            .find(|s| s["name"] == "PivotStyleLight16")
+            .expect("default");
+        assert_eq!(default["cells"][0][0]["bold"], true);
+        assert_eq!(default["cells"][5][0]["bold"], true);
+    }
 
     #[test]
     fn only_built_in_pivot_style_names_resolve() {

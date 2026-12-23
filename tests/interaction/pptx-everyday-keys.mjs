@@ -114,7 +114,8 @@ try {
 		await clickThumb(page, 1);
 		await page.waitForFunction(() => window.__k.canvas().includes('Why it matters'), null, WAIT);
 		// The title text box of slide 2 is one paragraph with no indent: click into it for a caret.
-		await page.locator('nitro-pptx').getByText('Why it matters', { exact: true }).click();
+		// The editor, not the hidden viewer that draws the rail's thumbnails (it holds this slide too while it draws it).
+		await page.locator('nitro-pptx:not([aria-hidden])').getByText('Why it matters', { exact: true }).click();
 		const algn = (z) => /<a:pPr\b[^>]*\balgn="(\w+)"/.exec(part(z, 'ppt/slides/slide2.xml'))?.[1] ?? 'none';
 		const size = (z) => Number(/<a:rPr\b[^>]*\bsz="(\d+)"/.exec(part(z, 'ppt/slides/slide2.xml'))?.[1] ?? 0);
 
@@ -228,7 +229,7 @@ try {
 		check('table-found', found, 'no slide with a table in the fixture');
 		if (found) {
 			const before = await savedZip(page);
-			await page.locator('nitro-pptx').locator('[data-pptx-kind=table]').first().click();
+			await page.locator('nitro-pptx:not([aria-hidden])').locator('[data-pptx-kind=table]').first().click();
 			await page.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel[data-for]'), null, WAIT);
 			// Catches: Tab from a selected table walking focus off the slide (the status bar) and Enter then opening Notes.
 			await pressK(page, 'Tab');

@@ -12,6 +12,7 @@ The theme covers **chrome only** (ribbon, embedded toolbar, title bar, panes, st
 | `office` | Familiar: per-app accent (Excel green, PowerPoint orange-red, Word blue), coloured title bar, Segoe UI. The default of the library. |
 | `quiet` | Nitro Quiet: ink `#121212`, soft `#F7F7FA` surfaces, hairline borders, Inter / system sans, near-black accent, 2 px radius, light title bar. The GitHub Pages Excel and Word demos default to this; the PowerPoint demo defaults to `office` (the theme is not app-wide: each demo page picks its own default, and `?theme=quiet` opts the PowerPoint demo back in). |
 | `dark` | Dark chrome with a restrained gold accent. |
+| `auto` | `office` in a light OS scheme, `dark` in a dark one. Follows the OS live when the user switches. |
 
 ```html
 <!-- custom element attribute: a name, or a JSON object of tokens -->
@@ -20,7 +21,7 @@ The theme covers **chrome only** (ribbon, embedded toolbar, title bar, panes, st
 ```
 
 ```js
-el.theme = "quiet";                                   // 'office' | 'quiet' | 'dark'
+el.theme = "quiet";                                   // 'office' | 'quiet' | 'dark' | 'auto'
 el.theme = { "--nx-accent": "#0b6e4f", fontSans: "Georgia, serif" }; // any subset of tokens
 el.theme = null;                                      // clear (back to the page's own CSS / defaults)
 
@@ -39,6 +40,49 @@ You can also skip the API and set variables from CSS on the element or any ances
 
 Inline values from `theme` win over page CSS on the same element; set one or the other.
 
+## Your brand in one call
+
+`createTheme` turns a brand colour into a complete theme: ribbon, panes, selection tint, focus ring and title bar, with every text and outline colour checked against WCAG AA (4.5:1 for text, 3:1 for the focus ring and control outlines). A light brand colour such as yellow gets dark text on its buttons; a pale accent gets a darker focus ring so keyboard users can still see it.
+
+```js
+import { createTheme } from "nitro-xml/theme";
+
+el.theme = createTheme({
+  accent: "#0b6e4f",        // required for a brand look; #rgb or #rrggbb
+  mode: "light",            // "light" (default) or "dark"
+  titlebar: "accent",       // "accent" paints the title bar in the brand colour; default is neutral
+  font: "Inter, sans-serif",// optional UI font
+  radius: 6,                // optional corner radius in px
+  density: "compact",       // optional tighter spacing
+});
+```
+
+It returns a plain token object, so you can inspect it, store it, or change single tokens before applying. `contrastRatio(a, b)` is exported too, for your own checks.
+
+To start from a preset and change a few tokens, use `extends`:
+
+```js
+el.theme = { extends: "dark", accent: "#0b6e4f" }; // the whole dark theme, with your accent
+```
+
+Without `extends`, an object sets only the tokens it names, as before.
+
+### Match the file
+
+`el.getDocumentTheme()` returns the open file's own Office theme: the twelve colour slots (`dk1`, `lt1`, `dk2`, `lt2`, `accent1` to `accent6`, `hlink`, `folHlink`) as `#RRGGBB`, and the heading and body fonts. It is `null` for a file with no theme, which is common for Word files made by other tools. `themeFromDocument` turns that into chrome that matches the deck or workbook:
+
+```js
+import { themeFromDocument } from "nitro-xml/theme";
+
+el.addEventListener("nitro-load", async () => {
+  el.theme = themeFromDocument(await el.getDocumentTheme(), { mode: "light", radius: 6 });
+});
+```
+
+The accent is the first of `accent1` to `accent6` that is readable on the background (3:1), so a pale accent1 is skipped. The chrome font is the theme's body font. In light mode the background and text are the theme's `lt1` and `dk1` when they contrast at 7:1 or better. Any `createTheme` option you pass wins over what the file says, and a `null` theme gives the plain `createTheme` result. Only the chrome changes; the document is always painted with its own theme.
+
+Try it live in the [theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html): pick a colour, see Word, Excel or PowerPoint restyle, and copy the code.
+
 ## Demo strip
 
 The demo pages pass `links` to `mountOffice`. They render in a separate strip (`nav[aria-label="Demo links"]`) above the title bar, so the title bar holds only product chrome (tile, quick access, title, search, mode switch). Hosts that pass no `links` get no strip. The PowerPoint slide rail has no visible heading (PowerPoint has none); it keeps its accessible name through `aria-label="Slide thumbnails"` on the rail and `aria-label="Slides"` on its listbox.
@@ -48,6 +92,8 @@ The demo pages pass `links` to `mountOffice`. They render in a separate strip (`
 `<NitroViewer theme="dark" />` or `<NitroViewer theme={{ accent: "#0b6e4f" }} />` forwards to the element's `theme` property and updates live when the prop changes.
 
 ## Tokens
+
+In TypeScript, `NitroThemeToken` (from `nitro-xml/theme`) is the union of every token name below, and an object theme autocompletes each one as `accent`, `--nx-accent` or `fontSans`. Keys outside the list are still accepted.
 
 | Token | Role | `office` | `quiet` | `dark` |
 | --- | --- | --- | --- | --- |
@@ -140,6 +186,11 @@ Chrome typography uses the system font stack (`--nx-font-sans`) and a 4-step typ
 
 Icons share one `24×24` stroke set (`loader/lazy/ribbon/icons.js`, re-exported by `loader/lazy/embedded/icons.js`) rendered with `1.5px` `non-scaling-stroke` round caps/joins across four grid-aligned sizes: `12px` (chevrons/carets), `16px` (compact ribbon, QAT, search, status bar, menu items), `20px` (title bar, File menu, embedded toolbar), and `24px` (large ribbon buttons).
 
+## Fonts in the document
+
+The theme sets the frame's own font. Which fonts the document's text can use, and what each font name draws with,
+is in [fonts.md](fonts.md).
+
 ## Rules for contributors
 
 1. No literal chrome colours, fonts, off-scale font sizes or radii in `loader/lazy/ribbon/style.js`, `embedded/style.js`, `dialog.rs`, `menu.rs` or `formula_bar.rs`; read `--nx-*` tokens (with fallbacks equal to the Office look).
@@ -148,5 +199,7 @@ Icons share one `24×24` stroke set (`loader/lazy/ribbon/icons.js`, re-exported 
 4. `scripts/e2e/host-api/theme_audit.py` walks every shadow root in the dark theme and fails on any chrome element whose computed colour is not one of the resolved `--nx-*` token values (or a `color-mix()` derivation). Painted document content (`canvas`, slide thumbnails `.th`, `.dve-print-pages`) is the only allow-list.
 5. UI PRs attach a screenshot under the default and one non-default theme.
 6. `loader/test/theme-literals.test.mjs` fails on literal `border-radius:<n>px`, `box-shadow` with a literal colour or a hex colour in the migrated chrome CSS (fallbacks inside `var()` are fine). Add a token instead, or a justified entry to its allow-list.
+
+Tokens restyle everything at once. To style one piece, use `::part()`: the Excel ribbon (`ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`), the formula bar, every modal `dialog`, the `context-menu` and more. The full list is in the [package README](../packages/nitro-xml/README.md), and a test keeps that list true.
 
 See also [embedded-mode.md](embedded-mode.md) (toolbar parts: `::part(embedded-toolbar|embedded-group|embedded-button)`) and [ux-revision.md](ux-revision.md).

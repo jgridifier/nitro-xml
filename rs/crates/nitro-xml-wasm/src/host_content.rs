@@ -83,16 +83,52 @@ fn list_level(block: &Value, styles: Option<&Value>) -> Option<i64> {
 /// docx `getContent()` from the body `blocks`: title, heading outline (complete) and the typed
 /// block list (paragraph / table / image), paged by `offset` and `limit`. Block ids are the
 /// viewer ids `getSelection()` and the DOM `data-bid` use.
+/// Run properties `getContent({ formatting: true })` reports, as the docx model names them.
+const RUN_FORMAT_KEYS: &[&str] = &[
+    "bold",
+    "italic",
+    "underline",
+    "strike",
+    "fontSize",
+    "color",
+    "highlight",
+    "fontFamily",
+    "verticalAlign",
+];
+
+/// Text runs of a paragraph with their direct formatting (style-inherited formatting is not
+/// resolved), for previews and agents that need to see bold or colour, not just text.
+fn paragraph_runs(block: &Value) -> Vec<Value> {
+    block
+        .get("runs")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let text = r.get("text").and_then(|t| t.as_str())?;
+            let mut out = serde_json::Map::new();
+            out.insert("text".into(), json!(text));
+            for k in RUN_FORMAT_KEYS {
+                if let Some(v) = r.get(*k).filter(|v| !v.is_null()) {
+                    out.insert((*k).into(), v.clone());
+                }
+            }
+            Some(Value::Object(out))
+        })
+        .collect()
+}
+
 pub(crate) fn docx_content(
     blocks: &[Value],
     styles: Option<&Value>,
     offset: usize,
     limit: usize,
+    formatting: bool,
 ) -> Value {
     let mut outline = Vec::new();
     let mut title: Option<String> = None;
     let mut out = Vec::new();
-    for block in blocks {
+    for (index, block) in blocks.iter().enumerate() {
         let id = str_of(block, "id");
         match str_of(block, "type") {
             "paragraph" => {
@@ -105,12 +141,24 @@ pub(crate) fn docx_content(
                         json!({ "id": id, "level": level, "text": text, "block": out.len() }),
                     );
                 }
-                let mut p = json!({ "type": "paragraph", "id": id, "text": text });
+                // `index` is the `blockIndex` that applyEdit takes, so an agent can address a block by id.
+                let mut p = json!({ "type": "paragraph", "id": id, "index": index, "text": text });
+                // Stable across saves, reloads and other people's edits (#698); `applyEdit`
+                // takes it in place of `blockIndex`.
+                if let Some(pid) = block.get("paraId").and_then(|v| v.as_str()) {
+                    p["paraId"] = json!(pid);
+                }
                 if let Some(s) = block.get("style").and_then(|v| v.as_str()) {
                     p["style"] = json!(s);
                 }
                 if let Some(l) = list_level(block, styles) {
                     p["listLevel"] = json!(l);
+                }
+                if formatting {
+                    if let Some(a) = block.get("align").filter(|v| !v.is_null()) {
+                        p["align"] = a.clone();
+                    }
+                    p["runs"] = json!(paragraph_runs(block));
                 }
                 out.push(p);
                 let runs = block.get("runs").and_then(|v| v.as_array());
@@ -143,7 +191,7 @@ pub(crate) fn docx_content(
                             .collect::<Vec<_>>())
                     })
                     .collect();
-                out.push(json!({ "type": "table", "id": id, "rows": rows }));
+                out.push(json!({ "type": "table", "id": id, "index": index, "rows": rows }));
             }
             _ => {}
         }
@@ -175,6 +223,7 @@ pub(crate) fn pptx_content(
     p: &mut PptxState,
     offset: usize,
     limit: usize,
+    formatting: bool,
 ) -> Result<Value, String> {
     let total = p.pres.slide_count();
     let end = total.min(offset.saturating_add(limit));
@@ -194,14 +243,67 @@ pub(crate) fn pptx_content(
             if is_title && title.is_none() {
                 title = Some(text.clone());
             }
-            shapes.push(json!({
+            let mut shape = json!({
                 "id": el.id,
                 "name": el.name,
                 "type": el.type_,
                 "frame": { "x": el.x, "y": el.y, "width": el.width, "height": el.height },
                 "title": is_title,
                 "text": text,
-            }));
+            });
+            if formatting {
+                // As painted: inherited run properties resolved, colours as `#RRGGBB`, sizes in pt.
+                if let Some(c) = &el.fill_color {
+                    shape["fill"] = json!(c);
+                } else if el.fill_mode.as_deref() == Some("none") {
+                    shape["fill"] = Value::Null;
+                }
+                if let Some(c) = &el.stroke_color {
+                    shape["line"] = json!({ "color": c, "width": el.stroke_width_px });
+                }
+                let paragraphs: Vec<Value> = el
+                    .text_paint_paragraphs
+                    .iter()
+                    .flatten()
+                    .map(|para| {
+                        let runs: Vec<Value> = para
+                            .runs
+                            .iter()
+                            .filter(|r| !r.line_break)
+                            .map(|r| {
+                                let mut m = serde_json::Map::new();
+                                m.insert("text".into(), json!(r.text));
+                                let mut put = |k: &str, v: Option<Value>| {
+                                    if let Some(v) = v {
+                                        m.insert(k.into(), v);
+                                    }
+                                };
+                                put("bold", r.run_font_bold.map(Value::from));
+                                put("italic", r.run_font_italic.map(Value::from));
+                                put("underline", r.underline.then_some(Value::from(true)));
+                                put("strike", r.strikethrough.then_some(Value::from(true)));
+                                put(
+                                    "fontSize",
+                                    r.run_font_size_px
+                                        .map(|px| json!((px * 0.75 * 100.0).round() / 100.0)),
+                                );
+                                put("fontFamily", r.run_font_family.clone().map(Value::from));
+                                put("color", r.run_text_color.clone().map(Value::from));
+                                Value::Object(m)
+                            })
+                            .collect();
+                        let mut pj = json!({ "runs": runs });
+                        if let Some(a) = para.align {
+                            pj["align"] = json!(a.as_css());
+                        }
+                        pj
+                    })
+                    .collect();
+                if !paragraphs.is_empty() {
+                    shape["paragraphs"] = json!(paragraphs);
+                }
+            }
+            shapes.push(shape);
         }
         slides.push(json!({
             "index": index,

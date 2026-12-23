@@ -155,9 +155,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     if let Some(paragraphs) = editing.as_deref() {
         body_paint.paragraphs = Some(paragraphs);
     }
-    ctx.paint_edit_eol = ctx.is_text_edited(&el.id);
     let block = paint_text_body(ctx, id, text, body_paint);
-    ctx.paint_edit_eol = false;
     queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
     queue_text_extent_read(ctx, el, id);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
@@ -691,8 +689,10 @@ pub fn paint_text_body<I: StringIntern>(
         set_style(ctx, block, "word-break", "normal");
     }
     if paint.layout.is_some() {
-        // Upstream text bodies use content-box (default): `width: 100%` is the
-        // text column inside `a:bodyPr` insets, not including padding.
+        // PowerPoint lays the text out in the shape box minus the `a:bodyPr` insets, so the
+        // inset padding sits inside `width/height: 100%` (border-box); content-box made the
+        // text box wider and taller than its shape and wrapped at the full shape width.
+        set_style(ctx, block, "box-sizing", "border-box");
         set_style(ctx, block, "width", "100%");
         set_style(ctx, block, "height", "100%");
         if paint.layout.is_some_and(|l| l.column_count > 1) {
@@ -1031,8 +1031,9 @@ fn paint_rich_paragraphs<I: StringIntern>(
             }
             // A paragraph that ends in a line break has an empty line after it, as PowerPoint draws; HTML draws none
             // after a trailing `<br>`, so a second one is the empty line. It is no text: the caret layer skips it.
-            // Only while the text is edited: the view at rest paints exactly what upstream paints.
-            if ctx.paint_edit_eol && trimmed_runs.last().is_some_and(|r| r.line_break) {
+            // Painted at rest too (#1113): the upstream reference draws no such line, which PowerPoint does
+            // (parity/visual/intended-diffs.json).
+            if trimmed_runs.last().is_some_and(|r| r.line_break) {
                 let eol = create_child(ctx, para, "br");
                 set_attr(ctx, eol, "data-pptx-eol", "");
             }
@@ -2154,6 +2155,17 @@ fn apply_text_body_layout<I: StringIntern>(
         );
         set_style(ctx, block, "transform-origin", "center");
     }
+    // Text Direction (#1423): the lines run down the box. The flex column then runs across it, so Align Text's top
+    // is the right edge for 90° (the text's top faces right) and the left edge for 270°, as in PowerPoint.
+    if let Some(vert) = layout.vert {
+        let (mode, orientation) = match vert {
+            crate::text_layout::TextVert::Rotate90 => ("vertical-rl", "sideways"),
+            crate::text_layout::TextVert::Rotate270 => ("sideways-lr", "mixed"),
+            crate::text_layout::TextVert::Stacked => ("vertical-rl", "upright"),
+        };
+        set_style(ctx, block, "writing-mode", mode);
+        set_style(ctx, block, "text-orientation", orientation);
+    }
     if !per_paragraph_align {
         if let Some(align) = layout.text_align {
             set_style(ctx, block, "text-align", align.as_css());
@@ -2251,7 +2263,7 @@ mod tests {
         intern_seed: Option<Intern>,
         text: &str,
     ) -> Intern {
-        paint_full(paint, measure, intern_seed, text, false)
+        paint_full(paint, measure, intern_seed, text)
     }
 
     fn paint_full(
@@ -2259,7 +2271,6 @@ mod tests {
         mut measure: MeasureBatch,
         intern_seed: Option<Intern>,
         text: &str,
-        edited: bool,
     ) -> Intern {
         // Keep the caller's MeasureBatch (tests seed GDI tracking cache entries).
         let mut buffer = CommandBuffer::new();
@@ -2285,7 +2296,6 @@ mod tests {
             FieldSubstitutionContext::default(),
             slide_autofit,
         );
-        ctx.paint_edit_eol = edited;
         paint_text_body(&mut ctx, 1, text, paint);
         intern
     }
@@ -2543,6 +2553,7 @@ mod tests {
             anchor_center: false,
             overflow_clip: false,
             body_rotation_deg: None,
+            vert: None,
             wrap_none: true,
         };
         let intern = paint_with(TextBodyPaint {
@@ -2741,8 +2752,8 @@ mod tests {
     }
 
     #[test]
-    fn text_body_layout_omits_border_box_sizing() {
-        // Catches: border-box on `.pptxv-text` shrinking the wrap column inside default body insets.
+    fn text_body_layout_uses_border_box_sizing() {
+        // Catches: `.pptxv-text` as content-box, so width/height 100% plus the bodyPr insets overflow the shape.
         use crate::text_layout::{TextAlignCss, TextBodyLayout, TextBodyVAlign};
         let layout = TextBodyLayout {
             v_align: TextBodyVAlign::Top,
@@ -2775,8 +2786,8 @@ mod tests {
             compat_line_spacing: false,
         });
         assert!(
-            !intern.0.iter().any(|s| s == "border-box"),
-            "text body must use content-box like upstream, got {:?}",
+            intern.0.iter().any(|s| s == "border-box"),
+            "text body must be border-box so insets stay inside the shape, got {:?}",
             intern.0
         );
     }
@@ -2879,7 +2890,7 @@ mod tests {
         // Catches: a paragraph ending in `a:br` (#1113) painting `Four<br>` only, which HTML draws as one line, so the
         // next paragraph moves up and the empty line PowerPoint shows (and the caret sits on) is missing; and the
         // empty-line marker being added to a paragraph whose break is mid-text.
-        let paint = |body: &str, edited: bool| {
+        let paint = |body: &str| {
             let xml = format!(
                 r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr/>{body}</p:txBody>"#
             );
@@ -2910,23 +2921,15 @@ mod tests {
                 MeasureBatch::default(),
                 None,
                 "Hi",
-                edited,
             )
         };
         let marked = |i: &Intern| i.0.iter().any(|s| s == "data-pptx-eol");
         let four = "<a:p><a:r><a:t>Four</a:t></a:r><a:br/></a:p>";
         assert!(
-            marked(&paint(four, true)),
-            "no empty line after a trailing break while edited"
+            marked(&paint(four)),
+            "no empty line after a trailing break (at rest and while edited)"
         );
-        assert!(
-            !marked(&paint(four, false)),
-            "the view at rest must paint what upstream paints"
-        );
-        let inner = paint(
-            "<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>",
-            true,
-        );
+        let inner = paint("<a:p><a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>B</a:t></a:r></a:p>");
         assert!(!marked(&inner), "a break between runs is no trailing one");
     }
 }

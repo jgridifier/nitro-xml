@@ -76,6 +76,9 @@ pub struct AutoSize {
     pub target: Target,
     /// Widen the columns of numbers whose text does not fit.
     pub widen: bool,
+    /// Formula results count as well: true for a format change, which leaves them as they are. An entry's own result is
+    /// calculated after it, so [`apply_results`] looks at that one then.
+    pub results: bool,
     pub rows: RowFit,
 }
 
@@ -115,6 +118,7 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
                 sheet,
                 target: Target::Cell { row, col },
                 widen: true,
+                results: false,
                 rows: RowFit::Grow,
             }))
         }
@@ -146,6 +150,7 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
                     },
                 }),
                 widen: true,
+                results: false,
                 rows: RowFit::Grow,
             }))
         }
@@ -164,6 +169,7 @@ pub fn plan(id: &str, args: &Value) -> Result<Option<AutoSize>, EditError> {
                 sheet,
                 target: Target::Range(range),
                 widen,
+                results: true,
                 rows,
             }))
         }
@@ -317,8 +323,7 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
             let Some(cell) = index.get(sheet, row, col) else {
                 continue;
             };
-            // A formula's value is calculated after the edit; its width is not known here.
-            if cell.formula.is_some() {
+            if cell.formula.is_some() && !plan.results {
                 continue;
             }
             let view = view_of(row, col);
@@ -331,7 +336,7 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
                 Some(effective_style_id(sheet, index, row, col)),
             )
             .num_fmt;
-            if num_fmt == "General" && view.text.contains(['.', 'E']) {
+            if num_fmt == "General" && (cell.formula.is_some() || view.text.contains(['.', 'E'])) {
                 continue;
             }
             let font = css_font(&view.font, 100.0);
@@ -353,8 +358,9 @@ fn compute(host: &XlsxHost, plan: &AutoSize) -> Result<Computed, EditError> {
 }
 
 /// Points row `row` needs: the sheet's default height at least, the tallest font among its cells (a formatted empty
-/// cell counts, as in Excel), and wrapped text on as many lines as its column's width gives it. Merged cells, rotated
-/// and vertical text are left out, as Excel leaves them out of AutoFit.
+/// cell counts, as in Excel), and wrapped text on as many lines as its column's width gives it. Turned
+/// text takes the height it reaches at its angle, stacked text a line per letter. Merged cells are left out, as Excel
+/// leaves them out of AutoFit.
 fn row_need(
     sheet: &ActiveWorksheet,
     index: &CellIndex,
@@ -370,10 +376,18 @@ fn row_need(
             continue;
         }
         let view = view_of(row, col);
-        if view.rotation != 0.0 || view.vertical_text {
+        let line = line_height_pt(view.font.size_px);
+        if !view.text.is_empty() && (view.rotation != 0.0 || view.vertical_text) {
+            let reach = if view.vertical_text {
+                view.text.chars().count() as f64 * line
+            } else {
+                let angle = view.rotation.abs().to_radians();
+                let long = estimate_width(&view.text, &css_font(&view.font, 100.0));
+                (long + 2.0 * PADDING_PX) * 0.75 * angle.sin() + line * angle.cos()
+            };
+            need = need.max(reach);
             continue;
         }
-        let line = line_height_pt(view.font.size_px);
         let lines = if view.text.is_empty() {
             1
         } else if view.wrap && !view.is_number {
@@ -516,6 +530,139 @@ pub fn autofit_rows(
         host.dirty_sheets.insert(sheet_index);
     }
     Ok(changed)
+}
+
+/// The second look at a typed formula, once its result is known: `=TODAY()` in a narrow column widens it, as a typed date
+/// does. `None` when the entry `plan` was made for holds no formula.
+pub fn result_plan(host: &XlsxHost, plan: &AutoSize) -> Option<AutoSize> {
+    if !plan.widen || plan.results {
+        return None;
+    }
+    let sheet = host.sheet(plan.sheet).ok()?;
+    let formula = match &plan.target {
+        Target::Cell { row, col } => sheet
+            .find_cell_pos(*row, *col)
+            .is_some_and(|p| sheet.cells[p].formula.is_some()),
+        Target::Range(r) => sheet
+            .find_cell_pos(r.start.row, r.start.col)
+            .is_some_and(|p| sheet.cells[p].formula.is_some()),
+    };
+    formula.then(|| AutoSize {
+        results: true,
+        rows: RowFit::Off,
+        ..plan.clone()
+    })
+}
+
+/// A new table's header names keep clear of their filter buttons: each column that was never sized by hand widens to its
+/// name in bold plus the button, as Excel does.
+pub fn fit_headers(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    const BUTTON_PX: f64 = 18.0;
+    let wants: Vec<(u32, f64)> = {
+        let sheet = host
+            .sheet(sheet_index)
+            .map_err(|message| EditError::Other { message })?;
+        let index = CellIndex::build(sheet);
+        (range.start.col..=range.end.col)
+            .filter(|&col| !column_is_custom(sheet, col) && column_px(sheet, col) > 0)
+            .map(|col| {
+                let view = cell_view(
+                    &host.workbook,
+                    sheet,
+                    &index,
+                    range.start.row,
+                    col,
+                    CellViewOptions {
+                        sheet_index: Some(sheet_index as usize),
+                        all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+                        ..CellViewOptions::default()
+                    },
+                );
+                let bold = FontView {
+                    bold: true,
+                    ..(*view.font).clone()
+                };
+                let need = text_width(&view.text, &bold).ceil() + 2.0 * PADDING_PX + BUTTON_PX;
+                (col, need)
+            })
+            .filter(|&(col, need)| need > f64::from(column_px(sheet, col)))
+            .collect()
+    };
+    let sheet = host
+        .sheet_mut(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    for (col, need) in wants {
+        let width = pixels_to_width(need).min(MAX_WIDTH);
+        edit_columns(sheet, &[col], |info| {
+            info.width = Some(width);
+            info.best_fit = Some(true);
+        });
+    }
+    Ok(())
+}
+
+/// The columns of a PivotTable widen to what it holds: Excel's "Autofit column widths on update". A column sized by
+/// hand keeps its width, and none gets narrower.
+pub fn fit_pivot(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    /// The button of a header or a filter.
+    const BUTTON_PX: f64 = 18.0;
+    /// A long report is measured by its first rows.
+    const ROWS: u32 = 500;
+    let sheet = host
+        .sheet(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    let index = CellIndex::build(sheet);
+    let last = range.end.row.min(range.start.row + ROWS);
+    let mut wants: Vec<(u32, f64)> = Vec::new();
+    for col in range.start.col..=range.end.col {
+        if column_is_custom(sheet, col) || column_px(sheet, col) == 0 {
+            continue;
+        }
+        let mut need = 0.0_f64;
+        for row in range.start.row..=last {
+            if index.get(sheet, row, col).is_none() {
+                continue;
+            }
+            let view = cell_view(
+                &host.workbook,
+                sheet,
+                &index,
+                row,
+                col,
+                CellViewOptions {
+                    sheet_index: Some(sheet_index as usize),
+                    all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+                    ..CellViewOptions::default()
+                },
+            );
+            need = need.max(text_width(&view.text, &view.font).ceil() + 2.0 * PADDING_PX);
+        }
+        if need > 0.0 {
+            need += BUTTON_PX;
+            if need > f64::from(column_px(sheet, col)) {
+                wants.push((col, need));
+            }
+        }
+    }
+    let sheet = host
+        .sheet_mut(sheet_index)
+        .map_err(|message| EditError::Other { message })?;
+    for (col, need) in wants {
+        let width = pixels_to_width(need).min(MAX_WIDTH);
+        edit_columns(sheet, &[col], |info| {
+            info.width = Some(width);
+            info.best_fit = Some(true);
+        });
+    }
+    Ok(())
 }
 
 /// Sizes columns and rows for an edit that has just been applied. Returns whether any size changed.
@@ -684,6 +831,63 @@ mod tests {
         type_into(&mut s, "2024-01-15");
         let c = column(&s).expect("column");
         assert_eq!((c.width, c.custom_width), (Some(8.43), Some(true)));
+    }
+
+    #[test]
+    fn catches_indent_flattening_levels_and_turned_text_cut_off_by_its_row() {
+        // Catches: Increase Indent giving every selected row the active cell's level (a model's outline is lost),
+        // Decrease going below zero, centred text keeping its alignment, a second pick of the same angle not turning
+        // the text level, and turned text left in a one-line row.
+        let mut s = open();
+        let at = |row: u32| SelectionTarget::cell(0, row, COL);
+        for (row, patch) in [
+            (ROW, json!({ "indent": 2, "horizontal": "left" })),
+            (ROW + 1, json!({ "horizontal": "center" })),
+        ] {
+            let range = format!("AO{}", row + 1);
+            let args = json!({"sheet": 0, "range": range, "patch": { "alignment": patch }});
+            s.apply_raw("applyStyle", args).expect("style");
+        }
+        let look = |s: &EditorSession, row: u32| {
+            let styles = &s.host().workbook.styles;
+            let cells = &sheet(s).cells;
+            let cell = cells.iter().find(|c| c.row == row && c.col == COL);
+            let style = crate::styles::style_at(styles, cell.and_then(|c| c.style_id));
+            let a = style.alignment.clone();
+            a.map(|a| (a.horizontal, a.indent.unwrap_or(0.0), a.text_rotation))
+        };
+        let left = |n: f64| Some((Some("left".to_owned()), n, None));
+        let both = SelectionTarget {
+            range: format!("AO{}:AO{}", ROW + 1, ROW + 3),
+            ..at(ROW)
+        };
+        s.dispatch_chrome("home.indent-increase", &both)
+            .expect("in");
+        assert_eq!(look(&s, ROW), left(3.0));
+        assert_eq!(look(&s, ROW + 1), left(1.0));
+        assert_eq!(look(&s, ROW + 2), left(1.0), "an empty cell takes it too");
+        for _ in 0..2 {
+            s.dispatch_chrome("home.indent-decrease", &both)
+                .expect("out");
+        }
+        assert_eq!(look(&s, ROW), left(1.0));
+        assert_eq!(look(&s, ROW + 1), left(0.0));
+
+        type_into(&mut s, "Year ended December");
+        s.dispatch_chrome("home.orientation=up", &at(ROW))
+            .expect("up");
+        assert_eq!(look(&s, ROW).and_then(|a| a.2), Some(90.0));
+        let grown = sheet(&s).row_info.get(&ROW).and_then(|r| r.height);
+        assert!(grown.is_some_and(|h| h > 60.0), "{grown:?}");
+        s.dispatch_chrome("home.orientation=up", &at(ROW))
+            .expect("level");
+        assert_eq!(look(&s, ROW).and_then(|a| a.2), None);
+        assert_eq!(sheet(&s).row_info.get(&ROW).and_then(|r| r.height), None);
+        let odd = s.dispatch_chrome("home.orientation=sideways", &at(ROW));
+        assert!(!matches!(
+            odd,
+            Ok(crate::editor::ChromeEffect::Applied { .. })
+        ));
     }
 
     #[test]

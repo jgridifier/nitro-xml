@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope};
 use serde_json::Value;
 
-use crate::address::{parse_range, MAX_COL, MAX_ROW};
+use crate::address::{format_range, parse_range, MAX_COL, MAX_ROW};
 use crate::editor::cell_input_text;
 use crate::model::{CellAddress, CellRange};
 
@@ -153,6 +153,23 @@ pub fn fill_area(args: &Value) -> Option<CellRange> {
     Some(range)
 }
 
+/// The undo scope of a `fillRange`: its cells, and the sheet's sparklines when the filled block has some.
+pub fn fill_scopes(host: &XlsxHost, args: &Value) -> Option<Vec<EditScope>> {
+    let FillArgs { sheet, range, .. } = fill_args(args).ok()?;
+    super::sparkline_ops::any_in(host, sheet, &range).then(|| {
+        vec![
+            EditScope::Cells {
+                sheet,
+                ranges: fill_area(args).iter().map(format_range).collect(),
+            },
+            EditScope::Parts {
+                sheet,
+                parts: vec![super::host::SPARK_PART.to_owned()],
+            },
+        ]
+    })
+}
+
 /// Where a double-click on the fill handle fills to: the source block and how many lines to add below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FillExtent {
@@ -241,6 +258,8 @@ fn run_fill(h: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         -1
     };
     let lines = if vertical { c0..=c1 } else { r0..=r1 };
+    let sparks = mode != FillMode::FormatsOnly && super::sparkline_ops::any_in(h, sheet, &range);
+    let mut spark_pairs = Vec::new();
     for line in lines {
         let cell = |along: u32| {
             if vertical {
@@ -303,6 +322,10 @@ fn run_fill(h: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         };
         for (i, &target) in targets.iter().enumerate() {
             let (r, c) = cell(target);
+            if sparks {
+                let (row, col) = cell(along[i % along.len()]);
+                spark_pairs.push((CellAddress { row, col }, CellAddress { row: r, col: c }));
+            }
             if mode == FillMode::FormatsOnly {
                 h.mark_touched(sheet, r, c);
             } else {
@@ -321,6 +344,7 @@ fn run_fill(h: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             }
         }
     }
+    super::sparkline_ops::copy_cells(h, sheet, sheet, &spark_pairs);
     h.dirty_sheets.insert(sheet);
     Ok(sheet)
 }

@@ -13,6 +13,7 @@ import threading
 from playwright.sync_api import sync_playwright
 
 import selection_dirty as sd
+from common import bind, port_arg
 
 
 def open_page(browser, port, fmt):
@@ -84,8 +85,7 @@ def check(page, fmt):
 def main():
     failures = []
     handler = functools.partial(sd.Handler, directory=str(sd.SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7894
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    with bind(handler, port_arg()) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

@@ -12,7 +12,8 @@ mod shortcuts;
 pub use commands::{
     command_applies, hidden_slide_indexes, pressed_commands, pressed_commands_for,
     pressed_commands_many, shape_char_spacing_state, shape_font_state, shape_line_spacing_state,
-    step_shape_font_px, CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
+    shape_link_state, shape_paragraph_state, shape_text_body_state, step_shape_font_px,
+    table_look_state, CommandMeta, PptxCommandSurface, MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
     SELECTION_COMMANDS,
 };
 pub use ribbon::{ribbon_html, slide_nav_html};
@@ -428,6 +429,15 @@ mod tests {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
+                animations: Vec::new(),
+                animations_dirty: false,
+                section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
@@ -435,6 +445,17 @@ mod tests {
             structure_dirty: false,
             catalog: Default::default(),
             slide_px: (960.0, 540.0),
+            opened_emu: (9_144_000, 5_143_500),
+            page: None,
+            theme_variant: None,
+            master_hf: None,
+            sections: Vec::new(),
+            sections_dirty: false,
+            orig_show_setup: Default::default(),
+            show_setup: None,
+            media_store: Default::default(),
+            chart_parts: Default::default(),
+            chart_linked: Default::default(),
         };
         PptxEditor::from_host(host)
     }
@@ -594,7 +615,7 @@ mod tests {
         assert!(xml.contains("typeface=\"Verdana\""), "{xml}");
         assert!(xml.contains("sz=\"1050\""), "{xml}");
         let id = editor.session.host.slides[0].elements[0].id.clone();
-        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()], None);
         assert_eq!(face.as_deref(), Some("Verdana"));
         assert_eq!(pt, Some(10.5));
     }
@@ -794,6 +815,44 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_picture_that_takes_no_border_or_does_not_show_the_one_it_has() {
+        // Catches: Picture Border doing nothing on a picture, a bordered photo of an opened deck drawn without its
+        // border, a weight picked first drawing no line, and the border clipped away on a cropped picture.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        for weight_first in [false, true] {
+            let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+            let png = crate::edit::picture::INSERTED_PNG;
+            let host = &mut editor.session.host;
+            host.add_picture(0, "photo", png, None).expect("picture");
+            editor.select_elements(["photo".to_owned()]);
+            let mut steps = vec![json!({ "color": "0070C0" }), json!({ "weight": 3.0 })];
+            if weight_first {
+                steps = vec![json!({ "weight": 3.0 })];
+            }
+            for step in &steps {
+                editor
+                    .dispatch_command("home.shape-outline", step)
+                    .expect("border");
+            }
+            let crop = json!({ "value": "1:1" });
+            editor
+                .dispatch_command("picture.crop-aspect", &crop)
+                .expect("crop");
+            let saved = editor.save().expect("save");
+            let mut pres = crate::Presentation::open(&saved).expect("reopen");
+            let slide = pres.slide(0).expect("slide");
+            let pic = slide.elements.iter().find(|e| e.type_ == "picture");
+            let pic = pic.expect("picture");
+            assert_eq!(pic.stroke_width_px, Some(4.0));
+            if !weight_first {
+                assert_eq!(pic.stroke_color.as_deref(), Some("#0070C0"));
+            }
+            let painted = crate::render::painted_strings(pic);
+            assert!(painted.iter().any(|s| s.contains("stroke-width=\"4\"")));
+        }
+    }
+
+    #[test]
     fn catches_refused_colour_arguments_changing_the_deck() {
         // Catches: a bad hex, unknown scheme, out-of-range lumMod, absurd weight or unknown dash reaching the model
         // (saved, or half applied) instead of being refused with the deck untouched.
@@ -855,11 +914,11 @@ mod tests {
         second.font_size = Some(40.0);
         segs.push(second);
         assert_eq!(
-            shape_font_state(&editor.session, 0, &[id.as_str()]),
+            shape_font_state(&editor.session, 0, &[id.as_str()], None),
             (None, None)
         );
         assert_eq!(
-            shape_font_state(&editor.session, 0, &["no-such-shape"]),
+            shape_font_state(&editor.session, 0, &["no-such-shape"], None),
             (None, None)
         );
         // A shape-wide choice is written onto every run, so it is what the boxes show.
@@ -869,7 +928,7 @@ mod tests {
         editor
             .dispatch_command("home.font-size", &json!({ "size": 12 }))
             .expect("font size");
-        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()], None);
         assert_eq!((face.as_deref(), pt), (Some("Tahoma"), Some(12.0)));
     }
 

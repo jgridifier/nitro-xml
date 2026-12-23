@@ -35,6 +35,8 @@ pub struct EditorText {
     pub color: Option<String>,
     pub auto_fit: Option<bool>,
     pub auto_fit_mode: Option<String>,
+    /// The shape's own `a:bodyPr` settings (#1423).
+    pub body: super::shapes::TextBodyProps,
 }
 
 /// Parse `p:txBody` into editor segments. Inherited theme sizes stay unset so a
@@ -46,6 +48,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
     let mut out = EditorText {
         auto_fit,
         auto_fit_mode,
+        body: read_body_props(tx),
         ..EditorText::default()
     };
     let mut seeded = false;
@@ -64,6 +67,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         let align = p_pr.and_then(|pp| attr(pp, "algn")).and_then(ooxml_align);
         let indent_left_emu = paragraph_indent_emu(p_pr);
         let line_spacing_pct = paragraph_line_spacing(p_pr);
+        let para_space = paragraph_space(p_pr);
         let level = p_pr
             .and_then(|pp| attr(pp, "lvl"))
             .and_then(|v| v.parse::<u8>().ok())
@@ -77,6 +81,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 align,
                 indent_left_emu,
                 line_spacing_pct,
+                para_space,
                 level,
                 ..TextSegmentSnap::default()
             });
@@ -101,6 +106,8 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 text: run.text.clone(),
                 bold: run.bold.unwrap_or(false),
                 italic: run.italic.unwrap_or(false),
+                not_bold: run.bold == Some(false),
+                not_italic: run.italic == Some(false),
                 underline: run.underline.unwrap_or(false),
                 strike: xml_runs.get(ri).is_some_and(|el| run_has_strike(el)),
                 double_strike: xml_runs.get(ri).is_some_and(|el| run_double_strike(el)),
@@ -111,6 +118,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 baseline: xml_runs.get(ri).and_then(|el| run_baseline(el)),
                 spacing: xml_runs.get(ri).and_then(|el| run_spacing(el)),
                 highlight: xml_runs.get(ri).and_then(|el| run_highlight(el)),
+                file_link: xml_runs.get(ri).and_then(|el| run_link_id(el)),
                 typeface: run.typeface.clone(),
                 is_line_break: line_break,
                 field: field.filter(|_| !run.text.is_empty()),
@@ -124,6 +132,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 seg.align = align.clone();
                 seg.indent_left_emu = indent_left_emu;
                 seg.line_spacing_pct = line_spacing_pct;
+                seg.para_space = para_space;
                 if !seeded {
                     out.bold = seg.bold;
                     out.italic = seg.italic;
@@ -211,10 +220,40 @@ fn run_highlight(run: &Element) -> Option<String> {
     (val.len() == 6 && val.bytes().all(|b| b.is_ascii_hexdigit())).then(|| val.to_ascii_uppercase())
 }
 
+/// `a:rPr/a:hlinkClick/@r:id`: the relationship the run links through (resolved to its address by the package).
+fn run_link_id(run: &Element) -> Option<String> {
+    let rpr = child_local(run, "rPr", ns::A)?;
+    let link = child_local(rpr, "hlinkClick", ns::A)?;
+    link.attrs
+        .iter()
+        .find(|a| a.local == "id" && a.ns.as_deref() == Some(ns::R))
+        .map(|a| a.value.clone())
+        .filter(|s| !s.is_empty())
+}
+
 fn paragraph_indent_emu(p_pr: Option<&Element>) -> Option<i64> {
     p_pr.and_then(|pp| attr(pp, "marL"))
         .and_then(|v| v.parse().ok())
         .filter(|n| *n != 0)
+}
+
+/// `a:spcBef` / `a:spcAft` / `a:lnSpc` in points and `@indent` of a paragraph (#1426).
+fn paragraph_space(p_pr: Option<&Element>) -> crate::edit::shapes::ParaSpace {
+    let Some(p_pr) = p_pr else {
+        return Default::default();
+    };
+    let pts = |name: &str| {
+        child_local(p_pr, name, ns::A)
+            .and_then(|e| child_local(e, "spcPts", ns::A))
+            .and_then(|e| attr(e, "val"))
+            .and_then(|v| v.parse().ok())
+    };
+    crate::edit::shapes::ParaSpace {
+        before: pts("spcBef"),
+        after: pts("spcAft"),
+        line_exact: pts("lnSpc"),
+        first_line: attr(p_pr, "indent").and_then(|v| v.parse().ok()),
+    }
 }
 
 fn paragraph_line_spacing(p_pr: Option<&Element>) -> Option<i32> {
@@ -252,6 +291,25 @@ fn ooxml_align(raw: &str) -> Option<String> {
         _ => return None,
     };
     Some(mapped.to_owned())
+}
+
+/// The `a:bodyPr` attributes the editor changes, as the shape states them (#1423).
+pub(crate) fn read_body_props(tx: &Element) -> super::shapes::TextBodyProps {
+    let Some(body) = child_local(tx, "bodyPr", ns::A) else {
+        return super::shapes::TextBodyProps::default();
+    };
+    let emu = |name: &str| attr(body, name).and_then(|v| v.trim().parse::<i64>().ok());
+    super::shapes::TextBodyProps {
+        anchor: attr(body, "anchor").map(str::to_owned),
+        vert: attr(body, "vert").map(str::to_owned),
+        wrap: attr(body, "wrap").map(|w| w != "none"),
+        inset_left: emu("lIns"),
+        inset_top: emu("tIns"),
+        inset_right: emu("rIns"),
+        inset_bottom: emu("bIns"),
+        columns: attr(body, "numCol").and_then(|v| v.trim().parse::<u32>().ok()),
+        column_gap: emu("spcCol"),
+    }
 }
 
 fn read_autofit(tx: &Element) -> (Option<bool>, Option<String>) {
@@ -563,6 +621,8 @@ fn toggle_paragraph(
         text: marker_text(&info),
         bold: marker_style.bold,
         italic: marker_style.italic,
+        not_bold: marker_style.not_bold,
+        not_italic: marker_style.not_italic,
         underline: marker_style.underline,
         strike: marker_style.strike,
         double_strike: marker_style.double_strike,
@@ -612,6 +672,167 @@ pub fn set_element_bullets(
         }
     }
     apply_list_kind(el, &paragraphs, Some(kind), range);
+    Ok(())
+}
+
+/// A list style from the Bullets / Numbering galleries (#1425): a bullet character, or an auto-number scheme with the
+/// number it starts at.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListStyle {
+    Bullet(String),
+    Numbered { scheme: String, start_at: u32 },
+}
+
+/// The numbering schemes the gallery offers (`a:buAutoNum/@type`): 1. 1) (1) I. i. A. a. A) a) (a) i).
+pub const LIST_NUMBER_SCHEMES: &[&str] = &[
+    "arabicPeriod",
+    "arabicParenR",
+    "arabicParenBoth",
+    "romanUcPeriod",
+    "romanLcPeriod",
+    "alphaUcPeriod",
+    "alphaLcPeriod",
+    "alphaUcParenR",
+    "alphaLcParenR",
+    "alphaLcParenBoth",
+    "romanLcParenR",
+];
+
+/// Highest Start at PowerPoint's Bullets and Numbering dialog takes.
+pub const MAX_LIST_START_AT: u32 = 9999;
+
+impl ListStyle {
+    /// Refuse a style no gallery offers, before anything is changed.
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Bullet(c) if c.chars().count() == 1 && !c.chars().all(char::is_whitespace) => {
+                Ok(())
+            }
+            Self::Bullet(c) => Err(format!("a bullet is one character, not {c:?}")),
+            Self::Numbered { scheme, start_at } => {
+                if !LIST_NUMBER_SCHEMES.contains(&scheme.as_str()) {
+                    return Err(format!(
+                        "numbering {scheme:?} is not one of {}",
+                        LIST_NUMBER_SCHEMES.join(", ")
+                    ));
+                }
+                if !(1..=MAX_LIST_START_AT).contains(start_at) {
+                    return Err(format!(
+                        "Start at is 1 to {MAX_LIST_START_AT}, not {start_at}"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The Bullets / Numbering gallery (#1425): paragraphs `start..=end` (all when none is named) become list items with
+/// `style`'s marker. Unlike the buttons this is never a toggle; other paragraphs keep theirs, and numbers are counted
+/// again for the whole shape.
+pub fn set_element_list_style(
+    el: &mut EditableElement,
+    style: &ListStyle,
+    start: Option<u32>,
+    end: Option<u32>,
+) -> Result<(), String> {
+    style.check()?;
+    let kind = match style {
+        ListStyle::Bullet(_) => "bullet",
+        ListStyle::Numbered { .. } => "numbered",
+    };
+    set_element_bullets(el, kind, start, end)?;
+    if !has_text_properties(el) {
+        return Ok(());
+    }
+    let paragraphs = split_paragraphs(&el.text_segments);
+    let mut next = Vec::with_capacity(el.text_segments.len());
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let selected = match (start, end) {
+            (Some(s), Some(e)) => index >= s as usize && index <= e as usize,
+            _ => true,
+        };
+        let mut segments = paragraph.segments.clone();
+        if selected && segments.first().is_some_and(is_bullet_marker) {
+            let mut info = segments[0].bullet_info.clone().unwrap_or_default();
+            match style {
+                ListStyle::Bullet(c) => {
+                    info.char = Some(c.clone());
+                    info.auto_num_type = None;
+                    info.auto_num_start_at = None;
+                    info.paragraph_index = None;
+                }
+                ListStyle::Numbered { scheme, start_at } => {
+                    info.char = None;
+                    info.auto_num_type = Some(scheme.clone());
+                    info.auto_num_start_at = Some(*start_at);
+                    info.paragraph_index.get_or_insert(0);
+                }
+            }
+            info.none = false;
+            segments[0].text = marker_text(&info);
+            segments[0].bullet_info = Some(info);
+        }
+        next.extend(segments);
+        if let Some(term) = &paragraph.terminator {
+            next.push(term.clone());
+        }
+    }
+    el.text_segments = next;
+    renumber_list_markers(el);
+    Ok(())
+}
+
+/// Smallest and largest Size (% of text) PowerPoint's Bullets and Numbering dialog takes.
+pub const LIST_SIZE_PCT: std::ops::RangeInclusive<u32> = 25..=400;
+
+/// The Bullets and Numbering dialog's Size (% of text) and Color for the list markers of paragraphs `start..=end` (all
+/// when none is named). `None` leaves that part as it is. Paragraphs with no marker are skipped.
+pub fn set_element_list_look(
+    el: &mut EditableElement,
+    size_pct: Option<u32>,
+    color: Option<&str>,
+    start: Option<u32>,
+    end: Option<u32>,
+) -> Result<(), String> {
+    if let Some(pct) = size_pct {
+        if !LIST_SIZE_PCT.contains(&pct) {
+            return Err(format!(
+                "Size is {} to {} percent of the text, not {pct}",
+                LIST_SIZE_PCT.start(),
+                LIST_SIZE_PCT.end()
+            ));
+        }
+    }
+    if (size_pct.is_none() && color.is_none()) || !has_text_properties(el) {
+        return Ok(());
+    }
+    let paragraphs = split_paragraphs(&el.text_segments);
+    let mut next = Vec::with_capacity(el.text_segments.len());
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let selected = match (start, end) {
+            (Some(s), Some(e)) => index >= s as usize && index <= e as usize,
+            _ => true,
+        };
+        let mut segments = paragraph.segments.clone();
+        if selected && segments.first().is_some_and(is_bullet_marker) {
+            if let Some(info) = segments[0].bullet_info.as_mut() {
+                if !info.none {
+                    if size_pct.is_some() {
+                        info.size_pct = size_pct;
+                    }
+                    if let Some(c) = color {
+                        info.color = Some(c.to_owned());
+                    }
+                }
+            }
+        }
+        next.extend(segments);
+        if let Some(term) = &paragraph.terminator {
+            next.push(term.clone());
+        }
+    }
+    el.text_segments = next;
     Ok(())
 }
 
@@ -713,9 +934,11 @@ pub fn set_run_style(
         let seg = &mut el.text_segments[seg_index];
         if let Some(bold) = patch.bold {
             seg.bold = bold;
+            seg.not_bold = !bold;
         }
         if let Some(italic) = patch.italic {
             seg.italic = italic;
+            seg.not_italic = !italic;
         }
         if let Some(underline) = patch.underline {
             seg.underline = underline;
@@ -806,8 +1029,10 @@ fn reconcile_body_flag(el: &mut EditableElement, bold: bool, touched: usize, wri
         if !on {
             if bold {
                 seg.bold = true;
+                seg.not_bold = false;
             } else {
                 seg.italic = true;
+                seg.not_italic = false;
             }
         }
     }
@@ -839,6 +1064,104 @@ pub fn set_paragraph_align(
         .ok_or_else(|| format!("setShapeParagraphAlign paragraph {paragraph_index} missing"))?;
     el.text_segments[seg_index].align = Some(align.to_owned());
     Ok(())
+}
+
+/// One text box setting of `a:bodyPr` (#1423).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextBodyChange {
+    /// Align Text: `t`, `ctr` or `b`.
+    Anchor(String),
+    /// Text Direction: `horz`, `vert`, `vert270` or `wordArtVert` (and the East Asian `eaVert`, `mongolianVert`,
+    /// `wordArtVertRtl`).
+    Direction(String),
+    /// Wrap text in shape.
+    Wrap(bool),
+    /// Internal margins in EMU (left, top, right, bottom); `None` keeps that side.
+    Margins([Option<i64>; 4]),
+    /// Columns (Home > Paragraph > Columns): how many (1 to 16) and the gap between them in EMU (`None` keeps it).
+    Columns(u32, Option<i64>),
+    /// AutoFit as `setShapeAutofit` names it: `none` (Do not Autofit), `normal` (Shrink text on overflow) or `shrink`
+    /// (Resize shape to fit text).
+    AutoFit(String),
+}
+
+/// The largest gap between text columns accepted, 4 inches.
+pub const MAX_COLUMN_GAP_EMU: i64 = 4 * 914_400;
+
+/// The largest internal margin accepted, 4 inches (PowerPoint caps each margin far below a slide's size).
+pub const MAX_TEXT_MARGIN_EMU: i64 = 4 * 914_400;
+
+impl TextBodyChange {
+    pub(crate) fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Anchor(a) if !matches!(a.as_str(), "t" | "ctr" | "b") => {
+                Err(format!("align text must be top, middle or bottom, not {a}"))
+            }
+            Self::Direction(v)
+                if !matches!(
+                    v.as_str(),
+                    "horz"
+                        | "vert"
+                        | "vert270"
+                        | "wordArtVert"
+                        | "eaVert"
+                        | "mongolianVert"
+                        | "wordArtVertRtl"
+                ) =>
+            {
+                Err(format!(
+                    "text direction must be horizontal, rotate-90, rotate-270 or stacked, not {v}"
+                ))
+            }
+            Self::Margins(m)
+                if m.iter()
+                    .flatten()
+                    .any(|v| !(0..=MAX_TEXT_MARGIN_EMU).contains(v)) =>
+            {
+                Err("text margins must be between 0 and 4 inches".to_owned())
+            }
+            Self::Columns(n, _) if !(1..=16).contains(n) => {
+                Err(format!("columns must be 1 to 16, not {n}"))
+            }
+            Self::Columns(_, Some(gap)) if !(0..=MAX_COLUMN_GAP_EMU).contains(gap) => {
+                Err("the space between columns must be between 0 and 4 inches".to_owned())
+            }
+            Self::AutoFit(mode) if !matches!(mode.as_str(), "none" | "normal" | "shrink") => Err(
+                format!("autofit must be none, shrink-text or resize-shape, not {mode}"),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    fn apply(&self, el: &mut EditableElement) -> Result<(), String> {
+        match self {
+            Self::Anchor(a) => el.body.anchor = Some(a.clone()),
+            Self::Direction(v) => el.body.vert = Some(v.clone()),
+            Self::Wrap(on) => el.body.wrap = Some(*on),
+            Self::Margins([l, t, r, b]) => {
+                let body = &mut el.body;
+                for (side, value) in [
+                    (&mut body.inset_left, l),
+                    (&mut body.inset_top, t),
+                    (&mut body.inset_right, r),
+                    (&mut body.inset_bottom, b),
+                ] {
+                    if let Some(v) = value {
+                        *side = Some(*v);
+                    }
+                }
+            }
+            Self::Columns(n, gap) => {
+                // One column states nothing, as PowerPoint writes it; the gap stays for the next time columns go back on.
+                el.body.columns = (*n > 1).then_some(*n);
+                if let Some(gap) = gap {
+                    el.body.column_gap = (*gap > 0).then_some(*gap);
+                }
+            }
+            Self::AutoFit(mode) => set_autofit(el, mode)?,
+        }
+        Ok(())
+    }
 }
 
 /// `autoFitModePatch`: `autoFit` is true for every mode except `none`.
@@ -1190,6 +1513,230 @@ fn paragraph_carrier(segments: &[TextSegmentSnap], para: &[usize]) -> Option<usi
     para.iter().copied().find(|&i| !segments[i].is_line_break)
 }
 
+/// Each paragraph's spacing and first-line indent (#1426) as the model holds it, one entry per paragraph.
+pub fn paragraph_spaces(segments: &[TextSegmentSnap]) -> Vec<crate::edit::shapes::ParaSpace> {
+    content_runs(segments)
+        .iter()
+        .map(|para| {
+            paragraph_carrier(segments, para)
+                .map(|i| segments[i].para_space)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// What the Paragraph dialog opens with (#1426): each setting the paragraphs agree on and author themselves; `None`
+/// where they differ or inherit (the box stays blank and the setting is left as it is). Points, except
+/// `line_multiple`, a multiple of single spacing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParagraphShown {
+    pub before_pt: Option<f64>,
+    pub after_pt: Option<f64>,
+    pub line_exact_pt: Option<f64>,
+    pub line_multiple: Option<f64>,
+    pub indent_pt: Option<f64>,
+    pub first_line_pt: Option<f64>,
+}
+
+impl ParagraphShown {
+    /// Keep only what `other` agrees on (for several selected shapes).
+    pub fn agree(self, other: Self) -> Self {
+        let same = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) if (a - b).abs() < 1e-9 => Some(a),
+            _ => None,
+        };
+        Self {
+            before_pt: same(self.before_pt, other.before_pt),
+            after_pt: same(self.after_pt, other.after_pt),
+            line_exact_pt: same(self.line_exact_pt, other.line_exact_pt),
+            line_multiple: same(self.line_multiple, other.line_multiple),
+            indent_pt: same(self.indent_pt, other.indent_pt),
+            first_line_pt: same(self.first_line_pt, other.first_line_pt),
+        }
+    }
+}
+
+/// The Paragraph dialog's starting values for `el`: paragraphs `from..=to` when `paragraphs` is given (the ones the
+/// caret or selection touches), else every paragraph. `None` when the range is not in the text.
+pub fn shared_paragraph(
+    el: &EditableElement,
+    paragraphs: Option<(u32, u32)>,
+) -> Option<ParagraphShown> {
+    let segments = &el.text_segments;
+    let runs = content_runs(segments);
+    let (lo, hi) = match paragraphs {
+        Some((from, to)) => (from as usize, to as usize),
+        None => (0, runs.len().checked_sub(1)?),
+    };
+    let carriers: Vec<Option<&TextSegmentSnap>> = runs
+        .get(lo..=hi)?
+        .iter()
+        .map(|para| paragraph_carrier(segments, para).map(|i| &segments[i]))
+        .collect();
+    let agreed = |f: &dyn Fn(&TextSegmentSnap) -> Option<f64>| {
+        let first = f(carriers.first()?.as_ref()?)?;
+        carriers
+            .iter()
+            .all(|c| c.and_then(f).is_some_and(|v| (v - first).abs() < 1e-9))
+            .then_some(first)
+    };
+    let pt = |v: i32| f64::from(v) / 100.0;
+    let emu_pt = |v: i64| v as f64 / 12_700.0;
+    Some(ParagraphShown {
+        before_pt: agreed(&|s| s.para_space.before.map(pt)),
+        after_pt: agreed(&|s| s.para_space.after.map(pt)),
+        line_exact_pt: agreed(&|s| s.para_space.line_exact.map(pt)),
+        line_multiple: agreed(&|s| {
+            s.line_spacing_pct
+                .map(|v| f64::from(v) / f64::from(LINE_SINGLE_PCT))
+        }),
+        indent_pt: agreed(&|s| s.indent_left_emu.map(emu_pt)),
+        first_line_pt: agreed(&|s| s.para_space.first_line.map(emu_pt)),
+    })
+}
+
+/// The Paragraph dialog (#1426): what to change; `None` leaves that setting as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ParagraphChange {
+    /// Spacing before and after, in points.
+    pub before_pt: Option<f64>,
+    pub after_pt: Option<f64>,
+    /// Exactly this line spacing, in points.
+    pub line_exact_pt: Option<f64>,
+    /// A multiple of single spacing (1.0 to 9.99).
+    pub line_multiple: Option<f64>,
+    /// Indentation before text (`marL`), in points.
+    pub indent_pt: Option<f64>,
+    /// First line (`indent`), in points: positive indents it, negative hangs it.
+    pub first_line_pt: Option<f64>,
+}
+
+/// Highest spacing PowerPoint's Paragraph dialog takes, in points.
+pub const MAX_PARAGRAPH_SPACING_PT: f64 = 1584.0;
+
+impl ParagraphChange {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Refuse a value PowerPoint's dialog would not take, before anything changes.
+    pub fn check(&self) -> Result<(), String> {
+        if self.is_empty() {
+            return Err("nothing to change: give spaceBefore, spaceAfter, lineExact, lineMultiple, indentBefore or firstLine".into());
+        }
+        if self.line_exact_pt.is_some() && self.line_multiple.is_some() {
+            return Err("line spacing is either exact points or a multiple, not both".into());
+        }
+        let within = |v: Option<f64>, lo: f64, hi: f64, what: &str| match v {
+            Some(v) if !(v.is_finite() && (lo..=hi).contains(&v)) => {
+                Err(format!("{what} is {lo} to {hi}, not {v}"))
+            }
+            _ => Ok(()),
+        };
+        within(
+            self.before_pt,
+            0.0,
+            MAX_PARAGRAPH_SPACING_PT,
+            "spacing before (pt)",
+        )?;
+        within(
+            self.after_pt,
+            0.0,
+            MAX_PARAGRAPH_SPACING_PT,
+            "spacing after (pt)",
+        )?;
+        within(
+            self.line_exact_pt,
+            0.0,
+            MAX_PARAGRAPH_SPACING_PT,
+            "exact line spacing (pt)",
+        )?;
+        within(self.line_multiple, 0.0, 9.99, "line spacing multiple")?;
+        within(self.indent_pt, 0.0, 4032.0, "indentation before text (pt)")?;
+        within(
+            self.first_line_pt,
+            -4032.0,
+            4032.0,
+            "first line indent (pt)",
+        )?;
+        if let (Some(indent), Some(first)) = (self.indent_pt, self.first_line_pt) {
+            if indent + first < 0.0 {
+                return Err(format!(
+                    "a hanging indent of {} pt needs at least that much indentation before text, not {indent} pt",
+                    -first
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Apply `change` to paragraphs `from..=to` (every paragraph when none is named).
+pub fn set_paragraph_settings(
+    el: &mut EditableElement,
+    change: &ParagraphChange,
+    from: Option<u32>,
+    to: Option<u32>,
+) -> Result<(), String> {
+    change.check()?;
+    if !has_text_properties(el) {
+        return Err("element has no text".into());
+    }
+    if el.text_segments.is_empty() {
+        el.text_segments.push(TextSegmentSnap::default());
+    }
+    let count = content_runs(&el.text_segments).len();
+    let (lo, hi) = match (from, to) {
+        (None, None) => (0, count - 1),
+        (Some(from), Some(to)) => (from as usize, to as usize),
+        _ => return Err("fromParagraph and toParagraph go together".into()),
+    };
+    if lo > hi || hi >= count {
+        return Err(format!(
+            "paragraphs {lo}..={hi} are outside the text's {count} paragraph(s)"
+        ));
+    }
+    let hundredths = |pt: f64| (pt * 100.0).round() as i32;
+    let emu = |pt: f64| (pt * 12_700.0).round() as i64;
+    for index in (lo..=hi).rev() {
+        let paras = content_runs(&el.text_segments);
+        let i = match paragraph_carrier(&el.text_segments, &paras[index]) {
+            Some(i) => i,
+            None => {
+                let at = paras[index]
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| paragraph_start(&el.text_segments, index));
+                el.text_segments.insert(at, TextSegmentSnap::default());
+                at
+            }
+        };
+        let seg = &mut el.text_segments[i];
+        if let Some(pt) = change.before_pt {
+            seg.para_space.before = Some(hundredths(pt));
+        }
+        if let Some(pt) = change.after_pt {
+            seg.para_space.after = Some(hundredths(pt));
+        }
+        if let Some(pt) = change.line_exact_pt {
+            seg.para_space.line_exact = Some(hundredths(pt));
+            seg.line_spacing_pct = None;
+        }
+        if let Some(m) = change.line_multiple {
+            seg.line_spacing_pct = Some((m * f64::from(LINE_SINGLE_PCT)).round() as i32);
+            seg.para_space.line_exact = None;
+        }
+        if let Some(pt) = change.indent_pt {
+            // `Some(0)` clears a direct indent (see `indent_left_emu`).
+            seg.indent_left_emu = Some(emu(pt));
+        }
+        if let Some(pt) = change.first_line_pt {
+            seg.para_space.first_line = Some(emu(pt));
+        }
+    }
+    Ok(())
+}
+
 /// Each paragraph's `a:lnSpc/a:spcPct/@val` as the model holds it, one entry per paragraph.
 pub fn paragraph_line_spacings(segments: &[TextSegmentSnap]) -> Vec<Option<i32>> {
     content_runs(segments)
@@ -1242,7 +1789,10 @@ pub fn set_paragraph_spacing(
     for index in (lo..=hi).rev() {
         let paras = content_runs(&el.text_segments);
         match paragraph_carrier(&el.text_segments, &paras[index]) {
-            Some(i) => el.text_segments[i].line_spacing_pct = Some(pct),
+            Some(i) => {
+                el.text_segments[i].line_spacing_pct = Some(pct);
+                el.text_segments[i].para_space.line_exact = None;
+            }
             None => {
                 // A paragraph with no segment to hold the value (only soft line breaks, or none): add an empty one
                 // at its start, which is right after the previous paragraph's break.
@@ -1277,6 +1827,27 @@ fn paragraph_start(segments: &[TextSegmentSnap], index: usize) -> usize {
 }
 
 impl PptxHost {
+    /// The Paragraph dialog (#1426) on paragraphs `from..=to` of each shape in `ids` (every paragraph when none is
+    /// named). Refused whole, before anything changes, when a shape is missing or has no text.
+    pub fn set_paragraph_settings(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        change: &ParagraphChange,
+        from: Option<u32>,
+        to: Option<u32>,
+    ) -> Result<(), String> {
+        change.check()?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let idx = Self::resolve_index(slide, Some(id), None)?;
+                set_paragraph_settings(&mut slide.elements[idx], change, from, to)?;
+            }
+        }
+        self.touch(slide_index)
+    }
+
     /// `setShapeLineSpacing` with a value: set it on paragraphs `from..=to`, or on all of them.
     pub fn set_line_spacing(
         &mut self,
@@ -1345,6 +1916,41 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// The Bullets / Numbering galleries (#1425) on paragraphs `start..=end` of a shape (all when none is named).
+    pub fn set_list_style(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        style: &ListStyle,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, Some(element_id), None)?;
+            set_element_list_style(&mut slide.elements[idx], style, start, end)?;
+        }
+        self.touch(slide_index)
+    }
+
+    /// The Bullets and Numbering dialog's Size and Color (see [`set_element_list_look`]).
+    pub fn set_list_look(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        size_pct: Option<u32>,
+        color: Option<&str>,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, Some(element_id), None)?;
+            set_element_list_look(&mut slide.elements[idx], size_pct, color, start, end)?;
+        }
+        self.touch(slide_index)
+    }
+
     /// Demote (`delta` 1) or promote (-1) the paragraphs `from..=to` of a shape (all of them when none is named).
     /// Returns whether any paragraph's level changed; one that is already at 0 or 8 stays.
     pub fn adjust_level(
@@ -1400,6 +2006,39 @@ impl PptxHost {
             let slide = self.slide_mut(slide_index)?;
             let idx = Self::resolve_index(slide, element_id, element_index)?;
             cycle_paragraph_spacing(&mut slide.elements[idx])?;
+        }
+        self.touch(slide_index)
+    }
+
+    /// Apply one text box setting (#1423) to every shape in `ids` on the slide: Align Text, Text Direction, Wrap text
+    /// in shape, the margins or AutoFit. Refuses before changing anything when a shape is missing or cannot hold text.
+    pub fn set_text_body(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        change: &TextBodyChange,
+    ) -> Result<(), String> {
+        change.check()?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let mut at = Vec::with_capacity(ids.len());
+            for id in ids {
+                let idx = slide
+                    .elements
+                    .iter()
+                    .position(|el| el.id == *id)
+                    .ok_or_else(|| format!("element {id} missing"))?;
+                if !slide.elements[idx].text_body {
+                    return Err(format!(
+                        "{}: shape {id} cannot hold text",
+                        crate::edit::host::TEXT_BODY_MISSING
+                    ));
+                }
+                at.push(idx);
+            }
+            for idx in at {
+                change.apply(&mut slide.elements[idx])?;
+            }
         }
         self.touch(slide_index)
     }

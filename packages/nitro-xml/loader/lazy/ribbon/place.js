@@ -60,6 +60,25 @@ export function armPlacement(el, kind, touched, now, ends) {
     // cos(90 degrees) is not exactly 0: round so a vertical line is exactly vertical.
     return { x: a.x + Math.round(len * Math.cos(angle) * 1e9) / 1e9, y: a.y + Math.round(len * Math.sin(angle) * 1e9) / 1e9 };
   };
+  /**
+   * Where a shape placed by keyboard goes: the middle of the slide, as in PowerPoint, and a step down and right of anything
+   * that already starts there, so a second one doesn't hide the first.
+   */
+  const middle = () => {
+    const s = stage();
+    const at = toSlide(0, 0);
+    const taken = [...s.querySelectorAll("[data-element-id]")].map((n) => {
+      const r = n.getBoundingClientRect();
+      return toSlide(r.left, r.top);
+    });
+    let x = (at.w - size[0]) / 2;
+    let y = (at.h - size[1]) / 2;
+    while (y + size[1] < at.h - 20 && taken.some((t) => Math.abs(t.x - x) < 8 && Math.abs(t.y - y) < 8)) {
+      x += 20;
+      y += 20;
+    }
+    return [x, y, x, y];
+  };
   const commit = async (x0, y0, x1, y1, shift) => {
     const s = stage();
     const w = s.offsetWidth;
@@ -181,7 +200,7 @@ export function armPlacement(el, kind, touched, now, ends) {
         e.preventDefault();
         e.stopPropagation();
         end();
-        void commit(80, 80, 80, 80).catch(fail);
+        void commit(...middle()).catch(fail);
         return;
       }
       // Nothing is placed yet: text and navigation keys must not reach the shapes already on the slide (PowerPoint
@@ -197,7 +216,7 @@ export function armPlacement(el, kind, touched, now, ends) {
   el._nxpTa && el._nxpTa.focus({ preventScroll: true });
   if (now) {
     end();
-    void commit(80, 80, 80, 80).catch(fail);
+    void commit(...middle()).catch(fail);
   }
   return end;
 }

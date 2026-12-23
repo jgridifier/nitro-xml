@@ -110,9 +110,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         if let Some(paragraphs) = editing.as_deref() {
             body_paint.paragraphs = Some(paragraphs);
         }
-        ctx.paint_edit_eol = ctx.is_text_edited(&el.id);
         let block = paint_text_body(ctx, id, text, body_paint);
-        ctx.paint_edit_eol = false;
         queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
         queue_text_extent_read(ctx, el, id);
     }
@@ -161,7 +159,7 @@ fn stroke_uses_css_border(align: Option<&str>) -> bool {
 const STROKE_OUTLINE_SVG_STYLE: &str =
     "position:absolute;inset:0;width:100%;height:100%;min-width:1px;min-height:1px;overflow:visible;pointer-events:none";
 
-fn paint_centered_stroke_overlay<I: StringIntern>(
+pub(super) fn paint_centered_stroke_overlay<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     parent: u32,
     el: &DumpElement,
@@ -370,7 +368,7 @@ fn build_3d_camera_transform(el: &DumpElement) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use nitro_xml_render::measure::{LayoutReadBatch, MeasureBatch, OutlineBatch};
@@ -400,6 +398,9 @@ mod tests {
             name: None,
             alt_text: None,
             alt_decorative: false,
+            hidden: false,
+            shape_link: None,
+            picture_adjust: None,
             placeholder_type: None,
             placeholder_sz: None,
             placeholder_idx: None,
@@ -446,6 +447,8 @@ mod tests {
             text_paint_paragraphs: None,
             text_paint_edit_tail: None,
             inherited_level_bullets: Vec::new(),
+            inherited_level_bullet_info: Vec::new(),
+            inherited_level_text: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,
@@ -474,6 +477,7 @@ mod tests {
             ole_name: None,
             ole_cls_id: None,
             is_media: false,
+            equation: None,
             media_rel_id: None,
             media_src: None,
             media_type: None,
@@ -500,6 +504,11 @@ mod tests {
             custom_prompt: None,
             lock_aspect: None,
         }
+    }
+
+    /// Every string painting `el` writes (attribute values, styles, markup), for tests outside this file.
+    pub(crate) fn painted_strings(el: &DumpElement) -> Vec<String> {
+        paint_shape(el).0
     }
 
     fn paint_shape(el: &DumpElement) -> Intern {

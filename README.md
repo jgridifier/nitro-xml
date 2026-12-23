@@ -2,7 +2,7 @@
 
 **A Rust → WebAssembly engine that views and edits Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files entirely in the browser.** Bytes never leave the page. Its goal is to be the fastest, most efficient, highest-quality OOXML renderer and editor available, on every format, at every file size.
 
-**Status: 0.1.0 E1 release candidate.** Browser viewing/editing is implemented; publication awaits Head of Product PASS. See [release notes](docs/releases/0.1.0.md) for supported edits, remaining UX limits and known performance losses.
+**Status:** published on npm as `nitro-xml` with React, Vue, Angular, Svelte and Node packages (0.4.0 is the latest published; 0.5.0 is next). What each version adds is in the [CHANGELOG](CHANGELOG.md) and the [release notes](docs/releases/). Current roadmap: [#1332](https://github.com/jgridifier/nitro-xml/issues/1332).
 
 - 📄 **Plan:** https://jgridifier.github.io/nitro-xml/ ([docs/PLAN.md](docs/PLAN.md))
 - 📐 **Product spec and gates:** [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) (source of every parity, perf, bundle, accessibility and editor gate)
@@ -19,13 +19,11 @@
 
 ## Publishing names
 
-Recommended registry names (checked read-only; **not registered yet**):
-
-| Registry | Name |
-|----------|------|
-| npm | `nitro-xml` + `@nitro-xml/react` |
-| crates.io | `nitro-xml` (+ `nitro-xml-*` internals) |
-| PyPI | `nitro-xml` (`import nitro_xml`) |
+| Registry | Name | Published |
+|----------|------|-----------|
+| npm | `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/vue`, `@nitro-xml/angular`, `@nitro-xml/svelte`, `@nitro-xml/node` | yes |
+| crates.io | `nitro-xml` (+ `nitro-xml-*` internals) | not yet |
+| PyPI | `nitro-xml` (`import nitro_xml`) | not yet |
 
 Viewer modes (`mode` attribute on `<nitro-docx|xlsx|pptx>`):
 
@@ -39,11 +37,12 @@ Full availability matrix, fallbacks and Jared’s one-time account steps:
 [docs/PUBLISHING_NAMES.md](docs/PUBLISHING_NAMES.md). Re-check with
 `bash scripts/ci/check_publish_names.sh` before the first publish.
 
-## Install from npm (local / upcoming publish)
+## Install from npm
 
 ```bash
 npm install nitro-xml
 npm install @nitro-xml/react react react-dom   # optional React host
+# or @nitro-xml/vue, @nitro-xml/angular, @nitro-xml/svelte; @nitro-xml/node for headless use
 ```
 
 - Package docs: [`packages/nitro-xml/README.md`](packages/nitro-xml/README.md),
@@ -68,8 +67,8 @@ one `<script type="module">` — no bundler or build step required:
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.5.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.5.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -139,11 +138,13 @@ export default defineConfig({ worker: { format: "es" } });
 ```
 
 
-`onChange` reports saved bytes, not each keystroke. Mount a new editor for a new document and disable save while it loads. See [release limits and known losses](docs/releases/0.1.0.md).
+`onChange` reports saved bytes, not each keystroke. Mount a new editor for a new document and disable save while it loads. Known limits per release are in the [release notes](docs/releases/).
+
+Building an app on nitro-xml (or asking an agent to)? Follow [docs/fast-loading.md](docs/fast-loading.md) so documents open instantly: when to start the engine, which events to wait for, server headers and prefetching.
 
 ## Rust crates (crates.io)
 
-Workspace crates under `rs/crates/` are versioned together (`0.1.0`) for future [crates.io](https://crates.io) publication. Before publishing, run the packaging dry-run (dependency order, `cargo package` verify plus `cargo publish -n`):
+Workspace crates under `rs/crates/` are versioned together with the npm packages (see `VERSION`) for future [crates.io](https://crates.io) publication. Before publishing, run the packaging dry-run (dependency order, `cargo package` verify plus `cargo publish -n`):
 
 ```bash
 bash scripts/ci/crates_package_dry_run.sh
@@ -171,13 +172,12 @@ PyPI setup: [docs/RELEASING.md](docs/RELEASING.md).
 - Running macros (never). `vbaProject.bin` and other unknown parts are preserved byte for byte on save.
 - Teams and MCP integrations.
 - A TypeScript runtime fallback. If WASM cannot run (old browser, CSP blocks wasm, init failure), the component shows an "unsupported browser" message.
-- Framework bindings beyond React, the web component and the headless API (for now).
-- Real-time collaboration and PDF/image export (open questions, default out).
+- Framework bindings beyond React, Vue, Angular, Svelte, the web component and the headless Node API (for now).
+- Real-time co-editing (several people typing into one live document, presence and live cursors) and image export. Co-editing through shared storage (three-way merge on save, [docs/co-editing.md](docs/co-editing.md)) and print-accurate PDF export are in.
 
 ## Milestones
 
-- **Milestone 1, viewer:** Stage 0 (scaffolding; the **P0** real-file corpus sourcing issues #32, #95 and #96 are claimable first), Stage 1 (perf harness, TS baseline, scoreboard), Stage 2 (shared OPC, streaming zip and XML, boundary), **R0 (renderer port record, signed off by Head Of Product:** an inventory of upstream painters per format (canvas vs DOM, what each draws, its Rust module), the Rust module mapping, the worker vs main-thread split and the loader size budget; no renderer issue is claimable before R0 closes), then the Excel (3), Word (4) and PowerPoint (5) viewers, the Rust viewer shell (6) and hardening (7, the M1 gate).
-- **Milestone 2, editor (later phase):** E0 (editor harnesses, TS editor baseline, Rust editor chrome), **E-text** (the Rust text-editing surface: single-line before E1, rich text before E3; IME, bidi, spellcheck, accessibility and crash recovery each with their own gate), E1 (xlsx edits and lossless save), E2 (Rust formula engine), E3 (docx), E4 (pptx), E5 (write-path hardening). Editor issues are labelled `blocked-m2` until the M1 gate passes and Jared confirms the budget.
+- **Milestone 1, viewer** and **Milestone 2, editor** are done for all three formats (0.1.0 to 0.4.0). The current plan is the roadmap in [#1332](https://github.com/jgridifier/nitro-xml/issues/1332): 0.5.0 Trustworthy main, 0.6.0 Office parity, 0.7.0 Large files.
 - **Post-port redesign (Jared), backlog:** DOM-vs-canvas comparison, in-wasm text shaping, metric-compatible open fonts (#92 to #94). Labelled `blocked-redesign`; not claimable until Jared opens it.
 
 ## Decisions (defaults, open to change)

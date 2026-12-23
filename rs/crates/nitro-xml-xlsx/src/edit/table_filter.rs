@@ -117,8 +117,118 @@ pub fn apply_table_filter(
     table.part_edited = true;
     host.dirty_sheets.insert(sheet_idx);
     // SUBTOTAL and the status bar's counts follow the hidden rows.
-    host.all_formulas_stale = true;
+    host.mark_filter_readers_stale(sheet_idx);
     Ok(())
+}
+
+/// The same in a page that only shows the file: `sheets` are its own copies, and nothing is marked as changed.
+pub fn filter_view(
+    workbook: &WorkbookSlice,
+    sheets: &mut [Option<ActiveWorksheet>],
+    sheet_idx: usize,
+    table_id: u32,
+    col_id: u32,
+    criteria: ColumnCriteria,
+) -> Result<(), String> {
+    let gone = || "This table is no longer in the workbook.".to_owned();
+    let plan = {
+        let sheet = sheets.get(sheet_idx).and_then(Option::as_ref);
+        let sheet = sheet.ok_or_else(gone)?;
+        let af = super::slicers::rows_of(live_table(sheet, table_id)?).ok_or_else(gone)?;
+        let all = Some(AllSheetsRef::Sparse(sheets));
+        plan_column_filter_on(&af, workbook, sheet, sheet_idx, all, col_id, criteria)?
+    };
+    let sheet = sheets
+        .get_mut(sheet_idx)
+        .and_then(Option::as_mut)
+        .ok_or_else(gone)?;
+    let filter_columns = plan.auto_filter.filter_columns.clone();
+    commit_hidden_rows(sheet, plan);
+    if let Some(table) = sheet.tables.iter_mut().find(|t| t.id == table_id) {
+        table.filter_columns = filter_columns;
+    }
+    Ok(())
+}
+
+/// "Filter by Selected Cell's Value" in a table: its own filter, with the buttons switched on when they were off.
+pub(super) fn filter_by_cell(
+    host: &mut XlsxHost,
+    sheet_idx: u32,
+    at: usize,
+    buttons: bool,
+    (row, col): (u32, u32),
+) -> Result<(), EditError> {
+    let (id, col_id, criteria) = {
+        let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
+        let table = &sheet.tables[at];
+        if !(table.first_data_row()..=table.last_data_row()).contains(&row) {
+            return Err(refuse(
+                "filter_refused",
+                "Select a cell in the data below the header row to filter by its value.",
+            ));
+        }
+        (
+            table.id,
+            col - table.range.start.col,
+            super::filter::cell_criteria(host, sheet, sheet_idx, row, col),
+        )
+    };
+    if !buttons {
+        super::table_design::set_filter_button(host, sheet_idx, at, true)?;
+    }
+    apply_table_filter(host, sheet_idx, id, col_id, criteria)
+}
+
+/// Clear every column's criteria of a table; its buttons stay.
+pub(super) fn clear(host: &mut XlsxHost, sheet_idx: u32, at: usize) -> Result<(), EditError> {
+    let sheet = host.sheet_mut(sheet_idx).map_err(sheet_err)?;
+    let table = &mut sheet.tables[at];
+    if std::mem::take(&mut table.filter_columns).is_empty() {
+        return Ok(());
+    }
+    table.part_edited = true;
+    for row in table.first_data_row()..=table.last_data_row() {
+        super::filter::set_row_hidden(sheet, row, false);
+    }
+    host.dirty_sheets.insert(sheet_idx);
+    host.mark_filter_readers_stale(sheet_idx);
+    Ok(())
+}
+
+/// Reapply a table's filter to what its cells hold now, then repeat its sort.
+pub(super) fn reapply(host: &mut XlsxHost, sheet_idx: u32, at: usize) -> Result<(), EditError> {
+    let (plan, id, start, sort) = {
+        let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
+        let table = &sheet.tables[at];
+        let af = table.filter_model().ok_or_else(|| {
+            refuse(
+                "filter_refused",
+                &format!("{} has no filter buttons.", table.display_name),
+            )
+        })?;
+        let plan = super::filter::plan_reapply_on(
+            &af,
+            &host.workbook,
+            sheet,
+            sheet_idx as usize,
+            Some(AllSheetsRef::Dense(&host.sheets)),
+        );
+        let sort = table
+            .sort_state
+            .as_ref()
+            .and_then(|s| s.conditions.first())
+            .map(|c| (c.range.start.col, !c.descending));
+        (plan, table.id, table.range.start.col, sort)
+    };
+    commit_hidden_rows(host.sheet_mut(sheet_idx).map_err(sheet_err)?, plan);
+    host.dirty_sheets.insert(sheet_idx);
+    host.mark_filter_readers_stale(sheet_idx);
+    match sort {
+        Some((col, ascending)) if col >= start => {
+            sort_table(host, sheet_idx, id, col - start, ascending)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Sort a table by one of its columns. Only the table's data rows move (never the totals row, never a

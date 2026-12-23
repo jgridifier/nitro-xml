@@ -20,6 +20,9 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+- | cells.delete | Delete cells |
 | xlsx | Mod+Shift++, Mod++, Mod+Shift+= | cells.insert | Insert cells |
 | xlsx | Mod+Shift+L | data.filter | Filter |
+| xlsx | Mod+E | data.flash-fill | Flash Fill |
+| xlsx | Alt+Shift+ArrowRight | data.group | Group rows or columns |
+| xlsx | Alt+Shift+ArrowLeft | data.ungroup | Ungroup rows or columns |
 | xlsx | Mod+; | edit.insert-date | Insert the current date |
 | xlsx | Mod+Shift+:, Mod+Shift+; | edit.insert-time | Insert the current time |
 | docx, pptx | Mod+Y, Mod+Shift+Z | edit.redo | Redo |
@@ -45,11 +48,11 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+(, Mod+Shift+code:Digit9 | format.unhide-rows | Unhide the hidden rows in the selection |
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
 | xlsx | Alt+Shift+F10 | formulas.error-menu | Error Checking Menu |
+| xlsx | Mod+] | formulas.go-to-dependents | Go To Dependents |
+| xlsx | Mod+[ | formulas.go-to-precedents | Go To Precedents |
 | xlsx | Shift+F3 | formulas.insert-function | Insert Function |
 | xlsx | Mod+F3 | formulas.name-manager | Name Manager |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |
-| xlsx | Mod+] | formulas.trace-dependents | Trace Dependents |
-| xlsx | Mod+[ | formulas.trace-precedents | Trace Precedents |
 | docx | Mod+E | home.align-center | Center |
 | pptx | Mod+E | home.align-center | Center |
 | docx | Mod+J | home.align-justify | Justify |
@@ -103,7 +106,9 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+K | insert.link | Insert link |
 | pptx | Mod+M | insert.slide | New Slide |
 | xlsx | Mod+T, Mod+L | insert.table | Create a table |
+| pptx | Mod+Alt+M | review.comment-new | New Comment |
 | docx | Mod+Alt+M | review.new-comment | New comment |
+| xlsx | Mod+Shift+F2 | review.new-comment | New comment |
 | xlsx | Shift+F2 | review.new-note | New note |
 | xlsx | Mod+PageDown | sheet.next | Next sheet |
 | xlsx | Mod+PageUp | sheet.previous | Previous sheet |

@@ -6,6 +6,8 @@
 
 mod ast;
 mod calc;
+pub mod evaluate;
+pub mod goal_seek;
 mod graph;
 mod grid;
 pub(crate) use graph::function_names;
@@ -22,14 +24,14 @@ pub use ast::{
 };
 pub(crate) use calc::{formula_reads_clock, lone_formula_value};
 pub use calc::{
-    load_calc_engine, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
-    CellPos, CIRCULAR_REFERENCE_WARNING,
+    load_calc_engine, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalcTableSeed,
+    CalculatedCell, CellPos, LineShift, CIRCULAR_REFERENCE_WARNING,
 };
 pub use lexer::{join_tokens, number_literal, tokenize, Token, TokenKind, TokenValue};
 pub use parser::{parse_formula, parse_tokens, MAX_FUNCTION_NESTING};
 pub use refs::{
-    format_ref_spec, parse_structured, prefix_text, reference_spans, referenced_ranges,
-    rewrite_ref, same_spec, ReferenceSpan, ReferencedRange,
+    format_ref_spec, parse_structured, prefix_text, push_rewritten_ref, reference_spans,
+    referenced_ranges, rewrite_ref, same_spec, ReferenceSpan, ReferencedRange,
 };
 
 use serde_json::{Map, Value};

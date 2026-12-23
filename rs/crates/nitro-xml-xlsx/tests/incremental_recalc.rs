@@ -135,9 +135,12 @@ fn without_rand(values: Value) -> Vec<Value> {
             let formula = cell["f"].as_str().unwrap_or("");
             // A range written into the free columns may cover the RAND cell, which a fresh engine
             // draws differently.
-            let free_range =
-                cell["col"].as_u64().unwrap_or(0) >= u64::from(C0 + 7) && formula.contains("SUM(");
-            !formula.contains("RAND(") && !free_range
+            let free = cell["col"].as_u64().unwrap_or(0) >= u64::from(C0 + 7);
+            let free_range = free && formula.contains("SUM(");
+            // So may a reference to the RAND cell itself (S1, row 3, column C0 + 6).
+            let rand_ref = format!("S1!{}", addr(C0 + 6, 2));
+            let free_rand = free && formula.contains(&rand_ref);
+            !formula.contains("RAND(") && !free_range && !free_rand
         })
         .cloned()
         .collect()
@@ -163,7 +166,7 @@ fn random_edit(s: &mut EditorSession, rng: &mut Lcg) -> bool {
         let name = if sheet == 0 { "S1" } else { "S2" };
         (name, addr(C0 + col, rng.next(ROWS)))
     };
-    match rng.next(9) {
+    match rng.next(10) {
         // A number, text, or nothing into an input cell.
         0..=2 => {
             let text = match rng.next(6) {
@@ -200,6 +203,32 @@ fn random_edit(s: &mut EditorSession, rng: &mut Lcg) -> bool {
             set(s, sheet, row, free, &text);
         }
         7 => set(s, sheet, row, free, ""),
+        // A pasted block over input and formula columns: numbers, blanks and references.
+        8 => {
+            let (h, w) = (1 + rng.next(3), 1 + rng.next(3));
+            // Clear of the RAND cell's column.
+            let col = C0 + rng.next(3);
+            let rows: Vec<Vec<String>> = (0..h)
+                .map(|_| {
+                    (0..w)
+                        .map(|_| match rng.next(4) {
+                            0 => String::new(),
+                            // The input column only: a reference to the RAND cell differs in a fresh engine.
+                            1 => {
+                                let name = if rng.next(2) == 0 { "S1" } else { "S2" };
+                                format!("={name}!{}+1", addr(C0, rng.next(ROWS)))
+                            }
+                            _ => format!("{}", rng.next(1000)),
+                        })
+                        .collect()
+                })
+                .collect();
+            s.apply_raw(
+                "setCellBlock",
+                json!({ "sheet": sheet, "row": row.min(ROWS - h), "col": col, "rows": rows }),
+            )
+            .expect("setCellBlock");
+        }
         _ => {
             let id = if rng.next(2) == 0 {
                 "edit.undo"

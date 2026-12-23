@@ -27,6 +27,7 @@ const PX = 9525; // EMU per slide px
 const IN = 914400; // EMU per inch
 const BTN = (cmd) => `.ox .rbn [data-testid="ribbon-command-${cmd}"]`;
 const TAB = '.ox [role=tab][data-t="Shape Format"]';
+const PICTURE_TAB = '.ox [role=tab][data-t="Picture Format"]';
 
 const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 const server = await startServer();
@@ -128,9 +129,9 @@ async function selectBodies(page, which) {
 		await waitSelected(page, which.length);
 	}
 }
-async function openFormatTab(page) {
-	await waitUi(page, 'the Shape Format tab offered', (s) => !!document.querySelector(s), TAB);
-	await page.locator(TAB).click();
+async function openFormatTab(page, tab = TAB) {
+	await waitUi(page, 'the format tab offered', (s) => !!document.querySelector(s), tab);
+	await page.locator(tab).click();
 	await waitUi(page, 'the Height box enabled', (s) => { const i = document.querySelector(s); return !!i && !i.disabled; }, BTN('format.height'));
 }
 
@@ -400,7 +401,8 @@ const cases = [
 			let xml = await waitSaved(page, 'the picture inserted', (x) => x.includes('<p:pic>'));
 			await waitSelected(page, 1);
 			check(/<a:picLocks[^>]*noChangeAspect="1"/.test(picOf(xml)), 'an inserted picture is not saved locked');
-			await openFormatTab(page);
+			await openFormatTab(page, PICTURE_TAB);
+			check((await page.locator(TAB).count()) === 0, 'Shape Format is offered for a picture alone');
 			await waitUi(page, 'Lock Aspect Ratio pressed for a picture', (s) => document.querySelector(s)?.getAttribute('aria-pressed') === 'true', BTN('format.lock-aspect'));
 			const f0 = frameIn(picOf(xml));
 			const drag = async (shift, dx, dy) => {

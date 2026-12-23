@@ -131,6 +131,7 @@ mod tests {
             auto_filter: None,
             pivot_tables: Vec::new(),
             tables: Vec::new(),
+            data_tables: Vec::new(),
             dimension: None,
             ignored_errors: Vec::new(),
             page_layout: Default::default(),
@@ -144,6 +145,8 @@ mod tests {
             headers: None,
             last_row: 10,
             last_col: 10,
+            used_row: 10,
+            used_col: 10,
             cols,
             rows,
         };

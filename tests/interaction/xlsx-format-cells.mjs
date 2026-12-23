@@ -711,7 +711,8 @@ export async function runXlsxFormatCellsChecks(browserNames) {
 			const browser = await pw[name].launch();
 			try {
 				for (const c of [...CHECKS, ...MERGE_CHECKS, ...BORDER_CHECKS].filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
-					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+					// 1280 x 800 and the grid's scrollbars: Q25 shows half of its row at the bottom edge.
+					const context = await browser.newContext({ viewport: { width: 1294, height: 814 } });
 					const page = await context.newPage();
 					let msg;
 					try {

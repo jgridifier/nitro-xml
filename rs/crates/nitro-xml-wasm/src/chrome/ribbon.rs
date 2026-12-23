@@ -603,7 +603,7 @@ fn layout_small(chrome: &EditorChrome, run: &[&Control], out: &mut String) {
 }
 
 fn render_group(chrome: &EditorChrome, group: &Group, out: &mut String) {
-    out.push_str("<div class=\"ribbon-group\" data-label=\"");
+    out.push_str("<div class=\"ribbon-group\" part=\"ribbon-group\" data-label=\"");
     out.push_str(&esc(group.label));
     out.push_str("\" data-caption=\"");
     out.push_str(&esc(group.label));
@@ -919,9 +919,14 @@ fn render_menu_entry(chrome: &EditorChrome, entry: &MenuEntry, out: &mut String)
         MenuEntry::Cmd(id) => {
             let label = chrome.commands.label(id).unwrap_or(id);
             out.push_str(&format!(
-                "<button type=\"button\" data-a=\"cmd\" data-g=\"{}\" aria-label=\"{}\">{}</button>",
+                "<button type=\"button\" data-a=\"cmd\" data-g=\"{}\" aria-label=\"{}\"{}>{}</button>",
                 esc(id),
                 esc(label),
+                match (*id == LOCK_CELL, chrome.is_checked(id)) {
+                    (false, _) => "",
+                    (true, true) => " aria-pressed=\"true\"",
+                    (true, false) => " aria-pressed=\"false\"",
+                },
                 esc(label),
             ));
         }
@@ -939,13 +944,16 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
     }
     let tab = esc(chrome.active_tab());
     format!(
-        r##"<div class="xve-ribbon rb" role="toolbar" aria-label="Ribbon" style="{vars}"><style>.xve-ribbon{{{vars}}}{skin}.rb-menu-stub{{display:none!important}}</style><div role="tablist" aria-label="Ribbon tabs"><button type="button" role="tab" aria-selected="true" aria-label="Home" data-tab="{tab}">Home</button></div><div class="ribbon-panel" id="xve-panel-{tab}" data-tab="{tab}" data-ribbon-tab="{tab}" data-label="Home">{groups}</div></div>"##,
+        r##"<div class="xve-ribbon rb" part="ribbon" role="toolbar" aria-label="Ribbon" style="{vars}"><style>.xve-ribbon{{{vars}}}{skin}.rb-menu-stub{{display:none!important}}</style><div role="tablist" part="ribbon-tabs" aria-label="Ribbon tabs"><button type="button" role="tab" aria-selected="true" aria-label="Home" data-tab="{tab}">Home</button></div><div class="ribbon-panel" part="ribbon-panel" id="xve-panel-{tab}" data-tab="{tab}" data-ribbon-tab="{tab}" data-label="Home">{groups}</div></div>"##,
         vars = RIBBON_VARS,
         skin = RIBBON_SKIN,
         tab = tab,
         groups = groups,
     )
 }
+
+/// The one menu entry that is on or off (Home > Format): checked while the active cell is locked.
+const LOCK_CELL: &str = "format.lock-cell";
 
 /// Command-state flags for [`ribbon_state_html`].
 const ST_ENABLED: u8 = 1;
@@ -1008,7 +1016,8 @@ fn collect_state(chrome: &EditorChrome, c: &Control, out: &mut Vec<(&'static str
     ) {
         for entry in c.menu {
             if let MenuEntry::Cmd(id) = entry {
-                push_state(id, ST_ENABLED, out);
+                let pressed = if *id == LOCK_CELL { toggle(id) } else { 0 };
+                push_state(id, ST_ENABLED | pressed, out);
             }
         }
     }

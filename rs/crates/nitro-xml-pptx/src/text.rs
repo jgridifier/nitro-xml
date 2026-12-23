@@ -378,6 +378,72 @@ pub(crate) fn inherited_level_bullet_kinds(
         .collect()
 }
 
+/// The size, font and alignment a paragraph that names none gets at each list level 0..=8, for the ribbon's boxes and
+/// the font size steps. A level no style describes takes DrawingML's defaults: 18 pt, the theme's body font, left.
+pub(crate) fn inherited_level_text(
+    effective_level_styles: Option<&LevelStylesMap>,
+) -> Vec<crate::edit::shapes::LevelText> {
+    const DEFAULT_PX: f64 = 18.0 * 96.0 / 72.0;
+    (0..9)
+        .map(|level| {
+            let style = effective_level_styles
+                .and_then(|map| crate::level_style::level_style_for(map, level));
+            crate::edit::shapes::LevelText {
+                font_size_px: style.and_then(|s| s.font_size_px).unwrap_or(DEFAULT_PX),
+                typeface: style
+                    .and_then(|s| s.default_latin_typeface.clone())
+                    .unwrap_or_else(|| "+mn-lt".to_owned()),
+                align: style
+                    .and_then(|s| s.paragraph_align)
+                    .map_or("left", |a| a.as_css()),
+                bold: style.and_then(|s| s.font_bold).unwrap_or(false),
+                italic: style.and_then(|s| s.font_italic).unwrap_or(false),
+            }
+        })
+        .collect()
+}
+
+/// The full marker (as [`inherited_level_bullet_kinds`] resolves it) a paragraph with no bullet of its own gets at each
+/// list level 0..=8, so the edit host can rebuild a shape's `text` summary the way [`extract_element_text`] spells it.
+pub(crate) fn inherited_level_bullet_info(
+    tx_body: Option<&Element>,
+    inherited_tx_body: Option<&Element>,
+    is_body_placeholder: bool,
+    effective_level_styles: Option<&LevelStylesMap>,
+    presentation_level_styles: Option<&LevelStylesMap>,
+) -> Vec<crate::edit::shapes::LevelBullet> {
+    (0..9)
+        .map(|level| {
+            let xml = format!(
+                r#"<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:pPr lvl="{level}"/></a:p>"#
+            );
+            let resolved = nitro_xml_opc::xml::parse_xml_str(&xml).ok().and_then(|doc| {
+                resolve_paragraph_bullet_info(
+                    &doc.root,
+                    tx_body,
+                    inherited_tx_body,
+                    is_body_placeholder,
+                    effective_level_styles,
+                    presentation_level_styles,
+                )
+            });
+            match resolved {
+                Some(b) => crate::edit::shapes::LevelBullet {
+                    none: b.none,
+                    char: b.char,
+                    auto_num_type: b.auto_num_type,
+                    auto_num_start_at: b.auto_num_start_at,
+                    picture: b.picture,
+                },
+                None => crate::edit::shapes::LevelBullet {
+                    none: true,
+                    ..Default::default()
+                },
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn resolve_paragraph_bullet_info(
     paragraph: &Element,
     tx_body: Option<&Element>,

@@ -71,6 +71,8 @@ pub struct ChartViewModel {
     pub legend_overlay: bool,
     /// `c:catAx/c:lblOffset` as a percent (100 = default); used for P9 plot-area bottom band.
     pub category_label_offset: f64,
+    /// Drawn in place of the ported plot area when the host asks for it and the chart needs it.
+    pub live: Option<super::live::LivePlot>,
 }
 
 fn supported_type(t: ChartSummaryType) -> bool {
@@ -281,6 +283,7 @@ pub fn chart_summary_view(
         title_text: None,
         legend_overlay: false,
         category_label_offset: 100.0,
+        live: None,
     };
     if type_ == ChartSummaryType::Scatter {
         for (i, s) in model.series.iter_mut().enumerate() {

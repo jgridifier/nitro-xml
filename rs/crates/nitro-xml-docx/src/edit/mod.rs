@@ -7,6 +7,7 @@
 pub mod comment_ops;
 pub mod comments;
 pub mod drawing;
+pub mod equation;
 pub mod format;
 pub mod header_footer;
 pub mod host;
@@ -47,6 +48,7 @@ pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     revisions::register_revision_commands(registry);
     comments::register_comment_commands(registry);
     comment_ops::register_comment_op_commands(registry);
+    equation::register_equation_commands(registry);
 }
 
 /// Replay a docx edit script; returns report + differential model snapshot.
@@ -459,6 +461,42 @@ mod tests {
             assert_eq!(
                 ts_ok, ts_attempts,
                 "docx TS undo-parity {ts_ok}/{ts_attempts} (revision save may skip TS)"
+            );
+        }
+    }
+
+    #[test]
+    fn catches_track_revisions_script_not_saving_or_undoing_the_setting() {
+        // Catches: setTrackRevisions replaying as a no-op (both edit-parity sides would still match), or undo flipping Word's Track Changes setting back (#1073).
+        for (id, on) in [
+            ("docx-track-revisions-on", true),
+            ("docx-track-revisions-off", false),
+        ] {
+            let script_json = fs::read_to_string(edits_docx().join(format!("{id}.json"))).unwrap();
+            let script: Value = serde_json::from_str(&script_json).unwrap();
+            let bytes = fs::read(fixture_path(script["fixture"].as_str().unwrap())).unwrap();
+            assert_eq!(
+                DocxHost::open(&bytes).unwrap().base_track_revisions,
+                !on,
+                "{id}: fixture must start with the other setting"
+            );
+            let (report, mut session) = replay_docx_session(&bytes, &script_json).unwrap();
+            assert_eq!(report.status, "ok", "{id}");
+            let saved = crate::save_docx(&session.host, &bytes).unwrap();
+            assert_eq!(
+                DocxHost::open(&saved).unwrap().base_track_revisions,
+                on,
+                "{id}: saved setting"
+            );
+            // Like Word, the toggle is not an undo step: undoing everything keeps it.
+            while session.can_undo() {
+                session.undo().unwrap();
+            }
+            let undone = crate::save_docx(&session.host, &bytes).unwrap();
+            assert_eq!(
+                DocxHost::open(&undone).unwrap().base_track_revisions,
+                on,
+                "{id}: after undo"
             );
         }
     }

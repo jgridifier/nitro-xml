@@ -65,9 +65,47 @@ pub struct DocxHost {
     pub(crate) local_edit: Option<usize>,
     /// What the last undo snapshot matched.
     pub(crate) snapshots: super::snapshot::SnapshotCell,
+    /// Per open-time block, whether the writer can rewrite it (see `write::paragraph_rewritable`),
+    /// worked out once per source document instead of on every tracked keystroke.
+    pub(crate) rewritable: RewritableCache,
 }
 
 /// A paragraph inside a table cell: table block index, row, cell, paragraph in the cell.
+/// The flags `write::paragraph_rewritable` reads, with the source document they came from (the
+/// `Arc` is never edited in place, only replaced).
+#[derive(Debug, Default)]
+pub(crate) struct RewritableCache(std::sync::Mutex<Option<RewritableFlags>>);
+
+/// A source document and its per-block flags.
+type RewritableFlags = (Arc<str>, Arc<Vec<bool>>);
+
+impl Clone for RewritableCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl RewritableCache {
+    pub(crate) fn get_or_build(
+        &self,
+        source: &Arc<str>,
+        build: impl FnOnce() -> Vec<bool>,
+    ) -> Arc<Vec<bool>> {
+        let mut slot = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((from, flags)) = slot.as_ref() {
+            if Arc::ptr_eq(from, source) {
+                return Arc::clone(flags);
+            }
+        }
+        let flags = Arc::new(build());
+        *slot = Some((Arc::clone(source), Arc::clone(&flags)));
+        flags
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellPath {
     pub block: usize,
@@ -169,6 +207,7 @@ impl DocxHost {
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
+            rewritable: RewritableCache::default(),
         }
     }
 
@@ -227,6 +266,7 @@ impl DocxHost {
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
+            rewritable: RewritableCache::default(),
         }
     }
 
@@ -262,6 +302,7 @@ impl DocxHost {
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
+            rewritable: RewritableCache::default(),
         }
     }
 
@@ -366,6 +407,70 @@ impl DocxHost {
             }
         }
         None
+    }
+
+    /// What changed since the document was opened, addressed by stable `paraId` (#698); see
+    /// [`crate::edit_list`].
+    pub fn edit_list(&self) -> Vec<Value> {
+        if !self.base_blocks_ready {
+            return Vec::new();
+        }
+        crate::edit_list::edit_list(&self.base_blocks, &self.blocks)
+    }
+
+    /// `blockIndex` (see [`Self::cell_path`]) of the body paragraph whose stable `paraId` (#698)
+    /// is `para_id`, compared case-insensitively.
+    pub fn paragraph_index_by_para_id(&self, para_id: &str) -> Option<usize> {
+        let same = |p: &Value| {
+            p.get("paraId")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.eq_ignore_ascii_case(para_id))
+        };
+        if let Some(i) = self
+            .blocks
+            .iter()
+            .position(|b| b.get("type").and_then(Value::as_str) == Some("paragraph") && same(b))
+        {
+            return Some(i);
+        }
+        let mut n = self.blocks.len();
+        for b in &self.blocks {
+            for (row, col, count) in table_cells(b) {
+                let paras = b["rows"][row][col]["paragraphs"].as_array();
+                if let Some(k) = paras.into_iter().flatten().position(same) {
+                    return Some(n + k);
+                }
+                n += count;
+            }
+        }
+        None
+    }
+
+    /// An edit's arguments with `paraId` turned into the `blockIndex` commands take, so a caller
+    /// can address a paragraph by the id that survives saves and other people's edits. Arguments
+    /// that already give `blockIndex`, or no `paraId`, pass through unchanged.
+    pub fn resolve_para_id_arg<'a>(
+        &self,
+        args: &'a Value,
+    ) -> Result<std::borrow::Cow<'a, Value>, EditError> {
+        let Some(id) = args.get("paraId") else {
+            return Ok(std::borrow::Cow::Borrowed(args));
+        };
+        if args.get("blockIndex").is_some() {
+            return Ok(std::borrow::Cow::Borrowed(args));
+        }
+        let id = id.as_str().ok_or_else(|| {
+            EditError::refused("bad_argument", "paraId must be an 8-digit hex string")
+        })?;
+        let index = self.paragraph_index_by_para_id(id).ok_or_else(|| {
+            EditError::refused(
+                "unknown_para_id",
+                format!("no paragraph has paraId {id}; read the ids with getContent()"),
+            )
+        })?;
+        let mut out = args.clone();
+        out["blockIndex"] = serde_json::json!(index);
+        Ok(std::borrow::Cow::Owned(out))
     }
 
     /// The cell paragraph with this id, if any table holds one.
@@ -517,6 +622,19 @@ impl EditHost for DocxHost {
 
     fn as_any_ref(&self) -> &dyn Any {
         self
+    }
+
+    /// New paragraphs (a split, an insert, a paste) get their stable `paraId` here, and a copied
+    /// one is replaced, so ids stay unique without every edit having to remember (#698).
+    fn settle(&mut self) {
+        if !crate::para_ids::needs_para_ids(&self.blocks) {
+            return;
+        }
+        let owners = crate::para_ids::para_id_owners(&self.base_blocks);
+        if crate::para_ids::ensure_para_ids_owned(&mut self.blocks, Some(&owners)) {
+            // The change may reach past the block a local-edit snapshot would record.
+            self.local_edit = None;
+        }
     }
 }
 

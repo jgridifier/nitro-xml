@@ -145,6 +145,18 @@ fn chart_summary_series(
     out
 }
 
+/// The series of one plot group, each read for the group's own chart type.
+pub(super) fn group_series(
+    group: &nitro_xml_opc::chart::ChartPlotGroup,
+) -> Vec<ChartSummarySeries> {
+    let kind = group_type(group.kind);
+    group
+        .series
+        .iter()
+        .map(|s| chart_summary_series(s, kind))
+        .collect()
+}
+
 pub fn chart_summary_from_space(chart_space: &ChartSpace) -> ChartSummary {
     let group = chart_space.plot_area.groups.first();
     let mut chart_type = group

@@ -9,12 +9,13 @@ use nitro_xml_opc::xml::ns;
 
 use crate::cf::author::{max_priority, rewrite_blocks, CfOp};
 use crate::edit::shift::{
-    rewrite_carried_formulas, rewrite_carried_sqrefs, BandedShift, FormulaShift,
+    rewrite_carried_formulas, rewrite_carried_sqrefs, Axis, BandedShift, FormulaShift,
 };
 use crate::model::ActiveWorksheet;
 
 use super::cross_markup::SheetMarkup;
 use super::fragments::direct_child_xml;
+use super::page_breaks::shift_breaks;
 use super::shared_strings::SharedStringTable;
 use super::sheet_data::sheet_data_xml;
 use super::sheet_props::{
@@ -22,6 +23,7 @@ use super::sheet_props::{
     sheet_views_xml,
 };
 use super::xml_out::XML_HEADER;
+use crate::edit::sparkline_ops::{with_sparklines, without_ext, without_sparklines};
 
 const NS_XR2: &str = "http://schemas.microsoft.com/office/spreadsheetml/2015/revision2";
 const NS_XR3: &str = "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3";
@@ -103,6 +105,10 @@ pub struct SheetWriteExtra<'a> {
     pub renames: &'a [(String, String)],
     /// Conditional formats and hyperlinks after the cut-pastes to another sheet: they replace the carried ones.
     pub moved_markup: Option<&'a SheetMarkup>,
+    /// Sparklines changed this session: they replace the ones in the carried `<extLst>`. `None` keeps those.
+    pub sparklines: Option<&'a [crate::model::SparklineGroup]>,
+    /// The extensions that list the sheet's slicer parts, when its slicers changed: they replace the carried ones.
+    pub slicer_lists: Option<&'a str>,
     /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
     /// relationship ids. `None` keeps the carried element.
     pub table_parts: Option<&'a [String]>,
@@ -116,7 +122,7 @@ pub struct SheetWriteExtra<'a> {
 pub fn worksheet_xml(
     sheet: &ActiveWorksheet,
     tab_selected: bool,
-    style_count: usize,
+    xf_of: &[u32],
     strings: &mut SharedStringTable,
     source_xml: Option<&str>,
     extra: SheetWriteExtra<'_>,
@@ -130,16 +136,10 @@ pub fn worksheet_xml(
         .find(|(name, _)| name == "sheetFormatPr")
         .map(|(_, xml)| xml.as_str());
     generated.insert("sheetFormatPr", sheet_format_xml(sheet, source_format));
-    generated.insert("cols", cols_xml(sheet, style_count));
+    generated.insert("cols", cols_xml(sheet, xf_of));
     generated.insert(
         "sheetData",
-        sheet_data_xml(
-            strings,
-            style_count,
-            extra.dynamic_cm,
-            extra.dynamic_used,
-            sheet,
-        ),
+        sheet_data_xml(strings, xf_of, extra.dynamic_cm, extra.dynamic_used, sheet),
     );
     generated.insert("autoFilter", auto_filter_xml(sheet));
     generated.insert("mergeCells", merge_cells_xml(sheet));
@@ -163,6 +163,28 @@ pub fn worksheet_xml(
             grouped.insert("sheetPr".to_owned(), vec![xml]);
         }
     }
+    if extra.sparklines.is_some() {
+        // The model's groups go in after the carried extensions have followed the shifts.
+        let kept = grouped
+            .remove("extLst")
+            .and_then(|e| e.first().and_then(|x| without_sparklines(x)));
+        if let Some(kept) = kept {
+            grouped.insert("extLst".to_owned(), vec![kept]);
+        }
+    }
+    if let Some(lists) = extra.slicer_lists {
+        let kept = grouped
+            .remove("extLst")
+            .and_then(|e| e.first().and_then(|x| without_ext(x, "slicerList")));
+        let next = match kept.as_deref().and_then(|e| Some((e, e.rfind("</")?))) {
+            Some((e, at)) => format!("{}{lists}{}", &e[..at], &e[at..]),
+            None if lists.is_empty() => String::new(),
+            None => format!("<extLst>{lists}</extLst>"),
+        };
+        if !next.is_empty() {
+            grouped.insert("extLst".to_owned(), vec![next]);
+        }
+    }
     if let Some(layout) = extra.page_layout {
         layout.rewrite(&mut grouped);
     }
@@ -177,6 +199,17 @@ pub fn worksheet_xml(
     }
     if extra.drop_legacy_drawing {
         grouped.remove("legacyDrawing");
+    }
+    for (name, axis) in [("rowBreaks", Axis::Row), ("colBreaks", Axis::Col)] {
+        if let Some(chunks) = grouped.get_mut(name) {
+            chunks.retain_mut(|chunk| match shift_breaks(chunk, axis, extra.shifts) {
+                Some(next) => {
+                    *chunk = next;
+                    true
+                }
+                None => false,
+            });
+        }
     }
     let moves: Vec<_> = extra.shifts.iter().filter_map(|b| b.rect).collect();
     if !moves.is_empty() {
@@ -223,6 +256,10 @@ pub fn worksheet_xml(
             body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let (true, Some(list)) = (*name == "ignoredErrors", extra.ignored_errors) {
             body.push_str(&crate::error_check::ignored_errors_xml(list));
+        } else if let (true, Some(groups), None) =
+            (*name == "extLst", extra.sparklines, grouped.get(*name))
+        {
+            body.push_str(&with_sparklines(None, groups).unwrap_or_default());
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
                 if final_names.contains(name) {
@@ -244,31 +281,38 @@ pub fn worksheet_xml(
                             .into(),
                     );
                 }
-                if extra.formula_shifts.is_empty()
-                    || !matches!(
-                        *name,
-                        "conditionalFormatting" | "dataValidations" | "extLst"
-                    )
-                {
-                    body.push_str(&kept);
+                let follows = matches!(
+                    *name,
+                    "conditionalFormatting" | "dataValidations" | "extLst"
+                );
+                let kept = if extra.formula_shifts.is_empty() || !follows {
+                    kept
                 } else {
-                    body.push_str(&rewrite_carried_formulas(
-                        &kept,
-                        &sheet.name,
-                        extra.formula_shifts,
-                    ));
+                    rewrite_carried_formulas(&kept, &sheet.name, extra.formula_shifts)
+                };
+                let own = extra.sparklines.filter(|_| *name == "extLst");
+                match own.and_then(|groups| with_sparklines(Some(&kept), groups)) {
+                    Some(xml) => body.push_str(&xml),
+                    None => body.push_str(&kept),
                 }
             }
         }
     }
-    Ok(format!(
-        "{XML_HEADER}<worksheet xmlns=\"{}\" xmlns:r=\"{}\" xmlns:mc=\"{}\" mc:Ignorable=\"x14ac xr xr2 xr3\" xmlns:x14ac=\"{}\" xmlns:xr=\"{}\" xmlns:xr2=\"{NS_XR2}\" xmlns:xr3=\"{NS_XR3}\">{body}</worksheet>",
-        ns::X,
-        ns::R,
-        ns::MC,
-        ns::X14AC,
-        ns::XR,
-    ))
+    // Carried children keep their source prefixes (`<x:pageMargins>` from a prefixed part).
+    let attrs = super::fragments::root_namespaces(
+        source_xml,
+        &[
+            ("", ns::X),
+            ("r", ns::R),
+            ("mc", ns::MC),
+            ("x14ac", ns::X14AC),
+            ("xr", ns::XR),
+            ("xr2", NS_XR2),
+            ("xr3", NS_XR3),
+        ],
+        &["x14ac", "xr", "xr2", "xr3"],
+    );
+    Ok(format!("{XML_HEADER}<worksheet{attrs}>{body}</worksheet>"))
 }
 
 /// `sheetPr` with its `tabColor` replaced (or dropped for `None`); other children stay as carried.

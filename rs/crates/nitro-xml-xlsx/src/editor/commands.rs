@@ -244,11 +244,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
         // Create Table (Ctrl+T, Insert > Table, Home > Format as Table) opens the Create Table dialog; its OK sends
         // `createTable`. Convert to Range sends `convertTableToRange` from the cell the dialog layer reads.
-        // `format.cells-font` (Ctrl+Shift+F, Ctrl+Shift+P) opens the same dialog on its Font tab.
+        // `format.cells-font` (Ctrl+Shift+F, Ctrl+Shift+P) opens the same dialog on its Font tab, Orientation > Format
+        // Cell Alignment on its Alignment tab. Link opens the hyperlink dialog (`setHyperlink`).
         "home.cf-manage"
         | "data.validation"
         | "format.cells"
         | "format.cells-font"
+        | "home.alignment-settings"
+        | "insert.link"
         // Home > Cells > Format: the loader asks the question (Row Height, Column Width, Default Width), fits the
         // columns (AutoFit Column Width) or opens the sheet tab bar's own rename box, Move or Copy dialog, colour menu
         // and Unhide list. The answer arrives as `format.row-height:<points>` and the like (the prefixes above).
@@ -263,14 +266,68 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "sheet.unhide"
         | "insert.table"
         | "home.format-as-table"
-        | "table.convert-to-range" => return MappedCommand::Unmapped,
+        | "table.convert-to-range"
+        // Table Design: `XlsxView::dispatch_chrome` reads the table under the active cell and runs `setTableOptions`.
+        | "insert.pivot-table"
+        | "data.refresh-all"
+        | "pivot.refresh"
+        | "pivot.change-source"
+        | "pivot.field-list"
+        | "pivot.expand"
+        | "pivot.collapse"
+        | "pivot.group"
+        | "pivot.ungroup"
+        | "pivot.clear"
+        | "pivot.remove"
+        | "pivot.layout"
+        | "pivot.subtotals"
+        | "pivot.grand-totals"
+        | "pivot.style"
+        | "pivot.row-headers"
+        | "pivot.column-headers"
+        | "pivot.banded-rows"
+        | "pivot.banded-columns"
+        // Slicers: the page's dialogs and tab run `insertSlicer`, `setSlicer` and `deleteSlicer`.
+        | "insert.slicer"
+        | "slicer.settings"
+        | "slicer.header"
+        | "slicer.columns"
+        | "slicer.style"
+        | "slicer.sort"
+        | "slicer.clear"
+        | "slicer.multi"
+        | "slicer.delete"
+        | "insert.sparkline-line"
+        | "insert.sparkline-column"
+        | "insert.sparkline-winloss"
+        | "sparkline.edit-data"
+        | "sparkline.kind"
+        | "sparkline.high"
+        | "sparkline.low"
+        | "sparkline.negative"
+        | "sparkline.first"
+        | "sparkline.last"
+        | "sparkline.markers"
+        | "sparkline.axis"
+        | "sparkline.same-scale"
+        | "sparkline.color"
+        | "sparkline.clear"
+        | "sparkline.clear-group"
+        | "table.name"
+        | "table.resize"
+        | "table.total-row"
+        | "table.filter-button"
+        | "table.banded-rows"
+        | "table.banded-columns"
+        | "table.first-column"
+        | "table.last-column" => return MappedCommand::Unmapped,
         // Format Painter copy and paste need the session's clip: `EditorSession::dispatch_chrome` runs them
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
             return MappedCommand::Unmapped
         }
         // Formulas tab: Insert Function, Name Manager and Define Name open the loader's dialogs (their OK sends
-        // `host-insert-function` or `defineName`), the two traces select cells, Calculate Now is run by
+        // `host-insert-function` or `defineName`), the traces draw arrows or select cells (`host-trace`, `host-goto-special`), Evaluate Formula is `host-evaluate`, Calculate Now is run by
         // `EditorSession::dispatch_chrome` and F4's Repeat by the wasm dispatcher before this map.
         "formulas.insert-function"
         | "formulas.name-manager"
@@ -278,10 +335,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "formulas.error-menu"
         | "formulas.trace-precedents"
         | "formulas.trace-dependents"
+        | "formulas.remove-arrows"
+        | "formulas.go-to-precedents"
+        | "formulas.go-to-dependents"
+        | "formulas.evaluate"
         | "formulas.calculate-now"
         | "edit.repeat" => return MappedCommand::Unmapped,
-        // Insert / Edit Note open the loader's note box, whose commit sends `setNote`.
-        "review.new-note" | "review.edit-note" => return MappedCommand::Unmapped,
+        // Insert / Edit Note open the loader's note box, whose commit sends `setNote`; New Comment its pane (`addComment`).
+        "review.new-note" | "review.edit-note" | "review.new-comment" => return MappedCommand::Unmapped,
         "review.delete-note" => {
             return op(
                 "deleteNote",
@@ -341,6 +402,15 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }
         // Tab-bar operations carry their arguments: `sheet.do:{"op":"moveSheet","from":0,"to":2}`.
         _ if id.starts_with("sheet.do:") => return sheet_do(&id["sheet.do:".len()..]),
+        // Any chart type by name: `insert.chart=column-stacked`.
+        _ if matches!(id.split_once('='), Some(("insert.chart", _))) => {
+            return op(
+                "insertChart",
+                json!({ "sheet": target.sheet, "range": target.range, "kind": &id["insert.chart=".len()..] }),
+                false,
+                "Insert Chart",
+            );
+        }
         "insert.chart-column" | "insert.chart-bar" | "insert.chart-line" | "insert.chart-pie" => {
             let (kind, label) = match id {
                 "insert.chart-column" => ("column", "Insert Column Chart"),
@@ -541,7 +611,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "data.filter-clear" => {
             return op(
                 "clearAutoFilter",
-                json!({ "sheet": target.sheet }),
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col }),
                 false,
                 "Clear Filter",
             );
@@ -549,7 +619,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "data.filter-reapply" => {
             return op(
                 "reapplyAutoFilter",
-                json!({ "sheet": target.sheet }),
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col }),
                 false,
                 "Reapply Filter",
             );
@@ -613,6 +683,36 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             return MappedCommand::Refused(EditError::refused(
                 "fill_series_needs_options",
                 "Series needs its options: send fillSeries with axis, type, step and stop",
+            ));
+        }
+        "data.group" | "data.ungroup" | "data.show-detail" | "data.hide-detail" => {
+            return outline_op(id, target, host);
+        }
+        "data.clear-outline" => {
+            return outline_clear(target);
+        }
+        "data.flash-fill" => {
+            return op(
+                "flashFill",
+                json!({ "sheet": target.sheet, "row": target.row, "col": target.col }),
+                false,
+                "Flash Fill",
+            );
+        }
+        "data.text-to-columns"
+        | "data.remove-duplicates"
+        | "data.subtotal"
+        | "data.goal-seek"
+        | "data.data-table" => {
+            return MappedCommand::Refused(EditError::refused(
+                "data_tool_needs_options",
+                "This command needs its options: send textToColumns, removeDuplicates, subtotal or createDataTable with them",
+            ));
+        }
+        "review.protect-sheet" => {
+            return MappedCommand::Refused(EditError::refused(
+                "protect_sheet_needs_options",
+                "This command needs its options: send protectSheet with them",
             ));
         }
         "home.autosum"
@@ -966,6 +1066,35 @@ fn too_many_rows(count: u32) -> EditError {
     )
 }
 
+/// Data > Group, Ungroup, Show Detail and Hide Detail over the selection.
+fn outline_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+    let range = match selected_range(target) {
+        Ok(r) => r,
+        Err(e) => return MappedCommand::Refused(e),
+    };
+    let sheet = match host.sheet(target.sheet) {
+        Ok(s) => s,
+        Err(message) => return MappedCommand::Refused(EditError::Other { message }),
+    };
+    let Some((mut args, label)) =
+        crate::edit::outline::command_args(sheet, id, span(&range, true), span(&range, false))
+    else {
+        return MappedCommand::Unmapped;
+    };
+    args["sheet"] = json!(target.sheet);
+    op("setOutline", args, false, label)
+}
+
+/// Clear Outline takes every level off the sheet's rows and columns.
+fn outline_clear(target: &SelectionTarget) -> MappedCommand {
+    op(
+        "setOutline",
+        json!({ "sheet": target.sheet, "axis": "both", "action": "clear" }),
+        false,
+        "Clear Outline",
+    )
+}
+
 /// Hide Rows / Columns (Ctrl+9, Ctrl+0) hides every row or column the selection touches. Unhide (Ctrl+Shift+9) shows
 /// the hidden ones inside the selection, and does nothing when none is, as Excel does.
 fn hide_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
@@ -1225,6 +1354,33 @@ fn page_op(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand
                 "Print Titles",
             )
         }
+        // The dialog's one command for both fields: `{"rows": "$1:$2", "cols": "$A:$A"}`, an empty text clearing that field.
+        ("page.print-titles-set", Some(json_text)) => {
+            let usage = |why: String| {
+                MappedCommand::Refused(refused(
+                    "print_titles_invalid",
+                    format!("page.print-titles-set takes {{\"rows\": text, \"cols\": text}}: {why}"),
+                ))
+            };
+            let fields = match serde_json::from_str::<Value>(json_text) {
+                Ok(fields) => fields,
+                Err(e) => return usage(e.to_string()),
+            };
+            let mut out = serde_json::Map::new();
+            out.insert("sheet".into(), json!(sheet));
+            for key in ["rows", "cols"] {
+                match fields.get(key) {
+                    Some(Value::String(s)) if s.trim().is_empty() => {
+                        out.insert(key.into(), Value::Null);
+                    }
+                    Some(Value::String(s)) => {
+                        out.insert(key.into(), json!(s));
+                    }
+                    _ => return usage(format!("`{key}` is missing or not text")),
+                }
+            }
+            op("setPrintTitles", Value::Object(out), false, "Print Titles")
+        }
         ("page.print-titles-dialog", None) => MappedCommand::Refused(refused(
             "page_layout_invalid",
             "Print Titles needs its dialog, which this page did not load; use page.print-titles:<rows>.",
@@ -1291,7 +1447,31 @@ pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'stat
     if align.and_then(|a| a.wrap_text) == Some(true) {
         on.push("home.wrap-text");
     }
+    if style.protection.as_ref().and_then(|p| p.locked) != Some(false) {
+        on.push("format.lock-cell");
+    }
     on
+}
+
+/// The angle a `home.orientation=<angle>` command names (Home > Orientation).
+pub fn orientation_pick(id: &str) -> Option<&str> {
+    match id.split_once('=')? {
+        ("home.orientation", pick) => Some(pick),
+        _ => None,
+    }
+}
+
+/// The `textRotation` a pick of the Orientation menu stores: 0 to 90 turns up, 91 to 180 down (90 plus the degrees), 255
+/// stacks the letters.
+fn orientation(pick: &str) -> Option<f64> {
+    Some(match pick {
+        "counterclockwise" => 45.0,
+        "clockwise" => 135.0,
+        "vertical" => 255.0,
+        "up" => 90.0,
+        "down" => 180.0,
+        _ => return None,
+    })
 }
 
 fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
@@ -1342,6 +1522,25 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         "home.align-top" => Some(valign(align.and_then(|a| a.vertical.as_deref()), "top")),
         "home.align-middle" => Some(valign(align.and_then(|a| a.vertical.as_deref()), "center")),
         "home.align-bottom" => Some(valign(align.and_then(|a| a.vertical.as_deref()), "bottom")),
+        // Each cell steps from its own indent (`indentBy`), so rows at several levels stay apart.
+        "home.indent-increase" => Some(json!({ "alignment": { "indentBy": 1 } })),
+        "home.indent-decrease" => Some(json!({ "alignment": { "indentBy": -1 } })),
+        _ if orientation_pick(id).is_some() => {
+            let turn = orientation_pick(id).and_then(orientation)?;
+            let now = align.and_then(|a| a.text_rotation).unwrap_or(0.0);
+            // Picking the angle the cell already has turns the text level again.
+            let next = if now == turn {
+                Value::Null
+            } else {
+                json!(turn)
+            };
+            Some(json!({ "alignment": { "textRotation": next } }))
+        }
+        // On a protected sheet the engine refuses it: the lock is what protects the cell.
+        "format.lock-cell" => {
+            let locked = style.protection.as_ref().and_then(|p| p.locked) != Some(false);
+            Some(json!({ "protection": { "locked": !locked } }))
+        }
         "home.wrap-text" => {
             let on = align.and_then(|a| a.wrap_text) == Some(true);
             Some(json!({

@@ -80,10 +80,11 @@ const bulletChar = (sp) => (sp.match(/<a:buChar char="([^"]*)"/) || [])[1];
 
 async function check(page) {
 	await select(page, SOURCE.index);
-	for (const id of ['home.space-before', 'home.space-after', 'home.bullets=check']) await command(page, id);
+	// Bullets first: the list marker the Bullets command puts in front does not keep spacing set before it.
+	for (const id of ['home.bullets=check', 'home.paragraph=before:12;after:6']) await command(page, id);
 	const source = await savedShape(page, SOURCE.name);
 	const want = { spacing: spacing(source), bullet: bulletChar(source) };
-	if (!want.spacing || !want.bullet) return `the source did not take spacing and a bullet: ${source}`;
+	if (!want.spacing || !want.bullet) return `the source did not take spacing and a bullet: ${JSON.stringify(await page.evaluate(() => ({ errors: window.__errors, done: window.__done })))} ${source}`;
 	const plain = await savedShape(page, TARGET.name);
 	if (spacing(plain) || bulletChar(plain)) return 'the target already has spacing or a bullet';
 	if ((await drawnText(page, TARGET.index)).includes(want.bullet)) return 'the target already draws the bullet';

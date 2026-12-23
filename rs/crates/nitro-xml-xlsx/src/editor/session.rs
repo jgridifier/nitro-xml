@@ -2001,6 +2001,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 | "subtotal"
                 // A report on a sheet of its own.
                 | "createPivotTable"
+                | "showPivotDetails"
         )
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);

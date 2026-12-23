@@ -386,6 +386,43 @@ fn catches_a_saved_pivot_table_that_is_lost_or_changed_when_opened_again() {
     assert!(shown(&again, sheet).is_empty());
 }
 
+#[test]
+fn the_rows_behind_a_number_open_on_their_own_sheet() {
+    // Catches: rows of another region or month in the list, filtered rows coming back, dates listed as numbers, a total that
+    // lists one line's rows, and more than one undo step.
+    let (mut s, data) = orders(false);
+    let args = json!({"rows": ["Date"], "values": ["Units"], "group": {"Date": ["months", "years"]}, "hide": {"Date": ["Jul"]}});
+    let sheet = made(&mut s, data, args);
+    let row_of = |s: &EditorSession, label: &str| {
+        let at = shown(s, sheet)
+            .iter()
+            .position(|r| r.first().is_some_and(|t| t == label));
+        at.expect(label) as u32
+    };
+    let mut behind = |label: &str| -> Vec<String> {
+        let (row, before) = (row_of(&s, label), s.host().sheets.len());
+        let args = json!({"sheet": sheet, "row": row, "col": 1});
+        s.apply_raw("showPivotDetails", args).expect("details");
+        assert_eq!(s.host().sheets.len(), before + 1);
+        let active = s.host().workbook.active_sheet;
+        let table = nitro_xml_xlsx::table::live_tables(&s.host().sheets[active as usize]).count();
+        assert_eq!(table, 1);
+        let rows = shown(&s, active).into_iter().map(|r| r.join("|"));
+        let rows = rows.collect();
+        undo(&mut s);
+        assert_eq!(s.host().sheets.len(), before);
+        rows
+    };
+    assert_eq!(behind("Feb"), ["Date|Units", "2/14/2026|1", "2/1/2026|4"]);
+    assert_eq!(
+        behind("2025"),
+        ["Date|Units", "12/31/2025|2", "11/3/2025|8"]
+    );
+    assert_eq!(behind("Grand Total").len(), 5, "July is filtered out");
+    let label = json!({"sheet": sheet, "row": row_of(&s, "Feb"), "col": 0});
+    refused(&mut s, "showPivotDetails", label);
+}
+
 /// Orders over two years, one of them with no date.
 fn orders(blank: bool) -> (EditorSession, u32) {
     let mut s = EditorSession::open(FIXTURE).expect("open");

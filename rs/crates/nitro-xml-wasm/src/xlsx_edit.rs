@@ -1557,6 +1557,7 @@ impl XlsxState {
                 | "setSheetState"
                 | "setTabColor"
                 | "createPivotTable"
+                | "showPivotDetails"
         );
         if structure
             || matches!(

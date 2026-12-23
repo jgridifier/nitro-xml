@@ -223,6 +223,8 @@ export interface XlsxPivotLayout {
 export interface XlsxCreatePivotTableEdit extends XlsxPivotLayout { command: "createPivotTable"; /** The sheet a `source` or `to` without a sheet name is on. */ sheet: number; /** `Data!A1:F500` with the column names in its first row, or the name of a table or a range. Left out, the data around `row`, `col`. */ source?: string; row?: number; col?: number; /** Its top left cell, like `G3` or `Summary!A3`; a new sheet when left out. */ to?: string }
 /** Change the PivotTable named `pivot`, or the one at `row`, `col`. `source` gives it other data. */
 export interface XlsxSetPivotTableEdit extends XlsxPivotLayout { command: "setPivotTable"; sheet: number; pivot?: string; row?: number; col?: number; source?: string }
+/** The rows of data behind the number at `row`, `col` of a PivotTable, as a table on a new sheet (a double-click in Excel). Refusals: `pivot_not_found`, `pivot_no_rows`. */
+export interface XlsxShowPivotDetailsEdit { command: "showPivotDetails"; sheet: number; row: number; col: number }
 /** Work PivotTables out again from their data as it is now: one (`pivot`, or `row` and `col`), or with `all` every one in the workbook. */
 export interface XlsxRefreshPivotTablesEdit { command: "refreshPivotTables"; sheet: number; all?: boolean; pivot?: string; row?: number; col?: number; replace?: boolean }
 /** Take a PivotTable and its cells off the sheet; its data stays, and its slicers go with it. */
@@ -266,7 +268,7 @@ export type XlsxEditCommand =
   | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
   | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
   | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
-  | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
+  | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxShowPivotDetailsEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
   | XlsxInsertSlicerEdit | XlsxSetSlicerEdit | XlsxSetSlicerItemsEdit | XlsxDeleteSlicerEdit
   | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;
 

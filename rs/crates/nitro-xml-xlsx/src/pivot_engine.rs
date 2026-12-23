@@ -712,6 +712,58 @@ pub(crate) fn ordered(field: &CacheField, order: &ItemOrder) -> Vec<u32> {
     out
 }
 
+/// The item an axis line stands for at each level, from the outermost in: positions in the fields' lists.
+fn path_of(lines: &[AxisLine], at: usize, levels: usize) -> Option<Vec<usize>> {
+    let mut path = Vec::new();
+    for line in lines.get(..=at)? {
+        if line.kind != ItemKind::Data {
+            continue;
+        }
+        path.truncate(line.depth);
+        path.extend(line.items.iter().copied());
+        path.truncate(levels);
+    }
+    let line = &lines[at];
+    match line.kind {
+        ItemKind::Data => {}
+        ItemKind::Subtotal => path.truncate(line.depth + 1),
+        _ => path.clear(),
+    }
+    Some(path)
+}
+
+/// The rows of the data that the number at (`row`, `col`) of the grid's data area adds up, in their order.
+pub fn rows_behind(
+    cache: &PivotCache,
+    report: &PivotReport,
+    grid: &PivotGrid,
+    row: usize,
+    col: usize,
+) -> Option<Vec<usize>> {
+    let down = path_of(&grid.row_lines, row, report.rows.len())?;
+    let across = path_of(&grid.col_lines, col, report.cols.len())?;
+    let wanted: Vec<(&[u32], u32)> = (report.rows.iter().zip(down))
+        .chain(report.cols.iter().zip(across))
+        .map(|(f, at)| Some((&cache.fields[*f].at[..], *grid.items.get(f)?.get(at)?)))
+        .collect::<Option<_>>()?;
+    let hidden: Vec<(&[u32], Vec<bool>)> = (report.hidden.iter())
+        .filter(|(f, _)| report.lists(**f))
+        .map(|(f, hidden)| {
+            let field = &cache.fields[*f];
+            let mut off = vec![false; field.items.len()];
+            for i in hidden.iter().filter_map(|v| field.find(v)) {
+                off[i as usize] = true;
+            }
+            (&field.at[..], off)
+        })
+        .collect();
+    let shown = |r: &usize| {
+        wanted.iter().all(|(at, item)| at[*r] == *item)
+            && !hidden.iter().any(|(at, off)| off[at[*r] as usize])
+    };
+    Some((0..cache.rows).filter(shown).collect())
+}
+
 /// Work the report out. An error is a message for a person.
 pub fn work_out(cache: &PivotCache, report: &PivotReport) -> Result<PivotGrid, String> {
     // Each axis field's items in display order, the position of every item in it, and whether it is filtered out.

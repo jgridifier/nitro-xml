@@ -91,6 +91,10 @@ const CHECKS = [
 			await page.getByTestId('pivot-item-all').check();
 			await page.keyboard.press('Enter');
 			await cells(page, 'and brings it back', { A5: 'West', B6: '150' });
+			// Catches: a double-click on a number that only says the cell can't be changed.
+			const box = await page.getByTestId('cell-B5').boundingBox();
+			await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+			await cells(page, 'a double-click lists the rows behind the number', { A1: 'Region', D1: 'Sales', A2: 'West', D2: '30', D3: '40', A4: '' });
 			return null;
 		},
 	},

@@ -33,8 +33,8 @@ use crate::pivot::{
 };
 use crate::pivot_dates::{holds_dates, natural_units, DateGroup, DateUnit};
 use crate::pivot_engine::{
-    work_out, Agg, CacheField, FieldBuilder, ItemOrder, Out, PivotCache, PivotGrid, PivotReport,
-    PivotValue, ShowAs, ValueField, EMPTY_SIZE,
+    rows_behind, work_out, Agg, CacheField, FieldBuilder, ItemOrder, Out, PivotCache, PivotGrid,
+    PivotReport, PivotValue, ShowAs, ValueField, EMPTY_SIZE,
 };
 use crate::pivot_xml::{definition_xml, shown_one, PivotDef, PivotSource};
 use crate::sheet_access::CellIndex;
@@ -1448,6 +1448,95 @@ fn create(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     Ok(sheet as u32)
 }
 
+/// Show Details, a double-click on a number in Excel: the rows of the data behind it, as a table on a new sheet.
+fn details(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
+    let sheet = sheet_arg(host, args)?;
+    let num = |key: &str| args[key].as_u64().and_then(|n| u32::try_from(n).ok());
+    let place = num("row").zip(num("col"));
+    let (row, col) = place.ok_or_else(|| bad("`row` and `col` must name a cell."))?;
+    let ws = &host.sheets[sheet];
+    let not_here = || {
+        refuse(
+            "pivot_not_found",
+            "Select a number in a PivotTable to see the rows behind it.",
+        )
+    };
+    let p = pivot_covering(ws, row, col).ok_or_else(not_here)?;
+    let (cache, def) = cache_of(host, p)?;
+    let role = p.role(row, col).ok_or_else(not_here)?;
+    let at = role.data_row.zip(role.data_col).ok_or_else(not_here)?;
+    if def.report.values.is_empty() {
+        return Err(not_here());
+    }
+    let grid = work_out(&cache, &def.report).map_err(|e| refuse("pivot_too_big", e))?;
+    let rows = rows_behind(&cache, &def.report, &grid, at.0 as usize, at.1 as usize)
+        .ok_or_else(not_here)?;
+    if rows.is_empty() {
+        return Err(refuse(
+            "pivot_no_rows",
+            "There are no rows behind this cell.",
+        ));
+    }
+    let made = super::structure::add_sheet(host, None, Some(sheet as u32))?;
+    let columns = cache.columns();
+    host.begin_value_batch();
+    let ran = (0..columns).try_for_each(|f| {
+        let field = cache.data(f);
+        let (sheet, col) = (made, f as u32);
+        write_value(host, sheet, 0, col, &CellValue::Text(field.name.clone()))?;
+        let style = (field.num_fmt != "General").then(|| {
+            let patch = StylePatch {
+                num_fmt: Some(field.num_fmt.clone()),
+                ..StylePatch::default()
+            };
+            apply_style_patch(
+                &mut host.workbook.styles,
+                &mut host.style_cache,
+                None,
+                &patch,
+            )
+        });
+        for (i, r) in rows.iter().enumerate() {
+            let row = i as u32 + 1;
+            let value = match &field.items[field.at[*r] as usize] {
+                PivotValue::Blank => continue,
+                PivotValue::Text(t) => CellValue::Text(t.to_string()),
+                PivotValue::Bool(b) => CellValue::Bool(*b),
+                PivotValue::Error(e) => CellValue::Error(e.to_string()),
+                PivotValue::Number(n) | PivotValue::Date(n) => {
+                    if let Some(id) = style {
+                        let ws = host.sheet_mut(sheet).map_err(sheet_err)?;
+                        set_style_id(ensure_cell(ws, row, col), id);
+                    }
+                    CellValue::Number(*n)
+                }
+            };
+            write_value(host, sheet, row, col, &value)?;
+        }
+        Ok(())
+    });
+    host.end_value_batch();
+    ran?;
+    host.styles_dirty = true;
+    let whole = CellRange {
+        start: CellAddress { row: 0, col: 0 },
+        end: CellAddress {
+            row: rows.len() as u32,
+            col: columns as u32 - 1,
+        },
+    };
+    super::tables::create_table(
+        host,
+        made,
+        &format_range(&whole),
+        Some(true),
+        "TableStyleMedium2",
+    )?;
+    super::autosize::fit_pivot(host, made, &whole)?;
+    host.workbook.active_sheet = made;
+    Ok(made)
+}
+
 /// Every PivotTable that shares the cache of the one at (`sheet`, `index`), itself first.
 pub(super) fn sharing(host: &XlsxHost, sheet: usize, index: usize) -> Vec<(usize, usize)> {
     let mut out = vec![(sheet, index)];
@@ -2147,21 +2236,27 @@ pub fn cell_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Option<Valu
         };
         return Some(json!({ "field": r.cols.get(level)?, "area": "columns", "fields": r.cols }));
     }
+    // A number: Show Details lists the rows behind it.
+    let number = role.data_row.is_some() && role.data_col.is_some() && !r.values.is_empty();
     // A row item: the item whose line this is.
     let at = role.row_item?;
     let grid = work_out(&cache, r).ok()?;
     let line = grid.row_lines.get(at)?;
-    let level = line.depth;
-    let f = *r.rows.get(level)?;
+    if line.kind != ItemKind::Data || line.items.is_empty() || r.rows.is_empty() {
+        return number.then(|| json!({ "area": "value", "number": true }));
+    }
+    let f = *r.rows.get(line.depth)?;
     let x = *grid.items.get(&f)?.get(*line.items.first()?)?;
-    (line.kind == ItemKind::Data).then(|| {
-        json!({
-            "field": f,
-            "area": "item",
-            "item": cache.fields[f].items[x as usize].code(),
-            "collapsed": p.row_items.get(at).is_some_and(|i| i.collapsed),
-        })
-    })
+    let mut told = json!({
+        "field": f,
+        "area": "item",
+        "item": cache.fields[f].items[x as usize].code(),
+        "collapsed": p.row_items.get(at).is_some_and(|i| i.collapsed),
+    });
+    if number {
+        told["number"] = json!(true);
+    }
+    Some(told)
 }
 
 type Runner = fn(&mut XlsxHost, &Value) -> Result<u32, EditError>;
@@ -2169,6 +2264,7 @@ type Runner = fn(&mut XlsxHost, &Value) -> Result<u32, EditError>;
 pub fn register_pivot_commands(registry: &mut CommandRegistry) {
     for (id, run) in [
         ("createPivotTable", create as Runner),
+        ("showPivotDetails", details as Runner),
         ("setPivotTable", set as Runner),
         ("refreshPivotTables", refresh as Runner),
         ("removePivotTable", remove as Runner),

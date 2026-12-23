@@ -490,6 +490,15 @@ export async function press(el, node) {
   await fieldMenu(el, { pivot: info.name, sheet, fields: cell.fields || [cell.field], field: cell.field, anchor });
 }
 
+/** A double-click on a number of a report: the rows behind it, on a sheet of their own. False on any other cell. */
+export async function details(el) {
+  const at = await query(el, { tool: "selection" });
+  const cell = await query(el, { tool: "pivot-cell", row: at.row, col: at.col });
+  if (!cell.number) return false;
+  await tell(el, { command: "showPivotDetails", sheet: cell.sheet ?? at.sheet, row: at.row, col: at.col });
+  return true;
+}
+
 /** Alt+Down on a cell with a field button: the same menu. True when there was one. */
 export async function openAtActive(el) {
   const at = await query(el, { tool: "selection" });

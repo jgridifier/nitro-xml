@@ -1946,6 +1946,50 @@
       }
     },
     {
+      "name": "show_pivot_details",
+      "format": "xlsx",
+      "command": "showPivotDetails",
+      "description": "List the rows of data behind one number of a PivotTable, as a table on a new sheet: what a double-click on it does in Excel. `row` and `col` name the number's cell.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
       "name": "refresh_pivot_tables",
       "format": "xlsx",
       "command": "refreshPivotTables",

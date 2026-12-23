@@ -6,6 +6,7 @@
  * sends nothing, and a burst of them shares one pass.
  * The face is built from the bytes of the installed Liberation Mono files (nothing is downloaded or vendored, and no `local()`,
  * which each engine matches by a different name): monospace advances differ plainly from Carlito's.
+ * Two ways in: by URL (which raises `loadingdone` where the engine does) and from an ArrayBuffer (#1473, raises nothing).
  * Waits on state only: the page counts finished passes (`_nxFontAdvancesPasses`), tables sent (`_nxFontAdvancesSends`) and says
  * whether a pass is running (`_nxFontAdvancesBusy`).
  * Run: node tests/interaction/xlsx-font-remeasure.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
@@ -70,6 +71,9 @@ const ready = (page) =>
 const open = async (page, base) => {
 	await page.addInitScript(() => {
 		window.__nitroErrors = [];
+		// Which font events this engine raised, quoted when the new table is never sent.
+		window.__fontEvents = { loading: 0, loadingdone: 0, loadingerror: 0 };
+		for (const type of Object.keys(window.__fontEvents)) document.fonts.addEventListener(type, () => window.__fontEvents[type]++);
 		document.addEventListener('nitro-error', (e) => window.__nitroErrors.push(String(e.detail?.message ?? e.detail?.code ?? e.detail)), true);
 	});
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -83,6 +87,21 @@ const open = async (page, base) => {
 const counts = (page) => page.evaluate(() => { const el = document.querySelector('nitro-xlsx'); return { passes: el._nxFontAdvancesPasses || 0, sends: el._nxFontAdvancesSends || 0 }; });
 const waitCounts = (page, label, key, above) =>
 	step(label, page.waitForFunction(([k, n]) => (document.querySelector('nitro-xlsx')[k] || 0) > n, [key, above], { timeout: TIMEOUT, polling: 'raf' }));
+/** What the page saw of the font change: events, probe reports, passes, sends and whether the last measured table was new. */
+const diagnostics = (page) =>
+	page.evaluate(() => {
+		const el = document.querySelector('nitro-xlsx');
+		return JSON.stringify({
+			events: window.__fontEvents,
+			faces: [...document.fonts].filter((f) => /calibri/i.test(f.family)).map((f) => `${f.weight}:${f.status}`),
+			fontsSize: document.fonts.size,
+			probeResizes: el._nxFontAdvancesResizes || 0,
+			passes: el._nxFontAdvancesPasses || 0,
+			sends: el._nxFontAdvancesSends || 0,
+			lastTableDiffered: el._nxFontAdvancesDiffered ?? null,
+			errors: window.__nitroErrors,
+		});
+	});
 /** Two animation frames: whatever the page queued for the next frame has run. */
 const frames = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 const fire = (page, n) => page.evaluate((times) => { for (let i = 0; i < times; i++) document.fonts.dispatchEvent(new Event('loadingdone')); }, n);
@@ -105,20 +124,30 @@ const paintedLines = (page, ref) =>
 const CHECKS = [
 	{
 		id: 'xlsx.a-web-face-loaded-after-open-is-measured-again',
+		source: 'url',
 		// Catches: the engine keeping the advances measured before a web "Calibri" finished loading, so AutoFit Row Height
 		// counts the lines of the old face (6) while the grid paints the new face's (9 or more); a repeated or burst
 		// `loadingdone` sending the table again or measuring once per event.
-		fn: async (page) => {
+	},
+	{
+		id: 'xlsx.a-face-built-from-a-buffer-and-added-after-open-is-measured-again',
+		source: 'buffer',
+		// Catches: a face that is already loaded when it joins `document.fonts` (#1473) raising no font event, so the engine
+		// keeps the old face's advances.
+	},
+];
+
+const remeasures = async (page, source) => {
 			// The open's own first paint sends the table for the font the page started with; the face loads after that has settled.
 			await step('the open is painted and measured', page.waitForFunction(() => { const el = document.querySelector('nitro-xlsx'); return !!el.document._fp && (el._nxFontAdvancesSends || 0) > 0 && !el._nxFontAdvancesBusy; }, null, { timeout: TIMEOUT, polling: 'raf' }));
 			const before = await counts(page);
 			const sources = [['400', 'Liberation Mono', 'Regular'], ['700', 'Liberation Mono:bold', 'Bold']].map(([weight, pattern, style]) => ({ weight, name: pattern, base64: fontBytes(pattern, style).toString('base64') }));
-			await step('the web face loads', page.evaluate(async (list) => {
+			await step('the web face loads', page.evaluate(async ([list, from]) => {
 				// Registered as the grid's "Calibri", loaded after the document is open. Monospace: its advances are plainly wider.
-				// A `blob:` URL, not the ArrayBuffer itself: a face built from a buffer is loaded before it joins `document.fonts`, so
-				// no `loadingdone` fires for it. A web font arrives by URL, loads after it is added and does fire one.
-				const urls = list.map(({ base64 }) => URL.createObjectURL(new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: 'font/ttf' })));
-				const faces = list.map(({ weight }, i) => new FontFace('Calibri', `url("${urls[i]}")`, { weight }));
+				// `url`: as a web font arrives (a `blob:` URL, so no network and no `local()`). `buffer`: the bytes themselves.
+				const bytes = list.map(({ base64 }) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));
+				const urls = from === 'url' ? bytes.map((b) => URL.createObjectURL(new Blob([b], { type: 'font/ttf' }))) : [];
+				const faces = list.map(({ weight }, i) => new FontFace('Calibri', from === 'url' ? `url("${urls[i]}")` : bytes[i].buffer, { weight }));
 				for (const f of faces) document.fonts.add(f);
 				const results = await Promise.allSettled(faces.map((f) => f.load()));
 				for (const u of urls) URL.revokeObjectURL(u);
@@ -133,8 +162,12 @@ const CHECKS = [
 				const [narrow, wide] = [widthOf('iiii'), widthOf('mmmm')];
 				probe.remove();
 				if (narrow !== wide) throw new Error(`"Calibri" is not the monospace face after load (iiii ${narrow}px, mmmm ${wide}px)`);
-			}, sources));
-			await waitCounts(page, 'the new face\'s table is sent', '_nxFontAdvancesSends', before.sends);
+			}, [sources, source]));
+			try {
+				await waitCounts(page, 'the new face\'s table is sent', '_nxFontAdvancesSends', before.sends);
+			} catch (e) {
+				throw new Error(`${e.message} ${await diagnostics(page)}`);
+			}
 
 			const rowBtn = await inEl(page, 'xlsx', (el, sr) => { const r = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((h) => h.textContent.trim() === '3').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
 			await page.mouse.click(rowBtn.x, rowBtn.y);
@@ -144,7 +177,7 @@ const CHECKS = [
 			const lines = await paintedLines(page, 'A3');
 			const h = await rowHeight(page, 3);
 			if (lines <= CARLITO_LINES) return `the monospace face paints ${lines} lines, the fixture wants more than ${CARLITO_LINES}`;
-			if (Math.abs(h - lines * LINE_PX) > 1) return `row 3 is ${h}px for ${lines} painted lines, want ${lines * LINE_PX}px (errors ${JSON.stringify(await page.evaluate(() => window.__nitroErrors))})`;
+			if (Math.abs(h - lines * LINE_PX) > 1) return `row 3 is ${h}px for ${lines} painted lines, want ${lines * LINE_PX}px ${await diagnostics(page)}`;
 
 			// A loadingdone that changes nothing sends nothing, and a burst of them is one pass.
 			const unfired = await counts(page); // read before firing: the pass may run on the very next frame
@@ -160,9 +193,7 @@ const CHECKS = [
 			if (after.passes !== settled.passes + 1) return `3 loadingdone events in a burst ran ${after.passes - settled.passes} passes, want 1`;
 			const errors = await page.evaluate(() => window.__nitroErrors);
 			return errors.length ? `nitro-error raised: ${JSON.stringify(errors)}` : null;
-		},
-	},
-];
+};
 
 export async function runXlsxFontRemeasureChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
@@ -178,7 +209,7 @@ export async function runXlsxFontRemeasureChecks(browserNames) {
 					let msg;
 					try {
 						await open(page, server.url);
-						msg = await c.fn(page, server);
+						msg = await remeasures(page, c.source);
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n')[0]}`;
 					}

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 /**
- * Insert > Sparklines (#1466): the data the sparklines read and the cells they go in. Lazy: loaded by `xlsx-rules.js`
- * with the first use. The engine (`insertSparklines`) checks that the two ranges fit and makes them as one undo step.
+ * Insert > Sparklines and Sparkline > Edit Data (#1466): the data the sparklines read and the cells they go in. Lazy: loaded
+ * by `xlsx-rules.js` with the first use. The engine (`insertSparklines`, `setSparklines`) checks that the two ranges fit and
+ * makes them as one undo step.
  */
+import { hostAction } from "./autofilter.js";
 import { cleanMessage, edited, openDialog, runEdit } from "./xlsx-dialog-kit.js";
 
 const TITLES = { line: "Line Sparklines", column: "Column Sparklines", winloss: "Win/Loss Sparklines" };
@@ -30,15 +32,19 @@ export function suggest(selection) {
   return { data, location: r0 === r1 ? `${beside}${r0}` : `${beside}${r0}:${beside}${r1}` };
 }
 
+/** `kind` for new sparklines; without it, the data of the ones at the active cell. */
 export async function open(el, kind) {
   const ui = (await el.shellAction("ui")).ui || {};
   const tab = (ui.tabs || []).find((t) => t.active);
-  const start = suggest(ui.selection);
+  const now = kind ? null : JSON.parse(el.shadowRoot.querySelector(".xg-root")?.dataset.spark || "null");
+  if (!kind && !now?.data) return;
+  const start = now || suggest(ui.selection);
+  const at = kind ? null : await hostAction(el, "host-data-tool", JSON.stringify({ tool: "selection" }));
   const field = (label, testid) => `<label style="margin-bottom:8px">${label}<input type="text" autocomplete="off" spellcheck="false" data-testid="${testid}"></label>`;
   const { dlg, done } = openDialog(el, {
     testid: "sparkline-dialog",
-    title: TITLES[kind],
-    html: `${field("Data range, for example B2:M8", "sparkline-data")}${field("Cells to put them in, one for each row or column of data", "sparkline-location")}<p class="err" role="alert" data-testid="sparkline-error"></p>
+    title: kind ? TITLES[kind] : "Edit Sparklines",
+    html: `${now?.one ? '<p style="margin:0 0 8px">These sparklines no longer stand side by side, so this changes the one in the selected cell.</p>' : ""}${field("Data range, for example B2:M8", "sparkline-data")}${field("Cells to put them in, one for each row or column of data", "sparkline-location")}<p class="err" role="alert" data-testid="sparkline-error"></p>
 <div class="foot"><button type="button" class="ok" data-testid="sparkline-ok">OK</button><button type="button" data-testid="sparkline-cancel">Cancel</button></div>`,
   });
   dlg.style.width = "min(380px,calc(100vw - 24px))";
@@ -54,7 +60,8 @@ export async function open(el, kind) {
     busy = true;
     $("sparkline-error").textContent = "";
     try {
-      await runEdit(el, { command: "insertSparklines", sheet: tab ? tab.index : 0, kind, data: data.value, location: location.value });
+      const ranges = { sheet: tab ? tab.index : 0, data: data.value, location: location.value };
+      await runEdit(el, kind ? { command: "insertSparklines", kind, ...ranges } : { command: "setSparklines", row: at.row, col: at.col, one: now.one, ...ranges });
       dlg.close();
       edited(el);
     } catch (e) {
@@ -69,6 +76,6 @@ export async function open(el, kind) {
       okBtn.click();
     }
   });
-  (data.value ? location : data).select();
+  (data.value && kind ? location : data).select();
   return done;
 }

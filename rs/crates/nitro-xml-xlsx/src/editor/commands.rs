@@ -300,6 +300,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "insert.sparkline-line"
         | "insert.sparkline-column"
         | "insert.sparkline-winloss"
+        | "sparkline.edit-data"
         | "sparkline.kind"
         | "sparkline.high"
         | "sparkline.low"

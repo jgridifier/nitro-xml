@@ -286,3 +286,66 @@ fn sparklines_go_along_with_the_fill_handle_and_a_paste() {
     let again = EditorSession::open(&saved).unwrap();
     assert_eq!(lines(&again, sheet), lines(&s, sheet));
 }
+
+#[test]
+fn catches_edit_data_that_loses_the_look_or_the_other_sparklines() {
+    // Catches: Edit Data that starts with the wrong ranges, forgets the group's look, or changes the whole group when it
+    // is no longer one block.
+    let (mut s, sheet) = sheet();
+    let at = |s: &EditorSession, row: u32, col: u32| {
+        state_at(&s.host().sheets[sheet as usize], row, col).unwrap()
+    };
+    s.apply_raw(
+        "insertSparklines",
+        insert_args(sheet, "column", "B2:D4", "E2:E4"),
+    )
+    .unwrap();
+    let set = |more: Value| {
+        let mut args = json!({ "sheet": sheet, "row": 2, "col": 4 });
+        (args.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
+        args
+    };
+    s.apply_raw("setSparklines", set(json!({ "high": true })))
+        .unwrap();
+    let now = at(&s, 2, 4);
+    assert_eq!(
+        (&now["data"], &now["location"], &now["one"]),
+        (&json!("'My data'!B2:D4"), &json!("E2:E4"), &json!(false))
+    );
+    let wrong = set(json!({ "data": "B2:C3" }));
+    assert!(s.apply_raw("setSparklines", wrong).is_err());
+    s.apply_raw(
+        "setSparklines",
+        set(json!({ "data": "B2:C3", "location": "F2:F3" })),
+    )
+    .unwrap();
+    let want = ["F2='My data'!B2:C2", "F3='My data'!B3:C3"];
+    assert_eq!(lines(&s, sheet), want);
+    assert_eq!(
+        (&at(&s, 1, 5)["high"], &at(&s, 1, 5)["kind"]),
+        (&json!(true), &json!("column"))
+    );
+    undo(&mut s);
+    assert_eq!(lines(&s, sheet).len(), 3);
+    // A row put between them: each is changed by itself.
+    s.apply_raw("insertRows", json!({ "sheet": sheet, "at": 2, "count": 1 }))
+        .unwrap();
+    let now = at(&s, 3, 4);
+    assert_eq!(
+        (&now["data"], &now["location"], &now["one"]),
+        (&json!("'My data'!B4:D4"), &json!("E4"), &json!(true))
+    );
+    let args = json!({ "sheet": sheet, "row": 3, "col": 4, "data": "B4:C4", "location": "E4", "one": true });
+    s.apply_raw("setSparklines", args).unwrap();
+    let mut left = lines(&s, sheet);
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "E2='My data'!B2:D2",
+            "E4='My data'!B4:C4",
+            "E5='My data'!B5:D5"
+        ]
+    );
+    assert_eq!(s.host().sheets[sheet as usize].sparkline_groups.len(), 1);
+}

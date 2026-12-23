@@ -198,6 +198,7 @@ const CHROME_META = [
   { id: "insert.sparkline-line",   label: "Line Sparklines...",              shortcut: null,            editing: true  },
   { id: "insert.sparkline-column", label: "Column Sparklines...",            shortcut: null,            editing: true  },
   { id: "insert.sparkline-winloss", label: "Win/Loss Sparklines...",          shortcut: null,            editing: true  },
+  { id: "sparkline.edit-data",     label: "Edit Data...",                    shortcut: null,            editing: true  },
   { id: "sparkline.kind",          label: "Sparkline Type",                  shortcut: null,            editing: true  },
   { id: "sparkline.high",          label: "High Point",                      shortcut: null,            editing: true  },
   { id: "sparkline.low",           label: "Low Point",                       shortcut: null,            editing: true  },

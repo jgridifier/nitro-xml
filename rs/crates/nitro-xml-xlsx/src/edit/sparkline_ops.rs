@@ -366,12 +366,60 @@ fn holds(g: &SparklineGroup, row: u32, col: u32) -> bool {
 /// What the Sparkline tab shows for the sparkline in a cell.
 pub fn state_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<Value> {
     group_at(sheet, row, col).map(|g| {
-        json!({
+        let mut told = json!({
             "kind": kind_name(&g.type_),
             "markers": g.markers, "high": g.high, "low": g.low, "first": g.first, "last": g.last,
             "negative": g.negative, "axis": g.display_x_axis, "sameScale": g.min_axis_type == "group",
-        })
+        });
+        if let Some((data, location, one)) = ranges_of(g, row, col) {
+            told["data"] = json!(data);
+            told["location"] = json!(location);
+            told["one"] = json!(one);
+        }
+        told
     })
+}
+
+/// The data and the cells of a group as `insertSparklines` takes them. A group that is no longer one block (rows were put
+/// into it) gives those of the sparkline at the cell alone, and `true`.
+fn ranges_of(g: &SparklineGroup, row: u32, col: u32) -> Option<(String, String, bool)> {
+    let parts: Vec<(&str, CellRange, &CellRange)> = (g.sparklines.iter())
+        .map(|l| {
+            let formula = l.formula.as_deref()?;
+            let (sheet, range) = formula.rsplit_once('!').unwrap_or(("", formula));
+            Some((sheet, parse_range(&range.replace('$', ""))?, &l.host))
+        })
+        .collect::<Option<_>>()?;
+    let around = |all: &mut dyn Iterator<Item = &CellRange>| {
+        all.cloned().reduce(|a, b| CellRange {
+            start: CellAddress {
+                row: a.start.row.min(b.start.row),
+                col: a.start.col.min(b.start.col),
+            },
+            end: CellAddress {
+                row: a.end.row.max(b.end.row),
+                col: a.end.col.max(b.end.col),
+            },
+        })
+    };
+    let data = around(&mut parts.iter().map(|p| &p.1))?;
+    let location = around(&mut parts.iter().map(|p| p.2))?;
+    let text = |sheet: &str, data: &CellRange| match sheet {
+        "" => format_range(data),
+        _ => format!("{sheet}!{}", format_range(data)),
+    };
+    let whole = parts.iter().all(|p| p.0 == parts[0].0)
+        && split_data(&data, &location).is_ok_and(|pairs| {
+            pairs.len() == parts.len()
+                && pairs
+                    .iter()
+                    .all(|(at, from)| parts.iter().any(|p| p.2 == at && p.1 == *from))
+        });
+    if whole {
+        return Some((text(parts[0].0, &data), format_range(&location), false));
+    }
+    let own = parts.iter().find(|p| inside(p.2, &cell(row, col)))?;
+    Some((text(own.0, &own.1), format_range(own.2), true))
 }
 
 fn kind_name(type_: &str) -> &str {
@@ -564,12 +612,15 @@ fn clear(host: &mut XlsxHost, sheet: usize, range: &CellRange) {
     move_hosts(host, sheet, &|at| (!inside(range, at)).then(|| at.clone()));
 }
 
-fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
-    let sheet = sheet_arg(host, args)?;
-    let kind = kind_of(args.get("kind").unwrap_or(&Value::Null))?;
-    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("");
-    let (from, data) = data_range(host, sheet, text("data"))?;
-    let (to, location) = data_range(host, sheet, text("location"))
+/// The cells `location` names and the sparkline of each, reading `data`.
+fn placed(
+    host: &XlsxHost,
+    sheet: usize,
+    data: &str,
+    location: &str,
+) -> Result<(CellRange, Vec<Sparkline>), EditError> {
+    let (from, data) = data_range(host, sheet, data)?;
+    let (to, location) = data_range(host, sheet, location)
         .map_err(|_| refuse("sparkline_location", "The location range isn't valid."))?;
     if to != sheet {
         return Err(refuse(
@@ -577,16 +628,72 @@ fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             "Sparklines go on the sheet you are on.",
         ));
     }
-    let pairs = split_data(&data, &location)?;
     let name = quote_sheet(&host.sheets[from].name);
-    let mut group = new_group(kind);
-    group.sparklines = pairs
+    let sparklines = split_data(&data, &location)?
         .into_iter()
         .map(|(host, data)| Sparkline {
             formula: Some(format!("{name}!{}", format_range(&data))),
             host,
         })
         .collect();
+    Ok((location, sparklines))
+}
+
+/// Edit Data: the group at a cell reads `data` and stands in `location`; with `one` only the sparkline of that cell does.
+fn set_data(
+    host: &mut XlsxHost,
+    sheet: usize,
+    (row, col): (u32, u32),
+    args: &Value,
+) -> Result<(), EditError> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let ranges = group_at(&host.sheets[sheet], row, col).map(|g| ranges_of(g, row, col));
+    let Some(now) = ranges else {
+        return Err(refuse(
+            "sparkline_not_found",
+            "There is no sparkline in this cell.",
+        ));
+    };
+    let one = args.get("one").and_then(Value::as_bool) == Some(true);
+    let at = format_range(&cell(row, col));
+    let (data, location) = match (&now, one) {
+        (_, true) => ("", at.as_str()),
+        (Some((data, location, false)), _) => (data.as_str(), location.as_str()),
+        _ => ("", ""),
+    };
+    let (location, sparklines) = placed(
+        host,
+        sheet,
+        text("data").unwrap_or(data),
+        text("location").unwrap_or(location),
+    )?;
+    let groups = &mut host.sheets[sheet].sparkline_groups;
+    let index = groups
+        .iter()
+        .position(|g| holds(g, row, col))
+        .unwrap_or_default();
+    let mut group = groups.remove(index);
+    if one {
+        (group.sparklines)
+            .retain(|l| !inside(&l.host, &cell(row, col)) && !inside(&location, &l.host));
+        group.sparklines.extend(sparklines);
+    } else {
+        group.sparklines = sparklines;
+    }
+    // A cell holds one sparkline: these take the place of others there.
+    clear(host, sheet, &location);
+    let groups = &mut host.sheets[sheet].sparkline_groups;
+    groups.insert(index.min(groups.len()), group);
+    Ok(())
+}
+
+fn insert(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
+    let sheet = sheet_arg(host, args)?;
+    let kind = kind_of(args.get("kind").unwrap_or(&Value::Null))?;
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("");
+    let (location, sparklines) = placed(host, sheet, text("data"), text("location"))?;
+    let mut group = new_group(kind);
+    group.sparklines = sparklines;
     // A cell holds one sparkline: the new one takes the place of the old.
     clear(host, sheet, &location);
     host.sheets[sheet].sparkline_groups.push(group);
@@ -667,6 +774,18 @@ fn set(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         flag("negative")?,
         flag("axis")?,
     ];
+    // Last of the checks, and before the look: the cell may leave the group.
+    let (mut row, mut col) = (row, col);
+    if args.get("data").is_some() || args.get("location").is_some() {
+        set_data(host, sheet, (row, col), args)?;
+        let still = group_at(&host.sheets[sheet], row, col).is_some();
+        if let Some((_, to)) = (args.get("location").and_then(Value::as_str))
+            .filter(|_| !still)
+            .and_then(|t| data_range(host, sheet, t).ok())
+        {
+            (row, col) = (to.start.row, to.start.col);
+        }
+    }
     let group = host.sheets[sheet]
         .sparkline_groups
         .iter_mut()

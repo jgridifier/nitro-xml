@@ -63,6 +63,18 @@ const CHECKS = [
 
 			await select(page, g, 'E3');
 			await tab(page, 'Sparkline').click();
+			// Catches: Edit Data that starts empty, or that forgets the look of the group.
+			await cmd(page, 'sparkline.edit-data').click();
+			const now = [await page.getByTestId('sparkline-data').inputValue(), await page.getByTestId('sparkline-location').inputValue()].join(' ');
+			if (now !== 'Trend!B2:D3 E2:E3') return `Edit Data starts with ${now}`;
+			await page.getByTestId('sparkline-location').fill('F2:F3');
+			await page.keyboard.press('Enter');
+			await drawn(page, 'F3', (h) => h.includes('<path'), 'the lines moved to F');
+			await drawn(page, 'E3', (h) => h === '', 'and left E');
+			await page.keyboard.press('Control+z');
+			await drawn(page, 'E3', (h) => h.includes('<path'), 'Undo brings them back');
+			await tab(page, 'Sparkline').click();
+
 			await cmd(page, 'sparkline.kind=column').click();
 			await drawn(page, 'E2', (h) => (h.match(/<rect/g) || []).length === 3, 'three columns, in the whole group');
 			await cmd(page, 'sparkline.high').click();

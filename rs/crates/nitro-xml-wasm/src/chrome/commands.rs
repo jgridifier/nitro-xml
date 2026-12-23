@@ -336,6 +336,7 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
         None,
         true
     ),
+    chrome_cmd!("sparkline.edit-data", "Edit Data...", None, true),
     chrome_cmd!("sparkline.kind", "Sparkline Type", None, true),
     chrome_cmd!("sparkline.high", "High Point", None, true),
     chrome_cmd!("sparkline.low", "Low Point", None, true),
@@ -743,6 +744,7 @@ mod tests {
             "insert.sparkline-line",
             "insert.sparkline-column",
             "insert.sparkline-winloss",
+            "sparkline.edit-data",
             "sparkline.kind",
             "sparkline.high",
             "sparkline.low",

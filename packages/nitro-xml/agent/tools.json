@@ -1448,6 +1448,15 @@
           "color": {
             "type": "string"
           },
+          "data": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "one": {
+            "type": "boolean"
+          },
           "cell": {
             "type": "string",
             "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."

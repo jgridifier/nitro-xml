@@ -141,6 +141,7 @@ export const CONTROL_TIPS = {
       "slicer.delete": "D",
     },
     Sparkline: {
+      "sparkline.edit-data": "D",
       "sparkline.kind=line": "L",
       "sparkline.kind=column": "O",
       "sparkline.kind=winloss": "W",

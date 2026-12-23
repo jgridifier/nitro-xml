@@ -33,8 +33,9 @@ export function attach(el) {
       if (r && r.pe && !/^(pivot_|sheet_protected$)/.test(r.pe.code)) await import("./xlsx-names.js").then((m) => m.alertBox(el, "Flash Fill", r.pe.message)).catch(fail);
       return r;
     }
-    if (op === "cmd" && arg.startsWith("insert.sparkline-")) {
-      await import("./xlsx-sparklines.js").then((m) => m.open(el, arg.slice("insert.sparkline-".length))).catch(fail);
+    if (op === "cmd" && (arg.startsWith("insert.sparkline-") || arg === "sparkline.edit-data")) {
+      if (el._nxGridSel) await el._nxGridSel.settled();
+      await import("./xlsx-sparklines.js").then((m) => m.open(el, arg.split("sparkline-")[1])).catch(fail);
       return {};
     }
     if (op === "cmd" && (arg === "insert.pivot-table" || arg === "data.refresh-all" || arg.startsWith("pivot."))) {

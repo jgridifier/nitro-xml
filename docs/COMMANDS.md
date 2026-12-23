@@ -543,6 +543,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sparkline.clear | Clear Selected Sparklines | — | no |
 | sparkline.clear-group | Clear Sparkline Group | — | no |
 | sparkline.color | Sparkline Color | — | no |
+| sparkline.edit-data | Edit Data... | — | no |
 | sparkline.first | First Point | — | no |
 | sparkline.high | High Point | — | no |
 | sparkline.kind | Sparkline Type | — | no |

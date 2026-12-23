@@ -1686,6 +1686,7 @@ const xlsxTableDesign = () => [
 /** Excel's Sparkline tab: shown while the active cell has one; it changes the whole group. */
 const spk = (id, l, t, st) => it(`sparkline.${id}`, "accept", l, t, { cb: 1, st });
 const XLSX_SPARKLINE = [
+  { g: "Sparkline", big: [it("sparkline.edit-data", "table", "Edit Data", "Edit Data: the cells these sparklines read, and where they go")] },
   {
     g: "Type",
     big: [

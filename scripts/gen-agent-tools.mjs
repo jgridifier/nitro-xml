@@ -190,7 +190,7 @@ Object.assign(EXTRA, {
   insertSparklines: { required: ["sheet", "kind", "data", "location"], properties: { sheet: AT.sheet, kind: { type: "string", enum: ["line", "column", "winloss"] }, data: { type: "string" }, location: { type: "string" } } },
   setSparklines: {
     required: AT_CELL,
-    properties: { ...AT, kind: { type: "string", enum: ["line", "column", "winloss"] }, high: ON, low: ON, negative: ON, first: ON, last: ON, markers: ON, axis: ON, sameScale: ON, color: { type: "string" } },
+    properties: { ...AT, kind: { type: "string", enum: ["line", "column", "winloss"] }, high: ON, low: ON, negative: ON, first: ON, last: ON, markers: ON, axis: ON, sameScale: ON, color: { type: "string" }, data: { type: "string" }, location: { type: "string" }, one: ON },
   },
   clearSparklines: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, group: ON } },
   createPivotTable: { required: ["sheet"], properties: { ...AT, source: { type: "string" }, to: { type: "string" }, ...PIVOT } },

@@ -24,6 +24,20 @@ pub const NAMES: &[(&str, &str)] = &[
     ("home.copy", "Copy"),
     ("home.cut", "Cut"),
     ("home.paste", "Paste"),
+    ("home.delete", "Delete"),
+    ("home.delete-slide", "Delete Slide"),
+    ("home.delete-slides", "Delete Slides"),
+    ("home.duplicate", "Duplicate"),
+    ("home.hide-slide", "Hide Slide"),
+    ("home.hide-slides", "Hide Slides"),
+    ("home.layout", "Layout"),
+    ("home.reset-slide", "Reset Slide"),
+    ("insert.duplicate-slide", "Duplicate Slide"),
+    ("insert.duplicate-slides", "Duplicate Slides"),
+    ("insert.media", "Insert Media"),
+    ("insert.move-slides-to", "Move Slides"),
+    ("insert.slide", "New Slide"),
+    ("insert.wordart", "Insert WordArt"),
     ("insertSlideTableColumn", "Insert Columns"),
     ("insertSlideTableRow", "Insert Rows"),
     ("insert.picture", "Insert Picture"),
@@ -66,9 +80,10 @@ pub const NAMES: &[(&str, &str)] = &[
 /// Commands that never push an undo step (so they need no name): Save, the history moves themselves, a selection.
 pub const NO_STEP: &[&str] = &["file.save", "edit.undo", "edit.redo", "home.select-all"];
 
-/// A name already in the app's words: it starts with a capital and is not a dotted command id.
+/// A stored label is one of two things: an op or command id, which [`name_for`] names, or a name already in the app's
+/// words, which passes through unchanged. Ids start in lower case and names with a capital; nothing else is looked at.
 pub fn is_display_ready(label: &str) -> bool {
-    label.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !label.contains('.')
+    label.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
 /// The command or op id without a trailing value or range (`home.font-size=18`, `home.indent@at:1:4`).
@@ -157,6 +172,56 @@ mod tests {
         assert!(missing.is_empty(), "steps with no list name: {missing:?}");
         for (id, name) in NAMES {
             assert!(is_display_ready(name), "`{id}` is named `{name}`");
+        }
+    }
+
+    #[test]
+    fn catches_a_push_site_whose_stored_label_has_no_name() {
+        // Catches: a path that runs a step without the editor's dispatch relabelling it (Ctrl+drag copy stored
+        // "home.duplicate"), so the whole history read fails on an id with no table entry.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut literals = 0;
+        let mut unnamed = Vec::new();
+        for dir in ["src", "../nitro-xml-wasm/src"] {
+            let sites = nitro_xml_opc::edit::push_sites::push_sites(&manifest.join(dir))
+                .expect("read the sources");
+            for site in &sites {
+                // The wasm crate's other formats keep their own history; only its pptx batches reach this list.
+                if dir != "src" && site.call != "dispatch_batch(" {
+                    continue;
+                }
+                if let Some(id) = site.label.strip_prefix('"') {
+                    literals += 1;
+                    let id = id.trim_end_matches('"');
+                    // Read with no ribbon label: that is all the list has for a label stored as it is.
+                    if is_display_ready(id) || display_label(id).is_none() {
+                        unnamed.push(format!("{}: `{id}`", site.at));
+                    }
+                } else {
+                    // Each of these carries a command or op id (covered above) or a literal passed to
+                    // `dispatch_batch` (a site of its own). Anything else needs looking at.
+                    assert!(
+                        matches!(
+                            site.label.as_str(),
+                            "id" | "id.to_string()" | "op" | "op.clone()" | "label"
+                        ),
+                        "{}: `{}{}` stores a label this test cannot follow",
+                        site.at,
+                        site.call,
+                        site.label
+                    );
+                }
+            }
+        }
+        assert!(
+            unnamed.is_empty(),
+            "stored ids with no list name: {unnamed:#?}"
+        );
+        assert!(literals > 10, "the scan found {literals} literal labels");
+        let surface = PptxCommandSurface::new(false);
+        let commands = PPTX_EDITOR_COMMANDS.iter().map(|m| m.id);
+        for id in commands.chain(surface.registry.ids()) {
+            assert!(!is_display_ready(id), "`{id}` would pass for a name");
         }
     }
 

@@ -47,9 +47,11 @@ pub const OP_NAMES: &[(&str, &str)] = &[
     ("editComment", "Edit Comment"),
     ("fillRange", "Fill"),
     ("fillSeries", "Fill Series"),
+    ("fillTableColumn", "Calculated Column"),
     ("flashFill", "Flash Fill"),
     ("filterByCellValue", "Filter"),
     ("formatCells", "Format Cells"),
+    ("growTable", "Table AutoExpansion"),
     ("insertCells", "Insert Cells"),
     ("insertChart", "Insert Chart"),
     ("insertColumns", "Insert Columns"),
@@ -149,10 +151,11 @@ pub fn style_command_label(id: &str) -> &'static str {
     "Format"
 }
 
-/// A label already in the app's words: it starts with a capital and is not a dotted command id. Op ids
-/// (`setCellInput`) and command ids (`home.bold`) start in lower case.
+/// A stored label is one of two things: an op or command id, which the table names, or a name already in the app's
+/// words (one of [`step_label`]'s), which passes through unchanged. Ids start in lower case (`setCellInput`,
+/// `home.bold`) and names with a capital. Nothing else may be looked at: "Typing '0.1' in B2" holds typed text.
 pub fn is_display_ready(label: &str) -> bool {
-    label.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !label.contains('.')
+    label.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
 /// What a list shows for a step stored under `stored`: the label itself when it is already display-ready, else the
@@ -250,12 +253,72 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "ops with no list name: {missing:?}");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let sites = nitro_xml_opc::edit::push_sites::push_sites(&src).expect("read the sources");
         for (op, name) in OP_NAMES {
             assert!(
-                registry.get(op).is_some(),
-                "OP_NAMES names `{op}`, which is not an op"
+                registry.get(op).is_some() || sites.iter().any(|s| s.label == format!("\"{op}\"")),
+                "OP_NAMES names `{op}`, which is not an op and no push site stores it"
             );
             assert!(is_display_ready(name), "`{name}` is not display-ready");
+        }
+    }
+
+    #[test]
+    fn catches_a_push_site_whose_stored_label_has_no_name() {
+        // Catches: a step stored under an id the registry walk never sees ("growTable"), and an id that starts with a
+        // capital, which would pass for a name and reach the screen.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let sites = nitro_xml_opc::edit::push_sites::push_sites(&src).expect("read the sources");
+        let mut literals = 0;
+        for site in &sites {
+            if let Some(id) = site.label.strip_prefix('"') {
+                literals += 1;
+                let id = id.trim_end_matches('"');
+                assert!(
+                    !is_display_ready(id) && display_label(id).is_some(),
+                    "{}: `{id}` has no list name",
+                    site.at
+                );
+            } else {
+                // `label` is what `step_label` built (or a caller's literal, checked here as a site of its own);
+                // `id` and `op` are registry ops, named by the walk above. Anything else needs looking at.
+                assert!(
+                    matches!(site.label.as_str(), "label" | "id" | "op"),
+                    "{}: `{}{}` stores a label this test cannot follow",
+                    site.at,
+                    site.call,
+                    site.label
+                );
+            }
+        }
+        assert!(literals > 3, "the scan found {sites:?}");
+        for id in editor_ids() {
+            assert!(!is_display_ready(&id), "`{id}` would pass for a name");
+        }
+    }
+
+    fn editor_ids() -> Vec<String> {
+        let registry = crate::editor::session::editor_registry();
+        registry.ids().into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn catches_typed_text_making_its_own_step_unnameable() {
+        // Catches: "Typing '0.1234' in O5" rejected for its dot, so the whole history read fails.
+        for text in [
+            "",
+            "0.1234",
+            "a.b.c",
+            "home.bold",
+            "'quoted' \"twice\"",
+            "h\u{e9}llo \u{2713}",
+            "line\nbreak",
+            &"1.5 ".repeat(40),
+        ] {
+            let args = serde_json::json!({ "sheet": 0, "row": 4, "col": 14, "text": text });
+            let stored = step_label("setCellInput", &args, "setCellInput");
+            assert_eq!(display_label(&stored), Some(stored.clone()), "{text:?}");
         }
     }
 

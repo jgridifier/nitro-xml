@@ -2705,10 +2705,18 @@ impl PptxCommandSurface {
                         message: "home.group needs at least two selected shapes".into(),
                     });
                 }
-                let group_id = args
-                    .get("groupId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("group-editor");
+                // Every group on the slide has an id of its own, or moving one would move the first.
+                let group_id = match args.get("groupId").and_then(|v| v.as_str()) {
+                    Some(id) => id.to_owned(),
+                    None => crate::edit::host::unused_element_id(
+                        &session
+                            .host
+                            .slide(selection.slide_index)
+                            .map_err(|message| EditError::Other { message })?
+                            .elements,
+                        "group-editor",
+                    ),
+                };
                 let op_args = json!({
                     "slideIndex": selection.slide_index,
                     "elementIds": selection.element_ids,
@@ -2716,7 +2724,7 @@ impl PptxCommandSurface {
                 });
                 let result = self.run_shape_op("groupShapes", &op_args, session);
                 if result.is_ok() {
-                    selection.select(std::iter::once(group_id.to_string()));
+                    selection.select(std::iter::once(group_id));
                 }
                 result
             }

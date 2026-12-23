@@ -43,14 +43,38 @@ pub struct CloneSources {
     rid_map: HashMap<(String, String), String>,
 }
 
-/// Elements of `slide` written from a pristine source node.
+/// Elements of `slide` written from a pristine source node, those in a group made this session included.
 fn cloned(slide: &EditableSlide) -> impl Iterator<Item = (&EditableElement, &CloneOrigin)> {
-    slide.elements.iter().filter_map(|el| {
-        el.clone_origin
-            .as_ref()
-            .filter(|_| el.clone_xml)
-            .map(|origin| (el, origin))
-    })
+    crate::edit::host::walk_elements(&slide.elements)
+        .into_iter()
+        .filter_map(|el| {
+            el.clone_origin
+                .as_ref()
+                .filter(|_| el.clone_xml)
+                .map(|origin| (el, origin))
+        })
+}
+
+/// The shape `origin` names among its part's `nodes`: a top-level one, or a member of a group.
+fn node_at(nodes: &[Element], origin: &CloneOrigin) -> Option<Element> {
+    let mut node = nodes.get(origin.index)?;
+    let mut group_fill = None;
+    for &(slot, of) in &origin.path {
+        // The group's own fill, which a member with `a:grpFill` shows.
+        if let Some(fill) = super::slide_xml::group_fill(node) {
+            group_fill = Some(fill);
+        }
+        let kids = super::slide_xml::group_shapes(node);
+        if kids.len() != of {
+            return None;
+        }
+        node = kids.get(slot)?;
+    }
+    let mut copy = node.clone();
+    if !origin.path.is_empty() {
+        super::slide_xml::take_group_fill(&mut copy, group_fill);
+    }
+    Some(copy)
 }
 
 impl CloneSources {
@@ -82,7 +106,7 @@ impl CloneSources {
                 );
             }
             let part = &out.parts[&origin.part];
-            let node = part.nodes.get(origin.index).ok_or_else(|| {
+            let node = node_at(&part.nodes, origin).ok_or_else(|| {
                 format!(
                     "cannot copy {}: shape {} of {} is missing",
                     el.id, origin.index, origin.part
@@ -92,7 +116,7 @@ impl CloneSources {
                 continue;
             }
             let mut ids = Vec::new();
-            collect_rel_ids(node, &mut ids);
+            collect_rel_ids(&node, &mut ids);
             for rid in ids {
                 let key = (origin.part.clone(), rid.clone());
                 if out.rid_map.contains_key(&key) {
@@ -121,8 +145,7 @@ impl CloneSources {
 
     /// A copy of the pristine source node, with its relationship ids remapped for the slide.
     pub fn node(&self, origin: &CloneOrigin) -> Option<Element> {
-        let node = self.parts.get(&origin.part)?.nodes.get(origin.index)?;
-        let mut copy = node.clone();
+        let mut copy = node_at(&self.parts.get(&origin.part)?.nodes, origin)?;
         if !self.rid_map.is_empty() {
             remap_rel_ids(&mut copy, &origin.part, &self.rid_map);
         }
@@ -707,7 +730,8 @@ mod tests {
             clip[0].clone_origin,
             Some(CloneOrigin {
                 part: SLIDE1.into(),
-                index: 0
+                index: 0,
+                path: Vec::new(),
             })
         );
         let (rich, pic) = {

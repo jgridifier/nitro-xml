@@ -565,7 +565,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // The active cell is inside a PivotTable: Excel's PivotTable context, as a status-bar hint.
     const pivotHint = $("[data-pivot-hint]");
     if (pivotHint) {
-      const t = xg?.dataset.pivot ? `PivotTable: ${xg.dataset.pivot}${pivot && !pivot.blocked ? "" : " (read-only)"}` : "";
+      const t = xg?.dataset.pivot ? `PivotTable: ${xg.dataset.pivot}${slicer || (pivot && !pivot.blocked) ? "" : " (read-only)"}` : "";
       if (pivotHint.textContent !== t) pivotHint.textContent = t;
       pivotHint.hidden = !t;
     }

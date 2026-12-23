@@ -96,7 +96,9 @@ pub fn plan_pictures(
     }
     let mut map = HashMap::new();
     let mut planned = Vec::new();
-    for el in &slide.elements {
+    // Members of a group too: a picture, chart, video or diagram can be grouped before its first save.
+    let all = crate::edit::host::walk_elements(&slide.elements);
+    for &el in &all {
         let Some(image) = el.image.as_ref() else {
             continue;
         };
@@ -150,7 +152,7 @@ pub fn plan_pictures(
     }
     // Videos and sounds inserted this session (#1434): `ppt/media/mediaN.<ext>`, named by two relationships. One whose
     // file is not in the store (pasted from another deck) is saved as its poster alone.
-    for el in &slide.elements {
+    for &el in &all {
         let Some(media) = el.image.as_ref().and_then(|i| i.media.as_ref()) else {
             continue;
         };
@@ -187,7 +189,7 @@ pub fn plan_pictures(
         });
     }
     // Charts inserted this session (#1434): `ppt/charts/chartN.xml`, its `.rels` and its embedded workbook.
-    for el in &slide.elements {
+    for &el in &all {
         let Some(chart) = el.new_chart.as_ref() else {
             continue;
         };
@@ -226,7 +228,7 @@ pub fn plan_pictures(
         });
     }
     // SmartArt inserted this session (#1442): its data, layout, style, colours and drawing parts, one number for all.
-    for el in &slide.elements {
+    for &el in &all {
         let Some(snap) = el.smartart.as_ref().filter(|s| s.dirty) else {
             continue;
         };

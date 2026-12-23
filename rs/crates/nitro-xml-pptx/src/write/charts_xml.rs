@@ -25,7 +25,7 @@ fn shared(
     let users = host
         .slides
         .iter()
-        .flat_map(|s| s.elements.iter())
+        .flat_map(|s| crate::edit::host::walk_elements(&s.elements))
         .filter(|e| e.file_chart.as_ref().is_some_and(|f| f.part == file.part))
         .count();
     if users > 1 || el.clone_xml || el.xml_share_of.is_some() || !slide.path.starts_with("ppt/") {
@@ -116,7 +116,7 @@ pub(super) fn plan(
     planned: &mut Vec<PlannedPicture>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
-    for el in &slide.elements {
+    for el in crate::edit::host::walk_elements(&slide.elements) {
         let Some(file) = el.file_chart.as_ref().filter(|f| f.is_changed()) else {
             continue;
         };

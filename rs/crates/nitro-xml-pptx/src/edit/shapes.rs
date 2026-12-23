@@ -1066,10 +1066,36 @@ pub fn ungroup_elements(
                     promoted.id = id.clone();
                 }
             }
-            promoted.x = child.x + group.x;
-            promoted.y = child.y + group.y;
-            promoted.x_emu = Some(resolve_xfrm_emu(promoted.x, promoted.x_emu, emu));
-            promoted.y_emu = Some(resolve_xfrm_emu(promoted.y, promoted.y_emu, emu));
+            // Whole EMUs, or a member lands up to half a pixel off where it was.
+            let mut x = resolve_xfrm_emu(child.x, child.x_emu, emu)
+                + resolve_xfrm_emu(group.x, group.x_emu, emu);
+            let mut y = resolve_xfrm_emu(child.y, child.y_emu, emu)
+                + resolve_xfrm_emu(group.y, group.y_emu, emu);
+            if group.rotation != 0.0 || group.flip_horizontal || group.flip_vertical {
+                // The member stays where it shows: turned and mirrored with its group about the group's middle.
+                let mirror = |on: bool| if on { -1.0 } else { 1.0 };
+                let dx = (child.x + child.width / 2.0 - group.width / 2.0)
+                    * mirror(group.flip_horizontal);
+                let dy = (child.y + child.height / 2.0 - group.height / 2.0)
+                    * mirror(group.flip_vertical);
+                let (sin, cos) = group.rotation.to_radians().sin_cos();
+                let cx = group.x + group.width / 2.0 + dx * cos - dy * sin;
+                let cy = group.y + group.height / 2.0 + dx * sin + dy * cos;
+                x = ((cx - child.width / 2.0) * emu).round() as i64;
+                y = ((cy - child.height / 2.0) * emu).round() as i64;
+                let turned = if group.flip_horizontal != group.flip_vertical {
+                    -child.rotation
+                } else {
+                    child.rotation
+                };
+                promoted.rotation = (group.rotation + turned).rem_euclid(360.0);
+                promoted.flip_horizontal ^= group.flip_horizontal;
+                promoted.flip_vertical ^= group.flip_vertical;
+            }
+            promoted.x = x as f64 / emu;
+            promoted.y = y as f64 / emu;
+            promoted.x_emu = Some(x);
+            promoted.y_emu = Some(y);
             promoted
         })
         .collect();

@@ -111,7 +111,11 @@ fn rewrite_document(
                 .node(origin)
                 .ok_or_else(|| format!("source XML of {} is not available", el.id))?;
             if shape.local == "grpSp" {
-                move_group(&mut shape, el);
+                // Its members' edits as well; only the frame when they no longer line up with the source.
+                match source_group_xml(&shape, el, pic_rels, true)? {
+                    Some(group) => shape = group,
+                    None => move_group(&mut shape, el),
+                }
             } else {
                 if shape.local != "graphicFrame" {
                     ensure_own_xfrm(&mut shape);
@@ -137,7 +141,13 @@ fn rewrite_document(
             }
             let id = *next_id;
             *next_id += 1;
-            let group = new_group_xml(&nodes, &id_to_node, el, id, next_id, pic_rels)?;
+            let sources = GroupSources {
+                nodes: &nodes,
+                id_to_node: &id_to_node,
+                pic_rels,
+                clones,
+            };
+            let group = new_group_xml(&sources, el, id, next_id)?;
             nodes.push(group);
             order.push(nodes.len() - 1);
             continue;
@@ -246,6 +256,9 @@ fn rewrite_document(
     } else {
         HashMap::new()
     };
+    for (unit, el) in units.iter_mut().zip(&slide.elements) {
+        wrap_grouped_equations(unit, el);
+    }
     // A shape that came out of `mc:AlternateContent` goes back in it; an equation is written in one (#1441).
     let units: Vec<Element> = units
         .into_iter()
@@ -495,10 +508,21 @@ fn source_group_xml(
         .filter(|(_, c)| matches!(c, Node::Element(e) if is_shape(e)))
         .map(|(i, _)| i)
         .collect();
-    if kids.len() != el.children.len() {
-        return Ok(None);
+    // Members line up by their place in the file, so one that was deleted leaves the others as they were.
+    let mut places = Vec::with_capacity(el.children.len());
+    for (k, child) in el.children.iter().enumerate() {
+        let slot = match child.group_slot {
+            Some((slot, of)) if of == kids.len() => slot,
+            None if el.children.len() == kids.len() => k,
+            _ => return Ok(None),
+        };
+        if slot >= kids.len() || places.last().is_some_and(|&last| last >= slot) {
+            return Ok(None);
+        }
+        places.push(slot);
     }
-    for (&at, child) in kids.iter().zip(&el.children) {
+    for (&slot, child) in places.iter().zip(&el.children) {
+        let at = kids[slot];
         let Node::Element(shape) = &grp.children[at] else {
             continue;
         };
@@ -517,6 +541,11 @@ fn source_group_xml(
             shape
         };
         grp.children[at] = Node::Element(replaced);
+    }
+    for (slot, &at) in kids.iter().enumerate().rev() {
+        if !places.contains(&slot) {
+            grp.children.remove(at);
+        }
     }
     if top {
         set_group_frame(&mut grp, el);
@@ -628,12 +657,10 @@ fn index_source_nodes(el: &EditableElement, nodes_len: usize, map: &mut HashMap<
 /// `p:grpSp` for a grouped shape. Child coordinates are group-local: `chOff` is
 /// the origin and `chExt` matches the group box, which is how `group_elements` stores them.
 fn new_group_xml(
-    nodes: &[Element],
-    id_to_node: &HashMap<String, usize>,
+    sources: &GroupSources<'_>,
     el: &EditableElement,
     id: i64,
     next_id: &mut i64,
-    pic_rels: &HashMap<String, String>,
 ) -> Result<Element, String> {
     let emu = EMU_PER_PIXEL as f64;
     let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
@@ -673,20 +700,47 @@ fn new_group_xml(
     grp.children.push(Node::Element(nv));
     grp.children.push(Node::Element(grp_sp_pr));
     for child in &el.children {
-        grp.children.push(Node::Element(grouped_child(
-            nodes, id_to_node, child, next_id, pic_rels,
-        )?));
+        grp.children
+            .push(Node::Element(grouped_child(sources, child, next_id)?));
     }
     Ok(grp)
 }
 
+/// Where the members of a group made this session come from.
+struct GroupSources<'a> {
+    nodes: &'a [Element],
+    id_to_node: &'a HashMap<String, usize>,
+    pic_rels: &'a HashMap<String, String>,
+    clones: &'a CloneSources,
+}
+
 fn grouped_child(
-    nodes: &[Element],
-    id_to_node: &HashMap<String, usize>,
+    sources: &GroupSources<'_>,
     child: &EditableElement,
     next_id: &mut i64,
-    pic_rels: &HashMap<String, String>,
 ) -> Result<Element, String> {
+    let GroupSources {
+        nodes,
+        id_to_node,
+        pic_rels,
+        clones,
+    } = *sources;
+    // A copy, or a shape taken out of a group from the file: its source XML, wherever that is.
+    if let (true, Some(origin)) = (child.clone_xml, child.clone_origin.as_ref()) {
+        if let Some(mut shape) = clones.node(origin) {
+            if shape.local != "grpSp" {
+                if shape.local != "graphicFrame" {
+                    ensure_own_xfrm(&mut shape);
+                }
+                apply_element(&mut shape, child)?;
+                retarget_blip(&mut shape, child, pic_rels);
+                return Ok(shape);
+            }
+            if let Some(group) = source_group_xml(&shape, child, pic_rels, true)? {
+                return Ok(group);
+            }
+        }
+    }
     if child.type_ == "group" {
         // A group from the file grouped again keeps its XML; its frame takes the model's (group-local) box.
         if let Some(idx) = child.source_sp_index.filter(|&i| i < nodes.len()) {
@@ -698,7 +752,7 @@ fn grouped_child(
         }
         let id = *next_id;
         *next_id += 1;
-        return new_group_xml(nodes, id_to_node, child, id, next_id, pic_rels);
+        return new_group_xml(sources, child, id, next_id);
     }
     let idx = child.source_sp_index.or_else(|| {
         child
@@ -714,9 +768,89 @@ fn grouped_child(
             return Ok(shape);
         }
     }
+    fresh_shape(child, next_id, pic_rels)
+}
+
+/// The shapes of a `p:grpSp`, in order.
+pub(super) fn group_shapes(group: &Element) -> Vec<&Element> {
+    group
+        .children
+        .iter()
+        .filter_map(|c| match c {
+            Node::Element(e) if is_shape(e) => Some(e),
+            _ => None,
+        })
+        .collect()
+}
+
+const FILLS: &[&str] = &["noFill", "solidFill", "gradFill", "blipFill", "pattFill"];
+
+/// The fill a group gives its `a:grpFill` members.
+pub(super) fn group_fill(group: &Element) -> Option<Element> {
+    let props = child_ref(group, "grpSpPr", ns::P)?;
+    FILLS
+        .iter()
+        .find_map(|f| child_ref(props, f, ns::A))
+        .cloned()
+}
+
+/// A shape that leaves its group keeps the fill the group gave it.
+pub(super) fn take_group_fill(shape: &mut Element, fill: Option<Element>) {
+    let Some(sp_pr) = child_mut(shape, "spPr", ns::P) else {
+        return;
+    };
+    if let (Some(at), Some(fill)) = (child_index(sp_pr, "grpFill", ns::A), fill) {
+        sp_pr.children[at] = Node::Element(fill);
+    }
+}
+
+/// An equation inserted this session that was grouped before its save is written in `mc:AlternateContent` there too.
+fn wrap_grouped_equations(unit: &mut Element, el: &EditableElement) {
+    if unit.local != "grpSp" || el.children.is_empty() {
+        return;
+    }
+    let slots: Vec<usize> = unit
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, Node::Element(e) if is_shape(e)))
+        .map(|(i, _)| i)
+        .collect();
+    if slots.len() != el.children.len() {
+        return;
+    }
+    for (at, child) in slots.into_iter().zip(&el.children) {
+        let Node::Element(shape) = &mut unit.children[at] else {
+            continue;
+        };
+        if child.children.is_empty() {
+            if child.equation.is_none() {
+                continue;
+            }
+            let own = std::mem::replace(shape, elem(ns::P, "sp"));
+            *shape = match child.equation.as_ref().filter(|q| q.dirty) {
+                Some(q) => super::equation_xml::equation_shape(own, q),
+                None => super::equation_xml::wrap_equation_shape(own, child),
+            };
+        } else {
+            wrap_grouped_equations(shape, child);
+        }
+    }
+}
+
+/// A shape made this session, with every property the editor set on it.
+fn fresh_shape(
+    el: &EditableElement,
+    next_id: &mut i64,
+    pic_rels: &HashMap<String, String>,
+) -> Result<Element, String> {
     let id = *next_id;
     *next_id += 1;
-    new_shape_xml(child, id, pic_rels)
+    let el = &without_baseline(el);
+    let mut shape = new_shape_xml(el, id, pic_rels)?;
+    apply_element(&mut shape, el)?;
+    retarget_blip(&mut shape, el, pic_rels);
+    Ok(shape)
 }
 
 fn push_fresh(
@@ -726,13 +860,7 @@ fn push_fresh(
     next_id: &mut i64,
     pic_rels: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let id = *next_id;
-    *next_id += 1;
-    let el = &without_baseline(el);
-    let mut shape = new_shape_xml(el, id, pic_rels)?;
-    apply_element(&mut shape, el)?;
-    retarget_blip(&mut shape, el, pic_rels);
-    nodes.push(shape);
+    nodes.push(fresh_shape(el, next_id, pic_rels)?);
     order.push(nodes.len() - 1);
     Ok(())
 }

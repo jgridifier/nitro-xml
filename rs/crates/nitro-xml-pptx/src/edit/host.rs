@@ -86,6 +86,7 @@ fn rekey_children(
             child.xml_share_of = child.xml_share_of.clone().or_else(|| Some(old.clone()));
             child.source_sp_index = None;
         }
+        child.clone_xml |= child.clone_origin.is_some();
         let mut n = 1;
         let fresh = loop {
             let candidate = format!(
@@ -257,6 +258,22 @@ pub struct CloneOrigin {
     pub part: String,
     /// Index among that part's top-level `p:spTree` shapes.
     pub index: usize,
+    /// From that shape down through its groups, for a shape taken out of a group ([`EditableElement::group_slot`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<(usize, usize)>,
+}
+
+/// Every element of `elements`, the members of groups included, in document order.
+pub(crate) fn walk_elements(elements: &[EditableElement]) -> Vec<&EditableElement> {
+    fn walk<'a>(els: &'a [EditableElement], out: &mut Vec<&'a EditableElement>) {
+        for el in els {
+            out.push(el);
+            walk(&el.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(elements, &mut out);
+    out
 }
 
 impl EditableSlide {
@@ -273,14 +290,22 @@ impl EditableSlide {
     /// Clone of `el` (an element of this slide) for the clipboard, stamped with where its source
     /// XML lives so a paste elsewhere can carry it over verbatim.
     pub fn clip_copy(&self, el: &EditableElement) -> EditableElement {
-        let mut copy = el.clone();
-        if copy.clone_origin.is_none() {
-            if let (Some(part), Some(index)) = (self.origin_part(), copy.source_sp_index) {
-                copy.clone_origin = Some(CloneOrigin {
+        // The file's shapes in a group made this session too.
+        fn stamp(el: &mut EditableElement, part: &str) {
+            if let (None, Some(index)) = (&el.clone_origin, el.source_sp_index) {
+                el.clone_origin = Some(CloneOrigin {
                     part: part.to_owned(),
                     index,
+                    path: Vec::new(),
                 });
             }
+            for child in &mut el.children {
+                stamp(child, part);
+            }
+        }
+        let mut copy = el.clone();
+        if let Some(part) = self.origin_part() {
+            stamp(&mut copy, part);
         }
         copy
     }
@@ -418,6 +443,10 @@ pub struct EditableElement {
     /// the source was cut. Omitted when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_origin: Option<CloneOrigin>,
+    /// A member of a group from the file: its place among the group's shapes there, and how many there were, so its
+    /// source XML is still found after other members left or the group was taken apart.
+    #[serde(skip)]
+    pub group_slot: Option<(usize, usize)>,
     /// Copies made by one duplicate or paste share a group number, so a copied connector can be
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -590,6 +619,7 @@ impl EditableElement {
             xml_share_of: None,
             clone_xml: false,
             clone_origin: None,
+            group_slot: None,
             copy_group: None,
             text_body,
             orig_text: None,
@@ -1085,7 +1115,14 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         children: el
             .children
             .as_ref()
-            .map(|kids| kids.iter().map(editable_from_dump).collect())
+            .map(|kids| {
+                let place = |(k, kid): (usize, _)| {
+                    let mut child = editable_from_dump(kid);
+                    child.group_slot = Some((k, kids.len()));
+                    child
+                };
+                kids.iter().enumerate().map(place).collect()
+            })
             .unwrap_or_default(),
         shape_type: el.shape_type.clone(),
         placeholder: None,
@@ -1121,6 +1158,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         xml_share_of: None,
         clone_xml: false,
         clone_origin: None,
+        group_slot: None,
         copy_group: None,
         text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
@@ -2340,6 +2378,30 @@ impl PptxHost {
         let found = slide.elements.iter().any(|el| el.id == group_id);
         if !found {
             return Err(format!("element {group_id} missing"));
+        }
+        // A member of a group from the file keeps its source XML (fill, outline, style, effects) on its own.
+        let part = slide.origin_part().map(str::to_owned);
+        for group in slide.elements.iter_mut().filter(|el| el.id == group_id) {
+            let origin = group.clone_origin.clone().or_else(|| {
+                Some(CloneOrigin {
+                    part: part.clone()?,
+                    index: group.source_sp_index?,
+                    path: Vec::new(),
+                })
+            });
+            let Some(origin) = origin else {
+                continue;
+            };
+            for child in &mut group.children {
+                let Some(slot) = child.group_slot.take() else {
+                    continue;
+                };
+                let mut own = origin.clone();
+                own.path.push(slot);
+                child.clone_origin = Some(own);
+                child.clone_xml = true;
+                child.geometry_dirty = true;
+            }
         }
         slide.elements = shapes::ungroup_elements(&slide.elements, group_id, child_ids);
         self.touch(slide_index)

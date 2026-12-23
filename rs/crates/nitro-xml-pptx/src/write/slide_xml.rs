@@ -26,7 +26,7 @@ use nitro_xml_opc::xml::{parse_xml_str, Attr, Document, Element, Node};
 
 use crate::edit::host::{EditableElement, EditableSlide};
 use crate::edit::line_end::LineEnd;
-use crate::edit::shapes::{BulletInfoSnap, TextStyleSnap};
+use crate::edit::shapes::{BulletInfoSnap, EffectsSnap, TextStyleSnap};
 
 use super::clones::CloneSources;
 
@@ -935,6 +935,9 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if let Some(t) = el.fill_transparency {
         apply_fill_transparency(shape, t);
     }
+    if let Some(effects) = el.effects.as_ref() {
+        apply_effects(shape, effects);
+    }
     if let Some(name) = el.shadow.as_deref() {
         apply_shadow(shape, name);
     }
@@ -1025,6 +1028,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_paragraph_spaces(shape, el)?;
     apply_paragraph_levels(shape, el);
     apply_paragraph_aligns(shape, el)?;
+    apply_painted_paragraphs(shape, el)?;
     apply_text_effects(shape, el);
     apply_body_props(shape, el)?;
     apply_crop(shape, el);
@@ -1858,6 +1862,32 @@ fn gradient_fill_of(base: &Element, preset: crate::edit::effects::GradientPreset
     grad
 }
 
+/// Format Painter: the shape's own `a:effectLst` becomes the painted one, or goes.
+fn apply_effects(shape: &mut Element, effects: &EffectsSnap) {
+    let list = match effects {
+        EffectsSnap::Set(list) => Some(list.to_element()),
+        EffectsSnap::Absent => None,
+        EffectsSnap::Unsupported => return,
+    };
+    if list.is_none() && child_ref(shape, "spPr", ns::P).is_none() {
+        return;
+    }
+    let sp_pr = ensure_child(shape, "spPr", ns::P);
+    remove_children(sp_pr, ns::A, &["effectLst", "effectDag"]);
+    let Some(list) = list else {
+        return;
+    };
+    let at = sp_pr
+        .children
+        .iter()
+        .position(|c| {
+            matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A)
+                && matches!(e.local.as_str(), "scene3d" | "sp3d" | "extLst"))
+        })
+        .unwrap_or(sp_pr.children.len());
+    sp_pr.children.insert(at, Node::Element(list));
+}
+
 /// Shape Effects > Shadow: replace the shadow in the shape's `a:effectLst` (other effects such as glow stay), or for
 /// `none` leave the list without one. An empty list is kept, since it is what turns off a shadow the style gives.
 fn apply_shadow(shape: &mut Element, name: &str) {
@@ -2198,6 +2228,7 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
         spacing: seg.spacing,
         highlight: seg.highlight.clone(),
         link: seg.link.clone(),
+        ext: seg.ext.for_color(seg.color.as_deref()),
         ..TextStyleSnap::default()
     }
 }
@@ -2680,6 +2711,103 @@ fn apply_paragraph_spaces(shape: &mut Element, el: &EditableElement) -> Result<(
     Ok(())
 }
 
+/// Position of a child of `a:pPr` in the CT_TextParagraphProperties sequence.
+fn ppr_child_rank(el: &Element) -> u8 {
+    match el.local.as_str() {
+        "lnSpc" => 0,
+        "spcBef" => 1,
+        "spcAft" => 2,
+        "buClrTx" | "buClr" => 3,
+        "buSzTx" | "buSzPct" | "buSzPts" => 4,
+        "buFontTx" | "buFont" => 5,
+        "buNone" | "buAutoNum" | "buChar" | "buBlip" => 6,
+        "tabLst" => 7,
+        "defRPr" => 8,
+        _ => 9,
+    }
+}
+
+/// Paragraphs Format Painter painted: what the model holds no value for is taken off their `a:pPr`, so it is inherited
+/// again, and the properties only the painter carries are written.
+fn apply_painted_paragraphs(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let mut groups: Vec<Vec<&crate::edit::shapes::TextSegmentSnap>> = vec![Vec::new()];
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            groups.push(Vec::new());
+        } else if let Some(last) = groups.last_mut() {
+            last.push(seg);
+        }
+    }
+    for (n, group) in groups.iter().enumerate() {
+        let Some(seg) = group.iter().find(|s| !s.is_line_break) else {
+            continue;
+        };
+        if !seg.para_ext.painted {
+            continue;
+        }
+        let ext = &seg.para_ext;
+        let bullet = group.iter().find_map(|s| s.bullet_info.as_ref());
+        let Some(p_pr) = nth_ppr(shape, n) else {
+            return Err(format!("paragraph {n} has no a:p to hold its formatting"));
+        };
+        if seg.align.is_none() {
+            remove_attr(p_pr, "algn");
+        }
+        match seg.indent_left_emu.filter(|v| *v > 0) {
+            Some(v) => set_attr(p_pr, "marL", &v.to_string()),
+            None => remove_attr(p_pr, "marL"),
+        }
+        match seg.para_space.first_line {
+            Some(v) => set_attr(p_pr, "indent", &v.to_string()),
+            None => remove_attr(p_pr, "indent"),
+        }
+        if seg.line_spacing_pct.is_none() && seg.para_space.line_exact.is_none() {
+            remove_children(p_pr, ns::A, &["lnSpc"]);
+        }
+        // Each entry: the elements it replaces, whether the model's own value (written above) stands, and the carried one.
+        let carried = [
+            (
+                &["spcBef"][..],
+                seg.para_space.before.is_some(),
+                &ext.space_before,
+            ),
+            (
+                &["spcAft"][..],
+                seg.para_space.after.is_some(),
+                &ext.space_after,
+            ),
+            (
+                &["buClrTx", "buClr"][..],
+                bullet.is_some_and(|b| b.color.is_some()),
+                &ext.bullet_color,
+            ),
+            (
+                &["buSzTx", "buSzPct", "buSzPts"][..],
+                bullet.is_some_and(|b| b.size_pct.is_some()),
+                &ext.bullet_size,
+            ),
+            (&["buFontTx", "buFont"][..], false, &ext.bullet_font),
+        ];
+        for (names, held, value) in carried {
+            if held {
+                continue;
+            }
+            remove_children(p_pr, ns::A, names);
+            if let Some(value) = value {
+                p_pr.children.push(Node::Element(value.to_element()));
+            }
+        }
+        if bullet.is_none() {
+            remove_children(p_pr, ns::A, &["buNone", "buAutoNum", "buChar", "buBlip"]);
+        }
+        p_pr.children.sort_by_key(|c| match c {
+            Node::Element(e) => ppr_child_rank(e),
+            Node::Text(_) => 0,
+        });
+    }
+    Ok(())
+}
+
 fn bullet_marker(info: &BulletInfoSnap) -> Element {
     if info.none {
         return elem(ns::A, "buNone");
@@ -3054,6 +3182,7 @@ fn style_authored(style: &TextStyleSnap) -> bool {
         || style.link.as_deref().is_some_and(|l| !l.is_empty())
         || style.font_size.is_some()
         || style.color.is_some()
+        || !style.ext.is_empty()
 }
 
 /// Position of a child of `a:rPr` in the CT_TextCharacterProperties sequence.
@@ -3121,11 +3250,40 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
     if (style.italic, style.not_italic) != (base.italic, base.not_italic) {
         set_attr(rpr, "i", if style.italic { "1" } else { "0" });
     }
-    if style.underline != base.underline {
+    // A run whose style is unknown (typed text) keeps the line style it copied; a named one replaces it.
+    let line_style = style.ext.underline_style.as_deref();
+    if style.underline != base.underline
+        || (line_style.is_some() && style.ext.underline_style != base.ext.underline_style)
+    {
         match style.underline {
-            Some(true) => set_attr(rpr, "u", "sng"),
+            Some(true) => set_attr(rpr, "u", line_style.unwrap_or("sng")),
             Some(false) => remove_attr(rpr, "u"),
             None => {}
+        }
+    }
+    if style.ext.kern != base.ext.kern {
+        match style.ext.kern {
+            Some(n) => set_attr(rpr, "kern", &n.to_string()),
+            None => remove_attr(rpr, "kern"),
+        }
+    }
+    if let Some(line) = style.ext.underline_line.as_ref() {
+        if style.ext.underline_line != base.ext.underline_line {
+            set_rpr_child(rpr, &["uLnTx", "uLn"], line.to_element());
+        }
+    }
+    if let Some(colour) = style.ext.underline_color.as_ref() {
+        if style.ext.underline_color != base.ext.underline_color {
+            let mut solid = elem(ns::A, "solidFill");
+            solid.children.push(Node::Element(colour.to_element()));
+            let mut fill = elem(ns::A, "uFill");
+            fill.children.push(Node::Element(solid));
+            set_rpr_child(rpr, &["uFillTx", "uFill"], fill);
+        }
+    }
+    if let Some(effects) = style.ext.effects.as_ref() {
+        if style.ext.effects != base.ext.effects {
+            set_rpr_child(rpr, &["effectLst", "effectDag"], effects.to_element());
         }
     }
     // One `@strike`. Double strikethrough wins when both are authored on;
@@ -3187,9 +3345,18 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
             None => {}
         }
     }
-    if style.color != base.color {
-        if let Some(color) = style.color.as_deref() {
-            let fill = solid_fill_of(color);
+    if (&style.color, &style.ext.fill) != (&base.color, &base.ext.fill) {
+        // A carried colour element says more than `color` does, so it wins.
+        let fill = match (style.ext.fill.as_ref(), style.color.as_deref()) {
+            (Some(colour), _) => {
+                let mut fill = elem(ns::A, "solidFill");
+                fill.children.push(Node::Element(colour.to_element()));
+                Some(fill)
+            }
+            (None, Some(color)) => Some(solid_fill_of(color)),
+            (None, None) => None,
+        };
+        if let Some(fill) = fill {
             set_rpr_child(
                 rpr,
                 &[

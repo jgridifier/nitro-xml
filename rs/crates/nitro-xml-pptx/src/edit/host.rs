@@ -347,6 +347,10 @@ pub struct EditableElement {
     /// which also turns off a shadow the shape's style gives it). `None` keeps what the file has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<String>,
+    /// The `a:spPr/a:effectLst` Format Painter painted: the list, or (`Absent`) none of the shape's own. `None` keeps
+    /// what the file has. A later Shape Effects choice is written over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<shapes::EffectsSnap>,
     /// WordArt Styles > Text Outline (#1434): `none` (no outline) or `<width EMU>:<colour>` on every run of the text.
     /// `None` keeps what the file has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -571,6 +575,7 @@ impl EditableElement {
             stroke_dash: None,
             fill_transparency: None,
             shadow: None,
+            effects: None,
             text_outline: None,
             text_shadow: None,
             fill_gradient: None,
@@ -1020,6 +1025,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             spacing: None,
             highlight: None,
             link: None,
+            ext: Default::default(),
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
         })
@@ -1077,6 +1083,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_dash: None,
         fill_transparency: None,
         shadow: None,
+        effects: None,
         text_outline: None,
         text_shadow: None,
         fill_gradient: None,

@@ -197,6 +197,9 @@ pub struct DumpElement {
     /// Authored runs, bullets and autofit for the edit host (not in the issue-24 dump).
     #[serde(skip)]
     pub editor_text: Option<crate::edit::text::EditorText>,
+    /// The shape's own `a:spPr/a:effectLst`, for Format Painter.
+    #[serde(skip)]
+    pub sp_effects: crate::edit::shapes::EffectsSnap,
     /// The list marker (`none` / `bullet` / `numbered`) a paragraph without its own gets at each level 0..=8, from the
     /// list style chain. For the edit host's Bullets / Numbering buttons (not in the dump).
     #[serde(skip)]
@@ -1072,6 +1075,7 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
         in_group,
         extras,
     )?;
+    el.sp_effects = crate::edit::shapes::EffectsSnap::of_sp_pr(sp_pr);
     el.equation = tx_body.and_then(crate::inline_equation::sole_equation);
     if let Some(tx) = tx_body {
         el.editor_text = Some(crate::edit::text::parse_editor_text(tx));
@@ -1407,7 +1411,7 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
     let text = tx_body.map(|tb| ctx.extract_text(tx_body, None, tb, None));
     let shape_type = geometry_name(Some(sp_pr));
     let c_nv_pr = child_path(cxn, &[("nvCxnSpPr", ns::P), ("cNvPr", ns::P)]);
-    build_dump(
+    let mut el = build_dump(
         "connector",
         id,
         c_nv_pr,
@@ -1430,7 +1434,9 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
         None,
         false,
         shape_paint_extras(cxn, Some(sp_pr), None, tx_body, None, ctx, None),
-    )
+    )?;
+    el.sp_effects = crate::edit::shapes::EffectsSnap::of_sp_pr(Some(sp_pr));
+    Some(el)
 }
 
 /// `p:cNvPr/a:extLst/a:ext/adec:decorative@val` (Office "Mark as decorative").
@@ -2190,6 +2196,7 @@ fn build_dump(
         text_warp_adj: extras.text_warp_adj,
         text_warp_adj2: extras.text_warp_adj2,
         editor_text: None,
+        sp_effects: Default::default(),
         chart_r_id: extras.chart_r_id,
         chart_xml: None,
         chart_part_path: None,

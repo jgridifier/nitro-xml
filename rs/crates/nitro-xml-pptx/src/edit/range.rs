@@ -207,6 +207,8 @@ pub fn isolate_range(
                 piece.indent_left_emu = None;
                 piece.level = None;
                 piece.line_spacing_pct = None;
+                piece.para_space = Default::default();
+                piece.para_ext = Default::default();
             }
             first = false;
             if inside {
@@ -237,6 +239,7 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
         seg.color = None;
         seg.baseline = None;
         seg.typeface = None;
+        seg.ext = Default::default();
         seg.spacing = None;
         seg.highlight = None;
         seg.format_cleared = true;
@@ -260,6 +263,8 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
     }
     if let Some(v) = patch.underline {
         seg.underline = v;
+        // The button draws a single line: a style the run had before does not come back with it.
+        seg.ext.underline_style = None;
     }
     if let Some(v) = patch.strike {
         seg.strike = v;
@@ -390,6 +395,7 @@ pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
         highlight: own.and_then(|s| s.highlight.clone()),
         font_size: own.and_then(|s| s.font_size),
         color: own.and_then(|s| s.color.clone()),
+        ext: own.map(|s| s.ext.clone()).unwrap_or_default(),
         ..TextSegmentSnap::default()
     }
 }

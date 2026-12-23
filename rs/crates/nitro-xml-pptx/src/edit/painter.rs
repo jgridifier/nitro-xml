@@ -4,15 +4,18 @@
 //! [`capture`] snapshots what a shape or a stretch of text looks like; `paintShapeFormat` writes the snapshot onto
 //! the targets in one undo step.
 //!
-//! * A **shape** copies its fill, outline (colour, width, dash, arrowheads) and, when it has text, the first run's
-//!   character format and the first paragraph's paragraph format.
+//! * A **shape** copies its fill, outline (colour, width, dash, arrowheads), effects (`a:effectLst`) and, when it has
+//!   text, the first run's character format and the first paragraph's paragraph format.
 //! * **Text** copies the character format of the run at the caret or the start of the selection (font, size, bold,
-//!   italic, underline, strike, baseline, caps, colour, highlight, character spacing). When the selection covers a
-//!   whole paragraph it also copies that paragraph's alignment, indent, line spacing, list and level.
+//!   italic, underline and its style and colour, strike, baseline, caps, colour with its theme modifiers, highlight,
+//!   character spacing, kerning, text effects). When the selection covers a whole paragraph it also copies that
+//!   paragraph's alignment, indents, spacing, list (character, font, colour, size) and level.
 //! * **Painting** onto a shape, a whole paragraph or a table cell's whole text replaces the character format of every
-//!   run in it, and the paragraph format of every paragraph it covers. Painting onto part of a paragraph (a word, a
+//!   run in it, and the paragraph format of every paragraph it covers: what the source paragraph does not state itself
+//!   is cleared, so the target inherits it. Painting onto part of a paragraph (a word, a
 //!   selection) replaces the character format of those characters only. `lang`, spelling flags and hyperlinks stay
-//!   on the target: they are the text's, not its look.
+//!   on the target: they are the text's, not its look. A table cell takes the properties its editor model holds
+//!   (character basics, alignment, line spacing, list).
 //!
 //! Fill and outline kinds the editor cannot write (gradient, picture, translucent colours) are
 //! [`FillFormat::Keep`] and an absent outline colour: the target keeps its own, by design, not by omission.
@@ -29,10 +32,12 @@ use super::cell_format::{
 use super::host::{EditableElement, PptxHost};
 use super::line_end::{LineEnd, END_TYPES};
 use super::range::{isolate_range, text_len, width};
-use super::shapes::{host_mut, BulletInfoSnap, TextSegmentSnap};
+use super::shapes::{
+    host_mut, BulletInfoSnap, EffectsSnap, ParaExt, ParaSpace, RunExt, TextSegmentSnap, XmlSnap,
+};
 use super::text::{
-    has_text_properties, is_content_segment, paragraph_ranges, set_element_bullets,
-    set_paragraph_level, MAX_LEVEL,
+    drop_own_bullet, has_text_properties, is_content_segment, paragraph_ranges,
+    renumber_list_markers, set_element_bullets, set_marker_look, set_paragraph_level, MAX_LEVEL,
 };
 
 /// Stable codes a refused copy or paint carries (`code: message`).
@@ -47,6 +52,35 @@ pub const PAINTER_REFUSAL_CODES: &[&str] = &[
 /// Paragraph alignments `a:pPr/@algn` takes, as the model names them.
 const ALIGNS: &[&str] = &[
     "left", "center", "right", "justify", "justLow", "dist", "thaiDist",
+];
+/// Colour elements (`EG_ColorChoice`).
+const COLOURS: &[&str] = &[
+    "scrgbClr",
+    "srgbClr",
+    "hslClr",
+    "sysClr",
+    "schemeClr",
+    "prstClr",
+];
+/// `a:rPr/@u` values (`ST_TextUnderlineType`) other than `none`.
+const UNDERLINES: &[&str] = &[
+    "words",
+    "sng",
+    "dbl",
+    "heavy",
+    "dotted",
+    "dottedHeavy",
+    "dash",
+    "dashHeavy",
+    "dashLong",
+    "dashLongHeavy",
+    "dotDash",
+    "dotDashHeavy",
+    "dotDotDash",
+    "dotDotDashHeavy",
+    "wavy",
+    "wavyHeavy",
+    "wavyDbl",
 ];
 /// The ones a table cell's paragraph takes.
 const CELL_ALIGNS: &[&str] = &["left", "center", "right", "justify"];
@@ -105,6 +139,8 @@ pub struct RunFormat {
     pub spacing: Option<i32>,
     /// `a:rPr/a:highlight`, `#RRGGBB`.
     pub highlight: Option<String>,
+    /// Kerning, underline style and colour, theme colour with modifiers, text effects.
+    pub ext: RunExt,
 }
 
 /// Paragraph format of one paragraph. A field the source does not author is `None`: it is the list style's, which the
@@ -121,12 +157,23 @@ pub struct ParaFormat {
     pub level: Option<u8>,
     /// `none`, `bullet` or `numbered`.
     pub bullet: Option<String>,
-}
-
-impl ParaFormat {
-    fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
+    /// The fields below say all the source paragraph states, so what is `None` is cleared on the target. A table
+    /// cell's copy cannot read them all and leaves this off.
+    pub complete: bool,
+    /// `a:spcBef` / `a:spcAft`, in points or percent.
+    pub space_before: Option<XmlSnap>,
+    pub space_after: Option<XmlSnap>,
+    /// `a:lnSpc/a:spcPts`, hundredths of a point.
+    pub line_exact: Option<i32>,
+    /// `a:pPr/@indent` in EMUs.
+    pub first_line: Option<i64>,
+    /// `a:buChar/@char`.
+    pub bullet_char: Option<String>,
+    /// `a:buAutoNum` scheme and start.
+    pub bullet_number: Option<(String, u32)>,
+    pub bullet_color: Option<XmlSnap>,
+    pub bullet_size: Option<XmlSnap>,
+    pub bullet_font: Option<XmlSnap>,
 }
 
 // One clip is held per viewer, so the size of a variant costs nothing worth an indirection.
@@ -139,6 +186,7 @@ pub enum FormatClip {
         line: LineFormat,
         run: Option<RunFormat>,
         para: Option<ParaFormat>,
+        effects: EffectsSnap,
     },
     /// Text: the character format at the caret or selection, and the paragraph format when a whole paragraph was copied.
     Text {
@@ -174,6 +222,9 @@ fn hex6(color: &str) -> Option<String> {
 }
 
 fn run_of_segment(s: &TextSegmentSnap) -> RunFormat {
+    let color = s.color.as_deref().and_then(hex6);
+    let mut ext = s.ext.for_color(s.color.as_deref());
+    ext.fill_base = ext.fill.as_ref().and(color.clone());
     RunFormat {
         bold: s.bold,
         italic: s.italic,
@@ -184,10 +235,11 @@ fn run_of_segment(s: &TextSegmentSnap) -> RunFormat {
         all_caps: s.all_caps,
         baseline: s.baseline.unwrap_or(0),
         font_size: s.font_size,
-        color: s.color.as_deref().and_then(hex6),
+        color,
         typeface: s.typeface.clone(),
         spacing: s.spacing,
         highlight: s.highlight.as_deref().and_then(hex6),
+        ext,
     }
 }
 
@@ -199,9 +251,12 @@ fn run_format_with_shape_style(el: &DumpElement, seg: &TextSegmentSnap, first: b
         run.bold |= el.font_bold && !seg.not_bold;
         run.italic |= el.font_italic && !seg.not_italic;
         run.font_size = run.font_size.or(el.font_size_px);
-        run.color = run
-            .color
-            .or_else(|| el.text_color.as_deref().and_then(hex6));
+        // A theme colour has no `color` of its own: the viewer's resolved one must not replace it.
+        if run.ext.fill.is_none() {
+            run.color = run
+                .color
+                .or_else(|| el.text_color.as_deref().and_then(hex6));
+        }
         run.typeface = run.typeface.or_else(|| el.font_family.clone());
     }
     run
@@ -237,18 +292,54 @@ fn para_of_segments(segments: &[TextSegmentSnap], paragraph: usize) -> Option<Pa
     let range = paragraph_ranges(segments).get(paragraph)?.clone();
     let own = &segments[range];
     let carrier = own.iter().find(|s| !s.is_line_break)?;
-    let para = ParaFormat {
+    let info = carrier.bullet_info.as_ref();
+    let spacing = |name: &str, points: Option<i32>, held: &Option<XmlSnap>| {
+        points
+            .map(|v| space_points(name, v))
+            .or_else(|| held.clone())
+    };
+    let ext = &carrier.para_ext;
+    Some(ParaFormat {
         align: carrier.align.clone(),
         indent_left_emu: carrier.indent_left_emu,
         line_spacing_pct: carrier.line_spacing_pct,
         level: own.first().and_then(|s| s.level),
-        bullet: carrier
-            .bullet_info
-            .as_ref()
-            .and_then(bullet_kind)
-            .map(str::to_owned),
-    };
-    (!para.is_empty()).then_some(para)
+        bullet: info.and_then(bullet_kind).map(str::to_owned),
+        complete: true,
+        space_before: spacing("spcBef", carrier.para_space.before, &ext.space_before),
+        space_after: spacing("spcAft", carrier.para_space.after, &ext.space_after),
+        line_exact: carrier.para_space.line_exact,
+        first_line: carrier.para_space.first_line,
+        bullet_char: info.filter(|i| !i.none).and_then(|i| i.char.clone()),
+        bullet_number: info.filter(|i| !i.none).and_then(|i| {
+            i.auto_num_type
+                .clone()
+                .map(|t| (t, i.auto_num_start_at.unwrap_or(1)))
+        }),
+        bullet_color: ext.bullet_color.clone(),
+        bullet_size: ext.bullet_size.clone(),
+        bullet_font: ext.bullet_font.clone(),
+    })
+}
+
+/// `<a:spcBef><a:spcPts val/></a:spcBef>` (or `spcAft`).
+fn space_points(name: &str, hundredths: i32) -> XmlSnap {
+    XmlSnap {
+        name: name.to_owned(),
+        attrs: Vec::new(),
+        children: vec![XmlSnap {
+            name: "spcPts".to_owned(),
+            attrs: vec![("val".to_owned(), hundredths.to_string())],
+            children: Vec::new(),
+        }],
+    }
+}
+
+/// The points of a `a:spcBef` / `a:spcAft` given in points; `None` for one given in percent.
+fn points_of(space: &XmlSnap) -> Option<i32> {
+    let pts = space.children.iter().find(|c| c.name == "spcPts")?;
+    let (_, val) = pts.attrs.iter().find(|(k, _)| k == "val")?;
+    val.parse().ok()
 }
 
 /// The paragraph a copied range covers entirely, if any: the paragraph format is copied with it.
@@ -372,6 +463,7 @@ pub fn capture(el: &DumpElement, scope: CaptureScope) -> Result<FormatClip, Edit
                 line,
                 run: shape_run(),
                 para,
+                effects: el.sp_effects.clone(),
             })
         }
     }
@@ -421,7 +513,7 @@ pub fn capture_cell(
             bullet,
             ..ParaFormat::default()
         };
-        (!para.is_empty()).then_some(para)
+        (para != ParaFormat::default()).then_some(para)
     });
     Ok(FormatClip::Text {
         run: run_of_segment(&seg),
@@ -447,7 +539,7 @@ fn run_json(run: &RunFormat) -> Value {
         "strike": run.strike, "doubleStrike": run.double_strike,
         "smallCaps": run.small_caps, "allCaps": run.all_caps, "baseline": run.baseline,
         "fontSize": run.font_size, "color": run.color, "typeface": run.typeface,
-        "spacing": run.spacing, "highlight": run.highlight,
+        "spacing": run.spacing, "highlight": run.highlight, "ext": run.ext,
     })
 }
 
@@ -457,6 +549,10 @@ fn para_json(para: &Option<ParaFormat>) -> Value {
         Some(p) => json!({
             "align": p.align, "indentLeftEmu": p.indent_left_emu,
             "lineSpacingPct": p.line_spacing_pct, "level": p.level, "bullet": p.bullet,
+            "complete": p.complete, "spaceBefore": p.space_before, "spaceAfter": p.space_after,
+            "lineExact": p.line_exact, "firstLine": p.first_line, "bulletChar": p.bullet_char,
+            "bulletNumber": p.bullet_number, "bulletColor": p.bullet_color,
+            "bulletSize": p.bullet_size, "bulletFont": p.bullet_font,
         }),
     }
 }
@@ -482,8 +578,10 @@ impl FormatClip {
                 line,
                 run,
                 para,
+                effects,
             } => json!({
                 "kind": "shape",
+                "effects": effects,
                 "fill": match fill {
                     FillFormat::Keep => json!({ "mode": "keep" }),
                     FillFormat::None => json!({ "mode": "none" }),
@@ -540,6 +638,7 @@ impl FormatClip {
                     line,
                     run,
                     para: para_from(field(v, "para")?)?,
+                    effects: effects_from(v)?,
                 })
             }
             other => Err(bad(format!("clip.kind `{other}` is not shape or text"))),
@@ -623,7 +722,70 @@ fn run_from(v: &Value) -> Result<RunFormat, EditError> {
         typeface: opt_str(v, "typeface")?,
         spacing: opt_i32(v, "spacing")?,
         highlight: opt_color(v, "highlight")?,
+        ext: run_ext_from(v)?,
     })
+}
+
+fn effects_from(v: &Value) -> Result<EffectsSnap, EditError> {
+    let Some(value) = v.get("effects") else {
+        return Ok(EffectsSnap::Unsupported);
+    };
+    let effects: EffectsSnap = serde_json::from_value(value.clone())
+        .map_err(|e| bad(format!("`effects` is not an effect list: {e}")))?;
+    if let EffectsSnap::Set(list) = &effects {
+        check_xml("effects", list, &["effectLst"])?;
+    }
+    Ok(effects)
+}
+
+/// A clip from a host may only write the elements its slot takes.
+fn check_xml(what: &str, xml: &XmlSnap, names: &[&str]) -> Result<(), EditError> {
+    if names.contains(&xml.name.as_str()) && xml.has_plain_names() {
+        Ok(())
+    } else {
+        Err(bad(format!("`{what}` cannot be `{}`", xml.name)))
+    }
+}
+
+fn opt_xml(v: &Value, key: &str, names: &[&str]) -> Result<Option<XmlSnap>, EditError> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(x) => {
+            let xml: XmlSnap = serde_json::from_value(x.clone())
+                .map_err(|e| bad(format!("`{key}` is not an element: {e}")))?;
+            check_xml(key, &xml, names)?;
+            Ok(Some(xml))
+        }
+    }
+}
+
+fn run_ext_from(v: &Value) -> Result<RunExt, EditError> {
+    let ext: RunExt = match v.get("ext") {
+        None => return Ok(RunExt::default()),
+        Some(x) => serde_json::from_value(x.clone())
+            .map_err(|e| bad(format!("`ext` is malformed: {e}")))?,
+    };
+    if ext.kern.is_some_and(|k| !(0..=400_000).contains(&k)) {
+        return Err(bad("`ext.kern` must be 0 to 400000"));
+    }
+    if ext
+        .underline_style
+        .as_deref()
+        .is_some_and(|u| !UNDERLINES.contains(&u))
+    {
+        return Err(bad("`ext.underline_style` is not an underline style"));
+    }
+    for (what, xml, names) in [
+        ("ext.underline_line", &ext.underline_line, &["uLn"][..]),
+        ("ext.underline_color", &ext.underline_color, COLOURS),
+        ("ext.fill", &ext.fill, COLOURS),
+        ("ext.effects", &ext.effects, &["effectLst"][..]),
+    ] {
+        if let Some(xml) = xml {
+            check_xml(what, xml, names)?;
+        }
+    }
+    Ok(ext)
 }
 
 fn para_from(v: &Value) -> Result<Option<ParaFormat>, EditError> {
@@ -665,12 +827,62 @@ fn para_from(v: &Value) -> Result<Option<ParaFormat>, EditError> {
     if line_spacing_pct.is_some_and(|p| p <= 0) {
         return Err(bad("`lineSpacingPct` must be positive or null"));
     }
+    let complete = match v.get("complete") {
+        None => false,
+        Some(c) => c
+            .as_bool()
+            .ok_or_else(|| bad("`complete` must be a boolean"))?,
+    };
+    let whole = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| bad(format!("`{key}` must be a whole number or null"))),
+    };
+    let line_exact = whole("lineExact")?
+        .map(|n| i32::try_from(n).map_err(|e| bad(format!("`lineExact`: {e}"))))
+        .transpose()?;
+    let bullet_char = match v.get("bulletChar") {
+        None | Some(Value::Null) => None,
+        Some(c) => Some(
+            c.as_str()
+                .filter(|c| c.chars().count() == 1)
+                .ok_or_else(|| bad("`bulletChar` must be one character or null"))?
+                .to_owned(),
+        ),
+    };
+    let bullet_number: Option<(String, u32)> = match v.get("bulletNumber") {
+        None => None,
+        Some(n) => serde_json::from_value(n.clone()).map_err(|e| {
+            bad(format!(
+                "`bulletNumber` must be [scheme, start] or null: {e}"
+            ))
+        })?,
+    };
+    if bullet_number.as_ref().is_some_and(|(scheme, start)| {
+        scheme.is_empty()
+            || !scheme.chars().all(|c| c.is_ascii_alphanumeric())
+            || !(1..=32_767).contains(start)
+    }) {
+        return Err(bad("`bulletNumber` is not a numbering scheme and start"));
+    }
     Ok(Some(ParaFormat {
         align,
         indent_left_emu,
         line_spacing_pct,
         level,
         bullet,
+        complete,
+        space_before: opt_xml(v, "spaceBefore", &["spcBef"])?,
+        space_after: opt_xml(v, "spaceAfter", &["spcAft"])?,
+        line_exact,
+        first_line: whole("firstLine")?,
+        bullet_char,
+        bullet_number,
+        bullet_color: opt_xml(v, "bulletColor", &["buClr", "buClrTx"])?,
+        bullet_size: opt_xml(v, "bulletSize", &["buSzPct", "buSzPts", "buSzTx"])?,
+        bullet_font: opt_xml(v, "bulletFont", &["buFont", "buFontTx"])?,
     }))
 }
 
@@ -761,8 +973,9 @@ fn apply_run(seg: &mut TextSegmentSnap, run: &RunFormat) {
         .highlight
         .as_deref()
         .map(|h| h.trim_start_matches('#').to_owned());
-    // The writer drops the run's other direct formatting (`kern`, effects, ...) and writes the format above in its
-    // place, as painting over a run does.
+    seg.ext = run.ext.clone();
+    // The writer drops the run's other direct formatting and writes the format above in its place, as painting over a
+    // run does.
     seg.format_cleared = true;
 }
 
@@ -805,6 +1018,18 @@ fn paint_paragraphs(
             u32::try_from(last).map_err(|e| bad(e.to_string()))?,
         );
         set_element_bullets(el, kind, Some(from), Some(to)).map_err(bad)?;
+        for &p in &covered {
+            let number = para
+                .bullet_number
+                .as_ref()
+                .map(|(scheme, start)| (scheme.as_str(), *start));
+            set_marker_look(el, p, para.bullet_char.as_deref(), number);
+        }
+        renumber_list_markers(el);
+    } else if para.complete {
+        for &p in &covered {
+            drop_own_bullet(el, p);
+        }
     }
     for p in covered {
         let range = paragraph_ranges(&el.text_segments)
@@ -823,6 +1048,22 @@ fn paint_paragraphs(
             None if level_now != 0 => set_paragraph_level(el, p, 0).map_err(bad)?,
             None => {}
         }
+        if para.complete {
+            // The first segment is what the writer reads; the first run keeps the same values should the marker in
+            // front of it be turned off again.
+            let range = paragraph_ranges(&el.text_segments)
+                .get(p)
+                .ok_or_else(|| bad(format!("paragraph {p} is gone")))?
+                .clone();
+            let run = el.text_segments[range.clone()]
+                .iter()
+                .position(|s| !s.is_list_marker && !s.is_line_break)
+                .map_or(at, |i| at + i);
+            for i in [at, run] {
+                set_paragraph_look(&mut el.text_segments[i], para);
+            }
+            continue;
+        }
         let seg = &mut el.text_segments[at];
         if let Some(align) = &para.align {
             seg.align = Some(align.clone());
@@ -836,6 +1077,27 @@ fn paint_paragraphs(
         }
     }
     Ok(())
+}
+
+/// Make the paragraph `seg` starts read exactly as `para` states.
+fn set_paragraph_look(seg: &mut TextSegmentSnap, para: &ParaFormat) {
+    seg.align = para.align.clone();
+    seg.line_spacing_pct = para.line_spacing_pct;
+    seg.indent_left_emu = Some(para.indent_left_emu.unwrap_or(0));
+    seg.para_space = ParaSpace {
+        before: para.space_before.as_ref().and_then(points_of),
+        after: para.space_after.as_ref().and_then(points_of),
+        line_exact: para.line_exact,
+        first_line: para.first_line,
+    };
+    seg.para_ext = ParaExt {
+        painted: true,
+        space_before: para.space_before.clone(),
+        space_after: para.space_after.clone(),
+        bullet_color: para.bullet_color.clone(),
+        bullet_size: para.bullet_size.clone(),
+        bullet_font: para.bullet_font.clone(),
+    };
 }
 
 /// Paint text formatting onto one shape. Returns whether any character took the character format.
@@ -970,8 +1232,18 @@ fn paint_element(
     if let Some(cell) = target.cell {
         return paint_cell(el, cell, run, para, target);
     }
-    if let FormatClip::Shape { fill, line, .. } = clip {
+    if let FormatClip::Shape {
+        fill,
+        line,
+        effects,
+        ..
+    } = clip
+    {
         if target.range.is_none() {
+            if *effects != EffectsSnap::Unsupported && takes_line(el) {
+                el.effects = Some(effects.clone());
+                el.shadow = None;
+            }
             if takes_fill(el) {
                 match fill {
                     FillFormat::Keep => {}
@@ -993,6 +1265,11 @@ fn paint_element(
                 el.tail_end = Some(tail.clone());
             }
         }
+    }
+    // Every run is replaced, so an earlier WordArt choice of this session must not be written back over them.
+    if run.is_some() && target.range.is_none() {
+        el.text_outline = None;
+        el.text_shadow = None;
     }
     if has_text_properties(el) && (run.is_some() || para.is_some()) {
         paint_text(el, run, para, target)?;
@@ -1361,6 +1638,7 @@ mod tests {
             },
             run: None,
             para: None,
+            effects: EffectsSnap::Unsupported,
         };
         ed.select_elements(vec![target.clone()]);
         ed.dispatch_command(
@@ -1404,6 +1682,7 @@ mod tests {
                 typeface: None,
                 spacing: None,
                 highlight: None,
+                ext: RunExt::default(),
             },
             para: None,
         };
@@ -1454,6 +1733,7 @@ mod tests {
                 typeface: None,
                 spacing: Some(200),
                 highlight: Some("#00FF00".into()),
+                ext: RunExt::default(),
             },
             para: None,
         };
@@ -1487,6 +1767,290 @@ mod tests {
             before,
             "one Undo takes it all back"
         );
+    }
+
+    /// Copy the first paragraph of `source` whole and paint it onto the first paragraph of `target`; the saved XML.
+    fn painted(source: &str, target: &str) -> String {
+        let source = slide_of(source);
+        let len = paragraph_spans(&model(&source).text_segments)[0].1;
+        let clip = capture(&dump(&source), CaptureScope::Text(Some((0, len)))).expect("capture");
+        let clip = FormatClip::from_json(&clip.to_json()).expect("the clip survives the command");
+        let target = slide_of(target);
+        let mut el = model(&target);
+        let len = paragraph_spans(&el.text_segments)[0].1;
+        paint_element(&mut el, &clip, &selection(0, len)).expect("paint");
+        let out = written(&target, el);
+        assert_schema_order(&out);
+        out
+    }
+
+    /// CT_TextParagraphProperties and CT_TextCharacterProperties are sequences: PowerPoint rejects another order.
+    fn assert_schema_order(xml: &str) {
+        const PPR: &[&[&str]] = &[
+            &["lnSpc"],
+            &["spcBef"],
+            &["spcAft"],
+            &["buClrTx", "buClr"],
+            &["buSzTx", "buSzPct", "buSzPts"],
+            &["buFontTx", "buFont"],
+            &["buNone", "buAutoNum", "buChar", "buBlip"],
+            &["tabLst"],
+            &["defRPr"],
+        ];
+        const RPR: &[&[&str]] = &[
+            &["ln"],
+            &["noFill", "solidFill", "gradFill"],
+            &["effectLst"],
+            &["highlight"],
+            &["uLnTx", "uLn"],
+            &["uFillTx", "uFill"],
+            &["latin"],
+            &["ea"],
+            &["cs"],
+            &["sym"],
+            &["hlinkClick"],
+        ];
+        let nodes = crate::write::slide_xml::source_nodes(xml).expect("parse");
+        let mut stack: Vec<&nitro_xml_opc::xml::Element> = nodes
+            .iter()
+            .flat_map(|n| &n.children)
+            .filter_map(|n| match n {
+                Node::Element(e) => Some(e),
+                Node::Text(_) => None,
+            })
+            .collect();
+        while let Some(el) = stack.pop() {
+            let order = match el.local.as_str() {
+                "pPr" => Some(PPR),
+                "rPr" => Some(RPR),
+                _ => None,
+            };
+            let mut last = 0;
+            for child in &el.children {
+                let Node::Element(c) = child else { continue };
+                if let Some(order) = order {
+                    let rank = order
+                        .iter()
+                        .position(|names| names.contains(&c.local.as_str()))
+                        .unwrap_or_else(|| panic!("unexpected {} in {}: {xml}", c.local, el.local));
+                    assert!(
+                        rank >= last,
+                        "{} out of order in {}: {xml}",
+                        c.local,
+                        el.local
+                    );
+                    last = rank;
+                }
+                stack.push(c);
+            }
+        }
+    }
+
+    const PLAIN: &str = r#"<a:p><a:r><a:rPr/><a:t>Target text</a:t></a:r></a:p>"#;
+
+    #[test]
+    fn a_paragraph_paint_carries_space_before_and_after() {
+        // Catches: Format Painter leaving the target's space before and after (points or percent) as they were.
+        let out = painted(
+            r#"<a:p><a:pPr><a:spcBef><a:spcPts val="1200"/></a:spcBef><a:spcAft><a:spcPct val="50000"/></a:spcAft></a:pPr><a:r><a:rPr/><a:t>Source</a:t></a:r></a:p>"#,
+            r#"<a:p><a:pPr><a:spcBef><a:spcPct val="20000"/></a:spcBef><a:spcAft><a:spcPts val="600"/></a:spcAft></a:pPr><a:r><a:rPr/><a:t>Target text</a:t></a:r></a:p>"#,
+        );
+        assert!(
+            out.contains(r#"<a:spcBef><a:spcPts val="1200"/></a:spcBef><a:spcAft><a:spcPct val="50000"/></a:spcAft>"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_paint_carries_the_hanging_indent() {
+        // Catches: the margin painted without its hanging indent, so a list's text no longer lines up.
+        let out = painted(
+            r#"<a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:rPr/><a:t>Source</a:t></a:r></a:p>"#,
+            PLAIN,
+        );
+        assert!(
+            out.contains(r#"marL="342900""#) && out.contains(r#"indent="-342900""#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_paint_carries_the_bullet_character_font_colour_and_size() {
+        // Catches: only the list kind copied, so the target shows a default black dot for the source's marker.
+        let out = painted(
+            r#"<a:p><a:pPr><a:buClr><a:schemeClr val="accent2"><a:lumMod val="75000"/></a:schemeClr></a:buClr><a:buSzPct val="80000"/><a:buFont typeface="Wingdings"/><a:buChar char="§"/></a:pPr><a:r><a:rPr/><a:t>Source</a:t></a:r></a:p>"#,
+            r#"<a:p><a:pPr><a:buFont typeface="Arial"/><a:buChar char="–"/></a:pPr><a:r><a:rPr/><a:t>Target text</a:t></a:r></a:p>"#,
+        );
+        assert!(
+            out.contains(r#"<a:buClr><a:schemeClr val="accent2"><a:lumMod val="75000"/></a:schemeClr></a:buClr><a:buSzPct val="80000"/><a:buFont typeface="Wingdings"/><a:buChar char="§"/>"#),
+            "{out}"
+        );
+        assert!(!out.contains("Arial"), "{out}");
+    }
+
+    #[test]
+    fn a_paragraph_paint_clears_what_the_source_leaves_to_its_list_style() {
+        // Catches: a source with no direct alignment, line spacing, spacing or bullet leaving the target's own on.
+        let out = painted(
+            PLAIN,
+            r#"<a:p><a:pPr marL="342900" indent="-342900" algn="r"><a:lnSpc><a:spcPct val="200000"/></a:lnSpc><a:spcBef><a:spcPts val="600"/></a:spcBef><a:buFont typeface="Arial"/><a:buChar char="–"/></a:pPr><a:r><a:rPr/><a:t>Target text</a:t></a:r></a:p>"#,
+        );
+        for gone in [
+            "algn=", "marL=", "indent=", "lnSpc", "spcBef", "buFont", "buChar",
+        ] {
+            assert!(!out.contains(gone), "{gone} stayed: {out}");
+        }
+    }
+
+    #[test]
+    fn a_paint_carries_the_underline_style_line_and_colour() {
+        // Catches: a wavy or double underline painted as a single one, in the text's colour.
+        let line =
+            r#"<a:uLn w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:uLn>"#;
+        let fill = r#"<a:uFill><a:solidFill><a:schemeClr val="accent6"/></a:solidFill></a:uFill>"#;
+        let out = painted(
+            &format!(
+                r#"<a:p><a:r><a:rPr u="wavy">{line}{fill}</a:rPr><a:t>Source</a:t></a:r></a:p>"#
+            ),
+            PLAIN,
+        );
+        assert!(
+            out.contains(r#"u="wavy""#) && out.contains(line) && out.contains(fill),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_paint_carries_kerning() {
+        // Catches: the writer's cleared run dropping `kern`.
+        let out = painted(
+            r#"<a:p><a:r><a:rPr kern="1200"/><a:t>Source</a:t></a:r></a:p>"#,
+            PLAIN,
+        );
+        assert!(out.contains(r#"kern="1200""#), "{out}");
+    }
+
+    #[test]
+    fn a_paint_carries_a_theme_colour_with_its_modifiers() {
+        // Catches: a theme colour painted as nothing or as a fixed RGB, so it stops following the theme.
+        for colour in [
+            r#"<a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr>"#,
+            r#"<a:schemeClr val="tx2"><a:tint val="50000"/><a:shade val="80000"/></a:schemeClr>"#,
+            r#"<a:srgbClr val="336699"><a:lumMod val="50000"/></a:srgbClr>"#,
+        ] {
+            let out = painted(
+                &format!(
+                    r#"<a:p><a:r><a:rPr><a:solidFill>{colour}</a:solidFill></a:rPr><a:t>Source</a:t></a:r></a:p>"#
+                ),
+                r#"<a:p><a:r><a:rPr><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:rPr><a:t>Target text</a:t></a:r></a:p>"#,
+            );
+            assert!(
+                out.contains(&format!("<a:solidFill>{colour}</a:solidFill>")),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_paint_carries_text_effects() {
+        // Catches: a source run's shadow and glow dropped by the paint.
+        let effects = r#"<a:effectLst><a:glow rad="63500"><a:schemeClr val="accent3"/></a:glow></a:effectLst>"#;
+        let out = painted(
+            &format!(r#"<a:p><a:r><a:rPr>{effects}</a:rPr><a:t>Source</a:t></a:r></a:p>"#),
+            PLAIN,
+        );
+        assert!(out.contains(effects), "{out}");
+    }
+
+    #[test]
+    fn a_colour_picked_after_a_paint_replaces_the_carried_theme_colour() {
+        // Catches: the painted theme colour held beside the model's colour and written over the user's next choice.
+        let source = slide_of(
+            r#"<a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t>Source</a:t></a:r></a:p>"#,
+        );
+        let clip = capture(&dump(&source), CaptureScope::Text(Some((0, 6)))).expect("capture");
+        let target = slide_of(PLAIN);
+        let mut el = model(&target);
+        paint_element(&mut el, &clip, &whole()).expect("paint");
+        el.text_segments[0].color = Some("#00FF00".into());
+        let out = written(&target, el);
+        assert!(
+            out.contains(r#"val="00FF00""#) && !out.contains("accent1"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_shape_paint_carries_effects_through_save_and_reopen_in_one_undo_step() {
+        // Catches: a shape's shadow and glow not read back from the file (so never copied), written outside the shape
+        // properties' order, or a source without effects leaving the target's on.
+        let (mut ed, _) = open_deck();
+        let target = ed.session.host.slides[0].elements[2].id.clone();
+        let before = ed.save().expect("save");
+        let list = XmlSnap {
+            name: "effectLst".into(),
+            attrs: Vec::new(),
+            children: vec![XmlSnap {
+                name: "softEdge".into(),
+                attrs: vec![("rad".into(), "31750".into())],
+                children: Vec::new(),
+            }],
+        };
+        let shape = |effects: EffectsSnap| {
+            FormatClip::Shape {
+                fill: FillFormat::Keep,
+                line: LineFormat::Keep,
+                run: None,
+                para: None,
+                effects,
+            }
+            .to_json()
+        };
+        ed.select_elements(vec![target.clone()]);
+        let paint = |ed: &mut PptxEditor, clip: Value| {
+            ed.dispatch_command(
+                "paintShapeFormat",
+                &json!({ "slideIndex": 0, "elementIds": [target], "clip": clip }),
+            )
+            .expect("paint");
+            ed.save().expect("save")
+        };
+        let saved = paint(&mut ed, shape(EffectsSnap::Set(list.clone())));
+        let mut reopened = Presentation::open(&saved).expect("reopen");
+        let found = reopened
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .any(|e| e.sp_effects == EffectsSnap::Set(list.clone()));
+        assert!(found, "{}", slide_part(&saved));
+        ed.session.undo().expect("undo");
+        assert_eq!(ed.save().expect("save"), before, "one Undo takes it back");
+
+        paint(&mut ed, shape(EffectsSnap::Set(list)));
+        let cleared = paint(&mut ed, shape(EffectsSnap::Absent));
+        assert!(!slide_part(&cleared).contains("softEdge"));
+    }
+
+    #[test]
+    fn a_clip_cannot_write_elements_its_property_does_not_take() {
+        // Catches: a host's clip writing arbitrary markup into the slide through a carried element.
+        let source = slide_of(PLAIN);
+        let clip = capture(&dump(&source), CaptureScope::Text(Some((0, 11)))).expect("capture");
+        for (at, value) in [
+            ("/para/spaceBefore", json!({ "name": "hlinkClick" })),
+            ("/run/ext/fill", json!({ "name": "blipFill" })),
+            (
+                "/run/ext/effects",
+                json!({ "name": "effectLst", "children": [{ "name": "a><x" }] }),
+            ),
+        ] {
+            let mut broken = clip.to_json();
+            let (parent, key) = at.rsplit_once('/').expect("path");
+            broken.pointer_mut(parent).expect("parent")[key] = value;
+            let err = FormatClip::from_json(&broken).expect_err(at);
+            assert_eq!(err.kind(), "painter_bad_argument", "{at}");
+        }
     }
 
     #[test]

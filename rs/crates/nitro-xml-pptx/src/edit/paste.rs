@@ -214,6 +214,8 @@ fn split_segs(
             tail.indent_left_emu = None;
             tail.level = None;
             tail.line_spacing_pct = None;
+            tail.para_space = Default::default();
+            tail.para_ext = Default::default();
             pre.push(head);
             post.push(tail);
         }
@@ -235,6 +237,7 @@ fn same_run(a: &TextSegmentSnap, b: &TextSegmentSnap) -> bool {
         && a.font_size == b.font_size
         && a.color == b.color
         && a.typeface == b.typeface
+        && a.ext == b.ext
 }
 
 /// Paragraph-level properties the first segment of a paragraph carries.
@@ -245,6 +248,8 @@ struct ParaProps {
     indent_left_emu: Option<i64>,
     level: Option<u8>,
     line_spacing_pct: Option<i32>,
+    para_space: super::shapes::ParaSpace,
+    para_ext: super::shapes::ParaExt,
 }
 
 impl ParaProps {
@@ -255,6 +260,8 @@ impl ParaProps {
             indent_left_emu: s.indent_left_emu,
             level: s.level,
             line_spacing_pct: s.line_spacing_pct,
+            para_space: s.para_space,
+            para_ext: s.para_ext.clone(),
         })
     }
 
@@ -264,6 +271,8 @@ impl ParaProps {
         seg.indent_left_emu = self.indent_left_emu;
         seg.level = self.level;
         seg.line_spacing_pct = self.line_spacing_pct;
+        seg.para_space = self.para_space;
+        seg.para_ext = self.para_ext.clone();
     }
 }
 

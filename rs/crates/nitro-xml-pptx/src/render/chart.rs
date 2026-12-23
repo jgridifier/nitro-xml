@@ -11,7 +11,6 @@ use nitro_xml_opc::chart::{parse_chart_space_xml, ChartSpaceParseResult};
 use nitro_xml_render::chart::{
     render_chart_space_svg, ChartSvgOptions, RenderChartSpaceOptions, THEME_SLOTS,
 };
-use nitro_xml_render::measure::MeasureBatch;
 use nitro_xml_render::CommandBuffer;
 
 use super::context::{PaintContext, StringIntern};
@@ -40,7 +39,6 @@ pub fn paint_pptx_chart_xml(
     width: u32,
     height: u32,
     buffer: &mut CommandBuffer,
-    measure: &mut MeasureBatch,
     parent_id: u32,
     picture_id_prefix: &str,
     chart_images: std::collections::HashMap<String, String>,
@@ -51,7 +49,7 @@ pub fn paint_pptx_chart_xml(
     mut intern: impl FnMut(&str) -> u32,
 ) -> (ChartSpaceParseResult, bool) {
     let parsed = parse_chart_space_xml(xml);
-    // Whether the chart view model (which draws data labels) painted it, not the shared painter.
+    // Whether the chart view model painted it, not the shared painter.
     let mut view_model = false;
     let svg = if parsed
         .issues
@@ -82,12 +80,14 @@ pub fn paint_pptx_chart_xml(
                 width,
                 height,
                 svg: ChartSvgOptions {
-                    measure_widths: measure.widths.clone(),
+                    // The batch's widths belong to the slide's text, in its own order: read as this chart's, they cut a
+                    // legend entry to "..." (#891). The painter estimates instead.
                     chart_images,
                     picture_id_prefix: picture_id_prefix.to_string(),
                     theme_colors,
                     bar3d_extrusion: true,
                     picture_fills: true,
+                    live_plots: true,
                     ..Default::default()
                 },
             },
@@ -109,7 +109,6 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     let h = el.height.max(1.0).round() as u32;
     if let Some(xml) = el.chart_xml.clone() {
         let buffer = &mut *ctx.buffer;
-        let measure = &mut *ctx.measure;
         let intern = &mut *ctx.intern;
         let chart_images = el.chart_image_urls.clone().unwrap_or_default();
         let theme_colors = Some(chart_theme_colors_from_scheme(ctx.scheme));
@@ -118,7 +117,6 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
             w,
             h,
             buffer,
-            measure,
             id,
             &el.id,
             chart_images,
@@ -128,13 +126,11 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
             ctx.scheme,
             |s| intern.intern(s),
         );
-        // chart_vm paints one group; every other path here goes through the shared painter,
-        // which draws the first. Say what neither draws.
+        // Say what the painter that drew it leaves out.
         if let Some(part) = el.chart_part_path.as_deref() {
-            nitro_xml_render::chart::note_undrawn_plot(part, &parsed.chart_space);
             nitro_xml_render::chart::note_unmodelled_elements(part, &parsed.issues);
-            // The view model draws plain data labels; the shared painter draws none.
             if view_model {
+                nitro_xml_render::chart::note_undrawn_plot(part, &parsed.chart_space);
                 let left_out = super::chart_vm::undrawn_data_labels(&parsed.chart_space);
                 if !left_out.is_empty() {
                     nitro_xml_opc::opc::notices::note(nitro_xml_opc::opc::notices::Notice {
@@ -147,7 +143,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
                     });
                 }
             } else {
-                nitro_xml_render::chart::note_undrawn_data_labels(part, &parsed.chart_space);
+                nitro_xml_render::chart::note_undrawn_shared(part, &parsed.chart_space);
             }
         }
     } else {

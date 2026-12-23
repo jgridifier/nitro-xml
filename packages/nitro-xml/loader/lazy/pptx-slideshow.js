@@ -13,6 +13,7 @@
  */
 import { createBuilds } from "./pptx-show-builds.js";
 import { plan, play } from "./pptx-show-transition.js";
+import { emit as emitLink } from "./hyperlink.js";
 
 const STYLE =
   ":host([data-slideshow]){background:#000!important}" +
@@ -58,10 +59,56 @@ function hiddenSlides(el) {
   return new Set(s && s.dataset.phidden ? s.dataset.phidden.split(",").map(Number) : []);
 }
 
+/**
+ * Set Up Slide Show (#1443): how the file says to run the show, from the editor's chrome (`data-pshow`) or the
+ * engine's slide show snapshot. `range` is zero-based and inclusive; null is every slide.
+ */
+function setupFrom(j, count) {
+  const s = { kind: "speaker", loop: false, timings: true, animations: true, range: null };
+  if (!j || typeof j !== "object") return s;
+  if (j.kind === "browse" || j.kind === "kiosk") s.kind = j.kind;
+  s.loop = !!j.loop || s.kind === "kiosk";
+  s.timings = j.timings !== false;
+  s.animations = j.animations !== false;
+  const r = Array.isArray(j.range) ? j.range : j.from != null ? [j.from, j.to] : null;
+  if (r && Number.isFinite(r[0]) && Number.isFinite(r[1]) && count) {
+    const lo = Math.max(0, Math.min(count - 1, r[0] - 1));
+    const hi = Math.max(lo, Math.min(count - 1, r[1] - 1));
+    if (lo > 0 || hi < count - 1) s.range = [lo, hi];
+  }
+  return s;
+}
+
+function chromeSetup(el) {
+  const n = el._ch && el._ch.querySelector("[data-pshow]");
+  if (!n || !n.dataset.pshow) return null;
+  try {
+    return JSON.parse(n.dataset.pshow);
+  } catch {
+    return null;
+  }
+}
+
+/** The slides the show moves through from `at`: the set-up range when `at` is inside it, else the whole deck. */
+function bounds(show, at) {
+  const r = show.setup.range;
+  return r && at >= r[0] && at <= r[1] ? r : [0, show.count - 1];
+}
+
 /** The next slide from `from` in direction `dir` (1 or -1) that is not hidden, or -1 when there is none. */
 function nextShown(show, from, dir) {
-  for (let i = from + dir; i >= 0 && i < show.count; i += dir) if (!show.hidden.has(i)) return i;
+  const [lo, hi] = bounds(show, from);
+  for (let i = from + dir; i >= lo && i <= hi; i += dir) if (!show.hidden.has(i)) return i;
   return -1;
+}
+
+/** The slide after `from`, starting over at the first one when the show loops; -1 at the end. */
+function following(show, from) {
+  const to = nextShown(show, from, 1);
+  if (to >= 0 || !show.setup.loop) return to;
+  const [lo] = bounds(show, from);
+  const first = show.hidden.has(lo) ? nextShown(show, lo, 1) : lo;
+  return first === from ? -1 : first;
 }
 
 function emit(el, state, slide, extra) {
@@ -114,9 +161,22 @@ export async function start(el, opts = {}) {
   const slide = sr.querySelector("[aria-roledescription=slide]");
   const sb = slide && slide.getBoundingClientRect();
   if (!sb || !sb.width || !sb.height) throw err("slide_not_painted", "Slide show needs the first slide painted");
-  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), pvLive: false, pv: null, fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [], hidden: hiddenSlides(el), endScreen: null };
-  // Starting from the beginning skips the slides hidden from the show, as PowerPoint does.
-  if (opts && opts.from === 0 && show.hidden.has(0)) show.at = Math.max(0, nextShown(show, 0, 1));
+  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), pvLive: false, pv: null, fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [], hidden: hiddenSlides(el), endScreen: null, setup: setupFrom(null, count) };
+  // Set Up Slide Show: the editor's chrome has it at hand; a viewer without chrome reads it from the engine.
+  let setup = chromeSetup(el);
+  if (!setup) {
+    const m = read(el, String(show.at));
+    show.models.set(show.at, m);
+    setup = (await m).setup;
+    if (shows.has(el)) return;
+  }
+  show.setup = setupFrom(setup, count);
+  // From the beginning is the first slide of the set-up range, skipping the slides hidden from the show, as
+  // PowerPoint does.
+  if (opts && opts.from === 0) {
+    const lo = show.setup.range ? show.setup.range[0] : 0;
+    show.at = show.hidden.has(lo) ? Math.max(lo, nextShown(show, lo, 1)) : lo;
+  }
   shows.set(el, show);
 
   const style = document.createElement("style");
@@ -140,17 +200,23 @@ export async function start(el, opts = {}) {
 
   // Presenter View first: a popup opened after the audience window went fullscreen would end the fullscreen.
   if (opts && opts.presenter) await openPv(el, show, opts.presenter === "inline" ? "inline" : "popup");
-  // Fullscreen when the browser allows it, otherwise a fixed full-viewport element (the overlay fallback).
+  // Fullscreen when the browser allows it, otherwise a fixed full-viewport element (the overlay fallback). A show
+  // set up to be browsed by an individual stays in the window.
   let mode = "fullscreen";
   let fullscreenError = null;
-  try {
-    if (!el.requestFullscreen) throw err("fullscreen_unsupported", "Fullscreen API unavailable");
-    await el.requestFullscreen({ navigationUI: "hide" });
-  } catch (x) {
-    // Refused (no user activation, iframe without allow=fullscreen, policy): present in the fixed overlay and say so.
+  if (show.setup.kind === "browse") {
     mode = "overlay";
-    fullscreenError = { code: (x && x.code) || (x && x.name) || "fullscreen_refused", message: (x && x.message) || String(x) };
     toOverlay(el, show);
+  } else {
+    try {
+      if (!el.requestFullscreen) throw err("fullscreen_unsupported", "Fullscreen API unavailable");
+      await el.requestFullscreen({ navigationUI: "hide" });
+    } catch (x) {
+      // Refused (no user activation, iframe without allow=fullscreen, policy): present in the fixed overlay and say so.
+      mode = "overlay";
+      fullscreenError = { code: (x && x.code) || (x && x.name) || "fullscreen_refused", message: (x && x.message) || String(x) };
+      toOverlay(el, show);
+    }
   }
   show.mode = mode;
   el.setAttribute("data-slideshow", mode);
@@ -173,12 +239,20 @@ export async function start(el, opts = {}) {
   document.addEventListener("fullscreenchange", onFs);
   ov.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (e.button === 0) advance(el, show, true);
+    if (e.button !== 0) return;
+    // A link on the slide (a text run or a whole shape) is followed, as in PowerPoint; the host navigates.
+    const link = linkAt(el, e.clientX, e.clientY);
+    if (link) return emitLink(el, link);
+    // A kiosk moves on only by its timings and links.
+    if (show.setup.kind !== "kiosk") advance(el, show, true);
+  });
+  ov.addEventListener("mousemove", (e) => {
+    ov.style.cursor = linkAt(el, e.clientX, e.clientY) ? "pointer" : "";
   });
   ov.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    retreat(el, show);
+    if (show.setup.kind !== "kiosk") retreat(el, show);
   });
   for (const t of ["pointerdown", "pointerup", "dblclick", "wheel"]) ov.addEventListener(t, swallow);
   show.off = () => {
@@ -198,7 +272,7 @@ export async function start(el, opts = {}) {
   // A replaced paint (resize, repaint) loses inline build states: put them back.
   show.mo = new MutationObserver(() => show.fx && show.fx.sync());
   show.mo.observe(el._v, { childList: true, subtree: true });
-  emit(el, "start", show.at, { mode, fullscreenError });
+  emit(el, "start", show.at, { mode, fullscreenError, setup: show.setup });
   const first = await model(el, show, show.at);
   mountBuilds(el, show, show.at, first, {});
   await arrive(el, show, show.at, {}, first);
@@ -304,6 +378,33 @@ async function openPv(el, show, mode) {
   emit(el, "presenter", show.at, { mode: show.pv.mode, reason: show.pv.reason });
 }
 
+/**
+ * The link under a point of the shown slide, or null: the overlay covers the paint, so this hit-tests the
+ * painted links by their boxes. Text-run links win over a linked shape (they sit inside it); among shapes the
+ * one painted last (on top) wins. Shapes hidden (Selection Pane) or not yet built (animations) are skipped.
+ */
+export function linkAt(el, x, y) {
+  const dom = el._v && el._v.querySelector(".dom");
+  if (!dom) return null;
+  const shown = (n) => {
+    const r = n.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return false;
+    for (let a = n; a && a !== dom; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
+    }
+    return true;
+  };
+  for (const n of dom.querySelectorAll("[data-nitro-href]")) {
+    if (shown(n)) return { href: n.getAttribute("data-nitro-href"), text: n.textContent || "" };
+  }
+  const shapes = [...dom.querySelectorAll("[data-nitro-shape-href]")];
+  for (let i = shapes.length - 1; i >= 0; i--) {
+    if (shown(shapes[i])) return { href: shapes[i].getAttribute("data-nitro-shape-href"), text: "" };
+  }
+  return null;
+}
+
 /** A fresh layer showing the current paint (a DOM snapshot: the same slide, the same fonts). */
 function layer(el) {
   const dom = el._v.querySelector(".dom");
@@ -378,7 +479,8 @@ function mountBuilds(el, show, index, m, o) {
     reduced: reducedMotion(show),
     debug: (s) => notes.push(s),
   });
-  if (o.end) show.fx.jump();
+  // With animations off (Set Up Slide Show) every slide shows finished, as PowerPoint does.
+  if (o.end || !show.setup.animations) show.fx.jump();
   debugNote(el, show, index, notes);
 }
 
@@ -386,11 +488,14 @@ function mountBuilds(el, show, index, m, o) {
 async function arrive(el, show, index, o, m) {
   if (shows.get(el) !== show || show.at !== index) return;
   const fx = show.fx;
-  if (!o.end && fx.firstStepAuto()) void fx.next().then(() => sync(show));
+  if (!o.end && show.setup.animations && fx.firstStepAuto()) void fx.next().then(() => sync(show));
   const t = m.transition;
-  if (t && t.advTmMs != null && index < show.count - 1) {
+  // The slide's saved "After" time moves on (past hidden slides, round again when the show loops), unless the show
+  // is set up to ignore timings.
+  const to = following(show, index);
+  if (t && t.advTmMs != null && show.setup.timings && to >= 0) {
     show.timer = setTimeout(() => {
-      if (shows.get(el) === show && show.at === index) go(el, show, index + 1);
+      if (shows.get(el) === show && show.at === index) go(el, show, to);
     }, t.advTmMs);
   }
   sync(show);
@@ -417,7 +522,7 @@ function advance(el, show, click) {
     return;
   }
   if (click && show.cur && show.cur.transition && show.cur.transition.advClick === false) return;
-  const to = nextShown(show, show.at, 1);
+  const to = following(show, show.at);
   // After the last slide: a black screen that says so, then the next advance exits.
   if (to < 0) return showEndScreen(show);
   go(el, show, to);
@@ -499,6 +604,12 @@ function key(el, show, e) {
   }
   // Browser and OS chords (Ctrl+R, Alt+Tab, ...) keep their meaning.
   if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // A kiosk ignores the keyboard apart from Esc: it moves on by its timings and links.
+  if (show.setup.kind === "kiosk") {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    return;
+  }
   const k = e.key;
   const lk = k.toLowerCase();
   if (show.ov.hasAttribute("data-blank") && !["b", "w", ".", ","].includes(lk)) {
@@ -515,8 +626,8 @@ function key(el, show, e) {
   let own = true; // the key is the show's: no browser default (F5 reload, Tab, Space scroll)
   if (k === "ArrowRight" || k === "ArrowDown" || k === " " || k === "Spacebar" || k === "PageDown" || lk === "n") step = 1;
   else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp" || lk === "p") step = -1;
-  else if (k === "Home") to = 0;
-  else if (k === "End") to = show.count - 1;
+  else if (k === "Home") to = bounds(show, show.at)[0];
+  else if (k === "End") to = bounds(show, show.at)[1];
   else if (lk === "b" || k === ".") blank(show, "black");
   else if (lk === "w" || k === ",") blank(show, "white");
   else if (/^[0-9]$/.test(k)) {
@@ -587,3 +698,6 @@ async function endShow(el, show) {
   emit(el, "end", show.at);
   if (fsError) throw fsError;
 }
+
+/** For tests: how a set-up show picks its slides. */
+export const _setup = { setupFrom, nextShown, following };

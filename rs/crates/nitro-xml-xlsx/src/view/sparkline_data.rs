@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/xlsx/layout/sparkline-data.ts; changes listed in PROVENANCE.md.
 
-use std::collections::HashMap;
-
 use crate::address::parse_range;
 use crate::model::SparklineGroup;
 use crate::model::{ActiveWorksheet, CellRange, DumpCellValue, WorkbookSlice};
@@ -12,29 +10,6 @@ use crate::view::sheets_ref::AllSheetsRef;
 use crate::view::sparkline_view::{sparkline_scale, sparkline_view, SparklineData, SparklineView};
 
 const MAX_POINTS: usize = 10_000;
-
-struct HostEntry {
-    group: SparklineGroup,
-    index: usize,
-}
-
-fn cell_key(row: u32, col: u32) -> u64 {
-    (row as u64) << 32 | col as u64
-}
-
-fn hosts(sheet: &ActiveWorksheet) -> HashMap<u64, HostEntry> {
-    let mut index = HashMap::new();
-    for group in sheet_sparkline_groups(sheet) {
-        for (i, line) in group.sparklines.iter().enumerate() {
-            let key = cell_key(line.host.start.row, line.host.start.col);
-            index.entry(key).or_insert(HostEntry {
-                group: group.clone(),
-                index: i,
-            });
-        }
-    }
-    index
-}
 
 fn sheet_by_name<'a>(
     workbook: &WorkbookSlice,
@@ -141,6 +116,18 @@ fn read_sparkline_values(
     out
 }
 
+/// The values of `range`, through the sheet's kept index where it has one: building one reads every cell.
+fn read_range(
+    sheet: &ActiveWorksheet,
+    range: &CellRange,
+    display_hidden: bool,
+) -> Vec<Option<f64>> {
+    if sheet.cell_pos.synced_len() == sheet.cells.len() {
+        return read_sparkline_values(sheet, &sheet.cell_pos, range, display_hidden);
+    }
+    read_sparkline_values(sheet, &CellIndex::build(sheet), range, display_hidden)
+}
+
 fn group_data(
     workbook: &WorkbookSlice,
     sheets: AllSheetsRef<'_>,
@@ -150,10 +137,8 @@ fn group_data(
     let date_range = group.date_axis && group.date_formula.is_some();
     let date_values = if date_range {
         let formula = group.date_formula.as_deref().unwrap();
-        resolve_sparkline_range(workbook, sheets, sheet, formula).map(|(sh, range)| {
-            let idx = CellIndex::build(sh);
-            read_sparkline_values(sh, &idx, &range, group.display_hidden)
-        })
+        resolve_sparkline_range(workbook, sheets, sheet, formula)
+            .map(|(sh, range)| read_range(sh, &range, group.display_hidden))
     } else {
         None
     };
@@ -163,10 +148,7 @@ fn group_data(
         .map(|line| {
             let values = if let Some(formula) = &line.formula {
                 resolve_sparkline_range(workbook, sheets, sheet, formula)
-                    .map(|(sh, range)| {
-                        let idx = CellIndex::build(sh);
-                        read_sparkline_values(sh, &idx, &range, group.display_hidden)
-                    })
+                    .map(|(sh, range)| read_range(sh, &range, group.display_hidden))
                     .unwrap_or_default()
             } else {
                 Vec::new()
@@ -225,10 +207,13 @@ pub fn sparkline_view_at_ref(
     col: u32,
 ) -> Option<SparklineView> {
     let sheet = sheets.get(sheet_index)?;
-    let host_map = hosts(sheet);
-    let entry = host_map.get(&cell_key(row, col))?;
-    let group = &entry.group;
-    let index = entry.index;
+    // Asked for every painted cell: a scan of the hosts, without copying the groups.
+    let (group, index) = sheet_sparkline_groups(sheet).iter().find_map(|g| {
+        g.sparklines
+            .iter()
+            .position(|l| l.host.start.row == row && l.host.start.col == col)
+            .map(|i| (g, i))
+    })?;
     let needs_group = group.min_axis_type == "group" || group.max_axis_type == "group";
     let data = if needs_group {
         group_data(workbook, sheets, sheet, group)

@@ -78,6 +78,7 @@ export function mountSelStats(el, span, getChrome) {
   }
   const bar = span.closest('.sb') || span;
   bar.addEventListener('contextmenu', (e) => {
+    if (el.getAttribute('contextmenu') === 'browser') return;
     customize(e).catch((err) => el._emitError(err));
   });
 
@@ -98,53 +99,28 @@ export function mountSelStats(el, span, getChrome) {
     // Only the newest read may draw: a slower read of an older selection must not overwrite it.
     const mine = ++reads;
 
-    if (n < 2 || n > 100000) { stats = null; render(); return; }
+    if (n < 2) { stats = null; render(); return; }
 
     const doc = el._d;
     if (!doc) { stats = null; render(); return; }
 
-    let tsv = '';
+    // The engine adds up the cells' values: the text they show rounds, and writes a negative as ($500.00).
+    let values;
     try {
-      if (doc.handle) {
-        tsv = doc.handle.cellText(sheet, ref);
-      } else if (doc._request && doc._worker) {
-        const msg = await doc._request('cell-text', () =>
-          doc._worker.postMessage({ type: 'cell-text', sheet, range: ref })
-        );
-        tsv = (msg && msg.result) || '';
-      } else {
-        stats = null;
-        render();
-        return;
-      }
+      const arg = `${sheet}\n${ref}`;
+      if (doc.handle) values = JSON.parse(doc.handle.shellAction('host-selection-stats', arg));
+      else if (doc._request && doc._worker) {
+        const msg = await doc._request('cell-text', () => doc._worker.postMessage({ type: 'cell-text', va: 'host-selection-stats', arg }));
+        values = JSON.parse((msg && msg.result) || 'null');
+      } else values = null;
     } catch (err) {
-      console.error(`xlsx-status-sum: cell-text failed for ${sheet}!${ref}`, err);
+      console.error(`xlsx-status-sum: could not add up ${sheet}!${ref}`, err);
       lastKey = ''; // read again on the next poll instead of staying blank
       if (mine === reads) { stats = null; render(); }
       return;
     }
     if (mine !== reads) return;
-
-    // Count is Excel's: every non-empty cell. The numeric aggregates need at least one number.
-    const cells = tsv.split(/[\t\n]/).filter(s => s);
-    let sum = 0, min = Infinity, max = -Infinity;
-    const nums = [];
-    for (const c of cells) {
-      const v = parseVal(c);
-      if (v !== null) { sum += v; nums.push(v); if (v < min) min = v; if (v > max) max = v; }
-    }
-    // Excel shows nothing unless at least two cells in the selection are non-empty.
-    if (cells.length < 2) { stats = null; render(); return; }
-    const values = {};
-    values.count = String(cells.length);
-    if (nums.length) {
-      values.average = fmt(sum / nums.length);
-      values['numerical-count'] = String(nums.length);
-      values.minimum = fmt(min);
-      values.maximum = fmt(max);
-      values.sum = fmt(sum);
-    }
-    stats = { values };
+    stats = values && { values };
     render();
   }
 
@@ -167,13 +143,18 @@ export function mountSelStats(el, span, getChrome) {
   connect();
 }
 
+/** Cells in the selection `ref` (several ranges separated by commas, whole rows and columns included). */
 function cellCount(ref) {
-  const i = ref.indexOf(':');
-  if (i < 0) return ref ? 1 : 0;
-  const p = parseRef(ref.slice(0, i));
-  const q = parseRef(ref.slice(i + 1));
-  if (!p || !q) return 0;
-  return (Math.abs(q.r - p.r) + 1) * (Math.abs(q.c - p.c) + 1);
+  return ref.split(',').reduce((sum, part) => {
+    const [from, to] = part.trim().split(':');
+    if (!from) return sum;
+    if (to === undefined) return sum + 1;
+    const p = parseRef(from);
+    const q = parseRef(to);
+    // `A:C` and `2:9`: more than one cell, whatever the count.
+    if (!p || !q) return sum + 2;
+    return sum + (Math.abs(q.r - p.r) + 1) * (Math.abs(q.c - p.c) + 1);
+  }, 0);
 }
 
 function parseRef(s) {
@@ -183,17 +164,4 @@ function parseRef(s) {
   const col = m[1].toUpperCase();
   for (let i = 0; i < col.length; i++) c = c * 26 + col.charCodeAt(i) - 64;
   return { r: +m[2] - 1, c: c - 1 };
-}
-
-function parseVal(t) {
-  t = t.trim();
-  if (!t) return null;
-  const n = +t;
-  if (!isNaN(n)) return n;
-  const f = parseFloat(t.replace(/,/g, '').replace(/^[^\d\-.]+/, ''));
-  return isNaN(f) ? null : f;
-}
-
-function fmt(n) {
-  return isFinite(n) ? String(parseFloat(n.toPrecision(10))) : String(n);
 }

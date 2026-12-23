@@ -115,11 +115,11 @@ export async function run() {
 
 		// pane: renders into its container, reserves space, closes
 		await call(page, (el) => window.headings.open());
-		const pane = await until(page, () => call(page, (el) => { const p = el.shadowRoot.querySelector('.xp[data-pane="acme.headings"]'); return p && p.querySelectorAll('li').length ? { title: p.querySelector('strong').textContent, items: p.querySelectorAll('li').length, margin: el._v.style.marginRight, label: p.getAttribute('aria-label') } : null; }));
-		check(pane && pane.title === 'Headings' && pane.items >= 1 && pane.margin === '300px' && pane.label === 'Headings', `pane: ${JSON.stringify(pane)}`);
+		const pane = await until(page, () => call(page, (el) => { const p = el.shadowRoot.querySelector('.xp[data-pane="acme.headings"]'); return p && p.querySelectorAll('li').length ? { title: p.querySelector('strong').textContent, items: p.querySelectorAll('li').length, clear: (el.shadowRoot.querySelector('[data-testid=scrollbar-vertical]') || el._v).getBoundingClientRect().right <= p.getBoundingClientRect().left + 1, label: p.getAttribute('aria-label') } : null; }));
+		check(pane && pane.title === 'Headings' && pane.items >= 1 && pane.clear && pane.label === 'Headings', `pane: ${JSON.stringify(pane)}`);
 		check((await events(page, 'nitro-pane')).some((d) => d.id === 'acme.headings' && d.open === true), 'no nitro-pane open event');
 		await page.locator('nitro-xlsx').locator('.xp-x').click();
-		check(await until(page, () => call(page, (el) => !el.shadowRoot.querySelector('.xp') && el._v.style.marginRight === '')), 'closing the pane left it or its reserved space behind');
+		check(await until(page, () => call(page, (el) => !el.shadowRoot.querySelector('.xp') && el._v.getBoundingClientRect().right > el.getBoundingClientRect().right - 20)), 'closing the pane left it or its reserved space behind');
 		check((await events(page, 'nitro-pane')).some((d) => d.id === 'acme.headings' && d.open === false), 'no nitro-pane close event');
 
 		// configureCommands: a disabled built-in is refused everywhere

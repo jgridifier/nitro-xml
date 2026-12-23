@@ -275,6 +275,7 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         auto_filter: None,
         pivot_tables: Vec::new(),
         tables: Vec::new(),
+        data_tables: Vec::new(),
         dimension: Some(grid_extent(None, 0, 0, false)),
         ignored_errors: Vec::new(),
         page_layout: Default::default(),
@@ -465,7 +466,8 @@ fn worksheet_from_shell(
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, req.dxfs, req.palette, &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);
-    let pivot_tables = crate::pivot::read_pivot_tables(pkg, req.part_name, &mut warn);
+    let pivot_tables =
+        crate::pivot::read_pivot_tables(pkg, req.part_name, req.sheet_id, req.date1904, &mut warn);
     let tables = crate::table::read_tables(pkg, req.part_name, &mut warn);
     ActiveWorksheet {
         name: req.name.to_owned(),
@@ -492,6 +494,7 @@ fn worksheet_from_shell(
         auto_filter,
         pivot_tables,
         tables,
+        data_tables: Vec::new(),
         dimension: None,
         ignored_errors: crate::error_check::read_ignored_errors(
             by_name.get("ignoredErrors").copied(),

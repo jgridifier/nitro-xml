@@ -59,6 +59,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
+| `contextMenu` | `"app" \| "browser"` | `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`; toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `commands` | `NitroCommandDef[]` | Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; closures may change without re-registering; registration errors go to `onError` |
 | `contextItems` | `NitroContextItemDef[]` | Extension API: right-click rows shown while `when(ctx)` holds |
@@ -198,7 +199,7 @@ chrome updates for host UIs and may grow). Failures reject; a failed command is 
 |--------|-------------------------|
 | xlsx | `setCellInput`, `setCellValue`, `applyStyle`, `applyCellStyle`, `addSheet`, `renameSheet`, `deleteSheet`, `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` |
 | docx | `setParagraphText`, `setRunFormatting`, `setParagraphAlign`, `setTableCellText`, `insertTableRow`, `deleteTableRow`, `insertTableColumn`, `deleteTableColumn`, `acceptRevision`, `rejectRevision`, `acceptAllRevisions`, `rejectAllRevisions`, `addComment`, `replyToComment`, `resolveComment`, `deleteComment` |
-| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
+| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `addShape`, `addEquation`, `setEquation`, `addSmartArt`, `setSmartArt`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
 
 Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some differ from the corpus ops
 (for example `insert.move-slide-to`). Required and optional arguments per command are in

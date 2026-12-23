@@ -14,8 +14,10 @@ const TYPING_QUOTE_MAX: usize = 30;
 /// Every op that can push an undo step, with the name its step shows. Chrome commands that carry a name of their
 /// own ("Fill Color", "Insert Rows") pass it straight through; this table is for the ops that arrive by id.
 pub const OP_NAMES: &[(&str, &str)] = &[
+    ("addComment", "Insert Comment"),
     ("addConditionalFormat", "Conditional Formatting"),
     ("addSheet", "Insert Sheet"),
+    ("addTableRow", "Insert Table Row"),
     ("applyBorders", "Borders"),
     ("applyCfChanges", "Conditional Formatting"),
     ("applyColumnFilter", "Filter"),
@@ -25,40 +27,57 @@ pub const OP_NAMES: &[(&str, &str)] = &[
     ("clearAutoFilter", "Clear Filter"),
     ("clearConditionalFormats", "Clear Rules"),
     ("clearDataValidation", "Data Validation"),
+    ("clearSparklines", "Clear Sparklines"),
     ("convertTableToRange", "Convert to Range"),
     ("convertToNumber", "Convert to Number"),
+    ("createDataTable", "Data Table"),
+    ("createPivotTable", "Insert PivotTable"),
     ("createTable", "Create Table"),
     ("defineName", "Define Name"),
     ("deleteCells", "Delete Cells"),
     ("deleteCfRule", "Conditional Formatting"),
     ("deleteChart", "Delete Chart"),
     ("deleteColumns", "Delete Columns"),
+    ("deleteComment", "Delete Comment"),
     ("deleteNote", "Delete Note"),
     ("deleteRows", "Delete Rows"),
     ("deleteSheet", "Delete Sheet"),
+    ("deleteSlicer", "Delete Slicer"),
     ("duplicateSheet", "Duplicate Sheet"),
+    ("editComment", "Edit Comment"),
     ("fillRange", "Fill"),
     ("fillSeries", "Fill Series"),
+    ("flashFill", "Flash Fill"),
     ("filterByCellValue", "Filter"),
     ("formatCells", "Format Cells"),
     ("insertCells", "Insert Cells"),
     ("insertChart", "Insert Chart"),
     ("insertColumns", "Insert Columns"),
     ("insertRows", "Insert Rows"),
+    ("insertSlicer", "Insert Slicer"),
+    ("insertSparklines", "Insert Sparklines"),
     ("mergeCells", "Merge Cells"),
     ("moveCells", "Move Cells"),
     ("moveCfRule", "Conditional Formatting"),
     ("moveSheet", "Move Sheet"),
+    ("nudgeChart", "Move Chart"),
     ("paintFormat", "Format Painter"),
     ("pasteCells", "Paste"),
+    ("protectSheet", "Protect Sheet"),
     ("reapplyAutoFilter", "Reapply Filter"),
+    ("refreshPivotTables", "Refresh PivotTable"),
+    ("removeDuplicates", "Remove Duplicates"),
     ("removeHyperlink", "Remove Hyperlink"),
+    ("removePivotTable", "Delete PivotTable"),
     ("renameSheet", "Rename Sheet"),
     ("replaceCells", "Replace"),
+    ("replyToComment", "Reply to Comment"),
+    ("resolveComment", "Resolve Comment"),
     ("setCellBlock", "Paste"),
     ("setCellInput", "Typing"),
     ("setCellValue", "Typing"),
     ("setCfRuleRange", "Conditional Formatting"),
+    ("setChartLook", "Format Chart"),
     ("setChartBox", "Move Chart"),
     ("setChartRange", "Chart Data"),
     ("setChartTitle", "Chart Title"),
@@ -69,18 +88,27 @@ pub const OP_NAMES: &[(&str, &str)] = &[
     ("setHidden", "Hide or Unhide"),
     ("setHyperlink", "Hyperlink"),
     ("setNote", "Edit Note"),
+    ("setOutline", "Outline"),
     ("setPageLayout", "Page Setup"),
+    ("setPivotTable", "PivotTable"),
     ("setPrintArea", "Set Print Area"),
     ("setPrintTitles", "Print Titles"),
     ("setRowHeight", "Row Height"),
     ("setSheetState", "Hide or Unhide Sheet"),
     ("setSheetView", "View"),
+    ("setSlicer", "Slicer Settings"),
+    ("setSlicerItems", "Slicer Filter"),
+    ("setSparklines", "Edit Sparklines"),
+    ("setTableOptions", "Table Options"),
     ("setTableStyle", "Table Style"),
     ("setTabColor", "Tab Color"),
     ("showAllNotes", "Show All Notes"),
     ("showNote", "Show/Hide Note"),
+    ("showPivotDetails", "Show Details"),
     ("sortRange", "Sort"),
     ("sortTable", "Sort"),
+    ("subtotal", "Subtotal"),
+    ("textToColumns", "Text to Columns"),
     ("toggleAutoFilter", "Filter"),
     ("unmerge", "Unmerge Cells"),
     ("updateCfRule", "Conditional Formatting"),
@@ -148,9 +176,24 @@ pub fn step_label(id: &str, args: &Value, label: &str) -> String {
             return typed;
         }
     }
+    if let Some(name) = argument_label(id, args) {
+        return name.to_owned();
+    }
     display_label(label)
         .or_else(|| display_label(id))
         .unwrap_or_else(|| label.to_owned())
+}
+
+/// Ops whose arguments turn them into their own opposite: the table's one name would say the wrong thing.
+fn argument_label(id: &str, args: &Value) -> Option<&'static str> {
+    let off = |key: &str| args.get(key).and_then(Value::as_bool) == Some(false);
+    match (id, args.get("action").and_then(Value::as_str)) {
+        ("protectSheet", _) if off("protect") => Some("Unprotect Sheet"),
+        ("resolveComment", _) if off("resolved") => Some("Reopen Comment"),
+        ("setOutline", Some("group")) => Some("Group"),
+        ("setOutline", Some("ungroup")) => Some("Ungroup"),
+        _ => None,
+    }
 }
 
 /// "Typing 'abc' in B2" for a value entered into one cell; clearing a cell is "Clear Contents".

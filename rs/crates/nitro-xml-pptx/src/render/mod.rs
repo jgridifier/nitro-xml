@@ -10,6 +10,8 @@ mod chart_vm;
 mod chart_vm_axis_format_tests;
 #[cfg(test)]
 mod chart_vm_axis_options_tests;
+#[cfg(test)]
+mod chart_vm_bar_order_tests;
 mod comments;
 mod compound_line;
 mod connector;
@@ -39,6 +41,8 @@ pub(crate) use prst_geom::canonical_preset;
 mod raster_export;
 mod selection;
 mod shape;
+#[cfg(test)]
+pub(crate) use shape::tests::painted_strings;
 mod shape_autofit_resize;
 mod slideshow;
 mod smartart;
@@ -288,6 +292,9 @@ mod tests {
             name: None,
             alt_text: None,
             alt_decorative: false,
+            hidden: false,
+            shape_link: None,
+            picture_adjust: None,
             placeholder_type: None,
             placeholder_sz: None,
             placeholder_idx: None,
@@ -334,6 +341,8 @@ mod tests {
             text_paint_paragraphs: None,
             text_paint_edit_tail: None,
             inherited_level_bullets: Vec::new(),
+            inherited_level_bullet_info: Vec::new(),
+            inherited_level_text: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,
@@ -362,6 +371,7 @@ mod tests {
             ole_name: None,
             ole_cls_id: None,
             is_media: false,
+            equation: None,
             media_rel_id: None,
             media_src: None,
             media_type: None,

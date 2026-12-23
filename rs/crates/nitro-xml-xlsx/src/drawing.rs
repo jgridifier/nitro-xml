@@ -197,6 +197,7 @@ fn unsupported(anchor: DrawingAnchor, description: impl Into<String>) -> Drawing
 pub fn parse_drawing(
     pkg: &mut Package,
     part_name: &str,
+    worksheet_part: &str,
     warn: &mut impl FnMut(String),
 ) -> Vec<DrawingObject> {
     let Some(xml) = nitro_xml_opc::opc::repair::ok_or_note(part_name, pkg.text(part_name))
@@ -230,6 +231,11 @@ pub fn parse_drawing(
         }
     };
     let mut out = Vec::new();
+    let mut slicers = if xml.contains(crate::slicer::NS_DRAWING_SLICER) {
+        crate::slicer::read_slicers(pkg, worksheet_part)
+    } else {
+        Default::default()
+    };
     for anchor_el in elements(root) {
         if !matches!(
             anchor_el.local.as_str(),
@@ -242,6 +248,11 @@ pub fn parse_drawing(
         let Some(content) = content else {
             continue;
         };
+        if let Some(mut s) = crate::slicer::slicer_name(content).and_then(|n| slicers.remove(n)) {
+            s.anchor = anchor;
+            out.push(DrawingObject::Slicer(Box::new(s)));
+            continue;
+        }
         let c_nv = non_visual(content);
         let name = att(c_nv, "name").map(|s| s.to_owned());
         if content.local == "pic" {
@@ -349,7 +360,7 @@ pub fn load_sheet_drawings(
     let Some(target) = resolve_drawing_part(pkg, worksheet_part, sheet_xml_root) else {
         return Vec::new();
     };
-    parse_drawing_outlined(pkg, &target, warn)
+    parse_drawing_outlined(pkg, &target, worksheet_part, warn)
 }
 
 fn resolve_drawing_part(
@@ -385,9 +396,10 @@ fn resolve_drawing_part(
 fn parse_drawing_outlined(
     pkg: &mut Package,
     target: &str,
+    worksheet_part: &str,
     warn: &mut impl FnMut(String),
 ) -> Vec<DrawingObject> {
-    parse_drawing(pkg, target, warn)
+    parse_drawing(pkg, target, worksheet_part, warn)
 }
 
 #[cfg(test)]

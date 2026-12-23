@@ -8,7 +8,9 @@ use serde_json::Value;
 /// A step's name by command id (a ribbon, shortcut or raw edit command) or op id. Commands whose ribbon label is
 /// already what PowerPoint calls the step ("Bold", "Font Color", "Group") are left to that fallback.
 pub const NAMES: &[(&str, &str)] = &[
+    ("addEquation", "Insert Equation"),
     ("addShape", "Insert Shape"),
+    ("addSmartArt", "Insert SmartArt"),
     ("addSlide", "New Slide"),
     ("bringForward", "Bring Forward"),
     ("bringToFront", "Bring to Front"),
@@ -38,9 +40,11 @@ pub const NAMES: &[(&str, &str)] = &[
     ("setCellParagraphsStyle", "Paragraph"),
     ("setCellRangeCase", "Change Case"),
     ("setCellRangeStyle", "Font"),
+    ("setEquation", "Equation"),
     ("setNotesText", "Notes"),
     ("setShapeAutofit", "Autofit"),
     ("setShapeBullets", "Bullets"),
+    ("setShapeEffects", "Shape Effects"),
     ("setShapeFill", "Shape Fill"),
     ("setShapeLine", "Shape Outline"),
     ("setShapeLineSpacing", "Line Spacing"),
@@ -53,7 +57,9 @@ pub const NAMES: &[(&str, &str)] = &[
     ("setShapeRunStyle", "Font"),
     ("setShapeText", "Typing"),
     ("setShapeTextStyle", "Font"),
+    ("setSmartArt", "SmartArt"),
     ("setSlideCellText", "Typing"),
+    ("setTextEffects", "Text Effects"),
     ("ungroupShapes", "Ungroup"),
 ];
 

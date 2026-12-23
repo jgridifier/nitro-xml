@@ -29,10 +29,11 @@ const foldChip = (b) => {
 const shown = (b) => !b.hidden && !b.closest("[hidden]") && (b.offsetParent !== null || !!foldChip(b));
 
 /**
- * @param {{ root: HTMLElement }} o the ribbon frame (`.ox`); its `data-app` names the format.
+ * @param {{ root: HTMLElement, refocus?: () => void }} o the ribbon frame (`.ox`); its `data-app` names the format.
+ *   `refocus` gives the keyboard to the document, called on leaving the tips when nothing else has it.
  * @returns {{ destroy(): void }}
  */
-export function attachKeyTips({ root }) {
+export function attachKeyTips({ root, refocus }) {
   const format = root.dataset.app;
   const $$ = (s) => [...root.querySelectorAll(s)];
   const layer = document.createElement("div");
@@ -116,6 +117,12 @@ export function attachKeyTips({ root }) {
     layer.hidden = true;
     delete root.dataset.keytips;
   };
+  /** Leave the tips for the document, as Office does: arrows and typing go to the sheet or slide again. */
+  const leave = () => {
+    off();
+    const at = document.activeElement;
+    if (!at || at === document.body) refocus?.();
+  };
   const on = () => {
     if (!root.querySelector(".rbn")) return;
     mode = "tabs";
@@ -132,7 +139,7 @@ export function attachKeyTips({ root }) {
       mode = "tabs";
       return render();
     }
-    off();
+    leave();
   };
   const activate = (node) => {
     if (node.disabled) return;
@@ -154,7 +161,13 @@ export function attachKeyTips({ root }) {
     if (node.localName === "input") {
       node.focus();
       node.select();
-    } else node.click();
+    } else {
+      node.click();
+      // A command that opened nothing leaves the keyboard where it was. Where that was nowhere (a page just opened), the document
+      // takes it, so the next arrow key or letter is not lost. A menu or gallery has taken it already.
+      const at = document.activeElement;
+      if (!at || at === document.body) refocus?.();
+    }
   };
   const press = (ch) => {
     const next = typed + ch;
@@ -205,7 +218,7 @@ export function attachKeyTips({ root }) {
     }
     if (e.key === "F10") {
       take();
-      return off();
+      return leave();
     }
     if (e.key === "Backspace") {
       take();
@@ -230,7 +243,7 @@ export function attachKeyTips({ root }) {
     // The browser's own use of a lone Alt (Windows' and Firefox's menu bar) is suppressed only for the release we handled.
     e.preventDefault();
     if (mode === "off") on();
-    else off();
+    else leave();
   };
   const onPointer = () => off();
   const onFocusIn = (e) => mode !== "off" && !e.composedPath().includes(root) && off();

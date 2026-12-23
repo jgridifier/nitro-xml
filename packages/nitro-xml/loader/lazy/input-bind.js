@@ -49,6 +49,8 @@ const corner = e.key === "Home" || e.key === "End";
 if (corner && !((e.ctrlKey || e.metaKey) && el.localName === "nitro-xlsx")) return;
 const arrow = e.key.indexOf("Arrow") === 0 || e.key === "PageUp" || e.key === "PageDown";
 if (arrow && /nitro-(pptx|docx)/.test(el.localName)) return;
+// Excel's Alt+Shift+Right / Left (Group, Ungroup) is a command for the shell's key handler, not a longer selection.
+if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (id === KeyId.ArrowLeft || id === KeyId.ArrowRight) && el._readonly === false && !el.shadowRoot?.querySelector(".xfb-editing")) return e.preventDefault();
 const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
 if (arrow || selectAll || corner) {
 e.preventDefault();

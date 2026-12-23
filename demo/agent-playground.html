@@ -1,0 +1,207 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nitro XML · agent playground</title>
+  <style>
+    :root { color-scheme: light; --pg: #f6f7f9; --pg-fg: #1f2328; --pg-muted: #5b636d; --pg-line: #d8dce2; --pg-acc: #2563eb; --add: #1a7f37; --chg: #9a6700; --del: #cf222e; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; grid-template-columns: 380px minmax(0, 1fr); background: var(--pg); color: var(--pg-fg); font: 14px/1.4 system-ui, sans-serif; }
+    aside { overflow: auto; padding: 20px 18px; background: #fff; border-right: 1px solid var(--pg-line); display: flex; flex-direction: column; gap: 16px; }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    p { margin: 4px 0 0; color: var(--pg-muted); font-size: 13px; }
+    h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--pg-muted); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    button, select, textarea { font: inherit; color: inherit; }
+    button { height: 32px; padding: 0 12px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; cursor: pointer; }
+    button:hover { background: var(--pg); }
+    button[aria-pressed="true"] { border-color: var(--pg-acc); box-shadow: 0 0 0 1px var(--pg-acc) inset; }
+    button.primary { background: var(--pg-acc); border-color: var(--pg-acc); color: #fff; }
+    button.primary:hover { filter: brightness(.95); background: var(--pg-acc); }
+    button:disabled { opacity: .5; cursor: default; }
+    :focus-visible { outline: 2px solid var(--pg-acc); outline-offset: 2px; }
+    select { width: 100%; height: 32px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; padding: 0 6px; }
+    textarea { width: 100%; min-height: 120px; padding: 8px; border: 1px solid var(--pg-line); border-radius: 6px; font: 12px/1.5 ui-monospace, monospace; resize: vertical; }
+    .desc { font-size: 12px; color: var(--pg-muted); margin: 6px 0; }
+    .actions { display: flex; gap: 8px; margin-top: 8px; }
+    pre { margin: 0; padding: 10px; max-height: 260px; overflow: auto; background: var(--pg); border: 1px solid var(--pg-line); border-radius: 6px; font: 11.5px/1.5 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; }
+    ul.diff { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font: 12px/1.4 ui-monospace, monospace; }
+    ul.diff li { padding: 6px 8px; border-radius: 6px; background: var(--pg); border-left: 3px solid var(--pg-line); }
+    ul.diff li.added { border-color: var(--add); } ul.diff li.changed { border-color: var(--chg); } ul.diff li.removed { border-color: var(--del); }
+    ul.diff b { font-weight: 600; }
+    .note { font-size: 13px; }
+    main { min-width: 0; min-height: 0; padding: 20px; display: flex; }
+    main > * { flex: 1; min-width: 0; border: 1px solid var(--pg-line); border-radius: 10px; overflow: hidden; }
+    @media (max-width: 860px) {
+      body { grid-template-columns: 1fr; grid-template-rows: auto minmax(70vh, 1fr); height: auto; min-height: 100vh; }
+      aside { border-right: 0; border-bottom: 1px solid var(--pg-line); }
+      main { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div>
+      <h1>Agent playground</h1>
+      <p>These are the tools an AI agent gets from <code>nitro-xml/agent</code>. Pick one, preview what it would change, then apply it to the document on the right. <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/agent-api.md">Docs</a></p>
+    </div>
+    <section aria-labelledby="h-fmt">
+      <h2 id="h-fmt">File</h2>
+      <div class="chips" id="formats"></div>
+    </section>
+    <section aria-labelledby="h-tool">
+      <h2 id="h-tool">Tool call</h2>
+      <label for="tool" class="desc">Tool</label>
+      <select id="tool"></select>
+      <div class="desc" id="desc"></div>
+      <label for="args" class="desc">Arguments (JSON)</label>
+      <textarea id="args" spellcheck="false"></textarea>
+      <div class="actions">
+        <button type="button" id="preview">Preview</button>
+        <button type="button" class="primary" id="apply">Apply</button>
+      </div>
+    </section>
+    <section aria-labelledby="h-out">
+      <h2 id="h-out">Result</h2>
+      <div id="out" aria-live="polite" class="note">Loading the document…</div>
+    </section>
+  </aside>
+  <main id="stage"></main>
+  <script type="module">
+    import { initCore, defineNitroDocx, defineNitroXlsx, defineNitroPptx } from "./nitro-xml/loader/index.js";
+    import { createAgentKit } from "./nitro-xml/agent/index.js";
+
+    const FORMATS = { xlsx: ["Excel", "./samples/sample.xlsx"], docx: ["Word", "./samples/notes.docx"], pptx: ["PowerPoint", "./samples/sample.pptx"] };
+    const q = new URLSearchParams(location.search);
+    let format = FORMATS[q.get("format")] ? q.get("format") : "xlsx";
+    let el, kit, examples = {};
+
+    const $ = (id) => document.getElementById(id);
+    const stage = $("stage"), toolSel = $("tool"), args = $("args"), out = $("out"), desc = $("desc");
+    const busy = (b) => { $("preview").disabled = $("apply").disabled = toolSel.disabled = b; };
+
+    // Starting arguments per tool, filled from the open document where an id is needed.
+    async function buildExamples() {
+      const c = await kit.call("get_content", {});
+      const ex = { get_content: {}, find_text: { text: format === "xlsx" ? "row-1" : "the" } };
+      if (format === "xlsx") {
+        const s = c.data?.activeSheet || c.data?.sheets?.[0]?.name || "Sheet1";
+        Object.assign(ex, {
+          get_range: { range: `${s}!A1:C5` },
+          set_cell_input: { cell: `${s}!E2`, text: "=SUM(1,2,3)" },
+          set_cell_value: { cell: `${s}!E3`, value: "Written by an agent" },
+          apply_style: { range: `${s}!A1:C1`, patch: { font: { bold: true }, fill: { type: "pattern", pattern: "solid", fgColor: { rgb: "FFFFF2CC" } } } },
+          insert_rows: { sheet: s, at: 1, count: 1 },
+          rename_sheet: { index: 0, name: "Summary" },
+          add_sheet: { name: "Agent notes" },
+        });
+      } else if (format === "docx") {
+        const p = (c.data?.blocks || []).find((b) => b.type === "paragraph" && b.text);
+        if (p) Object.assign(ex, {
+          set_paragraph_text: { blockId: p.id, text: "This paragraph was rewritten by an agent." },
+          set_paragraph_align: { blockId: p.id, align: "center" },
+          add_comment: { blockId: p.id, author: "Agent", text: "Can we tighten this?" },
+        });
+      } else {
+        const sl = c.data?.slides?.[0];
+        const sh = (sl?.shapes || []).find((x) => x.text);
+        Object.assign(ex, {
+          add_slide: {},
+          set_notes_text: { slideIndex: 0, text: "Speaker notes from an agent." },
+        });
+        if (sh) Object.assign(ex, { set_shape_text: { slideIndex: 0, elementId: sh.id, text: "Rewritten by an agent" } });
+      }
+      return ex;
+    }
+
+    function pickTool(name) {
+      const t = kit.tools.find((x) => x.name === name) || kit.tools[0];
+      toolSel.value = t.name;
+      desc.textContent = t.description;
+      args.value = JSON.stringify(examples[t.name] ?? {}, null, 2);
+    }
+
+    const fmt = (v) => (v == null ? "∅" : typeof v === "object" ? JSON.stringify(v) : String(v));
+    function showDiff(changes, heading) {
+      out.replaceChildren();
+      const h = document.createElement("div");
+      h.textContent = heading;
+      out.append(h);
+      if (!changes.length) return void h.append(" Nothing would change.");
+      const ul = Object.assign(document.createElement("ul"), { className: "diff" });
+      for (const ch of changes.slice(0, 50)) {
+        const li = Object.assign(document.createElement("li"), { className: ch.kind });
+        const b = Object.assign(document.createElement("b"), { textContent: ch.summary || `${ch.kind} ${ch.at}` });
+        const raw = Object.assign(document.createElement("details"), {});
+        raw.append(Object.assign(document.createElement("summary"), { textContent: "before and after" }), `${fmt(ch.before)} → ${fmt(ch.after)}`);
+        li.append(b, raw);
+        ul.append(li);
+      }
+      out.append(ul);
+      if (changes.length > 50) out.append(`…and ${changes.length - 50} more`);
+    }
+    function showError(e) {
+      out.replaceChildren(Object.assign(document.createElement("pre"), { textContent: JSON.stringify(e, null, 2) }));
+    }
+    function parseArgs() {
+      try { return JSON.parse(args.value || "{}"); } catch (e) { showError({ code: "bad_json", message: e.message }); return null; }
+    }
+    const isRead = (n) => n === "get_content" || n === "get_range" || n === "find_text";
+
+    $("preview").addEventListener("click", async () => {
+      const a = parseArgs(); if (!a) return;
+      busy(true);
+      try {
+        if (isRead(toolSel.value)) { const r = await kit.call(toolSel.value, a); out.replaceChildren(Object.assign(document.createElement("pre"), { textContent: JSON.stringify(r, null, 2) })); return; }
+        const r = await kit.preview([{ name: toolSel.value, args: a }]);
+        r.ok ? showDiff(r.changes, "Preview only. The document is unchanged.") : showError(r);
+      } finally { busy(false); }
+    });
+    $("apply").addEventListener("click", async () => {
+      const a = parseArgs(); if (!a) return;
+      busy(true);
+      try {
+        if (isRead(toolSel.value)) return void $("preview").click();
+        const r = await kit.apply([{ name: toolSel.value, args: a }]);
+        r.ok ? showDiff(r.changes || [], "Applied. Undo works as usual (Ctrl+Z).") : showError(r);
+      } finally { busy(false); }
+    });
+    toolSel.addEventListener("change", () => pickTool(toolSel.value));
+
+    async function mount() {
+      el?.remove();
+      busy(true);
+      out.textContent = "Loading the document…";
+      el = document.createElement("nitro-" + format);
+      el.setAttribute("mode", "full");
+      el.setAttribute("readonly", "false");
+      el.setAttribute("src", FORMATS[format][1]);
+      el.setAttribute("aria-label", FORMATS[format][0] + " document");
+      const loaded = new Promise((r) => el.addEventListener("nitro-load", r, { once: true }));
+      stage.append(el);
+      for (const b of formats.children) b.setAttribute("aria-pressed", String(b.dataset.id === format));
+      await loaded;
+      kit = createAgentKit(el);
+      examples = await buildExamples();
+      toolSel.replaceChildren(...kit.tools.map((t) => Object.assign(document.createElement("option"), { value: t.name, textContent: t.name })));
+      pickTool(Object.keys(examples).find((n) => !isRead(n)) || kit.tools[0].name);
+      out.textContent = `${kit.tools.length} tools for ${FORMATS[format][0]}. Preview runs on a private copy, so nothing changes until you apply.`;
+      busy(false);
+    }
+
+    const formats = $("formats");
+    for (const [id, [name]] of Object.entries(FORMATS)) {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: name });
+      b.dataset.id = id;
+      b.addEventListener("click", () => { if (id !== format) { format = id; mount(); } });
+      formats.append(b);
+    }
+
+    await initCore({ fontSource: false });
+    defineNitroDocx(); defineNitroXlsx(); defineNitroPptx();
+    mount();
+  </script>
+</body>
+</html>

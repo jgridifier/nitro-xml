@@ -20,7 +20,17 @@ pub(crate) const PRESSABLE: &[&str] = &[
     "home.italic",
     "home.underline",
     "home.strikethrough",
+    "home.subscript",
+    "home.superscript",
+    "home.align-left",
+    "home.align-center",
+    "home.align-right",
+    "home.align-justify",
 ];
+
+/// The list buttons: pressed when every paragraph the caret or selection touches shows that kind
+/// of marker. The docx strip reports them with [`PRESSABLE`]; pptx reads them per table cell too.
+pub(crate) const LIST_TOGGLES: &[&str] = &["home.bullets", "home.numbering"];
 
 pub struct RibbonItem {
     pub id: &'static str,
@@ -36,6 +46,7 @@ pub struct RibbonItem {
 pub fn command_ribbon(aria: &str, items: &[RibbonItem], pressed: &[&str]) -> String {
     let toggles: Vec<(&str, bool)> = PRESSABLE
         .iter()
+        .chain(LIST_TOGGLES)
         .map(|id| (*id, pressed.contains(id)))
         .collect();
     command_ribbon_pressed(aria, items, &toggles)
@@ -584,6 +595,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_bullets_dialog_answer_read_as_a_style_name() {
+        // Catches: the Bullets and Numbering dialog's JSON answer (`home.bullets={...}`) sent to the engine as the style
+        // name, so it is refused, or its Size and Color dropped on the way (#1425).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut h);
+        h.shell_action(
+            "cmd",
+            r#"home.bullets={"value":"arrow","size":120,"color":"00B050"}"#,
+        )
+        .expect("bullets dialog");
+        let saved = h.save_document().expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(
+            zip.read("ppt/slides/slide1.xml")
+                .expect("read")
+                .expect("slide"),
+        )
+        .expect("utf-8");
+        assert!(
+            xml.contains(
+                r#"<a:buClr><a:srgbClr val="00B050"/></a:buClr><a:buSzPct val="120000"/>"#
+            ),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:buChar char="➢"/>"#), "{xml}");
+    }
+
+    #[test]
     fn catches_docx_justify_missing_after_reopen() {
         // Catches: Word Justify never writing w:jc w:val="both", so reopen loses the alignment.
         let mut h = open_editable(DOCX, "pages.docx");
@@ -768,6 +807,245 @@ mod tests {
     }
 
     #[test]
+    fn catches_table_shading_and_borders_from_the_ribbon_missing_the_cell_range() {
+        // Catches: Table Design > Shading and Borders from the ribbon not reaching the engine, the picked colour or set
+        // replaced by the selected cell range (so the engine refuses a pick with no colour), the range ignored (every
+        // cell shaded), or the range dropped after the edit so a second pick has nothing to act on (#1427).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let table = {
+            let state = pptx.pptx.as_ref().unwrap();
+            let edit = state.edit.as_ref().unwrap();
+            edit.selection
+                .primary_id()
+                .expect("the new table is selected")
+                .to_owned()
+        };
+        pptx.shell_action("pptx-cell-range", &format!("{table}:0:0:0:1"))
+            .expect("range");
+        pptx.shell_action("cmd", "tabledesign.shading=C00000")
+            .expect("shading");
+        pptx.shell_action("cmd", "tabledesign.borders=outside")
+            .expect("borders");
+        assert!(
+            pptx.pptx.as_ref().unwrap().cell_range.is_some(),
+            "the range ended after Shading"
+        );
+        let saved = pptx.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let xml = {
+            let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+            let slide = again.session.host.slides[0].path.clone();
+            String::from_utf8(
+                zip.read(slide.trim_start_matches('/'))
+                    .expect("read")
+                    .expect("slide"),
+            )
+            .expect("utf-8")
+        };
+        assert_eq!(
+            xml.matches(r#"<a:srgbClr val="C00000"/>"#).count(),
+            2,
+            "the two cells of the range are not the ones shaded: {xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:lnT w="12700""#),
+            "Borders not saved: {xml}"
+        );
+    }
+
+    #[test]
+    fn catches_cell_size_from_the_ribbon_not_shown_or_not_saved() {
+        // Catches: Table Layout > Cell Size boxes showing nothing for the picked cell, a typed height (`1"`) not reaching
+        // the engine with the cell range, the box not showing the new height, or the row height lost on save (#1427).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "insert.table").expect("table");
+        let table = {
+            let state = pptx.pptx.as_ref().unwrap();
+            let edit = state.edit.as_ref().unwrap();
+            edit.selection
+                .primary_id()
+                .expect("the new table is selected")
+                .to_owned()
+        };
+        pptx.shell_action("pptx-cell-range", &format!("{table}:1:0:1:1"))
+            .expect("range");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptch=\"0.42\""),
+            "the Height box shows no row height: {}",
+            &strip[strip.find("data-ptable").unwrap_or(0)..]
+        );
+        pptx.shell_action("cmd", "tablelayout.height=1\"")
+            .expect("height");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptch=\"1\""),
+            "the Height box does not show the new height"
+        );
+        let saved = pptx.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        let xml = {
+            let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+            let slide = again.session.host.slides[0].path.clone();
+            String::from_utf8(
+                zip.read(slide.trim_start_matches('/'))
+                    .expect("read")
+                    .expect("slide"),
+            )
+            .expect("utf-8")
+        };
+        assert_eq!(
+            xml.matches(r#"<a:tr h="914400""#).count(),
+            1,
+            "only the picked row is 1 in tall: {xml}"
+        );
+    }
+
+    #[test]
+    fn catches_inserted_video_painted_as_a_still_picture() {
+        // Catches: Insert > Video leaving the live slide showing only the poster (no player) until the deck is saved
+        // and reopened, or the player with no file to play (#1434).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let mut video = vec![0, 0, 0, 0x18];
+        video.extend_from_slice(b"ftypisom\0\0\x02\0isomiso2");
+        video.extend(std::iter::repeat_n(7u8, 512));
+        let data = nitro_xml_pptx::edit::picture::encode_base64(&video);
+        let poster = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.media","data":"{data}","poster":"{poster}"}}"#
+        ))
+        .expect("video");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let slide = pptx.pres.slide(active).expect("slide");
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.is_media)
+            .expect("the slide shows a video");
+        assert_eq!(el.media_type.as_deref(), Some("video"));
+        assert!(el.media_rel_id.is_some(), "the video names no file");
+    }
+
+    #[test]
+    fn catches_shape_effects_from_the_ribbon_not_painted_on_the_live_slide() {
+        // Catches: Shape Styles, Shadow, Transparency or Gradient from the ribbon (`format.shape-style=<row>:<colour>`
+        // and the rest) not reaching the engine, or the live slide not showing the shadow, the see-through fill or the
+        // gradient until the deck is saved and reopened (#1285).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        h.shell_action("cmd", "format.shape-style=fill:accent2")
+            .expect("style");
+        h.shell_action("cmd", "format.shadow=outer-bottom-right")
+            .expect("shadow");
+        h.shell_action("cmd", "format.transparency=50")
+            .expect("transparency");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let active = pptx.active;
+        let slide = pptx.pres.slide(active).expect("slide");
+        // The painted deck names shapes by part and order: the new shape is the last one.
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(el.box_shadow.is_some(), "no shadow painted");
+        let fill = el.fill_color.as_deref().unwrap_or_default();
+        assert!(
+            fill.starts_with("rgba(") && fill.contains("0.5"),
+            "fill {fill}"
+        );
+        h.shell_action("cmd", "format.gradient=light-down")
+            .expect("gradient");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(
+            el.fill_gradient
+                .as_deref()
+                .is_some_and(|g| g.contains("gradient")),
+            "no gradient painted: {:?} {:?}",
+            el.fill_gradient,
+            el.fill_color
+        );
+    }
+
+    #[test]
+    fn catches_wordart_from_the_ribbon_not_painted_on_the_live_slide() {
+        // Catches: Insert > WordArt, WordArt Styles, Text Outline or Text Effects > Shadow from the ribbon
+        // (`insert.wordart=<style>`, `format.text-outline=<colour>` and the rest) not reaching the engine, or the live
+        // slide showing plain text until the deck is saved and reopened (#1434).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.wordart=accent1-shadow")
+            .expect("wordart");
+        h.shell_action("cmd", "format.text-outline=C00000")
+            .expect("text outline");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the WordArt is painted");
+        assert!(el.text_stroke_width_px.is_some(), "no text outline painted");
+        assert!(el.text_shadow.is_some(), "no text shadow painted");
+        h.shell_action("cmd", "format.text-shadow=none")
+            .expect("text shadow");
+        h.shell_action("cmd", "format.wordart-style=white-outline-accent1")
+            .expect("wordart style");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the WordArt is painted");
+        assert!(
+            el.text_stroke_width_px.is_some(),
+            "the style's outline is not painted"
+        );
+    }
+
+    #[test]
+    fn catches_picture_fill_or_picture_background_not_painted_on_the_live_slide() {
+        // Catches: Shape Fill > Picture or Format Background's Picture fill reaching the engine but the live slide
+        // showing no image until the deck is saved and reopened (the image part missing from the painted package), or a
+        // Gradient background not painted (#1285, #1429).
+        use nitro_xml_pptx::edit::picture::{encode_base64, INSERTED_PNG};
+        let mut h = open_editable(PPTX, "slides.pptx");
+        h.shell_action("cmd", "insert.shape").expect("shape");
+        let data = encode_base64(INSERTED_PNG);
+        h.shell_action(
+            "cmd",
+            &format!(r#"format.picture-fill={{"data":"{data}"}}"#),
+        )
+        .expect("picture fill");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        let el = slide.elements.last().expect("the new shape is painted");
+        assert!(
+            el.image_src
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png")),
+            "no picture painted in the shape: {:?}",
+            el.image_src.as_deref().map(|s| &s[..s.len().min(40)])
+        );
+        h.shell_action(
+            "cmd",
+            r#"design.background={"color":"1F4E79","gradient":"dark-center"}"#,
+        )
+        .expect("gradient background");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        assert!(
+            slide.background_gradient.is_some(),
+            "no gradient background painted"
+        );
+        h.shell_action("cmd", &format!(r#"design.background={{"data":"{data}"}}"#))
+            .expect("picture background");
+        let pptx = h.pptx.as_mut().expect("pptx");
+        let slide = pptx.pres.slide(pptx.active).expect("slide");
+        assert!(
+            slide
+                .background_image
+                .as_deref()
+                .is_some_and(|s| s.starts_with("data:image/png")),
+            "no picture background painted"
+        );
+    }
+
+    #[test]
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
@@ -907,6 +1185,42 @@ mod tests {
     }
 
     #[test]
+    fn catches_font_boxes_blind_to_inherited_text() {
+        // Catches: the Font and Size boxes and the alignment buttons reading blank on a title that takes its look from
+        // the master, and Increase Font Size turning that 44 pt title into 20 pt (it stepped from an assumed 18).
+        const DECK: &[u8] =
+            include_bytes!("../../../../fixtures/product-test/pptx/pitch_deck.pptx");
+        let mut h = open_editable(DECK, "pitch.pptx");
+        let strip = |h: &Handle| h.pptx.as_ref().unwrap().ribbon_html();
+        let size = |html: &str| {
+            let at = html.find("data-psize=\"").expect("size") + 12;
+            html[at..].split('"').next().unwrap_or("").to_owned()
+        };
+        let pressed = |html: &str, id: &str| {
+            let at = html.find(&format!("data-g=\"{id}\"")).expect("button");
+            let from = html[..at].rfind('<').expect("tag");
+            let to = at + html[at..].find('>').expect("tag end");
+            html[from..to].contains("aria-pressed=\"true\"")
+        };
+        select_first_shape(&mut h);
+        h.shell_action("cmd", "home.bold").expect("start editing");
+        select_first_shape(&mut h);
+        let html = strip(&h);
+        assert_eq!(size(&html), "44");
+        assert!(html.contains("data-pfont=\"Calibri\""), "theme face");
+        assert!(pressed(&html, "home.align-center"));
+        h.shell_action("cmd", "home.grow-font").expect("grow");
+        assert_eq!(size(&strip(&h)), "48");
+        // A slide made here has shapes the file never described: they inherit the same way.
+        h.shell_action("cmd", "insert.slide=Title and Content")
+            .expect("new slide");
+        select_first_shape(&mut h);
+        assert_eq!(size(&strip(&h)), "44", "a new slide's title");
+        h.shell_action("cmd", "home.shrink-font").expect("shrink");
+        assert_eq!(size(&strip(&h)), "40");
+    }
+
+    #[test]
     fn catches_font_box_choice_lost_between_the_id_string_and_the_strip() {
         // Catches: `home.font-name=<face>` / `home.font-size=<pt>` not reaching the engine as arguments (the stub
         // values saved instead), a refused size changing the deck, or the strip not reporting the new values.
@@ -934,6 +1248,42 @@ mod tests {
             );
         }
         assert_eq!(pptx.save_document().expect("unchanged"), saved);
+    }
+
+    #[test]
+    fn catches_theme_font_reference_shown_as_the_token_or_saved_as_a_face() {
+        // Catches: a theme entry of the Font list (`home.font-name=+mj-lt`) saved as the face name instead of the
+        // reference, the Font box showing `+mj-lt` instead of the theme's Headings face, or the strip not saying which
+        // reference the runs use (`data-pfontref`), so the list cannot mark its Theme Fonts entry (#1245).
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        let (major, minor) = pptx.pptx.as_ref().unwrap().pres.theme_latin_faces();
+        let (major, minor) = (
+            major.expect("theme major face"),
+            minor.expect("theme minor face"),
+        );
+        select_first_shape(&mut pptx);
+        let strip = |p: &Handle| p.pptx.as_ref().unwrap().ribbon_html();
+        pptx.shell_action("cmd", "home.font-name=+mj-lt")
+            .expect("theme heading face");
+        let now = strip(&pptx);
+        assert!(now.contains(&format!("data-pfont=\"{major}\"")), "{now}");
+        assert!(now.contains("data-pfontref=\"+mj-lt\""), "{now}");
+        assert!(!now.contains("data-pfont=\"+mj-lt\""), "{now}");
+        pptx.shell_action("cmd", "home.font-name=+mn-lt")
+            .expect("theme body face");
+        let now = strip(&pptx);
+        assert!(now.contains(&format!("data-pfont=\"{minor}\"")), "{now}");
+        assert!(now.contains("data-pfontref=\"+mn-lt\""), "{now}");
+        let saved = pptx.save_document().expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("reopen");
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        assert!(xml.contains("typeface=\"+mn-lt\""), "{xml}");
+        // Negative control: a face name is shown as itself and carries no reference.
+        pptx.shell_action("cmd", "home.font-name=Verdana")
+            .expect("face");
+        let now = strip(&pptx);
+        assert!(now.contains("data-pfont=\"Verdana\""), "{now}");
+        assert!(now.contains("data-pfontref=\"\""), "{now}");
     }
 
     #[test]
@@ -3268,6 +3618,36 @@ mod tests {
     }
 
     #[test]
+    fn the_crop_handles_are_told_the_picture_by_its_id_on_the_slide() {
+        // Catches: a picture added in this session that can't be cropped by hand, as the page looks for another id.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        insert_pptx_picture(&mut h);
+        let told = |h: &Handle| -> serde_json::Value {
+            let html = h.pptx.as_ref().expect("pptx").ribbon_html();
+            let at = html.split("data-pcrop=\"").nth(1).expect("crop");
+            let json = at.split('"').next().expect("end").replace("&quot;", "\"");
+            serde_json::from_str(&json).unwrap_or_else(|e| panic!("{json}: {e}"))
+        };
+        let on_slide = |h: &Handle, id: &serde_json::Value| {
+            let slide = h.pptx.as_ref().expect("pptx").pres.slide_if_loaded(0);
+            let own = slide.expect("slide").own_elements();
+            own.into_iter().filter(|e| *id == *e.id).count()
+        };
+        let first = told(&h);
+        assert_eq!(on_slide(&h, &first["id"]), 1, "{first}");
+        h.shell_action(
+            "cmd",
+            r#"picture.crop={"left":25,"top":0,"right":0,"bottom":0}"#,
+        )
+        .expect("crop");
+        let next = told(&h);
+        assert_eq!(next["id"], first["id"]);
+        assert_eq!(next["crop"], serde_json::json!([0.25, 0.0, 0.0, 0.0]));
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(told(&h), first);
+    }
+
+    #[test]
     fn catches_pptx_picture_refusals_changing_the_deck_or_the_undo_stack() {
         // Catches: a non-image, a truncated image or a missing `data` being dropped silently or half-applied, leaving a broken
         // picture in the deck or an extra undo step.
@@ -4730,5 +5110,77 @@ mod tests {
             "bullet remained after Home+Backspace: {nb:?}"
         );
         assert!(nb.get("numbering").is_none());
+    }
+
+    /// `aria-pressed` of the strip button `id`: `None` when the button carries none.
+    fn strip_pressed(html: &str, id: &str) -> Option<bool> {
+        let at = html.find(&format!("data-g=\"{id}\""))?;
+        let tag = &html[at..at + html[at..].find('>')?];
+        if tag.contains("aria-pressed=\"true\"") {
+            Some(true)
+        } else if tag.contains("aria-pressed=\"false\"") {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn catches_word_and_powerpoint_alignment_script_and_list_buttons_without_a_pressed_state() {
+        // Catches: #610 — Word's and PowerPoint's alignment, Subscript/Superscript and Word's Bullets/Numbering
+        // buttons carrying no aria-pressed, so the ribbon never showed what the caret's paragraph or run already had.
+        let mut docx = open_editable(DOCX, "pages.docx");
+        let strip = |h: &Handle| h.docx.as_ref().unwrap().ribbon_html();
+        let html = strip(&docx);
+        assert_eq!(
+            strip_pressed(&html, "home.align-left"),
+            Some(true),
+            "Word's default alignment is left"
+        );
+        for id in [
+            "home.align-center",
+            "home.subscript",
+            "home.superscript",
+            "home.bullets",
+            "home.numbering",
+        ] {
+            assert_eq!(
+                strip_pressed(&html, id),
+                Some(false),
+                "{id} before any edit"
+            );
+        }
+        docx.shell_action("cmd", "home.align-center")
+            .expect("center");
+        docx.shell_action("cmd", "home.superscript")
+            .expect("superscript");
+        docx.shell_action("cmd", "home.bullets").expect("bullets");
+        let html = strip(&docx);
+        assert_eq!(strip_pressed(&html, "home.align-center"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.align-left"), Some(false));
+        assert_eq!(strip_pressed(&html, "home.superscript"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.subscript"), Some(false));
+        assert_eq!(strip_pressed(&html, "home.bullets"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.numbering"), Some(false));
+        docx.shell_action("cmd", "home.numbering")
+            .expect("numbering");
+        let html = strip(&docx);
+        assert_eq!(
+            strip_pressed(&html, "home.numbering"),
+            Some(true),
+            "Numbering converts the list"
+        );
+        assert_eq!(strip_pressed(&html, "home.bullets"), Some(false));
+
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        select_first_shape(&mut pptx);
+        pptx.shell_action("cmd", "home.align-right").expect("right");
+        pptx.shell_action("cmd", "home.subscript")
+            .expect("subscript");
+        let html = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert_eq!(strip_pressed(&html, "home.align-right"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.align-left"), Some(false));
+        assert_eq!(strip_pressed(&html, "home.subscript"), Some(true));
+        assert_eq!(strip_pressed(&html, "home.superscript"), Some(false));
     }
 }

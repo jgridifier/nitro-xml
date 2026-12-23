@@ -32,6 +32,7 @@ const ERROR_BASE: u32 = 40_000;
 const ICON_BASE: u32 = 50_000;
 const DATA_BAR_BASE: u32 = 55_000;
 const DATA_BAR_AXIS_BASE: u32 = 56_000;
+const SPARKLINE_BASE: u32 = 950_000;
 const STALE_BASE: u32 = 60_000;
 /// `role=row` wrappers (one per painted row per pane); `display: contents` keeps cell geometry plane-relative.
 const ROW_BASE: u32 = 700_000;
@@ -325,6 +326,9 @@ fn paint_one_cell<I: StringIntern>(
     }
 
     // Cold on cells_1k gate fixture — keep out of the hot TurboFan body.
+    if item.view.sparkline.is_some() {
+        paint_cell_sparkline(buf, intern, keys, n, item, zoom, cell_id);
+    }
     if item.view.data_bar.is_some() {
         paint_cell_data_bar(buf, intern, keys, div, n, item, cell_id);
     }
@@ -567,6 +571,32 @@ fn paint_cell_icon<I: StringIntern>(
     set_attr_v(buf, intern, icon_id, keys.view_box, "0 0 16 16");
     set_attr_v(buf, intern, icon_id, keys.aria_hidden, "true");
     buf.set_inner_markup(icon_id, intern.intern(&icon_body(&icon.set, icon.index)));
+}
+
+/// The cell's sparkline, behind its text.
+#[inline(never)]
+fn paint_cell_sparkline<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    keys: &PaintKeys,
+    n: usize,
+    item: &CellItem,
+    zoom: f64,
+    cell_id: u32,
+) {
+    let Some(view) = &item.view.sparkline else {
+        return;
+    };
+    let (w, h) = (item.w.max(1), item.h.max(1));
+    let body = super::sparkline::body(view, f64::from(w), f64::from(h), zoom / 100.0);
+    let id = SPARKLINE_BASE + n as u32;
+    buf.create_element(id, keys.svg, cell_id);
+    set_attr_v(buf, intern, id, keys.class, "xg-spk");
+    set_attr_v(buf, intern, id, keys.width, &w.to_string());
+    set_attr_v(buf, intern, id, keys.height, &h.to_string());
+    set_attr_v(buf, intern, id, keys.view_box, &format!("0 0 {w} {h}"));
+    set_attr_v(buf, intern, id, keys.aria_hidden, "true");
+    buf.set_inner_markup(id, intern.intern(&body));
 }
 
 /// Rich-run text — cold on cells_1k (plain shared strings).

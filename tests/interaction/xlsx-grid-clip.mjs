@@ -15,7 +15,8 @@ try {
 	for (const name of (process.env.SELECTION_BROWSERS || 'chromium').split(',')) {
 		const browser = await pw[name].launch();
 		try {
-			const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+			// 1280 x 800 and the grid's scrollbars: Q25 shows half of its row at the bottom edge.
+			const page = await (await browser.newContext({ viewport: { width: 1294, height: 814 } })).newPage();
 			await page.goto(`${server.url}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 			await page.waitForFunction(() => {
 				const el = document.querySelector('nitro-xlsx');

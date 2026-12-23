@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
 import { pollUntil, trackErrors, zipEntries } from './lib.mjs';
+import { DAMAGED } from './repair-on-open.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TIMEOUT = 15_000;
@@ -100,6 +101,23 @@ const openList = async (page, arrow, kind) => {
 	await page.locator(arrow).click();
 	return waitList(page, kind);
 };
+/** What a failed wait on Undo's state needs: each control's disabled and aria state, the engine's list lengths, and the errors seen. */
+const stackDiag = (page) =>
+	page.evaluate(async ([ids]) => {
+		const state = (id) => {
+			const b = document.querySelector(`.ox [data-testid="ribbon-command-${id}"]`);
+			return b && { disabled: b.disabled, hidden: b.hidden, expanded: b.getAttribute('aria-expanded'), haspopup: b.getAttribute('aria-haspopup') };
+		};
+		let engine;
+		try {
+			const raw = await document.querySelector('nitro-xlsx').shellAction('host-undo-history', '');
+			const r = typeof raw === 'string' ? JSON.parse(raw) : raw;
+			engine = { undo: r.undo.length, redo: r.redo.length };
+		} catch (e) {
+			engine = `read failed: ${e && e.message}`;
+		}
+		return { controls: Object.fromEntries(ids.map((id) => [id, state(id)])), engine, errors: window.__nxErrs.slice() };
+	}, [['edit.undo', 'edit.undo-options', 'edit.redo', 'edit.redo-options']]);
 const errorsSeen = (page) => page.evaluate(() => window.__nxErrs.slice());
 
 // ---- pptx ----
@@ -199,13 +217,37 @@ const CHECKS = [
 		// button once there is a step to undo.
 		fn: async (page) => {
 			await openXlsx(page, page.__base);
-			await step('Undo and its arrow are disabled', until(page, 'both disabled', () => page.evaluate(([a, b]) => document.querySelector(a)?.disabled && document.querySelector(b)?.disabled, [UNDO, UNDO_ARROW])));
+			await step('Undo and its arrow are disabled', until(page, 'both disabled', () => page.evaluate(([a, b]) => document.querySelector(a)?.disabled && document.querySelector(b)?.disabled, [UNDO, UNDO_ARROW]), () => stackDiag(page)));
 			const redoOff = await page.evaluate((s) => document.querySelector(s).disabled, REDO_ARROW);
 			if (!redoOff) return 'the Redo arrow is enabled with nothing to redo';
 			await selectCell(page, 'B2');
 			await page.keyboard.type('abc');
 			await page.keyboard.press('Enter');
 			await until(page, 'the arrow enables with Undo', () => page.evaluate(([a, b]) => !document.querySelector(a).disabled && !document.querySelector(b).disabled, [UNDO, UNDO_ARROW]));
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.undo-enables-after-a-mouse-drag-on-a-repaired-file',
+		// Catches: a repaired file (unsaved from the start) whose tracker stops reporting edits, so a mouse drag as the first
+		// edit leaves Undo disabled.
+		fn: async (page) => {
+			await page.route('**/samples/sample.xlsx', (r) => r.fulfill({ contentType: 'application/octet-stream', body: DAMAGED }));
+			await openXlsx(page, page.__base);
+			await step('the repaired file reads unsaved', page.waitForFunction(() => !!document.querySelector('[data-dirty]'), null, { timeout: TIMEOUT, polling: 'raf' }));
+			await step('Undo is disabled before any edit', until(page, 'disabled', () => page.evaluate((s) => document.querySelector(s).disabled, UNDO)));
+			const border = await until(page, 'the column B header', () => page.evaluate(() => {
+				const root = document.querySelector('nitro-xlsx').shadowRoot;
+				const bar = root.querySelector('.xg-hbox-col')?.getBoundingClientRect();
+				const head = [...root.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => h.dataset.index === '1')?.getBoundingClientRect();
+				return bar && head ? { x: head.right - 2, y: (bar.top + bar.bottom) / 2 } : null;
+			}));
+			await page.mouse.move(border.x, border.y);
+			await step('the resize cursor', page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.v').style.cursor === 'col-resize', null, { timeout: TIMEOUT, polling: 'raf' }));
+			await page.mouse.down();
+			await page.mouse.move(border.x + 60, border.y, { steps: 6 });
+			await page.mouse.up();
+			await step('Undo and its arrow enable', until(page, 'both enabled', () => page.evaluate(([a, b]) => !document.querySelector(a).disabled && !document.querySelector(b).disabled, [UNDO, UNDO_ARROW]), () => stackDiag(page)));
 			return null;
 		},
 	},

@@ -131,7 +131,7 @@ export async function runXlsxCellMenu2Checks(browserNames) {
 			const browser = await pw[name].launch();
 			try {
 				for (const c of CHECKS) {
-					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+					const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
 					const page = await context.newPage();
 					let msg;
 					try {

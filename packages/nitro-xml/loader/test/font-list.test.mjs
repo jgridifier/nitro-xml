@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { OFFICE_FONTS, completeFace, fontSections } from "../lazy/ribbon/font-list.js";
+import { OFFICE_FONTS, completeFace, fontSections, isCurrentEntry } from "../lazy/ribbon/font-list.js";
 
 describe("Font list sections (#1214)", () => {
   const read = { major: "Calibri Light", minor: "Calibri", used: ["Zapfino", "verdana"] };
@@ -41,5 +41,30 @@ describe("Font list sections (#1214)", () => {
       s.theme.map((t) => t.label),
       ["Aptos (Body)"],
     );
+  });
+
+  it("gives each theme entry its reference and marks the entry for the reference the runs store (#1245)", () => {
+    // Catches: a Theme Fonts pick storing the face name instead of +mj-lt / +mn-lt, a run that stores +mj-lt marking
+    // no entry (or the Body one, or the same face under All Fonts), and a run that names the theme's face marking the
+    // Theme Fonts entry as if it stored the reference.
+    const s = fontSections(read, []);
+    assert.deepEqual(
+      s.theme.map((t) => t.ref),
+      ["+mj-lt", "+mn-lt"],
+    );
+    const headings = { face: "Calibri Light", group: "theme", ref: "+mj-lt" };
+    const body = { face: "Calibri", group: "theme", ref: "+mn-lt" };
+    const lightInAll = { face: "Calibri Light", group: "all" };
+    const usesMajor = { face: "Calibri Light", ref: "+mj-lt" };
+    assert.equal(isCurrentEntry(headings, usesMajor), true);
+    assert.equal(isCurrentEntry(body, usesMajor), false);
+    assert.equal(isCurrentEntry(lightInAll, usesMajor), false);
+    // An East Asian reference to the Headings face still marks Headings.
+    assert.equal(isCurrentEntry(headings, { face: "Calibri Light", ref: "+MJ-EA" }), true);
+    // Negative control: the face named outright marks its All Fonts entry, not the theme's.
+    const namesFace = { face: "calibri light", ref: "" };
+    assert.equal(isCurrentEntry(lightInAll, namesFace), true);
+    assert.equal(isCurrentEntry(headings, namesFace), false);
+    assert.equal(isCurrentEntry(lightInAll, { face: "", ref: "" }), false);
   });
 });

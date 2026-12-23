@@ -135,7 +135,75 @@ const hide = async (page, kind, index) => {
 	await step(`${kind} ${index} is hidden`, pollUntil(page, ([k, i]) => ![...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll(k === 'col' ? '.xg-hdr-col .xg-hd' : '.xg-hdr-row .xg-hd')].some((h) => Number(h.dataset.index) === i), [kind, index], (gone) => gone, { timeout: TIMEOUT, label: `${kind} ${index} header gone` }));
 };
 
+/** The range shades that show, by layer, and how many of them lie over the open cell editor. */
+const shades = (page) =>
+	inEl(page, 'xlsx', (el) => {
+		const sr = el.shadowRoot;
+		const shown = (q) => [...sr.querySelectorAll(q)].filter((x) => getComputedStyle(x).display !== 'none' && x.offsetWidth > 0);
+		const edit = sr.querySelector('.xg-edit');
+		const e = edit && edit.getBoundingClientRect();
+		const hit = (x) => {
+			const r = x.getBoundingClientRect();
+			return r.left < e.right - 1 && r.right > e.left + 1 && r.top < e.bottom - 1 && r.bottom > e.top + 1;
+		};
+		return {
+			engine: shown('.xg-overlay>.xg-shade').length,
+			page: shown('.nx-sel-shade').length,
+			// The page's layer lies above the whole grid; the engine's shade is a sibling below the editor.
+			over: edit ? shown('.nx-sel-shade').filter(hit).length : null,
+			wide: e ? e.width : 0,
+		};
+	});
+
 const CHECKS = [
+	{
+		id: 'xlsx.nothing-is-asked-of-the-engine-while-nothing-happens',
+		// Catches: a part of the page that asks the engine again on every answer (the outline did), which keeps a laptop busy,
+		// holds back the unsaved-changes mark and fails with "document disposed" when the file is closed.
+		fn: async (page) => {
+			await page.evaluate(() => {
+				window.__asked = [];
+				const post = Worker.prototype.postMessage;
+				Worker.prototype.postMessage = function (m, ...rest) {
+					window.__asked.push((m && (m.va || m.op || m.type)) || '?');
+					return post.call(this, m, ...rest);
+				};
+			});
+			await press(page, await cellPoint(page, 5, 5));
+			await page.keyboard.type('quiet');
+			await page.keyboard.press('Enter');
+			await step('the cell is in', waitCell(page, 'F6', 'quiet'));
+			// Forty frames in a row with no message, once what the edit set off has settled.
+			await pollUntil(page, async () => {
+				window.__asked.length = 0;
+				for (let i = 0; i < 40; i++) await new Promise((r) => requestAnimationFrame(r));
+				return window.__asked.slice(0, 5);
+			}, null, (seen) => seen.length === 0, { timeout: TIMEOUT, label: 'a quiet page' });
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.range-shade-is-drawn-once-and-under-the-cell-editor',
+		// Catches: a selected range tinted twice, and its grey painted over the text while typing over the range.
+		fn: async (page) => {
+			await drag(page, await cellPoint(page, 1, 1), await cellPoint(page, 3, 4));
+			await waitSelection(page, 'B2:D5');
+			await pollUntil(page, () => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				const n = (q) => [...sr.querySelectorAll(q)].filter((x) => getComputedStyle(x).display !== 'none' && x.offsetWidth > 0).length;
+				return [n('.xg-overlay>.xg-shade') > 0, n('.nx-sel-shade') > 0];
+			}, null, ([a, b]) => a !== b, { timeout: TIMEOUT, label: 'one layer draws the shade' });
+			await page.keyboard.type('a text far wider than its cell');
+			await step('editor grows', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit')?.offsetWidth ?? 0, null, (w) => w > 120, { timeout: TIMEOUT, label: 'wide editor' }));
+			// The page's layer hands over to the engine's with the frame that opens the editor.
+			let now = await shades(page);
+			for (const end = Date.now() + TIMEOUT; (now.over !== 0 || now.engine === 0) && Date.now() < end; now = await shades(page)) await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+			if (now.over !== 0 || now.engine === 0) return `the shade lies over the text: ${JSON.stringify(now)}`;
+			await page.keyboard.press('Escape');
+			await step('the range stays selected', waitSelection(page, 'B2:D5'));
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.hidden-row-clicks-land-on-the-drawn-row',
 		// Catches: after a row is hidden, a click on the row drawn below the gap selecting the hidden row (the cell labelled 4

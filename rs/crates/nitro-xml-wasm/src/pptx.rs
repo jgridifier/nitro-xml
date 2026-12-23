@@ -115,6 +115,8 @@ pub struct PptxState {
     /// The deck was opened for editing but the editor has not unlocked yet (it does so after the first paint):
     /// the first paint already fits up, so a small deck does not jump to its editor size a moment later.
     pub(crate) editable_open: bool,
+    /// Next slide index `warm_edit` looks at once the slides around the active one are parsed.
+    pub(crate) warm_cursor: usize,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
     /// Geometry of shapes mid-drag; only the selection chrome follows it.
     pub(crate) live: Vec<nitro_xml_pptx::render::SelectionBox>,
@@ -191,6 +193,7 @@ impl PptxState {
             text_edit: false,
             interactive: false,
             editable_open: false,
+            warm_cursor: 0,
             drag: None,
             live: Vec::new(),
             pending_edits: Vec::new(),
@@ -283,6 +286,7 @@ impl PptxState {
         backwards: bool,
     ) -> Result<Option<(String, Option<String>)>, String> {
         let active = self.active;
+        let hidden = self.hidden_painted_ids(active);
         let slide = self.pres.slide(active).map_err(|e| e.to_string())?;
         let count = slide.elements.len();
         if count == 0 {
@@ -297,12 +301,25 @@ impl PptxState {
                 .ok_or_else(|| format!("selected shape `{id}` is not on slide {}", active + 1))?;
             positions.push(at);
         }
-        let target = match (backwards, positions.iter().min(), positions.iter().max()) {
+        let mut target = match (backwards, positions.iter().min(), positions.iter().max()) {
             (false, _, Some(last)) => (last + 1) % count,
             (true, Some(first), _) => (first + count - 1) % count,
             (false, _, None) => 0,
             (true, None, _) => count - 1,
         };
+        // A shape hidden in the Selection Pane is passed over, as PowerPoint's Tab does.
+        let mut tries = 0;
+        while hidden.contains(&slide.elements[target].id) {
+            tries += 1;
+            if tries == count {
+                return Ok(None);
+            }
+            target = if backwards {
+                (target + count - 1) % count
+            } else {
+                (target + 1) % count
+            };
+        }
         let el = &slide.elements[target];
         let picked = (el.id.clone(), el.name.clone());
         self.selected_ids = vec![picked.0.clone()];

@@ -26,7 +26,7 @@ import { rustDocxSave } from './rust-docx.mjs';
 import { rustXlsxSave } from './rust-xlsx.mjs';
 import { snapshotDocx, stableStringify } from '../undo/snapshot.mjs';
 import { rustPptxSave } from './rust-pptx.mjs';
-import { checkPartIdentity, expectedPptxGeometry, checkReopenedModel } from './persistence.mjs';
+import { checkPartIdentity, expectedPptxGeometry, expectedPptxNames, checkReopenedModel, docxDocumentDiffersOnlyByParaIds } from './persistence.mjs';
 
 /** Shape ops implemented by the #84 host. Scripts that need #85/#86 are soft-skipped. */
 const PPTX_SHAPE_OPS = new Set([
@@ -332,7 +332,7 @@ async function main() {
 			try {
 				const input = new Uint8Array(readFileSync(fixtureAbs(resolveFixture(script))));
 				let tsOut = await applyAndSave(input, script);
-				if (script.format === 'pptx') tsOut = await expectedPptxGeometry(tsOut, script);
+				if (script.format === 'pptx') tsOut = await expectedPptxNames(await expectedPptxGeometry(tsOut, script), script);
 				const rustOut = saveFn(input, script.path);
 				// Reopen XLSX through the oracle before XML comparison. The writer keeps
 				// source SST indices; the oracle rebuilds them in sheet order. Comparing
@@ -344,8 +344,11 @@ async function main() {
 						await applyAndSave(rustOut, { ...script, ops: [] }),
 					)
 					: await comparePackages(tsOut, rustOut);
+				const paraIdOnly = script.format === 'docx'
+					&& await docxDocumentDiffersOnlyByParaIds(tsOut, rustOut);
 				const losses = (cmp.losses || []).filter((l) => {
 					if (isDocPropsLoss(l)) return false;
+					if (paraIdOnly && l.part === 'word/document.xml') return false;
 					return true;
 				});
 				losses.push(...await checkReopenedModel(script.format, tsOut, rustOut));

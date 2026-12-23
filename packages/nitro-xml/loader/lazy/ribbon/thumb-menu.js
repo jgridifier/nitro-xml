@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Right-click / Shift+F10 / Menu-key menu on a slide thumbnail (#557): New Slide, Duplicate Slide, Delete Slide, each with its
 // shortcut, then Layout (a submenu of the deck's layouts, the slide's own checked) and Hide Slide (a toggle, checked while the
-// slide is hidden). Only rows that do something are listed: the engine has no slide clipboard (Cut, Copy, Paste), so those rows
-// are left out rather than shown dead.
+// slide is hidden), with Add Section (and Rename Section, for a slide in a section) after Layout (#1433). Cut, Copy and Paste come first, as in PowerPoint: they use the engine's slide clipboard (#1422), and Paste is
+// disabled until a slide was copied or cut.
 // The thumbnail under the pointer becomes the current slide first (the commands act on the current slide); every
 // row sends the same `cmd` id as its ribbon button and is disabled when the chrome control for that id is.
 import { openMenu, menuOpen } from "../ctxmenu.js";
@@ -34,16 +34,32 @@ export function attachThumbMenu(o) {
       sub: names.map((name, i) => ({ label: name, checked: i === current, run: () => o.act("cmd", `home.layout=${i}`) })),
     };
     const hide = cmdReader(o.ch())("home.hide-slide");
+    // Add Section and Rename Section (#1433) ask for the name in the same small dialog as the ribbon's Section menu.
+    const ask = (label, id, kind) => ({
+      label,
+      id,
+      disabled: !control(id),
+      run: () => import("./spacing-dialog.js").then((d) => d.openSpacingDialog(o.root, (cmd) => o.act("cmd", cmd), o.pl.querySelector("[aria-current=true]"), kind, o.ch())),
+    });
     return [
+      row("Cut", "home.cut-slide", "Ctrl+X", o.pl.children.length > 1),
+      row("Copy", "home.copy-slide", "Ctrl+C"),
+      row("Paste", "home.paste-slides", "Ctrl+V"),
+      "-",
       row("New Slide", "insert.slide", "Ctrl+M"),
       row("Duplicate Slide", "insert.duplicate-slide", "Ctrl+D"),
       row("Delete Slide", "home.delete-slide", "Del", o.pl.children.length > 1),
       "-",
       layout,
+      ask("Add Section", "home.section-add", "section-add"),
+      // Rename Section is offered only for a slide in a section (a deck with none has nothing to rename).
+      ...(control("home.section-rename") ? [ask("Rename Section", "home.section-rename", "section")] : []),
       "-",
       { label: "Hide Slide", id: "home.hide-slide", checked: hide.on, disabled: !hide.has || hide.dis, run: () => o.act("cmd", "home.hide-slide") },
     ];
   };
+  // contextmenu="browser" on the element: the host keeps the browser's own menu (#557).
+  const browserMenu = () => !!o.root.host && o.root.host.getAttribute("contextmenu") === "browser";
   const open = (x, y) => openMenu({ root: o.root, x, y, label: "Slide", items: items(), fallback: o.fallback, onError: o.onError });
   async function openFor(b, x, y) {
     if (b.getAttribute("aria-current") !== "true") await o.act("sheet", b.dataset.g);
@@ -51,7 +67,7 @@ export function attachThumbMenu(o) {
   }
   o.pl.addEventListener("contextmenu", (e) => {
     const b = e.target.closest && e.target.closest("button[data-g]");
-    if (!b || e.defaultPrevented) return;
+    if (!b || e.defaultPrevented || browserMenu()) return;
     e.preventDefault();
     if (e.button === 2) openFor(b, e.clientX, e.clientY).catch(o.onError);
     else if (!menuOpen(o.root)) {
@@ -63,7 +79,7 @@ export function attachThumbMenu(o) {
     "keydown",
     (e) => {
       const b = e.target.closest && e.target.closest("button[data-g]");
-      if (!b || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (!b || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) || e.ctrlKey || e.altKey || e.metaKey || browserMenu()) return;
       e.preventDefault();
       e.stopPropagation();
       const r = b.getBoundingClientRect();

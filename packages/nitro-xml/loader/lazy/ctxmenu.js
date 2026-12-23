@@ -57,6 +57,7 @@ export function openMenu({ root, x, y, label, items, fallback, onError, area }) 
   const build = (list, name, isChild) => {
     const m = document.createElement("div");
     m.className = "nx-cx";
+    m.setAttribute("part", "context-menu");
     m.setAttribute("role", "menu");
     m.setAttribute("aria-label", name);
     m.tabIndex = -1;

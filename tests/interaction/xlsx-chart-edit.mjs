@@ -6,6 +6,7 @@
  * a poll of the engine's own saved parts or of the DOM, never a fixed delay.
  * Run: node tests/interaction/xlsx-chart-edit.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
+import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
@@ -220,6 +221,50 @@ const CHECKS = [
 			if (refsOf(wide).join() !== refsOf(first).join()) return 'undoing the range did not restore the series exactly';
 			await undo(page);
 			await waitSaved(page, 'undo type', (x) => x.includes('<c:barDir val="col"/>') && !x.includes('<c:lineChart>'));
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.chart-from-the-file-selects-moves-retitles-and-deletes',
+		// Catches: a click on a chart that came with the file selecting the cell behind it, a drag that is lost on save, a menu
+		// or a Delete key that does nothing for it, and an undo that does not bring it back.
+		fn: async (page) => {
+			const bytes = readFileSync(join(HERE, '../../fixtures/real/xlsx/poi-DataTableCities.xlsx'));
+			await inEl(page, 'xlsx', async (el, sr, a) => { await el.loadBuffer(new Uint8Array(a).buffer, 'cities.xlsx'); }, [...bytes]);
+			await waitCharts(page, 1);
+			const [c] = await charts(page);
+			const [x, y] = [c.x + c.w / 2, c.y + c.h / 3];
+			await page.mouse.click(x, y);
+			await step('the chart is selected', waitFor(page, (el, sr) => sr.querySelectorAll('.xg-chart.xg-obj-sel .xg-grip').length === 8));
+			await step('Chart Design is offered', page.getByRole('tab', { name: 'Chart Design', exact: true }).waitFor({ timeout: TIMEOUT }));
+			await page.mouse.move(x, y);
+			await page.mouse.down();
+			await page.mouse.move(x + 60, y + 25, { steps: 4 });
+			await page.mouse.up();
+			// A drag reaches the model on the frame after the release.
+			const drawingOf = (z) => zipEntries(z)['xl/drawings/drawing1.xml']().toString('utf8');
+			const moved = async (want) => {
+				const end = Date.now() + TIMEOUT;
+				do {
+					if ((drawingOf(await saved(page)) !== drawingOf(bytes)) === want) return true;
+					await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+				} while (Date.now() < end);
+				return false;
+			};
+			if (!(await moved(true))) return 'the drag is not in the saved file';
+			await chartMenu(page);
+			await pick(page, 'Edit Title…');
+			await answer(page, 'chart-title-input', 'Where they are');
+			await waitSaved(page, 'title', (t) => t.includes('<a:t>Where they are</a:t>') && t.includes('<c:max val="180"/>'));
+			await page.keyboard.press('Delete');
+			await waitCharts(page, 0);
+			if (chartPart(await saved(page))) return 'the deleted chart is still in the saved file';
+			await undo(page);
+			await waitCharts(page, 1);
+			await undo(page);
+			await undo(page);
+			await waitSaved(page, 'undo title', (t) => !t.includes('Where they are'));
+			if (!(await moved(false))) return 'undo left the chart where it was dragged';
 			return null;
 		},
 	},

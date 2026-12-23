@@ -165,6 +165,14 @@ pub fn collect_paragraph_runs(
                     push_run(p, active, &mut runs);
                 }
             }
+        } else if let Some(content) = inline_wrapper_content(item) {
+            // Content controls, smart tags and custom XML only wrap ordinary runs; Word shows
+            // the runs, so the model gets them too (#1390). The writer copies the wrapper back.
+            let (inner, inner_move) = collect_paragraph_runs(content, collector, active, moves);
+            has_move |= inner_move;
+            for run in inner {
+                runs.push(run);
+            }
         } else if item.ns.is_none() || item.ns.as_deref() == Some(ns::W) {
             if let Some(kind) = revision_wrapper_kind(&item.local) {
                 if kind == "moveFrom" || kind == "moveTo" {
@@ -228,6 +236,20 @@ pub fn collect_paragraph_runs(
         }
     }
     (runs, has_move)
+}
+
+/// The element whose children are the runs of an inline wrapper Word displays as plain text:
+/// `w:sdtContent` of an inline content control, or a `w:smartTag` / `w:customXml` itself (their
+/// `*Pr` child is skipped by the run walk).
+pub fn inline_wrapper_content(item: &Element) -> Option<&Element> {
+    if item.ns.as_deref() != Some(ns::W) {
+        return None;
+    }
+    match item.local.as_str() {
+        "smartTag" | "customXml" => Some(item),
+        "sdt" => first_w(Some(item), "sdtContent"),
+        _ => None,
+    }
 }
 
 fn push_run(run: Value, active: &[String], runs: &mut Vec<Value>) {

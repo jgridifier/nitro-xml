@@ -929,6 +929,30 @@ mod incremental_layout_tests {
     }
 
     #[test]
+    fn catches_word_page_showing_equation_marker() {
+        // Catches: a Word equation painted on the page as the text "[Equation]" instead of drawn built up, and
+        // drawn without the label assistive tech reads.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/painter_equation.docx");
+        let bytes = std::fs::read(&path).expect("painter_equation fixture");
+        let mut session = PrintSession::open(&bytes).expect("open");
+        lay_out_first_page(&mut session);
+        let mut buf = CommandBuffer::new();
+        let mut intern = TestIntern::new();
+        session.paint(&mut buf, &mut intern, 1.0, Some(0), PrintNow::default());
+        let strings: Vec<&String> = intern.map.keys().collect();
+        assert!(
+            strings
+                .iter()
+                .any(|s| s.starts_with("<svg") && s.contains(">E</text>")),
+            "an SVG equation: {strings:?}"
+        );
+        assert!(strings.iter().any(|s| s.as_str() == "dve-print-equation"));
+        assert!(strings.iter().any(|s| s.as_str() == "math"));
+        assert!(!strings.iter().any(|s| s.contains("[Equation]")));
+    }
+
+    #[test]
     fn block_capped_first_view_converges_to_full_model() {
         // Catches: a document whose hard-page-break limit is not reached parsing every body block before
         // first paint, and the capped first view leaving a different final pagination.

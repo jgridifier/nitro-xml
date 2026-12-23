@@ -418,7 +418,7 @@ const CHECKS = [
 		fn: async (first, server) => {
 			const inView = (loc) => loc.evaluate((e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: innerWidth, h: innerHeight, side: e.dataset.side, flip: e.dataset.flip }; });
 			const flips = new Set();
-			for (const [w, h] of [[1280, 800], [1280, 460], [1100, 460]]) {
+			for (const [w, h] of [[1280, 800], [1280, 480], [1100, 480]]) {
 				// A window of that size from the start: the page lays itself out for it, as a person's window is.
 				const context = await first.context().browser().newContext({ viewport: { width: w, height: h } });
 				try {

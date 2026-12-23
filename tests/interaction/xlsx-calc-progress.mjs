@@ -14,7 +14,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl } from './lib.mjs';
+import { openDemo, inEl, trackErrors } from './lib.mjs';
 import { zip } from './xlsx-rules-fixture.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -55,11 +55,42 @@ function bigWorkbook(ROWS) {
 const el = (page, fn, arg) => inEl(page, 'xlsx', fn, arg);
 const cellText = (page, ref) => el(page, (e, sr, r) => sr.querySelector(`[data-testid=cell-${r}]`)?.textContent ?? null, ref);
 
+/**
+ * What a timed-out wait needs to say: the cells as painted, the engine's own values for them (the worker's read-only
+ * cell channel, so a value calculated but never repainted shows as such), the status bar and the errors seen.
+ */
+const diag = (page) =>
+	page
+		.evaluate(async () => {
+			const el = document.querySelector('nitro-xlsx');
+			const sr = el.shadowRoot;
+			const painted = ['A2', 'B2', 'C2', 'D2', 'E2'].map((r) => sr.querySelector(`[data-testid=cell-${r}]`)?.textContent ?? null);
+			const s = document.querySelector('[data-calc]');
+			const d = el.document;
+			let engine = 'no worker';
+			if (d && d._worker && typeof d._request === 'function') {
+				const read = d._request('cell-text', () => d._worker.postMessage({ type: 'cell-text', sheet: 0, range: 'A2:E2' })).then((m) => m.result);
+				engine = await Promise.race([read, new Promise((r) => setTimeout(() => r('no answer in 5 s (worker busy)'), 5000))]);
+			}
+			return { painted, engine, status: s ? { hidden: s.hidden, text: s.textContent } : null, editReady: d ? !d._eR : null, warming: d ? !!d._editWarming : null, errors: window.__nxErrs || [] };
+		})
+		.then((x) => JSON.stringify(x), (e) => `diag unavailable: ${e.message}`);
+
+/** `page.waitForFunction`, but a timeout says which wait it was, after how long, and what the page held then. */
+async function waitFor(page, label, fn, polling) {
+	const t0 = Date.now();
+	try {
+		await page.waitForFunction(fn, undefined, { timeout: T, polling });
+	} catch (e) {
+		throw new Error(`${label}: not met after ${Date.now() - t0} ms; ${await diag(page)} (${String(e.message || e).split('\n')[0]})`);
+	}
+}
+
 /** One run on a fresh page: commit A2 while the engine builds, and return how long the build took after the commit and whether the status showed. */
 async function oneRun(page, rows) {
 	const bytes = bigWorkbook(rows);
 	await el(page, async (e, sr, arr) => e.loadBuffer(new Uint8Array(arr).buffer, 'big.xlsx'), [...bytes]);
-	await page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A2]'), undefined, { timeout: T, polling: 50 });
+	await waitFor(page, `${rows} rows: A2 painted after the open`, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A2]'), 50);
 	// The status can come and go between two polls on a short build: record it from the page itself.
 	await page.evaluate(() => {
 		window.__sawCalcStatus = false;
@@ -73,13 +104,13 @@ async function oneRun(page, rows) {
 	await page.keyboard.press('Enter');
 	const committed = Date.now();
 	// The committed cell paints at once, long before the build is done.
-	await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A2]')?.textContent === '7', undefined, { timeout: T, polling: 20 });
+	await waitFor(page, `${rows} rows: A2 shows the committed 7`, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-A2]')?.textContent === '7', 20);
 	// Done: B2 = A2 x 2, C2 = B2 + 1, D2 = A2 + B2 + C2, E2 = D2 + 1.
-	await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-D2]')?.textContent === '36', undefined, { timeout: T, polling: 20 });
+	await waitFor(page, `${rows} rows: D2 shows the recalculated 36`, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cell-D2]')?.textContent === '36', 20);
 	const buildMs = Date.now() - committed;
 	const sawStatus = await page.evaluate(() => window.__sawCalcStatus);
 	const got = [await cellText(page, 'A2'), await cellText(page, 'B2'), await cellText(page, 'C2'), await cellText(page, 'D2'), await cellText(page, 'E2')];
-	await page.waitForFunction(() => { const s = document.querySelector('[data-calc]'); return !s || s.hidden; }, undefined, { timeout: T, polling: 50 });
+	await waitFor(page, `${rows} rows: the status bar clears after the build`, () => { const s = document.querySelector('[data-calc]'); return !s || s.hidden; }, 50);
 	return { buildMs, sawStatus, got: got.join(',') };
 }
 
@@ -119,11 +150,13 @@ export async function runCalcProgressChecks(browserNames) {
 					// A resize needs a fresh page: the engine of the one it replaces has already been built.
 					const newPage = async () => {
 						const next = await context.newPage();
+						await trackErrors(next);
 						await openDemo(next, server.url, 'xlsx');
 						return next;
 					};
 					let msg;
 					try {
+						await trackErrors(page);
 						await openDemo(page, server.url, 'xlsx');
 						msg = await c.fn(page, context, newPage);
 					} catch (e) {

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-from typing import Iterator, List, Literal, Optional, Union
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
 
 CellValue = Union[None, bool, int, float, str]
 Sheet = Union[str, int]
@@ -29,3 +29,35 @@ class Document:
 
 def open_bytes(data: bytes, name: str) -> Document: ...
 def open_path(path: str) -> Document: ...
+
+def merge_xlsx(
+    base: bytes,
+    mine: bytes,
+    theirs: bytes,
+    prefer: Literal["theirs", "mine"] = "theirs",
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Three-way merge of two edited copies of one workbook: ``theirs`` with this side's changes
+    applied, plus a report of conflicts and changes it could not carry over."""
+    ...
+
+def merge_docx(
+    base: bytes,
+    mine: bytes,
+    theirs: bytes,
+    prefer: Literal["theirs", "mine"] = "theirs",
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Three-way merge of two edited copies of one Word document, matched by paragraph id:
+    ``theirs`` with this side's changes applied, plus a report of conflicts and changes it
+    could not carry over."""
+    ...
+
+def merge_pptx(
+    base: bytes,
+    mine: bytes,
+    theirs: bytes,
+    prefer: Literal["theirs", "mine"] = "theirs",
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Three-way merge of two edited copies of one PowerPoint deck, matched by slide id and shape
+    id: ``theirs`` with this side's changes applied, plus a report of conflicts and changes it
+    could not carry over."""
+    ...

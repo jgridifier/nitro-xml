@@ -178,6 +178,8 @@ pub(super) struct SheetGrid {
     pub(super) merges: Vec<CellRange>,
     pub(super) tables: Vec<super::calc::TableMeta>,
     pub(super) hidden: BTreeSet<u32>,
+    /// Hidden rows that an AutoFilter hid (SUBTOTAL skips them whatever its function number).
+    pub(super) filtered: BTreeSet<u32>,
     /// The row cells were last added to. Seeding fills a row at a time, so a row is shrunk to
     /// fit when the next one is started, rather than carrying a doubled `Vec` for the rest of
     /// the session.
@@ -195,6 +197,7 @@ impl SheetGrid {
             merges,
             tables,
             hidden,
+            filtered: BTreeSet::new(),
             open_row: None,
         }
     }

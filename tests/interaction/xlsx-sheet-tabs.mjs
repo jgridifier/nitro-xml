@@ -71,7 +71,16 @@ const CHECKS = [
 			if (n.length !== n0 + 1 || !(await tabs(page))[n.length - 1].cur) return `expected a new current tab, got ${JSON.stringify(await tabs(page))}`;
 			await sleep(page, 500);
 			if (await gridError(page)) return 'grid shows "out of range" after + ';
+			// Catches: the + button pushed to the far edge of the window instead of standing beside the last tab.
+			const gap = await page.evaluate(() => {
+				const l = [...document.querySelectorAll('.shbar .sheets [role=tab]')].pop().getBoundingClientRect();
+				return document.querySelector('.shbar [data-sa=add]').getBoundingClientRect().left - l.right;
+			});
+			if (gap < 0 || gap > 24) return `the + button stands ${gap}px after the last tab`;
 			if (!/Sheet 2 of 2/.test((await pos(page)) || '')) return `status bar says "${await pos(page)}"`;
+			// Catches: the new sheet still drawing the previous sheet's cells.
+			const cells = () => page.evaluate(() => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('[role=gridcell]')].map((c) => c.textContent).filter(Boolean));
+			if (!(await until(page, async () => (await cells()).length === 0))) return `a new sheet shows ${JSON.stringify((await cells()).slice(0, 5))}`;
 			// Excel positions: + inserted after the active sheet (Sheet1 -> end); Shift+F11 inserts before the active one.
 			if (!sameList(n, ['Sheet1', 'Sheet2'])) return `+ order ${n}`;
 			await page.keyboard.press('Shift+F11');

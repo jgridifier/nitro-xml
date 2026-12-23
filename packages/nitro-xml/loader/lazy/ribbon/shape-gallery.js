@@ -94,6 +94,8 @@ export function attachShapeGallery(o) {
     return out;
   };
 
+  /** The gallery was opened from Change Shape: a pick changes the selection instead of placing a new shape. */
+  let changing = false;
   function close(focus) {
     if (!opener) return;
     const b = opener;
@@ -139,6 +141,8 @@ export function attachShapeGallery(o) {
     // A keyboard press (Enter, Space) has no pointer to place with: insert the default size now.
     const shape = cached.flatMap((c) => c.shapes).find((s) => s.id === preset);
     if (!shape) return o.fail(new Error(`the shapes gallery has no entry ${preset}`));
+    // Change Shape (#1430): the pick replaces the selected shapes' preset; lines are refused by the engine.
+    if (changing && o.change) return void o.change(shape.prst);
     o.place(shape.prst, e.detail === 0, { headEnd: shape.headEnd, tailEnd: shape.tailEnd });
   });
   pop.addEventListener("keydown", (e) => {
@@ -170,7 +174,7 @@ export function attachShapeGallery(o) {
 
   return {
     /** A press on a Shapes button (`it.shg`): open the gallery under it. */
-    press: (btn) => void open(btn),
+    press: (btn, change) => void ((changing = !!change), open(btn)),
     close: () => close(false),
     destroy() {
       document.removeEventListener("pointerdown", onPointer);

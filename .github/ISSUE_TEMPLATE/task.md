@@ -23,4 +23,4 @@ Depends on #
 PRODUCT_SPEC.md §5: which gates apply.
 
 ---
-Follow [AGENTS.md](../../AGENTS.md): claim with a `claiming` comment, branch `issue-<N>-<slug>`, PR with `Closes #N`, handoff comment when done. Never edit `.github/workflows/`.
+Follow [AGENTS.md](../../AGENTS.md): claim with a `claiming` comment, branch `issue-<N>-<slug>`, PR with `Closes #N` (earlier slices say `Part of #N`; the last one closes the issue), handoff comment when done. Never edit `.github/workflows/`.

@@ -28,7 +28,7 @@
 //!
 //! Refused with a message naming the object, before anything changes: off the sheet, onto itself, onto or out of a
 //! PivotTable, an array or spill, a merge the block or its destination cuts, a table's header or totals row or a whole
-//! table, a threaded comment in either area (its conversation lives in a part this editor does not move), and, to another sheet, a
+//! table, the note of a threaded comment whose conversation is missing from the file, and, to another sheet, a
 //! chart made this session that reaches the block or its destination, a rule stored in the file's extension data, or
 //! a link that jumps to a cell of its own sheet, plus what the cell shifts refuse for conditional formats and
 //! validations.
@@ -488,16 +488,16 @@ fn validate(host: &XlsxHost, m: &MoveRect) -> Result<(), EditError> {
                 rect,
             )?;
         }
-        // A note moves with its cell; a threaded comment's conversation is a separate part, so it cannot follow.
+        // A note moves with its cell, and so does a conversation; a shadow note without its conversation cannot.
         if let Some(note) = sheet
             .notes
             .iter()
-            .find(|n| n.is_threaded() && inside(cell_rect(n.row, n.col), rect))
+            .find(|n| n.is_orphan_shadow() && inside(cell_rect(n.row, n.col), rect))
         {
             return Err(refuse(
                 "move_cells_note_threaded",
                 format!(
-                    "You can't move cells here: {} has a threaded comment, and this editor cannot move those yet. Delete the comment first.",
+                    "You can't move cells here: {} has a threaded comment whose conversation is missing from the file, so it cannot be moved.",
                     crate::address::format_address(&note.address())
                 ),
             ));
@@ -761,6 +761,16 @@ pub fn move_cell_block(
             .retain(|n| !inside(cell_rect(n.row, n.col), dest_rect));
         landed.notes.extend(carried_notes);
     }
+    super::sparkline_ops::carry(host, from as usize, to as usize, &|at| {
+        let own = cell_rect(at.start.row, at.start.col);
+        if inside(own, src_rect) {
+            return super::sparkline_ops::Carry::Goes(
+                (i64::from(at.start.row) + dr) as u32,
+                (i64::from(at.start.col) + dc) as u32,
+            );
+        }
+        super::sparkline_ops::Carry::Stays
+    });
     charts.apply(host);
     for (sheet, r, c) in touched {
         host.mark_touched(sheet, r, c);

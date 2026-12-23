@@ -570,12 +570,35 @@ impl Handle {
             }
             JsValue::from(error)
         })?;
+        // Office's "Strict Open XML" Save As type: read it as Transitional, which every format
+        // crate understands; saving then writes Transitional, which Office opens as usual (#882).
+        let strict = match nitro_xml::opc::opc::strict::strict_to_transitional(&self.bytes) {
+            Ok(Some(transitional)) => {
+                self.bytes = std::sync::Arc::<[u8]>::from(transitional);
+                true
+            }
+            Ok(None) => false,
+            Err(e) => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "open_failed",
+                    format!("Strict Open XML package could not be read: {e}"),
+                )))
+            }
+        };
         nitro_xml::opc::opc::limits::take_notes();
         nitro_xml::opc::opc::repair::take_notes();
         self.repair_scanned = false;
         self.repair_late = false;
         self.open_by_name(name)?;
         self.repair_after_open(name)?;
+        if strict {
+            let message = "This file is Strict Open XML. It opened as Transitional Open XML, and saving writes Transitional.".to_owned();
+            self.shell
+                .diagnostics
+                .ingest_warning("strict_converted", &message, None);
+            self.warnings
+                .push(Warning::new("strict_converted".into(), message, None));
+        }
         // A host limit made a format crate load less than the file holds: say so.
         self.drain_limit_notes();
         Ok(())
@@ -766,6 +789,26 @@ impl Handle {
         // Host snapshots are independent of chrome generation and never create edit commands.
         // Navigation pane headings (#607): early-return before ShellAction::parse so the
         // string comparison is never DCE'd by LTO. Returns {"headings": [...]} JSON.
+        // Turning editing on a slice at a time (#1399): an op, not a binding of its own, so the eager glue stays
+        // in budget. `arg` is the slice's budget in ms; the answer is the percent parsed, or -1 when done.
+        if op == "warm-edit" {
+            let budget = arg
+                .parse::<f64>()
+                .ok()
+                .filter(|b| b.is_finite())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1000.0);
+            let deadline = now_ms() + budget;
+            let over = || now_ms() >= deadline;
+            let p = if let Some(pptx) = self.pptx.as_mut() {
+                pptx.warm_edit(over)
+            } else if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.warm_edit(over)
+            } else {
+                -1
+            };
+            return Ok(p.to_string());
+        }
         if op == "nav-headings" {
             let bytes = std::sync::Arc::clone(&self.bytes);
             let mut completed = false;
@@ -872,6 +915,86 @@ impl Handle {
                 .map(|d| d.comments_json())
                 .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
             return Ok(threads.to_string());
+        }
+        // PowerPoint comment threads on every slide (#1432) for getComments(); works read-only.
+        if op == "pptx-comments" {
+            let threads = self
+                .pptx
+                .as_mut()
+                .map(|p| p.comments_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
+            return Ok(threads.to_string());
+        }
+        // The current slide's shapes for the Selection Pane and getShapes(); works read-only.
+        if op == "pptx-shapes" {
+            let shapes =
+                self.pptx.as_mut().map(|p| p.shapes_json()).unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "slide": 0, "shapes": [] }),
+                );
+            return Ok(shapes.to_string());
+        }
+        // The selected equation and the built-in gallery, for Insert > Equation (#1441).
+        if op == "pptx-equation" {
+            let out = self
+                .pptx
+                .as_ref()
+                .map(|p| p.equation_json())
+                .unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "selected": null, "builtin": [] }),
+                );
+            return Ok(out.to_string());
+        }
+        // The selected diagram and the six layouts, for Insert > SmartArt and the Text Pane (#1442).
+        if op == "pptx-smartart" {
+            let out = self
+                .pptx
+                .as_ref()
+                .map(|p| p.smartart_json())
+                .unwrap_or_else(
+                    || serde_json::json!({ "schema": 1, "selected": null, "layouts": [] }),
+                );
+            return Ok(out.to_string());
+        }
+        // A diagram laid out and drawn as SVG, for the SmartArt dialog's preview as the user types (#1442).
+        if op == "smartart-preview" {
+            return Ok(self
+                .pptx
+                .as_mut()
+                .map(|p| p.smartart_preview(arg))
+                .unwrap_or_default());
+        }
+        // Linear text built up as MathML, for the equation editor's preview as the user types (#1441).
+        // The Equation dialog's state for whichever document is open: Word's equation beside the caret, else
+        // PowerPoint's selected one.
+        if op == "equation-info" || op == "docx-equation" {
+            let out = match (self.docx.as_mut(), self.pptx.as_ref()) {
+                (Some(d), _) => d.equation_json(),
+                (None, Some(p)) if op == "equation-info" => p.equation_json(),
+                _ => serde_json::json!({ "schema": 1, "selected": null, "builtin": [] }),
+            };
+            return Ok(out.to_string());
+        }
+        if op == "math-preview" {
+            let expr = nitro_xml_render::math::parse_linear(arg);
+            return Ok(nitro_xml_render::math::to_mathml(&expr, true));
+        }
+        // The current slide's effects in play order, for the Animation Pane (#1431).
+        if op == "pptx-animations" {
+            let effects = self
+                .pptx
+                .as_mut()
+                .map(|p| p.animations_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "slide": 0, "effects": [] }));
+            return Ok(effects.to_string());
+        }
+        // The selected inserted chart's data, for Chart Design > Edit Data (#1434).
+        if op == "pptx-chart" {
+            let chart = self
+                .pptx
+                .as_mut()
+                .map(|p| p.chart_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "chart": null }));
+            return Ok(chart.to_string());
         }
         // One comment edit (add / reply / edit / resolve / delete): one undo step, repainted.
         if op == "comment-op" {
@@ -1078,12 +1201,39 @@ impl Handle {
                 .host_range(
                     &bytes,
                     address,
-                    p["formulas"].as_bool().unwrap_or(false),
-                    p["formats"].as_bool().unwrap_or(false),
+                    crate::xlsx::RangeReads {
+                        formulas: p["formulas"].as_bool().unwrap_or(false),
+                        formats: p["formats"].as_bool().unwrap_or(false),
+                        styles: p["styles"].as_bool().unwrap_or(false),
+                    },
                     HOST_RANGE_CELL_CAP,
                 )
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
+        if op == "host-edits" {
+            // getEditList() (#698): Word edits since open, by stable paragraph id. Read-only.
+            let Some(d) = self.docx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "getEditList() is only available on <nitro-docx>",
+                )));
+            };
+            let edits = d
+                .edit
+                .as_ref()
+                .map(|e| e.session.host.edit_list())
+                .unwrap_or_default();
+            return Ok(
+                serde_json::json!({ "schema": 1, "format": "docx", "edits": edits }).to_string(),
+            );
+        }
+        if op == "host-doc-theme" {
+            // getDocumentTheme(): the file's Office theme colours and fonts, for chrome that
+            // matches the document. Read-only; `null` when the package has no theme.
+            return crate::doc_theme::document_theme(&self.bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
         }
         if op == "host-content" {
             // getContent() (#630): the parsed model as `schema: 1` JSON. `arg` is
@@ -1105,9 +1255,14 @@ impl Handle {
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
             }
             if let Some(pp) = self.pptx.as_mut() {
-                return crate::host_content::pptx_content(pp, offset, limit)
-                    .map(|v| v.to_string())
-                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+                return crate::host_content::pptx_content(
+                    pp,
+                    offset,
+                    limit,
+                    p["formatting"].as_bool().unwrap_or(false),
+                )
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
             }
             let mut completed = false;
             if let Some(docx) = self.docx.as_mut() {
@@ -1142,6 +1297,7 @@ impl Handle {
                         styles,
                         offset,
                         limit,
+                        p["formatting"].as_bool().unwrap_or(false),
                     )
                     .to_string()
                 }
@@ -1311,6 +1467,45 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("notes_get_failed", e)));
         }
+        if op == "xlsx-comments" {
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .comments_get(&self.bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("comments_get_failed", e)));
+        }
+        if op == "xlsx-pivot-list" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .pivot_list(&bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+        }
+        if op == "xlsx-slicer" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            let answer = x
+                .slicer_op(&bytes, arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("slicer_failed", e)))?;
+            process_frame(self);
+            return Ok(answer.to_string());
+        }
         if op == "host-table-detect" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -1323,6 +1518,22 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
         }
+        if op == "host-selection-stats" {
+            // The status bar's Average, Count, Sum...: `arg` is the sheet index, a line break and the selection.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            let (sheet, refs) = arg.split_once('\n').unwrap_or(("0", arg));
+            return sheet
+                .parse::<usize>()
+                .map_err(|e| e.to_string())
+                .and_then(|i| x.selection_stats(&self.bytes, i, refs))
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
         if op == "host-table-styles" {
             // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
             let Some(x) = self.xlsx.as_ref() else {
@@ -1332,6 +1543,16 @@ impl Handle {
                 )));
             };
             return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
+        }
+        if op == "host-pivot-styles" {
+            // The PivotTable Styles gallery's thumbnails, in the shape of `host-table-styles`.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return Ok(nitro_xml_xlsx::pivot_style::gallery_json(&x.workbook.theme).to_string());
         }
         if op == "host-cf-gallery" {
             // The Conditional Formatting galleries' previews: the data bar colours, colour scale stops and icon drawings.
@@ -1460,8 +1681,25 @@ impl Handle {
         if let Some(r) = self.formulas_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.auditing_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.error_check_op(op, arg) {
             return r;
+        }
+        if op == "host-outline" {
+            // Asked after every edit: reads the sheet on screen, never builds an edit session for it.
+            let sheet = self.xlsx.as_ref().and_then(|x| x.active_sheet());
+            return Ok(sheet
+                .map(nitro_xml_xlsx::edit::outline::outline_json)
+                .unwrap_or_else(|| serde_json::json!({ "rows": [], "cols": [] }))
+                .to_string());
+        }
+        if op == "host-data-tool" {
+            return self.data_tool_op(arg);
+        }
+        if op == "host-protection" {
+            return self.protection_op(arg);
         }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
@@ -2317,8 +2555,15 @@ impl Handle {
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             // A move checks the tables, autofilter and the like of the source file, which are read once, on first need;
-            // so does a headerless table, which shifts cells down.
-            if spec.contains("\"createTable\"")
+            // so does a headerless table, a total row or a new last row, which shift cells down.
+            if [
+                "\"createTable\"",
+                "\"headerRow\"",
+                "\"totalsRow\"",
+                "\"addTableRow\"",
+            ]
+            .iter()
+            .any(|word| spec.contains(word))
                 || crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells")
             {
                 xlsx.load_carried(&self.bytes)
@@ -2373,6 +2618,10 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        if key == "Tab" && !shift && xlsx.tab_moves_cells() {
+            xlsx.load_carried(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+        }
         let effect = match xlsx.editor_key(key, shift, ctrl, meta, alt, mac) {
             Ok(effect) => effect,
             // Typing into a PivotTable: nothing changed; say why in the result, like Format Painter does.
@@ -2423,6 +2672,9 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::fill::FILL_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::pivots::PIVOT_EDIT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::protection::PROTECTION_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::sparkline_ops::SPARKLINE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
@@ -2463,13 +2715,15 @@ fn painter_refusal(e: &str) -> Option<(String, String)> {
         })
 }
 
-/// A refusal for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
+/// A refusal for changing a protected sheet, or for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
 /// the PivotTable.`, possibly wrapped by the history's `rolled back ...: `) as `(code, message)`. It is
 /// an answer, not a failure: it travels in the key's or command's result (`pe`), so it cannot reject
 /// whatever else the worker has in flight.
 fn pivot_refusal(e: &str) -> Option<(String, String)> {
     nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
         .iter()
+        .chain(&[nitro_xml_xlsx::edit::protection::SHEET_PROTECTED])
+        .chain(nitro_xml_xlsx::edit::flash_fill::REFUSAL_CODES)
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
@@ -2836,7 +3090,17 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            docx.apply_raw_edit(spec).map_err(docx_edit_error)?
+            // Refreshes the view itself, so an edit the writer cannot save is taken back whole (#1343).
+            let effect = docx
+                .apply_raw_edit_and_refresh(spec, &self.bytes)
+                .map_err(docx_edit_error)?;
+            if !matches!(effect, crate::office_edit::OfficeEffect::Save) {
+                self.sync_office_tabs();
+                process_frame(self);
+            }
+            self.shell.touch_chrome_rest();
+            let save = matches!(effect, crate::office_edit::OfficeEffect::Save);
+            return Ok(self.chrome_payload(save));
         } else {
             return Err(JsValue::from(OoxmlError::with_code(
                 "no_document",
@@ -3089,7 +3353,8 @@ impl Handle {
         Ok(payload.to_string())
     }
 
-    /// Toggle a character format on the selected range and repaint (#523).
+    /// Toggle a character format on the selected range, or apply a paragraph style to every selected
+    /// paragraph (#928), and repaint (#523).
     /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
     fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
         if self.docx.is_none() || self.editor.read_only() {
@@ -3116,11 +3381,12 @@ impl Handle {
         let Some(docx) = self.docx.as_mut() else {
             return Ok("{}".into());
         };
-        let k = docx.format_range(
-            cmd,
-            (parts[0], nums[0], nums[1]),
-            (parts[3], nums[2], nums[3]),
-        );
+        let (start, end) = ((parts[0], nums[0], nums[1]), (parts[3], nums[2], nums[3]));
+        let k = match docx.format_range(cmd, start, end) {
+            Some(k) => Some(k),
+            // Paragraph styles go to every selected paragraph (#928).
+            None => docx.style_range(cmd, start, end).map_err(docx_edit_error)?,
+        };
         if k.is_none() {
             return Ok("{}".into());
         }
@@ -3809,7 +4075,10 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                if id.contains("-shift-") {
+                if id.contains("-shift-")
+                    || id.starts_with("table.total-row")
+                    || id.starts_with("table.header-row")
+                {
                     xlsx.load_carried(&self.bytes)
                         .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
                 }
@@ -3827,6 +4096,12 @@ impl Handle {
                         structure = s;
                     }
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A protected sheet: every command gets the same answer, which the loader shows.
+                    Err(e) if e.contains(nitro_xml_xlsx::edit::protection::SHEET_PROTECTED) => {
+                        refusal = pivot_refusal(&e);
+                    }
+                    // No pattern, no example, a merged cell in the way: the loader says which in a box.
+                    Err(e) if id == "data.flash-fill" => refusal = pivot_refusal(&e),
                     // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(
@@ -3841,6 +4116,19 @@ impl Handle {
                     }
                     Err(e) if id.starts_with("data.filter") => {
                         return Err(JsValue::from(OoxmlError::with_code("filter_failed", e)));
+                    }
+                    // Group, Ungroup, Show / Hide Detail: the loader shows why in a message box (`xlsx-outline.js`).
+                    Err(e)
+                        if matches!(
+                            id,
+                            "data.group"
+                                | "data.ungroup"
+                                | "data.show-detail"
+                                | "data.hide-detail"
+                                | "data.clear-outline"
+                        ) =>
+                    {
+                        return Err(xlsx_edit_error(e))
                     }
                     // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
                     Err(e) if id.starts_with("sheet.do:") => {
@@ -3858,7 +4146,12 @@ impl Handle {
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
-                    Err(e) if id.starts_with("insert.chart-") || id.starts_with("chart.") => {
+                    Err(e)
+                        if id.starts_with("insert.chart")
+                            || id.starts_with("chart.")
+                            || id.starts_with("sparkline.")
+                            || id.starts_with("table.") =>
+                    {
                         return Err(xlsx_edit_error(e))
                     }
                     // Format Painter: a refused copy or paint says why (merge overlap, nothing copied, ...).
@@ -4787,6 +5080,110 @@ mod tests {
     }
 
     #[test]
+    fn catches_host_content_docx_formatting_missing_or_always_on() {
+        // Catches: getContent({ formatting: true }) not showing a bolded run, or runs leaking into plain getContent().
+        let mut h = Handle::new(include_bytes!("../../../../demo/samples/notes.docx").to_vec());
+        h.open_document("notes.docx").expect("open");
+        h.set_read_only(false);
+        let plain = host_json(&mut h, "host-content", "");
+        let target = plain["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["type"] == "paragraph" && b["text"].as_str().is_some_and(|t| !t.is_empty()))
+            .expect("a paragraph with text")
+            .clone();
+        assert!(target.get("runs").is_none(), "{target}");
+        let spec = serde_json::json!({
+            "command": "setRunFormatting",
+            "blockIndex": target["index"],
+            "bold": true,
+            "color": "C00000",
+        });
+        h.apply_edit(&spec.to_string()).expect("format");
+        let v = host_json(&mut h, "host-content", r#"{"formatting":true}"#);
+        let b = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["id"] == target["id"])
+            .expect("same block");
+        let runs = b["runs"].as_array().expect("runs");
+        assert!(!runs.is_empty(), "{b}");
+        assert!(runs.iter().all(|r| r["bold"] == true), "{b}");
+        let text: String = runs.iter().filter_map(|r| r["text"].as_str()).collect();
+        assert_eq!(text, target["text"].as_str().expect("text"));
+    }
+
+    #[test]
+    fn catches_host_content_pptx_formatting_missing_or_always_on() {
+        // Catches: getContent({ formatting: true }) missing bold or a new fill, plain getContent() growing runs, or setShapeFill with only fillColor saving nothing.
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx").to_vec(),
+        );
+        h.open_document("python-pptx.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let plain = host_json(&mut h, "host-content", "");
+        assert!(plain["slides"][0]["shapes"][0].get("paragraphs").is_none());
+        let before = host_json(&mut h, "host-content", r#"{"formatting":true}"#);
+        let shape = before["slides"][0]["shapes"]
+            .as_array()
+            .expect("shapes")
+            .iter()
+            .find(|s| {
+                s["paragraphs"]
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|p| p["runs"][0]["bold"] != true))
+            })
+            .expect("a shape with text that is not bold")
+            .clone();
+        assert_ne!(shape["fill"], "#FFF2CC");
+        let id = shape["id"].as_str().expect("id");
+        for spec in [
+            serde_json::json!({ "command": "setShapeTextStyle", "slideIndex": 0, "elementId": id, "bold": true }),
+            serde_json::json!({ "command": "setShapeFill", "slideIndex": 0, "elementId": id, "fillColor": "#FFF2CC" }),
+        ] {
+            h.apply_edit(&spec.to_string()).expect("edit");
+        }
+        {
+            // The fill is saved, not just shown: only fillColor was sent, with no fillMode.
+            let saved = h.save_document().expect("save");
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).expect("zip");
+            let mut xml = String::new();
+            std::io::Read::read_to_string(
+                &mut zip.by_name("ppt/slides/slide1.xml").expect("slide"),
+                &mut xml,
+            )
+            .expect("read");
+            assert!(
+                xml.to_ascii_uppercase().contains("FFF2CC"),
+                "fill not saved"
+            );
+        }
+        let v = host_json(&mut h, "host-content", r#"{"formatting":true}"#);
+        let s = v["slides"][0]["shapes"]
+            .as_array()
+            .expect("shapes")
+            .iter()
+            .find(|s| s["id"] == id)
+            .expect("same shape");
+        let runs: Vec<&serde_json::Value> = s["paragraphs"]
+            .as_array()
+            .expect("paragraphs")
+            .iter()
+            .flat_map(|p| p["runs"].as_array().into_iter().flatten())
+            .collect();
+        assert!(!runs.is_empty(), "{s}");
+        assert!(runs.iter().all(|r| r["bold"] == true), "{s}");
+        assert_eq!(
+            s["fill"].as_str().map(str::to_ascii_uppercase).as_deref(),
+            Some("#FFF2CC"),
+            "{s}"
+        );
+    }
+
+    #[test]
     fn catches_host_range_formulas_formats_or_other_sheet_missing() {
         // Catches: getRange() limited to the selection, losing formulas, or number formats (#630).
         let mut h = Handle::new(
@@ -4804,13 +5201,46 @@ mod tests {
         assert_eq!(v["truncated"], false);
         let bytes = h.bytes.clone();
         let x = h.xlsx.as_mut().expect("xlsx");
-        assert!(x.host_range(&bytes, "Nope!A1", false, false, 10).is_err());
         assert!(x
-            .host_range(&bytes, "Summary!not a range", false, false, 10)
+            .host_range(&bytes, "Nope!A1", Default::default(), 10)
+            .is_err());
+        assert!(x
+            .host_range(&bytes, "Summary!not a range", Default::default(), 10)
             .is_err());
         let c = host_json(&mut h, "host-content", "");
         assert_eq!(c["sheets"][0]["name"], "Summary");
         assert!(c["sheets"][0]["usedRange"].is_string());
+    }
+
+    #[test]
+    fn catches_host_range_styles_missing_or_not_patch_shaped() {
+        // Catches: getRange({ styles: true }) not reporting a bold cell, or styles not shared through styleTable.
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx").to_vec(),
+        );
+        h.open_document("openpyxl.xlsx").expect("open");
+        h.set_read_only(false);
+        h.apply_edit(
+            r#"{"command":"applyStyle","sheet":0,"range":"A1:A2","patch":{"font":{"bold":true}}}"#,
+        )
+        .expect("bold");
+        let v = host_json(
+            &mut h,
+            "host-range",
+            r#"{"address":"Summary!A1:B3","styles":true}"#,
+        );
+        let table = v["styleTable"].as_array().expect("styleTable");
+        let style = |r: usize, c: usize| &table[v["styles"][r][c].as_u64().expect("slot") as usize];
+        assert_eq!(style(0, 0)["font"]["bold"], true, "{v}");
+        assert_eq!(style(1, 0)["font"]["bold"], true, "{v}");
+        assert_ne!(style(2, 1)["font"]["bold"], true, "{v}");
+        assert!(table.len() < 6, "{v}");
+        assert_ne!(v["styles"][0][0], 0, "slot 0 is the default style: {v}");
+        assert!(
+            host_json(&mut h, "host-range", r#"{"address":"Summary!A1"}"#)
+                .get("styles")
+                .is_none()
+        );
     }
 
     #[test]
@@ -4975,6 +5405,53 @@ mod tests {
             "{}",
             v["blocks"][0]
         );
+    }
+
+    #[test]
+    fn catches_docx_para_ids_missing_from_content_edits_or_edit_list() {
+        // Catches: getContent() without stable paraIds, applyEdit ignoring `paraId`, or
+        // getEditList() naming paragraphs by position instead of id (#698).
+        let mut d = Handle::new(
+            include_bytes!("../../../../fixtures/generated/docx/pages_10.docx").to_vec(),
+        );
+        d.open_document("pages.docx").expect("open");
+        d.load_editor_chrome();
+        d.set_read_only(false);
+        let none = host_json(&mut d, "host-edits", "");
+        assert_eq!(none["edits"].as_array().map(Vec::len), Some(0), "{none}");
+        let v = host_json(&mut d, "host-content", "");
+        let paras: Vec<&serde_json::Value> = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .filter(|b| b["type"] == "paragraph")
+            .collect();
+        let target = paras
+            .iter()
+            .find(|b| b["text"].as_str().is_some_and(|t| t.starts_with("Page 3")))
+            .expect("page 3 paragraph");
+        let pid = target["paraId"].as_str().expect("paraId").to_owned();
+        d.apply_edit(&format!(
+            r#"{{"command":"insertText","paraId":"{pid}","offset":0,"text":"BY-ID "}}"#
+        ))
+        .expect("edit by paraId");
+        let v = host_json(&mut d, "host-content", "");
+        let hit = v["blocks"]
+            .as_array()
+            .expect("blocks")
+            .iter()
+            .find(|b| b["paraId"] == pid.as_str())
+            .expect("same id after the edit");
+        assert!(
+            hit["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("BY-ID Page 3")),
+            "{hit}"
+        );
+        let list = host_json(&mut d, "host-edits", "");
+        assert_eq!(list["edits"][0]["op"], "setText", "{list}");
+        assert_eq!(list["edits"][0]["paraId"], pid.as_str(), "{list}");
+        assert_eq!(list["edits"].as_array().map(Vec::len), Some(1), "{list}");
     }
 
     /// Open one format's state without the Handle. The Handle openers surface errors as

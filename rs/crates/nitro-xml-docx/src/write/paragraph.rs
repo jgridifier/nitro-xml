@@ -15,6 +15,87 @@ pub fn write_paragraph(
     node: &Element,
     base: Option<&Value>,
 ) -> Result<Element, String> {
+    let mut out = write_paragraph_content(paragraph, node, base)?;
+    stamp_para_id(&mut out, paragraph);
+    Ok(out)
+}
+
+/// Write the block's stable `paraId` (#698) as `w14:paraId`, replacing whatever the node had.
+pub(super) fn stamp_para_id(out: &mut Element, paragraph: &Value) {
+    let Some(id) = paragraph.get("paraId").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let w14 = crate::para_ids::W14;
+    if let Some(a) = out
+        .attrs
+        .iter_mut()
+        .find(|a| a.local == "paraId" && a.ns.as_deref() == Some(w14))
+    {
+        if a.value != id {
+            a.value = id.to_owned();
+        }
+        return;
+    }
+    out.attrs.insert(
+        0,
+        nitro_xml_opc::xml::Attr {
+            ns: Some(std::sync::Arc::from(w14)),
+            local: "paraId".into(),
+            value: id.to_owned(),
+        },
+    );
+}
+
+/// Keys of a model run that say what it holds, not how it looks.
+const ATOM_CONTENT_KEYS: &[&str] = &[
+    "text",
+    "image",
+    "break",
+    "field",
+    "fieldChar",
+    "fieldCode",
+    "fieldFlags",
+    "noteReference",
+    "equation",
+    "revision",
+    "formatRevision",
+    "commentIds",
+    "link",
+];
+
+/// The same picture, chart, field or note reference, whatever character formatting an edit put on
+/// it (Bold with the caret beside a picture): it goes back as it was rather than refusing the whole
+/// paragraph, which left the document unable to refresh or save. Character formatting on such a run
+/// changes nothing on the page.
+fn same_atom(was: &Value, now: &Value) -> bool {
+    let is_atom = |r: &Value| {
+        [
+            "image",
+            "fieldChar",
+            "fieldCode",
+            "noteReference",
+            "equation",
+        ]
+        .iter()
+        .any(|k| r.get(*k).is_some_and(|v| !v.is_null()))
+    };
+    if !is_atom(was) || !is_atom(now) {
+        return false;
+    }
+    ATOM_CONTENT_KEYS.iter().all(|k| was.get(*k) == now.get(*k))
+}
+
+fn slot_is_equation(slot: &super::inline::InlineSlot) -> bool {
+    slot.element
+        .as_ref()
+        .is_some_and(crate::equation::is_equation_element)
+}
+
+fn write_paragraph_content(
+    paragraph: &Value,
+    node: &Element,
+    base: Option<&Value>,
+) -> Result<Element, String> {
     if base.is_some_and(|b| paragraph == b) {
         return Ok(node.clone());
     }
@@ -66,7 +147,73 @@ pub fn write_paragraph(
     let base_runs = base.and_then(|b| b.get("runs").and_then(|r| r.as_array()));
 
     let mut new_runs: Vec<Element> = Vec::new();
+    // Which source `w:hyperlink` each new run goes back into (index into `slots`).
+    let mut link_slots: Vec<Option<usize>> = Vec::new();
+    // Runs the writer copies back as they were, in order. Each must reappear unchanged in the
+    // model; one that an edit removed or changed refuses the paragraph rather than saving a
+    // broken field or a lost footnote reference.
+    let opaque: Vec<usize> = (0..slots.len()).filter(|j| slots[*j].opaque).collect();
+    let mut next_opaque = 0;
+    // Later runs of a wrapper already written with its first run.
+    let mut covered = 0usize;
     for (i, run) in runs.iter().enumerate() {
+        if covered > 0 {
+            covered -= 1;
+            continue;
+        }
+        // An equation: the one in the file when unchanged, else written from the run's OMML. A changed one takes the
+        // place of the equation slot it stands at.
+        if let Some(omml) = run
+            .get("equation")
+            .and_then(|eq| eq.get("omml"))
+            .and_then(|v| v.as_str())
+        {
+            let slot = opaque
+                .get(next_opaque)
+                .copied()
+                .filter(|&j| slot_is_equation(&slots[j]));
+            if let Some(j) = slot {
+                next_opaque += 1;
+                let was = base_runs.and_then(|b| b.get(j));
+                if was.is_some_and(|w| w == run || same_atom(w, run)) {
+                    if let Some(el) = slots[j].element.clone() {
+                        new_runs.push(el);
+                        link_slots.push(None);
+                        continue;
+                    }
+                }
+            }
+            let el = crate::equation::omml_element(omml).ok_or_else(|| {
+                format!(
+                    "Cannot edit paragraph {}: an equation that is not Office Math",
+                    paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
+                )
+            })?;
+            new_runs.push(el);
+            link_slots.push(None);
+            continue;
+        }
+        if let Some(&j) = opaque.get(next_opaque) {
+            // A wrapper (content control, smart tag) goes back whole only when every run it
+            // stands for is unchanged and still together.
+            let n = slots[j].group_len.max(1);
+            let same =
+                (0..n).all(
+                    |k| match (base_runs.and_then(|b| b.get(j + k)), runs.get(i + k)) {
+                        (Some(was), Some(now)) => was == now || (n == 1 && same_atom(was, now)),
+                        _ => false,
+                    },
+                );
+            if same {
+                if let Some(el) = slots[j].element.clone() {
+                    new_runs.push(el);
+                    link_slots.push(None);
+                    next_opaque += n;
+                    covered = n - 1;
+                    continue;
+                }
+            }
+        }
         let base_run = base_runs.and_then(|br| br.get(i));
         let old = slots
             .get(i)
@@ -75,21 +222,41 @@ pub fn write_paragraph(
         let created = create_run(run, base_run, old);
         // Runs inside revision wrappers are regenerated with the model's id / author / date.
         new_runs.push(super::run::wrap_tracked_run(run, created));
+        link_slots.push(match run.get("link").filter(|l| !l.is_null()) {
+            None => None,
+            Some(link) => Some(link_source(link, i, &slots, base_runs).ok_or_else(|| {
+                format!(
+                    "Cannot edit paragraph {}: a link that is not in the file",
+                    paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
+                )
+            })?),
+        });
+    }
+
+    if next_opaque != opaque.len() {
+        return Err(format!(
+            "Cannot edit paragraph {}: unsupported inline content",
+            paragraph.get("id").and_then(|v| v.as_str()).unwrap_or("?")
+        ));
     }
 
     let indices = replaceable_inline_indices(&out);
-    let single_runs = indices.iter().all(|i| match &out.children[*i] {
-        Node::Element(e) if e.local == "r" => true,
-        Node::Element(e) => e.element_children().len() == 1,
-        _ => false,
-    });
+    let has_links =
+        link_slots.iter().any(Option::is_some) || slots.iter().any(|s| s.link_wrapper.is_some());
+    let single_runs = !has_links
+        && indices.iter().all(|i| match &out.children[*i] {
+            Node::Element(e) if e.local == "r" => true,
+            Node::Element(e) => e.element_children().len() == 1,
+            _ => false,
+        });
     if new_runs.len() == indices.len() && single_runs {
         for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
             out.children[*child_idx] = Node::Element(run_el.clone());
         }
     } else {
-        // The run count changed (split by typing, or a tracked edit): lay the new runs out in
-        // order where the first old run sat, after `pPr` when there was none.
+        // The run count changed (split by typing, or a tracked edit), or links need their
+        // wrappers back: lay the new runs out in order where the first old run sat, after `pPr`
+        // when there was none. Neighbouring runs of the same link share one `w:hyperlink`.
         let at = indices.first().copied().unwrap_or_else(|| {
             out.children
                 .iter()
@@ -100,9 +267,35 @@ pub fn write_paragraph(
         for idx in indices.iter().rev() {
             out.children.remove(*idx);
         }
-        for (k, run_el) in new_runs.iter().enumerate() {
-            out.children.insert(at + k, Node::Element(run_el.clone()));
+        let mut laid_out: Vec<Node> = Vec::new();
+        let mut open: Option<(usize, Element)> = None;
+        for (run_el, link) in new_runs.into_iter().zip(link_slots) {
+            if let Some((at_slot, wrapper)) = open.as_mut() {
+                if link == Some(*at_slot) {
+                    wrapper.children.push(Node::Element(run_el));
+                    continue;
+                }
+            }
+            if let Some((_, wrapper)) = open.take() {
+                laid_out.push(Node::Element(wrapper));
+            }
+            match link.and_then(|j| slots[j].link_wrapper.clone().map(|w| (j, w))) {
+                Some((j, mut wrapper)) => {
+                    wrapper.children.push(Node::Element(run_el));
+                    open = Some((j, wrapper));
+                }
+                None => laid_out.push(Node::Element(run_el)),
+            }
         }
+        if let Some((_, wrapper)) = open {
+            laid_out.push(Node::Element(wrapper));
+        }
+        for (k, node) in laid_out.into_iter().enumerate() {
+            out.children.insert(at + k, node);
+        }
+        // The spelling marks no longer bracket the words they were about; Word rechecks on open.
+        out.children
+            .retain(|n| !matches!(n, Node::Element(e) if e.local == "proofErr"));
     }
 
     let style_changed = match base {
@@ -132,6 +325,30 @@ pub fn write_paragraph(
     }
 
     Ok(out)
+}
+
+/// The slot whose `w:hyperlink` a run with `link` belongs in: the first source run that had the
+/// same link, or (with no base to compare) the run's own slot.
+fn link_source(
+    link: &Value,
+    i: usize,
+    slots: &[super::inline::InlineSlot],
+    base_runs: Option<&Vec<Value>>,
+) -> Option<usize> {
+    match base_runs {
+        Some(base) => base
+            .iter()
+            .enumerate()
+            .find(|(j, b)| {
+                b.get("link") == Some(link)
+                    && slots.get(*j).is_some_and(|s| s.link_wrapper.is_some())
+            })
+            .map(|(j, _)| j),
+        None => slots
+            .get(i)
+            .is_some_and(|s| s.link_wrapper.is_some())
+            .then_some(i),
+    }
 }
 
 const INDENT_ATTRS: &[(&str, &str)] = &[
@@ -475,6 +692,28 @@ pub fn create_paragraph(paragraph: &Value) -> Result<Element, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catches_bold_beside_a_picture_making_the_paragraph_unsavable() {
+        // Catches: Bold (or any character format) landing on a picture's run, after which the
+        // writer refused the paragraph and the document could no longer refresh or save.
+        let xml = r#"<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:r><w:drawing/></w:r><w:r><w:t>Figure</w:t></w:r></w:p>"#;
+        let node = nitro_xml_opc::xml::parse_xml_str(xml).unwrap().root;
+        let base = json!({ "type": "paragraph", "id": "p1", "runs": [
+            { "image": { "relId": "rId5" }, "text": "" }, { "text": "Figure" }
+        ]});
+        let mut bold = base.clone();
+        bold["runs"][0]["bold"] = json!(true);
+        bold["runs"][1]["bold"] = json!(true);
+        let out = write_paragraph(&bold, &node, Some(&base)).expect("saves");
+        let xml = crate::write::build_document_xml_for_tests(&out);
+        assert!(xml.contains("<w:drawing"), "the picture is kept: {xml}");
+        assert!(xml.contains("<w:b"), "the text run is bold: {xml}");
+        // A different picture in the same place is still refused, not silently swapped.
+        let mut other = base.clone();
+        other["runs"][0]["image"]["relId"] = json!("rId9");
+        assert!(write_paragraph(&other, &node, Some(&base)).is_err());
+    }
 
     fn shd_fill(el: &Element) -> Option<&str> {
         let props = el.children.iter().find_map(|child| match child {

@@ -192,17 +192,28 @@ try {
 	for (const [file, code] of [
 		[{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('not a picture') }, 'picture_unsupported'],
 		[{ name: 'cut.png', mimeType: 'image/png', buffer: makePng(40, 40).subarray(0, 20) }, 'picture_corrupt'],
-		[{ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') }, 'picture_svg_unsupported'],
 	]) {
 		const n = errors.length;
 		const [c] = await Promise.all([page.waitForEvent('filechooser'), pictureBtn.click()]);
 		await c.setFiles(file);
-		// Catches: a non-image, corrupt image or SVG being dropped silently with no error to the host.
+		// Catches: a non-image or corrupt image being dropped silently with no error to the host.
 		check(await until(() => errors.length > n), `${file.name} was dropped without an error`);
 		// Catches: a refusal with no reason, or the wrong reason, for the file.
 		check((errors[n] || '').includes(code), `${file.name} was refused with "${errors[n]}", expected ${code}`);
 		// Catches: a refused file still changing the deck.
 		check((await picCount()) === before, `${file.name} changed the deck`);
+	}
+
+	// ---- An SVG file is a picture (#1423): inserted like any other, one Ctrl+Z removes it ----
+	{
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#c00"/></svg>';
+		const [c] = await Promise.all([page.waitForEvent('filechooser'), pictureBtn.click()]);
+		await c.setFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+		// Catches: an SVG file refused, or inserting nothing, now that the deck can hold SVG pictures.
+		check(await until(async () => (await picCount()) === before + 1), 'an SVG file was not inserted as a picture');
+		await page.keyboard.press('Control+z');
+		// Catches: an SVG insert taking more than one undo step.
+		check(await until(async () => (await picCount()) === before), 'Ctrl+Z did not remove the SVG picture');
 	}
 
 	// ---- Ctrl+V of an image on the slide (no text being edited) ----
@@ -284,6 +295,56 @@ try {
 	check(near(p.x + p.w / 2, S.w * 0.25) && near(p.y + p.h / 2, S.h * 0.3), `dropped picture is centred at ${p.x + p.w / 2},${p.y + p.h / 2}, not on the drop point ${S.w * 0.25},${S.h * 0.3}`);
 	// Catches: the dropped picture not being selected.
 	check(await until(async () => !!(await selection()).shapeId), 'the dropped picture is not selected');
+
+	// ---- Crop: the handles trim the picture, the image moves behind the frame, each drag is one undo step ----
+	const drag = async (id, dx, dy) => {
+		const b = await page.getByTestId(id).boundingBox();
+		const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		await page.mouse.move(x + (dx * S.k) / 2, y + (dy * S.k) / 2);
+		await page.mouse.move(x + dx * S.k, y + dy * S.k);
+		await page.mouse.up();
+	};
+	/** The dropped picture's box and its crop in percent, as saved. */
+	const cropped = async () => {
+		const xml = (await slideXml()).split('<p:pic>').pop().split('</p:pic>')[0];
+		const rect = /<a:srcRect([^>]*)>/.exec(xml)?.[1] || '';
+		const side = (s) => +(new RegExp(`\\b${s}="(\\d+)"`).exec(rect)?.[1] || 0) / 1000;
+		return { ...((await pics()).pop() || {}), l: side('l'), t: side('t'), r: side('r'), b: side('b') };
+	};
+	const became = async (want, what) => {
+		let got = {};
+		const same = await until(async () => ((got = await cropped()), Object.entries(want).every(([k, v]) => typeof v !== 'number' || near(got[k], v))));
+		check(same, `${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+	};
+	const whole = await cropped();
+	await page.getByRole('tab', { name: 'Picture Format', exact: true }).click();
+	// The toolbar over the slide has a Crop of its own.
+	await page.locator('.ox .rbn [data-testid="ribbon-command-picture.crop"]').click();
+	// Catches: the Crop button only opening the list of shapes, with no handles to drag.
+	check(await until(async () => page.getByTestId('crop-l').isVisible()), 'Crop shows no handles');
+	await drag('crop-l', 50, 0);
+	// Catches: a dragged edge stretching or moving the image instead of trimming it.
+	await became({ x: whole.x + 50, y: whole.y, w: 150, h: 100, l: 25, r: 0 }, 'the left edge dragged in');
+	await drag('crop-frame', 20, 0);
+	// Catches: dragging the image while cropping moving the picture on the slide.
+	await became({ x: whole.x + 50, y: whole.y, w: 150, h: 100, l: 15, r: 10 }, 'the image dragged behind its frame');
+	await page.getByTestId('crop-b').focus();
+	for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
+	// Catches: a crop that only the mouse can make.
+	await became({ h: 95, b: 5 }, 'the bottom edge moved by keys');
+	await page.keyboard.press('Control+z');
+	// Catches: Ctrl+Z going nowhere while the handles have the focus, or a run of arrow keys taking an undo step each.
+	await became({ h: 100, b: 0, l: 15 }, 'Undo while cropping');
+	await page.keyboard.press('Escape');
+	// Catches: handles that stay after Escape.
+	check(await until(async () => (await page.getByTestId('crop').count()) === 0), 'Escape leaves the crop handles');
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	await became({ ...whole }, 'Undo after cropping');
+	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
+
 	// A drop on the very corner is clamped onto the slide.
 	await drop(png, 0.995, 0.995);
 	// Catches: a drop near the slide edge being refused.
@@ -296,9 +357,9 @@ try {
 	// Catches: a drop taking more than one undo step.
 	check(await until(async () => (await picCount()) === before), 'Ctrl+Z did not remove the dropped pictures');
 	// Catches: a successful insert, paste or drop also raising an error event.
-	check(errors.length === 3, `unexpected error events: ${errors.slice(3)}`);
+	check(errors.length === 2, `unexpected error events: ${errors.slice(2)}`);
 
-	// ---- #1211: typing, F2 and a double-click on a selected table edit a cell without errors ----
+	// ---- #1211: typing, Esc, F2 and a double-click on a new table edit a cell without errors ----
 	// Insert > Table opens the columns x rows grid; the 2 x 2 block inserts the table the ribbon button used to insert.
 	await page.getByRole('button', { name: 'Insert a table' }).click();
 	await page.locator('[data-testid="table-picker-cell-2x2"]').click();
@@ -307,11 +368,23 @@ try {
 	// Catches: the inserted table not being the selection.
 	check(await until(async () => !!(await selection()).shapeId), 'the inserted table is not selected');
 	const table = (await selection()).shapeId;
-	const xmlBefore = await slideXml();
 	const errsBefore = errors.length;
+	const firstCell = async () => {
+		const xml = await slideXml();
+		return [.../<a:tc\b.*?<\/a:tc>/s.exec(xml)[0].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join('');
+	};
 	await page.keyboard.type('abc');
+	// Catches: a new table not taking the caret in its first cell, so what is typed next is lost.
+	check(await until(async () => (await firstCell()) === 'abc'), `typing after Insert > Table gave the first cell ${JSON.stringify(await firstCell())}`);
+	// Esc leaves the cell: the table is selected as a whole and typing edits nothing.
+	await page.keyboard.press('Escape');
+	await page.keyboard.type('xy');
+	await barrier();
+	check((await firstCell()) === 'abc', `typing on a table with no cell picked gave the first cell ${JSON.stringify(await firstCell())}`);
+	// F2 goes back to the cell, the caret at the end of its text.
 	await page.keyboard.press('F2');
 	await page.keyboard.press('Backspace');
+	check(await until(async () => (await firstCell()) === 'ab'), `F2 and Backspace gave the first cell ${JSON.stringify(await firstCell())}`);
 	const box = await page.evaluate((id) => {
 		const sr = document.querySelector('nitro-pptx').shadowRoot;
 		const r = sr.querySelector(`[data-element-id="${id}"]`).getBoundingClientRect();
@@ -327,15 +400,12 @@ try {
 		return null;
 	}, table);
 	check(!!box, 'no point of the table is clickable');
-	// Typing, F2 and Backspace on the table, with no cell picked, edit nothing (the table is selected as a whole).
-	await barrier();
-	check((await slideXml()) === xmlBefore, 'typing on a table with no cell picked changed the slide');
 	await page.mouse.dblclick(box.x, box.y);
 	await page.keyboard.type('z');
 	// The key reaches the engine through a queue: wait for the cell to hold it.
 	const cellEdited = async () => {
 		const xmlAfter = await slideXml();
-		return /<a:tc><a:txBody>(?:(?!<\/a:tc>).)*<a:t>[^<]+<\/a:t>/s.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>')));
+		return /<a:t>[^<]*z[^<]*<\/a:t>/.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>')));
 	};
 	const edited = await until(cellEdited);
 	// Catches: typing, F2 or a double-click on a table throwing an uncaught page error (rolled back setShapeText: text_body_missing).

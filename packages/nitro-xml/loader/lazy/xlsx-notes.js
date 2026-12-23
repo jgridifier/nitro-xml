@@ -86,6 +86,8 @@ export function attach(el) {
         cache = c;
         // What a screen reader says for a noted cell (sr-xlsx.js).
         el._nxNoteTexts = new Map(r.notes.map((n) => [a1(n.row, n.col), n.text]));
+        // Cells whose mark is a comment, not a note (the cell menu offers other rows for them).
+        el._nxCommentCells = new Set(r.notes.filter((n) => n.threaded).map((n) => a1(n.row, n.col)));
       }
       return c;
     });
@@ -273,7 +275,7 @@ export function attach(el) {
         await runEdit(el, { command: "setNote", ...at, text });
       }
     } catch (e) {
-      // A refused note (threaded comment, too long, ...) changed nothing: say why.
+      // A refused note (too long, a character a file cannot hold, ...) changed nothing: say why.
       el._emitError(e);
       return;
     } finally {
@@ -289,6 +291,8 @@ export function attach(el) {
     const c = await load();
     const existing = c.byCell.get(`${where.row},${where.col}`) || null;
     const author = existing ? existing.author : authorName();
+    // A comment is not a note: Edit Note on one answers it in the comments pane.
+    if (existing && existing.threaded) return void (await el.shellAction("cmd", "review.new-comment"));
     const ta = document.createElement("textarea");
     ta.className = "nx-note-edit";
     ta.dataset.testid = "note-editor";
@@ -296,11 +300,6 @@ export function attach(el) {
     ta.setAttribute("aria-label", `Note for ${a1(where.row, where.col)}`);
     ta.spellcheck = false;
     const original = existing ? existing.text : `${author}:\n`;
-    if (existing && existing.threaded) {
-      // Excel owns a threaded comment's text: the engine refuses the edit with its own coded answer.
-      await runEdit(el, { command: "setNote", sheet: where.sheet, row: where.row, col: where.col, text: original });
-      return;
-    }
     ta.value = original;
     hideAll();
     v.appendChild(ta);

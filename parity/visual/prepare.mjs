@@ -378,10 +378,19 @@ function prepareDocxViewerBundle() {
 	if (r.status !== 0) throw new Error(`docx-print bundle: ${r.stderr || r.stdout}`);
 }
 
-function prepareDocxViewer(c) {
+async function prepareDocxViewer(c) {
 	const file = join(ROOT, c.fixture);
 	if (!existsSync(file)) throw new Error(`missing fixture ${c.fixture}`);
 	prepareDocxViewerBundle();
+	// The TS reference drops runs Word shows inside inline content controls and smart tags
+	// (#1390); it gets an unwrapped copy, served from /out/payloads/office-visible/.
+	const { officeVisibleDocx } = await import('../oracle/office-visible.ts');
+	const ref = officeVisibleDocx(file);
+	if (ref !== file) {
+		const dir = join(OUT, 'office-visible');
+		mkdirSync(dir, { recursive: true });
+		copyFileSync(ref, join(dir, `${c.id}.docx`));
+	}
 }
 
 export async function prepareAll() {
@@ -407,7 +416,7 @@ export async function prepareAll() {
 				prepareDocxViewerBundle();
 				docxBundleDone = true;
 			}
-			prepareDocxViewer(c);
+			await prepareDocxViewer(c);
 		} else if (c.kind === 'docx-edit-chrome') {
 			if (!docxEditorBundleDone) {
 				prepareDocxEditorBundle();

@@ -14,6 +14,11 @@ pub struct AxisMetrics {
     hidden: u32,
     /// Raw offset of index `hidden`, subtracted from every offset.
     base: i32,
+    /// A span of indices `skip.0..skip.1` taken out of the axis (print titles: the rows between the repeated ones and
+    /// the page's own). Size 0, and everything after it moves up by `skipped`. Empty when `skip.0 >= skip.1`.
+    skip: (u32, u32),
+    /// Raw extent of the skipped span.
+    skipped: i32,
 }
 
 impl AxisMetrics {
@@ -50,6 +55,8 @@ impl AxisMetrics {
             total_delta: delta,
             hidden: 0,
             base: 0,
+            skip: (0, 0),
+            skipped: 0,
         }
     }
 
@@ -60,13 +67,29 @@ impl AxisMetrics {
         self
     }
 
+    /// Takes the indices `from..to` out of the axis in O(1): they have size 0 and the indices after them start where
+    /// `from` did. Applies after the hidden prefix, so `from` is raised to it.
+    pub fn with_skipped_span(mut self, from: u32, to: u32) -> Self {
+        let from = from.max(self.hidden).min(self.count);
+        let to = to.min(self.count);
+        if from < to {
+            self.skip = (from, to);
+            self.skipped = self.raw_start(to) - self.raw_start(from);
+        }
+        self
+    }
+
+    fn in_skip(&self, index: u32) -> bool {
+        self.skip.0 <= index && index < self.skip.1
+    }
+
     /// Number of override segments, which stays small however deep the hidden band is.
     pub fn override_count(&self) -> usize {
         self.indices.len()
     }
 
     pub fn size(&self, index: u32) -> i32 {
-        if index < self.hidden {
+        if index < self.hidden || self.in_skip(index) {
             0
         } else {
             self.raw_size(index)
@@ -77,7 +100,13 @@ impl AxisMetrics {
         if index <= self.hidden {
             0
         } else {
-            self.raw_start(index) - self.base
+            let gone = if self.skip.0 < self.skip.1 {
+                let at = index.clamp(self.skip.0, self.skip.1);
+                self.raw_start(at) - self.raw_start(self.skip.0)
+            } else {
+                0
+            };
+            self.raw_start(index) - self.base - gone
         }
     }
 
@@ -89,17 +118,33 @@ impl AxisMetrics {
         if offset <= 0 {
             return self.first_visible(0);
         }
-        self.raw_at(offset + self.base)
-            .max(self.hidden.min(self.count.saturating_sub(1)))
+        let last = self.count.saturating_sub(1);
+        if self.skip.0 < self.skip.1 && offset >= self.start(self.skip.0) {
+            return self
+                .raw_at(offset + self.base + self.skipped)
+                .max(self.skip.1.min(last));
+        }
+        self.raw_at(offset + self.base).max(self.hidden.min(last))
     }
 
     pub fn first_visible(&self, index: u32) -> u32 {
-        self.raw_first_visible(index.max(self.hidden))
+        let first = self.raw_first_visible(index.max(self.hidden));
+        if self.in_skip(first) {
+            self.raw_first_visible(self.skip.1)
+        } else {
+            first
+        }
     }
 
     pub fn last_visible(&self, index: u32) -> u32 {
-        self.raw_last_visible(index)
-            .max(self.hidden.min(self.count.saturating_sub(1)))
+        let floor = self.hidden.min(self.count.saturating_sub(1));
+        let last = self.raw_last_visible(index).max(floor);
+        if self.in_skip(last) {
+            self.raw_last_visible(self.skip.0.saturating_sub(1))
+                .max(floor)
+        } else {
+            last
+        }
     }
 
     fn rank(&self, index: u32) -> usize {
@@ -227,5 +272,25 @@ mod tests {
             assert_eq!(m.last_visible(origin - 1), origin);
             assert_eq!(m.total(), m.start(count));
         }
+    }
+
+    #[test]
+    fn a_skipped_span_closes_up_and_maps_offsets_back() {
+        // Catches: print titles painted with the rows between the title rows and the page's own still taking room (the
+        // page showing a gap, or the wrong rows at an offset), or the skip leaving hidden rows' sizes counted.
+        let m = AxisMetrics::new(20, 100, [(2, 30), (50, 0)])
+            .with_hidden_prefix(1)
+            .with_skipped_span(3, 40);
+        assert_eq!((m.size(0), m.size(1), m.size(2)), (0, 20, 30));
+        assert_eq!((m.size(3), m.size(39), m.size(40)), (0, 0, 20));
+        assert_eq!((m.start(1), m.start(2), m.start(3)), (0, 20, 50));
+        assert_eq!((m.start(40), m.start(41)), (50, 70));
+        assert_eq!(m.at(0), 1);
+        assert_eq!(m.at(25), 2);
+        assert_eq!(m.at(50), 40);
+        assert_eq!(m.at(70), 41);
+        assert_eq!(m.first_visible(3), 40);
+        assert_eq!(m.last_visible(39), 2);
+        assert_eq!(m.total(), m.start(100));
     }
 }

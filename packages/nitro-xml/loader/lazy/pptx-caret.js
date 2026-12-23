@@ -875,21 +875,6 @@ export function attach(el) {
     return `${anchor.shapeId}:${anchor.offset}:${caret.offset}`;
   };
 
-  /** True when the selection spans the whole text of its shape (offsets count paragraphs joined by one newline). */
-  const wholeTextSelected = () => {
-    if (!anchor || !caret || anchor.shapeId !== caret.shapeId || anchor.offset === caret.offset) return false;
-    const shapeEl = shapeElOf(anchor.shapeId);
-    if (!shapeEl) return false;
-    let total = 0;
-    let first = true;
-    for (const para of parasOf(shapeEl)) {
-      if (!first) total += 1;
-      first = false;
-      for (const sp of spansOf(para)) total += cpLen(sp.firstChild.data);
-    }
-    return Math.min(anchor.offset, caret.offset) === 0 && Math.max(anchor.offset, caret.offset) === total;
-  };
-
   const updateSel = () => {
     if (!anchor || !caret || anchor.shapeId !== caret.shapeId ||
         anchor.offset === caret.offset) {
@@ -963,6 +948,13 @@ export function attach(el) {
     if (!sel.length || !sel.every((n) => n && n.getAttribute("data-pptx-kind") === "table")) return null;
     const td = sel[0].querySelector("td[data-row-index]");
     return td && idOfCell(td);
+  };
+
+  /** The one selected shape that holds text (or can), as its id; null for several, a picture, a chart or a table. */
+  const textShapeSelected = () => {
+    const sel = sr.querySelectorAll(".pptx-sel[data-for]");
+    const id = sel.length === 1 ? sel[0].dataset.for : null;
+    return id && /^(text|shape)$/.test(shapeElOf(id)?.getAttribute("data-pptx-kind") || "") ? id : null;
   };
 
   /** Edit a cell, the caret at the end of its text. */
@@ -1180,9 +1172,11 @@ export function attach(el) {
       const r = p.getBoundingClientRect();
       return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     });
-    // Format Painter armed: the click picks a paint target (the whole shape), never a text position to edit.
-    const edit = !el.hasAttribute("data-painter") && (!!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText)));
-    textDragActive = !!hit.direct || !!hit.cell; // a drag in a cell selects its text; the table moves by its frame
+    // Format Painter armed: a press in a shape's text picks that text (the word under it, or the dragged range) as the paint
+    // target, so the caret is placed like a click there; its border or a non-text area picks the whole shape.
+    const brush = el.hasAttribute("data-painter");
+    const edit = brush ? !onBorder && !hit.cell && (!!hit.direct || inText) : !!hit.direct || !!hit.cell || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText));
+    textDragActive = !!hit.direct || !!hit.cell || (brush && edit); // a drag in a cell selects its text; the table moves by its frame
     anchor = { shapeId: hit.shapeId, offset: hit.offset };
     anchorK = null;
     el._nxPptxSel = null;
@@ -1436,6 +1430,26 @@ export function attach(el) {
       }
     }
 
+    // F2 or Enter on one selected shape edits its text with all of it selected; F2 again goes back to the shape.
+    const plainKey = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.isComposing;
+    if (plainKey && e.key === "F2" && editing && caret && !splitCell(caret.shapeId)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      clearSel();
+      setEditing(false);
+      return;
+    }
+    if (plainKey && !editing && (e.key === "F2" || e.key === "Enter")) {
+      const id = textShapeSelected();
+      if (id) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const go = () => tracked(el._nxPptxSelectRange(id, 0, cpLen(shapeTextOf(id))));
+        (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
+        return;
+      }
+    }
+
     // Tab and Shift+Tab in a table go to the next and the previous cell; Tab in the last cell adds a row. They never
     // leave the table. Like PowerPoint, with the caret at the start of a bulleted or numbered paragraph they change its
     // list level instead (a plain Tab never types a tab in a cell).
@@ -1662,11 +1676,13 @@ export function attach(el) {
   };
   const origAction = el.shellAction.bind(el);
   /** Commands that format characters; the font boxes and colour pickers append `=<choice>`. */
-  const CHARACTER_FORMATS = /^home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format)(=|$)/;
+  const CHARACTER_FORMATS = /^(home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format)|insert\.link)(=|$)/;
   /** Every format command: the selection the user made is still theirs afterwards. */
-  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
+  // Commands that add an object, which is then what is selected.
+  const INSERTS_OBJECT = /^insert\.(chart|smartart|wordart|equation|shape|picture|media)\b/;
+  const KEEPS_SELECTION = /^insert\.link=|^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font|highlight|char-spacing|change-case|clear-format|format-paste)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)(@|$))/;
   /** Commands that format the paragraphs the caret or selection touches (Line Spacing's pick carries its value: `=1.5`). */
-  const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing(=[\d.]+)?)$/;
+  const PARAGRAPH_FORMATS = /^home\.(indent|outdent|align-(left|center|right|justify)|bullets(=[\w-]+|=\{.*\})?|numbering(=\w+|=\{.*\})?|line-spacing(=[\d.]+)?|paragraph(=[\w.:;-]+)?)$/;
   // The ribbon asks, as a Line Spacing menu opens, what the selection's paragraphs show: say where the selection is
   // (nothing when the shape itself is selected) and the engine answers with the chrome that holds the check mark.
   el._nxPptxRefreshSelectionState = async () => {
@@ -1690,13 +1706,21 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
+    const ribbon = op === "cmd" && arg === "insert.link" && editable() && el.closest?.(".ox");
+    if (ribbon) {
+      void import("./ribbon/spacing-dialog.js").then((d) => d.openSpacingDialog(ribbon, (id) => el.shellAction("cmd", id), null, "link", el._ch), (e) => el._emitError(e));
+      return {};
+    }
     // Paragraph commands (list level, alignment, bullets, numbering, line spacing) act on the paragraphs the caret or
     // selection touches, and only those; character formats act on the selected characters, or with only a caret on the
     // word the caret is inside, else on the next typed text (the engine decides). Say where they are. The shape selected
     // (not its text) names no range: the commands then act on the whole shape.
     const paragraphCmd = op === "cmd" && PARAGRAPH_FORMATS.test(arg);
     const characterCmd = op === "cmd" && CHARACTER_FORMATS.test(arg);
-    if (editing && caret && (paragraphCmd || characterCmd)) {
+    // Format Painter copies from, and paints onto, the text range too (a word, a selection, a whole paragraph).
+    const painterCmd = op === "cmd" && /^home\.(format-painter|format-copy|format-paste)$/.test(arg);
+    if (editing && caret && (paragraphCmd || characterCmd || painterCmd)) {
       const [lo, hi] = selRange();
       arg = `${arg}@at:${lo}:${hi}`;
     }
@@ -1704,16 +1728,9 @@ export function attach(el) {
     const keptSelection = op === "cmd" && editing && caret && anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset && KEEPS_SELECTION.test(arg)
       ? { anchor: { ...anchor }, anchorK, caret: { ...caret }, caretK }
       : null;
-    // Format Painter paints whole shapes: a text selection that is only part of the text would silently restyle it all.
-    if (op === "cmd" && editing && arg === "home.format-paste" && !wholeTextSelected()) {
-      return {
-        save: false,
-        ribbonAction: null,
-        pe: { code: "painter_text_range_unsupported", message: "Format Painter can't yet paint part of a text box. Select the whole shape instead." },
-      };
-    }
-    // While text is edited, Cut / Copy / Paste act on the shape's text; otherwise on the shapes.
-    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste|format-painter|format-copy)$/.test(arg);
+    // While text is edited, Cut / Copy / Paste act on the shape's text; otherwise on the shapes. Format Painter does
+    // the same, and its `@at` range (above) says which text.
+    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste|format-painter|format-copy|format-paste)(@at:\d+:\d+)?$/.test(arg);
     if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) setEditing(false);
     const r = await origAction(op, textClip ? arg + "@text" : arg);
     if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard
@@ -1725,6 +1742,9 @@ export function attach(el) {
       // Formatting changes no text, so the offsets still name the same characters.
       ({ anchor, anchorK, caret, caretK } = keptSelection);
       updateSel(); drawHighlights(); place(true);
+    } else if (op === "cmd" && INSERTS_OBJECT.test(arg) && !(r && r.pe) && editable()) {
+      // The new object is the selection: text edited before the command is left, so Delete and the arrows act on the object.
+      await el._nxPptxInserted(false);
     } else if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; el._nxPptxSel = null;
       const c = await origAction("pptx-caret", "");
@@ -1737,13 +1757,21 @@ export function attach(el) {
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,
-   * so the first typed letter cannot land in another shape, and a new text box takes the caret.
+   * so the first typed letter cannot land in another shape, and a new text box takes the caret. A new table takes it in
+   * its first cell, once the slide has drawn it.
    */
   el._nxPptxInserted = async (textBox) => {
     const mySeq = ++syncSeq;
     clearSel();
     caret = null;
     caretK = null;
+    if (textBox === "table") {
+      setEditing(false); place(true);
+      for (const t0 = performance.now(); !firstCellOfSelectedTable() && performance.now() - t0 < 2000; ) await new Promise((ok) => requestAnimationFrame(ok));
+      const cell = firstCellOfSelectedTable();
+      if (cell && syncSeq === mySeq) await tracked(enterCell(cell));
+      return;
+    }
     if (!textBox) { setEditing(false); place(true); return; }
     const r = await origAction("pptx-caret", "@selected");
     if (syncSeq !== mySeq) return;

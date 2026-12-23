@@ -29,6 +29,7 @@ mod text;
 mod text_num;
 mod value;
 
+pub use criteria::{MatchKey, Matches};
 pub use eval::{call_function, dump_fn_cases, evaluate_formula, GridHost};
 pub use host::{CallCtx, EvalHost};
 pub use spec::{param_kind, FuncKind, FunctionSpec, ParamKind};

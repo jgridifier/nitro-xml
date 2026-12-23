@@ -54,7 +54,7 @@ pub fn cell_style_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32>
         .unwrap_or_else(|| base_style_id(sheet, row, col))
 }
 
-pub(super) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
+pub(crate) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
     find_cell_index(sheet, row, col).map(|i| &sheet.cells[i])
 }
 
@@ -156,7 +156,70 @@ pub fn refuse_in_pivot(
     col: u32,
 ) -> Result<(), EditError> {
     let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
-    crate::pivot::refuse_pivot_cell(sheet, row, col)
+    crate::pivot::refuse_pivot_cell(sheet, row, col)?;
+    // One result of a What-If data table can't be typed over or cleared (the whole table can: `clear_data_tables`).
+    if sheet.data_tables.iter().any(|t| t.contains(row, col)) {
+        return Err(EditError::refused(
+            "data_table_part",
+            "Cannot change part of a data table.",
+        ));
+    }
+    Ok(())
+}
+
+/// The block a `setCellBlock` clears, when every cell of it is empty text.
+fn cleared_block(args: &Value) -> Option<CellRange> {
+    let num = |k: &str| args.get(k).and_then(Value::as_u64).map(|n| n as u32);
+    let (row, col) = (num("row")?, num("col")?);
+    let rows = args.get("rows")?.as_array()?;
+    let mut width = 0;
+    for line in rows {
+        let line = line.as_array()?;
+        if line.iter().any(|c| c.as_str() != Some("")) {
+            return None;
+        }
+        width = width.max(line.len() as u32);
+    }
+    (width > 0).then(|| CellRange {
+        start: crate::model::CellAddress { row, col },
+        end: crate::model::CellAddress {
+            row: row + rows.len() as u32 - 1,
+            col: col + width - 1,
+        },
+    })
+}
+
+/// Whether a `setCellBlock` clears a whole data table, which deletes it (Excel: select all its results, Delete).
+pub(crate) fn clears_data_table(host: &XlsxHost, args: &Value) -> bool {
+    let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+    host.sheet(sheet)
+        .ok()
+        .filter(|s| !s.data_tables.is_empty())
+        .zip(cleared_block(args))
+        .is_some_and(|(s, block)| s.data_tables.iter().any(|t| covers(&block, &t.range)))
+}
+
+fn covers(outer: &CellRange, inner: &CellRange) -> bool {
+    outer.start.row <= inner.start.row
+        && outer.start.col <= inner.start.col
+        && outer.end.row >= inner.end.row
+        && outer.end.col >= inner.end.col
+}
+
+fn drop_cleared_data_tables(
+    host: &mut XlsxHost,
+    sheet: u32,
+    args: &Value,
+) -> Result<(), EditError> {
+    if !clears_data_table(host, args) {
+        return Ok(());
+    }
+    if let Some(block) = cleared_block(args) {
+        let ws = host.sheet_mut(sheet).map_err(sheet_err)?;
+        ws.data_tables.retain(|t| !covers(&block, &t.range));
+        host.dirty_sheets.insert(sheet);
+    }
+    Ok(())
 }
 
 /// Excel (en-US) shows a typed year-first date (`2026-03-12`) as a short date, `3/12/2026`, not as typed.
@@ -206,6 +269,8 @@ pub fn write_input(
         let cell = ensure_cell(sheet, row, col);
         clear_contents(cell);
         if format == "@" {
+            // The apostrophe that marks text is a mark here too, as in Excel, not a character of the cell.
+            let text = text.strip_prefix('\'').unwrap_or(text);
             cell.value = DumpCellValue::String(text.into());
         }
     }
@@ -222,6 +287,15 @@ pub fn write_input(
         },
     );
 
+    // `[@Price]` names a column of the table the cell is in; a file has to spell the table and the row out.
+    let formula = parsed.formula.map(|typed| {
+        let home = host
+            .sheet(sheet_index)
+            .ok()
+            .and_then(|sheet| crate::table::table_at(sheet, row, col))
+            .map(|t| t.display_name.as_str());
+        super::table_refs::canonical(&typed, home).unwrap_or(typed)
+    });
     let num_fmt_patch = parsed
         .num_fmt
         .map(entry_date_format)
@@ -229,7 +303,7 @@ pub fn write_input(
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
         let cell = ensure_cell(sheet, row, col);
-        if let Some(formula) = parsed.formula {
+        if let Some(formula) = formula {
             cell.formula = Some(formula);
             cell.value = DumpCellValue::Null;
         } else {
@@ -259,6 +333,43 @@ pub fn write_input(
         host.styles_dirty = true;
     }
     host.note_value_edit(sheet_index, row, col);
+    Ok(())
+}
+
+/// The cells of a `setCellBlock`: `rows` of input texts from (`row`, `col`); formulas copied from `origin` move by the offset.
+fn write_block(
+    h: &mut XlsxHost,
+    sheet: u32,
+    row: u32,
+    col: u32,
+    rows: &[serde_json::Value],
+    origin: Option<(u64, u64)>,
+) -> Result<(), EditError> {
+    for (dr, line) in rows.iter().enumerate() {
+        let cells = line.as_array().ok_or_else(|| EditError::Other {
+            message: "setCellBlock rows must be arrays".into(),
+        })?;
+        for (dc, cell) in cells.iter().enumerate() {
+            let text = cell.as_str().ok_or_else(|| EditError::Other {
+                message: "setCellBlock cells must be strings".into(),
+            })?;
+            let (r, c) = (row + dr as u32, col + dc as u32);
+            if r > MAX_ROW || c > MAX_COL {
+                continue;
+            }
+            match origin {
+                Some((from_r, from_c)) if text.starts_with('=') => {
+                    let moved = translate_formula(
+                        text,
+                        r as i32 - (from_r as i32 + dr as i32),
+                        c as i32 - (from_c as i32 + dc as i32),
+                    );
+                    write_input(h, sheet, r, c, &moved)?;
+                }
+                _ => write_input(h, sheet, r, c, text)?,
+            }
+        }
+    }
     Ok(())
 }
 
@@ -532,31 +643,12 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                 }
                 _ => None,
             };
-            for (dr, line) in rows.iter().enumerate() {
-                let cells = line.as_array().ok_or_else(|| EditError::Other {
-                    message: "setCellBlock rows must be arrays".into(),
-                })?;
-                for (dc, cell) in cells.iter().enumerate() {
-                    let text = cell.as_str().ok_or_else(|| EditError::Other {
-                        message: "setCellBlock cells must be strings".into(),
-                    })?;
-                    let (r, c) = (row + dr as u32, col + dc as u32);
-                    if r > MAX_ROW || c > MAX_COL {
-                        continue;
-                    }
-                    match origin {
-                        Some((from_r, from_c)) if text.starts_with('=') => {
-                            let moved = translate_formula(
-                                text,
-                                r as i32 - (from_r as i32 + dr as i32),
-                                c as i32 - (from_c as i32 + dc as i32),
-                            );
-                            write_input(h, sheet, r, c, &moved)?;
-                        }
-                        _ => write_input(h, sheet, r, c, text)?,
-                    }
-                }
-            }
+            // The formulas that read the block are marked once, after the last cell.
+            h.begin_value_batch();
+            drop_cleared_data_tables(h, sheet, args)?;
+            let written = write_block(h, sheet, row, col, rows, origin);
+            h.end_value_batch();
+            written?;
             if let Some(copies) = note_copies {
                 super::notes::apply_paste(h, sheet, (row, col), block_h, block_w, copies)?;
             }

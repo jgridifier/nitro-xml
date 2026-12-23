@@ -207,6 +207,7 @@ fn catches_hyperlink_left_behind_and_comment_orphaned_by_a_move() {
             .into(),
         visible: false,
         shape_at: None,
+        thread: None,
     });
     assert!(code(mv(&mut s, "A1", "C3")).contains("move_cells_note_threaded"));
 }

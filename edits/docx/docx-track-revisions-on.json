@@ -1,0 +1,7 @@
+{
+  "id": "docx-track-revisions-on",
+  "format": "docx",
+  "fixture": "real-docx-python-docx-tbl-cell-props",
+  "description": "Turn Track Changes on: saves w:trackRevisions in word/settings.xml (#1073)",
+  "ops": [{ "op": "setTrackRevisions", "on": true }]
+}

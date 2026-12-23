@@ -230,6 +230,7 @@ fn same_run(a: &TextSegmentSnap, b: &TextSegmentSnap) -> bool {
         && a.src == b.src
         && (a.bold, a.italic, a.underline, a.strike, a.double_strike)
             == (b.bold, b.italic, b.underline, b.strike, b.double_strike)
+        && (a.not_bold, a.not_italic) == (b.not_bold, b.not_italic)
         && (a.small_caps, a.all_caps, a.baseline) == (b.small_caps, b.all_caps, b.baseline)
         && a.font_size == b.font_size
         && a.color == b.color
@@ -264,23 +265,6 @@ impl ParaProps {
         seg.level = self.level;
         seg.line_spacing_pct = self.line_spacing_pct;
     }
-}
-
-fn text_of(paras: &[Para]) -> String {
-    let mut out = String::new();
-    for p in paras {
-        for s in &p.segs {
-            if s.is_line_break {
-                out.push('\u{B}');
-            } else {
-                out.push_str(&s.text);
-            }
-        }
-        if let Some(sep) = &p.sep {
-            out.push_str(&sep.text);
-        }
-    }
-    out
 }
 
 /// Replace code points `from..to` of the body with `lines`, in `paras`. The text takes the run
@@ -455,11 +439,14 @@ fn paste_into_body(
     let (p1, p2, added) = splice(&mut paras, from, to, &pasted.lines, &fallback)?;
     let inherited = para_src[p1];
     para_src.splice(p1..=p2, std::iter::repeat_n(inherited, added));
-    el.text = Some(text_of(&paras));
     el.text_segments = paras
         .into_iter()
         .flat_map(|p| p.marker.into_iter().chain(p.segs).chain(p.sep))
         .collect();
+    el.text = Some(super::shapes::summary_text_of(
+        &el.text_segments,
+        &el.level_bullet_info,
+    ));
     el.para_src = para_src;
     // A paragraph the paste added copied a numbered marker: its number follows from its place in the list.
     if el.text_segments.iter().any(|s| {

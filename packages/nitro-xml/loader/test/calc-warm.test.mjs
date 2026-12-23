@@ -66,4 +66,22 @@ describe("xlsx calculation engine build", () => {
       "no progress shown for a short wait; a repaint is asked for once the edits are calculated",
     );
   });
+
+  it("repaints after a build during which a commit was calculated at once", async () => {
+    // Catches: a commit taken once the engine itself was built (its last, stale-mark step) being calculated in full
+    // but only the typed cell repainting, so the formulas that read it showed their old values until something else
+    // repainted the grid.
+    const warmed = [];
+    const posted = [];
+    const handle = xlsxHandle(warmed);
+    handle.warmCalc = (ms) => {
+      warmed.push(ms);
+      return warmed.length < 6 ? 95 : -1;
+    };
+    const worker = { _pendingEditorChrome: 1, postMessage: (msg) => posted.push(msg) };
+    await buildAndPostFrame(handle, worker, { type: "frame" });
+    worker._calcWarmCommit();
+    await settle();
+    assert.deepEqual(posted.filter((m) => m.type === "calc"), [{ type: "calc", p: -1, r: 1 }]);
+  });
 });

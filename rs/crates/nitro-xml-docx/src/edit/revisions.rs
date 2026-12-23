@@ -173,6 +173,11 @@ fn merge_into_next(blocks: &mut Vec<Value>, paragraph_id: &str) -> Result<(), St
     let mut merged = next.clone();
     if let Some(obj) = merged.as_object_mut() {
         obj.insert("runs".into(), json!([current_runs, next_runs].concat()));
+        // The joined paragraph keeps the first one's stable id (#698).
+        match current.get("paraId") {
+            Some(id) => obj.insert("paraId".into(), id.clone()),
+            None => obj.remove("paraId"),
+        };
     }
     blocks[index] = merged;
     blocks.remove(index + 1);
@@ -678,6 +683,24 @@ pub fn register_revision_commands(registry: &mut CommandRegistry) {
             reject_all_revisions(h)?;
             let mut cs = ChangeSet::new(ChangeKind::Other, "rejectAllRevisions");
             cs.dirty_parts = vec!["word/document.xml".into()];
+            Ok(cs)
+        }),
+    );
+    // Word's Review > Track Changes setting, saved as `w:trackRevisions` (#1073). It only sets
+    // what the file saves; the editor's tracking mode needs an author and a clock, so the
+    // wasm layer turns that on. Like Word, the toggle is not an undo step.
+    registry.register(
+        Command::stub("setTrackRevisions", "setTrackRevisions").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let on = args
+                .get("on")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| EditError::Other {
+                    message: "setTrackRevisions missing on".into(),
+                })?;
+            h.track_revisions = Some(on);
+            let mut cs = ChangeSet::new(ChangeKind::Other, format!("setTrackRevisions {on}"));
+            cs.dirty_parts = vec!["word/settings.xml".into()];
             Ok(cs)
         }),
     );

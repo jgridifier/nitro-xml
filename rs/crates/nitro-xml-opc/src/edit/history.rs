@@ -9,7 +9,7 @@
 //! 5. Selection is not stored on xlsx steps.
 //! 6. Failed `run`/`batch` rolls back and records nothing.
 
-use crate::edit::change_set::ChangeSet;
+use crate::edit::change_set::{ChangeSet, EditScope};
 use crate::edit::error::EditError;
 use crate::edit::transaction::{EditHost, HostSnapshot};
 
@@ -119,6 +119,55 @@ impl EditHistory {
         &self.undone
     }
 
+    /// Record that the newest step changed no cell value and nothing a formula reads (see
+    /// [`ChangeSet::values_unchanged`]); undo and redo carry the mark with the step.
+    pub fn mark_last_values_unchanged(&mut self) {
+        if let Some(step) = self.done.last_mut() {
+            step.change.values_unchanged = true;
+        }
+    }
+
+    /// Record that every formula value was current when the newest step began (see
+    /// [`ChangeSet::calculated_before`]).
+    pub fn mark_last_calculated_before(&mut self) {
+        if let Some(step) = self.done.last_mut() {
+            step.change.calculated_before = true;
+        }
+    }
+
+    /// Add what an edit settled after it ran (a column that widened to the calculated result) to the newest step, so
+    /// that one undo and one redo cover both.
+    pub fn extend_last(&mut self, entry: HistoryEntry) {
+        if let Some(step) = self.done.last_mut() {
+            step.entries.push(entry);
+        }
+    }
+
+    /// [`Self::extend_last`] for an edit that also changed cells or parts the step did not name (a table column renamed
+    /// by its header cell): the step's change covers `scopes` too.
+    pub fn extend_last_change(&mut self, entry: HistoryEntry, scopes: &[EditScope]) {
+        let Some(step) = self.done.last_mut() else {
+            return;
+        };
+        let own = step.change.sheet;
+        for scope in scopes {
+            match scope {
+                EditScope::Cells { sheet, ranges } if Some(*sheet) == own => {
+                    step.change.ranges.extend(ranges.iter().cloned());
+                }
+                EditScope::Parts { sheet, parts } if Some(*sheet) == own => {
+                    step.change.parts.extend(parts.iter().cloned());
+                }
+                EditScope::Workbook => {
+                    step.change.structural = true;
+                    step.structural = true;
+                }
+                _ => {}
+            }
+        }
+        step.entries.push(entry);
+    }
+
     /// Alias used by replay reports (`committed.len()`).
     pub fn committed(&self) -> &[HistoryStep] {
         &self.done
@@ -193,7 +242,31 @@ impl EditHistory {
         let last = self.done.pop().expect("len checked");
         let prev = self.done.last_mut().expect("len checked");
         prev.entries[0].after = last.entries[0].after.clone();
+        // The merged step changed what either half changed, and no value only when neither half did.
+        let values_unchanged = prev.change.values_unchanged && last.change.values_unchanged;
+        let structural = prev.change.structural || last.change.structural;
+        let mut ranges = std::mem::take(&mut prev.change.ranges);
+        let mut parts = std::mem::take(&mut prev.change.parts);
+        // The merged step begins where the older half did; a shift no longer describes it alone.
+        let calculated_before = prev.change.calculated_before;
         prev.change = last.change;
+        prev.change.calculated_before = calculated_before;
+        prev.change.shift = None;
+        prev.change.values_unchanged = values_unchanged;
+        prev.change.structural = structural;
+        prev.structural |= structural;
+        for range in std::mem::take(&mut prev.change.ranges) {
+            if !ranges.contains(&range) {
+                ranges.push(range);
+            }
+        }
+        for part in std::mem::take(&mut prev.change.parts) {
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        prev.change.ranges = ranges;
+        prev.change.parts = parts;
         self.done_ids.pop();
         let merged = self.fresh_id();
         *self.done_ids.last_mut().expect("len checked") = merged;

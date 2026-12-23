@@ -260,8 +260,87 @@ export async function openNameManager(el) {
   }
 }
 
-/** Trace Precedents / Dependents: select the cells the active cell's formula reads, or the cells that read it. */
+/** Trace Precedents / Dependents: arrows, one level further with each press, until Remove Arrows. */
 async function trace(el, type) {
+  if (el._nxGridSel) await el._nxGridSel.settled();
+  const { added } = await hostAction(el, "host-trace", type);
+  // The cells did not change, so the page would keep the frame it has.
+  if (el.document) el.document._nxPainted = 0;
+  el._tick();
+  if (added || type === "remove") return;
+  const what = type === "precedents" ? "The active cell must hold a formula that refers to cells, or its arrows are all drawn already." : "No formula refers to the active cell, or its arrows are all drawn already.";
+  await alertBox(el, type === "precedents" ? "Trace Precedents" : "Trace Dependents", what);
+}
+
+/** Formulas > Evaluate Formula: the formula with the part that is worked out next underlined, and the answer put in its place. */
+async function openEvaluate(el) {
+  if (el._nxGridSel) await el._nxGridSel.settled();
+  let now;
+  try {
+    now = await hostAction(el, "host-evaluate", "start");
+  } catch (e) {
+    await alertBox(el, "Evaluate Formula", cleanMessage(e));
+    return;
+  }
+  const { dlg, done } = openDialog(el, {
+    testid: "evaluate-formula",
+    title: "Evaluate Formula",
+    html: `<p style="margin:0 0 4px" data-testid="ef-cell"></p>
+<div data-testid="ef-formula" role="status" tabindex="0" aria-label="Evaluation" style="min-height:84px;max-height:220px;overflow:auto;padding:8px;font:13px/1.6 var(--nx-font-mono,Consolas,monospace);overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,4px)"></div>
+<p class="cfd-h" style="margin-top:6px">Evaluate works out the underlined part. The most recent result is in italics.</p>
+<p class="err" role="alert" data-testid="ef-error"></p>
+<div class="foot"><button type="button" class="ok" data-testid="ef-next">Evaluate</button><button type="button" data-testid="ef-close">Close</button></div>`,
+  });
+  const $ = (id) => dlg.querySelector(`[data-testid=${id}]`);
+  const next = $("ef-next");
+  const show = (last) => {
+    $("ef-cell").textContent = now.cell;
+    const box = $("ef-formula");
+    box.replaceChildren();
+    const put = (tag, text) => {
+      if (!text) return;
+      const n = document.createElement(tag);
+      n.textContent = text;
+      box.append(n);
+    };
+    // The result stands where the part it came from began.
+    const all = now.before + now.part + now.after;
+    const cut = last && all.startsWith(last.before) && all.endsWith(last.after) ? [last.before.length, all.length - last.after.length] : [0, 0];
+    const [a, b] = [now.before.length, now.before.length + now.part.length];
+    const edges = [...new Set([0, a, b, ...cut, all.length])].sort((x, y) => x - y);
+    for (let i = 1; i < edges.length; i++) {
+      const [from, to] = [edges[i - 1], edges[i]];
+      const under = from >= a && to <= b && !now.done;
+      const fresh = from >= cut[0] && to <= cut[1];
+      const text = all.slice(from, to);
+      if (under && fresh) {
+        const u = document.createElement("u");
+        const em = document.createElement("i");
+        em.textContent = text;
+        u.append(em);
+        box.append(u);
+      } else put(under ? "u" : fresh ? "i" : "span", text);
+    }
+    next.textContent = now.done ? "Restart" : "Evaluate";
+  };
+  next.addEventListener("click", async () => {
+    const before = now;
+    try {
+      now = await hostAction(el, "host-evaluate", now.done ? "restart" : "step");
+      show(before.done ? null : before);
+    } catch (e) {
+      $("ef-error").textContent = cleanMessage(e);
+    }
+  });
+  $("ef-close").addEventListener("click", () => dlg.close());
+  show(null);
+  next.focus();
+  await done;
+  await hostAction(el, "host-evaluate", "close");
+}
+
+/** Ctrl+[ / Ctrl+]: select the cells the active cell's formula reads, or the cells that read it. */
+async function goToLinked(el, type) {
   await (await import("./xlsx-special.js")).runSpecial(el, { type, levels: "direct" });
 }
 
@@ -317,6 +396,10 @@ export function attach(el) {
         "formulas.define-name": () => openDefineName(el),
         "formulas.trace-precedents": () => trace(el, "precedents"),
         "formulas.trace-dependents": () => trace(el, "dependents"),
+        "formulas.remove-arrows": () => trace(el, "remove"),
+        "formulas.go-to-precedents": () => goToLinked(el, "precedents"),
+        "formulas.go-to-dependents": () => goToLinked(el, "dependents"),
+        "formulas.evaluate": () => openEvaluate(el),
       }[arg];
       if (closed) {
         // These act on the selection, not on text being typed.

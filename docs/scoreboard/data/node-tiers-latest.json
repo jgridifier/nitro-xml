@@ -1,0 +1,2355 @@
+{
+ "race": "parse-node",
+ "schema": 1,
+ "generatedAt": "2026-12-14T14:19:55.779Z",
+ "startedAt": "2026-12-14T14:14:54.745Z",
+ "git": {
+  "sha": "2f242ce7cc0e5fe51a5e2f55149d522fae24f9a7",
+  "short": "2f242ce",
+  "upstream": "e66aaec24adc0b68472eae1fc42aa4598e09c352"
+ },
+ "machine": {
+  "cpuModel": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "logicalCores": 4,
+  "ramBytes": 16868585472,
+  "platform": "Linux 6.18.44-fc-v1607 x64",
+  "node": "v22.23.5",
+  "v8": "12.4.254.21-node.57"
+ },
+ "method": {
+  "engine": "Node v22.23.5 (V8 12.4.254.21-node.57), the browser bundles from build.mjs, one fresh process per (file, entrant)",
+  "warmupRuns": 2,
+  "timedRuns": 7,
+  "bigFiles": "files of 10 MB or more: 1 warm-up and at most 3 timed runs",
+  "timer": "performance.now() around parse() only; bytes already in memory; a fresh copy per run, made outside the timed span; gc() before every run",
+  "memory": "peakRssDeltaBytes = peak RSS (VmHWM, reset after the warm-up runs) minus RSS at that reset; byTier memory = max(that, wasm linear memory size), since linear memory never shrinks and is the wasm entrant's own high-water mark",
+  "size": "per format: the adapter bundle plus its wasm, raw and brotli (quality 11); adapter glue is included for every entrant alike",
+  "corpus": "tiers",
+  "reference": "upstream-ts",
+  "equivalence": "see docs/scoreboard-method.md#equivalence"
+ },
+ "entrants": [
+  {
+   "id": "nitro-xml",
+   "name": "Nitro XML (Rust/WASM)",
+   "formats": [
+    "xlsx",
+    "docx",
+    "pptx"
+   ],
+   "version": "0.0.0 (workspace nitro-xml-xlsx / nitro-xml-docx / nitro-xml-pptx, path-dep from rs/crates/)",
+   "licence": "MIT AND Apache-2.0",
+   "language": "Rust (WASM)",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "xlsx": {
+     "rawBytes": 823971,
+     "brotliBytes": 264308
+    },
+    "docx": {
+     "rawBytes": 809552,
+     "brotliBytes": 258162
+    },
+    "pptx": {
+     "rawBytes": 1432524,
+     "brotliBytes": 418185
+    }
+   },
+   "adapters": {
+    "xlsx": "rust-nitro-xlsx",
+    "docx": "rust-nitro-docx",
+    "pptx": "rust-nitro-pptx"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "upstream-ts",
+   "name": "upstream ooxml TS (ChristopherVR/ooxml, ooxml-core)",
+   "formats": [
+    "xlsx",
+    "docx",
+    "pptx"
+   ],
+   "version": "git e66aaec24adc0b68472eae1fc42aa4598e09c352 (ooxml-core 1.8.2), built from the upstream/ submodule",
+   "licence": "Apache-2.0",
+   "language": "TypeScript",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "xlsx": {
+     "rawBytes": 552242,
+     "brotliBytes": 161808
+    },
+    "docx": {
+     "rawBytes": 477443,
+     "brotliBytes": 133432
+    },
+    "pptx": {
+     "rawBytes": 3405879,
+     "brotliBytes": 863634
+    }
+   },
+   "adapters": {
+    "xlsx": "upstream-xlsx",
+    "docx": "upstream-docx",
+    "pptx": "upstream-pptx"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "sheetjs",
+   "name": "SheetJS Community Edition",
+   "formats": [
+    "xlsx"
+   ],
+   "version": "0.18.5 (npm; the pinned 0.20.3 CDN build was not reachable from this machine)",
+   "licence": "Apache-2.0",
+   "language": "JavaScript",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "xlsx": {
+     "rawBytes": 338162,
+     "brotliBytes": 95967
+    }
+   },
+   "adapters": {
+    "xlsx": "sheetjs"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "exceljs",
+   "name": "ExcelJS",
+   "formats": [
+    "xlsx"
+   ],
+   "version": "4.4.0",
+   "licence": "MIT",
+   "language": "JavaScript",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "xlsx": {
+     "rawBytes": 947914,
+     "brotliBytes": 218659
+    }
+   },
+   "adapters": {
+    "xlsx": "exceljs"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "calamine",
+   "name": "calamine (Rust, via wasm-bindgen)",
+   "formats": [
+    "xlsx"
+   ],
+   "version": "0.36.1 (crates.io)",
+   "licence": "MIT",
+   "language": "Rust (WASM)",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "xlsx": {
+     "rawBytes": 501972,
+     "brotliBytes": 235476
+    }
+   },
+   "adapters": {
+    "xlsx": "rust-calamine"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "umya-spreadsheet",
+   "name": "umya-spreadsheet (Rust, via wasm-bindgen)",
+   "formats": [
+    "xlsx"
+   ],
+   "version": "3.1.0 (crates.io)",
+   "licence": "MIT",
+   "language": "Rust (WASM)",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "xlsx": {
+     "rawBytes": 2357716,
+     "brotliBytes": 574739
+    }
+   },
+   "adapters": {
+    "xlsx": "rust-umya"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "docx-preview",
+   "name": "docx-preview (docxjs)",
+   "formats": [
+    "docx"
+   ],
+   "version": "0.4.1",
+   "licence": "Apache-2.0",
+   "language": "TypeScript",
+   "status": "not entered",
+   "reason": "parses with the browser DOMParser; browser race only"
+  },
+  {
+   "id": "mammoth",
+   "name": "mammoth.js",
+   "formats": [
+    "docx"
+   ],
+   "version": "1.13.0",
+   "licence": "BSD-2-Clause",
+   "language": "JavaScript",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "docx": {
+     "rawBytes": 307811,
+     "brotliBytes": 80146
+    }
+   },
+   "adapters": {
+    "docx": "mammoth"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "docx-rs",
+   "name": "docx-rs (Rust, via wasm-bindgen)",
+   "formats": [
+    "docx"
+   ],
+   "version": "0.4.22 (crates.io)",
+   "licence": "MIT",
+   "language": "Rust (WASM)",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "docx": {
+     "rawBytes": 1735345,
+     "brotliBytes": 501361
+    }
+   },
+   "adapters": {
+    "docx": "rust-docx-rs"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "betteroffice-docx",
+   "name": "BetterOffice (@betteroffice/docx)",
+   "formats": [
+    "docx"
+   ],
+   "version": "0.4.3 (npm)",
+   "licence": "Apache-2.0",
+   "language": "Rust (WASM) + TypeScript",
+   "status": "entered",
+   "reason": null,
+   "size": {
+    "docx": {
+     "rawBytes": 5956072,
+     "brotliBytes": 1564195
+    }
+   },
+   "adapters": {
+    "docx": "betteroffice-docx"
+   },
+   "refuses": {}
+  },
+  {
+   "id": "pptxjs",
+   "name": "PPTXjs",
+   "formats": [
+    "pptx"
+   ],
+   "version": "v1.21.1 = git 1a9260b2062f89ba822aeb54da792236780af8e7 (not published on npm; files fetched from GitHub and sha256-verified by build.mjs)",
+   "licence": "MIT",
+   "language": "JavaScript (jQuery plugin)",
+   "status": "not entered",
+   "reason": "builds HTML into a live DOM (jQuery); browser race only"
+  },
+  {
+   "id": "libreoffice-wasm",
+   "name": "LibreOffice WASM (ZetaOffice / LOWA)",
+   "formats": [
+    "xlsx",
+    "docx",
+    "pptx"
+   ],
+   "version": null,
+   "licence": "MPL-2.0 (LibreOffice core); zetajs wrapper MIT",
+   "language": "C++ (Emscripten WASM)",
+   "status": "not entered",
+   "reason": "not entered: the documented binaries are only published under the unversioned path zetaoffice_latest (cannot be pinned, which the fairness rules require), they are about 53 MB (soffice.wasm 36.3 MB + soffice.data 15.9 MB + soffice.js 0.9 MB) and need a cross-origin-isolated threaded page, and LibreOffice has no parse-only boundary: loadComponentFromURL imports and lays out the document into the Writer/Calc/Impress model, so a parse-race number would not measure the same work. Building a pinned LOWA from source was not feasible in this run. Revisit for the render-to-first-paint race with a self-built, pinned LOWA."
+  }
+ ],
+ "files": [
+  {
+   "format": "xlsx",
+   "file": "xlsx-S",
+   "bytes": 8012,
+   "tier": "S",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "upstream-ts",
+    "exceljs",
+    "nitro-xml",
+    "umya-spreadsheet",
+    "calamine",
+    "sheetjs"
+   ],
+   "results": {
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      7.08,
+      5.731,
+      5.933,
+      4.701,
+      5.208,
+      5.227,
+      4.764
+     ],
+     "medianMs": 5.227497999999997,
+     "peakRssDeltaBytes": 5070848,
+     "retainedJsBytes": 3670644,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "exceljs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      14.939,
+      12.951,
+      23.857,
+      14.639,
+      15.413,
+      14.638,
+      16.121
+     ],
+     "medianMs": 14.93937200000002,
+     "peakRssDeltaBytes": 3194880,
+     "retainedJsBytes": 2973236,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1.467,
+      1.169,
+      1.168,
+      1.07,
+      1.048,
+      1.02,
+      1.461
+     ],
+     "medianMs": 1.1676300000000026,
+     "peakRssDeltaBytes": 33353728,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 1310720,
+     "comparable": true
+    },
+    "umya-spreadsheet": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1.756,
+      1.614,
+      1.572,
+      1.564,
+      1.539,
+      1.512,
+      1.631
+     ],
+     "medianMs": 1.5719049999999868,
+     "peakRssDeltaBytes": 53420032,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 1900544,
+     "comparable": true
+    },
+    "calamine": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      0.655,
+      0.603,
+      0.625,
+      0.51,
+      0.502,
+      0.488,
+      0.517
+     ],
+     "medianMs": 0.5174900000000093,
+     "peakRssDeltaBytes": 8024064,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 1507328,
+     "comparable": true
+    },
+    "sheetjs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      3.398,
+      3.394,
+      3.067,
+      2.9,
+      3.151,
+      3.176,
+      3.137
+     ],
+     "medianMs": 3.1508759999999967,
+     "peakRssDeltaBytes": 4456448,
+     "retainedJsBytes": 1596500,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 0,
+      "reference": "[\"Sheet1\",\"A1\",\"s\",\"row-0\"]",
+      "entrant": "(missing)",
+      "counts": [
+       1000,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "format": "xlsx",
+   "file": "xlsx-M",
+   "bytes": 503874,
+   "tier": "M",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "upstream-ts",
+    "nitro-xml",
+    "exceljs",
+    "calamine",
+    "sheetjs",
+    "umya-spreadsheet"
+   ],
+   "results": {
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      271.352,
+      253.912,
+      288.419,
+      272.565,
+      292.17,
+      275.303,
+      281.574
+     ],
+     "medianMs": 275.3033889999997,
+     "peakRssDeltaBytes": 18333696,
+     "retainedJsBytes": 95364286,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      39.874,
+      39.089,
+      38.845,
+      42.469,
+      39.091,
+      38.422,
+      32.225
+     ],
+     "medianMs": 39.08866499999999,
+     "peakRssDeltaBytes": 61734912,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 15466496,
+     "comparable": true
+    },
+    "exceljs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      224.479,
+      225.982,
+      208.036,
+      209.535,
+      213.973,
+      210.614,
+      215.787
+     ],
+     "medianMs": 213.97282400000017,
+     "peakRssDeltaBytes": 10838016,
+     "retainedJsBytes": 47439926,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 1,
+      "reference": "[\"Sheet1\",\"B1\",\"n\",2]",
+      "entrant": "[\"Sheet1\",\"C1\",\"n\",3]",
+      "counts": [
+       100000,
+       99997
+      ]
+     }
+    },
+    "calamine": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      43.879,
+      32.172,
+      32.173,
+      31.732,
+      32.021,
+      31.578,
+      31.595
+     ],
+     "medianMs": 32.02100300000001,
+     "peakRssDeltaBytes": 16515072,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 10682368,
+     "comparable": true
+    },
+    "sheetjs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      111.396,
+      112.828,
+      117.172,
+      108.839,
+      112.304,
+      102.433,
+      110.649
+     ],
+     "medianMs": 111.39564999999999,
+     "peakRssDeltaBytes": 13971456,
+     "retainedJsBytes": 15095279,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 0,
+      "reference": "[\"Sheet1\",\"A1\",\"s\",\"row-0\"]",
+      "entrant": "(missing)",
+      "counts": [
+       100000,
+       0
+      ]
+     }
+    },
+    "umya-spreadsheet": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      111.323,
+      108.719,
+      110.535,
+      111.447,
+      109.074,
+      108.85,
+      115.319
+     ],
+     "medianMs": 110.53457800000001,
+     "peakRssDeltaBytes": 413696,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 25624576,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "xlsx",
+   "file": "xlsx-L",
+   "bytes": 5047589,
+   "tier": "L",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "upstream-ts",
+    "calamine",
+    "sheetjs",
+    "umya-spreadsheet",
+    "exceljs",
+    "nitro-xml"
+   ],
+   "results": {
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1412.068,
+      1323.328,
+      1407.797,
+      1299.59,
+      1354.299,
+      1333.182,
+      1397.582
+     ],
+     "medianMs": 1354.2988690000002,
+     "peakRssDeltaBytes": 70025216,
+     "retainedJsBytes": 544181067,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "calamine": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      245.873,
+      244.361,
+      239.578,
+      251.453,
+      247.513,
+      241.046,
+      250.229
+     ],
+     "medianMs": 245.87327500000004,
+     "peakRssDeltaBytes": 5361664,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 74907648,
+     "comparable": true
+    },
+    "sheetjs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      752.115,
+      767.182,
+      764.688,
+      736.947,
+      768.933,
+      780.319,
+      802.891
+     ],
+     "medianMs": 767.1819849999997,
+     "peakRssDeltaBytes": 28184576,
+     "retainedJsBytes": 95105602,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 0,
+      "reference": "[\"Sheet1\",\"A1\",\"s\",\"zelithten unkasolmon ithbar\"]",
+      "entrant": "(missing)",
+      "counts": [
+       620000,
+       0
+      ]
+     }
+    },
+    "umya-spreadsheet": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      802.918,
+      805.226,
+      801.87,
+      817.101,
+      820.296,
+      815.222,
+      818.747
+     ],
+     "medianMs": 815.2221660000005,
+     "peakRssDeltaBytes": 5464064,
+     "retainedJsBytes": 4296,
+     "wasmMemoryBytes": 167706624,
+     "comparable": true
+    },
+    "exceljs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1218.038,
+      1289.893,
+      1295.241,
+      1355.472,
+      1386.549,
+      1389.408,
+      1312.117
+     ],
+     "medianMs": 1312.1166599999997,
+     "peakRssDeltaBytes": 55255040,
+     "retainedJsBytes": 272899915,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 1,
+      "reference": "[\"Sheet1\",\"B1\",\"n\",397768]",
+      "entrant": "[\"Sheet1\",\"C1\",\"n\",76965.51]",
+      "counts": [
+       620000,
+       619997
+      ]
+     }
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      268.035,
+      272.298,
+      276.809,
+      271.868,
+      267.603,
+      283.106,
+      275.493
+     ],
+     "medianMs": 272.2981300000001,
+     "peakRssDeltaBytes": 6774784,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 80805888,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "xlsx",
+   "file": "xlsx-XL",
+   "bytes": 17156808,
+   "tier": "XL",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "nitro-xml",
+    "sheetjs",
+    "umya-spreadsheet",
+    "upstream-ts",
+    "exceljs",
+    "calamine"
+   ],
+   "results": {
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      1029.722,
+      981.144,
+      988.255
+     ],
+     "medianMs": 988.2552989999999,
+     "peakRssDeltaBytes": 876544,
+     "retainedJsBytes": 4008,
+     "wasmMemoryBytes": 213516288,
+     "comparable": true
+    },
+    "sheetjs": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      2853.322,
+      2632.368,
+      2804.315
+     ],
+     "medianMs": 2804.314752,
+     "peakRssDeltaBytes": 314073088,
+     "retainedJsBytes": 358011869,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 0,
+      "reference": "[\"Sheet1\",\"A1\",\"s\",\"quiqui bartenqui mitenbarra\"]",
+      "entrant": "(missing)",
+      "counts": [
+       1976000,
+       0
+      ]
+     }
+    },
+    "umya-spreadsheet": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      2772.411,
+      2777.192,
+      2733.182
+     ],
+     "medianMs": 2772.41053,
+     "peakRssDeltaBytes": 22585344,
+     "retainedJsBytes": 4008,
+     "wasmMemoryBytes": 478216192,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      6096.869,
+      5557.852,
+      5179.969
+     ],
+     "medianMs": 5557.852397999999,
+     "peakRssDeltaBytes": 117092352,
+     "retainedJsBytes": 1300912088,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "exceljs": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      5292.935,
+      4644.874,
+      4931.496
+     ],
+     "medianMs": 4931.4959579999995,
+     "peakRssDeltaBytes": 164569088,
+     "retainedJsBytes": 26762610,
+     "wasmMemoryBytes": null,
+     "comparable": false,
+     "firstDifference": {
+      "index": 1,
+      "reference": "[\"Sheet1\",\"B1\",\"n\",584538.09]",
+      "entrant": "[\"Sheet1\",\"C1\",\"n\",554962.14]",
+      "counts": [
+       1976000,
+       1975997
+      ]
+     }
+    },
+    "calamine": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      817.018,
+      816.612,
+      849.462
+     ],
+     "medianMs": 817.0176769999998,
+     "peakRssDeltaBytes": 13709312,
+     "retainedJsBytes": 4128,
+     "wasmMemoryBytes": 116588544,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "docx",
+   "file": "docx-S",
+   "bytes": 2945,
+   "tier": "S",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "nitro-xml",
+    "upstream-ts",
+    "betteroffice-docx",
+    "mammoth",
+    "docx-rs"
+   ],
+   "results": {
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1.113,
+      3.662,
+      1.04,
+      1.034,
+      0.996,
+      1.005,
+      1.083
+     ],
+     "medianMs": 1.0402589999999918,
+     "peakRssDeltaBytes": 17010688,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 1376256,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      5.395,
+      5.312,
+      5.015,
+      6.954,
+      4.966,
+      5.421,
+      5.184
+     ],
+     "medianMs": 5.312450999999996,
+     "peakRssDeltaBytes": 2310144,
+     "retainedJsBytes": 1419407,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "betteroffice-docx": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1.124,
+      1.112,
+      1.087,
+      0.988,
+      1.008,
+      1.02,
+      1.038
+     ],
+     "medianMs": 1.0375359999999887,
+     "peakRssDeltaBytes": 9396224,
+     "retainedJsBytes": 116687,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "mammoth": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      4.15,
+      3.763,
+      3.656,
+      3.631,
+      3.707,
+      3.942,
+      3.98
+     ],
+     "medianMs": 3.7631350000000054,
+     "peakRssDeltaBytes": 4358144,
+     "retainedJsBytes": 965535,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "docx-rs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      0.274,
+      0.275,
+      0.238,
+      0.238,
+      0.233,
+      0.23,
+      0.32
+     ],
+     "medianMs": 0.2381689999999992,
+     "peakRssDeltaBytes": 16756736,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 1507328,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "docx",
+   "file": "docx-M",
+   "bytes": 403491,
+   "tier": "M",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "docx-rs",
+    "upstream-ts",
+    "mammoth",
+    "betteroffice-docx",
+    "nitro-xml"
+   ],
+   "results": {
+    "docx-rs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      0.744,
+      0.637,
+      0.643,
+      0.658,
+      0.658,
+      0.648,
+      0.811
+     ],
+     "medianMs": 0.6578449999999805,
+     "peakRssDeltaBytes": 33689600,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 2293760,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      14.504,
+      11.972,
+      14.961,
+      10.343,
+      16.217,
+      10.19,
+      13.746
+     ],
+     "medianMs": 13.745794999999987,
+     "peakRssDeltaBytes": 15220736,
+     "retainedJsBytes": 5826965,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "mammoth": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      9.423,
+      18.123,
+      18.726,
+      17.825,
+      19.712,
+      14.221,
+      13.433
+     ],
+     "medianMs": 17.825030999999996,
+     "peakRssDeltaBytes": 11091968,
+     "retainedJsBytes": 3584544,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "betteroffice-docx": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      10.966,
+      9.72,
+      9.824,
+      8.274,
+      8.215,
+      8.257,
+      9.477
+     ],
+     "medianMs": 9.477168000000006,
+     "peakRssDeltaBytes": 10588160,
+     "retainedJsBytes": 4612157,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1.921,
+      2.076,
+      1.97,
+      2.025,
+      1.898,
+      1.879,
+      1.994
+     ],
+     "medianMs": 1.970482000000004,
+     "peakRssDeltaBytes": 51458048,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 2031616,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "docx",
+   "file": "docx-L",
+   "bytes": 2461324,
+   "tier": "L",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "nitro-xml",
+    "betteroffice-docx",
+    "docx-rs",
+    "upstream-ts",
+    "mammoth"
+   ],
+   "results": {
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      117.249,
+      123.956,
+      123.894,
+      125.064,
+      126.874,
+      125.583,
+      125.557
+     ],
+     "medianMs": 125.063849,
+     "peakRssDeltaBytes": 1777664,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 42008576,
+     "comparable": true
+    },
+    "betteroffice-docx": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      247.215,
+      258.492,
+      260.316,
+      278.742,
+      252.464,
+      261.172,
+      278.243
+     ],
+     "medianMs": 260.3155979999999,
+     "peakRssDeltaBytes": 26755072,
+     "retainedJsBytes": 33768586,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "docx-rs": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      60.9,
+      60.545,
+      60.255,
+      58.521,
+      59.57,
+      58.645,
+      60.489
+     ],
+     "medianMs": 60.25465700000001,
+     "peakRssDeltaBytes": 2490368,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 54067200,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1060.86,
+      1109.052,
+      1220.359,
+      1254.289,
+      1145.578,
+      1208.049,
+      1345.507
+     ],
+     "medianMs": 1208.0494739999995,
+     "peakRssDeltaBytes": 24084480,
+     "retainedJsBytes": 103221708,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "mammoth": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      448.161,
+      506.277,
+      514.594,
+      464.614,
+      458.401,
+      442.484,
+      452.706
+     ],
+     "medianMs": 458.4013850000001,
+     "peakRssDeltaBytes": 30298112,
+     "retainedJsBytes": 136821164,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "docx",
+   "file": "docx-XL",
+   "bytes": 12994105,
+   "tier": "XL",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "mammoth",
+    "upstream-ts",
+    "docx-rs",
+    "betteroffice-docx",
+    "nitro-xml"
+   ],
+   "results": {
+    "mammoth": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      1364.161,
+      1380.503,
+      1389.603
+     ],
+     "medianMs": 1380.5033630000003,
+     "peakRssDeltaBytes": 64143360,
+     "retainedJsBytes": 446917551,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      4465.669,
+      4845.807,
+      4626.453
+     ],
+     "medianMs": 4626.452986000002,
+     "peakRssDeltaBytes": 100675584,
+     "retainedJsBytes": 356699439,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "docx-rs": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      201.963,
+      197.722,
+      198.026
+     ],
+     "medianMs": 198.02552300000002,
+     "peakRssDeltaBytes": 3055616,
+     "retainedJsBytes": 4008,
+     "wasmMemoryBytes": 181862400,
+     "comparable": true
+    },
+    "betteroffice-docx": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      1254.761,
+      1180.576,
+      1208.652
+     ],
+     "medianMs": 1208.6524739999995,
+     "peakRssDeltaBytes": 313950208,
+     "retainedJsBytes": 255398895,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      471.885,
+      477.967,
+      498.181
+     ],
+     "medianMs": 477.9668119999999,
+     "peakRssDeltaBytes": 679936,
+     "retainedJsBytes": 4008,
+     "wasmMemoryBytes": 142016512,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "pptx",
+   "file": "pptx-S",
+   "bytes": 11993,
+   "tier": "S",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "nitro-xml",
+    "upstream-ts"
+   ],
+   "results": {
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1.831,
+      1.755,
+      1.703,
+      1.613,
+      1.631,
+      1.473,
+      1.558
+     ],
+     "medianMs": 1.6314849999999979,
+     "peakRssDeltaBytes": 753664,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 1441792,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      27.04,
+      24.825,
+      29.545,
+      19.988,
+      25.179,
+      23.998,
+      27.964
+     ],
+     "medianMs": 25.179358999999977,
+     "peakRssDeltaBytes": 18272256,
+     "retainedJsBytes": 8500367,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "pptx",
+   "file": "pptx-M",
+   "bytes": 442863,
+   "tier": "M",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "upstream-ts",
+    "nitro-xml"
+   ],
+   "results": {
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      92.927,
+      87.524,
+      91.798,
+      100.22,
+      103.249,
+      108.026,
+      101.367
+     ],
+     "medianMs": 100.21979099999999,
+     "peakRssDeltaBytes": 17199104,
+     "retainedJsBytes": 24649089,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      5.616,
+      5.817,
+      5.447,
+      5.705,
+      5.641,
+      5.633,
+      5.993
+     ],
+     "medianMs": 5.641390999999999,
+     "peakRssDeltaBytes": 62312448,
+     "retainedJsBytes": 11512,
+     "wasmMemoryBytes": 2621440,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "pptx",
+   "file": "pptx-L",
+   "bytes": 2683951,
+   "tier": "L",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "upstream-ts",
+    "nitro-xml"
+   ],
+   "results": {
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      1555.115,
+      1557.209,
+      1538.568,
+      1543.139,
+      1562.072,
+      1529.498,
+      1511.128
+     ],
+     "medianMs": 1543.1392830000004,
+     "peakRssDeltaBytes": 7892992,
+     "retainedJsBytes": 19984569,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    },
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 7,
+     "timesMs": [
+      231.382,
+      232.612,
+      232.23,
+      231.612,
+      234.094,
+      237.688,
+      234.775
+     ],
+     "medianMs": 232.6121639999999,
+     "peakRssDeltaBytes": 20447232,
+     "retainedJsBytes": 4296,
+     "wasmMemoryBytes": 100466688,
+     "comparable": true
+    }
+   }
+  },
+  {
+   "format": "pptx",
+   "file": "pptx-XL",
+   "bytes": 12453351,
+   "tier": "XL",
+   "corpus": "tiers",
+   "entrantOrder": [
+    "nitro-xml",
+    "upstream-ts"
+   ],
+   "results": {
+    "nitro-xml": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      1608.429,
+      1499.826,
+      1744.925
+     ],
+     "medianMs": 1608.4293730000004,
+     "peakRssDeltaBytes": 13135872,
+     "retainedJsBytes": 4008,
+     "wasmMemoryBytes": 731906048,
+     "comparable": true
+    },
+    "upstream-ts": {
+     "status": "ok",
+     "runs": 3,
+     "timesMs": [
+      5450.029,
+      4958.797,
+      4820.034
+     ],
+     "medianMs": 4958.797185999998,
+     "peakRssDeltaBytes": 127758336,
+     "retainedJsBytes": 56270897,
+     "wasmMemoryBytes": null,
+     "comparable": true
+    }
+   }
+  }
+ ],
+ "summary": {
+  "xlsx": {
+   "nitro-xml": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 155.69339750000006,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.18349985862171456,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "upstream-ts": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 814.801129,
+    "sharedWithReference": 0,
+    "geomeanRatioVsReference": 1,
+    "winsVsReference": 0,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "sheetjs": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 0,
+    "notComparable": 4,
+    "medianOfMediansMs": null,
+    "sharedWithReference": 0,
+    "geomeanRatioVsReference": null,
+    "winsVsReference": 0,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [
+     {
+      "file": "xlsx-S",
+      "firstDifference": {
+       "index": 0,
+       "reference": "[\"Sheet1\",\"A1\",\"s\",\"row-0\"]",
+       "entrant": "(missing)",
+       "counts": [
+        1000,
+        0
+       ]
+      }
+     },
+     {
+      "file": "xlsx-M",
+      "firstDifference": {
+       "index": 0,
+       "reference": "[\"Sheet1\",\"A1\",\"s\",\"row-0\"]",
+       "entrant": "(missing)",
+       "counts": [
+        100000,
+        0
+       ]
+      }
+     },
+     {
+      "file": "xlsx-L",
+      "firstDifference": {
+       "index": 0,
+       "reference": "[\"Sheet1\",\"A1\",\"s\",\"zelithten unkasolmon ithbar\"]",
+       "entrant": "(missing)",
+       "counts": [
+        620000,
+        0
+       ]
+      }
+     },
+     {
+      "file": "xlsx-XL",
+      "firstDifference": {
+       "index": 0,
+       "reference": "[\"Sheet1\",\"A1\",\"s\",\"quiqui bartenqui mitenbarra\"]",
+       "entrant": "(missing)",
+       "counts": [
+        1976000,
+        0
+       ]
+      }
+     }
+    ],
+    "errorFiles": []
+   },
+   "exceljs": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 1,
+    "notComparable": 3,
+    "medianOfMediansMs": 14.93937200000002,
+    "sharedWithReference": 1,
+    "geomeanRatioVsReference": 2.8578436567551107,
+    "winsVsReference": 0,
+    "lossesVsReference": 1,
+    "tiesVsReference": 0,
+    "notComparableFiles": [
+     {
+      "file": "xlsx-M",
+      "firstDifference": {
+       "index": 1,
+       "reference": "[\"Sheet1\",\"B1\",\"n\",2]",
+       "entrant": "[\"Sheet1\",\"C1\",\"n\",3]",
+       "counts": [
+        100000,
+        99997
+       ]
+      }
+     },
+     {
+      "file": "xlsx-L",
+      "firstDifference": {
+       "index": 1,
+       "reference": "[\"Sheet1\",\"B1\",\"n\",397768]",
+       "entrant": "[\"Sheet1\",\"C1\",\"n\",76965.51]",
+       "counts": [
+        620000,
+        619997
+       ]
+      }
+     },
+     {
+      "file": "xlsx-XL",
+      "firstDifference": {
+       "index": 1,
+       "reference": "[\"Sheet1\",\"B1\",\"n\",584538.09]",
+       "entrant": "[\"Sheet1\",\"C1\",\"n\",554962.14]",
+       "counts": [
+        1976000,
+        1975997
+       ]
+      }
+     }
+    ],
+    "errorFiles": []
+   },
+   "calamine": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 138.94713900000002,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.13240005900624444,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "umya-spreadsheet": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 462.87837200000024,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.43634776283519217,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "libreoffice-wasm": {
+    "status": "not entered",
+    "reason": "not entered: the documented binaries are only published under the unversioned path zetaoffice_latest (cannot be pinned, which the fairness rules require), they are about 53 MB (soffice.wasm 36.3 MB + soffice.data 15.9 MB + soffice.js 0.9 MB) and need a cross-origin-isolated threaded page, and LibreOffice has no parse-only boundary: loadComponentFromURL imports and lays out the document into the Writer/Calc/Impress model, so a parse-race number would not measure the same work. Building a pinned LOWA from source was not feasible in this run. Revisit for the render-to-first-paint race with a self-built, pinned LOWA."
+   }
+  },
+  "docx": {
+   "nitro-xml": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 63.517165500000004,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.1316319918776981,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "upstream-ts": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 610.8976344999998,
+    "sharedWithReference": 0,
+    "geomeanRatioVsReference": 1,
+    "winsVsReference": 0,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "docx-preview": {
+    "status": "not entered",
+    "reason": "parses with the browser DOMParser; browser race only"
+   },
+   "mammoth": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 238.11320800000004,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.567892917210055,
+    "winsVsReference": 3,
+    "lossesVsReference": 1,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "docx-rs": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 30.456250999999995,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.04626267397019734,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "betteroffice-docx": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 134.89638299999996,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.2950675354671181,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "libreoffice-wasm": {
+    "status": "not entered",
+    "reason": "not entered: the documented binaries are only published under the unversioned path zetaoffice_latest (cannot be pinned, which the fairness rules require), they are about 53 MB (soffice.wasm 36.3 MB + soffice.data 15.9 MB + soffice.js 0.9 MB) and need a cross-origin-isolated threaded page, and LibreOffice has no parse-only boundary: loadComponentFromURL imports and lays out the document into the Writer/Calc/Impress model, so a parse-race number would not measure the same work. Building a pinned LOWA from source was not feasible in this run. Revisit for the render-to-first-paint race with a self-built, pinned LOWA."
+   }
+  },
+  "pptx": {
+   "nitro-xml": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 119.12677749999995,
+    "sharedWithReference": 4,
+    "geomeanRatioVsReference": 0.11555959656145959,
+    "winsVsReference": 4,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "upstream-ts": {
+    "status": "entered",
+    "files": 4,
+    "ran": 4,
+    "errors": 0,
+    "skipped": 0,
+    "comparable": 4,
+    "notComparable": 0,
+    "medianOfMediansMs": 821.6795370000002,
+    "sharedWithReference": 0,
+    "geomeanRatioVsReference": 1,
+    "winsVsReference": 0,
+    "lossesVsReference": 0,
+    "tiesVsReference": 0,
+    "notComparableFiles": [],
+    "errorFiles": []
+   },
+   "pptxjs": {
+    "status": "not entered",
+    "reason": "builds HTML into a live DOM (jQuery); browser race only"
+   },
+   "libreoffice-wasm": {
+    "status": "not entered",
+    "reason": "not entered: the documented binaries are only published under the unversioned path zetaoffice_latest (cannot be pinned, which the fairness rules require), they are about 53 MB (soffice.wasm 36.3 MB + soffice.data 15.9 MB + soffice.js 0.9 MB) and need a cross-origin-isolated threaded page, and LibreOffice has no parse-only boundary: loadComponentFromURL imports and lays out the document into the Writer/Calc/Impress model, so a parse-race number would not measure the same work. Building a pinned LOWA from source was not feasible in this run. Revisit for the render-to-first-paint race with a self-built, pinned LOWA."
+   }
+  }
+ },
+ "byTier": {
+  "xlsx/S": {
+   "format": "xlsx",
+   "tier": "S",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1.1676300000000026,
+     "approxMemoryBytes": 33353728,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 5.227497999999997,
+     "approxMemoryBytes": 5070848,
+     "nitro-xmlOver": 0.22336306967501532,
+     "sharedWithChallenger": 1
+    },
+    "sheetjs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "exceljs": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 14.93937200000002,
+     "approxMemoryBytes": 3194880,
+     "nitro-xmlOver": 0.0781579038262118,
+     "sharedWithChallenger": 1
+    },
+    "calamine": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 0.5174900000000093,
+     "approxMemoryBytes": 8024064,
+     "nitro-xmlOver": 2.2563334557189156,
+     "sharedWithChallenger": 1
+    },
+    "umya-spreadsheet": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1.5719049999999868,
+     "approxMemoryBytes": 53420032,
+     "nitro-xmlOver": 0.7428120656146602,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "xlsx/M": {
+   "format": "xlsx",
+   "tier": "M",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 39.08866499999999,
+     "approxMemoryBytes": 61734912,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 275.3033889999997,
+     "approxMemoryBytes": 18333696,
+     "nitro-xmlOver": 0.14198395865006963,
+     "sharedWithChallenger": 1
+    },
+    "sheetjs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "exceljs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "calamine": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 32.02100300000001,
+     "approxMemoryBytes": 16515072,
+     "nitro-xmlOver": 1.2207195695899964,
+     "sharedWithChallenger": 1
+    },
+    "umya-spreadsheet": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 110.53457800000001,
+     "approxMemoryBytes": 25624576,
+     "nitro-xmlOver": 0.3536329147608451,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "xlsx/L": {
+   "format": "xlsx",
+   "tier": "L",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 272.2981300000001,
+     "approxMemoryBytes": 80805888,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1354.2988690000002,
+     "approxMemoryBytes": 70025216,
+     "nitro-xmlOver": 0.2010620670465908,
+     "sharedWithChallenger": 1
+    },
+    "sheetjs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "exceljs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "calamine": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 245.87327500000004,
+     "approxMemoryBytes": 74907648,
+     "nitro-xmlOver": 1.1074734738860907,
+     "sharedWithChallenger": 1
+    },
+    "umya-spreadsheet": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 815.2221660000005,
+     "approxMemoryBytes": 167706624,
+     "nitro-xmlOver": 0.33401708314197137,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "xlsx/XL": {
+   "format": "xlsx",
+   "tier": "XL",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 988.2552989999999,
+     "approxMemoryBytes": 213516288,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 5557.852397999999,
+     "approxMemoryBytes": 117092352,
+     "nitro-xmlOver": 0.17781244053109885,
+     "sharedWithChallenger": 1
+    },
+    "sheetjs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "exceljs": {
+     "files": 1,
+     "comparable": 0,
+     "errors": 0,
+     "notComparable": 1,
+     "medianOfMediansMs": null,
+     "approxMemoryBytes": null,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "calamine": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 817.0176769999998,
+     "approxMemoryBytes": 116588544,
+     "nitro-xmlOver": 1.2095886378233163,
+     "sharedWithChallenger": 1
+    },
+    "umya-spreadsheet": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 2772.41053,
+     "approxMemoryBytes": 478216192,
+     "nitro-xmlOver": 0.35646066421483397,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "docx/S": {
+   "format": "docx",
+   "tier": "S",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1.0402589999999918,
+     "approxMemoryBytes": 17010688,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 5.312450999999996,
+     "approxMemoryBytes": 2310144,
+     "nitro-xmlOver": 0.1958152649313834,
+     "sharedWithChallenger": 1
+    },
+    "mammoth": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 3.7631350000000054,
+     "approxMemoryBytes": 4358144,
+     "nitro-xmlOver": 0.2764341433405898,
+     "sharedWithChallenger": 1
+    },
+    "docx-rs": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 0.2381689999999992,
+     "approxMemoryBytes": 16756736,
+     "nitro-xmlOver": 4.3677346757974185,
+     "sharedWithChallenger": 1
+    },
+    "betteroffice-docx": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1.0375359999999887,
+     "approxMemoryBytes": 9396224,
+     "nitro-xmlOver": 1.0026244872467107,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "docx/M": {
+   "format": "docx",
+   "tier": "M",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1.970482000000004,
+     "approxMemoryBytes": 51458048,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 13.745794999999987,
+     "approxMemoryBytes": 15220736,
+     "nitro-xmlOver": 0.14335162135038432,
+     "sharedWithChallenger": 1
+    },
+    "mammoth": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 17.825030999999996,
+     "approxMemoryBytes": 11091968,
+     "nitro-xmlOver": 0.11054578250102368,
+     "sharedWithChallenger": 1
+    },
+    "docx-rs": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 0.6578449999999805,
+     "approxMemoryBytes": 33689600,
+     "nitro-xmlOver": 2.995359089147235,
+     "sharedWithChallenger": 1
+    },
+    "betteroffice-docx": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 9.477168000000006,
+     "approxMemoryBytes": 10588160,
+     "nitro-xmlOver": 0.20791886352547545,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "docx/L": {
+   "format": "docx",
+   "tier": "L",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 125.063849,
+     "approxMemoryBytes": 42008576,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1208.0494739999995,
+     "approxMemoryBytes": 24084480,
+     "nitro-xmlOver": 0.10352543640940323,
+     "sharedWithChallenger": 1
+    },
+    "mammoth": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 458.4013850000001,
+     "approxMemoryBytes": 30298112,
+     "nitro-xmlOver": 0.272826071413375,
+     "sharedWithChallenger": 1
+    },
+    "docx-rs": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 60.25465700000001,
+     "approxMemoryBytes": 54067200,
+     "nitro-xmlOver": 2.07558809935637,
+     "sharedWithChallenger": 1
+    },
+    "betteroffice-docx": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 260.3155979999999,
+     "approxMemoryBytes": 26755072,
+     "nitro-xmlOver": 0.4804316374464816,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "docx/XL": {
+   "format": "docx",
+   "tier": "XL",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 477.9668119999999,
+     "approxMemoryBytes": 142016512,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 4626.452986000002,
+     "approxMemoryBytes": 100675584,
+     "nitro-xmlOver": 0.10331171924719948,
+     "sharedWithChallenger": 1
+    },
+    "mammoth": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1380.5033630000003,
+     "approxMemoryBytes": 64143360,
+     "nitro-xmlOver": 0.3462264742052641,
+     "sharedWithChallenger": 1
+    },
+    "docx-rs": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 198.02552300000002,
+     "approxMemoryBytes": 181862400,
+     "nitro-xmlOver": 2.4136626671098345,
+     "sharedWithChallenger": 1
+    },
+    "betteroffice-docx": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1208.6524739999995,
+     "approxMemoryBytes": 313950208,
+     "nitro-xmlOver": 0.39545429499530405,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "pptx/S": {
+   "format": "pptx",
+   "tier": "S",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1.6314849999999979,
+     "approxMemoryBytes": 1441792,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 25.179358999999977,
+     "approxMemoryBytes": 18272256,
+     "nitro-xmlOver": 0.06479454063941816,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "pptx/M": {
+   "format": "pptx",
+   "tier": "M",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 5.641390999999999,
+     "approxMemoryBytes": 62312448,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 100.21979099999999,
+     "approxMemoryBytes": 17199104,
+     "nitro-xmlOver": 0.056290189230189074,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "pptx/L": {
+   "format": "pptx",
+   "tier": "L",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 232.6121639999999,
+     "approxMemoryBytes": 100466688,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1543.1392830000004,
+     "approxMemoryBytes": 7892992,
+     "nitro-xmlOver": 0.15073957779610217,
+     "sharedWithChallenger": 1
+    }
+   }
+  },
+  "pptx/XL": {
+   "format": "pptx",
+   "tier": "XL",
+   "rows": {
+    "nitro-xml": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 1608.4293730000004,
+     "approxMemoryBytes": 731906048,
+     "nitro-xmlOver": null,
+     "sharedWithChallenger": 0
+    },
+    "upstream-ts": {
+     "files": 1,
+     "comparable": 1,
+     "errors": 0,
+     "notComparable": 0,
+     "medianOfMediansMs": 4958.797185999998,
+     "approxMemoryBytes": 127758336,
+     "nitro-xmlOver": 0.32435877344228226,
+     "sharedWithChallenger": 1
+    }
+   }
+  }
+ }
+}

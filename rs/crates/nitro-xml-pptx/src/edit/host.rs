@@ -2,7 +2,7 @@
 //! Mutable pptx edit host: slide-owned elements plus text/fill overlays (#84).
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml_opc::drawingml::{
     patch_shape_fill, patch_shape_line, resolve_xfrm_emu, EMU_PER_PIXEL,
@@ -32,7 +32,7 @@ fn js_opt(n: Option<f64>) -> Value {
 use crate::presentation::{LayoutCatalog, NewSlideTemplate, Presentation};
 use crate::slide::DumpElement;
 
-use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
+use super::shapes::{self, BulletInfoSnap, TextBodyProps, TextSegmentSnap, TextStyleSnap};
 use super::table::TableModel;
 
 /// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
@@ -152,6 +152,8 @@ pub struct TextStylePatch<'a> {
     pub spacing: Option<i32>,
     /// `RRGGBB` for `a:highlight`; `Some("")` removes it.
     pub highlight: Option<&'a str>,
+    /// The address Insert > Link puts on the text; `Some("")` removes the link.
+    pub link: Option<&'a str>,
     /// Clear All Formatting: drop the run's direct formatting before the other fields apply.
     pub clear: bool,
 }
@@ -195,6 +197,49 @@ pub struct EditableSlide {
     /// attribute only when this differs from the part's own. Omitted from snapshots when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Format Background (#1429): `Some` once the slide's own background was changed. The writer then writes the
+    /// slide's `p:bg` (a colour) or removes it (follow the layout and master); `None` leaves the part's background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<SlideBackground>,
+    /// Hide background graphics (#1429): `Some(true)` writes `p:sld/@showMasterSp="0"`, `Some(false)` removes it,
+    /// `None` leaves the part as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_master_shapes: Option<bool>,
+    /// Transitions tab (#1431): the slide's transition (as opened, or as edited). `None` when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<super::transition::SlideTransition>,
+    /// The transition was edited: the writer rewrites the slide's `p:transition`. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transition_dirty: bool,
+    /// Animations tab (#1431): the slide's main sequence in play order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<super::animation::SlideAnimation>,
+    /// The writer rewrites the slide's main sequence from `animations`.
+    #[serde(default)]
+    pub animations_dirty: bool,
+    /// Sections (#1433): this slide's section, an index into [`PptxHost::sections`]; `None` follows the slide before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<u32>,
+    /// Comments (#1432): the slide's comment threads, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<super::comments::SlideComment>,
+    /// The writer rewrites the slide's comment part from `comments`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comments_dirty: bool,
+}
+
+/// A slide background set from Format Background (#1429).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlideBackground {
+    /// A solid fill: `RRGGBB`, or an encoded theme colour (see `edit::color`).
+    Solid(String),
+    /// A Gradient variation (`edit::effects::GRADIENT_PRESETS`) of `color`.
+    Gradient { color: String, preset: String },
+    /// A picture stretched over the slide.
+    Picture(crate::edit::picture::PictureData),
+    /// No background of its own: the layout's or master's shows (Reset Background).
+    Inherit,
 }
 
 /// One thumbnail-rail cell. `preview` stays empty until a painter fills it.
@@ -294,6 +339,26 @@ pub struct EditableElement {
     /// Authored `a:ln/a:prstDash/@val` (`dash`). Omitted when the line is solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_dash: Option<String>,
+    /// Shape Fill > Transparency (#1285): percent, 0 opaque to 100 clear, saved as `a:alpha` on the solid fill's colour.
+    /// `None` keeps what the file has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_transparency: Option<u8>,
+    /// Shape Effects > Shadow (#1285): a [`super::effects::SHADOW_PRESETS`] name, or `none` (an empty `a:effectLst`,
+    /// which also turns off a shadow the shape's style gives it). `None` keeps what the file has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<String>,
+    /// WordArt Styles > Text Outline (#1434): `none` (no outline) or `<width EMU>:<colour>` on every run of the text.
+    /// `None` keeps what the file has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_outline: Option<String>,
+    /// WordArt Styles > Text Effects > Shadow (#1434): a [`super::effects::SHADOW_PRESETS`] name or `none`, on every run
+    /// of the text. `None` keeps what the file has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_shadow: Option<String>,
+    /// Shape Fill > Gradient (#1285): a [`super::effects::GRADIENT_PRESETS`] name, made from the shape's fill colour, or
+    /// `none` (No Gradient: a solid fill of the gradient's colour). `None` keeps what the file has; a new fill clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_gradient: Option<String>,
     /// Arrowhead at the start (`a:ln/a:headEnd`) and end (`a:ln/a:tailEnd`) of a line, as edited this session. Fields left
     /// `None` keep what the file has. Omitted when unset so an unedited host snapshot keeps its shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,12 +385,25 @@ pub struct EditableElement {
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sp_index: Option<usize>,
+    /// The equation this shape is (Insert > Equation, #1441): its text body is the equation, kept as linear text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equation: Option<super::equation::EquationSnap>,
+    /// The diagram this graphic frame is (SmartArt, #1442), when it is one this editor lays out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smartart: Option<super::smartart::SmartArtSnap>,
     /// The marker (`none`, `bullet` or `numbered`) a paragraph with no bullet of its own gets at list level 0..=8, from
     /// the shape's list style, the layout and master placeholder and the master text styles. The Bullets and Numbering
     /// buttons look a paragraph up here by its current level, so adding or deleting paragraphs cannot misalign it.
     /// Never written to the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_bullets: Vec<String>,
+    /// The full marker behind each of `level_bullets`, for rebuilding `text` after an edit. Never written or serialized.
+    #[serde(skip)]
+    pub level_bullet_info: Vec<crate::edit::shapes::LevelBullet>,
+    /// The size, font and alignment list levels 0..=8 give text that names none ([`crate::edit::shapes::LevelText`]).
+    /// Empty for a shape made in this session until the view has painted it. Never written or serialized.
+    #[serde(skip)]
+    pub level_text: Vec<crate::edit::shapes::LevelText>,
     /// When set, this element serializes through another element's source XML
     /// node (upstream `cloneElement` shares `rawXml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -344,10 +422,6 @@ pub struct EditableElement {
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_group: Option<u64>,
-    /// Format Painter wrote this shape's whole text formatting: save writes `text_style` onto
-    /// every run, not just the first, and drops the run properties it replaces (#589).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub text_painted: bool,
     /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
     /// group or connector.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -356,10 +430,67 @@ pub struct EditableElement {
     /// from this; `None` (a shape authored this session) counts as changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_text: Option<String>,
+    /// The typed text as parsed (`stored_text_of` the segments: a paragraph break `\n`, an `a:br` `U+000B`). `text`
+    /// writes both as `\n`, so save also compares this to tell a line break from a paragraph break (#1382).
+    #[serde(skip)]
+    pub orig_stored_text: Option<String>,
     /// `text_style` as parsed from the package. Save touches a run's `a:rPr` only for the
     /// style fields that differ from this, so an untouched run keeps its original bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_text_style: Option<TextStyleSnap>,
+    /// The shape's own `a:bodyPr` settings (Align Text, Text Direction, wrap, margins), as edited.
+    #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
+    pub body: TextBodyProps,
+    /// `body` as parsed from the package. Save rewrites only the `a:bodyPr` attributes that differ from it.
+    #[serde(default, skip_serializing_if = "TextBodyProps::is_empty")]
+    pub orig_body: TextBodyProps,
+    /// A picture's crop (`p:blipFill/a:srcRect`): left, top, right and bottom as fractions of the image (0.25 is 25%).
+    /// `None` is no crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[f64; 4]>,
+    /// `crop` as parsed from the package. Save rewrites `a:srcRect` only when `crop` differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_crop: Option<[f64; 4]>,
+    /// `shape_type` as parsed from the package. Change Shape (#1430) rewrites `a:prstGeom` only when `shape_type`
+    /// differs from it; `None` for shapes added in the session (their XML is built from `shape_type`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_shape_type: Option<String>,
+    /// Alt Text (`p:cNvPr/@descr`) as edited; `Some("")` removes it. Save writes it only when it differs from
+    /// `orig_alt_text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_alt_text: Option<String>,
+    /// Insert > Link with the shape selected (#558): `p:cNvPr/a:hlinkClick` to this address; `Some("")` removes it,
+    /// `None` leaves the file alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_link: Option<String>,
+    /// The shape's own link as read from the file (`p:cNvPr/a:hlinkClick`, resolved), where Insert > Link starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_shape_link: Option<String>,
+    /// Picture Format > Adjust: Corrections, Color and Transparency on the picture's `a:blip`. Save rewrites them only
+    /// when they differ from `orig_picture_adjust`, as parsed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_picture_adjust: Option<crate::picture_adjust::PictureAdjust>,
+    /// `p:cNvPr/@hidden`: hidden in the Selection Pane. Select All passes it over, as PowerPoint does; Hide / Show
+    /// in the pane change it, and the writer puts it on `p:cNvPr` when it differs from `orig_hidden`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orig_hidden: bool,
+    /// `p:cNvPr/@name`, the name the Selection Pane shows. Written when it differs from `orig_name` (a rename).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_name: Option<String>,
+    /// A table's Table Style Options and style (`a:tblPr`). `None` when the element is not a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_look: Option<super::table::TableLook>,
+    /// `table_look` as parsed from the package. Save rewrites `a:tblPr` only when `table_look` differs from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_table_look: Option<super::table::TableLook>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -372,6 +503,13 @@ pub struct EditableElement {
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<super::picture::PictureData>,
+    /// A chart inserted this session (#1434): its type and data. Saved as a new chart part with its embedded
+    /// workbook on every save; charts from the file keep `None` and their own `p:graphicFrame`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_chart: Option<super::chart::NewChart>,
+    /// A chart that came with the file: its part, and what Chart Design changed of it (#1449).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_chart: Option<super::chart::FileChart>,
     /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
     /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
     /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
@@ -431,6 +569,11 @@ impl EditableElement {
             stroke_color: None,
             stroke_width: None,
             stroke_dash: None,
+            fill_transparency: None,
+            shadow: None,
+            text_outline: None,
+            text_shadow: None,
+            fill_gradient: None,
             head_end: None,
             tail_end: None,
             children: Vec::new(),
@@ -439,18 +582,41 @@ impl EditableElement {
             loaded_ph: None,
             ph_retype: None,
             level_bullets: Vec::new(),
+            level_bullet_info: Vec::new(),
+            level_text: Vec::new(),
             source_sp_index: None,
+            equation: None,
+            smartart: None,
             xml_share_of: None,
             clone_xml: false,
             clone_origin: None,
             copy_group: None,
-            text_painted: false,
             text_body,
             orig_text: None,
+            orig_stored_text: None,
             orig_text_style: None,
+            body: TextBodyProps::default(),
+            orig_body: TextBodyProps::default(),
+            crop: None,
+            orig_crop: None,
+            orig_shape_type: None,
+            alt_text: None,
+            orig_alt_text: None,
+            shape_link: None,
+            orig_shape_link: None,
+            picture_adjust: None,
+            orig_picture_adjust: None,
+            hidden: false,
+            orig_hidden: false,
+            name: None,
+            orig_name: None,
+            table_look: None,
+            orig_table_look: None,
             table: None,
             table_authored: false,
             image: None,
+            new_chart: None,
+            file_chart: None,
             para_src: Vec::new(),
         }
     }
@@ -461,8 +627,17 @@ impl EditableElement {
         self.lock_aspect.unwrap_or(self.type_ == "picture")
     }
 
-    /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`).
+    /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`). The members of a group scale with its box.
     pub fn set_box(&mut self, x: f64, y: f64, width: f64, height: f64, rotation: f64) {
+        if self.type_ == "group" && (width != self.width || height != self.height) {
+            let factor = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
+            let (fx, fy) = (factor(width, self.width), factor(height, self.height));
+            // Members sit in the group's own space, from its top-left corner.
+            for child in &mut self.children {
+                let (cx, cy, cw, ch) = (child.x, child.y, child.width, child.height);
+                child.set_box(cx * fx, cy * fy, cw * fx, ch * fy, child.rotation);
+            }
+        }
         self.geometry_dirty = true;
         self.inherit_geometry = false;
         self.x = x;
@@ -482,6 +657,13 @@ impl EditableElement {
     }
 
     pub fn patch_fill(&mut self, color: Option<Option<String>>, mode: Option<&str>) {
+        // A solid colour or No Fill replaces a gradient or a picture fill, as in PowerPoint.
+        if color.is_some() || mode.is_some() {
+            self.fill_gradient = None;
+            if self.type_ != "picture" && mode != Some("picture") {
+                self.image = None;
+            }
+        }
         patch_shape_fill(&mut self.fill_color, &mut self.fill_mode, color, mode);
     }
 
@@ -540,6 +722,48 @@ pub struct PptxHost {
     /// deck, so it is not part of an undo snapshot.
     #[serde(skip)]
     pub slide_px: (f64, f64),
+    /// Slide size in EMU the deck opened at (`p:sldSz`).
+    #[serde(skip)]
+    pub opened_emu: (i64, i64),
+    /// Design > Slide Size since open (#1429): the save scales the package by it. Part of an undo
+    /// snapshot; omitted when unset so unedited hosts stay the same shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<super::slide_size::PageTransform>,
+    /// Design > Variants > Colors and Fonts since open (#1429): the save rewrites the master
+    /// themes with it. Part of an undo snapshot; omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_variant: Option<super::theme_variant::ThemeVariant>,
+    /// Header & Footer > Apply to All since open (#1428): the save sets every slide master's `p:hf` to it. Part of
+    /// an undo snapshot; omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_hf: Option<super::header_footer::MasterHeaderFooter>,
+    /// The deck's sections in order (#1433); empty when it has none. Part of an undo snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<super::sections::DeckSection>,
+    /// Sections were edited: the save writes `p14:sectionLst` from [`Self::sections`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sections_dirty: bool,
+    /// Slide Show > Set Up Slide Show (#1443) as the file has it. Part of an undo snapshot (a restore replaces the
+    /// whole host); omitted while it is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "super::show_setup::ShowSetup::is_default"
+    )]
+    pub orig_show_setup: super::show_setup::ShowSetup,
+    /// The setup as edited since open; `None` leaves the file's alone. The save writes it when it differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_setup: Option<super::show_setup::ShowSetup>,
+    /// Video and sound files inserted this session (#1434), by [`super::picture::MediaRef::key`]. Not part of an undo
+    /// snapshot (a restore keeps the store, which only grows), so a large video is not copied on every edit.
+    #[serde(skip)]
+    pub media_store: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    /// The chart parts the deck opened with, by part name: what a [`super::chart::FileChart`]'s changes apply to. Like
+    /// the media store, not part of an undo snapshot.
+    #[serde(skip)]
+    pub chart_parts: BTreeMap<String, std::sync::Arc<str>>,
+    /// Those of [`Self::chart_parts`] whose data is in another file, so it can't be changed here.
+    #[serde(skip)]
+    pub chart_linked: BTreeSet<String>,
 }
 
 impl PptxHost {
@@ -555,20 +779,56 @@ impl PptxHost {
     pub fn from_presentation(pres: &mut Presentation) -> Result<Self, String> {
         pres.ensure_all_slides().map_err(|e| e.to_string())?;
         let count = pres.slide_count();
+        // Sections (#1433): each slide's section, from the deck's own list.
+        let (sections, section_of) = {
+            let read = pres.sections();
+            let mut of = vec![None; count];
+            for (i, (_, slides)) in read.iter().enumerate() {
+                for &s in slides {
+                    if let Some(slot) = of.get_mut(s) {
+                        slot.get_or_insert(i as u32);
+                    }
+                }
+            }
+            (read.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), of)
+        };
         let mut slides = Vec::with_capacity(count);
+        let mut chart_parts: BTreeMap<String, std::sync::Arc<str>> = BTreeMap::new();
         for i in 0..count {
+            let comments = pres.slide_comments(i);
             let slide = pres.slide(i).map_err(|e| e.to_string())?;
             let path = slide.path.clone();
             let notes = slide.notes_text.clone();
-            let elements = slide
-                .elements
-                .iter()
-                .filter(|el| el.id.starts_with(&path))
+            let mut by_spid: std::collections::HashMap<&str, String> =
+                std::collections::HashMap::new();
+            let elements: Vec<EditableElement> = slide
+                .own_elements()
                 .enumerate()
                 .map(|(i, el)| {
+                    if let (Some(part), Some(xml)) = (&el.chart_part_path, &el.chart_xml) {
+                        chart_parts
+                            .entry(part.clone())
+                            .or_insert_with(|| std::sync::Arc::from(xml.as_str()));
+                    }
                     let mut editable = editable_from_dump(el);
                     editable.source_sp_index = Some(i);
+                    if let Some(spid) = el.shape_id.as_deref() {
+                        by_spid.entry(spid).or_insert_with(|| editable.id.clone());
+                    }
                     editable
+                })
+                .collect();
+            // Animations target shapes by `spid`; the editor names them by element.
+            let animations = slide
+                .show
+                .authored
+                .iter()
+                .cloned()
+                .map(|mut a| {
+                    if let Some(id) = a.spid.as_deref().and_then(|s| by_spid.get(s)) {
+                        a.target = id.clone();
+                    }
+                    a
                 })
                 .collect();
             slides.push(EditableSlide {
@@ -579,8 +839,26 @@ impl PptxHost {
                 source_slide_id: None,
                 layout_target: None,
                 hidden: slide.hidden,
+                background: None,
+                hide_master_shapes: None,
+                transition: slide
+                    .show
+                    .transition
+                    .as_ref()
+                    .map(super::transition::SlideTransition::from),
+                transition_dirty: false,
+                animations,
+                animations_dirty: false,
+                section: section_of.get(i).copied().flatten(),
+                comments,
+                comments_dirty: false,
             });
         }
+        let chart_linked = chart_parts
+            .iter()
+            .filter(|(part, xml)| pres.chart_data_is_linked(part, xml))
+            .map(|(part, _)| part.clone())
+            .collect();
         Ok(Self {
             slides,
             new_slide_template: pres.new_slide_template(),
@@ -589,6 +867,17 @@ impl PptxHost {
             structure_dirty: false,
             catalog: std::sync::Arc::new(pres.layout_catalog().map_err(|e| e.to_string())?),
             slide_px: pres.canvas_size(),
+            opened_emu: pres.slide_size_emu(),
+            page: None,
+            theme_variant: None,
+            master_hf: None,
+            sections,
+            sections_dirty: false,
+            orig_show_setup: pres.show_setup(),
+            show_setup: None,
+            media_store: BTreeMap::new(),
+            chart_linked,
+            chart_parts,
         })
     }
 
@@ -599,6 +888,23 @@ impl PptxHost {
             || !self.dirty_parts.is_empty()
             || !self.notes_dirty.is_empty()
             || self.slides.iter().any(|s| s.layout_target.is_some())
+            || self.page.is_some()
+            || self.theme_variant.is_some()
+            || self.master_hf.is_some()
+            || self.slides.iter().any(|s| s.comments_dirty)
+            || self.show_setup_changed()
+    }
+
+    /// The show setup the deck has now: the edited one, else the file's.
+    pub fn current_show_setup(&self) -> &super::show_setup::ShowSetup {
+        self.show_setup.as_ref().unwrap_or(&self.orig_show_setup)
+    }
+
+    /// Whether Set Up Slide Show changed the file's setup (the save writes `p:showPr`).
+    pub fn show_setup_changed(&self) -> bool {
+        self.show_setup
+            .as_ref()
+            .is_some_and(|s| *s != self.orig_show_setup)
     }
 
     pub(crate) fn touch(&mut self, slide_index: u32) -> Result<(), String> {
@@ -674,6 +980,21 @@ impl PptxHost {
     }
 }
 
+/// A placeholder made for any content (Title and Content's, not a text-only body) that nobody has filled yet.
+fn is_empty_content_placeholder(el: &EditableElement) -> bool {
+    let holds_content = match (&el.placeholder, &el.loaded_ph) {
+        (Some(ph), _) => {
+            matches!(ph.type_.as_str(), "obj" | "tbl")
+                || ph.name.as_deref().is_some_and(|n| {
+                    n.starts_with("Content Placeholder") || n.starts_with("Table Placeholder")
+                })
+        }
+        (None, Some(ph)) => matches!(ph.type_.as_deref(), None | Some("obj") | Some("tbl")),
+        (None, None) => false,
+    };
+    holds_content && el.type_ == "text" && el.text.as_deref().unwrap_or("").trim().is_empty()
+}
+
 fn editable_from_dump(el: &DumpElement) -> EditableElement {
     // Own geometry matches the TS editor model (inherited xfrm is already folded
     // into x/y by the parser when the shape has no own transform — same as upstream).
@@ -683,6 +1004,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         Some(TextStyleSnap {
             bold: editor.map(|e| e.bold).unwrap_or(false),
             italic: editor.map(|e| e.italic).unwrap_or(false),
+            not_bold: false,
+            not_italic: false,
             // Authored `a:rPr` only. Paint-resolved theme sizes stay unset so
             // `gen-pptx-slides-10` (no run properties) keeps fontSize/color null.
             font_size: editor.and_then(|e| e.font_size),
@@ -696,6 +1019,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             typeface: None,
             spacing: None,
             highlight: None,
+            link: None,
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
         })
@@ -714,7 +1038,11 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             None => Vec::new(),
         }
     };
-    EditableElement {
+    let orig_stored_text = el
+        .text
+        .as_ref()
+        .map(|_| shapes::stored_text_of(&text_segments));
+    let mut out = EditableElement {
         id: el.id.clone(),
         type_: el.type_.clone(),
         x: el.x,
@@ -747,6 +1075,11 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         stroke_color: None,
         stroke_width: None,
         stroke_dash: None,
+        fill_transparency: None,
+        shadow: None,
+        text_outline: None,
+        text_shadow: None,
+        fill_gradient: None,
         head_end: None,
         tail_end: None,
         children: el
@@ -768,20 +1101,74 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             .iter()
             .map(|k| (*k).to_owned())
             .collect(),
+        level_bullet_info: el.inherited_level_bullet_info.clone(),
+        level_text: el.inherited_level_text.clone(),
         source_sp_index: None,
+        equation: el.equation.as_ref().filter(|q| q.lossless).map(|q| {
+            super::equation::EquationSnap {
+                linear: q.linear.clone(),
+                display: q.display,
+                dirty: false,
+            }
+        }),
+        smartart: (el.type_ == "smartArt")
+            .then(|| {
+                el.smartart_data_xml
+                    .as_deref()
+                    .and_then(super::smartart::read_data)
+            })
+            .flatten(),
         xml_share_of: None,
         clone_xml: false,
         clone_origin: None,
         copy_group: None,
-        text_painted: false,
         text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
+        orig_stored_text,
         orig_text_style: text_style_orig,
+        body: editor.map(|e| e.body.clone()).unwrap_or_default(),
+        orig_body: editor.map(|e| e.body.clone()).unwrap_or_default(),
+        crop: picture_crop(el),
+        orig_crop: picture_crop(el),
+        orig_shape_type: el.shape_type.clone(),
+        alt_text: el.alt_text.clone(),
+        orig_alt_text: el.alt_text.clone(),
+        shape_link: None,
+        orig_shape_link: el.shape_link.clone(),
+        picture_adjust: el.picture_adjust,
+        orig_picture_adjust: el.picture_adjust,
+        hidden: el.hidden,
+        orig_hidden: el.hidden,
+        name: el.name.clone(),
+        orig_name: el.name.clone(),
+        table_look: el.table_data.as_ref().map(|t| t.look.clone()),
+        orig_table_look: el.table_data.as_ref().map(|t| t.look.clone()),
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image: None,
+        new_chart: None,
+        file_chart: el
+            .chart_part_path
+            .as_ref()
+            .filter(|_| el.type_ == "chart")
+            .map(|part| super::chart::FileChart {
+                part: part.clone(),
+                ..Default::default()
+            }),
         para_src: Vec::new(),
+    };
+    super::equation::show_as_linear(&mut out);
+    out
+}
+
+/// A loaded picture's `a:srcRect` crop as fractions, `None` when it has none.
+fn picture_crop(el: &DumpElement) -> Option<[f64; 4]> {
+    if el.type_ != "picture" {
+        return None;
     }
+    let fit = el.image_fit?;
+    let crop = [fit[0], fit[1], fit[2], fit[3]];
+    crop.iter().any(|v| *v != 0.0).then_some(crop)
 }
 
 fn project_element(el: &EditableElement) -> Value {
@@ -953,14 +1340,15 @@ impl PptxHost {
                 el.id
             ));
         }
+        // An equation's text is its linear form: typing in it changes the equation (#1441).
+        if let Some(q) = el.equation.as_mut() {
+            q.linear = text.to_owned();
+            q.dirty = true;
+        }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
-        // A field's one code point in `text` is stored as its cached text.
-        el.text = Some(if segments.iter().any(|s| s.field.is_some()) {
-            shapes::stored_text_of(&segments)
-        } else {
-            text.to_owned()
-        });
+        // The summary spells list markers out and a line break as `\n`, as the loader does (#1382).
+        el.text = Some(shapes::summary_text_of(&segments, &el.level_bullet_info));
         el.text_segments = segments;
         // Typing that adds or removes a paragraph no longer lines up with the paste bookkeeping.
         let paragraphs = 1 + el
@@ -1013,9 +1401,11 @@ impl PptxHost {
             let style = el.text_style.get_or_insert_with(TextStyleSnap::default);
             if let Some(bold) = patch.bold {
                 style.bold = bold;
+                style.not_bold = !bold;
             }
             if let Some(italic) = patch.italic {
                 style.italic = italic;
+                style.not_italic = !italic;
             }
             if let Some(font_size) = patch.font_size {
                 style.font_size = Some(font_size);
@@ -1065,6 +1455,14 @@ impl PptxHost {
                     continue;
                 }
                 seg.highlight = (!highlight.is_empty()).then(|| highlight.to_owned());
+            }
+        }
+        if let Some(link) = patch.link {
+            for seg in &mut el.text_segments {
+                if seg.is_paragraph_break || seg.is_line_break || seg.is_list_marker {
+                    continue;
+                }
+                seg.link = Some(link.to_owned());
             }
         }
         if let Some(underline) = patch.underline {
@@ -1171,6 +1569,42 @@ impl PptxHost {
         self.add_table_grid(slide_index, id, (x, y, width, height), (2, 2))
     }
 
+    /// Remove the slide's first empty content placeholder and give back its box `(x, y, width, height)`: what is inserted
+    /// goes there, as in PowerPoint. `None` when the slide has none.
+    fn take_empty_content_box(
+        &mut self,
+        slide_index: u32,
+    ) -> Result<Option<(f64, f64, f64, f64)>, String> {
+        let slide = self.slide_mut(slide_index)?;
+        let at = slide.elements.iter().position(is_empty_content_placeholder);
+        Ok(at.map(|at| {
+            let ph = slide.elements.remove(at);
+            (ph.x, ph.y, ph.width, ph.height)
+        }))
+    }
+
+    /// Insert > Table: an empty `rows` × `cols` table where PowerPoint puts one. It takes the place of the slide's first
+    /// empty content placeholder; without one it is two thirds of the slide wide and centred, from the top of a box of
+    /// the same shape as PowerPoint's (three by two).
+    pub fn insert_table(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        (rows, cols): (usize, usize),
+    ) -> Result<(), String> {
+        let (sw, sh) = self.slide_px;
+        let height = super::table::DEFAULT_INSERTED_ROW_HEIGHT * rows as f64;
+        let bounds = match self.take_empty_content_box(slide_index)? {
+            Some((x, y, width, _)) => (x, y, width, height),
+            None => {
+                let width = sw * 2.0 / 3.0;
+                let top = ((sh - width * 2.0 / 3.0) / 2.0).max(0.0);
+                ((sw - width) / 2.0, top, width, height)
+            }
+        };
+        self.add_table_grid(slide_index, id, bounds, (rows, cols))
+    }
+
     /// Append an empty `rows` × `cols` table on the slide, in the box `(x, y, width, height)`.
     pub fn add_table_grid(
         &mut self,
@@ -1184,8 +1618,118 @@ impl PptxHost {
             let mut el = EditableElement::blank(id, "table");
             el.set_box(x, y, width, height, 0.0);
             el.table = Some(super::table::TableModel::blank_grid(rows, cols));
+            el.table_look = Some(super::table::TableLook::inserted());
             el.table_authored = true;
             slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Append a chart inserted this session (#1434) the way PowerPoint's Insert Chart places one: in the slide's first
+    /// empty content placeholder, else 8 in by 4.5 in (kept to 90% of the slide) and centred. Its part and embedded
+    /// workbook are written on save from `chart`.
+    pub fn add_chart(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        chart: super::chart::NewChart,
+    ) -> Result<(), String> {
+        chart.validate()?;
+        let (sw, sh) = self.slide_px;
+        let width = 768.0f64.min(sw * 0.9);
+        let height = 432.0f64.min(sh * 0.9);
+        if element_id_in_use(&self.slide_mut(slide_index)?.elements, id) {
+            return Err(format!(
+                "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+            ));
+        }
+        let (x, y, width, height) = self.take_empty_content_box(slide_index)?.unwrap_or((
+            (sw - width) / 2.0,
+            (sh - height) / 2.0,
+            width,
+            height,
+        ));
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let mut el = EditableElement::blank(id, "chart");
+            el.set_box(x, y, width, height, 0.0);
+            el.new_chart = Some(chart);
+            slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// The chart part `element_id` shows, with every change so far: written out for a chart inserted this session, the
+    /// file's part with the changes made for one that came with it.
+    pub fn chart_xml(&self, slide_index: u32, element_id: &str) -> Result<String, String> {
+        let slide = self.slide(slide_index)?;
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        if let Some(chart) = &el.new_chart {
+            return Ok(chart.chart_xml("rId1"));
+        }
+        let missing =
+            || format!("chart_not_editable: {element_id} is not a chart this editor can change");
+        let file = el.file_chart.as_ref().ok_or_else(missing)?;
+        let xml = self.chart_parts.get(&file.part).ok_or_else(missing)?;
+        // The formulas of data in another shape are settled on save, with the workbook.
+        file.apply(xml, None)
+    }
+
+    /// Chart Design (#1434, #1449): change the look or the data of a chart, whether it was inserted this session or came
+    /// with the file.
+    pub fn set_chart(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        change: &nitro_xml_opc::chart::ChartChange,
+        data: Option<nitro_xml_opc::chart::ChartData>,
+    ) -> Result<(), String> {
+        if let Some(d) = &data {
+            super::chart::check_data(&d.categories, &d.series)?;
+            let linked = self
+                .slide(slide_index)?
+                .elements
+                .iter()
+                .find(|e| e.id == element_id)
+                .and_then(|e| e.file_chart.as_ref())
+                .is_some_and(|f| self.chart_linked.contains(&f.part));
+            if linked {
+                return Err(
+                    "chart_data_linked: this chart's data is in another file; change it there"
+                        .into(),
+                );
+            }
+        }
+        let was = self.slide(slide_index)?.clone();
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if let Some(chart) = el.new_chart.as_mut() {
+                chart.restyle(change);
+                if let Some(d) = data {
+                    chart.categories = d.categories;
+                    chart.series = d.series;
+                }
+                chart.validate()?;
+            } else if let Some(file) = el.file_chart.as_mut() {
+                file.change = file.change.then(change);
+                if data.is_some() {
+                    file.data = data;
+                }
+            }
+        }
+        // A part that can't take the change says so now, not when the deck is saved.
+        if let Err(e) = self.chart_xml(slide_index, element_id) {
+            *self.slide_mut(slide_index)? = was;
+            return Err(e);
         }
         self.touch(slide_index)
     }
@@ -1220,8 +1764,377 @@ impl PptxHost {
             el.image = Some(super::picture::PictureData {
                 format: info.format,
                 bytes: bytes.to_vec(),
+                svg: None,
+                media: None,
             });
             slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Append an SVG picture (Insert > Icons, an SVG file): `svg` is the markup and `fallback` the PNG copy
+    /// PowerPoint keeps beside it (none saves the picture SVG-only). `size` is the box in pixels (one side may be
+    /// left out and follows the SVG's proportions); without it the SVG's own size, scaled down to fit the slide.
+    /// Centred on `centre` (the slide centre when `None`) and kept on the slide, with its aspect ratio locked.
+    pub fn add_svg_picture(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        svg: &str,
+        fallback: Option<&[u8]>,
+        centre: Option<(f64, f64)>,
+        size: (Option<f64>, Option<f64>),
+    ) -> Result<(), String> {
+        let (nw, nh) = super::picture::svg_size(svg).map_err(|e| e.to_string())?;
+        if let Some(png) = fallback {
+            let info = super::picture::sniff(png).map_err(|e| e.to_string())?;
+            if info.format != super::picture::ImageFormat::Png {
+                return Err("picture_fallback_invalid: an SVG's fallback is a PNG".to_owned());
+            }
+        }
+        let (w, h) = match size {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, w * nh / nw),
+            (None, Some(h)) => (h * nw / nh, h),
+            (None, None) => (nw, nh),
+        };
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            return Err("picture_size_invalid: width and height are more than 0".to_owned());
+        }
+        let (sw, sh) = self.slide_px;
+        let scale = (sw / w).min(sh / h).min(1.0);
+        let (w, h) = (w * scale, h * scale);
+        let (cx, cy) = centre.unwrap_or((sw / 2.0, sh / 2.0));
+        let x = (cx - w / 2.0).clamp(0.0, (sw - w).max(0.0));
+        let y = (cy - h / 2.0).clamp(0.0, (sh - h).max(0.0));
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+            let mut el = EditableElement::blank(id, "picture");
+            el.set_box(x, y, w, h, 0.0);
+            el.lock_aspect = Some(true);
+            el.image = Some(super::picture::PictureData {
+                format: super::picture::ImageFormat::Png,
+                bytes: fallback.map(<[u8]>::to_vec).unwrap_or_default(),
+                svg: Some(svg.to_owned()),
+                media: None,
+            });
+            slide.elements.push(el);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Insert > Video / Audio (#1434): a picture that plays `media`. `poster` (PNG or JPEG) is the still it shows, a
+    /// video's first frame as a rule; without one a plain poster is drawn (a dark 16:9 frame with a play mark, or a
+    /// speaker for a sound). A video takes the poster's size scaled down to fit the slide, a sound a small icon; both
+    /// are centred on `centre` (the slide centre when `None`). The file is saved as `ppt/media/mediaN.<ext>`, named by
+    /// `a:videoFile` / `a:audioFile` and `p14:media`, as PowerPoint saves it.
+    pub fn add_media(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        media: &[u8],
+        poster: Option<&[u8]>,
+        centre: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        use super::picture::{MediaKind, MediaRef, PictureData};
+        let info = super::picture::sniff_media(media).map_err(|e| e.to_string())?;
+        let poster = match poster {
+            Some(bytes) => {
+                let p = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+                Some((p, bytes))
+            }
+            None => None,
+        };
+        let (natural, svg) = match (info.kind, &poster) {
+            (MediaKind::Audio, _) => ((48, 48), None),
+            (MediaKind::Video, Some((p, _))) => ((p.width, p.height), None),
+            (MediaKind::Video, None) => ((640, 360), Some(VIDEO_POSTER_SVG)),
+        };
+        let svg = match (info.kind, &poster) {
+            (MediaKind::Audio, None) => Some(AUDIO_POSTER_SVG),
+            _ => svg,
+        };
+        let (x, y, width, height) =
+            super::picture::placement(natural, self.slide_px, centre).map_err(|e| e.to_string())?;
+        let key = format!("media{}", self.media_store.len() + 1);
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+            let mut el = EditableElement::blank(id, "picture");
+            el.set_box(x, y, width, height, 0.0);
+            el.lock_aspect = Some(true);
+            el.image = Some(PictureData {
+                format: poster
+                    .map(|(p, _)| p.format)
+                    .unwrap_or(super::picture::ImageFormat::Png),
+                bytes: poster.map(|(_, b)| b.to_vec()).unwrap_or_default(),
+                svg: svg.map(str::to_owned),
+                media: Some(MediaRef {
+                    kind: info.kind,
+                    key: key.clone(),
+                    ext: info.ext.to_owned(),
+                    content_type: info.content_type.to_owned(),
+                }),
+            });
+            slide.elements.push(el);
+        }
+        self.media_store
+            .insert(key, std::sync::Arc::new(media.to_vec()));
+        self.touch(slide_index)
+    }
+
+    /// Picture Format > Adjust: replace the picture's Corrections, Color and Transparency.
+    pub fn set_picture_adjust(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        adjust: crate::picture_adjust::PictureAdjust,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("element {element_id} is not a picture"));
+            }
+            el.picture_adjust =
+                (adjust != crate::picture_adjust::PictureAdjust::default()).then_some(adjust);
+        }
+        self.touch(slide_index)
+    }
+
+    /// Crop a picture (#1424): `crop` is left, top, right and bottom as fractions of the whole image. The box follows
+    /// the visible part, as PowerPoint's crop handles do: the image keeps its scale and place on the slide, so cropping
+    /// the left 25% moves the box's left edge in by a quarter of the image's width. With `keep_box` the box stays and the
+    /// image moves behind it, as when the image is dragged while cropping.
+    pub fn set_picture_crop(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        crop: [f64; 4],
+        keep_box: bool,
+    ) -> Result<(), String> {
+        let [l, t, r, b] = crop;
+        if crop.iter().any(|v| !v.is_finite() || *v < 0.0) || l + r > 0.99 || t + b > 0.99 {
+            return Err(
+                "crop: each side is 0% or more and at least 1% of the image stays visible each way"
+                    .to_owned(),
+            );
+        }
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("crop: {element_id} is not a picture"));
+            }
+            let [ol, ot, or, ob] = el.crop.unwrap_or_default();
+            let full_w = el.width / (1.0 - ol - or);
+            let full_h = el.height / (1.0 - ot - ob);
+            let rotation = el.rotation;
+            if !keep_box {
+                // The box turns about its own centre, which moves with the visible part, along the picture's own axes.
+                let side = |flip: bool| if flip { -1.0 } else { 1.0 };
+                let dx = ((l - r) - (ol - or)) / 2.0 * full_w * side(el.flip_horizontal);
+                let dy = ((t - b) - (ot - ob)) / 2.0 * full_h * side(el.flip_vertical);
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let (w, h) = (full_w * (1.0 - l - r), full_h * (1.0 - t - b));
+                let cx = el.x + el.width / 2.0 + dx * cos - dy * sin;
+                let cy = el.y + el.height / 2.0 + dx * sin + dy * cos;
+                el.set_box(cx - w / 2.0, cy - h / 2.0, w, h, rotation);
+            }
+            el.crop = crop.iter().any(|v| *v != 0.0).then_some(crop);
+        }
+        self.touch(slide_index)
+    }
+
+    /// The whole image's box of a picture (its crop undone), `(x, y, width, height)` in slide pixels.
+    pub fn picture_frame(
+        &self,
+        slide_index: u32,
+        element_id: &str,
+    ) -> Result<(f64, f64, f64, f64), String> {
+        let el = self
+            .slide(slide_index)?
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        let [l, t, r, b] = el.crop.unwrap_or_default();
+        let w = el.width / (1.0 - l - r);
+        let h = el.height / (1.0 - t - b);
+        Ok((el.x - l * w, el.y - t * h, w, h))
+    }
+
+    /// Change Picture (#1424): the picture shows `bytes` instead, fitted inside its current box at the new image's
+    /// proportions and centred there. The crop, which was for the old image, is cleared; position, outline, effects and
+    /// Alt Text stay.
+    pub fn change_picture(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == element_id)
+                .ok_or_else(|| format!("element {element_id} missing"))?;
+            if el.type_ != "picture" {
+                return Err(format!("change picture: {element_id} is not a picture"));
+            }
+            let (nw, nh) = (f64::from(info.width.max(1)), f64::from(info.height.max(1)));
+            let scale = (el.width / nw).min(el.height / nh);
+            let (w, h) = (nw * scale, nh * scale);
+            let (x, y) = (el.x + (el.width - w) / 2.0, el.y + (el.height - h) / 2.0);
+            let rotation = el.rotation;
+            el.set_box(x, y, w, h, rotation);
+            el.crop = None;
+            el.image = Some(super::picture::PictureData {
+                format: info.format,
+                bytes: bytes.to_vec(),
+                svg: None,
+                media: None,
+            });
+        }
+        self.touch(slide_index)
+    }
+
+    /// Shape Fill > Picture (#1285): fill each of `ids` (shapes and text boxes) with the image `bytes`, stretched to the
+    /// shape as PowerPoint does. A gradient the shape had goes.
+    pub fn set_picture_fill(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        {
+            let slide = self.slide_mut(slide_index)?;
+            for id in ids {
+                let el = slide
+                    .elements
+                    .iter_mut()
+                    .find(|e| e.id == *id)
+                    .ok_or_else(|| format!("element {id} missing"))?;
+                if !matches!(el.type_.as_str(), "shape" | "text") {
+                    return Err(format!("picture fill: {id} cannot take a fill"));
+                }
+                el.fill_mode = Some("picture".to_owned());
+                el.fill_gradient = None;
+                el.image = Some(super::picture::PictureData {
+                    format: info.format,
+                    bytes: bytes.to_vec(),
+                    svg: None,
+                    media: None,
+                });
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Alt Text (#1424) on each of `ids`: `p:cNvPr/@descr`, the text a screen reader reads. Empty text removes it.
+    pub fn set_alt_text(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        text: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.alt_text = Some(text.to_owned());
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Insert > Link with shapes selected (#558): each shape links to `url` as a whole (`p:cNvPr/a:hlinkClick`).
+    /// `""` is Remove Link: it takes off the shape's link and the links on its text.
+    pub fn set_shape_link(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        url: &str,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.shape_link = Some(url.to_owned());
+                if url.is_empty() {
+                    for seg in &mut el.text_segments {
+                        if !(seg.is_paragraph_break || seg.is_line_break || seg.is_list_marker) {
+                            seg.link = Some(String::new());
+                        }
+                    }
+                }
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Selection Pane Hide / Show (and Hide All / Show All): `p:cNvPr/@hidden` on each of `ids`.
+    pub fn set_shapes_hidden(
+        &mut self,
+        slide_index: u32,
+        ids: &[String],
+        hidden: bool,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            if let Some(missing) = ids
+                .iter()
+                .find(|id| !slide.elements.iter().any(|e| e.id == **id))
+            {
+                return Err(format!("element {missing} missing"));
+            }
+            for el in slide.elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                el.hidden = hidden;
+            }
+        }
+        self.touch(slide_index)
+    }
+
+    /// Selection Pane rename: `p:cNvPr/@name`.
+    pub fn rename_shape(&mut self, slide_index: u32, id: &str, name: &str) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == id)
+                .ok_or_else(|| format!("element {id} missing"))?;
+            el.name = Some(name.to_owned());
         }
         self.touch(slide_index)
     }
@@ -1446,6 +2359,82 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// WordArt Styles (#1434): set the text outline (`Some("none")` or `Some("<emu>:<colour>")`) and the text shadow (a
+    /// shadow preset or `none`) of a shape's text; `None` leaves each as it is.
+    pub fn set_text_effects(
+        &mut self,
+        slide_index: u32,
+        element_id: &str,
+        outline: Option<String>,
+        shadow: Option<String>,
+    ) -> Result<(), String> {
+        if let Some(name) = shadow.as_deref() {
+            if name != "none" && super::effects::shadow_preset(name).is_none() {
+                return Err(format!("text shadow: unknown preset {name}"));
+            }
+        }
+        let slide = self.slide_mut(slide_index)?;
+        let el = slide
+            .elements
+            .iter_mut()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        if !matches!(el.type_.as_str(), "shape" | "text") {
+            return Err(format!("text effects: {element_id} has no text"));
+        }
+        if outline.is_some() {
+            el.text_outline = outline;
+        }
+        if shadow.is_some() {
+            el.text_shadow = shadow;
+        }
+        self.touch(slide_index)
+    }
+
+    /// Shape Effects > Shadow and Shape Fill > Transparency (#1285) on one shape: `shadow` a preset name or `none`,
+    /// `transparency` a percent (0 to 100). A field left `None` keeps what the shape has.
+    pub fn set_shape_effects(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        shadow: Option<&str>,
+        transparency: Option<u8>,
+        gradient: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(name) = gradient {
+            if name != "none" && super::effects::gradient_preset(name).is_none() {
+                return Err(format!("gradient_unknown: no gradient called {name}"));
+            }
+        }
+        if let Some(name) = shadow {
+            if name != "none" && super::effects::shadow_preset(name).is_none() {
+                return Err(format!("shadow_unknown: no shadow called {name}"));
+            }
+        }
+        if transparency.is_some_and(|t| t > 100) {
+            return Err("transparency_out_of_range: transparency is 0 to 100 percent".to_owned());
+        }
+        let slide = self.slide_mut(slide_index)?;
+        let idx = Self::resolve_index(slide, element_id, element_index)?;
+        let el = &mut slide.elements[idx];
+        if let Some(name) = shadow {
+            el.shadow = Some(name.to_owned());
+        }
+        if let Some(t) = transparency {
+            el.fill_transparency = Some(t);
+        }
+        if let Some(name) = gradient {
+            el.fill_gradient = Some(name.to_owned());
+            // A gradient replaces a picture fill; it is made from the style's colour then.
+            if el.fill_mode.as_deref() == Some("picture") {
+                el.fill_mode = None;
+                el.image = None;
+            }
+        }
+        self.touch(slide_index)
+    }
+
     /// Edit a line's arrowheads. `head` is the start of the line, `tail` its end; a field of either left `None` keeps
     /// what the line has. Refused for a shape that is not a line or connector, as PowerPoint disables Arrows there.
     pub fn set_line_ends(
@@ -1511,6 +2500,24 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Format Background (#1429): set the slide's own background (`None` leaves it) and whether the master's and
+    /// layout's background graphics show (`None` leaves that). Marks the slide part for a rewrite.
+    pub fn set_slide_background(
+        &mut self,
+        slide_index: u32,
+        background: Option<SlideBackground>,
+        hide_master_shapes: Option<bool>,
+    ) -> Result<(), String> {
+        let slide = self.slide_mut(slide_index)?;
+        if background.is_some() {
+            slide.background = background;
+        }
+        if hide_master_shapes.is_some() {
+            slide.hide_master_shapes = hide_master_shapes;
+        }
+        self.touch(slide_index)
+    }
+
     /// Insert a slide at `at` (append when `at` is `None`). Returns the new index.
     /// Like PowerPoint's New Slide, the slide uses the deck's Title and
     /// Content layout with its title/body placeholders materialized as empty
@@ -1552,6 +2559,15 @@ impl PptxHost {
                 source_slide_id: None,
                 layout_target,
                 hidden: false,
+                background: None,
+                hide_master_shapes: None,
+                transition: None,
+                transition_dirty: false,
+                animations: Vec::new(),
+                animations_dirty: false,
+                section: None,
+                comments: Vec::new(),
+                comments_dirty: false,
             },
         );
         self.structure_dirty = true;
@@ -1566,6 +2582,10 @@ impl PptxHost {
         let index = index as usize;
         if index >= self.slides.len() {
             return Err(format!("slide index {index} out of range"));
+        }
+        // Sections (#1433): the slides after it keep their section.
+        if !self.sections.is_empty() {
+            self.pin_sections();
         }
         self.slides.remove(index);
         self.structure_dirty = true;
@@ -1603,6 +2623,54 @@ impl PptxHost {
         Ok(insert_at as u32)
     }
 
+    /// A copy of the slide at `index` for the slide clipboard (#1422): its elements as they are now, and the package
+    /// part its XML and relationships come from, so a paste writes it like a duplicate even after the source is cut.
+    pub fn clip_slide(&self, index: u32) -> Result<EditableSlide, String> {
+        let slide = self.slide(index)?;
+        let mut copy = slide.clone();
+        copy.source_slide_id = slide.origin_part().map(str::to_owned);
+        Ok(copy)
+    }
+
+    /// Insert copies of `clip` (from [`Self::clip_slide`]) so the first lands at index `at` (at most the slide count),
+    /// in clip order. Each copy gets a fresh slide id and element ids; returns the new slides' indexes.
+    pub fn paste_slides(&mut self, clip: &[EditableSlide], at: u32) -> Result<Vec<u32>, String> {
+        if clip.is_empty() {
+            return Err("the slide clipboard is empty".into());
+        }
+        let at = at as usize;
+        if at > self.slides.len() {
+            return Err(format!(
+                "cannot paste at slide {at} of {}",
+                self.slides.len()
+            ));
+        }
+        let mut n = self.slides.len();
+        let mut placed = Vec::with_capacity(clip.len());
+        for (i, source) in clip.iter().enumerate() {
+            let id = loop {
+                let id = format!("paste-slide-{n}");
+                n += 1;
+                if self.slides.iter().all(|s| s.id != id && s.path != id) {
+                    break id;
+                }
+            };
+            let mut copy = source.clone();
+            // Sections (#1433): a pasted slide joins the section it lands in.
+            copy.section = None;
+            copy.id = id.clone();
+            copy.path = id.clone();
+            let prefix = format!("{id}-");
+            for el in &mut copy.elements {
+                reassign_element_id(el, &prefix);
+            }
+            self.slides.insert(at + i, copy);
+            placed.push((at + i) as u32);
+        }
+        self.structure_dirty = true;
+        Ok(placed)
+    }
+
     /// Move the slide at `from` to index `to`. `from == to` is a no-op.
     pub fn reorder_slide(&mut self, from: u32, to: u32) -> Result<(), String> {
         let len = self.slides.len();
@@ -1614,7 +2682,12 @@ impl PptxHost {
         if from == to {
             return Ok(());
         }
-        let slide = self.slides.remove(from);
+        if !self.sections.is_empty() {
+            self.pin_sections();
+        }
+        let mut slide = self.slides.remove(from);
+        // Sections (#1433): the moved slide joins the section it lands in.
+        slide.section = None;
         self.slides.insert(to, slide);
         self.structure_dirty = true;
         Ok(())
@@ -1641,12 +2714,19 @@ impl PptxHost {
                 slides.len()
             ));
         }
+        // Sections (#1433): the slides left in place keep theirs; a moved slide joins the section it lands in.
+        if !self.sections.is_empty() {
+            self.pin_sections();
+        }
         let mut taken: Vec<_> = slides
             .iter()
             .rev()
             .map(|&i| self.slides.remove(i as usize))
             .collect();
         taken.reverse();
+        for s in &mut taken {
+            s.section = None;
+        }
         self.slides.splice(to..to, taken);
         self.structure_dirty = true;
         Ok(())
@@ -1667,6 +2747,12 @@ fn reassign_element_id(el: &mut EditableElement, prefix: &str) {
         reassign_element_id(child, prefix);
     }
 }
+
+/// The still an inserted video shows when no poster came with it: a dark 16:9 frame with a play mark.
+const VIDEO_POSTER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360"><rect width="640" height="360" fill="#1f1f1f"/><circle cx="320" cy="180" r="56" fill="#ffffff" fill-opacity="0.85"/><path d="M302 148v64l54-32z" fill="#1f1f1f"/></svg>"##;
+
+/// The icon an inserted sound shows when no poster came with it: a speaker.
+const AUDIO_POSTER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48"><path d="M8 18h8l11-9v30l-11-9H8z" fill="#3a3a3a"/><path d="M32 17a9 9 0 0 1 0 14M36 12a15 15 0 0 1 0 24" fill="none" stroke="#3a3a3a" stroke-width="3" stroke-linecap="round"/></svg>"##;
 
 impl EditHost for PptxHost {
     fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
@@ -1696,9 +2782,19 @@ impl EditHost for PptxHost {
         })?;
         let catalog = std::mem::take(&mut self.catalog);
         let slide_px = self.slide_px;
+        let opened_emu = self.opened_emu;
+        let page = self.page;
+        let media_store = std::mem::take(&mut self.media_store);
+        let chart_parts = std::mem::take(&mut self.chart_parts);
+        let chart_linked = std::mem::take(&mut self.chart_linked);
         *self = restored;
+        self.media_store = media_store;
+        self.chart_parts = chart_parts;
+        self.chart_linked = chart_linked;
         self.catalog = catalog;
         self.slide_px = slide_px;
+        self.opened_emu = opened_emu;
+        self.follow_restored_page(page);
         Ok(())
     }
 

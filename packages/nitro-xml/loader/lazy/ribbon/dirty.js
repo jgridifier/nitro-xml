@@ -78,12 +78,14 @@ export function trackDirty(el, onChange, onEdit, onError) {
     const current = generation;
     asking = true;
     const now = await position(el, fail).finally(() => (asking = false));
-    if (current !== generation || !live || forced || now == null || base == null) return;
+    // A forced (repaired, or baseline-less) document stays unsaved whatever the position says, but its edits are still
+    // reported: `onEdit` is how a mouse drag reaches the frame's Undo button.
+    if (current !== generation || !live || now == null || (base == null && !forced)) return;
     // The read failed (already reported): whether the document changed is unknown, so it reads as changed.
     if (now === FAILED) return set(true);
     const edited = seen != null && now !== seen;
     seen = now;
-    set(now !== base);
+    if (!forced) set(now !== base);
     if (onEdit) onEdit(edited);
   }
   const touch = () => {

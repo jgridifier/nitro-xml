@@ -37,3 +37,7 @@ path = "examples/pptx_view_ir_dump.rs"
 [[example]]
 name = "pptx_save"
 path = "examples/pptx_save.rs"
+
+[[example]]
+name = "pptx_product_test"
+path = "examples/pptx_product_test.rs"

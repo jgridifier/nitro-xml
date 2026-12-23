@@ -9,8 +9,9 @@ the ones `getSelection()` reports.
 
 | Call | Elements | Returns |
 |---|---|---|
-| `getContent(opts?)` | all three | docx: `title`, `outline[]`, `blocks[]` (paragraph, table, image); pptx: `slides[]` with `title`, `shapes[]` (every top-level shape in z-order, pictures included, each with `frame`), `notes`; xlsx: `sheets[]` with `usedRange` |
-| `getRange(address, opts?)` | `<nitro-xlsx>` | `values`, and with `{ formulas: true, formats: true }` the formulas and number-format codes |
+| `getContent(opts?)` | all three | docx: `title`, `outline[]`, `blocks[]` (paragraph, table, image); pptx: `slides[]` with `title`, `shapes[]` (every top-level shape in z-order, pictures included, each with `frame`), `notes`; xlsx: `sheets[]` with `usedRange` and, once the workbook can be edited, `charts[]` (`id`, type, title, source range) and `pivotTables[]`. With `{ formatting: true }`, docx paragraphs add `align` and `runs[]` (text with its own bold, italic, size, colour) and pptx shapes add `fill`, `line` and `paragraphs[]` of runs as painted (sizes in points) |
+| `getEditList()` | `<nitro-docx>` | `edits[]`: what changed since open, each naming its paragraph by stable `paraId` (`insert`, `setText`, `format`, `move`, `delete`); see [co-editing](co-editing.md#word-paragraph-ids-that-survive-a-save) |
+| `getRange(address, opts?)` | `<nitro-xlsx>` | `values`, and with `{ formulas: true, formats: true }` the formulas and number-format codes; with `{ styles: true }` a `styles` grid of indexes into `styleTable` (entry 0 is the workbook default), each entry in the shape `applyStyle` takes as `patch` |
 
 `getContent({ offset, limit })` pages docx blocks and pptx slides (`truncated`, `nextOffset`).
 `getRange` reads at most 50,000 cells per call (`truncated`, `nextRange`) and loads only the
@@ -80,7 +81,7 @@ Each snippet is a complete page; serve it next to the `nitro-xml` package.
   const el = document.getElementById("book");
   await el.loadUrl("./sales.xlsx");
   const { sheets } = await el.getContent();
-  console.log(sheets); // [{ name, index, hidden, usedRange }]
+  console.log(sheets); // [{ name, index, hidden, usedRange, charts, pivotTables }]
   // Page through a big range; each call reads at most 50,000 cells.
   let address = `${sheets[0].name}!${sheets[0].usedRange}`;
   while (address) {

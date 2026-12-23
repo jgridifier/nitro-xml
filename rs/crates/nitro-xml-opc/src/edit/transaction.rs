@@ -63,6 +63,9 @@ pub trait EditHost: Any {
     fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError>;
     fn as_any(&mut self) -> &mut dyn Any;
     fn as_any_ref(&self) -> &dyn Any;
+    /// Restore the host's own invariants after an edit ran and before its undo step is captured
+    /// (Word: every paragraph keeps a unique stable id). Default: nothing to do.
+    fn settle(&mut self) {}
 }
 
 /// Host with no model — structural replay and unit tests only.
@@ -180,6 +183,7 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
                     return Ok((value, change));
                 }
                 let step = self.open.take().expect("open step");
+                self.host.settle();
                 let after = match self.host.capture(&step.scopes) {
                     Ok(after) => after,
                     Err(capture_err) => {
@@ -200,6 +204,31 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
                 let mut change = ChangeSet::new(step.kind, step.label.clone());
                 change.sheet = step.sheet;
                 change.ranges = step.ranges.clone();
+                for scope in &step.scopes {
+                    match scope {
+                        EditScope::Parts { parts, .. } => {
+                            for part in parts {
+                                if !change.parts.contains(part) {
+                                    change.parts.push(part.clone());
+                                }
+                            }
+                        }
+                        EditScope::Shift {
+                            sheet,
+                            axis,
+                            at,
+                            count,
+                        } => {
+                            change.shift = Some(crate::edit::change_set::ShiftChange {
+                                sheet: *sheet,
+                                axis: axis.clone(),
+                                at: *at,
+                                count: *count,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
                 if step.structural {
                     change = change.structural();
                 }

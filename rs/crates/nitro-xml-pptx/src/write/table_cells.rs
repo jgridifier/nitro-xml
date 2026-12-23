@@ -199,7 +199,104 @@ fn unformatted_cell(cell: &TableCellModel, source: &[Element]) -> Element {
     if let Some(anchor) = cell.anchor {
         set_anchor(&mut tc, anchor);
     }
+    set_borders_and_fill(&mut tc, cell);
     tc
+}
+
+/// `a:tcPr` children in schema order: the four edges, the diagonals, `cell3D`, the fill, then `headers` and `extLst`.
+const TCPR_ORDER: &[&str] = &[
+    "lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr", "cell3D", "FILL", "headers", "extLst",
+];
+const FILLS: &[&str] = &[
+    "noFill",
+    "solidFill",
+    "gradFill",
+    "blipFill",
+    "pattFill",
+    "grpFill",
+];
+
+fn tcpr_rank(el: &Element) -> usize {
+    let key = if FILLS.contains(&el.local.as_str()) {
+        "FILL"
+    } else {
+        el.local.as_str()
+    };
+    TCPR_ORDER
+        .iter()
+        .position(|k| *k == key)
+        .unwrap_or(TCPR_ORDER.len())
+}
+
+/// Put `child` into `a:tcPr` in schema order, replacing any with the same name (or any fill, for a fill).
+fn put_tcpr(pr: &mut Element, child: Element) {
+    let fill = FILLS.contains(&child.local.as_str());
+    pr.children.retain(|n| match n {
+        Node::Element(c) if c.ns.as_deref() == Some(ns::A) => {
+            !(c.local == child.local || (fill && FILLS.contains(&c.local.as_str())))
+        }
+        _ => true,
+    });
+    let rank = tcpr_rank(&child);
+    let at = pr
+        .children
+        .iter()
+        .position(|n| matches!(n, Node::Element(c) if tcpr_rank(c) > rank))
+        .unwrap_or(pr.children.len());
+    pr.children.insert(at, Node::Element(child));
+}
+
+/// A plain hex colour as `a:srgbClr`, a theme colour as `a:schemeClr` (see `edit::color`).
+fn solid(color: &str) -> Element {
+    super::slide_xml::solid_fill_of(color)
+}
+
+/// Table Design's Shading and Borders and Table Layout's Cell Margins (#1427): what an edit set on the cell, written
+/// into its `a:tcPr`.
+fn set_borders_and_fill(tc: &mut Element, cell: &TableCellModel) {
+    if cell.fill.is_none() && cell.edges.iter().all(Option::is_none) && cell.margins.is_none() {
+        return;
+    }
+    if child_ref(tc, "tcPr", ns::A).is_none() {
+        let at = tc
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(c) if is_a(c, "extLst")))
+            .unwrap_or(tc.children.len());
+        tc.children.insert(at, Node::Element(elem(ns::A, "tcPr")));
+    }
+    let Some(pr) = child_mut(tc, "tcPr", ns::A) else {
+        return;
+    };
+    if let Some(margins) = cell.margins {
+        for (emu, name) in margins.iter().zip(["marL", "marR", "marT", "marB"]) {
+            set_attr(pr, name, &emu.max(&0).to_string());
+        }
+    }
+    for (edge, name) in cell.edges.iter().zip(["lnL", "lnR", "lnT", "lnB"]) {
+        let Some(edge) = edge else { continue };
+        let mut ln = elem(ns::A, name);
+        set_attr(&mut ln, "w", &edge.width.max(0).to_string());
+        set_attr(&mut ln, "cap", "flat");
+        set_attr(&mut ln, "cmpd", "sng");
+        set_attr(&mut ln, "algn", "ctr");
+        match edge.color.as_deref() {
+            Some(color) => {
+                ln.children.push(Node::Element(solid(color)));
+                let mut dash = elem(ns::A, "prstDash");
+                set_attr(&mut dash, "val", "solid");
+                ln.children.push(Node::Element(dash));
+                ln.children.push(Node::Element(elem(ns::A, "round")));
+            }
+            None => ln.children.push(Node::Element(elem(ns::A, "noFill"))),
+        }
+        put_tcpr(pr, ln);
+    }
+    match &cell.fill {
+        Some(crate::edit::table::CellFill::Solid { color }) => put_tcpr(pr, solid(color)),
+        Some(crate::edit::table::CellFill::None) => put_tcpr(pr, elem(ns::A, "noFill")),
+        None => {}
+    }
 }
 
 /// Set `a:tcPr@anchor`, adding an empty `a:tcPr` after the text body when the cell has none. The rest of the cell's
@@ -260,6 +357,7 @@ fn new_cell(cell: &TableCellModel) -> Element {
     if let Some(anchor) = cell.anchor {
         set_anchor(&mut tc, anchor);
     }
+    set_borders_and_fill(&mut tc, cell);
     tc
 }
 

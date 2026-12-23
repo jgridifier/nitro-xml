@@ -53,6 +53,10 @@ defineNitroPptx();
 - WASM bytes load only when `initCore` / `WorkerDocument.open` run — not at
   module evaluate time.
 - Advanced: `"nitro-xml/wasm"` is the raw wasm-bindgen glue; `"nitro-xml/nitro_xml_wasm_bg.wasm"` is the binary URL for bundlers.
+- Using only the `<nitro-*>` elements? Skip `initCore()` and call `preload()` at app start instead: the elements
+  open in a worker, so a main-thread engine is extra work. The full setup for documents that open instantly
+  (preload, events to wait for, server headers, prefetching), with a checklist for coding agents:
+  [docs/fast-loading.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/fast-loading.md).
 
 ### Use without a framework
 
@@ -64,8 +68,8 @@ with `<script type="importmap">` and no build step (see
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.5.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.5.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -152,7 +156,7 @@ chrome updates for host UIs and may grow). Failures reject; a failed command is 
 |--------|-------------------------|
 | xlsx | `setCellInput`, `setCellValue`, `applyStyle`, `applyCellStyle`, `addSheet`, `renameSheet`, `deleteSheet`, `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` |
 | docx | `setParagraphText`, `setRunFormatting`, `setParagraphAlign`, `setTableCellText`, `insertTableRow`, `deleteTableRow`, `insertTableColumn`, `deleteTableColumn`, `acceptRevision`, `rejectRevision`, `acceptAllRevisions`, `rejectAllRevisions`, `addComment`, `replyToComment`, `resolveComment`, `deleteComment` |
-| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `setNotesText`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
+| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `setNotesText`, `addShape`, `addEquation`, `setEquation`, `addSmartArt`, `setSmartArt`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
 
 Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some differ from the corpus ops
 (for example `insert.move-slide-to`). Required and optional arguments per command are in
@@ -160,6 +164,22 @@ Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some diff
 `*EditCommand` types. An unknown `command` rejects with
 `unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
 `applyEdit: spec is not valid JSON: ...`.
+
+### Agents: `nitro-xml/agent`
+
+`createAgentKit(el)` turns these commands into MCP-style tools for an LLM, resolves addresses such as
+`Data!C2` or a paragraph's `blockId` to indexes, and previews a plan on a scratch copy (`kit.preview(calls)`
+returns the changed cells, blocks or shapes) before `kit.apply(calls)` touches the live document. It also
+works on a wasm `Handle` in Node. See [docs/agent-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/agent-api.md).
+
+```js
+import { createAgentKit } from "nitro-xml/agent";
+const kit = createAgentKit(viewer);
+const preview = await kit.preview([{ name: "set_cell_input", arguments: { cell: "Data!C10", text: "=SUM(C2:C9)" } }]);
+```
+
+To let Claude or another MCP client edit files in a folder directly, run the bundled MCP server:
+`npx -p nitro-xml nitro-xml-mcp ./reports` (setup for Claude Desktop and Claude Code is in the same doc).
 
 ## Styling
 
@@ -195,8 +215,11 @@ import "nitro-xml/xlsx-grid.css"; // document stylesheet; does not pierce the sh
 
 ### Theming
 
-Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
-token object. That sets `data-theme` and the `--nx-*` variables on the element
+Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`,
+`"auto"` (follows the OS light or dark setting), or a token object. For your own
+brand, `createTheme({ accent: "#0b6e4f" })` from `nitro-xml/theme` builds a full
+theme with readable contrast; try it in the
+[theme studio](https://jgridifier.github.io/nitro-xml/demo/theme-studio.html). That sets `data-theme` and the `--nx-*` variables on the element
 (lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
 **chrome only** — the painted document stays document-faithful.
 
@@ -236,6 +259,16 @@ paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
 - Shell chrome (when it is rendered): `toolbar`, `zoom`, `find`, `find-status`,
   `tabs`, `diagnostics`
 - Excel formula bar: `formula-bar`, `name-box`, `formula-input`
+- Excel ribbon: `ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`
+- Dialogs and menus: `dialog` (every modal dialog), `find-replace` (also a
+  `dialog`), `context-menu`, `popup` and `filter-menu` (the AutoFilter drop-down)
+- Notices: `limit-notice`, `repair-notice`, `repair-details`
+
+```css
+nitro-xlsx::part(ribbon) { border-bottom: 2px solid var(--nx-accent); }
+nitro-xlsx::part(dialog) { border-radius: 12px; }
+nitro-docx::part(context-menu) { font-size: 14px; }
+```
 
 ## Host API
 
@@ -307,6 +340,19 @@ selection, navigation or `reload()`. The payload carries no cell values or text.
 Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst began with a keyboard
 undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
 order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
+
+### Shared storage: `versionTag`, `saveVersion`, `mergeRemote`, `nitro-conflict` (#698)
+
+For a file in OneDrive, SharePoint or any store with version tags. Open with
+`loadBuffer(bytes, name, { versionTag })` (`loadUrl` reads the `ETag` header itself). Save with
+`el.saveVersion(put)`, where `put(bytes, { versionTag })` is your own storage call with `If-Match`.
+A refused save fires `nitro-conflict` and rejects with `save_conflict`; fetch the newer copy and call
+`el.mergeRemote(theirs, { versionTag })` (Excel only), then save again. The copy in storage wins a
+cell both sides changed unless `el.conflictPrefer = "mine"`. Sign-in, retries and locks stay in your
+app. Word paragraphs carry a stable `paraId` in `getContent()` that survives saves and other
+people's edits; `applyEdit` takes it in place of `blockIndex`, and `el.getEditList()` lists what
+changed since open (inserts, text, formatting, moves, deletes) by those ids. The full loop is in
+[`docs/co-editing.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/co-editing.md).
 
 ### Position, reload, and live readonly
 
@@ -390,7 +436,11 @@ editor.setAttribute('readonly', 'true');
   and `await el.endSlideShow()`. The show is the editor's own slide paint scaled to the viewport, full-screen via the
   Fullscreen API with a full-viewport overlay fallback when the browser refuses (`data-slideshow="fullscreen" | "overlay"`).
 - Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number then Enter; Esc exits on the slide shown.
-- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError? }>` bubbles and is composed.
+- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError?; setup? }>` bubbles and is composed.
+- The show follows the deck's Set Up Slide Show (#1443; Slide Show > Set Up, or `slideshow.setup` with `kind`, `loop`,
+  `timings`, `animations`, `from`/`to` or `all`): a loop starts again after the last slide, a kiosk loops and takes
+  only Esc and links, "browsed by an individual" stays in the window, timings off ignores saved "After" times,
+  animations off shows every slide finished, and a slide range bounds the show (From Beginning starts at its first slide).
 
 ### Font supply without Google Fonts (`fonts`, `fontSource`) — #566
 
@@ -639,20 +689,90 @@ sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed col
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
 
-### Excel PivotTables (read-only)
+### Excel scrollbars
 
-A PivotTable is shown the way Excel shows it: its stored cells painted in the pivot's built-in style
-(`PivotStyleLight1` to `PivotStyleDark28`: header band, subheadings, subtotals, grand totals, stripes),
-compact-form row labels indented by level, drawn field buttons on the header cells and expand/collapse
-boxes beside row items. The status bar names the PivotTable while the active cell is inside it. The
-pivot cannot be changed yet: typing, Delete, paste or Cut over it is refused with Excel's message
-("We can't change this part of the PivotTable.", a `nitro-error` with code `pivot_cell_read_only`), and
-the pivot parts are kept byte for byte on save. Because the pivot parts do not move with the cells,
-anything that would move or cut through a PivotTable is refused too with "We can't make this change
-for the selected cells because it will affect a PivotTable." (code `pivot_would_move`): inserting or
-deleting rows, columns or cells at or above the pivot's last row or column (inserting above or left of
-a pivot is refused as well, although Excel allows it), sort, filter, merge and fill over it. Formatting
-pivot cells is allowed. Refresh, filtering and drag-to-rearrange are not supported.
+Editable sheets have scrollbars like Excel's: drag the thumb (a tip names the row or column), hold an arrow, or press the
+track to go a screen. `scrollbars="hide"` removes them, for example on a small embed, and `scrollbars="show"` adds them to
+a read-only viewer; both can change at any time. They use the `--nx-bg-subtle`, `--nx-border-strong` and `--nx-ink-muted`
+theme colours. Ctrl+wheel and a trackpad pinch zoom the sheet in steps of 15%.
+
+### Right-click menus
+
+Right-click (or Shift+F10 / the Menu key) opens Nitro's own Office-style menu: cells, row and
+column headings, charts and sheet tabs in Excel; shapes, text and the slide thumbnails in PowerPoint;
+spelling suggestions and host `registerContextItem` rows in Word. A host that wants the browser's
+own menu instead sets `contextmenu="browser"` on the element (React and the other wrappers:
+`contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
+are left to the browser. Removing the attribute brings them back; it is read at each right-click.
+
+### Excel comments and notes
+
+Review > New Comment (Ctrl+Shift+F2) opens the Comments pane beside the grid with a draft for the active cell:
+a comment holds a conversation, with replies, an author and a time per message, and Resolve. They are Excel's
+own threaded comments, so people who open the file in Excel can answer them. Notes (Shift+F2) are the older
+yellow boxes with one text. A comment or note moves, sorts, copies and is deleted with its cell.
+
+```js
+el.reviewAuthor = "Ann Lee";
+const c = await el.addComment({ cell: "D7", text: "Does this include Q4?" });
+await el.replyComment(c.id, "Yes, from the December close.");
+await el.resolveComment(c.id);
+const { comments } = await el.getComments(); // every sheet; works in a read-only viewer too
+```
+
+`nitro-comment-change` tells the host of each change, and `applyEdit` takes the same as commands
+(`XlsxAddCommentEdit` and the ones beside it).
+
+### Excel PivotTables
+
+Insert > PivotTable makes a report from the list around the active cell, on a new sheet or at a cell you
+name. The PivotTable Fields pane beside the grid is laid out as in Excel: tick a field, or drag it into
+Filters, Columns, Rows or Values; a value's menu has Value Field Settings (function, name, number format).
+The button on a field heading (Alt+Down on the keyboard) sorts and filters it, the boxes beside row items
+fold them, and the PivotTable Analyze and PivotTable Design tabs hold Refresh, Change Data Source, layouts,
+totals and the built-in styles. Every change is one undo step. As in Excel, editing the data changes nothing
+until Refresh or Data > Refresh All.
+
+The same from code, one `applyEdit` each (types: `XlsxCreatePivotTableEdit` and the ones beside it):
+
+```js
+await el.document.applyEdit(JSON.stringify({
+  command: "createPivotTable", sheet: 0, source: "Sales!A1:F500",
+  rows: ["Region"], columns: ["Quarter"], values: [{ field: "Sales", function: "sum", numberFormat: "#,##0" }],
+}));
+await el.document.applyEdit(JSON.stringify({ command: "refreshPivotTables", sheet: 0, all: true }));
+```
+
+`setPivotTable` changes fields, filters, layout and style, and `removePivotTable` takes a report off its
+sheet. A report that would cover other cells is refused with `pivot_would_overwrite` until `replace: true`.
+
+PivotTables that came with a file can be changed the same way. One that uses something Nitro does not work
+out (an outside data source, date groups, calculated fields, "show values as", a timeline) is shown as saved
+and stays read-only, and the status bar says so. A report nobody changed keeps its parts byte for byte.
+The cells of a report cannot be typed over ("We can't change this part of the PivotTable.", a `nitro-error`
+with code `pivot_cell_read_only`). Inserting or deleting rows, columns or cells at or above a report's last
+row or column is refused with `pivot_would_move`, although Excel allows it above or left of one, and so are
+sort, filter, merge and fill over it. Renaming or removing a report that a PivotChart draws is refused too.
+
+`getPivots()` lists every report with its source, fields and layout, in a read-only viewer too, and
+`nitro-pivot-change` names the sheets (`detail.sheets`) whose reports changed, by a person, by code or by undo.
+
+### Excel slicers
+
+Insert > Slicer (also on the Table Design and PivotTable Analyze tabs) puts filter buttons on the sheet for the
+fields you tick. A click shows one item, Ctrl+click adds one, Shift+click takes a run; Alt+S keeps several
+pressed and Alt+C clears. A slicer moves, resizes and is deleted like a chart, and its Slicer tab holds the
+styles, columns, order and settings. A PivotTable can be filtered by a field that is not in the report. In a
+read-only viewer a table's slicer still filters what is shown; a PivotTable's needs the editor.
+
+```js
+await el.document.applyEdit(JSON.stringify({ command: "insertSlicer", sheet: 0, pivot: "PivotTable1", fields: ["Rep"] }));
+await el.document.applyEdit(JSON.stringify({ command: "setSlicerItems", name: "Rep", items: ["Ann", "Bo"] }));
+const { slicers } = await el.getSlicers(); // caption, field, buttons, which are pressed
+```
+
+To restyle them, set `--nx-slicer-bg`, `--nx-slicer-ink` and `--nx-slicer-border`, or use
+`::part(slicer)`, `::part(slicer-header)` and `::part(slicer-button)`.
 
 ### Authenticated document URLs
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // xlsx chart editing menu (#606), lazy: off the eager budget. Right-click (or Shift+F10 / the Menu key) on the
-// selected chart opens a menu with Change to Column / Bar / Line / Pie Chart, Select Data… (the source range),
+// selected chart opens a menu with Change to Column / Bar / Line / Pie Chart (Chart Design has every type), Select Data… (the source range),
 // Edit Title… and Delete Chart. The type changes and the delete are the engine's `chart.type-*` / `chart.delete`
 // commands; Select Data and Edit Title ask for the text in the grid's modal and send `setChartRange` /
 // `setChartTitle` with the chart's id, which the engine validates (a refusal surfaces as a coded `error` event).
@@ -26,7 +26,7 @@ export function attach(el) {
   const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
   const inChrome = (e) => e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
   const frame = () => new Promise((r) => requestAnimationFrame(r));
-  const selectedEl = () => sr.querySelector(".xg-chart.xg-obj-sel");
+  const selectedEl = () => sr.querySelector(":is(.xg-chart,.xg-slicer).xg-obj-sel");
 
   /** The engine's view of the selected chart, once the selection has reached it (a right-press selects asynchronously). */
   async function chartInfo() {
@@ -106,7 +106,16 @@ export function attach(el) {
     ];
   }
 
-  async function open(x, y) {
+  /** A slicer has a menu of its own (`xlsx-slicer.js`). */
+  async function openSlicer(x, y) {
+    const { menuItems, stateOf } = await import("./xlsx-slicer.js");
+    let now = null;
+    for (let i = 0; i < FRAMES && !(now = stateOf(el)); i++) await frame();
+    if (now) openMenu({ root: sr, x, y, label: "Slicer", items: menuItems(now, (id) => el.shellAction("cmd", id)), fallback: refocus, onError: fail });
+  }
+
+  async function open(x, y, slicer = selectedEl()?.classList.contains("xg-slicer")) {
+    if (slicer) return openSlicer(x, y);
     const chart = await chartInfo();
     if (!chart) throw new Error("The chart under the pointer could not be selected, so its menu cannot open.");
     openMenu({ root: sr, x, y, label: "Chart", items: items(chart), fallback: refocus, onError: fail });
@@ -115,9 +124,9 @@ export function attach(el) {
   el.addEventListener(
     "contextmenu",
     (e) => {
-      if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editing()) return;
+      if (e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || !e.composedPath().includes(v) || inChrome(e) || editing()) return;
       // The selection layer sits above the drawings, so the target is never the chart: hit-test by its box.
-      const onChart = [...sr.querySelectorAll(".xg-chart")].some((c) => {
+      const onChart = [...sr.querySelectorAll(".xg-chart,.xg-slicer")].findLast((c) => {
         const r = c.getBoundingClientRect();
         return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
       });
@@ -126,7 +135,7 @@ export function attach(el) {
       e.stopImmediatePropagation();
       if (menuOpen(sr)) return;
       const box = e.button === 2 ? null : selectedEl().getBoundingClientRect();
-      open(box ? box.left + 8 : e.clientX, box ? box.top + 8 : e.clientY).catch(fail);
+      open(box ? box.left + 8 : e.clientX, box ? box.top + 8 : e.clientY, (onChart || selectedEl()).classList.contains("xg-slicer")).catch(fail);
     },
     true,
   );
@@ -134,7 +143,7 @@ export function attach(el) {
     "keydown",
     (e) => {
       const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
-      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editing() || !selectedEl()) return;
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || el.getAttribute("contextmenu") === "browser" || inChrome(e) || editing() || !selectedEl()) return;
       if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
       e.preventDefault();
       e.stopImmediatePropagation();

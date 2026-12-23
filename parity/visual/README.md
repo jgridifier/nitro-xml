@@ -30,6 +30,26 @@ The headless static server + Playwright runner is the minimal host slice of #6 (
 
 Cap the pptx corpus locally with `VISUAL_PPTX_MAX=N` (unset = full S/M pool).
 
+### Intended differences (`intended-diffs.json`)
+
+Where the upstream TS reference is wrong and Rust matches the spec or Office, the case is
+listed in `intended-diffs.json` (Jared, Dec 14 2026). Each entry carries the issue, a `reason`,
+`matches` (the ECMA-376 section or Office behaviour), the measured difference, and per-DPR
+`ceilings` set just above it. The case stays hard: those ceilings replace the mismatch limit and
+the pptx tile-guard limit for TS-vs-Rust comparisons only, so a new regression on top of the
+intended difference still fails. The summary tags those rows `[intended #N]`.
+`test/intended-diffs.test.mjs` rejects an entry without a reason or spec reference, or one whose
+case no longer exists. Remove the entry once the reference is fixed.
+
+### Oracle input fix: Office-visible docx wrappers (#1390)
+
+Word shows the runs inside inline content controls, smart tags and inline custom XML; the
+upstream reference drops them. Every docx oracle (styles/body, shell, layout, and this visual
+gate's TS side) gets a copy with those wrappers unwrapped (`parity/oracle/office_visible_docx.py`),
+so the rest of each comparison stays exact. Rust reads the original file and its output is the
+same on both copies. Today this touches poi-Bug54849.docx, poi-drawing.docx,
+poi-form_footnotes.docx and poi-60316.dotx; the docx gate notes list them on every run.
+
 ## Local run
 
 ```bash

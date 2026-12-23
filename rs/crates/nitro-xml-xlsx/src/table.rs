@@ -29,6 +29,9 @@ pub struct Table {
     pub totals_row: bool,
     /// Column names, one per table column.
     pub columns: Vec<String>,
+    /// `tableColumn/@id`, one per column and never reused: which column of the table's part each one is, so a save
+    /// keeps what the part says about it (its totals, its formula) after columns were added or removed.
+    pub column_ids: Vec<u32>,
     /// `tableStyleInfo/@name`; `None` when the table has no style.
     pub style_name: Option<String>,
     pub show_row_stripes: bool,
@@ -102,6 +105,7 @@ impl Table {
             "headerRow": self.header_row,
             "totalsRow": self.totals_row,
             "columns": self.columns,
+            "columnIds": self.column_ids,
             "styleName": self.style_name,
             "showRowStripes": self.show_row_stripes,
             "showColumnStripes": self.show_column_stripes,
@@ -166,6 +170,16 @@ impl Table {
                     .ok_or("table snapshot column name is not a string")
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let column_ids = get("columnIds")?
+            .as_array()
+            .ok_or("table snapshot `columnIds` is not a list")?
+            .iter()
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("table snapshot column id is not a number")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let filter = crate::edit::host::auto_filter_from_snap(get("filter")?)
             .map_err(|e| format!("table snapshot `filter`: {e}"))?;
         Ok(Self {
@@ -182,6 +196,7 @@ impl Table {
             header_row: flag("headerRow")?,
             totals_row: flag("totalsRow")?,
             columns,
+            column_ids,
             style_name: optional_text("styleName")?,
             show_row_stripes: flag("showRowStripes")?,
             show_column_stripes: flag("showColumnStripes")?,
@@ -225,16 +240,24 @@ pub fn parse_table_xml(xml: &str, part_name: &str) -> Result<Table, String> {
     // Schema defaults: one header row, no totals row.
     let header_row = num_attr(root, "headerRowCount").unwrap_or(1.0) > 0.0;
     let totals_row = num_attr(root, "totalsRowCount").unwrap_or(0.0) > 0.0;
-    let columns = x_first(root, "tableColumns")
+    let mut columns = Vec::new();
+    let mut column_ids: Vec<u32> = Vec::new();
+    for c in x_first(root, "tableColumns")
         .map(|list| x_children(list, "tableColumn"))
         .unwrap_or_default()
-        .into_iter()
-        .map(|c| {
+    {
+        columns.push(
             att(Some(c), "name")
                 .map(str::to_owned)
-                .ok_or("table column has no name")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+                .ok_or("table column has no name")?,
+        );
+        let id = num_attr(Some(c), "id")
+            .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= f64::from(u32::MAX))
+            .map(|n| n as u32)
+            .filter(|id| !column_ids.contains(id));
+        // An id the file leaves out or repeats is replaced: it only has to tell the columns apart.
+        column_ids.push(id.unwrap_or(u32::MAX - column_ids.len() as u32));
+    }
     let info = x_first(root, "tableStyleInfo");
     let filter_node = x_first(root, "autoFilter");
     let own_filter = read_auto_filter(filter_node);
@@ -246,6 +269,7 @@ pub fn parse_table_xml(xml: &str, part_name: &str) -> Result<Table, String> {
         header_row,
         totals_row,
         columns,
+        column_ids,
         style_name: att(info, "name").map(str::to_owned),
         show_row_stripes: bool_attr_or(info, "showRowStripes", false),
         show_column_stripes: bool_attr_or(info, "showColumnStripes", false),
@@ -338,6 +362,7 @@ mod tests {
             header_row: true,
             totals_row: true,
             columns: vec!["A".into(), "B".into(), "C".into()],
+            column_ids: vec![1, 5, 2],
             style_name: Some("TableStyleLight9".into()),
             show_row_stripes: true,
             show_column_stripes: true,

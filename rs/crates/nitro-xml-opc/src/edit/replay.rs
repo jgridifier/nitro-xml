@@ -105,6 +105,10 @@ fn scopes_for(op: &Op) -> Vec<EditScope> {
         | Op::PatchShapeGeometry { .. }
         | Op::SetShapeTextStyle { .. }
         | Op::AddShape { .. }
+        | Op::AddEquation { .. }
+        | Op::SetEquation { .. }
+        | Op::AddSmartArt { .. }
+        | Op::SetSmartArt { .. }
         | Op::DeleteShape { .. }
         | Op::DuplicateShape { .. }
         | Op::BringForward { .. }
@@ -119,6 +123,7 @@ fn scopes_for(op: &Op) -> Vec<EditScope> {
         | Op::RejectRevision { .. }
         | Op::AcceptAllRevisions
         | Op::RejectAllRevisions
+        | Op::SetTrackRevisions { .. }
         | Op::AddComment { .. }
         | Op::ReplyToComment { .. }
         | Op::ResolveComment { .. }
@@ -156,6 +161,10 @@ fn kind_for(op: &Op) -> ChangeKind {
         | Op::DeleteTableColumn { .. }
         | Op::PatchShapeGeometry { .. }
         | Op::AddShape { .. }
+        | Op::AddEquation { .. }
+        | Op::SetEquation { .. }
+        | Op::AddSmartArt { .. }
+        | Op::SetSmartArt { .. }
         | Op::DeleteShape { .. }
         | Op::DuplicateShape { .. }
         | Op::BringForward { .. }
@@ -394,7 +403,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 106, "expected 106 edit scripts");
+        assert_eq!(n, 108, "expected 108 edit scripts");
     }
 
     #[test]

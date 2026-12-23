@@ -14,6 +14,10 @@
 //! slide, see `nitro_xml_pptx::write::slide_rewrite_is_plain`) whose notes are what `V` was
 //! written with, and for a save that does not change the slide list. Anything else is the full path.
 //!
+//! Design > Slide Size and Variants rewrite the whole package before the edits go over it (the
+//! save's `prepared_package`). The first refresh after one of them is the full one; later edits
+//! that keep the same design are rebuilt over that prepared package, as the save writes them.
+//!
 //! One thing couples slides: a save numbers new shapes from one past the largest id in the
 //! opened package, in slide order, so a slide's new ids depend on how many ids the dirty slides
 //! before it used. A slide whose first id moves is rebuilt too.
@@ -22,10 +26,20 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Weak};
 
 use nitro_xml_pptx::edit::host::{EditableSlide, PptxHost};
+use nitro_xml_pptx::edit::slide_size::PageTransform;
+use nitro_xml_pptx::edit::theme_variant::ThemeVariant;
 use nitro_xml_pptx::write::{
-    original_max_shape_id, original_slide_text, rewrite_plain_slide, slide_rewrite_is_plain,
+    original_max_shape_id, original_slide_text, prepared_package, rewrite_plain_slide,
+    slide_rewrite_is_plain,
 };
 use nitro_xml_pptx::{SaveIds, Slide};
+
+/// The whole-deck design changes (Slide Size, Variants) a package was written with.
+type Design = (Option<PageTransform>, Option<ThemeVariant>);
+
+fn design_of(host: &PptxHost) -> Design {
+    (host.page, host.theme_variant.clone())
+}
 
 /// What the view last showed, to tell which slides an edit changed.
 pub(crate) struct IncrView {
@@ -44,8 +58,12 @@ pub(crate) struct IncrView {
     max_id: Option<i64>,
     /// `(first new id, ids used)` of every rewritten slide as of the view.
     ids: BTreeMap<String, (i64, i64)>,
-    /// Slide parts of `original`, as rewrites start from them.
+    /// Slide parts of the package rewrites start from (`original`, or the prepared one).
     src: HashMap<String, String>,
+    /// `V` was written with these design changes.
+    base_design: Design,
+    /// `original` with `base_design` applied, when there is any (built on first use).
+    prepared: Option<Arc<[u8]>>,
     /// Refreshes served without rebuilding the package (diagnostics, and the oracle's proof that
     /// the incremental path is the one under test).
     pub(crate) hits: u32,
@@ -106,6 +124,8 @@ impl IncrView {
             max_id: None,
             ids: BTreeMap::new(),
             src: HashMap::new(),
+            base_design: (None, None),
+            prepared: None,
             hits: 0,
             miss: None,
             misses: 0,
@@ -136,6 +156,13 @@ impl IncrView {
         if let Some(ids) = ids {
             self.max_id = Some(ids.max_id);
         }
+        let design = design_of(host);
+        if design != self.base_design {
+            // Rewrites now start from another package.
+            self.src.clear();
+            self.prepared = None;
+            self.base_design = design;
+        }
     }
 
     /// Whether `original` is the very buffer this view was opened over.
@@ -155,6 +182,22 @@ impl IncrView {
         original: &[u8],
     ) -> Result<Option<Plan>, String> {
         let n = host.slides.len();
+        if design_of(host) != self.base_design {
+            // Slide Size and Variants rewrite the whole package: the full refresh rebuilds it once.
+            self.miss = Some("slide size or theme changed");
+            return Ok(None);
+        }
+        // After one of them, the save writes the edits over the prepared package.
+        let prepared = match (&self.prepared, &self.base_design) {
+            (_, (None, None)) => None,
+            (Some(prepared), _) => Some(Arc::clone(prepared)),
+            (None, _) => {
+                let prepared = prepared_package(original, host)?;
+                self.prepared = Some(Arc::clone(&prepared));
+                Some(prepared)
+            }
+        };
+        let original: &[u8] = prepared.as_deref().unwrap_or(original);
         if host.structure_dirty
             || self.base_structure
             || self.shadow.len() != n
@@ -693,6 +736,48 @@ mod tests {
             "only {hits} refreshes were incremental: {:?}",
             twin.misses
         );
+    }
+
+    // Catches: every edit after Design > Slide Size or a Colors/Fonts variant paying the full
+    // refresh (save and reopen the whole deck) until the deck is reopened, and an incremental
+    // view after them that differs from the full one (a slide rebuilt over the unscaled package).
+    #[test]
+    fn edits_after_slide_size_and_variants_refresh_incrementally() {
+        let mut twin = Twin::open("demo/samples/deck.pptx");
+        let typed = |twin: &mut Twin, chars: &[&str]| {
+            let id = shapes(&mut twin.inc)
+                .into_iter()
+                .find(|(_, text)| *text)
+                .expect("a text shape")
+                .0;
+            twin.apply(&Op::Select(id, Some(0)));
+            for c in chars {
+                twin.apply(&Op::Key((*c).to_owned()));
+            }
+        };
+        let hits = |twin: &Twin| twin.inc.incr.as_ref().map_or(0, |i| i.hits);
+        for design in [
+            r#"design.slide-size={"size":"4:3","scale":"fit"}"#,
+            r#"design.colors={"scheme":"Green"}"#,
+            r#"design.fonts={"scheme":"Georgia"}"#,
+        ] {
+            twin.apply(&Op::Chrome(design.to_owned()));
+            let before = hits(&twin);
+            typed(&mut twin, &["a", "b", "c"]);
+            assert_eq!(hits(&twin), before + 3, "{design}: {:?}", twin.misses);
+            twin.apply(&Op::Raw(
+                json!({"command": "addShape", "slideIndex": twin.inc.active, "shapeType": "rect",
+                    "x": 40.0, "y": 40.0, "width": 90.0, "height": 40.0})
+                .to_string(),
+            ));
+            assert_eq!(hits(&twin), before + 4, "{design}: {:?}", twin.misses);
+        }
+        // Undo back past the variants and the resize: the deck goes back to its own design.
+        for _ in 0..9 {
+            twin.apply(&Op::Chrome("edit.undo".to_owned()));
+        }
+        typed(&mut twin, &["z"]);
+        twin.same(true);
     }
 
     // Catches: a failed incremental build (a slide source that does not rewrite, or a slide that does

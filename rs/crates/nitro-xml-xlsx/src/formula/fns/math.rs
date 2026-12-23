@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-use super::criteria::{criteria_pairs, lift_criteria, matching_values, CriteriaPair};
+use super::criteria::{criteria_pairs, lift_criteria, matching_cells, CriteriaPair};
 use super::helpers::{collect_numbers, int_of, num, numbers_of, str_of};
 use super::host::CallCtx;
 use super::ops::{flag, js_round, js_sign, power};
@@ -730,15 +730,14 @@ fn subtotal_re() -> &'static Regex {
     })
 }
 
-/// Skips nested subtotals and, when asked, hidden rows.
-/// `TODO(#72)`: autofilter criteria. Without a filter, filtered-out is always false, matching
-/// `isFilteredRow` on a sheet that has no `autoFilter`.
+/// Skips nested subtotals and, when asked, rows a filter hid, hidden rows and errors.
 fn subtotal_values(
     ctx: &CallCtx<'_>,
     args: &[Value],
     skip_hidden: bool,
     skip_errors: bool,
     skip_nested: bool,
+    skip_filtered: bool,
 ) -> Fx<Vec<Scalar>> {
     let mut out = Vec::new();
     for arg in args {
@@ -753,6 +752,9 @@ fn subtotal_values(
         for area in &reference.areas {
             ctx.host
                 .for_each_stored(area.sheet, *area, &mut |value, row, col| {
+                    if skip_filtered && ctx.host.row_filtered(area.sheet, row) {
+                        return;
+                    }
                     if skip_hidden && ctx.host.row_hidden(area.sheet, row) {
                         return;
                     }
@@ -856,20 +858,17 @@ fn fn_sumif(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
         criteria: args.get(1).cloned().unwrap_or_else(Value::blank),
     }];
     let target = args.get(2);
-    Ok(Value::number(stats::sum(&numbers_of(&matching_values(
-        ctx, &pairs, target, false,
-    )?))))
+    Ok(Value::number(stats::sum(
+        matching_cells(ctx, &pairs, target, false)?.numbers(),
+    )))
 }
 fn fn_sumifs(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
     let pairs = criteria_pairs(args, 1)?;
     let sum_range = args.first().cloned().unwrap_or_else(Value::blank);
     lift_criteria(ctx, &pairs, |pairs| {
-        Ok(Value::number(stats::sum(&numbers_of(&matching_values(
-            ctx,
-            pairs,
-            Some(&sum_range),
-            true,
-        )?))))
+        Ok(Value::number(stats::sum(
+            matching_cells(ctx, pairs, Some(&sum_range), true)?.numbers(),
+        )))
     })
 }
 fn fn_subtotal(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
@@ -878,7 +877,9 @@ fn fn_subtotal(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
     if !(1..=11).contains(&base) {
         return Err(ErrorCode::Value);
     }
-    let values = subtotal_values(ctx, &args[1..], code > 100, false, true)?;
+    // Excel's SUBTOTAL leaves out rows a filter hid for every function number; 101 to 111 also leave
+    // out rows hidden by hand.
+    let values = subtotal_values(ctx, &args[1..], code > 100, false, true, true)?;
     Ok(Value::number(aggregate(base, &values, None)?))
 }
 fn fn_aggregate(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
@@ -900,6 +901,7 @@ fn fn_aggregate(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
             skip_hidden,
             skip_errors,
             skip_nested,
+            false,
         )?;
         let k = args.get(3).cloned().unwrap_or_else(Value::blank);
         let one = |kv: &Scalar| -> Scalar {
@@ -932,7 +934,14 @@ fn fn_aggregate(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
     if args[2..].iter().any(|arg| !matches!(arg, Value::Ref(_))) {
         return Err(ErrorCode::Value);
     }
-    let values = subtotal_values(ctx, &args[2..], skip_hidden, skip_errors, skip_nested)?;
+    let values = subtotal_values(
+        ctx,
+        &args[2..],
+        skip_hidden,
+        skip_errors,
+        skip_nested,
+        false,
+    )?;
     Ok(Value::number(aggregate(code, &values, None)?))
 }
 

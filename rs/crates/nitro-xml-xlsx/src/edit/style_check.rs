@@ -45,7 +45,7 @@ pub const PATTERNS: &[&str] = &[
 /// Excel's limits: 1..=409 pt, 31-character font names, indent up to 250.
 const MAX_FONT_SIZE: f64 = 409.0;
 const MAX_FONT_NAME: usize = 31;
-const MAX_INDENT: f64 = 250.0;
+pub(super) const MAX_INDENT: f64 = 250.0;
 
 fn one_of(what: &str, v: &Value, allowed: &[&str]) -> Result<(), String> {
     match v.as_str() {
@@ -169,12 +169,14 @@ fn check_alignment(map: &Map<String, Value>) -> Result<(), String> {
         "indent",
         "textRotation",
         "readingOrder",
+        "indentBy",
     ];
     each("alignment", map, KNOWN, |k, v| match k {
         "horizontal" => one_of("alignment.horizontal", v, H_ALIGN),
         "vertical" => one_of("alignment.vertical", v, V_ALIGN),
         "wrapText" | "shrinkToFit" => flag(&format!("alignment.{k}"), v),
         "indent" => whole("alignment.indent", v, 0.0, MAX_INDENT).map(|_| ()),
+        "indentBy" => whole("alignment.indentBy", v, -MAX_INDENT, MAX_INDENT).map(|_| ()),
         // 0..=90 up, 91..=180 down (90 + degrees below horizontal), 255 stacked.
         "textRotation" => whole("alignment.textRotation", v, 0.0, 255.0).and_then(|n| {
             (n <= 180.0 || n == 255.0)

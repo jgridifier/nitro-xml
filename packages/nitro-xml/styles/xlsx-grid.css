@@ -31,6 +31,7 @@
 .xg-spark{position:absolute;left:0;top:0;pointer-events:none;overflow:hidden}
 .xg-db{position:absolute;left:2px;top:2px;bottom:2px;border:1px solid;box-sizing:border-box}
 .xg-ic{position:absolute;left:2px;top:50%;transform:translateY(-50%)}
+.xg-spk{position:absolute;left:0;top:0;pointer-events:none}
 .xg-cm{position:absolute;right:0;top:0;width:0;height:0;border-left:6px solid transparent;border-top:6px solid #d13438;z-index:2}
 .xg-er{position:absolute;left:0;top:0;width:0;height:0;border-right:6px solid transparent;border-top:6px solid #107c41;z-index:2}
 .xg-overlay{pointer-events:none;z-index:3}
@@ -101,6 +102,7 @@
 .xg-dd.xg-tb{padding:0;border-radius:2px;cursor:pointer}
 .xg-dd.xg-tb:hover,.xg-dd.xg-tb[aria-expanded=true]{border-color:var(--nx-accent,#217346);background:var(--nx-bg-subtle,#e1efe6)}
 .xg-pv-drill{position:absolute;z-index:6;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #868686;background:#fff;color:#333;font:700 10px/1 Arial,sans-serif}
+.xg-pv-empty{position:absolute;z-index:6;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:12px;text-align:center;white-space:pre-line;border:1px solid var(--nx-border,#b3b3b3);background:var(--nx-bg,#fff);color:var(--nx-ink-muted,#605e5c);font:13px/1.5 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif)}
 .xg-pv-drill::before{content:"+"}
 .xg-pv-drill[data-pivot-drill=expanded]::before{content:"\2212"}
 .xg-popup{position:absolute;z-index:20;background:var(--nx-bg,#fff);color:var(--nx-ink,#222);

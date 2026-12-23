@@ -31,7 +31,8 @@ fn hit_elements(
     extents: &TextExtents,
 ) -> Option<String> {
     let mut found = None;
-    for el in elements {
+    // A shape hidden in the Selection Pane can't be clicked on the slide, as in PowerPoint.
+    for el in elements.iter().filter(|el| !el.hidden) {
         if element_contains(el, x, y, line_tolerance) || text_overhang_contains(el, x, y, extents) {
             found = Some(el.id.clone());
         }

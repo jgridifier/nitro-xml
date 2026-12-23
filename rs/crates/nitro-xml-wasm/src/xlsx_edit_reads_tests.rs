@@ -134,6 +134,11 @@ fn chart_cell_load_does_not_reparse_the_file_over_the_edits() {
     h.open_document("x.xlsx").expect("open");
     h.load_editor_chrome();
     h.set_read_only(false);
+    // The file protects this sheet (without a password).
+    edit(
+        &mut h,
+        r#"{"command":"protectSheet","sheet":0,"protect":false}"#,
+    );
     edit(
         &mut h,
         r#"{"command":"setCellInput","sheet":0,"row":40,"col":8,"text":"edited-after-open"}"#,
@@ -143,9 +148,10 @@ fn chart_cell_load_does_not_reparse_the_file_over_the_edits() {
         r#"{"command":"insertRows","sheet":0,"at":60,"count":1}"#,
     );
     let x = h.xlsx.as_mut().expect("xlsx");
+    // A structure edit keeps the grid in the host (it used to copy every cell into the viewer).
     assert!(
-        x.lazy_is_some_for_test() && !x.grid_in_host,
-        "precondition: the lazy view is alive and a structure edit synced the viewer's copy"
+        x.lazy_is_some_for_test() && x.grid_in_host,
+        "precondition: the lazy view is alive and the painter reads the edit host"
     );
     // The user goes to the sheet that carries the charts.
     x.active = 1;
@@ -174,4 +180,410 @@ fn hyperlink_lookup_on_a_missing_sheet_is_an_error() {
         .hyperlink_at(&bytes, 4, 0, 0)
         .expect_err("no sheet 4");
     assert!(err.contains("out of range"), "{err}");
+}
+
+/// The strings one paint of the active sheet draws; empty when nothing was painted at all.
+fn painted(h: &mut Handle) -> Vec<String> {
+    let bytes = h.bytes.clone();
+    let mut strings = crate::transport::StringTable::new();
+    let mut commands = nitro_xml_render::CommandBuffer::new();
+    let mut measures = nitro_xml_render::MeasureBatch::default();
+    let x = h.xlsx.as_mut().expect("xlsx");
+    x.paint(&bytes, &mut strings, &mut commands, &mut measures);
+    (0..strings.len())
+        .filter_map(|i| strings.resolve(i).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_sheet_added_in_the_session_paints_its_own_cells() {
+    // Catches: a sheet added after an edit painting nothing (it was looked up in the file as opened), so the tab
+    // changed while the grid still showed the previous sheet and typed text never appeared.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellInput","sheet":0,"row":3,"col":0,"text":"typed-first"}"#,
+    );
+    assert!(painted(&mut h).iter().any(|s| s == "seed"));
+    h.shell_action("cmd", r#"sheet.do:{"op":"addSheet","at":0}"#)
+        .expect("add sheet");
+    edit(
+        &mut h,
+        r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"on-new-sheet"}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(drawn.iter().any(|s| s == "on-new-sheet"), "{drawn:?}");
+    assert!(!drawn.iter().any(|s| s == "seed"), "{drawn:?}");
+}
+
+#[test]
+fn grouping_and_the_data_tools_change_the_sheet_on_screen() {
+    // Catches: a group, a removed duplicate or a split column changed in the editor but still painted as before, the
+    // outline buttons asked for a sheet that never answers, and a dialog's count read from the file as opened.
+    let mut h = editable();
+    let rows = r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["t-one"],["t-two"],["T-ONE"],["t,split"]]}"#;
+    edit(&mut h, rows);
+    let ask = |h: &mut Handle, arg: &str| -> serde_json::Value {
+        let raw = h.shell_action("host-data-tool", arg).expect("data tool");
+        serde_json::from_str(&raw).expect("json")
+    };
+    let info = ask(
+        &mut h,
+        r#"{"tool":"duplicates","range":"A1:A4","header":false}"#,
+    );
+    assert_eq!(info["removed"], 1, "{info}");
+    edit(
+        &mut h,
+        r#"{"command":"removeDuplicates","sheet":0,"row":0,"col":0,"range":"A1:A4","header":false}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(!drawn.iter().any(|s| s == "T-ONE"), "{drawn:?}");
+    edit(
+        &mut h,
+        r#"{"command":"textToColumns","sheet":0,"range":"A3","delimiters":[","]}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(drawn.iter().any(|s| s == "split"), "{drawn:?}");
+
+    edit(
+        &mut h,
+        r#"{"command":"setOutline","sheet":0,"axis":"row","action":"group","from":1,"to":1}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"setOutline","sheet":0,"axis":"row","action":"collapse","from":1,"to":1}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(!drawn.iter().any(|s| s == "t-two"), "{drawn:?}");
+    let raw = h.shell_action("host-outline", "").expect("outline");
+    let outline: serde_json::Value = serde_json::from_str(&raw).expect("json");
+    assert_eq!(outline["rows"][0]["collapsed"], true, "{outline}");
+    assert_eq!(outline["rows"][0]["summary"], 2);
+    h.shell_action("cmd", "data.clear-outline").expect("clear");
+    let drawn = painted(&mut h);
+    assert!(drawn.iter().any(|s| s == "t-two"), "{drawn:?}");
+}
+
+#[test]
+fn a_protected_sheet_says_so_to_the_page_and_refuses_with_a_message() {
+    // Catches: Protect Sheet that the button cannot see, a refused key or command that ends as an error or as silence
+    // instead of the message box's text, and an unprotect that takes any password.
+    let mut h = editable();
+    let ask = |h: &mut Handle, arg: &str| -> serde_json::Value {
+        let raw = h.shell_action("host-protection", arg).expect("ask");
+        serde_json::from_str(&raw).expect("json")
+    };
+    assert_eq!(ask(&mut h, "{}")["state"], "");
+    let salt: Vec<u8> = (0..16).collect();
+    let made = ask(
+        &mut h,
+        &serde_json::json!({ "password": "pw", "salt": salt }).to_string(),
+    );
+    let spec = serde_json::json!({ "command": "protectSheet", "sheet": 0, "hash": made["hash"] });
+    edit(&mut h, &spec.to_string());
+    assert_eq!(ask(&mut h, "{}")["state"], "2");
+
+    let key = h
+        .editor_key("7", false, false, false, false, false)
+        .expect("a refused key is an answer");
+    assert!(key.contains("sheet_protected"), "{key}");
+    for id in [
+        "home.bold",
+        "home.clear-contents",
+        "cells.insert-rows",
+        "home.merge-center",
+    ] {
+        let answer = h.shell_action("cmd", id).expect(id);
+        assert!(answer.contains("on a protected sheet"), "{id}: {answer}");
+    }
+
+    let right = ask(&mut h, r#"{"check":"pw"}"#);
+    let off = serde_json::json!({ "command": "protectSheet", "sheet": 0, "protect": false, "hash": right["hash"] });
+    edit(&mut h, &off.to_string());
+    assert_eq!(ask(&mut h, "{}")["state"], "");
+}
+
+#[test]
+fn sparklines_are_drawn_follow_the_tab_and_go_with_undo() {
+    // Catches: sparklines that are in the model but never painted, a Sparkline tab whose buttons change nothing, and an
+    // undone one still on screen.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":1,"rows":[["1","4","-2"]]}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"insertSparklines","sheet":0,"kind":"line","data":"B1:D1","location":"A1"}"#,
+    );
+    let marks = |h: &mut Handle| -> (usize, usize) {
+        let drawn = painted(h);
+        let svg = |tag: &str| drawn.iter().filter(|s| s.contains(tag)).count();
+        (svg("stroke-linejoin"), svg("<rect"))
+    };
+    assert_eq!(marks(&mut h), (1, 0));
+    h.shell_action("cmd", "sparkline.kind=column")
+        .expect("kind");
+    assert_eq!(marks(&mut h), (0, 1));
+    h.shell_action("cmd", "sparkline.high").expect("high");
+    let drawn = painted(&mut h);
+    assert!(
+        drawn.iter().any(|s| s.contains("\"high\":true")),
+        "the tab reads the state off the grid"
+    );
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    assert_eq!(marks(&mut h), (1, 0));
+    h.shell_action("cmd", "sparkline.clear").expect("clear");
+    assert_eq!(marks(&mut h), (0, 0));
+}
+
+#[test]
+fn a_pivot_table_opens_on_its_sheet_and_tells_the_pane_what_it_holds() {
+    // Catches: a new report made on a sheet nobody sees, a pane that is not told of a change or of its undo, fold boxes and
+    // field buttons that are not drawn, and a refusal that reaches the page without its code.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["Region","Rep","Sales"],["East","Ann","10"],["West","Bo","20"],["West","Cy","30"]]}"#,
+    );
+    edit(
+        &mut h,
+        r#"{"command":"createPivotTable","sheet":0,"row":1,"col":1}"#,
+    );
+    let drawn = painted(&mut h);
+    let has = |drawn: &[String], what: &str| drawn.iter().any(|s| s.contains(what));
+    assert!(has(&drawn, "pivot-empty"), "the empty report has its box");
+    assert!(
+        has(&drawn, "\"name\":\"PivotTable1\""),
+        "the pane hears of it"
+    );
+    let pane = |h: &mut Handle, what: &str| -> serde_json::Value {
+        let said = h.data_tool_op(what).expect("answer");
+        serde_json::from_str(&said).expect("json")
+    };
+    assert_eq!(pane(&mut h, r#"{"tool":"pivot"}"#)["source"], "S!A1:C4");
+    edit(
+        &mut h,
+        r#"{"command":"setPivotTable","sheet":0,"pivot":"PivotTable1","rows":["Region","Rep"],"values":["Sales"]}"#,
+    );
+    let drawn = painted(&mut h);
+    assert!(has(&drawn, "pivot-drill-3-0") && has(&drawn, "pivot-field-button-2-0"));
+    assert!(has(&drawn, "Sum of Sales"));
+    let items = pane(&mut h, r#"{"tool":"pivot-items","field":"Rep"}"#);
+    assert_eq!(items["items"][1]["text"], "Bo");
+    let cell = pane(&mut h, r#"{"tool":"pivot-cell","row":3,"col":0}"#);
+    assert_eq!(
+        (&cell["item"], &cell["collapsed"]),
+        (&"s:East".into(), &false.into())
+    );
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    let info = pane(&mut h, r#"{"tool":"pivot"}"#);
+    assert_eq!(info["rows"], serde_json::json!([]));
+    assert!(has(&painted(&mut h), "pivot-empty"));
+}
+
+#[test]
+fn a_frame_says_where_it_is_scrolled_and_how_far_the_sheet_goes() {
+    // Catches: scrollbars sized for the painter's margin instead of the used cells, that count the frozen rows twice, stay
+    // at the old place after a scroll, or step by a fixed size instead of to the next row.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":99,"col":2,"rows":[["1"]]}"#,
+    );
+    let state = |h: &mut Handle, dx: i32, dy: i32| -> Vec<i32> {
+        let x = h.xlsx.as_mut().expect("xlsx");
+        x.scroll_x += dx;
+        x.scroll_y += dy;
+        painted(h)
+            .iter()
+            .map(|s| {
+                s.split(' ')
+                    .filter_map(|n| n.parse().ok())
+                    .collect::<Vec<i32>>()
+            })
+            .find(|v| v.len() == 12)
+            .expect("data-scroll")
+    };
+    let at_start = state(&mut h, 0, 0);
+    assert_eq!(at_start[..4], [0, 0, 192, 2000]);
+    assert_eq!(at_start[6..], [0, 0, 64, 0, 20, 0]);
+    let moved = state(&mut h, 100, 50);
+    assert_eq!(moved[..4], [100, 50, 192, 2000]);
+    assert_eq!(moved[6..], [1, 2, 28, 36, 10, 10]);
+    let whole = state(&mut h, 28, 10);
+    assert_eq!(whole[6..], [2, 3, 64, 64, 20, 20]);
+    let x = h.xlsx.as_mut().expect("xlsx");
+    (x.scroll_x, x.scroll_y) = (0, 0);
+    h.shell_action("cmd", "view.freeze-top-row")
+        .expect("freeze");
+    let frozen = state(&mut h, 0, 0);
+    assert_eq!(frozen[2..4], [192, 1980]);
+    assert_eq!(frozen[5], at_start[5] + 20);
+    assert_eq!(frozen[7], 1);
+}
+
+#[test]
+fn trace_arrows_go_a_level_further_and_leave_with_their_formula() {
+    // Catches: a second press that draws the first level again, an arrow to another sheet drawn into this one's cells, and an
+    // arrow that stays after its formula was changed or moved.
+    let mut h = editable();
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":0,"col":0,"rows":[["1","2","3"],["=SUM(A1:C1)","=A2/0",""],["=B2+A1","",""]]}"#,
+    );
+    let ask = |h: &mut Handle, op: &str, arg: &str| -> Value {
+        serde_json::from_str(&h.shell_action(op, arg).expect(op)).expect("json")
+    };
+    let arrows = |h: &mut Handle| -> (usize, usize) {
+        let drawn = painted(h);
+        let body = drawn.iter().find(|s| s.contains("<line")).cloned();
+        let body = body.unwrap_or_default();
+        (
+            body.matches("<line").count(),
+            body.matches("d13438\" stroke-width").count(),
+        )
+    };
+    h.shell_action("select", "A3").expect("select");
+    let added = |v: Value| v["added"].as_u64().expect("added");
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 2);
+    // B2 holds #DIV/0!, so its arrow is red.
+    assert_eq!(arrows(&mut h), (2, 1));
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 1);
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 1);
+    assert_eq!(added(ask(&mut h, "host-trace", "precedents")), 0);
+    assert_eq!(arrows(&mut h).0, 4);
+    edit(
+        &mut h,
+        r#"{"command":"setCellBlock","sheet":0,"row":2,"col":0,"rows":[["=A1"]]}"#,
+    );
+    assert_eq!(arrows(&mut h).0, 2);
+    ask(&mut h, "host-trace", "remove");
+    assert_eq!(arrows(&mut h).0, 0);
+
+    h.shell_action("select", "B2").expect("select");
+    let start = ask(&mut h, "host-evaluate", "start");
+    assert_eq!(
+        (start["cell"].as_str(), start["part"].as_str()),
+        (Some("S!B2"), Some("A2"))
+    );
+    ask(&mut h, "host-evaluate", "step");
+    let end = ask(&mut h, "host-evaluate", "step");
+    assert_eq!(
+        (
+            end["after"].as_str(),
+            end["before"].as_str(),
+            end["done"].as_bool()
+        ),
+        (Some(""), Some("#DIV/0!"), Some(true))
+    );
+}
+
+#[test]
+fn comments_are_listed_without_an_edit_session_and_follow_every_edit() {
+    // Catches: a read-only viewer that opens an edit session to list comments, a new comment without a date, and a list or
+    // a cell's box that still shows the conversation as it was before an edit, a reply or an undo.
+    let bytes =
+        include_bytes!("../../../../fixtures/upstream/xlsx/2ad922a2a025_excel-features.xlsx");
+    let mut h = Handle::new(bytes.to_vec());
+    h.open_document("c.xlsx").expect("open");
+    let list = |h: &mut Handle| -> Value {
+        serde_json::from_str(&h.shell_action("xlsx-comments", "").expect("list")).expect("json")
+    };
+    let first = list(&mut h);
+    assert_eq!(first["comments"][0]["cell"], "A3");
+    assert_eq!(
+        first["comments"][0]["replies"][0]["author"],
+        "Fixture Person"
+    );
+    assert!(
+        h.xlsx.as_ref().expect("xlsx").edit.is_none(),
+        "reading opened an edit session"
+    );
+
+    h.load_editor_chrome();
+    h.set_read_only(false);
+    h.apply_edit(
+        r#"{"command":"addComment","sheet":0,"row":4,"col":1,"text":"New one","author":"Ann"}"#,
+    )
+    .expect("add");
+    let now = list(&mut h);
+    let made = &now["comments"][1];
+    assert_eq!(
+        (&made["cell"], &made["author"]),
+        (&"B5".into(), &"Ann".into())
+    );
+    assert!(made["created"].as_str().expect("date").ends_with('Z'));
+    let id = made["id"].as_str().expect("id").to_owned();
+    h.apply_edit(&format!(
+        r#"{{"command":"replyToComment","parentId":"{id}","text":"Answered","author":"Bo"}}"#
+    ))
+    .expect("reply");
+    let boxes = h.shell_action("xlsx-notes", "").expect("notes");
+    assert!(boxes.contains("Ann: New one\\nBo: Answered"), "{boxes}");
+    h.apply_edit(r#"{"command":"edit.undo"}"#).expect("undo");
+    assert_eq!(
+        list(&mut h)["comments"][1]["replies"],
+        Value::Array(Vec::new())
+    );
+}
+
+#[test]
+fn flash_fill_says_when_there_is_no_pattern() {
+    // Catches: Flash Fill doing nothing and saying nothing when no pattern fits, because the refusal lost its code on the way.
+    let mut h =
+        Handle::new(include_bytes!("../../../../fixtures/generated/xlsx/cells_1k.xlsx").to_vec());
+    h.open_document("fill.xlsx").expect("open");
+    h.load_editor_chrome();
+    h.set_read_only(false);
+    let x = h.xlsx.as_mut().expect("xlsx");
+    (x.viewport_w, x.viewport_h) = (1200, 800);
+    edit(&mut h, r#"{"command":"addSheet","name":"Tools"}"#);
+    let sheet = h.xlsx.as_ref().unwrap().active;
+    let rows = [
+        ["Name", "City", "", "Ann,007"],
+        ["Bolt", "Oslo", "", "Bo,012"],
+        ["bolt", "Oslo", "", ""],
+        ["Nut", "Rome", "", ""],
+        ["Bolt", "Rome", "", ""],
+        ["Screw", "Oslo", "", ""],
+    ];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+            edit(&mut h, &serde_json::json!({ "command": "setCellInput", "sheet": sheet, "row": r, "col": c, "text": text }).to_string());
+        }
+    }
+    let ui = |r: String| -> Value { serde_json::from_str(&r).expect("json") };
+    let key = |h: &mut Handle, k: &str| {
+        h.editor_key(k, false, false, false, false, false).expect(k);
+    };
+    let kind = |h: &mut Handle, text: &str| {
+        text.chars().for_each(|c| key(h, &c.to_string()));
+        key(h, "Enter");
+    };
+    h.shell_action("select", "C2").expect("select");
+    kind(&mut h, "Oslo: Bolt");
+    h.shell_action("cmd", "data.flash-fill").expect("fill");
+    h.shell_action("cmd", "edit.undo").expect("undo");
+    kind(&mut h, "something else");
+    let r = ui(h.shell_action("cmd", "data.flash-fill").expect("fill"));
+    assert_eq!(r["pe"]["code"], "flash_fill_no_pattern", "{}", r["pe"]);
+    let said = r["pe"]["message"].as_str().expect("a sentence");
+    assert!(said.starts_with("No pattern was found"), "{said}");
+}
+
+#[test]
+fn the_visual_checks_switch_draws_pivot_tables_as_plain_cells() {
+    // Catches: another operation taking the name `xlsx-pivots`, so the visual gate compared Excel's PivotTable and table
+    // styles with an oracle that draws neither (10% of the picture differed).
+    let bytes = include_bytes!("../../../../fixtures/real/xlsx/poi-ExcelPivotTableSample.xlsx");
+    let mut h = Handle::new(bytes.to_vec());
+    h.open_document("x.xlsx").expect("open");
+    let marks = |h: &mut Handle| painted(h).iter().any(|s| s.contains("xg-pv"));
+    let list = h.shell_action("xlsx-pivot-list", "").expect("list");
+    assert!(list.contains("PivotTable1"), "{list}");
+    assert!(marks(&mut h));
+    h.shell_action("xlsx-pivots", "hide").expect("hide");
+    assert!(!marks(&mut h));
 }

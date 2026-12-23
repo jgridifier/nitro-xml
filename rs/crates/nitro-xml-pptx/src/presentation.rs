@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use nitro_xml_opc::opc::{rel_types, resolve_part_path, OpcError, Package, Relationship};
-use nitro_xml_opc::xml::{ns, parse_xml_str, Document, Element};
+use nitro_xml_opc::xml::{ns, parse_xml_str, Document, Element, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -404,6 +404,16 @@ pub struct Slide {
     pub scheme_colors: BTreeMap<String, String>,
 }
 
+impl Slide {
+    /// The slide's own shapes: `elements` begins with what the master and layout draw (a logo, a rule). These are the
+    /// shapes an edit session has, in the same order.
+    pub fn own_elements(&self) -> impl Iterator<Item = &crate::slide::DumpElement> {
+        self.elements
+            .iter()
+            .filter(|el| el.id.starts_with(&self.path))
+    }
+}
+
 pub struct SlideMasterLayout {
     pub path: String,
     pub name: Option<String>,
@@ -447,6 +457,30 @@ pub struct LayoutChoice {
     pub type_: Option<String>,
     /// Every placeholder a slide of this layout shows, in layout order (no date, footer or slide number).
     pub placeholders: Vec<NewSlidePlaceholder>,
+    /// The layout's date, footer and slide number placeholders, which Header & Footer copies onto a slide (#1428).
+    pub decorations: Vec<LayoutDecoration>,
+}
+
+/// A date (`dt`), footer (`ftr`) or slide number (`sldNum`) placeholder of a layout (#1428).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDecoration {
+    /// The layout part, e.g. `ppt/slideLayouts/slideLayout2.xml`.
+    pub part: String,
+    /// `p:ph/@type`: `dt`, `ftr` or `sldNum`.
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idx: Option<String>,
+    /// Place among the layout's top-level `p:spTree` shapes (what a copy of its XML is indexed by).
+    pub shape_index: usize,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The text the layout's shape holds (a field's cached text for a slide number or a date that updates), so a copy
+    /// starts with the runs its XML has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<crate::edit::shapes::TextSegmentSnap>,
 }
 
 /// The deck's layouts and which one each slide opened with.
@@ -473,6 +507,18 @@ pub struct SlideMasterInfo {
     pub placeholders: Vec<MasterPlaceholder>,
 }
 
+/// Modern (threaded) comments of a slide (#1432).
+pub(crate) const MODERN_COMMENTS_REL: &str =
+    "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+/// The modern comments' author list of the presentation.
+pub(crate) const PRES_PROPS_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps";
+pub(crate) const AUTHORS_REL: &str =
+    "http://schemas.microsoft.com/office/2018/10/relationships/authors";
+/// The legacy comments' author list of the presentation.
+pub(crate) const COMMENT_AUTHORS_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/commentAuthors";
+
 pub struct Presentation<'a> {
     package: Package<'a>,
     width: i64,
@@ -484,6 +530,8 @@ pub struct Presentation<'a> {
     theme: Option<Theme>,
     slide_masters: Vec<SlideMasterInfo>,
     slide_paths: Vec<String>,
+    /// Sections (#1433): each section with the indexes of its slides, as `p14:sectionLst` lists them.
+    sections: Vec<(crate::edit::sections::DeckSection, Vec<usize>)>,
     slides: Vec<Option<Slide>>,
     layout_xml: HashMap<String, Document>,
     master_xml: HashMap<String, Document>,
@@ -493,6 +541,14 @@ pub struct Presentation<'a> {
     layout_placeholder_levels: HashMap<String, PlaceholderDefaultsCache>,
     master_placeholder_levels: HashMap<String, PlaceholderDefaultsCache>,
     table_style_map: TableStyleMap,
+    /// Layout path to its decorative shapes (layout plus master). They do not depend on the slide,
+    /// so they are built once per layout rather than once per slide (#1351).
+    layout_decor: HashMap<String, ParsedSpTree>,
+    /// Picture or media part path to its data URL. A logo shared by every slide is inflated and
+    /// encoded once, not once per slide (#1351).
+    media_urls: HashMap<String, Option<String>>,
+    /// Raw XML of each slide master and layout, kept from the first read for the shape parse.
+    template_raw: HashMap<String, String>,
 }
 
 impl<'a> Presentation<'a> {
@@ -527,6 +583,7 @@ impl<'a> Presentation<'a> {
             theme: None,
             slide_masters: Vec::new(),
             slide_paths: Vec::new(),
+            sections: Vec::new(),
             slides: Vec::new(),
             layout_xml: HashMap::new(),
             master_xml: HashMap::new(),
@@ -536,13 +593,18 @@ impl<'a> Presentation<'a> {
             layout_placeholder_levels: HashMap::new(),
             master_placeholder_levels: HashMap::new(),
             table_style_map: TableStyleMap::new(),
+            layout_decor: HashMap::new(),
+            media_urls: HashMap::new(),
+            template_raw: HashMap::new(),
         };
 
         pres.presentation_level_styles = Self::load_presentation_default_text_style(&pres_doc.root);
         pres.table_style_map = pres.load_table_styles()?;
         pres.theme = pres.load_theme()?;
         pres.slide_masters = pres.load_slide_masters()?;
-        pres.slide_paths = pres.load_slide_paths(&pres_doc.root)?;
+        let (paths, sld_ids) = pres.load_slide_paths(&pres_doc.root)?;
+        pres.slide_paths = paths;
+        pres.sections = load_sections(&pres_doc.root, &sld_ids);
         pres.slides.resize_with(pres.slide_paths.len(), || None);
         if !pres.slide_paths.is_empty() {
             pres.parse_slide_index(0)?;
@@ -552,6 +614,82 @@ impl<'a> Presentation<'a> {
 
     pub fn slide_paths(&self) -> &[String] {
         &self.slide_paths
+    }
+
+    /// The deck's sections (#1433) with the indexes of their slides; empty when it has none.
+    pub fn sections(&self) -> Vec<(crate::edit::sections::DeckSection, Vec<usize>)> {
+        self.sections.clone()
+    }
+
+    /// Slide Show > Set Up Slide Show (#1443): `p:showPr` from the deck's presentation properties part; the
+    /// defaults when there is none.
+    pub fn show_setup(&mut self) -> crate::edit::show_setup::ShowSetup {
+        let rel = self
+            .package
+            .rels("ppt/presentation.xml")
+            .ok()
+            .and_then(|r| r.values().find(|r| r.type_ == PRES_PROPS_REL).cloned());
+        let xml = rel
+            .and_then(|rel| self.package.target("ppt/presentation.xml", &rel))
+            .and_then(|path| self.package.text(&path).ok().flatten().map(str::to_owned));
+        crate::edit::show_setup::read(xml.as_deref())
+    }
+
+    /// Comments (#1432): the comment threads of slide `index`, from its modern and legacy comment parts. A part
+    /// that does not parse gives no comments rather than failing the open.
+    pub fn slide_comments(&mut self, index: usize) -> Vec<crate::edit::comments::SlideComment> {
+        use crate::edit::comments::{read_authors, read_legacy, read_modern};
+        let Some(path) = self.slide_paths.get(index).cloned() else {
+            return Vec::new();
+        };
+        let rels: Vec<Relationship> = match self.package.rels(&path) {
+            Ok(r) => r.values().cloned().collect(),
+            Err(_) => return Vec::new(),
+        };
+        let parts: Vec<(bool, String)> = rels
+            .iter()
+            .filter(|r| r.type_ == MODERN_COMMENTS_REL || r.type_ == rel_types::COMMENTS)
+            .filter_map(|r| {
+                Some((
+                    r.type_ == MODERN_COMMENTS_REL,
+                    self.package.target(&path, r)?,
+                ))
+            })
+            .collect();
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let authors_of = |pkg: &mut Package<'a>, rel_type: &str| {
+            let rel = pkg
+                .rels("ppt/presentation.xml")
+                .ok()?
+                .values()
+                .find(|r| r.type_ == rel_type)
+                .cloned()?;
+            let part = pkg.target("ppt/presentation.xml", &rel)?;
+            Some(read_authors(pkg.text(&part).ok()??))
+        };
+        let mut out = Vec::new();
+        for (modern, part) in parts {
+            let authors = authors_of(
+                &mut self.package,
+                if modern {
+                    AUTHORS_REL
+                } else {
+                    COMMENT_AUTHORS_REL
+                },
+            )
+            .unwrap_or_default();
+            let Ok(Some(xml)) = self.package.text(&part) else {
+                continue;
+            };
+            if modern {
+                out.extend(read_modern(xml, &authors));
+            } else {
+                out.extend(read_legacy(xml, &authors));
+            }
+        }
+        out
     }
 
     pub fn slide_count(&self) -> usize {
@@ -600,6 +738,33 @@ impl<'a> Presentation<'a> {
             face(|s| s.major_font.as_ref()),
             face(|s| s.minor_font.as_ref()),
         )
+    }
+
+    /// The theme's face for a theme font reference (`+mj-lt`, `+mn-lt`, `+mj-ea`, ...), the face PowerPoint shows in
+    /// the font box for a run that stores the reference (#1245). `None` for a face name, or a reference the theme
+    /// leaves empty.
+    pub fn theme_reference_face(&self, typeface: &str) -> Option<String> {
+        let t = typeface.trim();
+        if !t.starts_with('+') {
+            return None;
+        }
+        let scheme = self.theme.as_ref().and_then(|t| t.font_scheme.as_ref());
+        crate::theme::resolve_theme_typeface(t, scheme, crate::theme::ThemeTypefaceScript::Latin)
+            .filter(|f| !f.trim().is_empty())
+    }
+
+    /// The names of the theme's colour scheme and font scheme (Design > Variants > Colors / Fonts).
+    pub fn theme_scheme_names(&self) -> (Option<&str>, Option<&str>) {
+        let theme = self.theme.as_ref();
+        (
+            theme.and_then(|t| t.color_scheme_name.as_deref()),
+            theme.and_then(|t| t.font_scheme_name.as_deref()),
+        )
+    }
+
+    /// Slide size in EMU (`p:sldSz`).
+    pub fn slide_size_emu(&self) -> (i64, i64) {
+        (self.width_emu, self.height_emu)
     }
 
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.
@@ -820,6 +985,7 @@ impl<'a> Presentation<'a> {
                 continue;
             };
             let doc = parse_xml_str(&xml)?;
+            self.template_raw.insert(path.clone(), xml);
             self.master_xml.insert(path.clone(), doc.clone());
             let sld_master =
                 part_root(&doc.root, "sldMaster").ok_or_else(|| missing_part("p:sldMaster"))?;
@@ -875,6 +1041,7 @@ impl<'a> Presentation<'a> {
         };
         let doc = parse_xml_str(&xml)?;
         nitro_xml_opc::opc::repair::note_invalid_enums(layout_path, &doc.root);
+        self.template_raw.insert(layout_path.to_owned(), xml);
         self.layout_xml.insert(layout_path.to_owned(), doc.clone());
         let sld_layout =
             part_root(&doc.root, "sldLayout").ok_or_else(|| missing_part("p:sldLayout"))?;
@@ -951,6 +1118,7 @@ impl<'a> Presentation<'a> {
                         .unwrap_or_else(|| file.trim_end_matches(".xml").to_owned()),
                     type_: layout.type_.clone(),
                     placeholders: self.layout_placeholders_in(layout, master, true),
+                    decorations: self.layout_decorations(layout, master),
                 });
             }
         }
@@ -975,6 +1143,78 @@ impl<'a> Presentation<'a> {
         master: &SlideMasterInfo,
     ) -> Vec<NewSlidePlaceholder> {
         self.layout_placeholders_in(layout, master, false)
+    }
+
+    /// The date, footer and slide number placeholders of `layout`, with their boxes (the master's when the layout
+    /// gives none) and their place among the layout's shapes (#1428).
+    fn layout_decorations(
+        &self,
+        layout: &SlideMasterLayout,
+        master: &SlideMasterInfo,
+    ) -> Vec<LayoutDecoration> {
+        let Some(sp_tree) = self
+            .layout_xml
+            .get(&layout.path)
+            .and_then(|doc| part_root(&doc.root, "sldLayout"))
+            .and_then(|l| child_local(l, "cSld", ns::P))
+            .and_then(|c| child_local(c, "spTree", ns::P))
+        else {
+            return Vec::new();
+        };
+        const SHAPES: &[&str] = &["sp", "pic", "cxnSp", "graphicFrame", "grpSp", "contentPart"];
+        let mut out = Vec::new();
+        let shapes = sp_tree.children.iter().filter_map(|n| match n {
+            Node::Element(e)
+                if e.ns.as_deref() == Some(ns::P) && SHAPES.contains(&e.local.as_str()) =>
+            {
+                Some(e)
+            }
+            _ => None,
+        });
+        for (shape_index, sp) in shapes.enumerate() {
+            if sp.local != "sp" {
+                continue;
+            }
+            let Some(ph) = child_path(sp, &[("nvSpPr", ns::P), ("nvPr", ns::P)])
+                .and_then(|nv| child_local(nv, "ph", ns::P))
+            else {
+                continue;
+            };
+            let Some(type_) = attr(ph, "type").filter(|t| matches!(*t, "dt" | "ftr" | "sldNum"))
+            else {
+                continue;
+            };
+            let idx = attr(ph, "idx").map(str::to_owned);
+            let geom = layout_placeholder_geom(sp, master, type_, idx.as_deref()).or_else(|| {
+                master
+                    .placeholders
+                    .iter()
+                    .find(|m| m.type_ == type_)
+                    .and_then(|m| match (m.x, m.y, m.width, m.height) {
+                        (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
+                            Some((x, y, w, h))
+                        }
+                        _ => None,
+                    })
+            });
+            let Some((x, y, width, height)) = geom else {
+                continue;
+            };
+            out.push(LayoutDecoration {
+                part: layout.path.clone(),
+                type_: type_.to_owned(),
+                idx,
+                shape_index,
+                x,
+                y,
+                width,
+                height,
+                segments: child_local(sp, "txBody", ns::P)
+                    .map(|tx| crate::edit::text::parse_editor_text(tx).segments)
+                    .unwrap_or_default(),
+            });
+        }
+        out
     }
 
     /// `all`: every content placeholder (subtitle, picture, chart, ...), not only title and body.
@@ -1053,17 +1293,24 @@ impl<'a> Presentation<'a> {
         out
     }
 
-    fn load_slide_paths(&mut self, pres_root: &Element) -> Result<Vec<String>, Error> {
+    /// The slide parts in deck order, and each one's `p:sldId/@id`.
+    fn load_slide_paths(&mut self, pres_root: &Element) -> Result<(Vec<String>, Vec<u32>), Error> {
         let presentation =
             presentation_root(pres_root).ok_or_else(|| missing_part("p:presentation"))?;
         let sld_id_lst = child_local(presentation, "sldIdLst", ns::P);
         let mut paths = Vec::new();
+        let mut ids = Vec::new();
         if let Some(lst) = sld_id_lst {
             for sld_id in children_local(lst, "sldId", ns::P) {
                 let rel_id = rel_attr(sld_id, "id");
                 if let Some(rid) = rel_id {
                     if let Some(target) = self.resolve_rel_target("ppt/presentation.xml", rid)? {
                         paths.push(target);
+                        ids.push(
+                            attr(sld_id, "id")
+                                .and_then(|v| v.trim().parse().ok())
+                                .unwrap_or(0),
+                        );
                     } else {
                         nitro_xml_opc::opc::repair::note(
                             "ppt/presentation.xml",
@@ -1080,7 +1327,7 @@ impl<'a> Presentation<'a> {
                 }
             }
         }
-        Ok(paths)
+        Ok((paths, ids))
     }
 
     fn parse_slide_index(&mut self, index: usize) -> Result<(), Error> {
@@ -1193,7 +1440,7 @@ impl<'a> Presentation<'a> {
         let parsed = if show_master_shapes == Some(false) {
             slide_parsed
         } else if let Some(ref lp) = layout_path {
-            let mut layout_parsed = self.decorative_elements_for_layout(lp)?;
+            let mut layout_parsed = self.layout_decor_cached(lp)?;
             concat_parsed(&mut layout_parsed, slide_parsed);
             layout_parsed
         } else {
@@ -1346,6 +1593,20 @@ impl<'a> Presentation<'a> {
         self.part_xml_by_rel(owner_part, r_id)
     }
 
+    /// Whether a chart part's data is a workbook outside the deck (a linked chart), not one embedded in it.
+    pub fn chart_data_is_linked(&mut self, part: &str, xml: &str) -> bool {
+        let Some(at) = xml.find("externalData ") else {
+            return false;
+        };
+        let tag = &xml[at..xml[at..].find('>').map_or(xml.len(), |n| at + n)];
+        self.package.rels(part).is_ok_and(|rels| {
+            rels.values().any(|r| {
+                r.mode == nitro_xml_opc::opc::RelMode::External
+                    && tag.contains(&format!("\"{}\"", r.id))
+            })
+        })
+    }
+
     /// The target of a relationship, or `None` with a note when it could not be resolved.
     fn rel_target_noted(&mut self, owner: &str, rel_id: &str) -> Option<String> {
         nitro_xml_opc::opc::repair::ok_or_note(owner, self.resolve_rel_target(owner, rel_id))
@@ -1409,6 +1670,31 @@ impl<'a> Presentation<'a> {
 
     fn attach_hyperlink_targets(&mut self, owner: &str, elements: &mut [DumpElement]) {
         for el in elements {
+            if let Some(id) = el.shape_link.take() {
+                el.shape_link = self
+                    .package
+                    .rels(owner)
+                    .ok()
+                    .and_then(|rels| rels.get(&id))
+                    .filter(|rel| nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store)
+                    .map(|rel| rel.target.clone());
+            }
+            // The editor's own copy of the runs, so Insert > Link starts from the link the caret is in.
+            if let Some(editor) = &mut el.editor_text {
+                for seg in &mut editor.segments {
+                    if let Some(id) = seg.file_link.take() {
+                        seg.file_link = self
+                            .package
+                            .rels(owner)
+                            .ok()
+                            .and_then(|rels| rels.get(&id))
+                            .filter(|rel| {
+                                nitro_xml_opc::opc::hyperlink_policy(Some(&rel.target)).store
+                            })
+                            .map(|rel| rel.target.clone());
+                    }
+                }
+            }
             if let Some(paragraphs) = &mut el.text_paint_paragraphs {
                 for run in paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
                     if let Some(id) = run.hyperlink_target.take() {
@@ -1521,12 +1807,36 @@ impl<'a> Presentation<'a> {
         }
     }
 
+    /// The data URL `build` makes for the part behind `owner`'s `rel_id`, built once per part path.
+    fn data_url_once(
+        &mut self,
+        owner: &str,
+        rel_id: &str,
+        build: fn(&mut Self, &str, &str) -> Option<String>,
+    ) -> Option<String> {
+        let Ok(Some(path)) = self.resolve_rel_target(owner, rel_id) else {
+            return build(self, owner, rel_id);
+        };
+        if let Some(url) = self.media_urls.get(&path) {
+            return url.clone();
+        }
+        let url = build(self, owner, rel_id);
+        self.media_urls.insert(path, url.clone());
+        url
+    }
+
     fn media_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
-        let (path, bytes) = self.rel_bytes(owner, rel_id, "media")?;
-        media_data_url(&bytes, &path)
+        self.data_url_once(owner, rel_id, |this, owner, rel_id| {
+            let (path, bytes) = this.rel_bytes(owner, rel_id, "media")?;
+            media_data_url(&bytes, &path)
+        })
     }
 
     fn image_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
+        self.data_url_once(owner, rel_id, Self::image_data_url_uncached)
+    }
+
+    fn image_data_url_uncached(&mut self, owner: &str, rel_id: &str) -> Option<String> {
         let (path, bytes) = self.rel_bytes(owner, rel_id, "picture")?;
         if let Some(url) = image_data_url(&bytes, &path) {
             return Some(url);
@@ -1658,10 +1968,7 @@ impl<'a> Presentation<'a> {
         master_path: &str,
         color_map: &ThemeColorMap,
     ) -> Result<ParsedSpTree, Error> {
-        let master_raw = self
-            .package
-            .take_text(master_path)?
-            .ok_or_else(|| missing_part(master_path))?;
+        let master_raw = self.template_text(master_path)?;
         let sp_tree = {
             let doc = self
                 .master_xml
@@ -1702,16 +2009,36 @@ impl<'a> Presentation<'a> {
         Ok(parsed)
     }
 
+    /// Raw XML of a slide master or layout: the copy kept when it was first parsed, else a read.
+    fn template_text(&mut self, path: &str) -> Result<String, Error> {
+        if let Some(xml) = self.template_raw.get(path) {
+            return Ok(xml.clone());
+        }
+        self.package
+            .take_text(path)?
+            .ok_or_else(|| missing_part(path))
+    }
+
+    /// [`Self::decorative_elements_for_layout`], built once per layout. Rebuilding it per slide
+    /// re-inflated the layout and master (and their pictures) for every slide, which ran big decks
+    /// out of the package's inflate budget (#1351).
+    fn layout_decor_cached(&mut self, layout_path: &str) -> Result<ParsedSpTree, Error> {
+        if let Some(parsed) = self.layout_decor.get(layout_path) {
+            return Ok(parsed.clone());
+        }
+        let parsed = self.decorative_elements_for_layout(layout_path)?;
+        self.layout_decor
+            .insert(layout_path.to_owned(), parsed.clone());
+        Ok(parsed)
+    }
+
     fn decorative_elements_for_layout(&mut self, layout_path: &str) -> Result<ParsedSpTree, Error> {
         let doc = self
             .layout_xml
             .get(layout_path)
             .cloned()
             .ok_or_else(|| missing_part(layout_path))?;
-        let layout_raw = self
-            .package
-            .take_text(layout_path)?
-            .ok_or_else(|| missing_part(layout_path))?;
+        let layout_raw = self.template_text(layout_path)?;
         let sld_layout =
             part_root(&doc.root, "sldLayout").ok_or_else(|| missing_part("p:sldLayout"))?;
         let show_master = Self::layout_show_master_shapes(sld_layout);
@@ -2233,6 +2560,60 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
         out.push(TABLE[((n >> 6) & 63) as usize] as char);
         out.push('=');
+    }
+    out
+}
+
+/// `p14:sectionLst` in the presentation's extension list: each section's name and id, and the indexes of the slides it
+/// lists (by `sldId`; ids the deck does not have are skipped).
+fn load_sections(
+    pres_root: &Element,
+    sld_ids: &[u32],
+) -> Vec<(crate::edit::sections::DeckSection, Vec<usize>)> {
+    let Some(presentation) = presentation_root(pres_root) else {
+        return Vec::new();
+    };
+    let Some(ext_lst) = child_local(presentation, "extLst", ns::P) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ext in ext_lst.children.iter().filter_map(|n| match n {
+        Node::Element(e) if e.local == "ext" => Some(e),
+        _ => None,
+    }) {
+        for lst in ext.children.iter().filter_map(|n| match n {
+            Node::Element(e) if e.local == "sectionLst" => Some(e),
+            _ => None,
+        }) {
+            for sec in lst.children.iter().filter_map(|n| match n {
+                Node::Element(e) if e.local == "section" => Some(e),
+                _ => None,
+            }) {
+                let slides = sec
+                    .children
+                    .iter()
+                    .filter_map(|n| match n {
+                        Node::Element(e) if e.local == "sldIdLst" => Some(e),
+                        _ => None,
+                    })
+                    .flat_map(|l| l.children.iter())
+                    .filter_map(|n| match n {
+                        Node::Element(e) if e.local == "sldId" => {
+                            attr(e, "id").and_then(|v| v.trim().parse::<u32>().ok())
+                        }
+                        _ => None,
+                    })
+                    .filter_map(|id| sld_ids.iter().position(|x| *x == id))
+                    .collect();
+                out.push((
+                    crate::edit::sections::DeckSection {
+                        name: attr(sec, "name").unwrap_or("").to_owned(),
+                        id: attr(sec, "id").unwrap_or("").to_owned(),
+                    },
+                    slides,
+                ));
+            }
+        }
     }
     out
 }

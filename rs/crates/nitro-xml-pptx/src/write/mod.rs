@@ -2,13 +2,25 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+mod animation_xml;
 mod cell_format_xml;
+mod charts_xml;
 pub(crate) mod clones;
+mod comments_xml;
+mod equation_xml;
+mod master_hf_xml;
 mod notes;
+pub(crate) mod page_size;
 mod pictures;
+mod prepass;
+mod show_setup_xml;
 pub(crate) mod slide_xml;
+mod smartart_xml;
+pub use prepass::prepared_package;
+pub use slide_xml::link_rel_id;
 mod structure;
 mod table_cells;
+mod theme_scheme;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -22,7 +34,9 @@ use crate::edit::host::{EditableSlide, PptxHost};
 
 use self::clones::CloneSources;
 use self::notes::NotesWriter;
-use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
+use self::pictures::{
+    add_link_rels, attach_pictures, plan_pictures, rels_xml, retarget_slide_layout,
+};
 use self::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 /// Options for [`save_pptx_with_options`].
@@ -102,6 +116,40 @@ fn save_impl(
     sources: &[u8],
     report: Option<&mut Option<SaveIds>>,
 ) -> Result<Vec<u8>, String> {
+    let bytes = save_slides(host, original, options, sources, report)?;
+    if options.skip_slide_rewrite {
+        return Ok(bytes);
+    }
+    // Comments (#1432) are written over the saved package, whichever way the slides were saved.
+    let bytes = comments_xml::apply_comments(bytes, host)?;
+    let bytes = show_setup_xml::apply_show_setup(bytes, host)?;
+    master_hf_xml::apply_master_hf(bytes, host)
+}
+
+fn save_slides(
+    host: &PptxHost,
+    original: &[u8],
+    options: &PptxSaveOptions,
+    sources: &[u8],
+    report: Option<&mut Option<SaveIds>>,
+) -> Result<Vec<u8>, String> {
+    // Design > Slide Size and Variants: the edits go over the package scaled to the new size and
+    // with the chosen theme colours and fonts.
+    let prepared_original;
+    let prepared_sources;
+    let (original, sources): (&[u8], &[u8]) = if host.page.is_some() || host.theme_variant.is_some()
+    {
+        prepared_original = prepass::prepared_package(original, host)?;
+        prepared_sources = if std::ptr::eq(original, sources) {
+            None
+        } else {
+            Some(prepass::prepare(sources, host)?)
+        };
+        let sources = prepared_sources.as_deref().unwrap_or(&prepared_original);
+        (&prepared_original, sources)
+    } else {
+        (original, sources)
+    };
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
             .map_err(|e| e.to_string())?
@@ -118,6 +166,8 @@ fn save_impl(
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut pic_plans = HashMap::new();
+    // Chart parts and embedded workbooks changed this session.
+    let mut replaced: Vec<(String, Vec<u8>)> = Vec::new();
     // Slide relationships that must be written back: a layout override or a new notes slide.
     let mut layout_rels: HashMap<String, IndexMap<String, Relationship>> = HashMap::new();
     let mut notes = if host.notes_dirty.is_empty() {
@@ -173,7 +223,18 @@ fn save_impl(
                 clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
-            let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
+            rels_changed |= add_link_rels(slide, &mut current);
+            let (mut map, mut planned) =
+                plan_pictures(slide, &current, &mut used_parts, &host.media_store);
+            replaced.extend(charts_xml::plan(
+                host,
+                slide,
+                &current,
+                &mut pkg,
+                &mut used_parts,
+                &mut map,
+                &mut planned,
+            )?);
             pic_plans.insert(
                 slide.path.clone(),
                 (current.clone(), map, planned, clone_sources),
@@ -193,6 +254,9 @@ fn save_impl(
         slides: Vec::new(),
     };
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
+    for (part, bytes) in replaced {
+        writer.replace(&part, bytes);
+    }
     for slide in &host.slides {
         let content_dirty = host.dirty_parts.contains(&slide.path);
         if content_dirty {
@@ -209,6 +273,10 @@ fn save_impl(
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);
+            // SmartArt from the file whose outline, layout or frame changed (#1442).
+            for (part, bytes) in smartart_xml::rewrites(slide, src, rels_out, &mut pkg)? {
+                writer.replace(&part, bytes);
+            }
             attach_pictures(&mut writer, &slide.path, rels_out, planned)?;
             if layout_rels.contains_key(&slide.path) && planned.is_empty() {
                 writer.add_text(
@@ -244,7 +312,15 @@ fn save_impl(
 /// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
 /// relationship), and no copy of a shape of another slide (its relationships are copied across).
 pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
-    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image.is_some()) {
+    if slide.layout_target.is_some()
+        || slide.elements.iter().any(|el| {
+            el.image.is_some()
+                || el.new_chart.is_some()
+                || el.file_chart.as_ref().is_some_and(|c| c.is_changed())
+                || el.smartart.as_ref().is_some_and(|s| s.dirty)
+                || (el.smartart.is_some() && el.geometry_dirty)
+        })
+    {
         return false;
     }
     let own = slide.origin_part();
@@ -1684,6 +1760,67 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_group_that_cannot_be_resized_or_leaves_its_members_behind() {
+        // Catches: Shape Format > Size refusing a group (#1450), its members keeping their size and place while the
+        // frame grows, and the saved file showing the members elsewhere than the editor did.
+        let close = |a: f64, b: f64| (a - b).abs() < 0.51;
+        let boxes = |host: &PptxHost, id: Option<&str>| -> Vec<[f64; 4]> {
+            let mut els = host.slides[0].elements.iter();
+            let g = els
+                .find(|e| e.type_ == "group" && id.is_none_or(|id| e.id == id))
+                .expect("group");
+            std::iter::once(g)
+                .chain(&g.children)
+                .map(|e| [e.x, e.y, e.width, e.height])
+                .collect()
+        };
+        for from_file in [true, false] {
+            let bytes = connector_group_package();
+            let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+            let (a, b, _) = ids_of_kinds(&editor);
+            let id = if from_file {
+                let els = &editor.session.host.slides[0].elements;
+                let group = els.iter().find(|e| e.type_ == "group").expect("group");
+                group.id.clone()
+            } else {
+                let host = &mut editor.session.host;
+                host.group_shapes(0, &[a, b], "made-here").expect("group");
+                "made-here".to_owned()
+            };
+            let before = boxes(&editor.session.host, Some(&id));
+            editor.select_elements([id.clone()]);
+            let wide = serde_json::json!({ "value": "4 in" });
+            editor
+                .dispatch_command("format.width", &wide)
+                .expect("width");
+            let after = boxes(&editor.session.host, Some(&id));
+            let f = 384.0 / before[0][2];
+            assert!(close(after[0][2], 384.0), "{after:?}");
+            for (was, is) in before.iter().zip(&after).skip(1) {
+                assert!(close(is[0], was[0] * f) && close(is[2], was[2] * f));
+                assert!(close(is[1], was[1]) && close(is[3], was[3]));
+            }
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let again = PptxHost::open(&saved).expect("reopen");
+            let reopened = again.slides[0]
+                .elements
+                .iter()
+                .filter(|e| e.type_ == "group");
+            let found = reopened.map(|g| g.id.clone()).any(|gid| {
+                let read = boxes(&again, Some(&gid));
+                read.iter()
+                    .zip(&after)
+                    .all(|(r, a)| r.iter().zip(a).all(|(r, a)| close(*r, *a)))
+            });
+            assert!(found, "from_file {from_file}: the saved group is elsewhere");
+            editor
+                .dispatch_command("edit.undo", &serde_json::Value::Null)
+                .expect("undo");
+            assert_eq!(boxes(&editor.session.host, Some(&id)), before);
+        }
+    }
+
+    #[test]
     fn copied_connector_glues_only_to_ends_copied_in_the_same_operation() {
         // Catches: a copied connector re-gluing to an unrelated earlier copy of its end (PowerPoint
         // keeps it on the original), or a connector copied with both ends staying on the originals.
@@ -1816,6 +1953,43 @@ mod tests {
             xml.contains("<mc:Fallback>"),
             "the fallback transition must stay: {xml}"
         );
+        // Catches: `Requires="p14"` written with no `xmlns:p14` in scope (PowerPoint reports the slide as corrupt).
+        let choice = &xml[xml.find("<mc:Choice").expect("choice")..];
+        let tag = &choice[..choice.find('>').expect("tag end")];
+        assert!(tag.contains("xmlns:p14="), "{tag}");
+    }
+
+    #[test]
+    fn retimed_p14_transition_keeps_its_effect() {
+        // Catches: changing only the duration or advance of a transition the Transitions tab does not offer (a p14
+        // vortex) replacing the effect with another one or dropping its fallback.
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="med" p14:dur="700" advTm="4000"><p14:vortex dir="r"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="med" advTm="4000"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent><p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>"#,
+            sp_xml(2, "A", 0),
+            sp_xml(3, "Animated", 1_000_000)
+        );
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("transitions.duration", &serde_json::json!({ "value": 2 }))
+            .expect("duration");
+        let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+        let xml = part_text(&saved, "ppt/slides/slide1.xml");
+        let doc = nitro_xml_opc::xml::parse_xml_str(&xml).expect("saved slide parses");
+        let t = crate::slide_show::parse_slide_show(&doc.root)
+            .transition
+            .expect("transition");
+        assert_eq!(
+            (t.kind.as_str(), t.dur_ms, t.adv_tm_ms),
+            ("vortex", 2000, Some(4000)),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<mc:Fallback><p:transition spd=\"slow\" advTm=\"4000\"><p:fade/>"),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("<p:timing>").count(), 1);
     }
 
     #[test]
@@ -2547,6 +2721,66 @@ mod paste_tests {
             .text
             .clone();
         assert_eq!(cell, "Q\nb\nc");
+    }
+
+    #[test]
+    fn inserted_table_and_chart_take_the_empty_content_placeholder() {
+        // Catches: Insert > Table drawing a narrow unstyled grid over the title and leaving "Click to add text" beside it;
+        // Insert > Chart ignoring the empty placeholder; a second insert after that reusing the first one's id.
+        let bytes =
+            include_bytes!("../../../../../fixtures/product-test/pptx/pitch_deck.pptx").to_vec();
+        let mut ed = crate::editor::PptxEditor::open(&bytes).expect("open");
+        ed.dispatch_command("insert.slide", &json!({ "value": "Title and Content" }))
+            .expect("slide");
+        let at = ed.selection.slide_index as usize;
+        let content = |ed: &crate::editor::PptxEditor| {
+            let s = &ed.session.host.slides[at];
+            s.elements
+                .iter()
+                .map(|e| (e.type_.clone(), e.x, e.y, e.width))
+                .collect::<Vec<_>>()
+        };
+        let before = content(&ed);
+        // Title, content, and the footer and slide number the deck shows.
+        assert_eq!(before.len(), 4, "{before:?}");
+        ed.dispatch_command("insert.table", &json!({ "rows": 3, "cols": 4 }))
+            .expect("table");
+        let after = content(&ed);
+        assert_eq!(after.len(), 4, "{after:?}");
+        assert_eq!(after[3].0, "table");
+        assert_eq!(
+            (after[3].1, after[3].2, after[3].3),
+            (before[1].1, before[1].2, before[1].3)
+        );
+        // No placeholder left: the next table is centred, two thirds of the slide wide, under its own id.
+        ed.dispatch_command("insert.table", &Value::Null)
+            .expect("second table");
+        let s = &ed.session.host.slides[at];
+        let (sw, _) = ed.session.host.slide_px;
+        let second = s.elements.last().expect("table");
+        assert_ne!(second.id, s.elements[3].id);
+        assert!((second.width - sw * 2.0 / 3.0).abs() < 0.5);
+        assert!((second.x * 2.0 + second.width - sw).abs() < 0.5);
+        let saved = save_pptx(&ed.session.host, &bytes).expect("save");
+        let again = PptxHost::open(&saved).expect("reopen");
+        let table = &again.slides[at].elements[3];
+        assert_eq!(
+            table
+                .table_look
+                .as_ref()
+                .and_then(|l| l.style_id.as_deref()),
+            Some("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}")
+        );
+        // Deleting a shape and inserting again must not be refused as a duplicate id.
+        ed.dispatch_command("insert.chart", &Value::Null)
+            .expect("chart");
+        ed.selection.select(std::iter::once(
+            ed.session.host.slides[at].elements[0].id.clone(),
+        ));
+        ed.dispatch_command("home.delete", &Value::Null)
+            .expect("delete");
+        ed.dispatch_command("insert.chart", &Value::Null)
+            .expect("second chart");
     }
 
     #[test]

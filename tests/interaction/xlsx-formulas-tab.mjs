@@ -119,7 +119,7 @@ const CHECKS = [
 			const groups = await page.locator('.rbn .gl').evaluateAll((l) => l.filter((g) => g.offsetParent).map((g) => g.textContent.trim()));
 			const want = 'Function Library,Defined Names,Formula Auditing,Calculation';
 			if (groups.join() !== want) return `groups ${groups.join()}, want ${want}`;
-			for (const id of ['formulas.insert-function', 'formulas.name-manager', 'formulas.define-name', 'formulas.trace-precedents', 'formulas.trace-dependents', 'formulas.show-formulas', 'formulas.calculate-now']) {
+			for (const id of ['formulas.insert-function', 'formulas.name-manager', 'formulas.define-name', 'formulas.trace-precedents', 'formulas.trace-dependents', 'formulas.remove-arrows', 'formulas.show-formulas', 'formulas.evaluate', 'formulas.calculate-now']) {
 				if ((await page.getByTestId(`ribbon-command-${id}`).locator('visible=true').count()) !== 1) return `no visible ${id} button`;
 			}
 			return null;
@@ -159,17 +159,61 @@ const CHECKS = [
 		},
 	},
 	{
-		id: 'xlsx.trace-precedents-selects-the-cells-a-formula-reads',
-		// Catches: Trace Precedents selecting nothing, the formula cell itself, or only part of what the formula reads.
+		id: 'xlsx.ctrl-bracket-selects-the-cells-a-formula-reads',
+		// Catches: Ctrl+[ selecting nothing, the formula cell itself, or only part of what the formula reads.
+		fn: async (page) => {
+			await seedFormulas(page);
+			await goTo(page, 'D6');
+			await page.keyboard.press('Control+[');
+			await waitSelection(page, (s) => s.includes('A1') && s.includes('B1') && !s.includes('D6'), 'A1 and B1');
+			await goTo(page, 'A1');
+			await page.keyboard.press('Control+]');
+			await waitSelection(page, (s) => s.includes('D5') && s.includes('D6'), 'D5 and D6');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.trace-arrows-are-drawn-and-taken-away',
+		// Catches: Trace Precedents that draws nothing or moves the selection, says nothing when there is nothing to trace, and
+		// arrows Remove Arrows leaves behind.
+		fn: async (page) => {
+			const arrows = (want, label) => step(label, pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-trace line').length, null, want, { timeout: TIMEOUT, label }));
+			const press = (id) => page.getByTestId(`ribbon-command-${id}`).locator('visible=true').click();
+			await seedFormulas(page);
+			await goTo(page, 'D6');
+			await openFormulasTab(page);
+			await press('formulas.trace-precedents');
+			await arrows((n) => n === 2, 'an arrow from A1 and one from B1');
+			await waitSelection(page, (s) => s === 'D6', 'D6 stays selected');
+			if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'trace-arrows.png') });
+			await press('formulas.trace-precedents');
+			await page.getByTestId('name-box-alert-text').filter({ hasText: 'arrows are all drawn already' }).waitFor({ timeout: TIMEOUT });
+			await page.getByTestId('name-box-alert-ok').click();
+			await press('formulas.remove-arrows');
+			await arrows((n) => n === 0, 'the arrows are gone');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.evaluate-formula-goes-part-by-part',
+		// Catches: a dialog that shows only the end result, underlines nothing, or changes the cell.
 		fn: async (page) => {
 			await seedFormulas(page);
 			await goTo(page, 'D6');
 			await openFormulasTab(page);
-			await page.getByTestId('ribbon-command-formulas.trace-precedents').locator('visible=true').click();
-			await waitSelection(page, (s) => s.includes('A1') && s.includes('B1') && !s.includes('D6'), 'A1 and B1');
-			await goTo(page, 'A1');
-			await page.getByTestId('ribbon-command-formulas.trace-dependents').locator('visible=true').click();
-			await waitSelection(page, (s) => s.includes('D5') && s.includes('D6'), 'D5 and D6');
+			await page.getByTestId('ribbon-command-formulas.evaluate').locator('visible=true').click();
+			const box = page.getByTestId('ef-formula');
+			await step('the first part is underlined', box.locator('u').filter({ hasText: /^A1$/ }).waitFor({ timeout: TIMEOUT }));
+			const next = page.getByTestId('ef-next');
+			for (let i = 0; i < 10 && (await next.textContent()) === 'Evaluate'; i++) {
+				const was = await box.innerHTML();
+				await page.keyboard.press('Enter');
+				await step('the next part', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=ef-formula]').innerHTML, null, (h) => h !== was, { timeout: TIMEOUT, label: 'formula' }));
+			}
+			if ((await box.locator('u').count()) || !/^-?[\d.]+$/.test(await box.textContent())) return `ends as ${await box.innerHTML()}`;
+			await page.keyboard.press('Escape');
+			await box.waitFor({ state: 'detached', timeout: TIMEOUT });
+			await waitCell(page, 'D5', '6');
 			return null;
 		},
 	},

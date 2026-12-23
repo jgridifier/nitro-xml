@@ -8,7 +8,7 @@ use nitro_xml_opc::xml::Element;
 use crate::simple_types::parse_integer;
 use crate::styles::parse_formatting;
 use crate::styles::ParagraphProps;
-use crate::xml_util::{children_w, first_w, get_w, named_w, ElementExt};
+use crate::xml_util::{children_w, first_w, get_w, named_w};
 
 pub fn scan_paragraphs(body: Option<&Element>) -> Vec<ParagraphProps> {
     let mut out = Vec::new();
@@ -20,7 +20,7 @@ pub fn scan_paragraphs(body: Option<&Element>) -> Vec<ParagraphProps> {
 
 fn scan_container(container: &Element, id_prefix: &str, out: &mut Vec<ParagraphProps>) {
     let mut index = 0;
-    for child in container.element_children() {
+    for child in crate::body_blocks::blocks(container) {
         if named_w(child, "p") {
             out.push(parse_paragraph_direct(
                 child,

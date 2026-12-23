@@ -21,12 +21,14 @@ export function attachFontBoxes(o) {
   const revert = (input) => {
     if (!input.dataset.pending) input.value = stateOf(input.dataset.box);
   };
-  const apply = (input) => {
+  // `sendAs`: what the engine stores in place of the shown value (a Theme Fonts pick shows the face and sends
+  // `+mj-lt` / `+mn-lt`, #1245).
+  const apply = (input, sendAs) => {
     const raw = input.value.trim();
     if (!raw) return revert(input);
     // Keep what was typed on screen until the engine has answered; a refusal puts the old value back.
     input.dataset.pending = "1";
-    Promise.resolve(o.act("cmd", `${COMMANDS[input.dataset.box]}=${raw}`)).then(
+    Promise.resolve(o.act("cmd", `${COMMANDS[input.dataset.box]}=${sendAs || raw}`)).then(
       () => {
         delete input.dataset.pending;
         o.onApplied && o.onApplied(input.dataset.box, raw);
@@ -73,10 +75,10 @@ export function attachFontBoxes(o) {
     },
     /** Put the selection's value back in a box (Escape in a list that is open over the box). */
     revert,
-    /** Apply a value picked from a list as if it had been typed and entered. */
-    apply(input, value) {
+    /** Apply a value picked from a list as if it had been typed and entered; `sendAs` is stored in its place. */
+    apply(input, value, sendAs) {
       input.value = value;
-      apply(input);
+      apply(input, sendAs);
     },
     destroy: () => watcher.disconnect(),
   };

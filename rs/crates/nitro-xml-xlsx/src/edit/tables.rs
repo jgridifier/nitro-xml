@@ -467,7 +467,8 @@ pub fn convert_to_range(
                     super::cells::cell_style_id(sheet, r_, c)
                 };
                 let base = style_at(&host.workbook.styles, current).clone();
-                let diff = under_cell_style(&diff, &base);
+                let normal = host.workbook.styles.first().map(|s| &s.font);
+                let diff = under_cell_style(&diff, &base, normal);
                 let mut next = base.clone();
                 if let Some(fill) = diff.fill {
                     next.fill = fill;

@@ -1399,6 +1399,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     col.setAttribute("aria-expanded", String(!p.hidden));
     col.setAttribute("aria-label", label);
     col.title = label;
+    col.toggleAttribute("data-away", ribbonCollapsed);
     ribbonFit && ribbonFit.fit();
   }
   function toggleRibbon() {

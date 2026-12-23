@@ -447,6 +447,30 @@ fn orders(blank: bool) -> (EditorSession, u32) {
 }
 
 #[test]
+fn the_years_of_a_report_are_not_flagged_as_numbers_stored_as_text() {
+    // Catches: the green error triangle on every year among a report's labels, with fixes that can't be made there.
+    let (mut s, data) = orders(false);
+    let args = json!({"rows": ["Date"], "values": ["Units"], "group": {"Date": ["years"]}});
+    let sheet = made(&mut s, data, args);
+    s.apply_raw(
+        "setCellInput",
+        json!({"sheet": sheet, "row": 0, "col": 9, "text": "'2025"}),
+    )
+    .expect("text beside the report");
+    let target = SelectionTarget {
+        sheet,
+        row: 0,
+        col: 0,
+        range: "A1:J30".into(),
+        top_left: (0, 0),
+        extra_ranges: Vec::new(),
+    };
+    let found = s.error_findings(&target).expect("findings");
+    let at: Vec<(u32, u32)> = found.iter().map(|(r, c, _)| (*r, *c)).collect();
+    assert_eq!(at, [(0, 9)], "only the text outside the report");
+}
+
+#[test]
 fn dates_group_by_month_quarter_and_year_and_survive_the_file() {
     // Catches: a date in the wrong month or year, months in alphabetical order, February of two years as one line, the units
     // standing beside the date field instead of around it, more than one undo step, and a saved file whose groups are lost

@@ -62,6 +62,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rib>.col{all:unset;grid-area:1/1;display:grid;place-items:center;width:30px;cursor:pointer;border-radius:var(--r);justify-self:end;margin-right:8px;align-self:center;height:28px}
 .rib>.col:hover{background:var(--hov)}
 .rib>.col svg{width:16px;height:16px}
+/* Points down while the ribbon is away: a press brings it back. */
+.rib>.col[data-away] svg{transform:rotate(180deg)}
 .fm{position:absolute;z-index:30;min-width:260px;padding:calc(var(--sp) * 0.5) 0;background:var(--nx-surface-2,var(--bg));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
 .cfd{position:absolute;z-index:40;inset:0;display:grid;place-items:start center;padding-top:72px;background:var(--scrim)}
@@ -133,13 +135,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.sm.dd.arr{min-width:14px;width:14px;padding:0;justify-content:center;gap:0}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
-/* PowerPoint's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds. */
-.ox[data-app=pptx] .rb.sm.lbl{height:22px}
-.ox[data-app=pptx] .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
-.ox[data-app=pptx] .rg .r1:has(>.rb.lbl){min-height:22px}
-.ox[data-app=pptx] .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
-.ox[data-app=pptx] .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
-.ox[data-app=pptx] .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
+/* PowerPoint's and Excel's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds and the group's name shows. */
+.ox:is([data-app=pptx],[data-app=xlsx]) .rb.sm.lbl{height:22px}
+.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
+.ox:is([data-app=pptx],[data-app=xlsx]) .rg .r1:has(>.rb.lbl){min-height:22px}
+.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
+.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
+.ox:is([data-app=pptx],[data-app=xlsx]) .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
 .spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
 .spl>.rb.lg{height:auto;min-width:0;width:100%}
 .spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}

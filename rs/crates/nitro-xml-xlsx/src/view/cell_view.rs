@@ -275,7 +275,8 @@ pub fn cell_view_with_cf_cache(
     };
     let cf = match table_style {
         Some(table_style) => {
-            let base = crate::table_style::under_cell_style(&table_style, style);
+            let normal = workbook.styles.first().map(|s| &s.font);
+            let base = crate::table_style::under_cell_style(&table_style, style, normal);
             let mut applied = cf.unwrap_or_default();
             applied.style = Some(match applied.style.take() {
                 Some(dxf) => crate::pivot_view::merge_differential(base, &dxf),

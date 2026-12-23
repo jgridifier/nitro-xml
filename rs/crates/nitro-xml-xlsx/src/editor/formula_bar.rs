@@ -12,6 +12,8 @@ use super::formula_refs;
 #[derive(Debug, Clone)]
 pub struct FormulaBarView {
     pub read_only: bool,
+    /// The active sheet's name. The page compares it with the sheet its own selection is on (`data-sheet`).
+    pub sheet: String,
     /// The selection's address, always.
     pub name: String,
     /// The active cell's address: what the Name Box shows for a selection of several cells.
@@ -41,7 +43,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
         .collect();
     let caret_hidden = if view.editing { "" } else { " hidden" };
     format!(
-        r##"<div class="xfb{editing}{expanded}" data-mode="{mode}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
+        r##"<div class="xfb{editing}{expanded}" data-mode="{mode}" data-sheet="{sheet}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
 .xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:calc(var(--nx-space,8px)*0.375) calc(var(--nx-space,8px)*0.75);box-sizing:border-box;background:var(--nx-bg,#fff);border-bottom:1px solid var(--nx-border,#e1dfdd);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);color:var(--nx-ink,#242424)}}
 .xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#c8c6c4);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap;margin:0;font:inherit;color:inherit;background:var(--nx-bg,#fff)}}
 .xfb-name:focus{{outline:none;border-color:var(--nx-accent,#107c41)}}
@@ -72,6 +74,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 </div>"##,
         editing = editing,
         mode = view.mode.label(),
+        sheet = esc(&view.sheet),
         expanded = expanded,
         name = esc(&view.name),
         shown = esc(view.defined_name.as_deref().unwrap_or(&view.active)),
@@ -153,6 +156,7 @@ mod tests {
     fn readonly_formula_bar_html_is_empty() {
         // Catches: readonly viewers must not mount formula-bar chrome.
         let view = FormulaBarView {
+            sheet: "Sheet1".into(),
             read_only: true,
             name: "A1".into(),
             active: "A1".into(),
@@ -173,6 +177,7 @@ mod tests {
     fn formula_bar_is_a_text_surface_not_a_textarea() {
         // Catches: shipped formula bar must not mount a DOM textarea.
         let view = FormulaBarView {
+            sheet: "Sheet1".into(),
             read_only: false,
             name: "A1".into(),
             active: "A1".into(),
@@ -198,6 +203,7 @@ mod tests {
     fn formula_bar_icon_glyphs_are_aria_hidden() {
         // Catches: bare ✕/✓/fx/▾ text vs aria-label fails axe label-content-name-mismatch at 375px.
         let view = FormulaBarView {
+            sheet: "Sheet1".into(),
             read_only: false,
             name: "B2".into(),
             active: "B2".into(),
@@ -225,6 +231,7 @@ mod tests {
         // Catches: the Name Box reading "H2:I4" for a selected range (Excel shows the active cell "H2"), or the defined
         // name losing to the active cell when the selection is exactly that name.
         let mut view = FormulaBarView {
+            sheet: "Sheet1".into(),
             read_only: false,
             name: "H2:I4".into(),
             active: "I3".into(),

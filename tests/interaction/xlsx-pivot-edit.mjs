@@ -49,6 +49,9 @@ const pressMark = async (page, id) => {
 	if (!p) throw new Error(`${id} is not on the sheet`);
 	await page.mouse.click(p.x, p.y);
 };
+/** The Name Box shows `want`: the page's selection is on the cell the engine's is on. */
+const nameBox = (page, label, want) =>
+	step(label, pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value, null, (v) => v === want, { timeout: TIMEOUT, label: `Name Box ${want}` }));
 /** Insert > PivotTable with the active cell in the list, on a new sheet, whose name comes back. */
 const insert = async (page) => {
 	await select(page, await geom(page), 'B3');
@@ -59,6 +62,8 @@ const insert = async (page) => {
 	await page.keyboard.press('Enter');
 	await step('the empty report shows', page.getByTestId('pivot-empty').waitFor({ timeout: TIMEOUT }));
 	await step('the Fields pane opens', page.getByTestId('pivot-field-3').waitFor({ timeout: TIMEOUT }));
+	// Catches: the Name Box (and the outline) left on the cell of the sheet the data is on.
+	await nameBox(page, 'the report is selected on its new sheet', 'A3');
 	return page.locator('.shbar .sheets [role=tab][aria-selected=true]').innerText();
 };
 
@@ -102,6 +107,11 @@ const CHECKS = [
 			const box = await page.getByTestId('cell-B5').boundingBox();
 			await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
 			await cells(page, 'a double-click lists the rows behind the number', { A1: 'Region', D1: 'Sales', A2: 'West', D2: '30', D3: '40', A4: '' });
+			// Catches: an undo that goes back to another sheet and leaves the page's selection on the sheet it took away.
+			await nameBox(page, 'the list starts at A1', 'A1');
+			await page.keyboard.press('Control+z');
+			await cells(page, 'Undo takes the list away', { A5: 'West', B6: '150' });
+			await nameBox(page, 'back on the number', 'B5');
 			return null;
 		},
 	},

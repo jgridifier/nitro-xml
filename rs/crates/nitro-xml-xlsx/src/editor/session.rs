@@ -534,8 +534,13 @@ impl EditorSession {
         } else {
             target.range.clone()
         };
+        let sheets = &self.session.host.workbook.sheets;
         FormulaBarView {
             read_only,
+            sheet: sheets
+                .get(target.sheet as usize)
+                .map(|s| s.name.clone())
+                .unwrap_or_default(),
             defined_name: self.defined_name_of(target, &name),
             name,
             active,
@@ -847,8 +852,7 @@ impl EditorSession {
             if !inside {
                 continue;
             }
-            if let Some(finding) =
-                crate::error_check::check(&sheet.ignored_errors, &get, cell.row, cell.col)
+            if let Some(finding) = crate::error_check::check_sheet(sheet, &get, cell.row, cell.col)
             {
                 out.push((cell.row, cell.col, finding));
             }

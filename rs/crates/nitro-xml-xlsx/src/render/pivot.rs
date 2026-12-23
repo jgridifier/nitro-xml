@@ -24,7 +24,9 @@ use crate::view::metrics::GridMetrics;
 use crate::view::units::INDENT_PX_PER_LEVEL;
 
 const FIELD_BUTTON_BASE: u32 = 600_000;
-const DRILL_BASE: u32 = 700_000;
+/// Clear of the row elements (`cells::ROW_BASE`): the same id twice drew the box in place of a row.
+const DRILL_BASE: u32 = 800_000;
+const EMPTY_BASE: u32 = 860_000;
 /// Per-frame cap on drawn decorations (a pivot is far smaller than this).
 const MAX_DECORATIONS: u32 = 50_000;
 
@@ -74,6 +76,8 @@ pub fn paint<I: StringIntern>(
     let span = intern.intern("span");
     let class_key = keys.class;
     let class_btn = intern.intern("xg-dd xg-pv xg-pv-field");
+    let class_on = intern.intern("xg-dd xg-pv xg-pv-field xg-af-on");
+    let class_empty = intern.intern("xg-pv xg-pv-empty");
     let class_drill = intern.intern("xg-pv xg-pv-drill");
     let hidden_key = intern.intern("aria-hidden");
     let hidden_val = intern.intern("true");
@@ -85,6 +89,31 @@ pub fn paint<I: StringIntern>(
     for pivot in &sheet.pivot_tables {
         let (first_row, last_row, first_col, last_col) = bounds(pivot);
         let captions = pivot.captions();
+        if pivot.is_empty_report() {
+            // Excel's box where a report without fields will stand.
+            let id = EMPTY_BASE + drawn;
+            drawn += 1;
+            let (from, to) = (&pivot.location.start, &pivot.location.end);
+            let (left, top) = (metrics.col_left(from.col), metrics.row_top(from.row));
+            buf.create_element(id, span, overlay_layer(viewport, from.row, from.col));
+            buf.set_attr(id, class_key, class_empty);
+            set_attr_v(buf, intern, id, testid_key, "pivot-empty");
+            let text = format!(
+                "{}\nTo build a report, choose fields from the PivotTable Fields list.",
+                pivot.name
+            );
+            buf.set_text(id, intern.intern(&text));
+            place_style_attr(
+                buf,
+                intern,
+                keys,
+                id,
+                left,
+                top,
+                metrics.col_left(to.col + 1) - left,
+                metrics.row_top(to.row + 1) - top,
+            );
+        }
         for row in vis.frozen_rows.iter().chain(vis.rows.iter()).copied() {
             if row < first_row || row > last_row || metrics.row_height(row) <= 0 {
                 continue;
@@ -98,7 +127,12 @@ pub fn paint<I: StringIntern>(
                 }
                 let style_id = effective_style_id(sheet, index, row, col);
                 let style = workbook.styles.get(style_id as usize);
-                let is_field_button = style.is_some_and(|s| s.pivot_button == Some(true))
+                // The value cell of a filter made here; a file marks its own with a style.
+                let filter_value = pivot.authored
+                    && col == pivot.location.start.col + 1
+                    && pivot.contains_page_area(row, col);
+                let is_field_button = filter_value
+                    || style.is_some_and(|s| s.pivot_button == Some(true))
                     || captions.iter().any(|c| c.row == row && c.col == col);
                 let parent = overlay_layer(viewport, row, col);
                 if is_field_button {
@@ -107,7 +141,8 @@ pub fn paint<I: StringIntern>(
                     let (w, h) = (metrics.col_width(col), metrics.row_height(row));
                     let (btn_w, btn_h) = (17.min(w), 17.min(h));
                     buf.create_element(id, span, parent);
-                    buf.set_attr(id, class_key, class_btn);
+                    let on = is_filtered(pivot, row, col);
+                    buf.set_attr(id, class_key, if on { class_on } else { class_btn });
                     buf.set_attr(id, hidden_key, hidden_val);
                     set_attr_v(
                         buf,
@@ -184,6 +219,29 @@ pub fn paint<I: StringIntern>(
                 );
             }
         }
+    }
+}
+
+/// Whether the field whose button stands on a cell hides some of its items.
+fn is_filtered(pivot: &PivotTable, row: u32, col: u32) -> bool {
+    let Ok(def) = &pivot.def else {
+        return false;
+    };
+    let r = &def.report;
+    let hides = |f: &usize| r.hidden.get(f).is_some_and(|h| !h.is_empty());
+    if let Some(page) = pivot.page_area().filter(|a| row <= a.end.row) {
+        return r
+            .filters
+            .get((row - page.start.row) as usize)
+            .is_some_and(hides);
+    }
+    let at = (col.saturating_sub(pivot.location.start.col)) as usize;
+    if col >= pivot.location.start.col + pivot.first_data_col {
+        r.cols.iter().any(hides)
+    } else if pivot.layout == crate::pivot::PivotLayout::Compact {
+        r.rows.iter().any(hides)
+    } else {
+        r.rows.get(at).is_some_and(hides)
     }
 }
 

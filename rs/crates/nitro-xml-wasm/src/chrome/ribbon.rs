@@ -919,9 +919,14 @@ fn render_menu_entry(chrome: &EditorChrome, entry: &MenuEntry, out: &mut String)
         MenuEntry::Cmd(id) => {
             let label = chrome.commands.label(id).unwrap_or(id);
             out.push_str(&format!(
-                "<button type=\"button\" data-a=\"cmd\" data-g=\"{}\" aria-label=\"{}\">{}</button>",
+                "<button type=\"button\" data-a=\"cmd\" data-g=\"{}\" aria-label=\"{}\"{}>{}</button>",
                 esc(id),
                 esc(label),
+                match (*id == LOCK_CELL, chrome.is_checked(id)) {
+                    (false, _) => "",
+                    (true, true) => " aria-pressed=\"true\"",
+                    (true, false) => " aria-pressed=\"false\"",
+                },
                 esc(label),
             ));
         }
@@ -946,6 +951,9 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
         groups = groups,
     )
 }
+
+/// The one menu entry that is on or off (Home > Format): checked while the active cell is locked.
+const LOCK_CELL: &str = "format.lock-cell";
 
 /// Command-state flags for [`ribbon_state_html`].
 const ST_ENABLED: u8 = 1;
@@ -1008,7 +1016,8 @@ fn collect_state(chrome: &EditorChrome, c: &Control, out: &mut Vec<(&'static str
     ) {
         for entry in c.menu {
             if let MenuEntry::Cmd(id) = entry {
-                push_state(id, ST_ENABLED, out);
+                let pressed = if *id == LOCK_CELL { toggle(id) } else { 0 };
+                push_state(id, ST_ENABLED | pressed, out);
             }
         }
     }

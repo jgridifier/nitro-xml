@@ -7,11 +7,14 @@ mod cross_markup;
 mod dynamic_array;
 pub(crate) mod fragments;
 mod notes;
+mod page_breaks;
+mod pivot_parts;
 mod shared_strings;
 mod sheet_data;
 mod sheet_props;
+mod slicers;
 mod stale;
-mod style_xml;
+pub(crate) mod style_xml;
 mod styles;
 mod table_parts;
 mod theme;
@@ -26,7 +29,7 @@ use nitro_xml_opc::opc::{is_signature_part, relationship_types as rt};
 use nitro_xml_opc::opc::{
     relationships_part_for, resolve_part_path, Package, RelMode, Relationship,
 };
-use nitro_xml_opc::write::{PackageWriter, PartWrite};
+use nitro_xml_opc::write::PackageWriter;
 use nitro_xml_opc::xml::ns;
 
 use crate::edit::XlsxHost;
@@ -121,7 +124,7 @@ pub fn save_xlsx_with_options(
     let styles_part = rel_target(&book_part, &book_rels, rt::STYLES);
     let strings_part = rel_target(&book_part, &book_rels, rt::SHARED_STRINGS);
     let theme_source_part = rel_target(&book_part, &book_rels, rt::THEME);
-    let styles_xml = part_text(&mut package, styles_part.as_deref())?;
+    let mut styles_xml = part_text(&mut package, styles_part.as_deref())?;
     let theme_xml = part_text(&mut package, theme_source_part.as_deref())?;
     let strings_xml = part_text(&mut package, strings_part.as_deref())?;
     let metadata_source = rel_target(&book_part, &book_rels, rt::SHEET_METADATA);
@@ -165,7 +168,9 @@ pub fn save_xlsx_with_options(
                     None
                 };
                 let next = cached.as_deref().unwrap_or(base);
-                if (renamed_or_shifted || cached.is_some())
+                if (renamed_or_shifted
+                    || cached.is_some()
+                    || host.file_charts.is_changed(part_name))
                     && part_text(&mut package, Some(part_name))?.as_deref() != Some(next)
                 {
                     chart_rewrites.push((part_name.clone(), next.to_owned()));
@@ -179,6 +184,14 @@ pub fn save_xlsx_with_options(
     let table_part_edits = table_parts::edited_parts(&mut package, host)?;
     let cross_sources = cross_markup::gather(&mut package, host)?;
     let note_sources = notes::gather(&mut package, host)?;
+    let pivot_sources = pivot_parts::gather(
+        &mut package,
+        host,
+        &book_part,
+        &book_rels,
+        workbook_xml_src.as_deref(),
+    )?;
+    let slicer_source = slicers::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -282,7 +295,8 @@ pub fn save_xlsx_with_options(
         let dirty = host.dirty_sheets.contains(&(index as u32))
             || host.ignored_authored.contains(&host.sheets[index].sheet_id)
             || host.sheets[index].page_layout.authored
-            || table_parts::changed(&host.sheets[index]);
+            || table_parts::changed(&host.sheets[index])
+            || slicers::changed(host, index);
         plans.push(SheetPlan {
             part,
             special,
@@ -295,10 +309,11 @@ pub fn save_xlsx_with_options(
     taken.extend(claimed.iter().cloned());
     taken.extend(plans.iter().map(|p| p.part.clone()));
     let mut chart_plans: HashMap<usize, charts::SheetPlanCharts> = HashMap::new();
-    for chart in &host.charts {
-        let Some(index) = host.sheet_index_by_id(chart.sheet_id) else {
-            continue;
-        };
+    let charted = host
+        .charts
+        .iter()
+        .filter_map(|c| host.sheet_index_by_id(c.sheet_id));
+    for index in charted.chain(slicers::sheets_with_new(host)) {
         chart_plans.entry(index).or_insert_with(|| {
             charts::plan(
                 chart_sources.get(&index),
@@ -350,6 +365,8 @@ pub fn save_xlsx_with_options(
     let notes_plan = notes::plan(
         host,
         note_sources,
+        &book_part,
+        &mut rels,
         &sheet_sources,
         &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
         &reused,
@@ -358,6 +375,31 @@ pub fn save_xlsx_with_options(
         &mut chart_plans,
         &mut table_plans,
         &mut cross.own_rels,
+    )?;
+    let pivots_plan = pivot_parts::plan(
+        host,
+        &pivot_sources,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &book_part,
+        &mut rels,
+        &mut taken,
+        &mut chart_plans,
+        &mut table_plans,
+        &mut cross.own_rels,
+    );
+
+    let slicer_plan = slicers::plan(
+        host,
+        &slicer_source,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &book_part,
+        &book_rels,
+        &mut rels,
+        &mut taken,
+        &mut chart_plans,
+        &mut table_plans,
+        &mut cross.own_rels,
+        &pivots_plan.slicer_ids,
     )?;
 
     let render = |index: usize,
@@ -407,6 +449,11 @@ pub fn save_xlsx_with_options(
                     .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
                 moved_markup: cross.markup.get(&index),
+                sparklines: host
+                    .spark_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].sparkline_groups.as_slice()),
+                slicer_lists: slicer_plan.lists.get(&index).map(String::as_str),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 ignored_errors: host
                     .ignored_authored
@@ -490,7 +537,8 @@ pub fn save_xlsx_with_options(
             &mut writer,
             chart_plan,
             &sheet_charts,
-            &host.sheets[index],
+            host,
+            index,
             &mut taken,
         )?;
     }
@@ -533,7 +581,9 @@ pub fn save_xlsx_with_options(
             styles_xml.as_deref(),
         );
         style_writer.append_dxfs(&new_dxfs);
-        writer.add_text(&out_styles, style_writer.xml(), Some(CT_STYLES));
+        let xml = style_writer.xml();
+        writer.add_text(&out_styles, &xml, Some(CT_STYLES));
+        styles_xml = Some(xml);
         rels.add(rt::STYLES, relative_target(&book_part, &out_styles), false);
     } else if let Some(rel) = book_rels.iter().find(|r| r.type_ == rt::STYLES) {
         rels.keep(rel);
@@ -569,12 +619,13 @@ pub fn save_xlsx_with_options(
     let active_moved =
         source.is_some_and(|src| patch_active_tab(src, active).as_deref() != Some(src));
     let needs_workbook = host.workbook_dirty || has_stale || ids_changed || active_moved;
+    let book_ct = if kept_vba {
+        CT_WORKBOOK_MACRO
+    } else {
+        CT_WORKBOOK
+    };
+    let mut book_xml: Option<String> = None;
     if needs_workbook {
-        let book_ct = if kept_vba {
-            CT_WORKBOOK_MACRO
-        } else {
-            CT_WORKBOOK
-        };
         // Stale formulas or a switched sheet touch only calcPr and activeTab: patch the original bytes instead of
         // rebuilding workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
         // Sheet list, names, states or rel ids changing still need the model rebuild.
@@ -590,26 +641,33 @@ pub fn save_xlsx_with_options(
             .and_then(|xml| patch_active_tab(&xml, active));
         match (patched, source) {
             (Some(xml), Some(src)) if xml == src => {}
-            (Some(xml), _) => {
-                writer.add(
-                    book_part.clone(),
-                    PartWrite::bytes(xml.into_bytes()).with_content_type(book_ct),
-                );
-            }
+            (Some(xml), _) => book_xml = Some(xml),
             (None, _) => {
-                writer.add_text(
-                    &book_part,
-                    workbook_xml(
-                        &host.workbook,
-                        &sheet_refs,
-                        active,
-                        workbook_xml_src.as_deref(),
-                        full_calc,
-                    ),
-                    Some(book_ct),
-                );
+                book_xml = Some(workbook_xml(
+                    &host.workbook,
+                    &sheet_refs,
+                    active,
+                    workbook_xml_src.as_deref(),
+                    full_calc,
+                ));
             }
         }
+    }
+    let listed = pivot_parts::write(
+        &mut writer,
+        host,
+        pivots_plan,
+        styles_xml.as_deref(),
+        book_xml.as_deref().or(workbook_xml_src.as_deref()),
+    )?;
+    let book_xml = listed.or(book_xml);
+    let listed = slicers::write(
+        &mut writer,
+        slicer_plan,
+        book_xml.as_deref().or(workbook_xml_src.as_deref()),
+    )?;
+    if let Some(xml) = listed.or(book_xml) {
+        writer.add_text(&book_part, xml, Some(book_ct));
     }
     if rels_changed(&rels, &book_rels) {
         writer.add_text(relationships_part_for(&book_part), rels.xml(), None);
@@ -638,7 +696,6 @@ pub fn save_xlsx_with_options(
     for rel in &book_rels {
         if !(is_sheet_rel(&rel.type_)
             || rel.type_ == rt::CALC_CHAIN
-            || rel.type_ == rt::PERSON
             || rel.type_ == rt::SHEET_METADATA
             || rel.type_ == rt::SHARED_STRINGS
             || rel.type_ == rt::STYLES
@@ -671,13 +728,7 @@ pub fn save_xlsx_with_options(
         let ct = part_ct.get(&part).map(String::as_str);
         writer.add_text(&part, xml, ct);
     }
-    // Drawings of sheets with no chart made this session: the carried part with its chart anchors moved.
-    // (A sheet that has one writes its drawing in `charts::write`, from the same moved text.)
-    for (index, (part, xml)) in &shifted_drawings {
-        if !chart_written.contains(index) {
-            writer.replace(part, xml.clone().into_bytes());
-        }
-    }
+    charts::write_settled(&mut writer, shifted_drawings, &chart_written);
 
     writer.finish().map_err(|e| e.to_string())
 }
@@ -756,7 +807,6 @@ fn is_regenerated(type_: &str) -> bool {
         || type_ == rt::SHARED_STRINGS
         || type_ == rt::THEME
         || type_ == rt::CALC_CHAIN
-        || type_ == rt::PERSON
         || type_ == rt::SHEET_METADATA
 }
 

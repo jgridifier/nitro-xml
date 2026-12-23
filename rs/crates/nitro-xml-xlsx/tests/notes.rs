@@ -293,10 +293,14 @@ fn copy_paste_copies_the_note_and_keeps_the_original() {
 }
 
 #[test]
-fn a_threaded_comment_is_refused_not_dropped_by_edit_delete_move_and_paste() {
-    // Catches: a threaded comment's shadow note silently edited, deleted, left behind by a move or lost by a copy (the
-    // conversation then no longer matches its note, and Excel repairs the file or drops it).
+fn a_shadow_note_without_its_conversation_is_refused_not_dropped_by_edit_delete_move_and_paste() {
+    // Catches: the shadow note of a threaded comment whose conversation the file lacks silently edited, deleted, moved or
+    // copied (Excel then repairs the file or drops it), and a comment's shadow note edited as if it were a note.
     let mut s = open(EXCEL);
+    assert_eq!(code(set_note(&mut s, 0, 2, 0, "x")), "note_threaded");
+    for n in &mut s.host_mut().sheets[0].notes {
+        n.thread = None;
+    }
     assert_eq!(code(set_note(&mut s, 0, 2, 0, "x")), "note_threaded");
     assert_eq!(
         code(s.apply_raw("deleteNote", json!({ "sheet": 0, "range": "A3" }))),

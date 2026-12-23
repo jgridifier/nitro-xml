@@ -1113,7 +1113,7 @@ pub struct ConditionalFormat {
 }
 
 /// Cell marker inside a spreadsheet drawing anchor (EMUs for offsets).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DrawingMarker {
     pub row: u32,
     pub col: u32,
@@ -1144,6 +1144,15 @@ impl EditAs {
             "absolute" => Self::Absolute,
             _ => return None,
         })
+    }
+
+    /// The attribute's value, or `None` for the default.
+    pub fn attr(self) -> Option<&'static str> {
+        match self {
+            Self::OneCell => Some("oneCell"),
+            Self::Absolute => Some("absolute"),
+            Self::TwoCell | Self::Unrecognised => None,
+        }
     }
 }
 
@@ -1183,6 +1192,8 @@ pub enum DrawingObject {
         /// `data:` URL for the picture part (embedded at load so the painter can emit `<img>`).
         data_url: Option<String>,
     },
+    /// The filter buttons of a table or a PivotTable.
+    Slicer(Box<crate::slicer::Slicer>),
 }
 
 impl DrawingObject {
@@ -1191,6 +1202,17 @@ impl DrawingObject {
             DrawingObject::Unsupported { anchor, .. }
             | DrawingObject::Chart { anchor, .. }
             | DrawingObject::Image { anchor, .. } => anchor,
+            DrawingObject::Slicer(s) => &s.anchor,
+        }
+    }
+
+    /// The box of a picture or a shape, which this editor shows but has no commands for.
+    pub fn picture_box_mut(&mut self) -> Option<&mut DrawingAnchor> {
+        match self {
+            DrawingObject::Unsupported { anchor, .. } | DrawingObject::Image { anchor, .. } => {
+                Some(anchor)
+            }
+            DrawingObject::Chart { .. } | DrawingObject::Slicer(_) => None,
         }
     }
 }

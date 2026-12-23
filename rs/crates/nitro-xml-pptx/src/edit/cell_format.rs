@@ -131,6 +131,8 @@ pub(crate) fn opened_formats(cell: &crate::table::TableCell) -> Vec<CellFormat> 
         let mut style = Map::new();
         if run.bold {
             style.insert("bold".into(), Value::Bool(true));
+        } else if run.not_bold && cell.font_bold {
+            style.insert("bold".into(), Value::Bool(false));
         }
         if run.italic {
             style.insert("italic".into(), Value::Bool(true));

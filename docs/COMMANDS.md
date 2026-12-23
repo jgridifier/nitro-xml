@@ -35,6 +35,11 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | arrange.rotate-left | Rotate Left 90° | — | no |
 | arrange.rotate-right | Rotate Right 90° | — | no |
 | chart.edit-data | Edit Data | — | no |
+| chart.gridlines | Chart Gridlines | — | no |
+| chart.labels | Data Labels | — | no |
+| chart.legend | Legend | — | no |
+| chart.switch | Switch Row/Column | — | no |
+| chart.titles | Chart Titles | — | no |
 | chart.type | Change Chart Type | — | no |
 | design.background | Format Background | — | no |
 | design.colors | Colors | — | no |
@@ -305,21 +310,40 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | cells.insert-rows | Insert Sheet Rows | — | no |
 | cells.insert-split | Insert | — | no |
 | chart.delete | Delete Chart | — | no |
+| chart.gridlines | Chart Gridlines | — | no |
+| chart.labels | Chart Data Labels | — | no |
+| chart.legend | Chart Legend | — | no |
 | chart.nudge-down | Nudge Chart Down | — | no |
 | chart.nudge-left | Nudge Chart Left | — | no |
 | chart.nudge-right | Nudge Chart Right | — | no |
 | chart.nudge-up | Nudge Chart Up | — | no |
+| chart.range | Select Chart Data | — | no |
+| chart.switch | Switch Row/Column | — | no |
+| chart.titles | Chart Titles | — | no |
+| chart.type | Change Chart Type | — | no |
 | chart.type-bar | Change to Bar Chart | — | no |
 | chart.type-column | Change to Column Chart | — | no |
 | chart.type-line | Change to Line Chart | — | no |
 | chart.type-pie | Change to Pie Chart | — | no |
+| data.clear-outline | Clear Outline | — | no |
+| data.data-table | Data Table... | — | no |
 | data.filter | Filter | — | no |
 | data.filter-cell-value | Filter by Selected Cell's Value | — | no |
 | data.filter-clear | Clear | — | no |
 | data.filter-reapply | Reapply | — | no |
+| data.flash-fill | Flash Fill | — | no |
+| data.goal-seek | Goal Seek... | — | no |
+| data.group | Group... | — | no |
+| data.hide-detail | Hide Detail | — | no |
+| data.refresh-all | Refresh All | — | no |
+| data.remove-duplicates | Remove Duplicates... | — | no |
+| data.show-detail | Show Detail | — | no |
 | data.sort-asc | Sort A to Z | — | no |
 | data.sort-custom | Custom Sort... | — | no |
 | data.sort-desc | Sort Z to A | — | no |
+| data.subtotal | Subtotal... | — | no |
+| data.text-to-columns | Text to Columns... | — | no |
+| data.ungroup | Ungroup... | — | no |
 | data.validation | Data Validation... | — | no |
 | edit.insert-date | Insert the current date | — | no |
 | edit.insert-time | Insert the current time | — | no |
@@ -348,8 +372,12 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | formulas.calculate-now | Calculate Now | — | no |
 | formulas.define-name | Define Name... | — | no |
 | formulas.error-menu | Error Checking Menu | — | no |
+| formulas.evaluate | Evaluate Formula... | — | yes |
+| formulas.go-to-dependents | Go To Dependents | — | yes |
+| formulas.go-to-precedents | Go To Precedents | — | yes |
 | formulas.insert-function | Insert Function... | — | no |
 | formulas.name-manager | Name Manager... | — | no |
+| formulas.remove-arrows | Remove Arrows | — | yes |
 | formulas.show-formulas | Show Formulas | — | no |
 | formulas.trace-dependents | Trace Dependents | — | yes |
 | formulas.trace-precedents | Trace Precedents | — | yes |
@@ -458,12 +486,35 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | home.underline-double | Double Underline | — | no |
 | home.unmerge | Unmerge Cells | — | no |
 | home.wrap-text | Wrap Text | — | no |
+| insert.chart | Insert Chart | — | no |
 | insert.chart-bar | Bar Chart | — | no |
 | insert.chart-column | Column Chart | — | no |
 | insert.chart-line | Line Chart | — | no |
 | insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
+| insert.pivot-table | PivotTable... | — | no |
+| insert.slicer | Slicer... | — | no |
+| insert.sparkline-column | Column Sparklines... | — | no |
+| insert.sparkline-line | Line Sparklines... | — | no |
+| insert.sparkline-winloss | Win/Loss Sparklines... | — | no |
 | insert.table | Create a table | — | no |
+| pivot.banded-columns | Banded Columns | — | no |
+| pivot.banded-rows | Banded Rows | — | no |
+| pivot.change-source | Change Data Source... | — | no |
+| pivot.clear | Clear PivotTable | — | no |
+| pivot.collapse | Collapse Field | — | no |
+| pivot.column-headers | Column Headers | — | no |
+| pivot.expand | Expand Field | — | no |
+| pivot.field-list | Field List | — | no |
+| pivot.grand-totals | Grand Totals | — | no |
+| pivot.group | Group Field... | — | no |
+| pivot.layout | Report Layout | — | no |
+| pivot.refresh | Refresh | — | no |
+| pivot.remove | Delete PivotTable | — | no |
+| pivot.row-headers | Row Headers | — | no |
+| pivot.style | PivotTable Style | — | no |
+| pivot.subtotals | Subtotals | — | no |
+| pivot.ungroup | Ungroup | — | no |
 | review.delete-note | Delete Note | — | no |
 | review.edit-note | Edit Note | — | no |
 | review.new-comment | New comment | — | no |
@@ -480,4 +531,34 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sheet.rename | Rename Sheet | — | no |
 | sheet.tab-color | Tab Color | — | no |
 | sheet.unhide | Unhide Sheet... | — | no |
+| slicer.clear | Clear Slicer Filter | — | no |
+| slicer.columns | Slicer Columns | — | no |
+| slicer.delete | Delete Slicer | — | no |
+| slicer.header | Slicer Header | — | no |
+| slicer.multi | Slicer Multi-Select | — | no |
+| slicer.settings | Slicer Settings... | — | no |
+| slicer.sort | Sort Slicer Buttons | — | no |
+| slicer.style | Slicer Style | — | no |
+| sparkline.axis | Show Axis | — | no |
+| sparkline.clear | Clear Selected Sparklines | — | no |
+| sparkline.clear-group | Clear Sparkline Group | — | no |
+| sparkline.color | Sparkline Color | — | no |
+| sparkline.edit-data | Edit Data... | — | no |
+| sparkline.first | First Point | — | no |
+| sparkline.high | High Point | — | no |
+| sparkline.kind | Sparkline Type | — | no |
+| sparkline.last | Last Point | — | no |
+| sparkline.low | Low Point | — | no |
+| sparkline.markers | Markers | — | no |
+| sparkline.negative | Negative Points | — | no |
+| sparkline.same-scale | Same Scale for All | — | no |
+| table.banded-columns | Banded Columns | — | no |
+| table.banded-rows | Banded Rows | — | no |
 | table.convert-to-range | Convert to Range | — | no |
+| table.filter-button | Filter Button | — | no |
+| table.first-column | First Column | — | no |
+| table.header-row | Header Row | — | no |
+| table.last-column | Last Column | — | no |
+| table.name | Table Name | — | no |
+| table.resize | Resize Table | — | no |
+| table.total-row | Total Row | — | no |

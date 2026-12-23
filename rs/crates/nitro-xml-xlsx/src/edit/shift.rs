@@ -9,12 +9,12 @@
 //! hyperlinks, comments, and data-validation ranges. Defined names and every
 //! sheet's cell formulas are rewritten with the #71 reference model.
 //!
-//! Charts follow the shift ([`super::chart_refs`]). TODO(#76): tables, other drawings, auto-filter, and print area are not
+//! Charts follow the shift ([`super::chart_refs`]). Tables move, grow and shrink with it ([`super::table_live`]). TODO(#76): other drawings and print area are not
 //! shifted (not on [`ActiveWorksheet`]). Conditional-format and other carried
 //! `sqref` markup is rewritten on save from [`XlsxHost::axis_shifts`].
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 
@@ -344,13 +344,31 @@ pub(crate) fn shift_formula_in(
     spec: &ShiftSpec,
     band: Option<(i32, i32)>,
 ) -> String {
-    if spec.count == 0 || formula.is_empty() {
+    if spec.count == 0 {
+        return formula.to_owned();
+    }
+    map_refs(formula, formula_sheet, &spec.sheet, &|reference| {
+        if band.is_some_and(|b| !ref_in_band(reference, spec.axis, b)) {
+            return Some(*reference);
+        }
+        shift_ref(reference, spec)
+    })
+}
+
+/// `formula` with every reference to `sheet` put through `map` (`None`: the cells are gone, `#REF!`).
+fn map_refs(
+    formula: &str,
+    formula_sheet: &str,
+    sheet: &str,
+    map: &dyn Fn(&RefSpec) -> Option<RefSpec>,
+) -> String {
+    if formula.is_empty() {
         return formula.to_owned();
     }
     let Ok(raw) = tokenize(formula) else {
         return formula.to_owned();
     };
-    let own = same_lowercase(formula_sheet, &spec.sheet);
+    let own = same_lowercase(formula_sheet, sheet);
     let mut out = String::with_capacity(formula.len());
     for token in merge_spaced_areas(raw) {
         if token.kind != TokenKind::Ref {
@@ -358,7 +376,7 @@ pub(crate) fn shift_formula_in(
             continue;
         }
         let applies = match &token.prefix {
-            Some(prefix) if prefix.book.is_none() => same_lowercase(&prefix.sheet, &spec.sheet),
+            Some(prefix) if prefix.book.is_none() => same_lowercase(&prefix.sheet, sheet),
             Some(_) => false,
             None => own,
         };
@@ -366,12 +384,11 @@ pub(crate) fn shift_formula_in(
             out.push_str(&token.text);
             continue;
         };
-        if !applies || band.is_some_and(|b| !ref_in_band(&reference, spec.axis, b)) {
+        if !applies {
             out.push_str(&token.text);
             continue;
         }
-        let next = shift_ref(&reference, spec);
-        match next {
+        match map(&reference) {
             Some(next) if same_spec(&next, &reference) => out.push_str(&token.text),
             other => {
                 let prefix = token.prefix.as_ref().map(|p| p.text.as_str()).unwrap_or("");
@@ -469,7 +486,7 @@ fn shift_index_clamped(index: u32, shift: &AxisShift) -> u32 {
     }
 }
 
-pub(super) fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
+pub(crate) fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
     if shift.axis == Axis::Row {
         let (start, end) = shift_span(range.start.row as i32, range.end.row as i32, shift)?;
         Some(CellRange {
@@ -610,7 +627,7 @@ fn assert_insert_fits(sheet: &ActiveWorksheet, shift: &AxisShift) -> Result<(), 
     {
         return Err(pushed_off());
     }
-    // TODO(#76): drawings, tables, conditional formats, auto-filter, print area.
+    // TODO(#76): drawings, conditional formats, auto-filter, print area.
     if shift.axis == Axis::Row {
         if sheet
             .row_info
@@ -641,30 +658,37 @@ pub(super) fn blank_styled(row: u32, col: u32, style_id: u32) -> DumpCell {
 }
 
 fn shift_cells(sheet: &mut ActiveWorksheet, shift: &AxisShift) {
-    let old = std::mem::take(&mut sheet.cells);
-    let mut placed: HashMap<(u32, u32), DumpCell> = HashMap::with_capacity(old.len());
-    for mut cell in old {
+    let mut cells = std::mem::take(&mut sheet.cells);
+    // A shift keeps the cells' order, so a sorted list is moved where it is.
+    cells.retain_mut(|cell| {
         let along = match shift.axis {
-            Axis::Row => cell.row,
-            Axis::Col => cell.col,
+            Axis::Row => &mut cell.row,
+            Axis::Col => &mut cell.col,
         };
-        let Some(moved) = shift_index(along, shift) else {
-            continue;
+        let Some(moved) = shift_index(*along, shift) else {
+            return false;
         };
+        *along = moved;
         if let Some(range) = cell.array_range().cloned() {
             cell.set_array_range(shift_range(&range, shift));
         }
         if let Some(anchor) = cell.spill_anchor().cloned() {
             cell.set_spill_anchor(shift_address(anchor, shift));
         }
-        match shift.axis {
-            Axis::Row => cell.row = moved,
-            Axis::Col => cell.col = moved,
-        }
-        placed.insert((cell.row, cell.col), cell);
+        true
+    });
+    let at = |c: &DumpCell| (c.row, c.col);
+    if !cells.is_sorted_by(|a, b| at(a) < at(b)) {
+        cells.sort_by_key(at);
+        // Two records of one cell: the later one is the cell.
+        cells.dedup_by(|next, kept| {
+            let same = at(next) == at(kept);
+            if same {
+                std::mem::swap(next, kept);
+            }
+            same
+        });
     }
-    let mut cells: Vec<DumpCell> = placed.into_values().collect();
-    cells.sort_by_key(|c| (c.row, c.col));
     sheet.replace_cells(cells);
 }
 
@@ -910,11 +934,14 @@ pub(crate) fn rewrite_formulas_with(host: &mut XlsxHost, rewrite: &dyn Fn(&str, 
                     if next != *location {
                         link.location = Some(next);
                         host.dirty_sheets.insert(index as u32);
+                        host.link_authored.insert(sheet.sheet_id);
                     }
                 }
             }
         }
     }
+    super::sparkline_ops::rewrite_refs(host, rewrite);
+    super::pivots::rewrite_sources(host, rewrite);
     for defined in &mut host.workbook.defined_names {
         let formula_sheet = defined
             .local_sheet
@@ -997,14 +1024,69 @@ fn apply_axis_shift(
     shift: AxisShift,
     flags: ShiftFlags,
 ) -> Result<(), EditError> {
+    move_lines(host, sheet_index, shift, flags, Rewrite::Own)
+}
+
+/// Rows inserted or deleted at many places as one edit: `shifts` in the order they apply (from the bottom up, so each
+/// position is still the one it had). Every formula of the workbook is rewritten once, not once per place. New rows
+/// come without formats; the caller fills them.
+pub(super) fn shift_rows_many(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    shifts: &[AxisShift],
+) -> Result<(), EditError> {
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
+    let specs: Vec<ShiftSpec> = shifts
+        .iter()
+        .map(|s| ShiftSpec {
+            sheet: sheet.clone(),
+            axis: s.axis,
+            at: s.at as i32,
+            count: s.count,
+        })
+        .collect();
+    let top = shifts.iter().map(|s| s.at as i32).min().unwrap_or(0);
+    let map = |reference: &RefSpec| {
+        if reference.start.row < top && reference.end.row < top {
+            return Some(*reference);
+        }
+        specs
+            .iter()
+            .try_fold(*reference, |r, spec| shift_ref(&r, spec))
+    };
+    let whole = |formula: &str, home: &str| map_refs(formula, home, &sheet, &map);
+    let mut rewrite = Rewrite::Whole(&whole);
+    for shift in shifts {
+        move_lines(host, sheet_index, *shift, ShiftFlags::default(), rewrite)?;
+        rewrite = Rewrite::Done;
+    }
+    Ok(())
+}
+
+/// How the workbook's formulas follow one shift.
+#[derive(Clone, Copy)]
+enum Rewrite<'a> {
+    /// They are rewritten for this shift.
+    Own,
+    /// This shift is the first of an edit whose shifts are all rewritten at once.
+    Whole(&'a dyn Fn(&str, &str) -> String),
+    /// They already follow the whole edit.
+    Done,
+}
+
+/// One shift: cells, tables, charts, formulas and the record the save replays.
+fn move_lines(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    shift: AxisShift,
+    flags: ShiftFlags,
+    rewrite: Rewrite,
+) -> Result<(), EditError> {
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     assert_insert_fits(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
-    crate::pivot::refuse_pivot_shift(
-        host.sheet(sheet_index).map_err(sheet_err)?,
-        shift.axis == Axis::Row,
-        shift.at,
-        None,
-    )?;
+    crate::pivot::refuse_pivot_shift(host.sheet(sheet_index).map_err(sheet_err)?, &shift, None)?;
+    let tables =
+        super::table_live::plan_shift(host.sheet(sheet_index).map_err(sheet_err)?, &shift, None)?;
     // Charts follow the rows and columns too; every chart that cannot refuses before anything changes.
     let charts = if flags.rewrite_formulas {
         Some(super::chart_refs::plan_shift(
@@ -1019,7 +1101,9 @@ fn apply_axis_shift(
     } else {
         None
     };
-    if flags.rewrite_formulas {
+    if let Rewrite::Whole(all) = rewrite {
+        rewrite_formulas_with(host, all);
+    } else if flags.rewrite_formulas && matches!(rewrite, Rewrite::Own) {
         let spec = ShiftSpec {
             sheet: sheet_name,
             axis: shift.axis,
@@ -1030,11 +1114,17 @@ fn apply_axis_shift(
     }
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
+        let linked = (!sheet.hyperlinks.is_empty()).then_some(sheet.sheet_id);
         shift_sheet_content(sheet, &shift)?;
-        if shift.count > 0 {
+        if shift.count > 0 && matches!(rewrite, Rewrite::Own) {
             inherit_formats(sheet, shift.axis, shift.at, shift.count as u32);
         }
+        // Save writes the links from the model from here on: the source part has them where they were.
+        host.link_authored.extend(linked);
     }
+    super::sparkline_ops::move_hosts(host, sheet_index as usize, &|at| shift_range(at, &shift));
+    tables.apply(host, sheet_index)?;
+    super::pivots::follow_shift(host, sheet_index, &shift, None)?;
     if let Some(charts) = charts {
         charts.apply(host);
     }

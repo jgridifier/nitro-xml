@@ -15,12 +15,12 @@ fn index(s: &EditorSession, name: &str) -> u32 {
         .unwrap_or_else(|| panic!("no sheet {name}")) as u32
 }
 
-/// True when Insert Cells over B2 of the named sheet is refused because B2 sits inside a table.
+/// True when Insert Cells over C2:D2 of the named sheet is refused because only C2 sits inside a table.
 fn refused(s: &mut EditorSession, name: &str) -> bool {
     let sheet = index(s, name);
     let r = s.apply_raw(
         "insertCells",
-        json!({ "sheet": sheet, "range": "B2", "shift": "down" }),
+        json!({ "sheet": sheet, "range": "C2:D2", "shift": "down" }),
     );
     if r.is_ok() {
         undo(s);

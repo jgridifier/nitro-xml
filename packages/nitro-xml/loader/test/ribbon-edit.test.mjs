@@ -68,6 +68,7 @@ describe("Office ribbon manifests", () => {
       "home.columns",
       // Shape Format > Picture: Change Picture (a new image part), Crop (a:srcRect), Reset Picture and Alt Text (descr).
       "picture.change",
+      "picture.crop",
       "picture.crop-aspect",
       "picture.reset",
       "picture.corrections",
@@ -162,6 +163,10 @@ describe("Office ribbon manifests", () => {
       "insert.chart",
       "chart.type",
       "chart.edit-data",
+      "chart.switch",
+      "chart.legend",
+      "chart.labels",
+      "chart.gridlines",
       // Table Design > Shading and Borders (#1427): the picker sends tabledesign.shading=<colour>, the menu
       // tabledesign.borders=<edges>.
       "tabledesign.shading",

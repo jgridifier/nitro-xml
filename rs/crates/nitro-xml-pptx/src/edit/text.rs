@@ -106,6 +106,8 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 text: run.text.clone(),
                 bold: run.bold.unwrap_or(false),
                 italic: run.italic.unwrap_or(false),
+                not_bold: run.bold == Some(false),
+                not_italic: run.italic == Some(false),
                 underline: run.underline.unwrap_or(false),
                 strike: xml_runs.get(ri).is_some_and(|el| run_has_strike(el)),
                 double_strike: xml_runs.get(ri).is_some_and(|el| run_double_strike(el)),
@@ -619,6 +621,8 @@ fn toggle_paragraph(
         text: marker_text(&info),
         bold: marker_style.bold,
         italic: marker_style.italic,
+        not_bold: marker_style.not_bold,
+        not_italic: marker_style.not_italic,
         underline: marker_style.underline,
         strike: marker_style.strike,
         double_strike: marker_style.double_strike,
@@ -930,9 +934,11 @@ pub fn set_run_style(
         let seg = &mut el.text_segments[seg_index];
         if let Some(bold) = patch.bold {
             seg.bold = bold;
+            seg.not_bold = !bold;
         }
         if let Some(italic) = patch.italic {
             seg.italic = italic;
+            seg.not_italic = !italic;
         }
         if let Some(underline) = patch.underline {
             seg.underline = underline;
@@ -1023,8 +1029,10 @@ fn reconcile_body_flag(el: &mut EditableElement, bold: bool, touched: usize, wri
         if !on {
             if bold {
                 seg.bold = true;
+                seg.not_bold = false;
             } else {
                 seg.italic = true;
+                seg.not_italic = false;
             }
         }
     }

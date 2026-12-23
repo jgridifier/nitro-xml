@@ -112,6 +112,12 @@ try {
 	}
 	xml = await slideXml();
 	for (const [i, sg] of original.entries()) check(sig(shapes(xml)[i] ?? '') === sg, `existing shape ${i} changed after Enter / Space placement`);
+	// Catches: boxes placed by keyboard landing over the title, or the second one exactly over the first.
+	const at = shapes(xml).filter((x) => x.includes('txBox="1"')).slice(-2).map((x) => (x.match(/<a:off [^>]*>/) ?? [''])[0]);
+	const high = await page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[aria-roledescription=slide]').offsetHeight * 9525);
+	const top = Number((at[0].match(/ y="(-?\d+)"/) ?? [])[1]);
+	check(at.length === 2 && at[0] !== at[1], `the second box covers the first: ${at}`);
+	check(top > high * 0.35 && top < high * 0.65, `the first box is not in the middle of the slide: ${at[0]} of ${high}`);
 } finally {
 	await browser.close();
 	server.close();

@@ -232,9 +232,17 @@ fn whole(value: &Value) -> Option<u32> {
 pub struct PageLayout {
     /// `sheetPr/pageSetUpPr`.
     pub page_set_up_pr: Option<String>,
+    /// `sheetPr/outlinePr`: which side of a group its button is on. Read only; a save keeps the source's.
+    pub outline_pr: Option<String>,
     pub print_options: Option<String>,
     pub page_margins: Option<String>,
     pub page_setup: Option<String>,
+    /// `sheetProtection` (see [`crate::edit::protection`]).
+    pub protection: Option<String>,
+    /// Protect or Unprotect Sheet changed `protection`: a save writes it in place of the source's.
+    pub protection_authored: bool,
+    /// The `protectedRanges` anyone may edit while the sheet is protected: those without a password. Read only.
+    pub open_ranges: Vec<CellRange>,
     /// An edit changed it: a save writes these tags in place of the source's.
     pub authored: bool,
 }
@@ -341,6 +349,28 @@ fn count_attr(tag: Option<&str>, name: &str) -> Result<Option<u32>, String> {
     }
 }
 
+/// The ranges of a `protectedRanges` element that ask for no password.
+fn open_ranges(chunk: &str) -> Vec<CellRange> {
+    crate::write::fragments::direct_child_xml(chunk)
+        .into_iter()
+        .filter_map(|(_, xml)| normal_tag(&xml))
+        .filter(|tag| {
+            ["password", "hashValue", "securityDescriptor"]
+                .iter()
+                .all(|a| attr(tag, a).is_none_or(str::is_empty))
+        })
+        .filter_map(|tag| {
+            Some(
+                attr(&tag, "sqref")?
+                    .split_whitespace()
+                    .filter_map(parse_range)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect()
+}
+
 impl PageLayout {
     /// The print setup elements among the direct children of a worksheet's XML (the whole part, or the part without its
     /// `sheetData`).
@@ -349,6 +379,11 @@ impl PageLayout {
         for (name, chunk) in crate::write::fragments::direct_child_xml(shell_xml) {
             let slot = match name.as_str() {
                 "sheetPr" => {
+                    if out.outline_pr.is_none() {
+                        out.outline_pr = chunk
+                            .find("<outlinePr")
+                            .and_then(|at| normal_tag(&chunk[at..]));
+                    }
                     if out.page_set_up_pr.is_none() {
                         out.page_set_up_pr = chunk
                             .find("<pageSetUpPr")
@@ -359,6 +394,11 @@ impl PageLayout {
                 "printOptions" => &mut out.print_options,
                 "pageMargins" => &mut out.page_margins,
                 "pageSetup" => &mut out.page_setup,
+                "sheetProtection" => &mut out.protection,
+                "protectedRanges" => {
+                    out.open_ranges = open_ranges(&chunk);
+                    continue;
+                }
                 _ => continue,
             };
             if slot.is_none() {
@@ -582,6 +622,16 @@ impl PageLayout {
                 }
             }
         }
+        if self.protection_authored {
+            match &self.protection {
+                Some(tag) => {
+                    grouped.insert("sheetProtection".to_owned(), vec![tag.clone()]);
+                }
+                None => {
+                    grouped.remove("sheetProtection");
+                }
+            }
+        }
         let carried = grouped.remove("sheetPr").unwrap_or_default();
         if let Some(xml) = rewrite_sheet_pr(
             carried.first().map(String::as_str),
@@ -594,9 +644,13 @@ impl PageLayout {
     pub fn to_snap(&self) -> Value {
         json!({
             "pageSetUpPr": self.page_set_up_pr,
+            "outlinePr": self.outline_pr,
             "printOptions": self.print_options,
             "pageMargins": self.page_margins,
             "pageSetup": self.page_setup,
+            "protection": self.protection,
+            "protectionAuthored": self.protection_authored,
+            "openRanges": self.open_ranges.iter().map(crate::address::format_range).collect::<Vec<_>>(),
             "authored": self.authored,
         })
     }
@@ -611,9 +665,27 @@ impl PageLayout {
         };
         Ok(Self {
             page_set_up_pr: tag("pageSetUpPr")?,
+            // Absent from a snapshot an earlier version kept.
+            outline_pr: v
+                .get("outlinePr")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             print_options: tag("printOptions")?,
             page_margins: tag("pageMargins")?,
             page_setup: tag("pageSetup")?,
+            protection: tag("protection")?,
+            protection_authored: v
+                .get("protectionAuthored")
+                .and_then(Value::as_bool)
+                .ok_or("snapshot pageLayout.protectionAuthored is not a boolean")?,
+            open_ranges: v
+                .get("openRanges")
+                .and_then(Value::as_array)
+                .ok_or("snapshot pageLayout.openRanges is not a list")?
+                .iter()
+                .map(|r| r.as_str().and_then(parse_range))
+                .collect::<Option<_>>()
+                .ok_or("snapshot pageLayout.openRanges holds something that is not a range")?,
             authored: v
                 .get("authored")
                 .and_then(Value::as_bool)

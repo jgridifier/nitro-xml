@@ -14,7 +14,21 @@ pub fn cell_input_text(
     row: u32,
     col: u32,
 ) -> String {
-    let cell = sheet.cells.iter().find(|c| c.row == row && c.col == col);
+    let cell = sheet.find_cell_pos(row, col).map(|i| &sheet.cells[i]);
+    // A cell formatted as Text takes whatever is typed as text, so its content needs no apostrophe: it showed
+    // `'00123`, and F2 then Enter stored the apostrophe.
+    if let Some(c) = cell.filter(|c| {
+        c.formula.is_none()
+            && matches!(c.value, DumpCellValue::String(_))
+            && style_at(&workbook.styles, c.style_id).num_fmt == "@"
+    }) {
+        let text = plain_text(c);
+        return if text.starts_with('\'') {
+            format!("'{text}")
+        } else {
+            text
+        };
+    }
     formula_bar_text(workbook, cell)
 }
 
@@ -72,18 +86,15 @@ pub(crate) fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>
                 _ => s.to_string(),
             }
         }
-        DumpCellValue::String(_) => {
-            let text = if let Some(runs) = &cell.rich_text() {
-                if runs.is_empty() {
-                    string_value(&cell.value)
-                } else {
-                    runs.iter().map(|r| r.text.as_str()).collect::<String>()
-                }
-            } else {
-                string_value(&cell.value)
-            };
-            quote_literal(workbook.date1904, &text)
-        }
+        DumpCellValue::String(_) => quote_literal(workbook.date1904, &plain_text(cell)),
+    }
+}
+
+/// A text cell's characters, its rich text runs joined.
+fn plain_text(cell: &DumpCell) -> String {
+    match cell.rich_text() {
+        Some(runs) if !runs.is_empty() => runs.iter().map(|r| r.text.as_str()).collect(),
+        _ => string_value(&cell.value),
     }
 }
 

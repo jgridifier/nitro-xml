@@ -199,6 +199,25 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.keytips.a-command-run-with-focus-nowhere-hands-the-keyboard-to-the-grid',
+		// Catches: Alt, H, 1 on a page where nothing has focus yet bolding the cell but leaving the keyboard nowhere, so the next
+		// arrow key or letter is lost.
+		fn: async (page) => {
+			await selectCell(page, 'O5');
+			await page.evaluate(() => {
+				document.activeElement?.blur();
+				document.querySelector('nitro-xlsx').shadowRoot.activeElement?.blur();
+			});
+			await until('nothing has focus', () => page.evaluate(() => document.activeElement === document.body));
+			await press(page, 'Alt', 'h', '1');
+			await waitMode(page, '');
+			await step('the grid has the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await press(page, 'ArrowDown');
+			await waitSelection(page, 'O6');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.keytips.alt-h-fc-opens-font-color',
 		// Catches: a two-letter tip whose second letter is lost (F alone running something), and FC opening nothing.
 		fn: async (page) => {
@@ -305,6 +324,28 @@ const CHECKS = [
 			await step('the Shapes gallery opens', page.getByTestId('shape-gallery').waitFor({ state: 'visible', timeout: TIMEOUT }));
 			await waitMode(page, '');
 			if ((await errorsSeen(page)).length) return `page errors ${JSON.stringify(await errorsSeen(page))}`;
+			return null;
+		},
+	},
+	{
+		id: 'pptx.keytips.a-chart-inserted-by-key-tip-can-be-deleted-at-once',
+		// Catches: the keyboard left on the ribbon button after a menu item was chosen with Enter, so the next Delete, arrow or letter
+		// never reached the chart that was just inserted.
+		fn: async (page) => {
+			const charts = () => page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[aria-roledescription=slide] svg[role=img]').length);
+			const before = await charts();
+			await press(page, 'Alt', 'n');
+			await waitTips(page, 'Insert badges', has('C'));
+			await press(page, 'c');
+			await step('the Chart menu opens', menuOpen(page).locator('button').first().waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await press(page, 'Enter');
+			await until('the chart is on the slide', async () => (await charts()) === before + 1, charts);
+			await step('the slide has the keyboard', page.waitForFunction(() => {
+				const el = document.querySelector('nitro-pptx');
+				return document.activeElement === el || el.contains(document.activeElement);
+			}, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await press(page, 'Delete');
+			await until('Delete removes the chart', async () => (await charts()) === before, charts);
 			return null;
 		},
 	},

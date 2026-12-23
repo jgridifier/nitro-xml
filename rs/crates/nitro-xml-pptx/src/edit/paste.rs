@@ -230,6 +230,7 @@ fn same_run(a: &TextSegmentSnap, b: &TextSegmentSnap) -> bool {
         && a.src == b.src
         && (a.bold, a.italic, a.underline, a.strike, a.double_strike)
             == (b.bold, b.italic, b.underline, b.strike, b.double_strike)
+        && (a.not_bold, a.not_italic) == (b.not_bold, b.not_italic)
         && (a.small_caps, a.all_caps, a.baseline) == (b.small_caps, b.all_caps, b.baseline)
         && a.font_size == b.font_size
         && a.color == b.color

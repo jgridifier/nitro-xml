@@ -6,12 +6,14 @@
 //! viewer: [`plan_column_filter`] / [`plan_reapply`] only read the sheets and return a
 //! [`FilterPlan`]; [`commit_plan`] writes it to the one sheet. Nothing clones the workbook.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
 
 use crate::address::{column_label, parse_range, MAX_COL, MAX_ROW};
+use crate::fast_hash::FastMap;
 use crate::model::{
     ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, CustomFilter,
     CustomFilters, DumpCellValue, FilterColumn, RowInfo, WorkbookSlice,
@@ -23,11 +25,21 @@ use crate::view::sheets_ref::AllSheetsRef;
 
 use super::cells::{host_mut, sheet_err};
 use super::host::XlsxHost;
+use super::slicers::Buttons;
 use super::sort::{sort_cmp_key, sort_key_from_cell};
 
 /// Most distinct values the menu lists. More than this and the menu says so (`truncated`) and
 /// the loader offers conditions instead of a checklist, so a filter never silently drops values.
 const MAX_MENU_VALUES: usize = 200_000;
+
+/// The sheet's own cell index, or one built for the call when the sheet's is out of date.
+fn index_of(sheet: &ActiveWorksheet) -> Cow<'_, CellIndex> {
+    if sheet.cell_pos.synced_len() == sheet.cells.len() && !sheet.cells.is_empty() {
+        Cow::Borrowed(&sheet.cell_pos)
+    } else {
+        Cow::Owned(CellIndex::build(sheet))
+    }
+}
 
 pub(super) fn is_row_hidden(sheet: &ActiveWorksheet, row: u32) -> bool {
     sheet.row_info.get(&row).and_then(|r| r.hidden) == Some(true)
@@ -53,7 +65,7 @@ pub(super) fn set_row_hidden(sheet: &mut ActiveWorksheet, row: u32, hidden: bool
     }
 }
 
-pub(super) fn normalize_range(r: CellRange) -> CellRange {
+pub(crate) fn normalize_range(r: CellRange) -> CellRange {
     CellRange {
         start: CellAddress {
             row: r.start.row.min(r.end.row),
@@ -134,6 +146,66 @@ impl FilterCtx<'_> {
             _ => None,
         };
         (text, num)
+    }
+}
+
+/// A cell's value as a key, for texts worked out once.
+#[derive(PartialEq, Eq, Hash)]
+enum ValueKey<'a> {
+    Null,
+    Number(u64),
+    Bool(bool),
+    Text(&'a str),
+}
+
+/// The displayed texts of one column, each worked out once: a long column seldom has many different ones.
+struct ColumnTexts<'a, 'c> {
+    ctx: &'a FilterCtx<'c>,
+    col: u32,
+    /// The text of a cell rests on its value and style alone.
+    plain: bool,
+    seen: FastMap<(ValueKey<'c>, u32), usize>,
+    texts: Vec<(String, Option<f64>)>,
+}
+
+impl<'a, 'c> ColumnTexts<'a, 'c> {
+    fn new(ctx: &'a FilterCtx<'c>, col: u32) -> Self {
+        let sheet = ctx.sheet;
+        Self {
+            ctx,
+            col,
+            plain: sheet.conditional_formats.is_empty()
+                && sheet.pivot_tables.is_empty()
+                && sheet.view.show_formulas != Some(true),
+            seen: FastMap::default(),
+            texts: Vec::new(),
+        }
+    }
+
+    /// Where the text of the cell in `row` is in `texts`.
+    fn at(&mut self, row: u32) -> usize {
+        let cell = get_cell(self.ctx.sheet, self.ctx.index, row, self.col);
+        let key = match cell.map(|c| &c.value) {
+            _ if !self.plain => None,
+            None | Some(DumpCellValue::Null) => Some(ValueKey::Null),
+            Some(DumpCellValue::Number(n)) => Some(ValueKey::Number(n.to_bits())),
+            Some(DumpCellValue::Bool(b)) => Some(ValueKey::Bool(*b)),
+            Some(DumpCellValue::String(s)) => Some(ValueKey::Text(s)),
+            Some(_) => None,
+        };
+        let key = key.map(|k| {
+            let style = cell.and_then(|c| c.style_id).unwrap_or(0);
+            (k, style)
+        });
+        if let Some(at) = key.as_ref().and_then(|k| self.seen.get(k)) {
+            return *at;
+        }
+        self.texts.push(self.ctx.cell(row, self.col));
+        let at = self.texts.len() - 1;
+        if let Some(key) = key {
+            self.seen.insert(key, at);
+        }
+        at
     }
 }
 
@@ -249,22 +321,27 @@ fn hidden_rows(ctx: &FilterCtx<'_>, af: &AutoFilter, skip_col_id: Option<u32>) -
             .filters
             .as_ref()
             .map(|f| f.values.iter().map(String::as_str).collect());
+        let mut texts = ColumnTexts::new(ctx, col);
+        let mut passes: Vec<bool> = Vec::new();
         for (i, h) in hidden.iter_mut().enumerate() {
             if *h {
                 continue;
             }
-            let (text, num) = ctx.cell(first + i as u32, col);
-            let pass = match (&value_set, &fc.filters) {
-                (Some(set), Some(fl)) => {
-                    if text.is_empty() {
-                        fl.blank
-                    } else {
-                        set.contains(text.as_str())
+            let at = texts.at(first + i as u32);
+            if at == passes.len() {
+                let (text, num) = &texts.texts[at];
+                passes.push(match (&value_set, &fc.filters) {
+                    (Some(set), Some(fl)) => {
+                        if text.is_empty() {
+                            fl.blank
+                        } else {
+                            set.contains(text.as_str())
+                        }
                     }
-                }
-                _ => column_passes(fc, &text, num).unwrap_or(true),
-            };
-            *h = !pass;
+                    _ => column_passes(fc, text, *num).unwrap_or(true),
+                });
+            }
+            *h = !passes[at];
         }
     }
     if opaque {
@@ -299,7 +376,7 @@ pub fn filtered_rows(
     if !any_hidden {
         return BTreeSet::new();
     }
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -367,7 +444,7 @@ pub fn plan_column_filter_on(
     if col_id >= width {
         return Err(format!("AutoFilter column {col_id} is outside the range"));
     }
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -434,7 +511,24 @@ pub fn plan_reapply(
         .auto_filter
         .as_ref()
         .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
-    let index = CellIndex::build(sheet);
+    Ok(plan_reapply_on(
+        af,
+        workbook,
+        sheet,
+        sheet_index,
+        all_sheets,
+    ))
+}
+
+/// [`plan_reapply`] for any filter over `sheet`'s cells: the sheet's own, or a table's.
+pub fn plan_reapply_on(
+    af: &AutoFilter,
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+) -> FilterPlan {
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -442,10 +536,10 @@ pub fn plan_reapply(
         sheet_index,
         all_sheets,
     };
-    Ok(FilterPlan {
+    FilterPlan {
         auto_filter: af.clone(),
         hidden: hidden_rows(&ctx, af, None),
-    })
+    }
 }
 
 /// Write a plan to its sheet.
@@ -466,7 +560,11 @@ pub fn commit_hidden_rows(sheet: &mut ActiveWorksheet, plan: FilterPlan) {
 /// The "N of M records found" pair for the status bar: visible and total data rows, when a
 /// column filter is active.
 pub fn record_counts(sheet: &ActiveWorksheet) -> Option<(u32, u32)> {
-    let af = sheet.auto_filter.as_ref()?;
+    record_counts_on(sheet, sheet.auto_filter.as_ref()?)
+}
+
+/// [`record_counts`] for any filter over `sheet`'s cells: the sheet's own, or a table's.
+pub fn record_counts_on(sheet: &ActiveWorksheet, af: &AutoFilter) -> Option<(u32, u32)> {
     if !af.filter_columns.iter().any(column_is_filtered) {
         return None;
     }
@@ -483,7 +581,7 @@ pub fn record_counts(sheet: &ActiveWorksheet) -> Option<(u32, u32)> {
     Some((total - hidden.min(total), total))
 }
 
-/// Toggle AutoFilter on the active sheet. Turning it off shows the filtered rows again.
+/// Toggle AutoFilter on the active sheet: in a table, its own filter buttons. Turning it off shows the filtered rows again.
 pub fn toggle_auto_filter(
     host: &mut XlsxHost,
     sheet_idx: u32,
@@ -491,6 +589,9 @@ pub fn toggle_auto_filter(
     col: u32,
     range_str: Option<&str>,
 ) -> Result<(), EditError> {
+    if let Some((at, on)) = table_index_at(host, sheet_idx, row, col) {
+        return super::table_design::set_filter_button(host, sheet_idx, at, !on);
+    }
     let existing = host
         .sheet(sheet_idx)
         .map_err(sheet_err)?
@@ -525,6 +626,16 @@ pub fn toggle_auto_filter(
     });
     host.dirty_sheets.insert(sheet_idx);
     Ok(())
+}
+
+/// The table at (`row`, `col`), by its place in the sheet's list, and whether it has filter buttons.
+fn table_index_at(host: &XlsxHost, sheet_idx: u32, row: u32, col: u32) -> Option<(usize, bool)> {
+    let sheet = host.sheet(sheet_idx).ok()?;
+    let at = sheet
+        .tables
+        .iter()
+        .position(|t| !t.removed && t.contains(row, col))?;
+    Some((at, sheet.tables[at].auto_filter))
 }
 
 fn run_plan(
@@ -575,6 +686,9 @@ pub fn filter_by_cell_value(
     col: u32,
     range_str: Option<&str>,
 ) -> Result<(), EditError> {
+    if let Some((at, on)) = table_index_at(host, sheet_idx, row, col) {
+        return super::table_filter::filter_by_cell(host, sheet_idx, at, on, (row, col));
+    }
     let had_filter = host
         .sheet(sheet_idx)
         .map_err(sheet_err)?
@@ -597,7 +711,7 @@ fn filter_active_column(
     row: u32,
     col: u32,
 ) -> Result<(), EditError> {
-    let (col_id, text) = {
+    let (col_id, criteria) = {
         let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
         let af = sheet
             .auto_filter
@@ -610,28 +724,39 @@ fn filter_active_column(
                 "Select a cell in the data below the header row to filter by its value.",
             ));
         }
-        let index = CellIndex::build(sheet);
-        let ctx = FilterCtx {
-            workbook: &host.workbook,
-            sheet,
-            index: &index,
-            sheet_index: sheet_idx as usize,
-            all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
-        };
-        (col - r.start.col, ctx.cell(row, col).0)
-    };
-    let criteria = if text.is_empty() {
-        ColumnCriteria::Values {
-            blank: true,
-            values: Vec::new(),
-        }
-    } else {
-        ColumnCriteria::Values {
-            blank: false,
-            values: vec![text],
-        }
+        (
+            col - r.start.col,
+            cell_criteria(host, sheet, sheet_idx, row, col),
+        )
     };
     apply_column_filter(host, sheet_idx, col_id, criteria)
+}
+
+/// The checklist that keeps the rows showing what (`row`, `col`) shows (blanks, for an empty cell).
+pub(super) fn cell_criteria(
+    host: &XlsxHost,
+    sheet: &ActiveWorksheet,
+    sheet_idx: u32,
+    row: u32,
+    col: u32,
+) -> ColumnCriteria {
+    let index = index_of(sheet);
+    let ctx = FilterCtx {
+        workbook: &host.workbook,
+        sheet,
+        index: &index,
+        sheet_index: sheet_idx as usize,
+        all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+    };
+    let text = ctx.cell(row, col).0;
+    ColumnCriteria::Values {
+        blank: text.is_empty(),
+        values: if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![text]
+        },
+    }
 }
 
 /// Clear all column filters while keeping the arrows on.
@@ -687,7 +812,7 @@ pub fn autofilter_menu_json_on(
         return Err(format!("AutoFilter column {col_id} is outside the range"));
     }
     let col = af.range.start.col + col_id;
-    let index = CellIndex::build(sheet);
+    let index = index_of(sheet);
     let ctx = FilterCtx {
         workbook,
         sheet,
@@ -708,6 +833,9 @@ pub fn autofilter_menu_json_on(
     let mut has_blanks = false;
     let mut truncated = false;
     let mut numeric = 0usize;
+    // How many of the numbers are dates, and the last style asked about (a column seldom has more than one).
+    let mut dates = 0usize;
+    let mut last_format: Option<(u32, bool)> = None;
     let mut seen: BTreeMap<String, crate::edit::sort::SortKey> = BTreeMap::new();
     for (i, hide) in others.iter().enumerate() {
         if *hide {
@@ -721,6 +849,12 @@ pub fn autofilter_menu_json_on(
         }
         if num.is_some() {
             numeric += 1;
+            let id = crate::view::cell_view::effective_style_id(sheet, &index, r, col);
+            if last_format.is_none_or(|(seen, _)| seen != id) {
+                let format = &crate::styles::style_at(&workbook.styles, Some(id)).num_fmt;
+                last_format = Some((id, crate::numfmt::is_date_format(format)));
+            }
+            dates += usize::from(last_format.is_some_and(|(_, date)| date));
         }
         if !seen.contains_key(&text) {
             if seen.len() >= MAX_MENU_VALUES {
@@ -764,11 +898,95 @@ pub fn autofilter_menu_json_on(
         "blankChecked": blank_checked,
         "isFiltered": fc.is_some_and(column_is_filtered),
         "numeric": numeric_col,
+        "dates": numeric_col && dates * 2 >= numeric,
         "custom": custom,
         "opaque": fc.is_some_and(|f| !evaluable(f) && f.raw_xml.is_some()),
         "truncated": truncated,
         "values": values,
     }))
+}
+
+/// One button of a slicer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlicerValue {
+    /// The displayed text; empty for the blank cells.
+    pub text: String,
+    /// The filter lets it through.
+    pub selected: bool,
+    /// Rows with it are left by the other filters.
+    pub data: bool,
+}
+
+/// The values of column `col_id` of a filter for a slicer's buttons, ascending with the blanks last. Unlike the filter menu, values that another column's filter hides are listed too.
+pub fn slicer_values(
+    af: &AutoFilter,
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+    col_id: u32,
+) -> Buttons {
+    let index = index_of(sheet);
+    let index = &*index;
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index,
+        sheet_index,
+        all_sheets,
+    };
+    let fc = af.filter_columns.iter().find(|f| f.col_id == col_id);
+    let col = af.range.start.col + col_id;
+    let first = af.range.start.row.saturating_add(1);
+    let mut texts = ColumnTexts::new(&ctx, col);
+    // Per distinct cell: the button it belongs to.
+    let mut button: Vec<usize> = Vec::new();
+    let mut by_text: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<(crate::edit::sort::SortKey, SlicerValue)> = Vec::new();
+    for (i, hide) in hidden_rows(&ctx, af, Some(col_id)).into_iter().enumerate() {
+        let row = first + i as u32;
+        let at = texts.at(row);
+        if at == button.len() {
+            let (text, num) = &texts.texts[at];
+            let known = by_text.get(text).copied().unwrap_or_else(|| {
+                let key = if text.is_empty() {
+                    crate::edit::sort::SortKey::Blank
+                } else {
+                    sort_key_from_cell(get_cell(sheet, index, row, col), text)
+                };
+                let selected = fc.is_none_or(|f| column_passes(f, text, *num).unwrap_or(true));
+                out.push((
+                    key,
+                    SlicerValue {
+                        text: text.clone(),
+                        selected,
+                        data: false,
+                    },
+                ));
+                by_text.insert(text.clone(), out.len() - 1);
+                out.len() - 1
+            });
+            button.push(known);
+        }
+        out[button[at]].1.data |= !hide;
+    }
+    out.sort_by(|a, b| sort_cmp_key(&a.0, &b.0, true));
+    let read: Vec<u32> = af
+        .filter_columns
+        .iter()
+        .filter(|f| column_is_filtered(f))
+        .map(|f| af.range.start.col + f.col_id)
+        .chain([col])
+        .collect();
+    let formulas = data_rows(af).any(|row| {
+        read.iter()
+            .any(|c| get_cell(sheet, index, row, *c).is_some_and(|c| c.formula.is_some()))
+    });
+    Buttons {
+        values: out.into_iter().map(|(_, v)| v).collect(),
+        filtered: fc.is_some_and(column_is_filtered),
+        formulas,
+    }
 }
 
 /// The column (`colId`) the cell `(row, col)` heads, when it is on an AutoFilter header row.
@@ -897,6 +1115,14 @@ pub fn criteria_from_args(args: &Value) -> Result<ColumnCriteria, EditError> {
     })
 }
 
+/// `row` and `col`, when a command names the active cell: in a table it acts on the table's filter.
+fn optional_cell(args: &Value) -> Result<Option<(u32, u32)>, EditError> {
+    if args.get("row").is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    Ok(Some((req_u32(args, "row")?, req_u32(args, "col")?)))
+}
+
 pub fn register_filter_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("toggleAutoFilter", "toggleAutoFilter").with_runner(|host, args| {
@@ -934,7 +1160,10 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
         Command::stub("clearAutoFilter", "clearAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
             let sheet = req_u32(args, "sheet")?;
-            clear_auto_filter(h, sheet)?;
+            match optional_cell(args)?.and_then(|(r, c)| table_index_at(h, sheet, r, c)) {
+                Some((at, _)) => super::table_filter::clear(h, sheet, at)?,
+                None => clear_auto_filter(h, sheet)?,
+            }
             Ok(ChangeSet::new(ChangeKind::Structure, "clearAutoFilter").with_sheet(sheet))
         }),
     );
@@ -942,7 +1171,10 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
         Command::stub("reapplyAutoFilter", "reapplyAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
             let sheet = req_u32(args, "sheet")?;
-            reapply_auto_filter(h, sheet)?;
+            match optional_cell(args)?.and_then(|(r, c)| table_index_at(h, sheet, r, c)) {
+                Some((at, _)) => super::table_filter::reapply(h, sheet, at)?,
+                None => reapply_auto_filter(h, sheet)?,
+            }
             Ok(ChangeSet::new(ChangeKind::Structure, "reapplyAutoFilter").with_sheet(sheet))
         }),
     );

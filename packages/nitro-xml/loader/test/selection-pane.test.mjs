@@ -14,11 +14,11 @@ const entries = (node, out = []) => {
 };
 
 describe("PowerPoint Selection Pane", () => {
-  it("is on Home > Arrange and Shape Format > Arrange, and only in PowerPoint", () => {
+  it("is on Home > Arrange and on Arrange of both format tabs, and only in PowerPoint", () => {
     // Catches: the pane unreachable from the ribbon, sending an engine command (it is a pane toggle), or showing up in
     // Word or Excel, which have no pane to open.
     const tabs = tabsFor("pptx", "Slide", true);
-    for (const tab of ["Home", "Shape Format"]) {
+    for (const tab of ["Home", "Shape Format", "Picture Format"]) {
       const found = entries(tabs[tab]);
       assert.ok(found.length, `${tab} has no Selection Pane entry`);
       for (const e of found) {

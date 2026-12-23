@@ -65,6 +65,8 @@ pub struct RenderChartSpaceOptions<'a> {
     pub legend_font_size_pt: Option<f64>,
     pub title_font_size_pt: Option<f64>,
     pub span_blanks: bool,
+    /// Draw what the ported painter leaves out ([`super::live`]); off for S1 oracle parity.
+    pub live_plots: bool,
 }
 
 pub fn chart_space_kind(space: &ChartSpace) -> (Option<ChartSummaryType>, bool) {
@@ -80,7 +82,12 @@ pub fn render_chart_space_svg(
     space: &ChartSpace,
     options: &mut RenderChartSpaceOptions<'_>,
 ) -> String {
-    let mut summary = chart_summary_from_space(space);
+    let live = options.live_plots && super::live::draws(space);
+    let mut summary = if live {
+        super::live::summary(space)
+    } else {
+        chart_summary_from_space(space)
+    };
     // Color palette / authored style id are docx print chrome; S1 oracle stays style 102.
     if options.docx_chart_chrome {
         if let Some(palette) = options.color_palette {
@@ -185,6 +192,9 @@ pub fn render_chart_space_svg(
             view.title_text =
                 chart_title_text(&summary, title, title_appearance.as_ref(), &resolve);
         }
+    }
+    if live {
+        view.live = Some(super::live::plan(space, &view, &resolve));
     }
     render_chart_svg(&view, options.width, options.height, &mut options.measure)
 }

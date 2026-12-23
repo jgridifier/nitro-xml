@@ -41,6 +41,8 @@ pub(crate) use prst_geom::canonical_preset;
 mod raster_export;
 mod selection;
 mod shape;
+#[cfg(test)]
+pub(crate) use shape::tests::painted_strings;
 mod shape_autofit_resize;
 mod slideshow;
 mod smartart;

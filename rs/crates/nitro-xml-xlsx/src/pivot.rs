@@ -4,17 +4,23 @@
 //! The cells of a pivot are stored in the sheet as cached values and are shown as they are. This
 //! module reads `xl/pivotTables/pivotTableN.xml` (and the field names of its cache definition)
 //! to know which cells are header band, row labels, subtotals and grand totals, then
-//! [`super::pivot_style`] turns that into the built-in PivotTable style. The pivot parts are never
-//! rewritten, so save keeps `pivotTables/*` and `pivotCache/*` byte for byte. Refresh (recomputing
-//! the cells from the cache) is not done.
+//! [`super::pivot_style`] turns that into the built-in PivotTable style. The parts of a PivotTable no
+//! command changed are not rewritten, so save keeps them byte for byte. What it takes to work one out
+//! again is in [`crate::pivot_xml::PivotDef`]; the commands are in `edit::pivots`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use nitro_xml_opc::edit::EditError;
 use nitro_xml_opc::opc::{relationship_types, Package};
-use nitro_xml_opc::xml::{parse_xml_str, Element};
+use nitro_xml_opc::xml::{parse_xml_str, Document, Element};
 
 use crate::address::parse_range;
+use crate::edit::shift::{shift_range, Axis, AxisShift};
 use crate::model::{ActiveWorksheet, CellRange};
+use crate::pivot_engine::{CacheField, PivotCache};
 use crate::pivot_style::{look_for_style, PivotLook};
+use crate::pivot_xml::{custom_formats, listed_items, read_def, PivotDef};
 use crate::xml_util::{att, bool_attr_or, x_children, x_first};
 
 /// Stable code of the refusal for an edit that lands inside a PivotTable.
@@ -112,6 +118,17 @@ pub struct PivotTable {
     pub field_names: Vec<String>,
     /// Row-field index (into `pivotFields`) per row-field level; `None` for the data-field marker.
     pub row_fields: Vec<Option<u32>>,
+    /// What the engine works it out from; `Err` says (after "because") what it does not do.
+    pub def: Result<Arc<PivotDef>, String>,
+    /// The rows it was last worked out from here; `None` until it is.
+    pub cache: Option<Arc<PivotCache>>,
+    /// The package parts it was read from; `None` for one made this session.
+    pub part: Option<String>,
+    pub cache_part: Option<String>,
+    /// Worked out this session: save writes its parts.
+    pub authored: bool,
+    /// The items the file lists for each field a slicer filters by.
+    pub listed: BTreeMap<String, CacheField>,
 }
 
 /// What a cell is inside a pivot, from its position alone.
@@ -292,6 +309,14 @@ impl PivotTable {
 }
 
 impl PivotTable {
+    /// No row, column or value field in it yet.
+    pub fn is_empty_report(&self) -> bool {
+        self.def.as_ref().is_ok_and(|d| {
+            let r = &d.report;
+            r.rows.is_empty() && r.cols.is_empty() && r.values.is_empty()
+        })
+    }
+
     /// Body plus report-filter block: every cell the pivot owns.
     pub fn extent(&self) -> CellRange {
         let mut r = self.location.clone();
@@ -328,30 +353,61 @@ pub fn refuse_pivot_range(sheet: &ActiveWorksheet, range: &CellRange) -> Result<
     }
 }
 
-/// Refuse a shift that moves every cell at or after line `at` of an axis (`rows`: row axis),
-/// optionally only within a band of the other axis (insert/delete cells), when that would move
-/// or cut a PivotTable. The pivot parts are kept as they are, so `location@ref` could not follow.
-/// Inserting whole rows above a pivot is refused too (Excel allows it and updates the location).
+/// Refuse a shift that cuts a PivotTable: rows or columns inserted between its own or deleted from it, or cells moved
+/// under a part of its width. One that is wholly past the shift moves with its cells (see [`shifted_pivots`]).
 pub fn refuse_pivot_shift(
     sheet: &ActiveWorksheet,
-    rows: bool,
-    at: u32,
+    shift: &AxisShift,
     band: Option<(u32, u32)>,
 ) -> Result<(), EditError> {
-    let hit = sheet.pivot_tables.iter().any(|p| {
-        let e = p.extent();
-        let (end, lo, hi) = if rows {
-            (e.end.row, e.start.col, e.end.col)
-        } else {
-            (e.end.col, e.start.row, e.end.row)
-        };
-        end >= at && band.is_none_or(|(b0, b1)| b0 <= hi && b1 >= lo)
-    });
-    if hit {
-        Err(would_move())
-    } else {
-        Ok(())
+    for p in &sheet.pivot_tables {
+        pivot_shift(p, shift, band)?;
     }
+    Ok(())
+}
+
+/// Where the body of `p` goes under `shift`: `None` when it stays.
+fn pivot_shift(
+    p: &PivotTable,
+    shift: &AxisShift,
+    band: Option<(u32, u32)>,
+) -> Result<Option<CellRange>, EditError> {
+    let e = p.extent();
+    let ((first, last), across) = match shift.axis {
+        Axis::Row => ((e.start.row, e.end.row), (e.start.col, e.end.col)),
+        Axis::Col => ((e.start.col, e.end.col), (e.start.row, e.end.row)),
+    };
+    if last < shift.at || band.is_some_and(|b| b.0 > across.1 || b.1 < across.0) {
+        return Ok(None);
+    }
+    let whole = if shift.count > 0 {
+        first >= shift.at
+    } else {
+        first >= shift.at + shift.count.unsigned_abs()
+    };
+    if !whole || band.is_some_and(|b| across.0 < b.0 || across.1 > b.1) {
+        return Err(would_move());
+    }
+    shift_range(&p.location, shift)
+        .map(Some)
+        .ok_or_else(would_move)
+}
+
+/// The sheet's PivotTables where `shift` takes them; `None` when all of them stay. The shift was not refused.
+pub(crate) fn shifted_pivots(
+    sheet: &ActiveWorksheet,
+    shift: &AxisShift,
+    band: Option<(u32, u32)>,
+) -> Result<Option<Vec<PivotTable>>, EditError> {
+    let mut list = sheet.pivot_tables.clone();
+    let mut any = false;
+    for p in &mut list {
+        if let Some(next) = pivot_shift(p, shift, band)? {
+            any |= next != p.location;
+            p.location = next;
+        }
+    }
+    Ok(any.then_some(list))
 }
 
 /// The pivot (if any) whose body or report-filter block covers the cell.
@@ -559,60 +615,84 @@ pub fn parse_pivot_table(
             .unwrap_or_default(),
         field_names,
         row_fields,
+        def: Err("its data can't be read".to_owned()),
+        cache: None,
+        part: None,
+        cache_part: None,
+        listed: BTreeMap::new(),
+        authored: false,
     })
 }
 
-fn cache_field_names(xml: &str) -> Result<Vec<String>, String> {
-    let root = parse_xml_str(xml).map_err(|e| e.to_string())?;
-    Ok(x_first(Some(&root), "cacheFields")
+fn cache_field_names(root: &Element) -> Vec<String> {
+    x_first(Some(root), "cacheFields")
         .map(|f| {
             x_children(f, "cacheField")
                 .iter()
                 .map(|c| att(Some(c), "name").unwrap_or_default().to_owned())
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
-/// Field names of the cache definition a pivot part points at. A cache that cannot be read is a
-/// warning (the names only back the header captions), never a silent skip.
-fn read_cache_names(
+/// The cache definition a pivot part points at. One that cannot be read is a warning (its field names
+/// back the header captions), never a silent skip.
+fn read_cache(
     pkg: &mut Package,
     pivot_part: &str,
     warn: &mut dyn FnMut(String),
-) -> Vec<String> {
+) -> Option<(String, Document)> {
     let cache_part =
         match pkg.target_of_type(pivot_part, relationship_types::PIVOT_CACHE_DEFINITION) {
             Ok(Some(p)) => p,
-            Ok(None) => return Vec::new(),
+            Ok(None) => return None,
             Err(e) => {
                 warn(format!(
                     "The cache of pivot table {pivot_part} could not be read: {e}"
                 ));
-                return Vec::new();
+                return None;
             }
         };
     let parsed = match pkg.text(&cache_part) {
-        Ok(Some(xml)) => cache_field_names(xml),
+        Ok(Some(xml)) => parse_xml_str(xml).map_err(|e| e.to_string()),
         Ok(None) => Err("part is missing".to_owned()),
         Err(e) => Err(e.to_string()),
     };
     match parsed {
-        Ok(names) => names,
+        Ok(doc) => Some((cache_part, doc)),
         Err(e) => {
             warn(format!(
                 "The cache {cache_part} of pivot table {pivot_part} could not be read: {e}"
             ));
-            Vec::new()
+            None
         }
     }
 }
 
+/// The workbook's own number formats: a data field names its format by id.
+fn style_formats(pkg: &mut Package) -> BTreeMap<u32, String> {
+    let mut read = || {
+        let book = pkg
+            .target_of_type("", relationship_types::OFFICE_DOCUMENT)
+            .ok()??;
+        let styles = pkg
+            .target_of_type(&book, relationship_types::STYLES)
+            .ok()??;
+        let doc = parse_xml_str(pkg.text(&styles).ok()??).ok()?;
+        Some(custom_formats(&doc))
+    };
+    read().unwrap_or_default()
+}
+
 /// The pivot tables a worksheet part owns (`pivotTable` relationships). A part that cannot be
 /// read becomes a warning, never a silent skip.
+///
+/// `sheet_id` is the sheet's own id: a slicer names a PivotTable by it.
 pub fn read_pivot_tables(
     pkg: &mut Package,
     worksheet_part: &str,
+    sheet_id: u32,
+    date1904: bool,
     warn: &mut dyn FnMut(String),
 ) -> Vec<PivotTable> {
     let rels: Vec<_> = match pkg.rels(worksheet_part) {
@@ -629,6 +709,13 @@ pub fn read_pivot_tables(
         }
     };
     let mut out = Vec::new();
+    if rels.is_empty() {
+        return out;
+    }
+    // A timeline, or a slicer that can't be read, holds a filter in a part of its own: worked out without it, the
+    // report would show other rows than it says.
+    let links = crate::slicer::pivot_links(pkg);
+    let custom = style_formats(pkg);
     for rel in rels {
         let Some(part) = pkg.target(worksheet_part, &rel) else {
             warn(format!(
@@ -636,7 +723,11 @@ pub fn read_pivot_tables(
             ));
             continue;
         };
-        let cache_names = read_cache_names(pkg, &part, warn);
+        let cache = read_cache(pkg, &part, warn);
+        let cache_names = cache
+            .as_ref()
+            .map(|(_, c)| cache_field_names(c))
+            .unwrap_or_default();
         let xml = match pkg.text(&part) {
             Ok(Some(xml)) => xml.to_owned(),
             Ok(None) => {
@@ -653,7 +744,27 @@ pub fn read_pivot_tables(
             }
         };
         match parse_pivot_table(&xml, &cache_names, warn) {
-            Ok(p) => out.push(p),
+            Ok(mut p) => {
+                if let (Some((cache_part, cache)), Ok(root)) = (cache, parse_xml_str(&xml)) {
+                    p.def = links.clone().and_then(|links| {
+                        let sliced: Vec<String> = links
+                            .into_iter()
+                            .filter(|l| l.tables.iter().any(|t| *t == (sheet_id, p.name.clone())))
+                            .map(|l| l.field)
+                            .collect();
+                        p.listed = sliced
+                            .iter()
+                            .filter_map(|f| {
+                                Some((f.clone(), listed_items(&cache, f, date1904, &custom)?))
+                            })
+                            .collect();
+                        read_def(&root, &xml, &cache, date1904, &custom, &sliced).map(Arc::new)
+                    });
+                    p.cache_part = Some(cache_part);
+                }
+                p.part = Some(part);
+                out.push(p);
+            }
             Err(e) => warn(format!(
                 "Pivot table {part} is kept on save but not shown: {e}"
             )),
@@ -679,7 +790,7 @@ mod tests {
         let bytes = fixture(file);
         let mut pkg = Package::open(&bytes).unwrap();
         let mut warnings = Vec::new();
-        let out = read_pivot_tables(&mut pkg, sheet_part, &mut |w| warnings.push(w));
+        let out = read_pivot_tables(&mut pkg, sheet_part, 1, false, &mut |w| warnings.push(w));
         assert!(warnings.is_empty(), "{warnings:?}");
         out
     }

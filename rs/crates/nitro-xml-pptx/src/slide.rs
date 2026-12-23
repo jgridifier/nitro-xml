@@ -1349,6 +1349,17 @@ fn parse_picture(pic: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElemen
             extras.media_type = Some(media_type);
         }
     }
+    // The border of a video or a sound is not drawn: its player fills the frame.
+    if extras.media_type.is_none() {
+        read_outline(
+            pic,
+            Some(&effective_sp_pr),
+            None,
+            theme,
+            ctx.format_scheme,
+            &mut extras,
+        );
+    }
     extras.box_shadow = crate::outer_shadow::box_shadow_from_sp_pr(&effective_sp_pr, &theme, rot);
     extras.effect_filter = crate::outer_shadow::effect_filter_from_sp_pr(&effective_sp_pr, &theme);
     if let Some(blip) = child_path(pic, &[("blipFill", ns::P), ("blip", ns::A)]) {
@@ -2782,45 +2793,15 @@ fn background_from_bg_ref(
     })
 }
 
-fn shape_paint_extras(
+/// The outline of a shape or a picture: its own `a:ln`, else the theme line its style names (`a:lnRef`).
+fn read_outline(
     shape: &Element,
     effective_sp_pr: Option<&Element>,
     inherited_shape: Option<&Element>,
-    tx_body: Option<&Element>,
-    ph_info: Option<&PlaceholderInfo>,
-    ctx: &ParseCtx,
-    rotation_deg: Option<f64>,
-) -> PaintExtras {
-    let fallback = crate::theme::default_scheme_color_map();
-    let theme = SchemeTheme {
-        colors: ctx.theme_colors.unwrap_or(&fallback),
-        map: ctx.color_map,
-    };
-    let mut extras = PaintExtras::default();
-    match effective_sp_pr.and_then(|sp| parse_drawing_fill(Some(sp))) {
-        Some(DrawingFill::None) => extras.fill_mode = Some("none".to_owned()),
-        Some(DrawingFill::Solid { color }) => {
-            extras.fill_mode = Some("solid".to_owned());
-            extras.fill_color = css_color(&color, theme, false);
-        }
-        Some(ref fill @ DrawingFill::Gradient { .. }) => {
-            extras.fill_mode = Some("gradient".to_owned());
-            extras.fill_gradient = linear_gradient_css(fill, theme);
-        }
-        Some(DrawingFill::Picture { rel_id, .. }) => {
-            extras.image_rel_id = rel_id;
-        }
-        Some(_) | None => {}
-    }
-    if extras.fill_mode.is_none() {
-        apply_fill_ref(
-            shape,
-            inherited_shape,
-            theme,
-            ctx.format_scheme,
-            &mut extras,
-        );
-    }
+    theme: SchemeTheme<'_>,
+    format_scheme: Option<&ThemeFormatScheme>,
+    extras: &mut PaintExtras,
+) {
     let mut ln_blocks_ref = false;
     if let Some(ln) = effective_sp_pr.and_then(|sp| child_local(sp, "ln", ns::A)) {
         if child_local(ln, "noFill", ns::A).is_some() {
@@ -2888,7 +2869,42 @@ fn shape_paint_extras(
         }
     }
     if extras.stroke_color.is_none() && !ln_blocks_ref {
-        apply_ln_ref(
+        apply_ln_ref(shape, inherited_shape, theme, format_scheme, extras);
+    }
+}
+
+fn shape_paint_extras(
+    shape: &Element,
+    effective_sp_pr: Option<&Element>,
+    inherited_shape: Option<&Element>,
+    tx_body: Option<&Element>,
+    ph_info: Option<&PlaceholderInfo>,
+    ctx: &ParseCtx,
+    rotation_deg: Option<f64>,
+) -> PaintExtras {
+    let fallback = crate::theme::default_scheme_color_map();
+    let theme = SchemeTheme {
+        colors: ctx.theme_colors.unwrap_or(&fallback),
+        map: ctx.color_map,
+    };
+    let mut extras = PaintExtras::default();
+    match effective_sp_pr.and_then(|sp| parse_drawing_fill(Some(sp))) {
+        Some(DrawingFill::None) => extras.fill_mode = Some("none".to_owned()),
+        Some(DrawingFill::Solid { color }) => {
+            extras.fill_mode = Some("solid".to_owned());
+            extras.fill_color = css_color(&color, theme, false);
+        }
+        Some(ref fill @ DrawingFill::Gradient { .. }) => {
+            extras.fill_mode = Some("gradient".to_owned());
+            extras.fill_gradient = linear_gradient_css(fill, theme);
+        }
+        Some(DrawingFill::Picture { rel_id, .. }) => {
+            extras.image_rel_id = rel_id;
+        }
+        Some(_) | None => {}
+    }
+    if extras.fill_mode.is_none() {
+        apply_fill_ref(
             shape,
             inherited_shape,
             theme,
@@ -2896,6 +2912,14 @@ fn shape_paint_extras(
             &mut extras,
         );
     }
+    read_outline(
+        shape,
+        effective_sp_pr,
+        inherited_shape,
+        theme,
+        ctx.format_scheme,
+        &mut extras,
+    );
     if let Some(tx) = tx_body {
         let own_tx = child_local(shape, "txBody", ns::P);
         let inherited_tx = inherited_shape.and_then(|s| child_local(s, "txBody", ns::P));
@@ -3563,8 +3587,9 @@ fn first_run_text_paint(
     let mut color = None;
     let mut size = None;
     let mut font_family = None;
-    let mut bold = false;
-    let mut italic = false;
+    // `None` until something says: a run's `b="0"` keeps a bold list style from showing through.
+    let mut bold = None;
+    let mut italic = None;
     let mut stroke_width_px = None;
     let mut stroke_color = None;
     for para in children_local(tx, "p", ns::A) {
@@ -3583,12 +3608,8 @@ fn first_run_text_paint(
                 font_family =
                     resolve_run_font_family(def, ctx.shape, ctx.inherited_shape, ctx.font_scheme);
             }
-            if !bold {
-                bold = def.map(rpr_bold).unwrap_or(false);
-            }
-            if !italic {
-                italic = def.map(rpr_italic).unwrap_or(false);
-            }
+            bold = bold.or_else(|| def.and_then(|r| rpr_flag(r, "b")));
+            italic = italic.or_else(|| def.and_then(|r| rpr_flag(r, "i")));
             if stroke_width_px.is_none() {
                 if let Some(def) = def {
                     let (w, c) = rpr_text_stroke(def, theme);
@@ -3619,16 +3640,12 @@ fn first_run_text_paint(
                 ctx.font_scheme,
             );
         }
-        if !bold {
-            bold = rpr
-                .map(rpr_bold)
-                .unwrap_or_else(|| def.map(rpr_bold).unwrap_or(false));
-        }
-        if !italic {
-            italic = rpr
-                .map(rpr_italic)
-                .unwrap_or_else(|| def.map(rpr_italic).unwrap_or(false));
-        }
+        let own = |key: &str| {
+            rpr.and_then(|r| rpr_flag(r, key))
+                .or_else(|| def.and_then(|r| rpr_flag(r, key)))
+        };
+        bold = bold.or_else(|| own("b"));
+        italic = italic.or_else(|| own("i"));
         if stroke_width_px.is_none() {
             let stroke_rpr = rpr.or(def);
             if let Some(r) = stroke_rpr {
@@ -3654,12 +3671,8 @@ fn first_run_text_paint(
                 font_family = resolve_theme_latin_typeface(face, ctx.font_scheme);
             }
         }
-        if !bold {
-            bold = style.font_bold.unwrap_or(false);
-        }
-        if !italic {
-            italic = style.font_italic.unwrap_or(false);
-        }
+        bold = bold.or(style.font_bold);
+        italic = italic.or(style.font_italic);
     }
     if font_family.is_none() {
         font_family =
@@ -3673,8 +3686,8 @@ fn first_run_text_paint(
         color,
         size,
         font_family,
-        bold,
-        italic,
+        bold: bold.unwrap_or(false),
+        italic: italic.unwrap_or(false),
         stroke_width_px,
         stroke_color,
     }
@@ -3728,12 +3741,9 @@ fn latin_typeface(rpr: &Element) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn rpr_bold(rpr: &Element) -> bool {
-    matches!(attr(rpr, "b"), Some("1") | Some("true") | Some("on"))
-}
-
-fn rpr_italic(rpr: &Element) -> bool {
-    matches!(attr(rpr, "i"), Some("1") | Some("true") | Some("on"))
+/// `a:rPr/@b` or `@i`: `None` when the run does not say.
+fn rpr_flag(rpr: &Element, key: &str) -> Option<bool> {
+    attr(rpr, key).map(|v| matches!(v, "1" | "true" | "on"))
 }
 
 fn rpr_text_stroke(rpr: &Element, theme: SchemeTheme<'_>) -> (Option<f64>, Option<String>) {

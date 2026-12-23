@@ -198,12 +198,11 @@ export function attach(el) {
     ];
   }
 
-  /** Does the active cell carry a note (its painted red mark)? */
-  function activeHasNote() {
-    const box = el._nxGridSel && el._nxGridSel.activeBox();
-    if (!box) return false;
-    const cell = sr.elementsFromPoint(box.left + 3, box.top + 3).find((n) => n.dataset && /^cell-/.test(n.dataset.testid || ""));
-    return !!cell && !!cell.querySelector(".xg-cm");
+  /** What the active cell's red mark stands for: "note", "comment", or "" without one. */
+  function activeMark() {
+    const at = el._nxGridSel && el._nxGridSel.activeRef();
+    if (!at || ![...sr.querySelectorAll(`[data-testid="cell-${at}"]`)].some((n) => n.querySelector(".xg-cm"))) return "";
+    return el._nxCommentCells && el._nxCommentCells.has(at) ? "comment" : "note";
   }
 
   function cellItems(fc, link) {
@@ -237,11 +236,18 @@ export function attach(el) {
       chart("Line Chart", "insert.chart-line"),
       chart("Pie Chart", "insert.chart-pie"),
     ];
-    // The note rows are Excel's: Insert Note on a cell with none, Edit / Delete / Show-Hide Note on one that has it.
+    // The rows are Excel's: New Comment and Insert Note on a bare cell, the rows of the note or of the comment it has.
     const note = (label, id) => chart(label, id);
-    const notes = activeHasNote()
-      ? [note("Edit Note", "review.edit-note"), note("Delete Note", "review.delete-note"), note("Show/Hide Note", "review.toggle-note")]
-      : [note("Insert Note", "review.new-note")];
+    // The comments pane is the full ribbon's.
+    const comment = (label) =>
+      row(label, "review.new-comment", !readOnly() && !!el._xcmDraft, readOnly() ? "This document is open read-only." : "Comments need the full ribbon.", () => run("review.new-comment"));
+    const mark = activeMark();
+    const notes =
+      mark === "note"
+        ? [note("Edit Note", "review.edit-note"), note("Delete Note", "review.delete-note"), note("Show/Hide Note", "review.toggle-note")]
+        : mark === "comment"
+          ? [comment("Reply to Comment"), note("Delete Comment", "review.delete-note")]
+          : [comment("New Comment"), note("Insert Note", "review.new-note")];
     // Excel's order: Filter, Sort, then the cell-level rows. Insert Chart is this editor's own row (before Format Cells).
     return [
       "-",

@@ -165,7 +165,27 @@ pub fn save_with_structure(
         })?;
         layout_changed |= added;
         layout_changed |= add_link_rels(slide, &mut rels);
-        let (pic_rels, planned) = plan_pictures(slide, &rels, &mut used_parts, &host.media_store);
+        let (mut pic_rels, mut planned) =
+            plan_pictures(slide, &rels, &mut used_parts, &host.media_store);
+        for (part, bytes) in super::charts_xml::plan(
+            host,
+            slide,
+            &rels,
+            &mut pkg,
+            &mut used_parts,
+            &mut pic_rels,
+            &mut planned,
+        )? {
+            writer.replace(&part, bytes);
+        }
+        // SmartArt from the file whose outline, layout or frame changed (#1442).
+        // A duplicated slide still shows the original's diagram part, so only the slide the file has writes it.
+        if !is_new {
+            for (part, bytes) in super::smartart_xml::rewrites(slide, &source_xml, &rels, &mut pkg)?
+            {
+                writer.replace(&part, bytes);
+            }
+        }
         let rewritten =
             rewrite_slide_with_clones(&source_xml, slide, &mut next_id, &pic_rels, &clone_sources)?;
         if is_new {

@@ -507,6 +507,9 @@ pub struct EditableElement {
     /// workbook on every save; charts from the file keep `None` and their own `p:graphicFrame`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_chart: Option<super::chart::NewChart>,
+    /// A chart that came with the file: its part, and what Chart Design changed of it (#1449).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_chart: Option<super::chart::FileChart>,
     /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
     /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
     /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
@@ -613,6 +616,7 @@ impl EditableElement {
             table_authored: false,
             image: None,
             new_chart: None,
+            file_chart: None,
             para_src: Vec::new(),
         }
     }
@@ -623,8 +627,17 @@ impl EditableElement {
         self.lock_aspect.unwrap_or(self.type_ == "picture")
     }
 
-    /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`).
+    /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`). The members of a group scale with its box.
     pub fn set_box(&mut self, x: f64, y: f64, width: f64, height: f64, rotation: f64) {
+        if self.type_ == "group" && (width != self.width || height != self.height) {
+            let factor = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
+            let (fx, fy) = (factor(width, self.width), factor(height, self.height));
+            // Members sit in the group's own space, from its top-left corner.
+            for child in &mut self.children {
+                let (cx, cy, cw, ch) = (child.x, child.y, child.width, child.height);
+                child.set_box(cx * fx, cy * fy, cw * fx, ch * fy, child.rotation);
+            }
+        }
         self.geometry_dirty = true;
         self.inherit_geometry = false;
         self.x = x;
@@ -744,6 +757,13 @@ pub struct PptxHost {
     /// snapshot (a restore keeps the store, which only grows), so a large video is not copied on every edit.
     #[serde(skip)]
     pub media_store: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    /// The chart parts the deck opened with, by part name: what a [`super::chart::FileChart`]'s changes apply to. Like
+    /// the media store, not part of an undo snapshot.
+    #[serde(skip)]
+    pub chart_parts: BTreeMap<String, std::sync::Arc<str>>,
+    /// Those of [`Self::chart_parts`] whose data is in another file, so it can't be changed here.
+    #[serde(skip)]
+    pub chart_linked: BTreeSet<String>,
 }
 
 impl PptxHost {
@@ -773,6 +793,7 @@ impl PptxHost {
             (read.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), of)
         };
         let mut slides = Vec::with_capacity(count);
+        let mut chart_parts: BTreeMap<String, std::sync::Arc<str>> = BTreeMap::new();
         for i in 0..count {
             let comments = pres.slide_comments(i);
             let slide = pres.slide(i).map_err(|e| e.to_string())?;
@@ -781,11 +802,14 @@ impl PptxHost {
             let mut by_spid: std::collections::HashMap<&str, String> =
                 std::collections::HashMap::new();
             let elements: Vec<EditableElement> = slide
-                .elements
-                .iter()
-                .filter(|el| el.id.starts_with(&path))
+                .own_elements()
                 .enumerate()
                 .map(|(i, el)| {
+                    if let (Some(part), Some(xml)) = (&el.chart_part_path, &el.chart_xml) {
+                        chart_parts
+                            .entry(part.clone())
+                            .or_insert_with(|| std::sync::Arc::from(xml.as_str()));
+                    }
                     let mut editable = editable_from_dump(el);
                     editable.source_sp_index = Some(i);
                     if let Some(spid) = el.shape_id.as_deref() {
@@ -830,6 +854,11 @@ impl PptxHost {
                 comments_dirty: false,
             });
         }
+        let chart_linked = chart_parts
+            .iter()
+            .filter(|(part, xml)| pres.chart_data_is_linked(part, xml))
+            .map(|(part, _)| part.clone())
+            .collect();
         Ok(Self {
             slides,
             new_slide_template: pres.new_slide_template(),
@@ -847,6 +876,8 @@ impl PptxHost {
             orig_show_setup: pres.show_setup(),
             show_setup: None,
             media_store: BTreeMap::new(),
+            chart_linked,
+            chart_parts,
         })
     }
 
@@ -973,6 +1004,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         Some(TextStyleSnap {
             bold: editor.map(|e| e.bold).unwrap_or(false),
             italic: editor.map(|e| e.italic).unwrap_or(false),
+            not_bold: false,
+            not_italic: false,
             // Authored `a:rPr` only. Paint-resolved theme sizes stay unset so
             // `gen-pptx-slides-10` (no run properties) keeps fontSize/color null.
             font_size: editor.and_then(|e| e.font_size),
@@ -1114,6 +1147,14 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         table_authored: false,
         image: None,
         new_chart: None,
+        file_chart: el
+            .chart_part_path
+            .as_ref()
+            .filter(|_| el.type_ == "chart")
+            .map(|part| super::chart::FileChart {
+                part: part.clone(),
+                ..Default::default()
+            }),
         para_src: Vec::new(),
     };
     super::equation::show_as_linear(&mut out);
@@ -1360,9 +1401,11 @@ impl PptxHost {
             let style = el.text_style.get_or_insert_with(TextStyleSnap::default);
             if let Some(bold) = patch.bold {
                 style.bold = bold;
+                style.not_bold = !bold;
             }
             if let Some(italic) = patch.italic {
                 style.italic = italic;
+                style.not_italic = !italic;
             }
             if let Some(font_size) = patch.font_size {
                 style.font_size = Some(font_size);
@@ -1616,14 +1659,52 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
-    /// Replace the data or type of a chart inserted this session. A chart that came with the file
-    /// is refused: its part is kept as authored.
+    /// The chart part `element_id` shows, with every change so far: written out for a chart inserted this session, the
+    /// file's part with the changes made for one that came with it.
+    pub fn chart_xml(&self, slide_index: u32, element_id: &str) -> Result<String, String> {
+        let slide = self.slide(slide_index)?;
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("element {element_id} missing"))?;
+        if let Some(chart) = &el.new_chart {
+            return Ok(chart.chart_xml("rId1"));
+        }
+        let missing =
+            || format!("chart_not_editable: {element_id} is not a chart this editor can change");
+        let file = el.file_chart.as_ref().ok_or_else(missing)?;
+        let xml = self.chart_parts.get(&file.part).ok_or_else(missing)?;
+        // The formulas of data in another shape are settled on save, with the workbook.
+        file.apply(xml, None)
+    }
+
+    /// Chart Design (#1434, #1449): change the look or the data of a chart, whether it was inserted this session or came
+    /// with the file.
     pub fn set_chart(
         &mut self,
         slide_index: u32,
         element_id: &str,
-        edit: impl FnOnce(&mut super::chart::NewChart),
+        change: &nitro_xml_opc::chart::ChartChange,
+        data: Option<nitro_xml_opc::chart::ChartData>,
     ) -> Result<(), String> {
+        if let Some(d) = &data {
+            super::chart::check_data(&d.categories, &d.series)?;
+            let linked = self
+                .slide(slide_index)?
+                .elements
+                .iter()
+                .find(|e| e.id == element_id)
+                .and_then(|e| e.file_chart.as_ref())
+                .is_some_and(|f| self.chart_linked.contains(&f.part));
+            if linked {
+                return Err(
+                    "chart_data_linked: this chart's data is in another file; change it there"
+                        .into(),
+                );
+            }
+        }
+        let was = self.slide(slide_index)?.clone();
         {
             let slide = self.slide_mut(slide_index)?;
             let el = slide
@@ -1631,15 +1712,24 @@ impl PptxHost {
                 .iter_mut()
                 .find(|e| e.id == element_id)
                 .ok_or_else(|| format!("element {element_id} missing"))?;
-            let Some(chart) = el.new_chart.as_mut() else {
-                return Err(format!(
-                    "chart_not_editable: {element_id} is not a chart inserted in this session"
-                ));
-            };
-            let mut next = chart.clone();
-            edit(&mut next);
-            next.validate()?;
-            *chart = next;
+            if let Some(chart) = el.new_chart.as_mut() {
+                chart.restyle(change);
+                if let Some(d) = data {
+                    chart.categories = d.categories;
+                    chart.series = d.series;
+                }
+                chart.validate()?;
+            } else if let Some(file) = el.file_chart.as_mut() {
+                file.change = file.change.then(change);
+                if data.is_some() {
+                    file.data = data;
+                }
+            }
+        }
+        // A part that can't take the change says so now, not when the deck is saved.
+        if let Err(e) = self.chart_xml(slide_index, element_id) {
+            *self.slide_mut(slide_index)? = was;
+            return Err(e);
         }
         self.touch(slide_index)
     }
@@ -1827,12 +1917,14 @@ impl PptxHost {
 
     /// Crop a picture (#1424): `crop` is left, top, right and bottom as fractions of the whole image. The box follows
     /// the visible part, as PowerPoint's crop handles do: the image keeps its scale and place on the slide, so cropping
-    /// the left 25% moves the box's left edge in by a quarter of the image's width.
+    /// the left 25% moves the box's left edge in by a quarter of the image's width. With `keep_box` the box stays and the
+    /// image moves behind it, as when the image is dragged while cropping.
     pub fn set_picture_crop(
         &mut self,
         slide_index: u32,
         element_id: &str,
         crop: [f64; 4],
+        keep_box: bool,
     ) -> Result<(), String> {
         let [l, t, r, b] = crop;
         if crop.iter().any(|v| !v.is_finite() || *v < 0.0) || l + r > 0.99 || t + b > 0.99 {
@@ -1854,16 +1946,18 @@ impl PptxHost {
             let [ol, ot, or, ob] = el.crop.unwrap_or_default();
             let full_w = el.width / (1.0 - ol - or);
             let full_h = el.height / (1.0 - ot - ob);
-            let full_x = el.x - ol * full_w;
-            let full_y = el.y - ot * full_h;
             let rotation = el.rotation;
-            el.set_box(
-                full_x + l * full_w,
-                full_y + t * full_h,
-                full_w * (1.0 - l - r),
-                full_h * (1.0 - t - b),
-                rotation,
-            );
+            if !keep_box {
+                // The box turns about its own centre, which moves with the visible part, along the picture's own axes.
+                let side = |flip: bool| if flip { -1.0 } else { 1.0 };
+                let dx = ((l - r) - (ol - or)) / 2.0 * full_w * side(el.flip_horizontal);
+                let dy = ((t - b) - (ot - ob)) / 2.0 * full_h * side(el.flip_vertical);
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let (w, h) = (full_w * (1.0 - l - r), full_h * (1.0 - t - b));
+                let cx = el.x + el.width / 2.0 + dx * cos - dy * sin;
+                let cy = el.y + el.height / 2.0 + dx * sin + dy * cos;
+                el.set_box(cx - w / 2.0, cy - h / 2.0, w, h, rotation);
+            }
             el.crop = crop.iter().any(|v| *v != 0.0).then_some(crop);
         }
         self.touch(slide_index)
@@ -2691,8 +2785,12 @@ impl EditHost for PptxHost {
         let opened_emu = self.opened_emu;
         let page = self.page;
         let media_store = std::mem::take(&mut self.media_store);
+        let chart_parts = std::mem::take(&mut self.chart_parts);
+        let chart_linked = std::mem::take(&mut self.chart_linked);
         *self = restored;
         self.media_store = media_store;
+        self.chart_parts = chart_parts;
+        self.chart_linked = chart_linked;
         self.catalog = catalog;
         self.slide_px = slide_px;
         self.opened_emu = opened_emu;

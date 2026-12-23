@@ -9,7 +9,7 @@
 //! A chart is held as per-series references ([`ChartRef`]): each series name, the category labels and the values are
 //! cells of the chart's own sheet, or `#REF!` once every one of them was deleted (the series stays, as in Excel).
 //! Rows and columns inserted or deleted move them ([`super::chart_refs`]). The edit commands change an existing chart:
-//! `setChartType` (column / bar / line / pie), `setChartRange` ("Select Data": the layout is read again from the new
+//! `setChartType`, `setChartLook` (Chart Design: type, title, legend, labels, gridlines, axis titles), `setChartRange` ("Select Data": the layout is read again from the new
 //! range), `setChartTitle` and `deleteChart`; each is one undo step. Only charts made by Insert Chart are edited here
 //! (the model holds all of such a chart); a chart read from the file is moved with its rows but not edited.
 //!
@@ -18,6 +18,7 @@
 
 use std::any::Any;
 
+use nitro_xml_opc::chart::{change_chart, ChartChange, CHART_TYPES};
 use nitro_xml_opc::drawingml::EMU_PER_PIXEL;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
@@ -33,6 +34,7 @@ use crate::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions}
 use crate::write::xml_out::escape_text;
 
 use super::chart_refs::{shift_anchor, SHIFT_REF_UNSUPPORTED};
+use super::file_charts::{self, is_file_chart};
 use super::host::XlsxHost;
 use super::shift::{shift_range, Axis, AxisShift};
 
@@ -200,11 +202,29 @@ pub enum ChartKind {
     Bar,
     Line,
     Pie,
+    /// Any other of [`CHART_TYPES`]: written as the plain type it comes from, then changed to this one.
+    Styled(&'static str),
 }
 
 impl ChartKind {
+    /// The plain type this module writes.
+    fn base(self) -> Self {
+        match self {
+            Self::Styled("doughnut") => Self::Pie,
+            Self::Styled(k) if k.starts_with("bar") => Self::Bar,
+            Self::Styled(k) if k.starts_with("line") => Self::Line,
+            Self::Styled(_) => Self::Column,
+            plain => plain,
+        }
+    }
+
+    fn is_scatter(self) -> bool {
+        matches!(self, Self::Styled(k) if k.starts_with("scatter"))
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Styled(k) => k,
             Self::Column => "column",
             Self::Bar => "bar",
             Self::Line => "line",
@@ -218,7 +238,7 @@ impl ChartKind {
             "bar" => Self::Bar,
             "line" => Self::Line,
             "pie" => Self::Pie,
-            _ => return None,
+            other => Self::Styled(CHART_TYPES.iter().find(|k| **k == other)?),
         })
     }
 }
@@ -279,6 +299,8 @@ pub struct InsertedChart {
     /// Stable id of the sheet the chart sits on (an index would shift when sheets move). Its data is on this sheet too.
     pub sheet_id: u32,
     pub kind: ChartKind,
+    /// Chart Design's legend, data labels, gridlines and axis titles.
+    pub look: ChartChange,
     /// Title text; `None` shows no title.
     pub title: Option<String>,
     /// The title is still the one Insert Chart made from the range, so changing the range renames it.
@@ -367,15 +389,27 @@ fn block(r0: u32, r1: u32, c0: u32, c1: u32) -> ChartRef {
 
 /// The cells a [`Layout`] of `range` plots: `(categories, series)`.
 fn refs_for(range: &CellRange, layout: &Layout) -> (Option<ChartRef>, Vec<ChartSeries>) {
-    let (r0, r1, c0) = (range.start.row, range.end.row, range.start.col);
-    let body0 = r0 + u32::from(layout.header_row);
-    let cat = layout.cat_col.then(|| block(body0, r1, c0, c0));
+    let (p0, p1, s0) = if layout.by_rows {
+        (range.start.col, range.end.col, range.start.row)
+    } else {
+        (range.start.row, range.end.row, range.start.col)
+    };
+    // Points `a..=b` of the series (or the categories) in line `at`.
+    let line = |a: u32, b: u32, at: u32| {
+        if layout.by_rows {
+            block(at, at, a, b)
+        } else {
+            block(a, b, at, at)
+        }
+    };
+    let body0 = p0 + u32::from(layout.names);
+    let cat = layout.cats.then(|| line(body0, p1, s0));
     let series = layout
         .series
         .iter()
-        .map(|&col| ChartSeries {
-            name: layout.header_row.then(|| block(r0, r0, col, col)),
-            values: block(body0, r1, col, col),
+        .map(|&at| ChartSeries {
+            name: layout.names.then(|| line(p0, p0, at)),
+            values: line(body0, p1, at),
         })
         .collect();
     (cat, series)
@@ -409,7 +443,7 @@ impl InsertedChart {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id, "sheetId": self.sheet_id, "kind": self.kind.as_str(),
-            "title": self.title, "titleAuto": self.title_auto,
+            "title": self.title, "titleAuto": self.title_auto, "look": self.look,
             "cat": opt_ref_json(&self.cat),
             "series": self.series.iter().map(|s| json!({
                 "name": opt_ref_json(&s.name), "values": s.values.json(),
@@ -470,6 +504,10 @@ impl InsertedChart {
             id: uint("id")?,
             sheet_id: uint("sheetId")?,
             kind,
+            look: match v.get("look") {
+                Some(look) => ChartChange::from_args(look)?,
+                None => ChartChange::default(),
+            },
             title,
             title_auto,
             cat: opt_ref_from(field("cat")?, "categories")?,
@@ -573,7 +611,7 @@ fn value_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> &DumpCellValue {
         .map_or(&NULL, |i| &sheet.cells[i].value)
 }
 
-fn number_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<f64> {
+pub(super) fn number_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<f64> {
     match value_at(sheet, row, col) {
         DumpCellValue::Number(n) => Some(*n),
         DumpCellValue::NumberRaw(s) => s.parse().ok(),
@@ -581,7 +619,7 @@ fn number_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<f64> {
     }
 }
 
-fn text_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<String> {
+pub(super) fn text_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<String> {
     match value_at(sheet, row, col) {
         DumpCellValue::Null => None,
         DumpCellValue::Number(n) => Some(js_number_string(*n)),
@@ -607,38 +645,38 @@ fn is_filled(sheet: &ActiveWorksheet, row: u32, col: u32) -> bool {
 /// One cell selected: grow to the block of connected non-empty cells (Excel's current region).
 /// The box grows while any cell on the ring around it is filled.
 pub fn current_region(sheet: &ActiveWorksheet, at: &CellAddress) -> CellRange {
-    let (mut r0, mut r1, mut c0, mut c1) = (at.row, at.row, at.col, at.col);
-    loop {
-        let (cl, cr) = (c0.saturating_sub(1), (c1 + 1).min(MAX_COL));
-        let (rt, rb) = (r0.saturating_sub(1), (r1 + 1).min(MAX_ROW));
-        let top = r0 > 0 && (cl..=cr).any(|c| is_filled(sheet, r0 - 1, c));
-        let bottom = r1 < MAX_ROW && (cl..=cr).any(|c| is_filled(sheet, r1 + 1, c));
-        let left = c0 > 0 && (rt..=rb).any(|r| is_filled(sheet, r, c0 - 1));
-        let right = c1 < MAX_COL && (rt..=rb).any(|r| is_filled(sheet, r, c1 + 1));
-        if !(top || bottom || left || right) {
-            break;
-        }
-        r0 -= u32::from(top);
-        r1 += u32::from(bottom);
-        c0 -= u32::from(left);
-        c1 += u32::from(right);
-    }
-    CellRange {
-        start: CellAddress { row: r0, col: c0 },
-        end: CellAddress { row: r1, col: c1 },
-    }
+    crate::render::grow_region(
+        *at,
+        |row, from, to| (from..=to).any(|c| is_filled(sheet, row, c)),
+        |col, from, to| (from..=to).any(|r| is_filled(sheet, r, col)),
+    )
 }
 
 /// How a range is laid out as series and categories.
 #[derive(Debug, PartialEq)]
 pub struct Layout {
-    pub header_row: bool,
-    pub cat_col: bool,
+    /// Each series is a row; else a column.
+    pub by_rows: bool,
+    /// The first cell of each series names it.
+    pub names: bool,
+    /// The first line holds the categories.
+    pub cats: bool,
+    /// The rows (or columns) that are series.
     pub series: Vec<u32>,
 }
 
-/// Decide the series/category layout of `range`, or refuse with the reason it cannot be charted.
-pub fn resolve_layout(sheet: &ActiveWorksheet, range: &CellRange) -> Result<Layout, EditError> {
+/// As Excel does: the longer side of the range is the axis, so a table with a year in each column has a series in each row.
+fn wide(range: &CellRange) -> bool {
+    range.end.col - range.start.col > range.end.row - range.start.row
+}
+
+/// Decide the series/category layout of `range`, or refuse with the reason it cannot be charted. `by_rows` says which way
+/// the series run; `None` leaves it to the shape of the range.
+pub fn resolve_layout(
+    sheet: &ActiveWorksheet,
+    range: &CellRange,
+    by_rows: Option<bool>,
+) -> Result<Layout, EditError> {
     let (r0, r1, c0, c1) = (
         range.start.row,
         range.end.row,
@@ -651,20 +689,48 @@ pub fn resolve_layout(sheet: &ActiveWorksheet, range: &CellRange) -> Result<Layo
             "Select the cells to chart first; the selection is empty.",
         ));
     }
-    let col_has_number = |rows: std::ops::RangeInclusive<u32>, c: u32| {
-        rows.into_iter().any(|r| number_at(sheet, r, c).is_some())
+    let Some(by_rows) = by_rows else {
+        // The shape decides, unless nothing can be plotted that way.
+        let first = resolve_layout(sheet, range, Some(wide(range)));
+        return match first {
+            Err(e) if wide(range) => resolve_layout(sheet, range, Some(false)).map_err(|_| e),
+            other => other,
+        };
     };
-    let row_has_number = |r: u32| (c0..=c1).any(|c| number_at(sheet, r, c).is_some());
-    let header_row = r1 > r0
-        && !row_has_number(r0)
-        && (c0..=c1).any(|c| is_text(sheet, r0, c))
-        && (r0 + 1..=r1).any(row_has_number);
-    let body0 = r0 + u32::from(header_row);
-    let cat_col =
-        c1 > c0 && !col_has_number(body0..=r1, c0) && (body0..=r1).any(|r| is_text(sheet, r, c0));
-    let first_series = c0 + u32::from(cat_col);
-    let series: Vec<u32> = (first_series..=c1)
-        .filter(|&c| col_has_number(body0..=r1, c))
+    // Points run along the series, `at` tells the series apart.
+    let cell = |point: u32, at: u32| if by_rows { (at, point) } else { (point, at) };
+    let (p0, p1, s0, s1) = if by_rows {
+        (c0, c1, r0, r1)
+    } else {
+        (r0, r1, c0, c1)
+    };
+    let number = |point: u32, at: u32| {
+        let (r, c) = cell(point, at);
+        number_at(sheet, r, c).is_some()
+    };
+    let text = |point: u32, at: u32| {
+        let (r, c) = cell(point, at);
+        is_text(sheet, r, c)
+    };
+    let line_has_number = |from: u32, at: u32| (from..=p1).any(|p| number(p, at));
+    let point_has_number = |p: u32| (s0..=s1).any(|at| number(p, at));
+    // Nothing in the corner: what is beside it and under it are labels, years and other numbers too.
+    let corner = p1 > p0
+        && s1 > s0
+        && !is_filled(sheet, r0, c0)
+        && (s0 + 1..=s1).any(|at| is_filled(sheet, cell(p0, at).0, cell(p0, at).1))
+        && (p0 + 1..=p1).any(|p| is_filled(sheet, cell(p, s0).0, cell(p, s0).1))
+        && (s0 + 1..=s1).any(|at| line_has_number(p0 + 1, at));
+    let names = corner
+        || p1 > p0
+            && !point_has_number(p0)
+            && (s0..=s1).any(|at| text(p0, at))
+            && (p0 + 1..=p1).any(point_has_number);
+    let body0 = p0 + u32::from(names);
+    let cats =
+        corner || s1 > s0 && !line_has_number(body0, s0) && (body0..=p1).any(|p| text(p, s0));
+    let series: Vec<u32> = (s0 + u32::from(cats)..=s1)
+        .filter(|&at| line_has_number(body0, at))
         .collect();
     if series.is_empty() {
         return Err(EditError::refused(
@@ -672,20 +738,21 @@ pub fn resolve_layout(sheet: &ActiveWorksheet, range: &CellRange) -> Result<Layo
             "The selection has no numbers to chart; select a range with at least one column of numbers.",
         ));
     }
-    if series.len() > MAX_SERIES || r1 - body0 + 1 > MAX_POINTS {
+    if series.len() > MAX_SERIES || p1 - body0 + 1 > MAX_POINTS {
         return Err(EditError::refused(
             "chart_too_large",
             "The selection is too large to chart (255 series, 32,000 points).",
         ));
     }
     Ok(Layout {
-        header_row,
-        cat_col,
+        by_rows,
+        names,
+        cats,
         series,
     })
 }
 
-fn quote_sheet(name: &str) -> String {
+pub(super) fn quote_sheet(name: &str) -> String {
     let plain = !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -711,7 +778,7 @@ fn abs_ref(sheet: &str, range: &CellRange) -> String {
     }
 }
 
-fn ref_formula(sheet: &str, r: &ChartRef) -> String {
+pub(super) fn ref_formula(sheet: &str, r: &ChartRef) -> String {
     match r {
         ChartRef::At(range) => abs_ref(sheet, range),
         ChartRef::Lost => format!("{}!{LOST_REF}", quote_sheet(sheet)),
@@ -719,7 +786,7 @@ fn ref_formula(sheet: &str, r: &ChartRef) -> String {
 }
 
 /// The cells of `r` in reading order (none once the reference is lost).
-fn cells_of(r: &ChartRef) -> Vec<(u32, u32)> {
+pub(super) fn cells_of(r: &ChartRef) -> Vec<(u32, u32)> {
     match r {
         ChartRef::Lost => Vec::new(),
         ChartRef::At(range) => (range.start.row..=range.end.row)
@@ -777,11 +844,48 @@ const AX_VAL: u32 = 500_000_002;
 
 /// `c:chartSpace` for `chart`, with caches read from `sheet` (the sheet the chart's data lives on).
 pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String {
+    let base = chart.kind.base();
+    let plain = plain_space_xml(sheet, chart, base);
+    let change = ChartChange {
+        kind: (base != chart.kind).then(|| chart.kind.as_str().to_owned()),
+        ..chart.look.clone()
+    };
+    if change.is_empty() {
+        return plain;
+    }
+    change_chart(&plain, &change).unwrap_or(plain)
+}
+
+/// The chart as one of the plain types, its title included.
+fn plain_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart, kind: ChartKind) -> String {
+    // A scatter chart takes its X values from the first column: the labels when they are numbers, else the first series.
+    let numbers = |r: &ChartRef| {
+        let cells = cells_of(r);
+        !cells.is_empty()
+            && cells
+                .iter()
+                .all(|&(row, col)| number_at(sheet, row, col).is_some())
+    };
+    let scatter = chart.kind.is_scatter();
+    let first_is_x = scatter && chart.cat.is_none() && chart.series.len() > 1;
+    let cat_ref = if first_is_x {
+        chart.series.first().map(|s| &s.values)
+    } else {
+        chart.cat.as_ref()
+    };
+    let cat_xml = cat_ref.map_or_else(String::new, |c| {
+        let cache = if scatter && numbers(c) {
+            num_cache(sheet, c)
+        } else {
+            str_cache(sheet, c)
+        };
+        format!("<c:cat>{cache}</c:cat>")
+    });
     // A pie shows one series: the first.
-    let shown = if chart.kind == ChartKind::Pie {
+    let shown = if kind == ChartKind::Pie {
         &chart.series[..chart.series.len().min(1)]
     } else {
-        &chart.series[..]
+        &chart.series[usize::from(first_is_x)..]
     };
     let mut sers = String::new();
     for (n, series) in (0u32..).zip(shown) {
@@ -789,19 +893,17 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
             Some(name) => format!("<c:tx>{}</c:tx>", str_cache(sheet, name)),
             None => format!("<c:tx><c:v>Series{}</c:v></c:tx>", n + 1),
         };
-        let cat = chart.cat.as_ref().map_or_else(String::new, |c| {
-            format!("<c:cat>{}</c:cat>", str_cache(sheet, c))
-        });
+        let cat = &cat_xml;
         let val = format!("<c:val>{}</c:val>", num_cache(sheet, &series.values));
         sers.push_str(&format!(
             "<c:ser><c:idx val=\"{n}\"/><c:order val=\"{n}\"/>{tx}"
         ));
-        match chart.kind {
+        match kind {
             ChartKind::Column | ChartKind::Bar => sers.push_str(&format!(
                 "<c:spPr>{}</c:spPr><c:invertIfNegative val=\"0\"/>{cat}{val}",
                 accent(n)
             )),
-            ChartKind::Line => sers.push_str(&format!(
+            ChartKind::Line | ChartKind::Styled(_) => sers.push_str(&format!(
                 "<c:spPr><a:ln w=\"28575\" cap=\"rnd\">{}<a:round/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr>{}</c:spPr></c:marker>{cat}{val}<c:smooth val=\"0\"/>",
                 accent(n),
                 accent(n)
@@ -830,22 +932,22 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
         None => (String::new(), 1),
     };
     let axes = format!("<c:axId val=\"{AX_CAT}\"/><c:axId val=\"{AX_VAL}\"/>");
-    let plot = match chart.kind {
+    let plot = match kind {
         ChartKind::Column | ChartKind::Bar => format!(
             "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"clustered\"/><c:varyColors val=\"0\"/>{sers}<c:gapWidth val=\"150\"/>{axes}</c:barChart>",
-            if chart.kind == ChartKind::Bar { "bar" } else { "col" }
+            if kind == ChartKind::Bar { "bar" } else { "col" }
         ),
-        ChartKind::Line => format!(
+        ChartKind::Line | ChartKind::Styled(_) => format!(
             "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{sers}<c:marker val=\"1\"/>{axes}</c:lineChart>"
         ),
         ChartKind::Pie => format!(
             "<c:pieChart><c:varyColors val=\"1\"/>{sers}<c:firstSliceAng val=\"0\"/></c:pieChart>"
         ),
     };
-    let axis_xml = if chart.kind == ChartKind::Pie {
+    let axis_xml = if kind == ChartKind::Pie {
         String::new()
     } else {
-        let (cat_pos, val_pos) = if chart.kind == ChartKind::Bar {
+        let (cat_pos, val_pos) = if kind == ChartKind::Bar {
             ("l", "b")
         } else {
             ("b", "l")
@@ -856,7 +958,7 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
     };
     // Excel's default: a chart of one series has no legend (the title names the series); a pie, whose legend lists its
     // slices, and a chart of several series keep one on the right.
-    let legend_xml = if chart.kind == ChartKind::Pie || shown.len() > 1 {
+    let legend_xml = if kind == ChartKind::Pie || shown.len() > 1 {
         "<c:legend><c:legendPos val=\"r\"/><c:overlay val=\"0\"/></c:legend>"
     } else {
         ""
@@ -1031,7 +1133,7 @@ fn arg_px(command: &str, args: &Value, key: &str) -> Result<i64, EditError> {
         .ok_or_else(|| bad_arg(command, format!("`{key}` is required and must be a number")))
 }
 
-fn not_found(id: u32) -> EditError {
+pub(super) fn not_found(id: u32) -> EditError {
     EditError::refused("chart_not_found", format!("There is no chart {id}."))
 }
 
@@ -1072,7 +1174,7 @@ pub fn insert_chart(
     } else {
         clamp_to_used(sheet, parsed)
     };
-    let layout = resolve_layout(sheet, &range)?;
+    let layout = resolve_layout(sheet, &range, None)?;
     let sheet_id = sheet.sheet_id;
     let (cat, series) = refs_for(&range, &layout);
     let title = auto_title(sheet, &series);
@@ -1083,6 +1185,7 @@ pub fn insert_chart(
         id,
         sheet_id,
         kind,
+        look: ChartChange::default(),
         title: Some(title),
         title_auto: true,
         cat,
@@ -1094,12 +1197,35 @@ pub fn insert_chart(
     Ok(id)
 }
 
+/// The categories and series Insert Chart and Select Data read out of `range` (one cell stands for the data around it).
+pub(super) fn plotted(
+    sheet: &ActiveWorksheet,
+    range: &str,
+    by_rows: Option<bool>,
+) -> Result<(Option<ChartRef>, Vec<ChartSeries>), EditError> {
+    let parsed = parse_range(range).ok_or_else(|| {
+        EditError::refused("chart_bad_range", format!("`{range}` is not a cell range."))
+    })?;
+    let range = if parsed.start == parsed.end {
+        current_region(sheet, &parsed.start)
+    } else {
+        clamp_to_used(sheet, parsed)
+    };
+    Ok(refs_for(&range, &resolve_layout(sheet, &range, by_rows)?))
+}
+
 /// Move or resize chart `id` to the plane box `(x, y, w, h)` (pixels at 100% zoom).
 pub fn set_chart_box(
     host: &mut XlsxHost,
     id: u32,
     (x, y, w, h): (i64, i64, i64, i64),
 ) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::set_box(host, id, (x, y, w, h));
+    }
+    if super::slicers::is_slicer(id) {
+        return super::slicers::set_box(host, id, (x, y, w, h));
+    }
     let pos = host
         .charts
         .iter()
@@ -1119,10 +1245,7 @@ pub fn set_chart_box(
 /// Move chart `id` by `(dx, dy)` pixels at 100% zoom (the arrow keys), keeping its size. A chart cannot cross the
 /// sheet's top-left edge; a nudge that would not move it is refused as `chart_no_change`.
 pub fn nudge_chart(host: &mut XlsxHost, id: u32, (dx, dy): (i64, i64)) -> Result<u32, EditError> {
-    let (pos, _) = chart_pos(host, id)?;
-    let (x, y, w, h) = host
-        .chart_box_px(&host.charts[pos])
-        .ok_or_else(|| not_found(id))?;
+    let (x, y, w, h) = host.any_chart_box(id).ok_or_else(|| not_found(id))?;
     let next = ((x + dx).max(0), (y + dy).max(0), w, h);
     if next == (x, y, w, h) {
         return Err(EditError::refused(
@@ -1148,6 +1271,13 @@ fn chart_pos(host: &XlsxHost, id: u32) -> Result<(usize, usize), EditError> {
 
 /// Change chart `id` to `kind`; the data and the look of the series stay.
 pub fn set_chart_type(host: &mut XlsxHost, id: u32, kind: ChartKind) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        let change = ChartChange {
+            kind: Some(kind.as_str().to_owned()),
+            ..ChartChange::default()
+        };
+        return file_charts::change(host, id, &change);
+    }
     let (pos, index) = chart_pos(host, id)?;
     if host.charts[pos].kind == kind {
         return Err(EditError::refused(
@@ -1161,27 +1291,62 @@ pub fn set_chart_type(host: &mut XlsxHost, id: u32, kind: ChartKind) -> Result<u
     Ok(index as u32)
 }
 
+/// Chart Design: change what `change` names of chart `id`, its type and title included. One undo step.
+pub fn set_chart_look(
+    host: &mut XlsxHost,
+    id: u32,
+    change: &ChartChange,
+) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::change(host, id, change);
+    }
+    let (pos, index) = chart_pos(host, id)?;
+    let old = host.charts[pos].clone();
+    let chart = &mut host.charts[pos];
+    if let Some(kind) = change.kind.as_deref().and_then(ChartKind::parse) {
+        chart.kind = kind;
+    }
+    if let Some(title) = &change.title {
+        chart.title = Some(title.clone()).filter(|t| !t.is_empty());
+        chart.title_auto = false;
+    }
+    chart.look = chart.look.then(&ChartChange {
+        kind: None,
+        title: None,
+        ..change.clone()
+    });
+    if *chart == old {
+        return Err(EditError::refused(
+            "chart_no_change",
+            format!("Chart {id} already looks like that."),
+        ));
+    }
+    host.dirty_sheets.insert(index as u32);
+    host.refresh_charts();
+    Ok(index as u32)
+}
+
 /// Point chart `id` at a new source range of its own sheet ("Select Data"): the layout is read again as Insert Chart
-/// reads it, so series, names and categories follow the new cells.
-pub fn set_chart_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32, EditError> {
+/// reads it, so series, names and categories follow the new cells. `by_rows` says which way the series run (`None`: as
+/// Insert Chart would).
+pub fn set_chart_range(
+    host: &mut XlsxHost,
+    id: u32,
+    range: &str,
+    by_rows: Option<bool>,
+) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::set_range(host, id, range, by_rows);
+    }
     let (pos, index) = chart_pos(host, id)?;
     let sheet = &host.sheets[index];
-    let parsed = parse_range(range).ok_or_else(|| {
-        EditError::refused("chart_bad_range", format!("`{range}` is not a cell range."))
-    })?;
-    let range = if parsed.start == parsed.end {
-        current_region(sheet, &parsed.start)
-    } else {
-        clamp_to_used(sheet, parsed)
-    };
-    let layout = resolve_layout(sheet, &range)?;
-    let (cat, series) = refs_for(&range, &layout);
+    let (cat, series) = plotted(sheet, range, by_rows)?;
     let auto = auto_title(sheet, &series);
     let chart = &mut host.charts[pos];
     if chart.cat == cat && chart.series == series {
         return Err(EditError::refused(
             "chart_no_change",
-            format!("Chart {id} already reads {}.", format_range(&range)),
+            format!("Chart {id} already reads those cells."),
         ));
     }
     chart.cat = cat;
@@ -1194,12 +1359,32 @@ pub fn set_chart_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32,
     Ok(index as u32)
 }
 
+/// The block of cells chart `id` reads now (Switch Row/Column reads them the other way).
+fn range_now(host: &XlsxHost, id: u32) -> Result<String, EditError> {
+    let told = host.describe_chart(id).ok_or_else(|| not_found(id))?;
+    told["range"].as_str().map(str::to_owned).ok_or_else(|| {
+        EditError::refused(
+            "chart_bad_range",
+            "The chart's cells don't form one block, so its rows and columns can't be switched. Pick them again with Select Data.",
+        )
+    })
+}
+
+/// Which way the series of a chart run, by the cells of their values.
+pub(super) fn series_in<'a>(mut values: impl Iterator<Item = &'a CellRange>) -> &'static str {
+    let in_row = |r: &CellRange| r.start.row == r.end.row && r.start.col < r.end.col;
+    if values.any(in_row) {
+        "rows"
+    } else {
+        "columns"
+    }
+}
+
 /// Longest chart title Excel accepts.
 const MAX_TITLE_CHARS: usize = 255;
 
 /// Set the title text of chart `id`; empty text removes the title.
 pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32, EditError> {
-    let (pos, index) = chart_pos(host, id)?;
     if title.chars().count() > MAX_TITLE_CHARS {
         return Err(bad_arg(
             "setChartTitle",
@@ -1209,6 +1394,14 @@ pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32,
     if title.chars().any(|c| c.is_control() && c != '\n') {
         return Err(bad_arg("setChartTitle", "`title` has a control character"));
     }
+    if is_file_chart(id) {
+        let change = ChartChange {
+            title: Some(title.to_owned()),
+            ..ChartChange::default()
+        };
+        return file_charts::change(host, id, &change);
+    }
+    let (pos, index) = chart_pos(host, id)?;
     let next = (!title.is_empty()).then(|| title.to_owned());
     let chart = &mut host.charts[pos];
     if chart.title == next && !chart.title_auto {
@@ -1226,6 +1419,12 @@ pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32,
 
 /// Remove chart `id`: it is no longer painted and save writes none of its parts.
 pub fn delete_chart(host: &mut XlsxHost, id: u32) -> Result<u32, EditError> {
+    if is_file_chart(id) {
+        return file_charts::delete(host, id);
+    }
+    if super::slicers::is_slicer(id) {
+        return super::slicers::delete(host, id);
+    }
     let pos = host
         .charts
         .iter()
@@ -1247,8 +1446,12 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
             let sheet = arg_u32("insertChart", args, "sheet")?;
             let range = arg_str("insertChart", args, "range")?;
             let kind = arg_str("insertChart", args, "kind")?;
-            let kind = ChartKind::parse(kind)
-                .ok_or_else(|| bad_arg("insertChart", "`kind` must be column, bar, line or pie"))?;
+            let kind = ChartKind::parse(kind).ok_or_else(|| {
+                bad_arg(
+                    "insertChart",
+                    format!("`kind` must be one of {}", CHART_TYPES.join(", ")),
+                )
+            })?;
             insert_chart(h, sheet, range, kind)?;
             Ok(ChangeSet::new(ChangeKind::Other, "insertChart").with_sheet(sheet))
         }),
@@ -1285,18 +1488,49 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
             let id = arg_u32("setChartType", args, "id")?;
             let kind = arg_str("setChartType", args, "kind")?;
             let kind = ChartKind::parse(kind).ok_or_else(|| {
-                bad_arg("setChartType", "`kind` must be column, bar, line or pie")
+                bad_arg(
+                    "setChartType",
+                    format!("`kind` must be one of {}", CHART_TYPES.join(", ")),
+                )
             })?;
             let sheet = set_chart_type(h, id, kind)?;
             Ok(ChangeSet::new(ChangeKind::Other, "setChartType").with_sheet(sheet))
         }),
     );
     registry.register(
+        Command::stub("setChartLook", "setChartLook").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let id = arg_u32("setChartLook", args, "id")?;
+            let change = ChartChange::from_args(args).map_err(|e| bad_arg("setChartLook", e))?;
+            if change.is_empty() {
+                return Err(bad_arg("setChartLook", "nothing to change was given"));
+            }
+            let sheet = set_chart_look(h, id, &change)?;
+            Ok(ChangeSet::new(ChangeKind::Other, "setChartLook").with_sheet(sheet))
+        }),
+    );
+    registry.register(
         Command::stub("setChartRange", "setChartRange").with_runner(|host, args| {
             let h = host_mut(host)?;
             let id = arg_u32("setChartRange", args, "id")?;
-            let range = arg_str("setChartRange", args, "range")?;
-            let sheet = set_chart_range(h, id, range)?;
+            let by_rows = match &args["seriesIn"] {
+                Value::Null => None,
+                v if v == "rows" => Some(true),
+                v if v == "columns" => Some(false),
+                _ => {
+                    return Err(bad_arg(
+                        "setChartRange",
+                        "`seriesIn` must be rows or columns",
+                    ))
+                }
+            };
+            // `seriesIn` without a range: the cells it reads now.
+            let range = if args["range"].is_null() && by_rows.is_some() {
+                range_now(h, id)?
+            } else {
+                arg_str("setChartRange", args, "range")?.to_owned()
+            };
+            let sheet = set_chart_range(h, id, &range, by_rows)?;
             Ok(ChangeSet::new(ChangeKind::Other, "setChartRange").with_sheet(sheet))
         }),
     );
@@ -1664,6 +1898,70 @@ mod tests {
     }
 
     #[test]
+    fn catches_a_chart_that_cannot_turn_its_rows_into_series() {
+        // Catches: Switch Row/Column that keeps the series, mixes up names and categories, isn't one undo step or doesn't
+        // reach the file; a table wider than tall plotted column by column; years in the first row plotted as numbers.
+        let (mut s, original) = session_with_table();
+        let refs = |s: &EditorSession| {
+            let c = s.host().charts.last().expect("chart").clone();
+            let at = |r: &ChartRef| r.json().as_str().unwrap_or_default().to_owned();
+            let series: Vec<(String, String)> = c
+                .series
+                .iter()
+                .map(|s| (s.name.as_ref().map(at).unwrap_or_default(), at(&s.values)))
+                .collect();
+            (c.cat.as_ref().map(at).unwrap_or_default(), series)
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        insert(&mut s, "AE51:AG53", "column");
+        let first = refs(&s);
+        assert_eq!(first.0, "AE52:AE53");
+        s.apply_raw("setChartRange", json!({ "id": 1, "seriesIn": "rows" }))
+            .expect("switch");
+        let turned = refs(&s);
+        assert_eq!(turned.0, "AF51:AG51");
+        assert_eq!(
+            turned.1,
+            [pair("AE52", "AF52:AG52"), pair("AE53", "AF53:AG53")]
+        );
+        assert_eq!(s.host().describe_chart(1).unwrap()["seriesIn"], "rows");
+        let xml = chart_part(&s.save(&original).expect("save"), &s);
+        assert!(xml.contains("$AF$52:$AG$52") && xml.contains("<c:v>North</c:v>"));
+        undo(&mut s);
+        assert_eq!(refs(&s), first);
+
+        // A year in each column, nothing in the corner, more columns than rows: a series in each row.
+        for (r, row) in [
+            ["", "2023", "2024", "2025"],
+            ["Revenue", "10", "12", "15"],
+            ["Costs", "6", "7", "9"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (c, text) in row.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+                s.apply_raw(
+                    "setCellInput",
+                    json!({ "sheet": 0, "row": 60 + r, "col": 30 + c, "text": text }),
+                )
+                .expect("set cell");
+            }
+        }
+        insert(&mut s, "AE61:AH63", "line");
+        let years = refs(&s);
+        assert_eq!(years.0, "AF61:AH61");
+        assert_eq!(
+            years.1,
+            [pair("AE62", "AF62:AH62"), pair("AE63", "AF63:AH63")]
+        );
+        for bad in [json!("sideways"), json!(3)] {
+            assert!(s
+                .apply_raw("setChartRange", json!({ "id": 1, "seriesIn": bad }))
+                .is_err());
+        }
+    }
+
+    #[test]
     fn catches_existing_drawing_or_comments_lost_when_a_chart_is_added() {
         // Catches: a chart added to a sheet that already has a drawing replacing it (the original
         // chart and its anchors vanish), or to a sheet with comments dropping its relationships.
@@ -1836,6 +2134,69 @@ mod tests {
         let cleared = chart_part(&s.save(&original).expect("save"), &s);
         assert!(
             !cleared.contains("<c:title>") && cleared.contains("<c:autoTitleDeleted val=\"1\"/>")
+        );
+    }
+
+    #[test]
+    fn catches_chart_design_changes_lost_on_save_undo_or_the_next_cell_edit() {
+        // Catches: a stacked, combo or scatter type, a legend side, labels or axis titles that the ribbon sets but the
+        // saved part doesn't have, that the next rebuild from the cells drops, or that take more than one undo; and a
+        // scatter chart that plots its X column as a series.
+        let (mut s, original) = session_with_table();
+        insert(&mut s, "AE51:AG53", "column-stacked");
+        let told = |s: &mut EditorSession, original: &[u8]| {
+            let bytes = s.save(original).expect("save");
+            nitro_xml_opc::chart::describe_chart(&chart_part(&bytes, s)).expect("describe")
+        };
+        assert_eq!(told(&mut s, &original)["kind"], "column-stacked");
+        s.apply_raw(
+            "setChartLook",
+            json!({ "id": 1, "kind": "combo-secondary", "legend": "bottom", "labels": "value",
+                    "gridlines": false, "title": "Sales", "valueTitle": "$m" }),
+        )
+        .expect("look");
+        s.apply_raw("setChartLook", json!({ "id": 1, "categoryTitle": "Year" }))
+            .expect("one more");
+        s.host_mut().refresh_charts();
+        assert_eq!(
+            told(&mut s, &original),
+            json!({ "kind": "combo-secondary", "title": "Sales", "legend": "bottom", "labels": "value",
+                    "gridlines": false, "axes": true, "categoryTitle": "Year", "valueTitle": "$m" })
+        );
+        undo(&mut s);
+        undo(&mut s);
+        let back = told(&mut s, &original);
+        assert_eq!(
+            (&back["kind"], &back["labels"]),
+            (&json!("column-stacked"), &json!("none"))
+        );
+        assert_eq!(
+            refusal(
+                &mut s,
+                "setChartLook",
+                json!({ "id": 1, "kind": "column-stacked" })
+            ),
+            "chart_no_change"
+        );
+        for bad in [
+            json!({ "id": 1 }),
+            json!({ "id": 1, "legend": "middle" }),
+            json!({ "id": 1, "kind": "donut" }),
+        ] {
+            assert_eq!(refusal(&mut s, "setChartLook", bad), "chart_bad_argument");
+        }
+
+        // Two columns of numbers: the first is X.
+        s.apply_raw("setChartRange", json!({ "id": 1, "range": "AF51:AG53" }))
+            .expect("range");
+        s.apply_raw("setChartType", json!({ "id": 1, "kind": "scatter-lines" }))
+            .expect("scatter");
+        let bytes = s.save(&original).expect("save");
+        let xml = chart_part(&bytes, &s);
+        assert_eq!(xml.matches("<c:ser>").count(), 1, "{xml}");
+        assert!(
+            xml.contains("<c:xVal><c:numRef>") && xml.contains("$AF$52:$AF$53"),
+            "{xml}"
         );
     }
 

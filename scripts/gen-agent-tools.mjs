@@ -11,7 +11,7 @@ const schema = JSON.parse(readFileSync(new URL("edits/schema.json", root), "utf8
 const OUT = new URL("packages/nitro-xml/agent/tools.json", root);
 const OUT_JS = new URL("packages/nitro-xml/agent/tools.js", root);
 
-const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart"];
+const XLSX = ["setCellInput", "setCellValue", "applyStyle", "addSheet", "renameSheet", "deleteSheet", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "insertChart", "setChartType", "setChartLook", "setChartRange", "setChartTitle", "setChartBox", "nudgeChart", "deleteChart", "createTable", "setTableOptions", "setTableStyle", "addTableRow", "convertTableToRange", "insertSparklines", "setSparklines", "clearSparklines", "createPivotTable", "setPivotTable", "showPivotDetails", "refreshPivotTables", "removePivotTable", "insertSlicer", "setSlicer", "setSlicerItems", "deleteSlicer", "protectSheet", "addComment", "replyToComment", "editComment", "resolveComment", "deleteComment"];
 const DOCX = ["setParagraphText", "setRunFormatting", "setParagraphAlign", "setTableCellText", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "acceptRevision", "rejectRevision", "acceptAllRevisions", "rejectAllRevisions", "addComment", "replyToComment", "resolveComment", "deleteComment"];
 const PPTX = ["setShapeText", "patchShapeGeometry", "setShapeTextStyle", "setShapeRunStyle", "setShapeParagraphAlign", "setShapeBullets", "setShapeAutofit", "setNotesText", "addShape", "addEquation", "setEquation", "addSmartArt", "setSmartArt", "deleteShape", "duplicateShape", "bringForward", "sendBackward", "bringToFront", "sendToBack", "groupShapes", "ungroupShapes", "setShapeFill", "setShapeLine", "addSlide", "deleteSlide", "duplicateSlide", "reorderSlide", "setSlideCellText", "insertSlideTableRow", "deleteSlideTableRow", "insertSlideTableColumn", "deleteSlideTableColumn"];
 
@@ -28,13 +28,32 @@ const DESC = {
   deleteRows: "Delete `count` rows starting at row `at` (0-based). References into deleted rows become #REF!.",
   insertColumns: "Insert `count` empty columns before column `at` (0-based, A = 0).",
   deleteColumns: "Delete `count` columns starting at column `at` (0-based, A = 0).",
-  insertChart: "Insert a chart of `kind` built from `range` (one cell charts its current region). Returns the chart id via later get_content.",
+  insertChart: "Insert a chart of `kind` built from `range` (one cell charts its current region). get_content then lists it with its id.",
   setChartType: "Change chart `id` to another kind.",
-  setChartRange: "Point chart `id` at a new source range on its own sheet.",
+  setChartLook: "Change how chart `id` looks: kind, title, legend side, data labels, gridlines and axis titles. What you leave out stays as it is; empty title text takes that title off.",
+  setChartRange: "Point chart `id` at a new source range on its own sheet (for a chart that came with the file also `Data!A1:C9`). `seriesIn` says whether each series is a row or a column; without `range` the chart keeps its cells and only turns (Switch Row/Column).",
   setChartTitle: "Set chart `id`'s title; empty text removes it.",
   setChartBox: "Move and size chart `id` (pixels at 100% zoom).",
   nudgeChart: "Move chart `id` by dx, dy pixels.",
   deleteChart: "Delete chart `id`.",
+  createTable: "Make an Excel table of `range` (one cell takes its current region), with banded rows and filter buttons. `headers` says whether the first row names the columns (guessed when left out). Prefer a table to loose formatting for data people will sort, filter or add to; formulas can then name columns, as in =SUM(Table1[Price]).",
+  setTableOptions: "Change the Excel table at a cell: its name, its range (the header row stays where it is), a total row, filter buttons, banded rows or columns, bold first or last column. Formulas that name the table follow a new name.",
+  setTableStyle: "Give the Excel table at a cell another built-in style, such as TableStyleLight9, TableStyleMedium2 or TableStyleDark3.",
+  addTableRow: "Add an empty row at the end of the Excel table at a cell. It takes the column formulas; a total row and the cells under the table move down.",
+  convertTableToRange: "Turn the Excel table at a cell back into plain cells. They keep their look, and formulas that named the table name its cells.",
+  insertSparklines: "Put a small chart (line, column or winloss) in each cell of `location` (one column or one row, e.g. 'N2:N8'), one for each row or column of `data` (e.g. 'B2:M8'). Good for showing a trend beside a row of numbers.",
+  setSparklines: "Change the group of sparklines at a cell: its kind, marked points (high, low, negative, first, last, markers), a zero axis, one shared scale, and its color (accent1 to accent6, dark1 or #RRGGBB).",
+  clearSparklines: "Take the sparklines out of the cells of `range`; with `group: true`, the whole groups they belong to.",
+  createPivotTable: "Summarize a table of data: a PivotTable groups its rows by the fields in `rows` and `columns` and works out `values` for each group. `source` is the data with its column names in the first row ('Data!A1:F500', or a table's name). Example: { sheet: 0, source: 'Data!A1:F500', rows: ['Region'], columns: ['Quarter'], values: [{ field: 'Sales', function: 'sum' }] }. It goes on a new sheet unless `to` names a cell. Prefer it to writing SUMIFS formulas for a summary the user will want to rearrange.",
+  setPivotTable: "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }), `collapse` folds a row field.",
+  showPivotDetails: "List the rows of data behind one number of a PivotTable, as a table on a new sheet: what a double-click on it does in Excel. `row` and `col` name the number's cell.",
+  refreshPivotTables: "Work PivotTables out again after their data changed (they do not follow it by themselves, as in Excel). `all: true` does every one in the workbook.",
+  removePivotTable: "Take a PivotTable and its cells off the sheet. Its data stays, and its slicers go with it.",
+  insertSlicer: "Put filter buttons for people to click beside an Excel table or a PivotTable: one slicer for each of `fields`, on the sheet `sheet`. Name the source with `table` or `pivot` (a PivotTable on that sheet), or give a cell in it. Good on a dashboard.",
+  setSlicer: "Change the slicer `name`: caption, header, columns of buttons, style (SlicerStyleLight1 to 6, SlicerStyleDark1 to 6), order, and its box in pixels at 100% zoom.",
+  setSlicerItems: "Filter with the slicer `name`: the buttons in `items` are pressed and no others; `null` clears the filter. `getSlicers()` lists the slicers with their buttons.",
+  deleteSlicer: "Delete the slicer `name`. What it filtered stays filtered.",
+  protectSheet: "Protect a worksheet, so that its locked cells refuse every edit (`sheet_protected`), or take the protection off with `protect: false`. Cells are locked unless their style has protection: { locked: false }: unlock the input cells first with apply_style. `allow` lists what stays possible, e.g. { formatCells: true, sort: true }. Unprotect only when the user asked for it; a sheet with a password must be unprotected by the user.",
   setParagraphText: "Replace the whole text of a paragraph. Address it with `blockId` from get_content (or `blockIndex`).",
   setRunFormatting: "Set bold/italic/underline/size/colour on one run of a paragraph (all runs when `runIndex` is omitted).",
   setParagraphAlign: "Align a paragraph: left, center, right or justify.",
@@ -47,6 +66,10 @@ const DESC = {
   rejectRevision: "Reject one tracked change by its revision id.",
   acceptAllRevisions: "Accept every tracked change in the document.",
   rejectAllRevisions: "Reject every tracked change in the document.",
+  "xlsx:addComment": "Add a comment to a cell that has neither a comment nor a note. `getComments()` lists the workbook's comments with their ids.",
+  "xlsx:replyToComment": "Reply to a cell's comment. A reply reopens a resolved one.",
+  "xlsx:editComment": "Replace the text of a comment or reply.",
+  "xlsx:deleteComment": "Delete a comment with its replies, or one reply.",
   addComment: "Add a comment anchored on a paragraph (or one of its runs).",
   replyToComment: "Reply to an existing comment.",
   resolveComment: "Mark a comment resolved (or reopen it with resolved: false).",
@@ -85,18 +108,109 @@ const DESC = {
   deleteSlideTableColumn: "Delete `col` from a slide table.",
 };
 
-const KIND = { type: "string", enum: ["column", "bar", "line", "pie"] };
-const CHART_ID = { type: "integer", minimum: 1, description: "Chart id (the first chart of a session is 1)." };
-// Chart commands are applyEdit-only (no corpus op yet), so their arguments live here.
+const KIND = { type: "string", enum: ["column", "column-stacked", "column-percent", "bar", "bar-stacked", "bar-percent", "line", "line-markers", "line-stacked", "area", "area-stacked", "area-percent", "pie", "doughnut", "scatter", "scatter-lines", "combo", "combo-secondary"] };
+const CHART_ID = { type: "integer", minimum: 1, description: "Chart id, as get_content lists it under the sheet's `charts`." };
+// Chart and Excel comment commands are applyEdit-only (no corpus op yet), so their arguments live here.
+const COMMENT_ID = { type: "string", description: "Id of a comment or reply, as getComments() gives it." };
 const EXTRA = {
+  "xlsx:addComment": { required: ["sheet", "row", "col", "text"], properties: { sheet: { type: "integer", minimum: 0 }, row: { type: "integer", minimum: 0 }, col: { type: "integer", minimum: 0 }, text: { type: "string", minLength: 1 }, author: { type: "string" } } },
+  "xlsx:replyToComment": { required: ["parentId", "text"], properties: { parentId: COMMENT_ID, text: { type: "string", minLength: 1 }, author: { type: "string" } } },
+  "xlsx:editComment": { required: ["id", "text"], properties: { id: COMMENT_ID, text: { type: "string", minLength: 1 } } },
+  "xlsx:resolveComment": { required: ["id"], properties: { id: COMMENT_ID, resolved: { type: "boolean" } } },
+  "xlsx:deleteComment": { required: ["id"], properties: { id: COMMENT_ID } },
   insertChart: { required: ["sheet", "range", "kind"], properties: { sheet: { type: "integer", minimum: 0 }, range: { type: "string" }, kind: KIND } },
   setChartType: { required: ["id", "kind"], properties: { id: CHART_ID, kind: KIND } },
-  setChartRange: { required: ["id", "range"], properties: { id: CHART_ID, range: { type: "string" } } },
+  setChartLook: {
+    required: ["id"],
+    properties: {
+      id: CHART_ID,
+      kind: KIND,
+      title: { type: "string", maxLength: 255 },
+      legend: { type: "string", enum: ["none", "right", "top", "left", "bottom"] },
+      labels: { type: "string", enum: ["none", "value", "percent"], description: "percent is for pie and doughnut." },
+      gridlines: { type: "boolean" },
+      categoryTitle: { type: "string", maxLength: 255 },
+      valueTitle: { type: "string", maxLength: 255 },
+    },
+  },
+  setChartRange: { required: ["id"], properties: { id: CHART_ID, range: { type: "string" }, seriesIn: { type: "string", enum: ["rows", "columns"] } } },
   setChartTitle: { required: ["id", "title"], properties: { id: CHART_ID, title: { type: "string", maxLength: 255 } } },
   setChartBox: { required: ["id", "x", "y", "w", "h"], properties: { id: CHART_ID, x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } } },
   nudgeChart: { required: ["id", "dx", "dy"], properties: { id: CHART_ID, dx: { type: "number" }, dy: { type: "number" } } },
   deleteChart: { required: ["id"], properties: { id: CHART_ID } },
 };
+
+const AT = { sheet: { type: "integer", minimum: 0 }, row: { type: "integer", minimum: 0 }, col: { type: "integer", minimum: 0 } };
+const AT_CELL = ["sheet", "row", "col"];
+const ON = { type: "boolean" };
+const FIELDS = { type: "array", items: { type: ["string", "integer"] }, description: "Column names of the data, outermost first." };
+const PIVOT = {
+  rows: FIELDS,
+  columns: FIELDS,
+  filters: FIELDS,
+  values: {
+    type: "array",
+    items: {
+      type: "object",
+      required: ["field"],
+      properties: {
+        field: { type: ["string", "integer"] },
+        function: { type: "string", enum: ["sum", "count", "average", "max", "min", "product", "countNums", "stdDev", "stdDevp", "var", "varp"] },
+        showAs: { type: "string", enum: ["normal", "percentOfTotal", "percentOfCol", "percentOfRow"], description: "Show the number as its share of a total" },
+        name: { type: "string" },
+        numberFormat: { type: "string", description: "e.g. '#,##0' or '0.0%'" },
+      },
+    },
+  },
+  hide: { type: "object", additionalProperties: { type: "array" }, description: "Items to leave out, by field name; [] shows them all again." },
+  group: { type: "object", additionalProperties: { type: "array", items: { type: "string", enum: ["days", "months", "quarters", "years"] } }, description: "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too." },
+  sort: { type: "object", additionalProperties: { type: "string", enum: ["ascending", "descending"] } },
+  collapse: { type: "object", required: ["field"], properties: { field: { type: ["string", "integer"] }, item: {}, collapsed: ON } },
+  layout: { type: "string", enum: ["compact", "outline", "tabular"] },
+  subtotals: ON,
+  grandTotalRow: ON,
+  grandTotalColumn: ON,
+  style: { type: ["string", "null"], description: "PivotStyleLight1 to 28, PivotStyleMedium1 to 28, PivotStyleDark1 to 28; null for none." },
+  rowHeaders: ON,
+  columnHeaders: ON,
+  bandedRows: ON,
+  bandedColumns: ON,
+  name: { type: "string" },
+  replace: { ...ON, description: "Cover cells that hold something. Ask the user first." },
+};
+Object.assign(EXTRA, {
+  createTable: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, headers: ON, style: { type: "string", description: "Built-in style name; TableStyleMedium2 when left out." } } },
+  setTableOptions: {
+    required: AT_CELL,
+    properties: { ...AT, name: { type: "string", maxLength: 255 }, range: { type: "string", description: "The whole table with its header row, e.g. 'A4:F20'." }, headerRow: ON, totalsRow: ON, filterButton: ON, bandedRows: ON, bandedColumns: ON, firstColumn: ON, lastColumn: ON },
+  },
+  setTableStyle: { required: [...AT_CELL, "style"], properties: { ...AT, style: { type: "string" } } },
+  addTableRow: { required: AT_CELL, properties: { ...AT } },
+  convertTableToRange: { required: AT_CELL, properties: { ...AT } },
+  insertSparklines: { required: ["sheet", "kind", "data", "location"], properties: { sheet: AT.sheet, kind: { type: "string", enum: ["line", "column", "winloss"] }, data: { type: "string" }, location: { type: "string" } } },
+  setSparklines: {
+    required: AT_CELL,
+    properties: { ...AT, kind: { type: "string", enum: ["line", "column", "winloss"] }, high: ON, low: ON, negative: ON, first: ON, last: ON, markers: ON, axis: ON, sameScale: ON, color: { type: "string" }, data: { type: "string" }, location: { type: "string" }, one: ON },
+  },
+  clearSparklines: { required: ["sheet", "range"], properties: { sheet: AT.sheet, range: { type: "string" }, group: ON } },
+  createPivotTable: { required: ["sheet"], properties: { ...AT, source: { type: "string" }, to: { type: "string" }, ...PIVOT } },
+  setPivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" }, source: { type: "string" }, ...PIVOT } },
+  showPivotDetails: { required: AT_CELL, properties: AT },
+  refreshPivotTables: { required: ["sheet"], properties: { ...AT, all: ON, pivot: { type: "string" }, replace: ON } },
+  removePivotTable: { required: ["sheet"], properties: { ...AT, pivot: { type: "string" } } },
+  insertSlicer: { required: ["sheet", "fields"], properties: { ...AT, fields: { type: "array", items: { type: "string" }, minItems: 1 }, table: { type: "string" }, pivot: { type: "string" } } },
+  setSlicer: {
+    required: ["name"],
+    properties: {
+      name: { type: "string" }, caption: { type: "string", maxLength: 255 }, showCaption: ON, columns: { type: "integer", minimum: 1, maximum: 100 }, style: { type: "string" }, descending: ON,
+      crossFilter: { type: "string", enum: ["showItemsWithDataAtTop", "showItemsWithNoData", "none"] }, hideNoData: ON,
+      box: { type: "object", required: ["x", "y", "w", "h"], properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } } },
+    },
+  },
+  setSlicerItems: { required: ["name", "items"], properties: { name: { type: "string" }, items: { type: ["array", "null"], items: { type: "string" } }, replace: ON } },
+  deleteSlicer: { required: ["name"], properties: { name: { type: "string" } } },
+  protectSheet: { required: ["sheet"], properties: { sheet: AT.sheet, protect: ON, allow: { type: "object", additionalProperties: ON } } },
+});
 
 // applyStyle's patch is `{ type: "object" }` in edits/schema.json; spell out what the engine reads (style_patch.rs) so a
 // model does not guess flat keys like `bold`, which the engine ignores.
@@ -121,7 +235,9 @@ const STYLE_PATCH = {
   },
 };
 
-function opSchema(command) {
+function opSchema(format, command) {
+  const own = EXTRA[`${format}:${command}`];
+  if (own) return structuredClone(own);
   if (EXTRA[command]) return structuredClone(EXTRA[command]);
   if (command === "applyStyle") {
     const branch = schema.$defs.op.allOf.find((b) => b.if.properties.op.const === "applyStyle");
@@ -181,12 +297,12 @@ function withAddresses(format, s) {
 }
 
 function tool(format, command) {
-  const s = withAddresses(format, inlineRefs(opSchema(command)));
+  const s = withAddresses(format, inlineRefs(opSchema(format, command)));
   return {
     name: snake(command),
     format,
     command,
-    description: DESC[command],
+    description: DESC[`${format}:${command}`] || DESC[command],
     inputSchema: { type: "object", ...s },
   };
 }

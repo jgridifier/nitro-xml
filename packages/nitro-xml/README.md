@@ -689,6 +689,13 @@ sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed col
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
 
+### Excel scrollbars
+
+Editable sheets have scrollbars like Excel's: drag the thumb (a tip names the row or column), hold an arrow, or press the
+track to go a screen. `scrollbars="hide"` removes them, for example on a small embed, and `scrollbars="show"` adds them to
+a read-only viewer; both can change at any time. They use the `--nx-bg-subtle`, `--nx-border-strong` and `--nx-ink-muted`
+theme colours. Ctrl+wheel and a trackpad pinch zoom the sheet in steps of 15%.
+
 ### Right-click menus
 
 Right-click (or Shift+F10 / the Menu key) opens Nitro's own Office-style menu: cells, row and
@@ -698,20 +705,74 @@ own menu instead sets `contextmenu="browser"` on the element (React and the othe
 `contextMenu="browser"`). None of Nitro's right-click menus open then, and right-click and Shift+F10
 are left to the browser. Removing the attribute brings them back; it is read at each right-click.
 
-### Excel PivotTables (read-only)
+### Excel comments and notes
 
-A PivotTable is shown the way Excel shows it: its stored cells painted in the pivot's built-in style
-(`PivotStyleLight1` to `PivotStyleDark28`: header band, subheadings, subtotals, grand totals, stripes),
-compact-form row labels indented by level, drawn field buttons on the header cells and expand/collapse
-boxes beside row items. The status bar names the PivotTable while the active cell is inside it. The
-pivot cannot be changed yet: typing, Delete, paste or Cut over it is refused with Excel's message
-("We can't change this part of the PivotTable.", a `nitro-error` with code `pivot_cell_read_only`), and
-the pivot parts are kept byte for byte on save. Because the pivot parts do not move with the cells,
-anything that would move or cut through a PivotTable is refused too with "We can't make this change
-for the selected cells because it will affect a PivotTable." (code `pivot_would_move`): inserting or
-deleting rows, columns or cells at or above the pivot's last row or column (inserting above or left of
-a pivot is refused as well, although Excel allows it), sort, filter, merge and fill over it. Formatting
-pivot cells is allowed. Refresh, filtering and drag-to-rearrange are not supported.
+Review > New Comment (Ctrl+Shift+F2) opens the Comments pane beside the grid with a draft for the active cell:
+a comment holds a conversation, with replies, an author and a time per message, and Resolve. They are Excel's
+own threaded comments, so people who open the file in Excel can answer them. Notes (Shift+F2) are the older
+yellow boxes with one text. A comment or note moves, sorts, copies and is deleted with its cell.
+
+```js
+el.reviewAuthor = "Ann Lee";
+const c = await el.addComment({ cell: "D7", text: "Does this include Q4?" });
+await el.replyComment(c.id, "Yes, from the December close.");
+await el.resolveComment(c.id);
+const { comments } = await el.getComments(); // every sheet; works in a read-only viewer too
+```
+
+`nitro-comment-change` tells the host of each change, and `applyEdit` takes the same as commands
+(`XlsxAddCommentEdit` and the ones beside it).
+
+### Excel PivotTables
+
+Insert > PivotTable makes a report from the list around the active cell, on a new sheet or at a cell you
+name. The PivotTable Fields pane beside the grid is laid out as in Excel: tick a field, or drag it into
+Filters, Columns, Rows or Values; a value's menu has Value Field Settings (function, name, number format).
+The button on a field heading (Alt+Down on the keyboard) sorts and filters it, the boxes beside row items
+fold them, and the PivotTable Analyze and PivotTable Design tabs hold Refresh, Change Data Source, layouts,
+totals and the built-in styles. Every change is one undo step. As in Excel, editing the data changes nothing
+until Refresh or Data > Refresh All.
+
+The same from code, one `applyEdit` each (types: `XlsxCreatePivotTableEdit` and the ones beside it):
+
+```js
+await el.document.applyEdit(JSON.stringify({
+  command: "createPivotTable", sheet: 0, source: "Sales!A1:F500",
+  rows: ["Region"], columns: ["Quarter"], values: [{ field: "Sales", function: "sum", numberFormat: "#,##0" }],
+}));
+await el.document.applyEdit(JSON.stringify({ command: "refreshPivotTables", sheet: 0, all: true }));
+```
+
+`setPivotTable` changes fields, filters, layout and style, and `removePivotTable` takes a report off its
+sheet. A report that would cover other cells is refused with `pivot_would_overwrite` until `replace: true`.
+
+PivotTables that came with a file can be changed the same way. One that uses something Nitro does not work
+out (an outside data source, date groups, calculated fields, "show values as", a timeline) is shown as saved
+and stays read-only, and the status bar says so. A report nobody changed keeps its parts byte for byte.
+The cells of a report cannot be typed over ("We can't change this part of the PivotTable.", a `nitro-error`
+with code `pivot_cell_read_only`). Inserting or deleting rows, columns or cells at or above a report's last
+row or column is refused with `pivot_would_move`, although Excel allows it above or left of one, and so are
+sort, filter, merge and fill over it. Renaming or removing a report that a PivotChart draws is refused too.
+
+`getPivots()` lists every report with its source, fields and layout, in a read-only viewer too, and
+`nitro-pivot-change` names the sheets (`detail.sheets`) whose reports changed, by a person, by code or by undo.
+
+### Excel slicers
+
+Insert > Slicer (also on the Table Design and PivotTable Analyze tabs) puts filter buttons on the sheet for the
+fields you tick. A click shows one item, Ctrl+click adds one, Shift+click takes a run; Alt+S keeps several
+pressed and Alt+C clears. A slicer moves, resizes and is deleted like a chart, and its Slicer tab holds the
+styles, columns, order and settings. A PivotTable can be filtered by a field that is not in the report. In a
+read-only viewer a table's slicer still filters what is shown; a PivotTable's needs the editor.
+
+```js
+await el.document.applyEdit(JSON.stringify({ command: "insertSlicer", sheet: 0, pivot: "PivotTable1", fields: ["Rep"] }));
+await el.document.applyEdit(JSON.stringify({ command: "setSlicerItems", name: "Rep", items: ["Ann", "Bo"] }));
+const { slicers } = await el.getSlicers(); // caption, field, buttons, which are pressed
+```
+
+To restyle them, set `--nx-slicer-bg`, `--nx-slicer-ink` and `--nx-slicer-border`, or use
+`::part(slicer)`, `::part(slicer-header)` and `::part(slicer-button)`.
 
 ### Authenticated document URLs
 

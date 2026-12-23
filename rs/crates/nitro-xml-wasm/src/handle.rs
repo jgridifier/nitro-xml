@@ -1463,6 +1463,45 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("notes_get_failed", e)));
         }
+        if op == "xlsx-comments" {
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .comments_get(&self.bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("comments_get_failed", e)));
+        }
+        if op == "xlsx-pivot-list" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .pivot_list(&bytes)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+        }
+        if op == "xlsx-slicer" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            let answer = x
+                .slicer_op(&bytes, arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("slicer_failed", e)))?;
+            process_frame(self);
+            return Ok(answer.to_string());
+        }
         if op == "host-table-detect" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -1475,6 +1514,22 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
         }
+        if op == "host-selection-stats" {
+            // The status bar's Average, Count, Sum...: `arg` is the sheet index, a line break and the selection.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            let (sheet, refs) = arg.split_once('\n').unwrap_or(("0", arg));
+            return sheet
+                .parse::<usize>()
+                .map_err(|e| e.to_string())
+                .and_then(|i| x.selection_stats(&self.bytes, i, refs))
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
         if op == "host-table-styles" {
             // The Format as Table gallery's thumbnails: the 60 built-in styles as sample tables in the workbook's theme.
             let Some(x) = self.xlsx.as_ref() else {
@@ -1484,6 +1539,16 @@ impl Handle {
                 )));
             };
             return Ok(nitro_xml_xlsx::table_style::gallery_json(&x.workbook.theme).to_string());
+        }
+        if op == "host-pivot-styles" {
+            // The PivotTable Styles gallery's thumbnails, in the shape of `host-table-styles`.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return Ok(nitro_xml_xlsx::pivot_style::gallery_json(&x.workbook.theme).to_string());
         }
         if op == "host-cf-gallery" {
             // The Conditional Formatting galleries' previews: the data bar colours, colour scale stops and icon drawings.
@@ -1612,8 +1677,25 @@ impl Handle {
         if let Some(r) = self.formulas_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.auditing_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.error_check_op(op, arg) {
             return r;
+        }
+        if op == "host-outline" {
+            // Asked after every edit: reads the sheet on screen, never builds an edit session for it.
+            let sheet = self.xlsx.as_ref().and_then(|x| x.active_sheet());
+            return Ok(sheet
+                .map(nitro_xml_xlsx::edit::outline::outline_json)
+                .unwrap_or_else(|| serde_json::json!({ "rows": [], "cols": [] }))
+                .to_string());
+        }
+        if op == "host-data-tool" {
+            return self.data_tool_op(arg);
+        }
+        if op == "host-protection" {
+            return self.protection_op(arg);
         }
         if let Some(r) = self.fill_op(op, arg) {
             return r;
@@ -2469,8 +2551,15 @@ impl Handle {
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             // A move checks the tables, autofilter and the like of the source file, which are read once, on first need;
-            // so does a headerless table, which shifts cells down.
-            if spec.contains("\"createTable\"")
+            // so does a headerless table, a total row or a new last row, which shift cells down.
+            if [
+                "\"createTable\"",
+                "\"headerRow\"",
+                "\"totalsRow\"",
+                "\"addTableRow\"",
+            ]
+            .iter()
+            .any(|word| spec.contains(word))
                 || crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells")
             {
                 xlsx.load_carried(&self.bytes)
@@ -2525,6 +2614,10 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        if key == "Tab" && !shift && xlsx.tab_moves_cells() {
+            xlsx.load_carried(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+        }
         let effect = match xlsx.editor_key(key, shift, ctrl, meta, alt, mac) {
             Ok(effect) => effect,
             // Typing into a PivotTable: nothing changed; say why in the result, like Format Painter does.
@@ -2575,6 +2668,9 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::fill::FILL_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::pivots::PIVOT_EDIT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::protection::PROTECTION_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::sparkline_ops::SPARKLINE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::paste_cells::PASTE_REFUSAL_CODES.iter())
@@ -2615,13 +2711,15 @@ fn painter_refusal(e: &str) -> Option<(String, String)> {
         })
 }
 
-/// A refusal for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
+/// A refusal for changing a protected sheet, or for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
 /// the PivotTable.`, possibly wrapped by the history's `rolled back ...: `) as `(code, message)`. It is
 /// an answer, not a failure: it travels in the key's or command's result (`pe`), so it cannot reject
 /// whatever else the worker has in flight.
 fn pivot_refusal(e: &str) -> Option<(String, String)> {
     nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
         .iter()
+        .chain(&[nitro_xml_xlsx::edit::protection::SHEET_PROTECTED])
+        .chain(nitro_xml_xlsx::edit::flash_fill::REFUSAL_CODES)
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
@@ -3969,7 +4067,10 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                if id.contains("-shift-") {
+                if id.contains("-shift-")
+                    || id.starts_with("table.total-row")
+                    || id.starts_with("table.header-row")
+                {
                     xlsx.load_carried(&self.bytes)
                         .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
                 }
@@ -3987,6 +4088,12 @@ impl Handle {
                         structure = s;
                     }
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A protected sheet: every command gets the same answer, which the loader shows.
+                    Err(e) if e.contains(nitro_xml_xlsx::edit::protection::SHEET_PROTECTED) => {
+                        refusal = pivot_refusal(&e);
+                    }
+                    // No pattern, no example, a merged cell in the way: the loader says which in a box.
+                    Err(e) if id == "data.flash-fill" => refusal = pivot_refusal(&e),
                     // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(
@@ -4001,6 +4108,19 @@ impl Handle {
                     }
                     Err(e) if id.starts_with("data.filter") => {
                         return Err(JsValue::from(OoxmlError::with_code("filter_failed", e)));
+                    }
+                    // Group, Ungroup, Show / Hide Detail: the loader shows why in a message box (`xlsx-outline.js`).
+                    Err(e)
+                        if matches!(
+                            id,
+                            "data.group"
+                                | "data.ungroup"
+                                | "data.show-detail"
+                                | "data.hide-detail"
+                                | "data.clear-outline"
+                        ) =>
+                    {
+                        return Err(xlsx_edit_error(e))
                     }
                     // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
                     Err(e) if id.starts_with("sheet.do:") => {
@@ -4018,7 +4138,12 @@ impl Handle {
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
-                    Err(e) if id.starts_with("insert.chart-") || id.starts_with("chart.") => {
+                    Err(e)
+                        if id.starts_with("insert.chart")
+                            || id.starts_with("chart.")
+                            || id.starts_with("sparkline.")
+                            || id.starts_with("table.") =>
+                    {
                         return Err(xlsx_edit_error(e))
                     }
                     // Format Painter: a refused copy or paint says why (merge overlap, nothing copied, ...).

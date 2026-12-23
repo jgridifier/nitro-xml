@@ -271,3 +271,27 @@ fn catches_rotation_box_reaching_one_shape_or_taking_one_undo_step_each() {
     run(&mut ed, "format.width-step", "-0.1").expect("step");
     assert!((size_of(&ed, "sf-2").0 - 110.4).abs() < 1e-9);
 }
+
+#[test]
+fn new_shapes_have_powerpoints_names() {
+    // Catches: every text box, oval and arrow called "Rectangle" in the Selection Pane, here and in PowerPoint.
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    let args =
+        |shape: &str| json!({ "x": 100, "y": 100, "width": 80, "height": 60, "shapeType": shape });
+    ed.dispatch_command("insert.text-box", &args(""))
+        .expect("text box");
+    for shape in ["ellipse", "rightArrow"] {
+        ed.dispatch_command("insert.shape", &args(shape))
+            .expect(shape);
+    }
+    let again = PptxEditor::open(&ed.save().expect("save")).expect("reopen");
+    let names: Vec<&str> = (again.session.host.slides[0].elements.iter())
+        .filter_map(|e| e.name.as_deref())
+        .collect();
+    for kind in ["TextBox ", "Oval ", "Arrow: Right "] {
+        assert!(
+            names.iter().any(|n| n.starts_with(kind)),
+            "{kind}: {names:?}"
+        );
+    }
+}

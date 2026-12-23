@@ -411,9 +411,315 @@ pub fn patch_active_tab(src: &str, active_tab: u32) -> Option<String> {
     Some(format!("{}{patched}{}", &src[..start], &src[end..]))
 }
 
+/// Elements CT_Workbook allows after `pivotCaches` (ECMA-376 §18.2.27).
+const AFTER_PIVOT_CACHES: &[&str] = &[
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+/// Adds entries (`cacheId`, relationship id) to `<pivotCaches>` and takes out the ones with the relationship ids
+/// `drop`; every other byte is kept. The element is made when absent and goes when nothing is left in it. `None` means
+/// the source is not a well-formed workbook root.
+pub fn patch_pivot_caches(src: &str, add: &[(u32, String)], drop: &[String]) -> Option<String> {
+    let (root, kids, root_close) = scan_children(src)?;
+    if local_of(root) != "workbook" {
+        return None;
+    }
+    let prefix = root.strip_suffix("workbook").unwrap_or("");
+    let entries: String = add
+        .iter()
+        .map(|(id, rid)| {
+            format!(
+                "<{prefix}pivotCache cacheId=\"{id}\" xmlns:r=\"{}\" r:id=\"{}\"/>",
+                ns::R,
+                escape_attr(rid)
+            )
+        })
+        .collect();
+    let Some(at) = kids.iter().position(|k| local_of(k.qname) == "pivotCaches") else {
+        if entries.is_empty() {
+            return Some(src.to_owned());
+        }
+        let at = kids
+            .iter()
+            .find(|k| AFTER_PIVOT_CACHES.contains(&local_of(k.qname)))
+            .map_or(root_close, |k| k.start);
+        return Some(format!(
+            "{}<{prefix}pivotCaches>{entries}</{prefix}pivotCaches>{}",
+            &src[..at],
+            &src[at..]
+        ));
+    };
+    let start = kids[at].start;
+    let mut end = kids[at].tag_end;
+    let mut kept = String::new();
+    if !src[start..end].ends_with("/>") {
+        let region = kids.get(at + 1).map_or(root_close, |next| next.start);
+        end = start + src[start..region].rfind("</")?;
+        end += src[end..].find('>')? + 1;
+        for (_, xml) in direct_child_xml(&src[start..end]) {
+            let rid = xml.split_once(":id=").and_then(|(_, v)| {
+                let quote = v.chars().next()?;
+                v[1..].split(quote).next()
+            });
+            if !rid.is_some_and(|r| drop.iter().any(|d| d == r)) {
+                kept.push_str(&xml);
+            }
+        }
+    }
+    let body = format!("{kept}{entries}");
+    let list = if body.is_empty() {
+        String::new()
+    } else {
+        format!("<{prefix}pivotCaches>{body}</{prefix}pivotCaches>")
+    };
+    Some(format!("{}{list}{}", &src[..start], &src[end..]))
+}
+
+/// A child of the root as `(start, end, qualified name)`, when there is one, and where the root ends.
+type ChildSpan = (Option<(usize, usize, String)>, usize);
+
+/// The direct child `local` of the workbook.
+fn child_span(src: &str, local: &str) -> Option<ChildSpan> {
+    let (root, kids, root_close) = scan_children(src)?;
+    if local_of(root) != "workbook" {
+        return None;
+    }
+    let Some(at) = kids.iter().position(|k| local_of(k.qname) == local) else {
+        return Some((None, root_close));
+    };
+    let start = kids[at].start;
+    let mut end = kids[at].tag_end;
+    if !src[start..end].ends_with("/>") {
+        let region = kids.get(at + 1).map_or(root_close, |next| next.start);
+        end = start + src[start..region].rfind("</")?;
+        end += src[end..].find('>')? + 1;
+    }
+    Some((Some((start, end, kids[at].qname.to_owned())), root_close))
+}
+
+/// The opening tag of an element's text, without the `/` of an empty one.
+fn open_tag(xml: &str) -> Option<String> {
+    let end = tag_end(xml.as_bytes(), 0)?;
+    let tag = &xml[..end];
+    Some(match tag.strip_suffix("/>") {
+        Some(t) => format!("{t}>"),
+        None => tag.to_owned(),
+    })
+}
+
+/// In the workbook's extension `uri`: takes out the entries with the relationship ids `drop` and adds `entries` to its
+/// list, the element `list` (its name and the namespace it needs). The extension is made when absent and goes when nothing
+/// is left in it; every other byte is kept. `None` means the source is not a well-formed workbook root.
+pub fn patch_ext_list(
+    src: &str,
+    uri: &str,
+    (list, list_ns): (&str, &str),
+    entries: &str,
+    drop: &[&str],
+) -> Option<String> {
+    let (found, root_close) = child_span(src, "extLst")?;
+    let is_ours = |xml: &str| {
+        let open = &xml[..tag_end(xml.as_bytes(), 0).unwrap_or(0)];
+        open.to_lowercase().contains(&uri.to_lowercase())
+    };
+    let whole = |body: &str| format!("<{list} {list_ns}>{body}</{list}>");
+    let Some((start, end, name)) = found else {
+        if entries.is_empty() {
+            return Some(src.to_owned());
+        }
+        let root = scan_children(src)?.0;
+        let prefix = root.strip_suffix("workbook").unwrap_or("");
+        return Some(format!(
+            "{}<{prefix}extLst><{prefix}ext uri=\"{uri}\">{}</{prefix}ext></{prefix}extLst>{}",
+            &src[..root_close],
+            whole(entries),
+            &src[root_close..]
+        ));
+    };
+    let chunk = &src[start..end];
+    let prefix = name.strip_suffix("extLst").unwrap_or("");
+    let mut body = String::new();
+    let mut seen = false;
+    for (_, xml) in direct_child_xml(chunk) {
+        if !is_ours(&xml) {
+            body.push_str(&xml);
+            continue;
+        }
+        seen = true;
+        let mut kept = String::new();
+        for (_, inner) in direct_child_xml(&xml) {
+            for (_, one) in direct_child_xml(&inner) {
+                let named = |d: &str| one.contains(&format!("id=\"{d}\""));
+                if !drop.iter().any(|d| named(d)) {
+                    kept.push_str(&one);
+                }
+            }
+        }
+        kept.push_str(entries);
+        if !kept.is_empty() {
+            let open = open_tag(&xml)?;
+            body.push_str(&format!("{open}{}</{prefix}ext>", whole(&kept)));
+        }
+    }
+    if !seen && !entries.is_empty() {
+        body.push_str(&format!(
+            "<{prefix}ext uri=\"{uri}\">{}</{prefix}ext>",
+            whole(entries)
+        ));
+    }
+    let out = if body.is_empty() {
+        String::new()
+    } else {
+        format!("{}{body}</{name}>", open_tag(chunk)?)
+    };
+    Some(format!("{}{out}{}", &src[..start], &src[end..]))
+}
+
+/// Elements CT_Workbook allows after `definedNames`.
+const AFTER_DEFINED_NAMES: &[&str] = &[
+    "calcPr",
+    "oleSize",
+    "customWorkbookViews",
+    "pivotCaches",
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+/// Adds defined names (name, formula) and takes out the ones named `drop`; every other byte is kept. `None` means the
+/// source is not a well-formed workbook root.
+pub fn patch_defined_names(src: &str, add: &[(&str, &str)], drop: &[&str]) -> Option<String> {
+    let (found, _) = child_span(src, "definedNames")?;
+    let (root, kids, root_close) = scan_children(src)?;
+    let prefix = root.strip_suffix("workbook").unwrap_or("");
+    let mut body = String::new();
+    let (start, end) = match &found {
+        Some((start, end, _)) => {
+            for (_, xml) in direct_child_xml(&src[*start..*end]) {
+                let is = |n: &str| xml.contains(&format!(" name=\"{}\"", escape_attr(n)));
+                if !drop.iter().chain(add.iter().map(|(n, _)| n)).any(|n| is(n)) {
+                    body.push_str(&xml);
+                }
+            }
+            (*start, *end)
+        }
+        None => {
+            let at = kids
+                .iter()
+                .find(|k| AFTER_DEFINED_NAMES.contains(&local_of(k.qname)))
+                .map_or(root_close, |k| k.start);
+            (at, at)
+        }
+    };
+    for (name, formula) in add {
+        body.push_str(&format!(
+            "<{prefix}definedName name=\"{}\">{}</{prefix}definedName>",
+            escape_attr(name),
+            escape_text(formula)
+        ));
+    }
+    let list = if body.is_empty() {
+        String::new()
+    } else {
+        format!("<{prefix}definedNames>{body}</{prefix}definedNames>")
+    };
+    Some(format!("{}{list}{}", &src[..start], &src[end..]))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{patch_active_tab, patch_calc_pr};
+    use super::{
+        patch_active_tab, patch_calc_pr, patch_defined_names, patch_ext_list, patch_pivot_caches,
+    };
+
+    // Catches: a first PivotTable listed after extLst (Excel calls the file damaged), one entry's removal taking its
+    // neighbour, or an empty list left behind.
+    #[test]
+    fn pivot_caches_are_listed_in_schema_order_and_go_with_the_last_one() {
+        let add = [(7, "rId9".to_owned())];
+        let entry = format!(
+            "<pivotCache cacheId=\"7\" xmlns:r=\"{}\" r:id=\"rId9\"/>",
+            nitro_xml_opc::xml::ns::R
+        );
+        let bare = "<workbook><sheets/><calcPr/><extLst/></workbook>";
+        let one = patch_pivot_caches(bare, &add, &[]).expect("made");
+        assert_eq!(
+            one,
+            format!("<workbook><sheets/><calcPr/><pivotCaches>{entry}</pivotCaches><extLst/></workbook>")
+        );
+        assert_eq!(
+            patch_pivot_caches(&one, &[], &["rId9".to_owned()]).expect("gone"),
+            bare
+        );
+        let two = "<workbook xmlns:r=\"r\"><sheets/><pivotCaches><pivotCache cacheId=\"1\" r:id=\"rId1\"/><pivotCache cacheId=\"2\" r:id=\"rId2\"/></pivotCaches></workbook>";
+        assert_eq!(
+            patch_pivot_caches(two, &add, &["rId1".to_owned()]).expect("both"),
+            format!("<workbook xmlns:r=\"r\"><sheets/><pivotCaches><pivotCache cacheId=\"2\" r:id=\"rId2\"/>{entry}</pivotCaches></workbook>")
+        );
+    }
+
+    // Catches: a slicer cache listed in another feature's extension, one that goes taking its neighbour or the other
+    // extensions with it, and an empty extension left behind (Excel calls the file damaged).
+    #[test]
+    fn an_extension_list_gains_and_loses_entries_and_keeps_the_rest() {
+        let list = ("x15:slicerCaches", "xmlns:x15=\"N\"");
+        let patch = |src: &str, add: &str, drop: &[&str]| {
+            patch_ext_list(src, "{AB}", list, add, drop).expect("a workbook")
+        };
+        let bare = "<workbook><sheets/></workbook>";
+        let one = patch(bare, "<c r:id=\"rId5\"/>", &[]);
+        assert_eq!(
+            one,
+            "<workbook><sheets/><extLst><ext uri=\"{AB}\"><x15:slicerCaches xmlns:x15=\"N\"><c r:id=\"rId5\"/></x15:slicerCaches></ext></extLst></workbook>"
+        );
+        assert_eq!(patch(&one, "", &["rId5"]), bare);
+        assert_eq!(patch(bare, "", &[]), bare);
+
+        let other = "<extLst><ext uri=\"{CD}\"><k:v xmlns:k=\"K\"/></ext></extLst>";
+        let two = patch(
+            &format!("<workbook><sheets/>{other}</workbook>"),
+            "<c r:id=\"rId5\"/><c r:id=\"rId50\"/>",
+            &[],
+        );
+        let left = patch(&two, "", &["rId5"]);
+        assert!(left.contains("<ext uri=\"{CD}\"><k:v xmlns:k=\"K\"/></ext>"));
+        assert!(
+            left.contains("rId50") && !left.contains("\"rId5\""),
+            "{left}"
+        );
+        assert_eq!(
+            patch(&left, "", &["rId50"]),
+            format!("<workbook><sheets/>{other}</workbook>")
+        );
+    }
+
+    // Catches: a slicer's name put after calcPr (out of the schema's order), written twice by a second save, or its
+    // removal taking a name that only starts the same.
+    #[test]
+    fn defined_names_are_added_in_order_and_removed_by_their_whole_name() {
+        let add = [("Slicer_A", "#N/A")];
+        let one = patch_defined_names("<workbook><sheets/><calcPr/></workbook>", &add, &[]);
+        let one = one.expect("a workbook");
+        assert_eq!(
+            one,
+            "<workbook><sheets/><definedNames><definedName name=\"Slicer_A\">#N/A</definedName></definedNames><calcPr/></workbook>"
+        );
+        assert_eq!(patch_defined_names(&one, &add, &[]).as_ref(), Some(&one));
+        let two = patch_defined_names(&one, &[("Slicer_A1", "#N/A")], &["Slicer_A"]);
+        assert_eq!(two, Some(one.replace("Slicer_A", "Slicer_A1")));
+        assert_eq!(
+            patch_defined_names(&one, &[], &["Slicer_A"]).as_deref(),
+            Some("<workbook><sheets/><calcPr/></workbook>")
+        );
+    }
 
     // Catches: a save after switching sheets keeping the opened file's activeTab (the file reopens on the wrong sheet), or the
     // rest of workbook.xml being rewritten to change it.

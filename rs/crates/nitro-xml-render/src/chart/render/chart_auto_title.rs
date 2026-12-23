@@ -88,6 +88,7 @@ mod tests {
             title_text: None,
             legend_overlay: false,
             category_label_offset: 100.0,
+            live: None,
         }
     }
 

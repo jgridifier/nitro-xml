@@ -20,6 +20,13 @@ const STYLE = `
 [data-ext] svg{width:16px;height:16px;flex:none}
 `;
 
+/** Width beside the document for the open pane; a sheet's scrollbar keeps its own room next to it (`xlsx-scrollbars.js`). */
+function room(el, width) {
+  el._nxPaneRoom = width;
+  if (el._nxFitRoom) el._nxFitRoom();
+  else if (el._v) el._v.style.marginRight = width ? `${width}px` : "";
+}
+
 const DROP = new Set(["script", "foreignobject", "iframe", "object", "embed", "style", "animate", "set", "audio", "video"]);
 
 /** An inline SVG string to a detached, inert `<svg>`: no scripts, no handlers, no external references. */
@@ -217,7 +224,7 @@ export async function showPane(el, p) {
     a.style.top = (v ? v.offsetTop : 0) + "px";
   };
   sr.appendChild(a);
-  if (v) v.style.marginRight = p.width + "px";
+  room(el, p.width);
   fit();
   const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
   ro && ro.observe(el);
@@ -229,7 +236,7 @@ export async function showPane(el, p) {
   } catch (e) {
     ro && ro.disconnect();
     a.remove();
-    if (v) v.style.marginRight = "";
+    room(el, 0);
     s.open = null;
     throw Object.assign(e instanceof Error ? e : new Error(String(e)), { code: (e && e.code) || "extension_callback" });
   }
@@ -253,7 +260,7 @@ export async function hidePane(el, p) {
   s.close = null;
   const had = a && a.contains(sr.activeElement);
   a && a.remove();
-  if (el._v) el._v.style.marginRight = "";
+  room(el, 0);
   if (had && el._v) el._v.focus({ preventScroll: true });
   emit(el, p.id, false);
 }

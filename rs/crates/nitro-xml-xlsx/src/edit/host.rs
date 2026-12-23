@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
@@ -10,14 +11,15 @@ use serde_json::{json, Map, Value};
 use crate::cf::author::{self as cf_author, CfOp};
 use crate::model::{
     ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo,
-    CustomFilter, CustomFilters, DataValidation, DefinedName, DumpCell, DumpCellValue,
-    FilterColumn, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, SortCondition,
-    SortState, WorkbookSlice,
+    CustomFilter, CustomFilters, DataValidation, DefinedName, DrawingAnchor, DrawingObject,
+    DumpCell, DumpCellValue, FilterColumn, FreezePane, HyperlinkInfo, RowInfo, SheetSelection,
+    SheetView, SortCondition, SortState, WorkbookSlice,
 };
 use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 
 use super::autosize::{ROW_PART_PREFIX, SIZES_PART};
+use super::marks::{CellMarks, Link};
 use super::snap::{
     cell_style_from_snap, nullable_bool, nullable_str, object, opt_bool, opt_f64, opt_str, opt_u32,
     req_f64, req_str, rich_text_from_snap,
@@ -63,7 +65,7 @@ pub struct XlsxHost {
     pub workbook: WorkbookSlice,
     pub sheets: Vec<ActiveWorksheet>,
     /// Cells written or styled during this session (for differential dumps).
-    pub touched: BTreeSet<(u32, u32, u32)>,
+    pub touched: super::marks::CellMarks,
     /// Style-key → index cache for [`super::style_patch::intern_style`].
     pub style_cache: HashMap<String, usize>,
     /// Sheets whose cells, rows, or columns changed since open (or the last undo to clean).
@@ -86,7 +88,7 @@ pub struct XlsxHost {
     /// Stale marking was deferred at some point, so history snapshots taken since may lack marks.
     deferred_marks_ever: bool,
     /// Value edits. Formula cells that read these addresses are stale.
-    pub dirty_precedents: BTreeSet<(u32, u32, u32)>,
+    pub dirty_precedents: super::marks::CellMarks,
     /// Formula cells marked stale, keyed by sheet index.
     pub stale: BTreeMap<u32, BTreeSet<(u32, u32)>>,
     /// Row/column shifts applied since open, in order. Save uses this to move
@@ -102,10 +104,14 @@ pub struct XlsxHost {
     pub dv_authored: BTreeSet<u32>,
     /// Sheet ids whose hyperlinks were edited this session: save regenerates their `<hyperlinks>` from the model.
     pub link_authored: BTreeSet<u32>,
+    /// Sheet ids whose sparklines changed this session: save writes them from the model (`edit::sparkline_ops`).
+    pub spark_authored: BTreeSet<u32>,
     /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
     pub cf_shift_log: Vec<CfShiftEntry>,
     /// Indexes into `cf_shift_log` that are currently applied, in order.
     pub cf_shift_applied: Vec<usize>,
+    /// The PivotTables each sheet has had this session (`edit::pivots`).
+    pub pivot_log: super::pivots::PivotLog,
     /// Tab colours set this session, by sheet id: `Some("RRGGBB")` sets, `None` clears (#684).
     pub tab_color_edits: BTreeMap<u32, Option<String>>,
     /// Sheet renames this session `(old, new)`, in order. Chart parts and carried hyperlinks are
@@ -122,8 +128,12 @@ pub struct XlsxHost {
     /// What every formula reads, so one edit marks its readers without a scan of every formula.
     /// Anything that rewrites formulas other than [`Self::note_value_edit`] must reset it.
     stale_table: crate::write::StaleTable,
+    /// The slicers of the workbook, those of the file and those made here ([`super::slicers`]).
+    pub slicers: super::slicers::Slicers,
     /// Charts made by Insert Chart this session (#606); save writes them as chart parts.
     pub charts: Vec<super::chart::InsertedChart>,
+    /// The charts the file came with; their text and anchors are in the sheets' drawings.
+    pub file_charts: super::file_charts::FileCharts,
     /// Next id for [`Self::charts`]; ids are never reused within a session.
     pub next_chart_id: u32,
     /// The visible scrolling area `(x, y, w, h)` in plane pixels at 100% zoom, set by the shell just before Insert
@@ -153,7 +163,12 @@ pub struct XlsxHost {
 type LoadedChartsPlan = std::collections::HashMap<String, (String, crate::model::DrawingAnchor)>;
 
 /// Inserted charts, next chart id and (compact snapshot only) dirty sheets, read before a restore mutates.
-type ChartsPlan = (Vec<super::chart::InsertedChart>, u32, Option<BTreeSet<u32>>);
+type ChartsPlan = (
+    Vec<super::chart::InsertedChart>,
+    u32,
+    Option<BTreeSet<u32>>,
+    Vec<crate::slicer::Slicer>,
+);
 
 /// Conditional-format ops per sheet id with the blocks they produce, resolved before a restore mutates.
 type CfOpsPlan = Vec<(u32, Vec<CfOp>, Vec<crate::model::ConditionalFormat>)>;
@@ -214,10 +229,12 @@ impl XlsxHost {
         for sheet in &mut sheets {
             sheet.ensure_dump_cells(&sst);
         }
+        let file_charts = super::file_charts::FileCharts::of(&sheets);
+        let slicers = super::slicers::Slicers::of(&mut sheets);
         Ok(Self {
             workbook,
             sheets,
-            touched: BTreeSet::new(),
+            touched: Default::default(),
             style_cache: HashMap::new(),
             dirty_sheets: BTreeSet::new(),
             styles_dirty: false,
@@ -228,7 +245,7 @@ impl XlsxHost {
             stale_deferred: false,
             value_batch: None,
             deferred_marks_ever: false,
-            dirty_precedents: BTreeSet::new(),
+            dirty_precedents: Default::default(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
             cf_copies: Vec::new(),
@@ -236,14 +253,18 @@ impl XlsxHost {
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
             link_authored: BTreeSet::new(),
+            spark_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
+            pivot_log: Default::default(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
             carried: None,
             ref_cache: Default::default(),
             stale_table: Default::default(),
+            file_charts,
+            slicers,
             charts: Vec::new(),
             next_chart_id: 1,
             chart_view_px: None,
@@ -265,10 +286,12 @@ impl XlsxHost {
             sheet.ensure_cell_pos();
         }
         crate::page_layout::unlift_print_areas(&mut workbook);
+        let file_charts = super::file_charts::FileCharts::of(&sheets);
+        let slicers = super::slicers::Slicers::of(&mut sheets);
         Ok(Self {
             workbook,
             sheets,
-            touched: BTreeSet::new(),
+            touched: Default::default(),
             style_cache: HashMap::new(),
             dirty_sheets: BTreeSet::new(),
             styles_dirty: false,
@@ -279,7 +302,7 @@ impl XlsxHost {
             stale_deferred: false,
             value_batch: None,
             deferred_marks_ever: false,
-            dirty_precedents: BTreeSet::new(),
+            dirty_precedents: Default::default(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
             cf_copies: Vec::new(),
@@ -287,14 +310,18 @@ impl XlsxHost {
             cf_ops: BTreeMap::new(),
             dv_authored: BTreeSet::new(),
             link_authored: BTreeSet::new(),
+            spark_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
+            pivot_log: Default::default(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
             carried: None,
             ref_cache: Default::default(),
             stale_table: Default::default(),
+            file_charts,
+            slicers,
             charts: Vec::new(),
             next_chart_id: 1,
             chart_view_px: None,
@@ -994,6 +1021,28 @@ impl XlsxHost {
 
     /// Compact undo snap for cell/format edits: only the addressed cells + style table
     /// and dirty bookkeeping. Avoids serializing every DumpCell on large sheets.
+    /// What [`Self::cells_scope_json`] leaves out.
+    fn shared_parts(&self, scopes: &[EditScope]) -> SharedParts {
+        let mut rows: Vec<(usize, BTreeMap<u32, RowInfo>)> = Vec::new();
+        for scope in scopes {
+            let EditScope::Parts { sheet, parts } = scope else {
+                continue;
+            };
+            let at = *sheet as usize;
+            if !parts.iter().any(|p| p == FILTER_PART || p == LAYOUT_PART)
+                || rows.iter().any(|(s, _)| *s == at)
+            {
+                continue;
+            }
+            rows.extend(self.sheets.get(at).map(|s| (at, s.row_info.clone())));
+        }
+        SharedParts {
+            touched: self.touched.link(),
+            precedents: self.dirty_precedents.link(),
+            rows,
+        }
+    }
+
     fn cells_scope_json(&self, scopes: &[EditScope]) -> Value {
         let mut patches = Vec::new();
         let mut seen = BTreeSet::new();
@@ -1091,11 +1140,6 @@ impl XlsxHost {
                     self.sheets.get(*sheet as usize).map(|sh| {
                         json!({
                             "sheet": sheet,
-                            "rowInfo": sh.row_info.iter().map(|(r, i)| {
-                                let mut m = i.to_json().as_object().cloned().unwrap_or_default();
-                                m.insert("row".into(), json!(r));
-                                Value::Object(m)
-                            }).collect::<Vec<_>>(),
                             "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
                         })
                     })
@@ -1135,6 +1179,22 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // A sparkline edit carries the sheet's groups and whether a save writes them.
+        let spark_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == SPARK_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "sparklines": super::sparkline_ops::to_snap(sh),
+                            "sparkAuthored": self.spark_authored.contains(&sh.sheet_id),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         // Note edits (and a paste that copies notes) carry the notes of the sheet they changed.
         let note_meta: Vec<Value> = scopes
             .iter()
@@ -1144,6 +1204,21 @@ impl XlsxHost {
                         json!({
                             "sheet": sheet,
                             "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        // A table that grew, or whose options or column names changed: the sheet's list of tables.
+        let table_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == TABLES_PART || p == TABLE_FILTER_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
                         })
                     })
                 }
@@ -1187,11 +1262,6 @@ impl XlsxHost {
                         json!({
                             "sheet": sheet,
                             "columns": sh.columns.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
-                            "rowInfo": sh.row_info.iter().map(|(r, i)| {
-                                let mut m = i.to_json().as_object().cloned().unwrap_or_default();
-                                m.insert("row".into(), json!(r));
-                                Value::Object(m)
-                            }).collect::<Vec<_>>(),
                             "defaultRowHeight": sh.default_row_height,
                             "defaultColWidth": sh.default_col_width,
                         })
@@ -1207,17 +1277,22 @@ impl XlsxHost {
             "sizeMeta": size_meta,
             "dvMeta": dv_meta,
             "linkMeta": link_meta,
+            "sparkMeta": spark_meta,
             "noteMeta": note_meta,
+            "tableMeta": table_meta,
             "cfOps": self.cf_ops_json(),
+            "slicers": scopes.iter().any(|s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == SLICERS_PART))).then(|| self.slicers.to_json()),
+            "pivots": self.pivot_log.to_snap(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "cellPatches": patches,
-            "touched": self.touched.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
+            // Both lists can be long: the snapshot holds them beside the JSON ([`SharedParts`]).
+            "touched": Value::Null,
             "dirtySheets": self.dirty_sheets.iter().copied().collect::<Vec<_>>(),
             "stylesDirty": self.styles_dirty,
             "workbookDirty": self.workbook_dirty,
             "allFormulasStale": self.all_formulas_stale,
-            "dirtyPrecedents": self.dirty_precedents.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
+            "dirtyPrecedents": Value::Null,
             "stale": stale_map,
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
@@ -1236,13 +1311,24 @@ impl XlsxHost {
 
     /// Parses the whole snapshot, including the conditional-format ops, before touching the host,
     /// so a corrupt or partial snapshot is refused without half applying.
-    fn apply_cells_scope_json(&mut self, v: &Value) -> Result<(), String> {
+    fn apply_cells_scope_json(
+        &mut self,
+        v: &Value,
+        shared: Option<&SharedParts>,
+    ) -> Result<(), String> {
+        let shared = shared.ok_or("snapshot lacks its lists of cells and rows")?;
         // Every field below is written by `cells_scope_json` (empty when unused), so absence is corruption.
         let styles = req_array(v, "styles")?
             .iter()
             .map(cell_style_from_snap)
             .collect::<Result<Vec<_>, _>>()?;
         let active_sheet = req_u32(v, "activeSheet")?;
+        let pivots = self.pivot_log.parse(req(v, "pivots")?)?;
+        // Null when no slicer is in scope.
+        let slicers = match req(v, "slicers")? {
+            Value::Null => None,
+            list => Some(super::slicers::Slicers::parse(list)?),
+        };
         let mut patches = Vec::new();
         for patch in req_array(v, "cellPatches")? {
             let obj = object(patch, "cell patch")?;
@@ -1265,10 +1351,7 @@ impl XlsxHost {
             if sheet >= self.sheets.len() {
                 return Err(format!("sheetMeta sheet {sheet} out of range"));
             }
-            let rows = req_array(meta, "rowInfo")?
-                .iter()
-                .map(row_info_from_json)
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = shared.rows_of(sheet)?;
             // `autoFilter` is null when the sheet has none, and always present.
             let auto_filter = match req(meta, "autoFilter")? {
                 af if af.is_null() => None,
@@ -1288,6 +1371,28 @@ impl XlsxHost {
                 .map(validation_from_snap)
                 .collect::<Result<Vec<_>, _>>()?;
             dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
+        }
+        let mut spark_metas = Vec::new();
+        for meta in req_array(v, "sparkMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("sparkMeta sheet {sheet} out of range"));
+            }
+            let groups = super::sparkline_ops::from_snap(req(meta, "sparklines")?)?;
+            spark_metas.push((sheet, groups, req_bool(meta, "sparkAuthored")?));
+        }
+        // Written by `cells_scope_json` for every snapshot (empty when no table edit is in scope).
+        let mut table_metas = Vec::new();
+        for meta in req_array(v, "tableMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("tableMeta sheet {sheet} out of range"));
+            }
+            let tables = req_array(meta, "tables")?
+                .iter()
+                .map(crate::table::Table::from_json)
+                .collect::<Result<Vec<_>, _>>()?;
+            table_metas.push((sheet, tables));
         }
         // Written by `cells_scope_json` for every snapshot (empty when no hyperlink edit is in scope).
         let mut link_metas = Vec::new();
@@ -1360,10 +1465,7 @@ impl XlsxHost {
                 .iter()
                 .map(column_info_from_json)
                 .collect::<Result<Vec<_>, _>>()?;
-            let rows = req_array(meta, "rowInfo")?
-                .iter()
-                .map(row_info_from_json)
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = shared.rows_of(sheet)?;
             let default_row_height = req(meta, "defaultRowHeight")?
                 .as_f64()
                 .ok_or("layoutMeta defaultRowHeight is not a number")?;
@@ -1376,7 +1478,7 @@ impl XlsxHost {
             };
             layout_metas.push((sheet, columns, rows, default_row_height, default_col_width));
         }
-        let book = parse_book_state(v)?;
+        let book = parse_book_state(v, Some(shared))?;
         let cf_plan = self.plan_cf_ops(v)?;
         self.workbook.styles = styles;
         self.workbook.active_sheet = active_sheet;
@@ -1423,7 +1525,7 @@ impl XlsxHost {
         }
         for (sheet, rows, auto_filter) in metas {
             let ws = &mut self.sheets[sheet];
-            ws.row_info = rows.into_iter().collect();
+            ws.row_info = rows;
             ws.auto_filter = auto_filter;
         }
         for (sheet, columns, rows) in size_metas {
@@ -1443,7 +1545,7 @@ impl XlsxHost {
         for (sheet, columns, rows, default_row_height, default_col_width) in layout_metas {
             let ws = &mut self.sheets[sheet];
             ws.columns = columns;
-            ws.row_info = rows.into_iter().collect();
+            ws.row_info = rows;
             ws.default_row_height = default_row_height;
             ws.default_col_width = default_col_width;
         }
@@ -1465,8 +1567,24 @@ impl XlsxHost {
                 self.link_authored.remove(&ws.sheet_id);
             }
         }
+        for (sheet, groups, authored) in spark_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.sparkline_groups = groups;
+            if authored {
+                self.spark_authored.insert(ws.sheet_id);
+            } else {
+                self.spark_authored.remove(&ws.sheet_id);
+            }
+        }
         for (sheet, notes) in note_metas {
             self.sheets[sheet].notes = notes;
+        }
+        for (sheet, tables) in table_metas {
+            self.sheets[sheet].tables = tables;
+        }
+        super::pivots::restore(self, pivots);
+        if let Some(slicers) = slicers {
+            self.put_slicers(slicers);
         }
         self.apply_book_state(book);
         self.restore_stale_table(&restored);
@@ -1494,10 +1612,12 @@ impl XlsxHost {
             "cfOps": self.cf_ops_json(),
             "dvAuthored": self.dv_authored.iter().copied().collect::<Vec<_>>(),
             "linkAuthored": self.link_authored.iter().copied().collect::<Vec<_>>(),
+            "sparkAuthored": self.spark_authored.iter().copied().collect::<Vec<_>>(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
             "cfShifts": self.cf_shift_applied,
+            "pivots": self.pivot_log.to_snap(),
             "tabColors": self.tab_color_edits.iter().map(|(id, c)| (id.to_string(), json!(c))).collect::<Map<_, _>>(),
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             "sheets": self.sheets.iter().map(|sh| {
@@ -1526,6 +1646,7 @@ impl XlsxHost {
                     "notes": sh.notes.iter().map(note_to_snap).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
                     "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
+                    "sparklines": super::sparkline_ops::to_snap(sh),
                     "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
                     "dataTables": sh.data_tables.iter().map(crate::data_table::DataTable::to_json).collect::<Vec<_>>(),
                 })
@@ -1539,7 +1660,9 @@ impl XlsxHost {
             "stale": stale_map,
             "charts": self.charts_json(),
             "nextChartId": self.next_chart_id,
+            "slicers": self.slicers.to_json(),
             "loadedCharts": self.loaded_charts_json(),
+            "pictures": self.picture_boxes_json(),
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
                 "row": rec.row,
@@ -1616,10 +1739,20 @@ impl XlsxHost {
                     .ok_or("linkAuthored entry is not a sheet id")
             })
             .collect::<Result<BTreeSet<u32>, _>>()?;
-        let book = parse_book_state(v)?;
+        let spark_authored = req_array(v, "sparkAuthored")?
+            .iter()
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("sparkAuthored entry is not a sheet id")
+            })
+            .collect::<Result<BTreeSet<u32>, _>>()?;
+        let book = parse_book_state(v, None)?;
         let cf_plan = self.plan_cf_ops(v)?;
         let cf_shifts = self.parse_cf_shifts(v)?;
+        let pivots = self.pivot_log.parse(req(v, "pivots")?)?;
         let loaded_charts = Self::parse_loaded_charts(v)?;
+        let pictures = Self::parse_picture_boxes(v)?;
         let charts = Self::parse_charts(v)?;
         let sheets = req_array(v, "sheets")?;
         let mut restored = Vec::with_capacity(sheets.len());
@@ -1752,6 +1885,8 @@ impl XlsxHost {
                 af if af.is_null() => None,
                 af => Some(auto_filter_from_snap(af)?),
             };
+            ws.sparkline_groups = super::sparkline_ops::from_snap(req(sheet_v, "sparklines")?)
+                .map_err(|e| format!("snapshot sheet {i}: {e}"))?;
             ws.tables = req_array(sheet_v, "tables")?
                 .iter()
                 .map(crate::table::Table::from_json)
@@ -1783,7 +1918,9 @@ impl XlsxHost {
         self.apply_cf_ops(cf_plan);
         self.dv_authored = dv_authored;
         self.link_authored = link_authored;
+        self.spark_authored = spark_authored;
         self.apply_cf_shifts(cf_shifts);
+        super::pivots::restore(self, pivots);
         self.workbook.sheets = self
             .sheets
             .iter()
@@ -1799,6 +1936,7 @@ impl XlsxHost {
         self.stale_table.reset();
         self.apply_book_state(book);
         self.apply_loaded_charts(loaded_charts);
+        self.apply_picture_boxes(pictures);
         self.apply_charts(charts);
         Ok(())
     }
@@ -1829,6 +1967,58 @@ impl XlsxHost {
         Value::Array(out)
     }
 
+    /// Where the pictures and shapes of each sheet are, in the order of its drawings: they move with the rows and
+    /// columns under them.
+    fn picture_boxes_json(&self) -> Value {
+        let mut out = Map::new();
+        for sheet in &self.sheets {
+            let boxes: Vec<Value> = sheet
+                .drawings
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d,
+                        DrawingObject::Image { .. } | DrawingObject::Unsupported { .. }
+                    )
+                })
+                .map(|d| super::chart::anchor_to_json(d.anchor()))
+                .collect();
+            if !boxes.is_empty() {
+                out.insert(sheet.sheet_id.to_string(), Value::Array(boxes));
+            }
+        }
+        Value::Object(out)
+    }
+
+    fn parse_picture_boxes(v: &Value) -> Result<BTreeMap<u32, Vec<DrawingAnchor>>, String> {
+        let bad = || "snapshot pictures are unreadable".to_owned();
+        let sheets = v["pictures"].as_object().ok_or_else(bad)?;
+        sheets
+            .iter()
+            .map(|(id, boxes)| {
+                let boxes = boxes.as_array().ok_or_else(bad)?;
+                let boxes: Result<Vec<_>, _> =
+                    boxes.iter().map(super::chart::anchor_from_json).collect();
+                Ok((id.parse().map_err(|_| bad())?, boxes?))
+            })
+            .collect()
+    }
+
+    fn apply_picture_boxes(&mut self, saved: BTreeMap<u32, Vec<DrawingAnchor>>) {
+        for sheet in &mut self.sheets {
+            let Some(boxes) = saved.get(&sheet.sheet_id) else {
+                continue;
+            };
+            let slots = sheet
+                .drawings
+                .iter_mut()
+                .filter_map(DrawingObject::picture_box_mut);
+            for (slot, was) in slots.zip(boxes) {
+                slot.clone_from(was);
+            }
+        }
+    }
+
     fn parse_loaded_charts(v: &Value) -> Result<LoadedChartsPlan, String> {
         let list = v
             .get("loadedCharts")
@@ -1855,6 +2045,7 @@ impl XlsxHost {
     }
 
     fn apply_loaded_charts(&mut self, by_part: LoadedChartsPlan) {
+        self.settle_file_charts(|part| by_part.contains_key(part));
         for sheet in &mut self.sheets {
             for drawing in &mut sheet.drawings {
                 if let crate::model::DrawingObject::Chart {
@@ -1877,14 +2068,20 @@ impl XlsxHost {
         Value::Array(self.charts.iter().map(|c| c.to_json()).collect())
     }
 
-    /// The compact snapshot of a command that only touches charts (Insert Chart, move, delete).
-    fn charts_scope_json(&self) -> Value {
-        json!({
+    /// The compact snapshot of a command that only touches charts (Insert Chart, move, delete); the charts of the file are
+    /// in it only when the command is about one of them (`loaded`).
+    fn charts_scope_json(&self, loaded: bool) -> Value {
+        let mut out = json!({
             "kind": "charts",
             "charts": self.charts_json(),
             "nextChartId": self.next_chart_id,
+            "slicers": self.slicers.to_json(),
             "dirtySheets": self.dirty_sheets.iter().copied().collect::<Vec<_>>(),
-        })
+        });
+        if loaded {
+            out["loadedCharts"] = self.loaded_charts_json();
+        }
+        out
     }
 
     /// The compact snapshot of a sheet-settings edit: the named sheets' views and page layouts, and
@@ -1943,6 +2140,10 @@ impl XlsxHost {
     /// chart snapshot (the full one restores it with the rest of the workbook state).
     fn apply_charts_json(&mut self, v: &Value) -> Result<(), String> {
         let plan = Self::parse_charts(v)?;
+        if v.get("loadedCharts").is_some() {
+            let loaded = Self::parse_loaded_charts(v)?;
+            self.apply_loaded_charts(loaded);
+        }
         self.apply_charts(plan);
         Ok(())
     }
@@ -1961,6 +2162,7 @@ impl XlsxHost {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("snapshot missing nextChartId")?;
+        let slicers = super::slicers::Slicers::parse(req(v, "slicers")?)?;
         let dirty = if v.get("kind").and_then(Value::as_str) == Some("charts") {
             Some(
                 v.get("dirtySheets")
@@ -1977,16 +2179,17 @@ impl XlsxHost {
         } else {
             None
         };
-        Ok((list, next, dirty))
+        Ok((list, next, dirty, slicers))
     }
 
-    fn apply_charts(&mut self, (list, next, dirty): ChartsPlan) {
+    fn apply_charts(&mut self, (list, next, dirty, slicers): ChartsPlan) {
         if let Some(dirty) = dirty {
             self.dirty_sheets = dirty;
         }
         self.charts = list;
         self.next_chart_id = next;
         self.refresh_charts();
+        self.put_slicers(slicers);
     }
 }
 
@@ -2072,22 +2275,58 @@ fn parse_cf_copies(v: &Value) -> Result<Vec<CfCopyRecord>, String> {
 /// The dirty and stale bookkeeping both snapshot kinds carry. Every field is required: both
 /// writers emit all of them (empty when there is nothing), so an absent one is a corrupt snapshot.
 struct BookState {
-    touched: BTreeSet<(u32, u32, u32)>,
+    touched: MarksThen,
     dirty_sheets: BTreeSet<u32>,
     styles_dirty: bool,
     workbook_dirty: bool,
     all_formulas_stale: bool,
-    dirty_precedents: BTreeSet<(u32, u32, u32)>,
+    dirty_precedents: MarksThen,
     stale: BTreeMap<u32, BTreeSet<(u32, u32)>>,
     axis_shifts: Vec<AxisShiftRecord>,
     cf_copies: Vec<CfCopyRecord>,
 }
 
-fn parse_book_state(v: &Value) -> Result<BookState, String> {
-    let touched = req_array(v, "touched")?
-        .iter()
-        .map(|t| triple(t, "touched"))
-        .collect::<Result<_, _>>()?;
+/// Which cells were marked: a link of the chain, or the whole list (a whole-workbook snapshot).
+enum MarksThen {
+    Link(Arc<Link>),
+    All(CellMarks),
+}
+
+impl MarksThen {
+    fn parse(v: &Value, key: &str, link: Option<&Arc<Link>>) -> Result<Self, String> {
+        if let Some(link) = link {
+            return Ok(Self::Link(Arc::clone(link)));
+        }
+        let all = req_array(v, key)?.iter().map(|t| triple(t, key));
+        all.collect::<Result<_, _>>().map(Self::All)
+    }
+
+    fn restore(self, marks: &mut CellMarks) {
+        match self {
+            Self::Link(link) => marks.go_to(&link),
+            Self::All(all) => *marks = all,
+        }
+    }
+}
+
+/// What a cell-scoped snapshot holds beside its JSON: lists that can be as long as the sheet.
+struct SharedParts {
+    touched: Arc<Link>,
+    precedents: Arc<Link>,
+    /// The row records of the sheets whose rows or filter are in scope.
+    rows: Vec<(usize, BTreeMap<u32, RowInfo>)>,
+}
+
+impl SharedParts {
+    fn rows_of(&self, sheet: usize) -> Result<BTreeMap<u32, RowInfo>, String> {
+        let rows = self.rows.iter().find(|(s, _)| *s == sheet);
+        rows.map(|(_, r)| r.clone())
+            .ok_or_else(|| format!("snapshot lacks the rows of sheet {sheet}"))
+    }
+}
+
+fn parse_book_state(v: &Value, shared: Option<&SharedParts>) -> Result<BookState, String> {
+    let touched = MarksThen::parse(v, "touched", shared.map(|s| &s.touched))?;
     let dirty_sheets = req_array(v, "dirtySheets")?
         .iter()
         .map(|x| {
@@ -2096,10 +2335,7 @@ fn parse_book_state(v: &Value) -> Result<BookState, String> {
                 .ok_or("dirtySheets entry is not a number")
         })
         .collect::<Result<_, _>>()?;
-    let dirty_precedents = req_array(v, "dirtyPrecedents")?
-        .iter()
-        .map(|t| triple(t, "dirtyPrecedents"))
-        .collect::<Result<_, _>>()?;
+    let dirty_precedents = MarksThen::parse(v, "dirtyPrecedents", shared.map(|s| &s.precedents))?;
     let mut stale = BTreeMap::new();
     for (key, cells) in req(v, "stale")?
         .as_object()
@@ -2151,13 +2387,13 @@ impl XlsxHost {
     }
 
     fn apply_book_state(&mut self, book: BookState) {
-        self.touched = book.touched;
+        book.touched.restore(&mut self.touched);
         self.style_cache.clear();
         self.dirty_sheets = book.dirty_sheets;
         self.styles_dirty = book.styles_dirty;
         self.workbook_dirty = book.workbook_dirty;
         self.all_formulas_stale = book.all_formulas_stale;
-        self.dirty_precedents = book.dirty_precedents;
+        book.dirty_precedents.restore(&mut self.dirty_precedents);
         self.stale = book.stale;
         self.axis_shifts = book.axis_shifts;
         self.cf_copies = book.cf_copies;
@@ -2166,35 +2402,38 @@ impl XlsxHost {
 
 impl EditHost for XlsxHost {
     fn capture(&self, scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+        let not_taken = |e: serde_json::Error| {
+            EditError::refused(
+                "snapshot_failed",
+                format!("workbook snapshot not taken: {e}"),
+            )
+        };
         // ADR 0003: xlsx history is scoped before/after. Full-workbook JSON per
         // setCellInput was ~64MiB×2 on cells_1m and trapped the WASM 4GiB ceiling
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
         let json = if scopes_are_chart_only(scopes) {
-            self.charts_scope_json()
+            let loaded = scopes.iter().any(|s| {
+                matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILE_CHARTS_SCOPE))
+            });
+            self.charts_scope_json(loaded)
         } else if scopes_are_settings_only(scopes) {
             self.settings_scope_json(scopes)
         } else if scopes_are_cell_local(scopes) {
-            self.cells_scope_json(scopes)
+            let json = self.cells_scope_json(scopes);
+            let shared = Arc::new(self.shared_parts(scopes));
+            return serde_json::to_vec(&json)
+                .map(|bytes| HostSnapshot(bytes, Some(shared)))
+                .map_err(not_taken);
         } else {
             let cells = SharedCells(self.sheets.iter().map(|s| s.cells.clone()).collect());
             let json = self.state_json_with(false);
             return serde_json::to_vec(&json)
                 .map(|bytes| HostSnapshot(bytes, Some(std::sync::Arc::new(cells))))
-                .map_err(|e| {
-                    EditError::refused(
-                        "snapshot_failed",
-                        format!("workbook snapshot not taken: {e}"),
-                    )
-                });
+                .map_err(not_taken);
         };
         serde_json::to_vec(&json)
             .map(HostSnapshot::bytes)
-            .map_err(|e| {
-                EditError::refused(
-                    "snapshot_failed",
-                    format!("workbook snapshot not taken: {e}"),
-                )
-            })
+            .map_err(not_taken)
     }
 
     fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
@@ -2215,9 +2454,12 @@ impl EditHost for XlsxHost {
             Some("settings") => self
                 .apply_settings_scope_json(&v)
                 .map_err(|e| refuse("sheet settings", e)),
-            Some("cells") => self
-                .apply_cells_scope_json(&v)
-                .map_err(|e| refuse("cell", e)),
+            Some("cells") => {
+                let shared = snap.shared_value();
+                let shared = shared.and_then(|value| value.downcast_ref::<SharedParts>());
+                self.apply_cells_scope_json(&v, shared)
+                    .map_err(|e| refuse("cell", e))
+            }
             _ => {
                 let shared = snap
                     .shared_value()
@@ -2243,12 +2485,17 @@ impl EditHost for XlsxHost {
 
 /// `EditScope::Parts` entry that selects the compact chart-only snapshot.
 pub const CHARTS_SCOPE: &str = "xl/charts";
+/// The same for a command on a chart that came with the file.
+pub const FILE_CHARTS_SCOPE: &str = "xl/charts/loaded";
+
+/// `EditScope::Parts` tag for a command that also changes the slicers.
+pub const SLICERS_PART: &str = "slicers";
 
 /// True when the only scope is the chart set (Insert Chart, move, resize, delete).
 fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
     !scopes.is_empty()
         && scopes.iter().all(
-            |s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().all(|p| p == CHARTS_SCOPE)),
+            |s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().all(|p| p == CHARTS_SCOPE || p == FILE_CHARTS_SCOPE)),
         )
 }
 
@@ -2267,7 +2514,7 @@ fn scopes_are_settings_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == NOTES_PART || p == LAYOUT_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART || p == LINK_PART || p == SPARK_PART || p == NOTES_PART || p == LAYOUT_PART || p == TABLES_PART || p == TABLE_FILTER_PART || p == SLICERS_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -2301,11 +2548,19 @@ pub const DV_PART: &str = "dataValidations";
 /// `EditScope::Parts` tag for an edit of one sheet's hyperlinks (with the cell it names).
 pub const LINK_PART: &str = "hyperlinks";
 
+/// `EditScope::Parts` tag for an edit of one sheet's sparklines.
+pub const SPARK_PART: &str = "sparklines";
+
 /// `EditScope::Parts` tag for an edit of one sheet's notes (insert, edit, delete, show, or a paste that copies them).
 pub const NOTES_PART: &str = "notes";
 
+/// `EditScope::Parts` tag for an edit of one sheet's tables: their ranges, names, columns and options.
+pub const TABLES_PART: &str = "tables";
+/// The same for an edit that changes only what a table filters by: no formula reads that, only which rows it hides.
+pub const TABLE_FILTER_PART: &str = "tableFilter";
+
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
-fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
+pub(crate) fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
     let trimmed = s.trim();
     if let Some(rest) = trimmed
         .strip_prefix('R')
@@ -2604,6 +2859,35 @@ fn note_to_snap(n: &crate::notes::Note) -> Value {
         "xml": n.xml,
         "visible": n.visible,
         "shapeAt": n.shape_at.map(|(r, c)| json!([r, c])),
+        "thread": n.thread.as_ref().map(|t| json!({
+            "done": t.done,
+            "messages": t.messages.iter().map(|m| json!({
+                "id": m.id, "person": m.person, "author": m.author, "when": m.when, "text": m.text, "xml": m.xml,
+            })).collect::<Vec<_>>(),
+        })),
+    })
+}
+
+fn thread_from_snap(v: &Value) -> Result<crate::threads::Thread, String> {
+    object(v, "thread")?;
+    Ok(crate::threads::Thread {
+        done: req_bool(v, "done")?,
+        messages: req_array(v, "messages")?
+            .iter()
+            .map(|m| {
+                Ok(crate::threads::ThreadMessage {
+                    id: req_str(m, "id")?,
+                    person: req_str(m, "person")?,
+                    author: req_str(m, "author")?,
+                    when: req_str(m, "when")?,
+                    text: req_str(m, "text")?,
+                    xml: match req(m, "xml")? {
+                        Value::Null => None,
+                        _ => Some(req_str(m, "xml")?),
+                    },
+                })
+            })
+            .collect::<Result<_, String>>()?,
     })
 }
 
@@ -2628,6 +2912,10 @@ fn note_from_snap(v: &Value) -> Result<crate::notes::Note, String> {
         xml: req_str(v, "xml")?,
         visible: req_bool(v, "visible")?,
         shape_at,
+        thread: match req(v, "thread")? {
+            Value::Null => None,
+            t => Some(thread_from_snap(t)?),
+        },
     })
 }
 
@@ -3105,7 +3393,14 @@ mod tests {
         // a default ("equal", "", 0, "none", #VALUE!, false) and restored instead of refused.
         let (mut host, state, cells) = snapshots_with_leaves();
         let restore = |host: &mut XlsxHost, v: &Value| {
-            host.restore(&HostSnapshot::bytes(serde_json::to_vec(v).expect("json")))
+            let filter = EditScope::Parts {
+                sheet: 0,
+                parts: vec![FILTER_PART.into()],
+            };
+            let shared = host.shared_parts(&[filter]);
+            let shared = (v["kind"] == "cells").then(|| Arc::new(shared) as _);
+            let bytes = serde_json::to_vec(v).expect("json");
+            host.restore(&HostSnapshot(bytes, shared))
         };
         // The unmodified snapshots are readable, so each refusal below is down to its corruption.
         restore(&mut host, &state).expect("state restores");

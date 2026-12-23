@@ -116,10 +116,9 @@ pub fn parse_angle(id: &str, text: &str) -> Result<f64, EditError> {
     Ok(degrees.rem_euclid(360.0))
 }
 
-/// Whether a shape takes the Size boxes: a table is sized by its rows and columns, and a group scales its members,
-/// neither of which a plain box does.
+/// Whether a shape takes the Size boxes: a table is sized by its rows and columns instead.
 fn sizable(el: &EditableElement) -> bool {
-    !matches!(el.type_.as_str(), "table" | "group")
+    el.type_ != "table"
 }
 
 /// The slide position `(x, y)` of a frame of size `w` by `h` that keeps the slide position of the top-left corner of

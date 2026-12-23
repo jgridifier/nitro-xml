@@ -16,9 +16,13 @@ mod navigate;
 mod paint_encode;
 mod pivot;
 mod print_page;
+mod scroll_state;
 mod selection;
 mod selection_ops;
+mod slicers;
+mod sparkline;
 mod table_buttons;
+mod trace;
 mod viewport;
 
 pub use chart_refs::chart_ref_sheets;
@@ -33,6 +37,9 @@ pub use selection_ops::{
     all_range, ctrl_arrow_target, current_region, current_region_or_all, extend_selection,
     last_used_cell, moving_end, select_cell, selection_ref,
 };
+pub use slicers::{slicer_key, SlicerPaint};
+
+pub(crate) use selection_ops::grow_region;
 
 pub mod chart;
 
@@ -71,6 +78,8 @@ pub struct EditOverlay {
     pub col: u32,
     pub text: String,
     pub caret: usize,
+    /// The other end of the selected text; the caret's place when nothing is selected.
+    pub anchor: usize,
     /// Function names listed under the cell while a name is being typed, and the highlighted row.
     pub suggestions: Vec<String>,
     pub suggestion: usize,
@@ -91,6 +100,30 @@ pub struct EditorPaintHints {
     pub fill_preview: Option<crate::model::CellRange>,
     /// Part name of the chart drawn as selected (grips, selection outline) on this sheet.
     pub selected_chart: Option<String>,
+    /// Editable grids say on their root (`data-chart`) whether a chart is selected, for the Chart Design tab.
+    /// `None` (viewers) writes nothing.
+    pub chart_state: Option<bool>,
+    /// What the Table Design tab shows for the table under the active cell (`data-table`, JSON; empty outside a table).
+    /// `None` (viewers) writes nothing.
+    pub table_state: Option<String>,
+    /// What the Sparkline tab shows for the sparkline in the active cell (`data-spark`, JSON; empty for none).
+    /// `None` (viewers) writes nothing.
+    pub spark_state: Option<String>,
+    /// The PivotTable under the active cell (`data-pivot-state`, JSON; empty outside one), for the Fields pane and the
+    /// PivotTable tabs. `None` (viewers) writes nothing.
+    pub pivot_state: Option<String>,
+    /// Whether the sheet is protected (`data-protect`: empty, `1`, or `2` when a password unprotects it), for the Review
+    /// tab's Protect Sheet button. `None` (viewers) writes nothing.
+    pub protect_state: Option<&'static str>,
+    /// The buttons of the slicers on this sheet, and how far each is scrolled.
+    pub slicers: SlicerPaint,
+    /// What the Slicer tab shows for the selected slicer (`data-slicer-state`, JSON; empty for none).
+    /// `None` (viewers) writes nothing.
+    pub slicer_state: Option<String>,
+    /// Which sheets have PivotTables changed here, each with a number that a further change moves (`data-pivots`).
+    pub pivot_log: Option<String>,
+    /// Trace Precedents / Dependents arrows on this sheet.
+    pub trace: Vec<crate::trace::Arrow>,
 }
 
 /// Build one frame's command buffer for the cell grid (X1–X6). Returns the byte offset where the overlay
@@ -157,11 +190,15 @@ pub fn paint_grid_frame<I: StringIntern>(
         &metrics,
         viewport,
         hints.selected_chart.as_deref(),
+        &hints.slicers,
     );
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
+    trace::paint(buf, intern, &metrics, viewport, &hints.trace);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    paint_context_state(buf, intern, hints);
+    scroll_state::paint(buf, intern, sheet, &metrics, viewport);
     table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
@@ -230,15 +267,63 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         &metrics,
         viewport,
         hints.selected_chart.as_deref(),
+        &hints.slicers,
     );
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
+    trace::paint(buf, intern, &metrics, viewport, &hints.trace);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    paint_context_state(buf, intern, hints);
+    scroll_state::paint(buf, intern, sheet, &metrics, viewport);
     table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
     overlay
+}
+
+/// Written with the overlay and also when nothing is selected: a selection-only frame redraws just the overlay, so the
+/// attribute has to be set to clear it.
+fn paint_context_state<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    hints: &EditorPaintHints,
+) {
+    if let Some(on) = hints.chart_state {
+        let key = intern.intern("data-chart");
+        let value = intern.intern(if on { "1" } else { "" });
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.spark_state {
+        let key = intern.intern("data-spark");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.pivot_state {
+        let key = intern.intern("data-pivot-state");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.slicer_state {
+        let key = intern.intern("data-slicer-state");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(log) = &hints.pivot_log {
+        let key = intern.intern("data-pivots");
+        let value = intern.intern(log);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = hints.protect_state {
+        let key = intern.intern("data-protect");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
+    if let Some(state) = &hints.table_state {
+        let key = intern.intern("data-table");
+        let value = intern.intern(state);
+        buf.set_attr(grid::ROOT_ID, key, value);
+    }
 }
 
 /// Convenience: allocate a fresh buffer (tests / dumps).

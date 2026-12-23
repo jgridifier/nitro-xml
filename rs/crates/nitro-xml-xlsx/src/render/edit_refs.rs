@@ -28,29 +28,50 @@ pub(super) fn paint_text<I: StringIntern>(
     first_id: u32,
 ) {
     let pair = paren_pair(&edit.text, edit.caret);
-    if edit.tokens.is_empty() && pair.is_none() {
+    let len = edit.text.len();
+    let mut selected = (edit.anchor.min(edit.caret), edit.anchor.max(edit.caret));
+    if selected.1 > len || !edit.text.is_char_boundary(selected.0) {
+        selected = (len, len);
+    }
+    let cut = |at: usize| at > lo && at < hi;
+    let touched = selected.0 < hi && selected.1 > lo;
+    if edit.tokens.is_empty() && pair.is_none() && !touched {
         buf.set_text(parent, intern.intern(&edit.text[lo..hi]));
         return;
     }
-    let (span, color, class, font_weight) = (
+    let (span, color, background, class, font_weight) = (
         intern.intern("span"),
         intern.intern("color"),
+        intern.intern("background"),
         intern.intern("class"),
         intern.intern("fontWeight"),
     );
-    for (n, run) in runs(&edit.text, &edit.tokens, pair, lo, hi)
-        .into_iter()
-        .enumerate()
-    {
-        let id = first_id + n as u32;
-        buf.create_element(id, span, parent);
-        buf.set_text(id, intern.intern(&edit.text[run.start..run.end]));
-        if let Some(c) = run.colour {
-            set_attr_v(buf, intern, id, class, "xg-edit-ref");
-            set_style_v(buf, intern, id, color, PALETTE[usize::from(c)]);
-        }
-        if run.bold {
-            set_style_v(buf, intern, id, font_weight, "700");
+    let mut id = first_id;
+    for run in runs(&edit.text, &edit.tokens, pair, lo, hi) {
+        // The ends of the selection cut a run in two.
+        let mut ends: Vec<usize> = [selected.0, selected.1]
+            .into_iter()
+            .filter(|at| cut(*at) && *at > run.start && *at < run.end)
+            .collect();
+        ends.push(run.end);
+        let mut start = run.start;
+        for end in ends {
+            buf.create_element(id, span, parent);
+            buf.set_text(id, intern.intern(&edit.text[start..end]));
+            if let Some(c) = run.colour {
+                set_attr_v(buf, intern, id, class, "xg-edit-ref");
+                set_style_v(buf, intern, id, color, PALETTE[usize::from(c)]);
+            }
+            if run.bold {
+                set_style_v(buf, intern, id, font_weight, "700");
+            }
+            if start >= selected.0 && end <= selected.1 {
+                set_attr_v(buf, intern, id, class, "xg-edit-marked");
+                set_style_v(buf, intern, id, background, "Highlight");
+                set_style_v(buf, intern, id, color, "HighlightText");
+            }
+            id += 1;
+            start = end;
         }
     }
 }

@@ -396,6 +396,8 @@ pub(crate) fn inherited_level_text(
                 align: style
                     .and_then(|s| s.paragraph_align)
                     .map_or("left", |a| a.as_css()),
+                bold: style.and_then(|s| s.font_bold).unwrap_or(false),
+                italic: style.and_then(|s| s.font_italic).unwrap_or(false),
             }
         })
         .collect()

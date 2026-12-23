@@ -49,6 +49,15 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "mergeCenter" => Some("M2 4h16v12H2zM5 10h10M7 8l-2 2 2 2M13 8l2 2-2 2"),
         "sum" => Some("M15 4H5l5 6-5 6h10"),
         "fill" => Some("M4 3h12v5H4zM10 10v7M7 14l3 3 3-3"),
+        "textToColumns" => Some("M3 5h6M3 8h4M3 11h6M3 14h3M12 4v12M15 5h3M15 8h2M15 11h3M15 14h2"),
+        "flashFill" => Some("M3 3h6v14H3zM3 8h6M3 12h6M15 2l-4 8h3l-2 8 6-10h-3l2-6z"),
+        "removeDuplicates" => Some("M3 3h9v3H3zM3 8h9v3H3zM3 13h6v3H3zM13 12l4 4M17 12l-4 4"),
+        "subtotal" => Some("M3 4h14M3 7h14M3 10.5h14M3 14h14M3 17h14"),
+        "groupLines" => Some("M8 4h9M8 8h9M8 12h9M8 16h9M5 5H3v7h2M3 16h2"),
+        "ungroupLines" => Some("M8 4h9M8 8h9M8 12h9M8 16h9M2 7l3 3M5 7l-3 3"),
+        "whatIf" => Some("M3 4h14v12H3zM3 8h14M8 4v12M11 12h.01M11 10.5c0-1 2.5-1 2.5.3 0 1-1.2 1-1.2 2"),
+        "sparkline" => Some("M3 15l4-6 3 4 4-8 3 5"),
+        "protect" => Some("M3 3h14v5M3 8h7M3 3v13h6M8 3v13M11 12h7v5h-7zM12.5 12v-1.5a2 2 0 0 1 4 0V12"),
         "sortFilter" => Some("M5 4v12M2.5 13.5 5 16l2.5-2.5M10 5h7l-2.8 3.5V13l-1.4 1V8.5z"),
         "find" => Some("M3 8.5a5.5 5.5 0 1 0 11 0 5.5 5.5 0 1 0-11 0M13 13l4 4"),
         "conditional" => Some("M3 3h14v14H3zM3 8h14M3 13h14M8 3v14M10 10h5M10 15h3"),
@@ -188,7 +197,9 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "format.hide-rows" | "format.hide-columns" | "sheet.hide" => icon_path("hide"),
         "format.unhide-rows" | "format.unhide-columns" | "sheet.unhide" => icon_path("unhide"),
         "sheet.rename" | "sheet.move-copy" | "sheet.tab-color" => icon_path("sheetTab"),
-        "review.protect-sheet" | "format.lock-cell" => icon_path("lock"),
+        "review.protect-sheet" => icon_path("protect"),
+        id if id.contains("sparkline") => icon_path("sparkline"),
+        "format.lock-cell" => icon_path("lock"),
         "format.cells" | "home.select-constants" | "home.select-validation" => {
             icon_path("formatCells")
         }
@@ -209,6 +220,13 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
             icon_path("filter")
         }
         "data.validation" => icon_path("validation"),
+        "data.text-to-columns" => icon_path("textToColumns"),
+        "data.remove-duplicates" => icon_path("removeDuplicates"),
+        "data.flash-fill" => icon_path("flashFill"),
+        "data.subtotal" => icon_path("subtotal"),
+        "data.group" | "data.show-detail" => icon_path("groupLines"),
+        "data.ungroup" | "data.clear-outline" | "data.hide-detail" => icon_path("ungroupLines"),
+        "data.goal-seek" | "data.data-table" => icon_path("whatIf"),
         "home.find" | "home.replace" | "home.go-to" => icon_path("find"),
         "home.go-to-special" => icon_path("goTo"),
         "home.select-comments" => icon_path("comment"),

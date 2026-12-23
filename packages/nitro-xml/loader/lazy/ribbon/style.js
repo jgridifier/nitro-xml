@@ -97,7 +97,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm button.sg svg .a{stroke:var(--acc)}
 .dm button:disabled{opacity:.42;cursor:default}
 .dm button.hasm::after{content:"\\25B8" / "";margin-left:auto;padding-left:calc(var(--sp) * 2)}
-.dm button[aria-checked=true]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
+.dm button[aria-checked=true]::before{content:"\\2713";content:"\\2713" / "";display:inline-block;width:1.2em;margin-left:-1.2em}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
 .fm button{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:2px calc(var(--sp) * 1.5);width:100%;padding:calc(var(--sp) * 1.125) calc(var(--sp) * 2);font-size:var(--t-md);cursor:pointer}
@@ -137,6 +137,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .ox[data-app=pptx] .rb.sm.lbl{height:22px}
 .ox[data-app=pptx] .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
 .ox[data-app=pptx] .rg .r1:has(>.rb.lbl){min-height:22px}
+.ox[data-app=pptx] .rg .col2:has(>.r1:nth-child(3)){gap:0;padding-top:0}
+.ox[data-app=pptx] .rg .col2:has(>.r1:nth-child(3))>.r1{min-height:22px}
+.ox[data-app=pptx] .rg .col2:has(>.r1:nth-child(3)) .rb.sm{height:22px}
 .spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
 .spl>.rb.lg{height:auto;min-width:0;width:100%}
 .spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}
@@ -153,6 +156,7 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .fb.szw{padding-left:calc(var(--sp) * 0.75)}
 .fb .szl{font-size:var(--t-sm);color:var(--fg);white-space:nowrap}
 input.rb.szi{all:unset;box-sizing:border-box;width:54px;height:100%;padding:0 calc(var(--sp) * 0.75);font-size:var(--t-sm);color:var(--fg);cursor:text;text-align:right}
+input.rb.szi.tx{width:112px;text-align:left}
 input.rb.szi:disabled{opacity:.42;cursor:default}
 .fb .szs{display:inline-flex;flex-direction:column;height:24px}
 .fb .szb{all:unset;box-sizing:border-box;width:16px;height:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--fg)}
@@ -239,7 +243,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .flm{width:260px;max-height:min(70vh,26rem);padding:calc(var(--sp) * 1) 0}
 .flm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
 .dm.flm button.fli{display:block;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dm.flm button.fli[data-current]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
+.dm.flm button.fli[data-current]::before{content:"\\2713";content:"\\2713" / "";display:inline-block;width:1.2em;margin-left:-1.2em}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
 /* Compact Font (PowerPoint's two rows): every formatting button is an icon; a menu button keeps only its chevron beside it and its name stays in aria-label and the tooltip. */
@@ -475,7 +479,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .shbar[hidden]{display:none}
 .ox[data-nofile] .shbar{display:none}
 .ox[data-nofile] [data-status-mode]{visibility:hidden}
-.sheets{flex:1;min-width:0;display:flex;align-items:flex-end;gap:calc(var(--sp) * 0.25);padding:0 var(--sp);height:30px;overflow-x:auto;scrollbar-width:none}
+.sheets{flex:0 1 auto;min-width:0;display:flex;align-items:flex-end;gap:calc(var(--sp) * 0.25);padding:0 var(--sp);height:30px;overflow-x:auto;scrollbar-width:none}
 .sheets::-webkit-scrollbar{display:none}
 .sheets button{all:unset;box-sizing:border-box;position:relative;flex:none;padding:calc(var(--sp) * 0.625) calc(var(--sp) * 1.75) calc(var(--sp) * 0.75);font-size:var(--t-sm);cursor:pointer;color:var(--mut);white-space:nowrap;border-radius:var(--r) var(--r) 0 0}
 .sheets button::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--tc,transparent)}

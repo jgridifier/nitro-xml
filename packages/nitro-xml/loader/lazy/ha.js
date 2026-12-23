@@ -15,6 +15,8 @@ function steps(el) {
     [D, () => import("./docx-comments.js"), "attach", 0],
     [P, () => import("./pptx-comments.js"), "attach", 0],
     [X, () => import("./xlsx-selection.js"), "attach", 1],
+    // Bars on editable sheets (or `scrollbars="show"`), Ctrl+wheel zoom on every one.
+    [X, () => import("./xlsx-scrollbars.js"), "attach", 0],
     [E, () => import("./input-proxy.js"), "attach", 1],
     [X && E, () => import("./xlsx-drag-move.js"), "attach", 0],
     [X && E, () => import("./xlsx-validation.js"), "attach", 0],
@@ -25,9 +27,13 @@ function steps(el) {
     [X && E, () => import("./xlsx-page-layout.js"), "attach", 0],
     [X && E, () => import("./xlsx-fill.js"), "attach", 0],
     [X && E, () => import("./xlsx-pivot.js"), "attach", 0],
+    // Slicers filter in a read-only viewer too, for the view alone.
+    [X, () => import("./xlsx-slicer-press.js"), "attach", 0],
+    [X && E, () => import("./xlsx-outline.js"), "attach", 0],
     [X && E, () => import("./xlsx-rules.js"), "attach", 0],
     // Notes are shown in a read-only viewer too; New / Edit Note need the editor.
     [X, () => import("./xlsx-notes.js"), "attach", 0],
+    [X, () => import("./xlsx-comments.js"), "attach", 0],
     [(X || P) && E, () => import("./find-replace.js"), "attach", 0],
     [1, () => import("./host-ribbon.js"), "attachRibbon", 1],
     [1, () => import("./ext.js"), "attach", 1],

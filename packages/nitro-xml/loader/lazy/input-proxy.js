@@ -191,7 +191,9 @@ export function attach(el) {
           tr("loader.settled", {});
           if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxGridSel.selectCellAt(e.clientX, e.clientY) });
         }
-        const r = await key("F2");
+        // In a PivotTable, where typing is refused, it lists the rows behind the number (`xlsx-pivot.js`).
+        el._nxDbl = plain;
+        const r = await key("F2").finally(() => (el._nxDbl = false));
         tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });
         el._tick();
       });
@@ -373,8 +375,8 @@ export function attach(el) {
       const fromSheet = withNotes && from ? from.sheet : undefined;
       last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col, fromSheet }));
     } catch (e) {
-      // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
-      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      // Paste or Cut into a PivotTable or a protected sheet: nothing changed; say why in Excel's words.
+      if (!(e && (e.code === "pivot_cell_read_only" || e.code === "sheet_protected"))) throw e;
       await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
       return false;
     }
@@ -383,7 +385,7 @@ export function attach(el) {
   };
   /** A refusal of a paste or a move: nothing changed; the engine's own message says why (a box, and the `error` event). */
   const refused = async (e, title) => {
-    if (e && e.code === "pivot_cell_read_only") return void (await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e));
+    if (e && (e.code === "pivot_cell_read_only" || e.code === "sheet_protected")) return void (await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e));
     const { showRefusal } = await import("./xlsx-clip-ui.js");
     const message = String((e && e.message) || e).replace(/^rolled back `[^`]+`: /, "");
     await showRefusal(el, Object.assign(new Error(message), { code: e && e.code }), title);
@@ -804,10 +806,11 @@ export function attach(el) {
       try {
         r = await shell(op, arg);
       } catch (err) {
-        // A refused Font box value or Fill with nothing to copy: say why in a message box, and still raise the error.
+        // A refused Font box value or Table Design change: say why in a message box, and still raise the error.
         if (op === "cmd" && err && typeof err.code === "string") {
-          const { HOME_REFUSALS, showHomeRefusal } = await import("./xlsx-refusal.js");
-          if (HOME_REFUSALS.has(err.code)) void showHomeRefusal(el, err);
+          const { refusalTitle, showRefusal } = await import("./xlsx-refusal.js");
+          const title = refusalTitle(arg, err.code);
+          if (title) void showRefusal(el, title, err);
         }
         throw err;
       }

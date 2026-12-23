@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /**
- * Read-only PivotTables in a real browser: the header fill and bold grand totals are painted from the pivot's
- * built-in style, field buttons and expand/collapse boxes are drawn (and take no clicks), the status bar names the
+ * PivotTables of a file in a real browser (made and changed by hand: xlsx-pivot-edit.mjs): the header fill and bold grand totals are painted from the pivot's
+ * built-in style, field buttons and expand/collapse boxes are drawn and take presses, the status bar names the
  * PivotTable while the active cell is inside one, typing into a pivot cell is refused with Excel's message and leaves
  * the cell alone, Insert Sheet Rows through a pivot is refused and moves nothing, and save then reopen keeps every pivot part byte for byte. Real fixtures from fixtures/real/xlsx.
  * Every wait is on page state, polled with a sync predicate.
@@ -85,7 +85,7 @@ const CHECKS = [
 	{
 		id: 'xlsx.pivot-paint-refuse-save',
 		// Catches: a pivot painted as plain cells (no header fill, grand total not bold), field buttons or boxes missing or
-		// catching clicks, the status bar not naming the PivotTable, typing into a pivot cell going through (or refused
+		// taking no press, the status bar not naming the PivotTable, typing into a pivot cell going through (or refused
 		// without Excel's message), the refused cell still changing the document, and save/reopen rewriting a pivot part.
 		fn: async (page) => {
 			const file = join(REAL, 'poi-ExcelPivotTableSample.xlsx');
@@ -103,14 +103,14 @@ const CHECKS = [
 			const data = await cellAt(page, 1, 4);
 			if (data.weight >= 600 || data.fill !== 'rgba(0, 0, 0, 0)') return `data cell B5 is styled: fill ${data.fill} weight ${data.weight}`;
 
-			// Field buttons are drawn (Row Labels / Column Labels headers) and take no pointer events.
-			const buttons = await inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-pv-field')].map((b) => ({ pe: getComputedStyle(b).pointerEvents, hidden: b.getAttribute('aria-hidden') })));
+			// Field buttons are drawn (Row Labels / Column Labels headers) and can be pressed; Alt+Down is their way for the keyboard.
+			const buttons = await pollUntil(page, () => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-pv-field')].map((b) => ({ pe: getComputedStyle(b).pointerEvents, hidden: b.getAttribute('aria-hidden') })), null, (b) => b.length > 0 && b.every((x) => x.pe === 'auto'), { label: 'field buttons that take a press' });
 			if (buttons.length < 2) return `${buttons.length} field buttons drawn on the pivot header, want 2 or more`;
-			if (buttons.some((b) => b.pe !== 'none' || b.hidden !== 'true')) return `field buttons are interactive: ${JSON.stringify(buttons)}`;
+			if (buttons.some((b) => b.hidden !== 'true')) return `field buttons are read out twice: ${JSON.stringify(buttons)}`;
 
 			// Status bar: named while the active cell is in the pivot, gone outside it.
 			await clickCell(page, 1, 4);
-			await waitHint(page, (t) => /PivotTable1/.test(t) && /read-only/.test(t), 'status hint on a pivot cell');
+			await waitHint(page, (t) => /PivotTable1/.test(t) && !/read-only/.test(t), 'status hint on a pivot cell');
 			await clickCell(page, 5, 9);
 			await waitHint(page, (t) => t === '', 'status hint cleared outside the pivot');
 
@@ -153,7 +153,7 @@ const CHECKS = [
 	{
 		id: 'xlsx.pivot-compact-drill-boxes-and-indent',
 		// Catches: expand/collapse boxes drawn on leaf rows or missing on parent rows of a two-level compact pivot, boxes
-		// that take clicks, and level-1 labels not indented.
+		// that take no press, and level-1 labels not indented.
 		fn: async (page) => {
 			await loadBytes(page, readFileSync(join(REAL, 'poi-WithChartSheet.xlsx')), 'chart-sheet.xlsx');
 			await gridReady(page);
@@ -162,10 +162,10 @@ const CHECKS = [
 				page,
 				() => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-pv-drill')].map((b) => ({ state: b.dataset.pivotDrill, pe: getComputedStyle(b).pointerEvents })),
 				null,
-				(b) => b.length > 0,
+				(b) => b.length > 0 && b.every((x) => x.pe === 'auto'),
 				{ label: 'expand/collapse boxes' },
 			);
-			if (boxes.length !== 4 || boxes.some((b) => b.state !== 'expanded' || b.pe !== 'none')) return `drill boxes ${JSON.stringify(boxes)}, want 4 expanded and click-through`;
+			if (boxes.length !== 4 || boxes.some((b) => b.state !== 'expanded')) return `drill boxes ${JSON.stringify(boxes)}, want 4 expanded`;
 			const parent = await cellAt(page, 0, 4), leaf = await cellAt(page, 0, 5);
 			// The label's left padding is the inline padding of the text box inside the cell.
 			const padding = (at) => inEl(page, 'xlsx', (el, sr, a) => {

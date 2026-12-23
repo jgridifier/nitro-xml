@@ -264,6 +264,21 @@ impl XlsxState {
         Ok(serde_json::json!({ "sheet": sheet, "notes": notes }))
     }
 
+    /// Every threaded comment of the workbook (`xlsx-comments`), from the open edits when there are any, otherwise from
+    /// the comment parts alone: a viewer never opens an edit session for it. `at` is the active cell.
+    pub fn comments_get(&self, bytes: &[u8]) -> Result<serde_json::Value, String> {
+        let comments = match &self.edit {
+            Some(edit) => nitro_xml_xlsx::edit::comments::list_json(edit.host()),
+            None => nitro_xml_xlsx::edit::comments::read_json(bytes, &self.workbook.sheets)?,
+        };
+        let at = self.selection_target();
+        Ok(serde_json::json!({
+            "schema": 1,
+            "comments": comments,
+            "at": { "sheet": at.sheet, "row": at.row, "col": at.col },
+        }))
+    }
+
     /// What a rule spec looks like in the Manage Rules list (`host-cf-describe`), or why it is refused.
     /// Arg `{"sheet": n, "rule": {...}, "id"?: "uid.rule"}`; a read, like [`Self::cf_rules`].
     pub fn cf_describe(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
@@ -445,6 +460,7 @@ impl XlsxState {
     /// Full host→viewer copy. Required after structure edits and on first `ensure_edit` from bytes (non-lazy).
     /// Cell typing must not use this: cloning every DumpCell on cells_100k/1m is ~150 ms/edit.
     pub fn sync_model_from_edit(&mut self) {
+        self.slicers_for = None;
         if self.grid_in_host {
             // The painter already reads the host's sheets: refresh the workbook settings and the sheet list,
             // never copy the grid (an undo or an inserted row copied every cell, and from then on every edit
@@ -509,6 +525,145 @@ impl XlsxState {
         Ok(ChromeEffect::Applied { structure: false })
     }
 
+    /// Chart Design (`chart.type=bar-stacked`, `chart.legend=top`, `chart.labels=value`, `chart.gridlines=off`,
+    /// `chart.titles={json}`, `chart.range=A1:C6`): change the selected chart, one undo step.
+    fn set_selected_chart_look(&mut self, what: &str, value: &str) -> Result<ChromeEffect, String> {
+        let id = self.selected_chart_id()?;
+        let op = if what == "range" {
+            "setChartRange"
+        } else {
+            "setChartLook"
+        };
+        let mut args = match what {
+            // Switch Row/Column (`chart.switch`) keeps the cells and turns the series the other way.
+            "range" if value.is_empty() => {
+                let now = self.edit.as_ref().and_then(|e| e.host().describe_chart(id));
+                let rows = now.is_some_and(|c| c["seriesIn"] == "rows");
+                serde_json::json!({ "seriesIn": if rows { "columns" } else { "rows" } })
+            }
+            "range" => serde_json::json!({ what: value }),
+            "type" => serde_json::json!({ "kind": value }),
+            "legend" | "labels" => serde_json::json!({ what: value }),
+            "gridlines" => serde_json::json!({ what: value == "on" }),
+            "titles" => serde_json::from_str(value)
+                .ok()
+                .filter(serde_json::Value::is_object)
+                .ok_or("chart_bad_argument: chart.titles takes a JSON object")?,
+            other => return Err(format!("chart_bad_argument: no chart setting `{other}`")),
+        };
+        args["id"] = id.into();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.apply_raw(op, args).map_err(|e| e.to_string())?;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// Table Design on the table under the active cell: `table.name=Peers`, `table.resize=A4:F20`, and the options
+    /// (`table.total-row`, ...), which turn over, or take `=on` and `=off`. `None` for any other command.
+    fn table_design(
+        &mut self,
+        id: &str,
+        target: &SelectionTarget,
+    ) -> Option<Result<ChromeEffect, String>> {
+        let (what, value) = match id.split_once('=') {
+            Some((what, value)) => (what, Some(value)),
+            None => (id, None),
+        };
+        let option = match what {
+            "table.name" => "name",
+            "table.resize" => "range",
+            "table.header-row" => "headerRow",
+            "table.total-row" => "totalsRow",
+            "table.filter-button" => "filterButton",
+            "table.banded-rows" => "bandedRows",
+            "table.banded-columns" => "bandedColumns",
+            "table.first-column" => "firstColumn",
+            "table.last-column" => "lastColumn",
+            _ => return None,
+        };
+        Some(self.set_table_option(option, value, target))
+    }
+
+    /// The Sparkline tab on the group under the active cell: `kind=line|column|winloss`, `color=accent1` or `=#RRGGBB`,
+    /// the points and the axis (which turn over, or take `=on` and `=off`), `clear` and `clear-group`.
+    fn sparkline(&mut self, what: &str, target: &SelectionTarget) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let now = edit
+            .host()
+            .sheets
+            .get(target.sheet as usize)
+            .and_then(|s| nitro_xml_xlsx::edit::sparkline_ops::state_at(s, target.row, target.col))
+            .ok_or("sparkline_not_found: Select a cell with a sparkline first.")?;
+        let (what, value) = match what.split_once('=') {
+            Some((what, value)) => (what, Some(value)),
+            None => (what, None),
+        };
+        let mut args = serde_json::json!({ "sheet": target.sheet });
+        let command = if matches!(what, "clear" | "clear-group") {
+            args["range"] = target.range.as_str().into();
+            args["group"] = (what == "clear-group").into();
+            "clearSparklines"
+        } else {
+            args["row"] = target.row.into();
+            args["col"] = target.col.into();
+            let key = if what == "same-scale" {
+                "sameScale"
+            } else {
+                what
+            };
+            args[key] = match (now[key].as_bool(), value) {
+                (Some(on), None) => (!on).into(),
+                (Some(_), Some("on")) => true.into(),
+                (Some(_), Some("off")) => false.into(),
+                (None, Some(text)) if matches!(key, "kind" | "color") => text.into(),
+                _ => return Err(format!("sparkline_invalid: `{what}` can't take that value")),
+            };
+            "setSparklines"
+        };
+        edit.apply_raw(command, args).map_err(|e| e.to_string())?;
+        self.sync_model_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    fn set_table_option(
+        &mut self,
+        option: &str,
+        value: Option<&str>,
+        target: &SelectionTarget,
+    ) -> Result<ChromeEffect, String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let now = edit
+            .host()
+            .sheets
+            .get(target.sheet as usize)
+            .and_then(|s| nitro_xml_xlsx::edit::table_design::options_at(s, target.row, target.col))
+            .ok_or("table_not_found: Select a cell in the table you want to change.")?;
+        let next = match (now[option].as_bool(), value) {
+            (Some(on), None) => (!on).into(),
+            (Some(_), Some("on")) => true.into(),
+            (Some(_), Some("off")) => false.into(),
+            (None, Some(text)) => text.into(),
+            _ => return Err(format!("bad_argument: `{option}` can't take that value")),
+        };
+        let mut args = serde_json::json!({
+            "sheet": target.sheet, "row": target.row, "col": target.col,
+        });
+        args[option] = next;
+        edit.apply_raw("setTableOptions", args)
+            .map_err(|e| e.to_string())?;
+        self.sync_model_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
     /// `chart.nudge-*` (arrow keys on a selected chart): move it one pixel, one undo step per press. A chart at the
     /// sheet's top-left edge stays put and nothing is recorded, as in Excel.
     fn nudge_selected_chart(&mut self, way: &str) -> Result<ChromeEffect, String> {
@@ -552,25 +707,17 @@ impl XlsxState {
             .filter(|id| {
                 self.edit
                     .as_ref()
-                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+                    .is_some_and(|e| e.host().chart_part(*id).is_some())
             })
             .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())
     }
 
     /// What the loader's chart menu and ribbon tab need about the selected chart.
     pub(crate) fn selected_chart_json(&self) -> Option<serde_json::Value> {
-        let host = self.edit.as_ref()?.host();
-        let chart = host
-            .charts
-            .iter()
-            .find(|c| Some(c.id) == self.selected_chart)?;
-        Some(serde_json::json!({
-            "id": chart.id,
-            "sheet": host.sheet_index_by_id(chart.sheet_id),
-            "kind": chart.kind.as_str(),
-            "range": chart.source_range().map(|r| nitro_xml_xlsx::address::format_range(&r)),
-            "title": chart.title,
-        }))
+        self.edit
+            .as_ref()?
+            .host()
+            .describe_chart(self.selected_chart?)
     }
 
     /// Delete key / `chart.delete`: remove the selected chart, one undo step.
@@ -580,7 +727,7 @@ impl XlsxState {
             .filter(|id| {
                 self.edit
                     .as_ref()
-                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+                    .is_some_and(|e| e.host().chart_part(*id).is_some())
             })
             .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())?;
         let edit = self
@@ -597,6 +744,7 @@ impl XlsxState {
     /// Copy every sheet's drawings host → viewer (charts moved, inserted or deleted), without
     /// touching cells, selection or scroll. Nothing to copy while the host's grid is painted directly.
     pub(crate) fn sync_drawings_from_edit(&mut self) {
+        self.slicers_for = None;
         if self.grid_in_host {
             return;
         }
@@ -748,6 +896,7 @@ impl XlsxState {
     /// Copy one sheet's column widths, row heights, hidden lines and default sizes host → viewer, plus every
     /// formula value (hiding rows changes what SUBTOTAL returns), without copying the grid.
     fn sync_layout_from_edit(&mut self, sheet: u32) {
+        self.slicers_for = None;
         if !self.grid_in_host {
             let Some(edit) = self.edit.as_ref() else {
                 return;
@@ -776,6 +925,13 @@ impl XlsxState {
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     pub(crate) fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
+        self.slicers_after_cells(sheet, coords);
+        // An entry that made a table grow, filled its column or renamed one changed more than the cells it names.
+        let followed = self.edit.as_mut().is_some_and(|e| e.take_followed());
+        if followed && !self.grid_in_host {
+            self.sync_model_from_edit();
+            return;
+        }
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
@@ -1109,6 +1265,22 @@ impl XlsxState {
         if let Some(kind) = id.strip_prefix("chart.type-") {
             return self.set_selected_chart_type(kind);
         }
+        if let Some((
+            what @ ("chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines"
+            | "chart.titles" | "chart.range"),
+            value,
+        )) = id
+            .split_once('=')
+            .or((id == "chart.switch").then_some(("chart.range", "")))
+        {
+            return self.set_selected_chart_look(&what["chart.".len()..], value);
+        }
+        if let Some(result) = self.table_design(id, &target) {
+            return result;
+        }
+        if let Some(what) = id.strip_prefix("sparkline.") {
+            return self.sparkline(what, &target);
+        }
         if let Some(way) = id.strip_prefix("chart.nudge-") {
             return self.nudge_selected_chart(way);
         }
@@ -1144,7 +1316,7 @@ impl XlsxState {
             self.adopt_view_overrides(target.sheet);
         }
         // Insert Chart places the chart in the window the person is looking at.
-        let view = if id.starts_with("insert.chart-") {
+        let view = if id.starts_with("insert.chart") {
             self.visible_plane_box()
         } else {
             None
@@ -1159,7 +1331,7 @@ impl XlsxState {
         let effect = dispatched.map_err(|e| {
             // Only sort and filter show the bare sentence; every other command's refusal keeps its
             // `code: message` text, which the shell parses (Insert Chart's `chart_*` codes).
-            if id.starts_with("data.") {
+            if id.starts_with("data.sort") || id.starts_with("data.filter") {
                 refusal_message(&e)
             } else {
                 e.to_string()
@@ -1217,7 +1389,7 @@ impl XlsxState {
             } else if id == nitro_xml_xlsx::editor::CALCULATE_NOW_ID {
                 // Only formula values changed: carry them to the viewer on every sheet.
                 self.sync_cells_from_edit(target.sheet, &[]);
-            } else if id.starts_with("insert.chart-") {
+            } else if id.starts_with("insert.chart") {
                 self.sync_drawings_from_edit();
                 self.selected_chart = self
                     .edit
@@ -1310,9 +1482,15 @@ impl XlsxState {
     }
 
     fn apply_raw_edit_inner(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
+        let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
+        }
+        // A comment or reply is dated now unless the caller gave a time.
+        if matches!(command.as_str(), "addComment" | "replyToComment")
+            && args.get("created").is_none()
+        {
+            args["created"] = crate::docx_review::now_iso().into();
         }
         if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -1344,7 +1522,7 @@ impl XlsxState {
         }
         if matches!(
             command.as_str(),
-            "setPageLayout" | "setPrintArea" | "setPrintTitles"
+            "setPageLayout" | "setPrintArea" | "setPrintTitles" | "protectSheet"
         ) {
             // Only the sheet's print setup and the workbook's names changed: nothing the grid paints, no cell copied.
             return Ok(ChromeEffect::Applied { structure: false });
@@ -1356,10 +1534,17 @@ impl XlsxState {
                 | "nudgeChart"
                 | "deleteChart"
                 | "setChartType"
+                | "setChartLook"
                 | "setChartRange"
                 | "setChartTitle"
+                | "insertSlicer"
+                | "setSlicer"
+                | "deleteSlicer"
         ) {
             self.sync_drawings_from_edit();
+            if command == "insertSlicer" {
+                self.select_new_slicer();
+            }
             return Ok(ChromeEffect::Applied { structure: false });
         }
         let structure = matches!(
@@ -1371,6 +1556,8 @@ impl XlsxState {
                 | "duplicateSheet"
                 | "setSheetState"
                 | "setTabColor"
+                | "createPivotTable"
+                | "showPivotDetails"
         );
         if structure
             || matches!(
@@ -1378,10 +1565,18 @@ impl XlsxState {
                 "createTable"
                     | "convertTableToRange"
                     | "applyTableFilter"
+                    | "setSlicerItems"
                     | "sortTable"
                     | "setTableStyle"
+                    | "setPivotTable"
+                    | "refreshPivotTables"
+                    | "removePivotTable"
+                    | "insertSparklines"
+                    | "setSparklines"
+                    | "clearSparklines"
                     | "insertRows"
                     | "deleteRows"
+                    | "subtotal"
                     | "insertColumns"
                     | "deleteColumns"
                     | "mergeCells"
@@ -1401,10 +1596,14 @@ impl XlsxState {
                 | "clearAutoFilter"
                 | "reapplyAutoFilter"
                 | "sortRange"
+                | "textToColumns"
         ) {
             if !self.grid_in_host {
                 self.sync_model_from_edit();
             }
+        } else if command == "setOutline" {
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.sync_layout_from_edit(sheet);
         } else if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_view_flags_from_edit(sheet);
@@ -1423,6 +1622,13 @@ impl XlsxState {
             // Only the sheet's notes changed: no cell is copied.
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_notes_from_edit(sheet);
+        } else if nitro_xml_xlsx::edit::comments::COMMANDS.contains(&command.as_str()) {
+            // A comment is named by its id, on whichever sheet it is.
+            for sheet in 0..self.sheets.len() {
+                if self.sheets[sheet].is_some() {
+                    self.sync_notes_from_edit(sheet as u32);
+                }
+            }
         } else if command == "setCellBlock" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -1740,6 +1946,7 @@ impl XlsxState {
             let edit = self.edit.as_mut().expect("edit");
             edit.begin_edit(target, Some(key.to_owned()))
                 .map_err(|e| e.to_string())?;
+            edit.complete_entry();
             return Ok(EditorKeyEffect::Handled);
         }
         Ok(EditorKeyEffect::Ignored)
@@ -1753,9 +1960,84 @@ impl XlsxState {
             self.tab_trail = None;
             return step;
         }
+        if let Some((row, col)) = (key == "Tab")
+            .then(|| {
+                self.step_to_open_cell(shift, target)
+                    .or_else(|| self.step_in_table(shift, target))
+            })
+            .flatten()
+        {
+            let _ = self.nudge_active(row, col);
+            return (row, col);
+        }
         let (row, col) = self.nav_for(key, shift, target);
         let _ = self.nudge_active(row, col);
         (row, col)
+    }
+
+    /// On a protected sheet Tab goes from input to input. Read here, on the press: nothing keeps a list of them.
+    fn step_to_open_cell(&mut self, back: bool, target: &SelectionTarget) -> Option<(i32, i32)> {
+        let (sheet, row, col) = (target.sheet, target.row, target.col);
+        let host = self.edit.as_ref()?.host();
+        let to = nitro_xml_xlsx::edit::protection::next_open_cell(host, sheet, row, col, back)?;
+        self.tab_trail = None;
+        Some((to.0 as i32 - row as i32, to.1 as i32 - col as i32))
+    }
+
+    /// Whether Tab here adds a table row that moves what is under the table (its total row, or other cells) down.
+    pub fn tab_moves_cells(&self) -> bool {
+        let target = self.selection_target();
+        self.edit.as_ref().is_some_and(|e| {
+            nitro_xml_xlsx::edit::table_design::new_row_moves_cells(
+                e.host(),
+                target.sheet,
+                target.row,
+                target.col,
+            )
+        })
+    }
+
+    /// Tab off the last column of a table goes to its next row, and off its last row adds one; Shift+Tab off the first
+    /// column goes back a row. `None` anywhere else: Tab moves one cell. Enter then goes on in the first column.
+    fn step_in_table(&mut self, shift: bool, target: &SelectionTarget) -> Option<(i32, i32)> {
+        use nitro_xml_xlsx::table::table_at;
+        let sheet = self.sheet_ref(self.active)?;
+        let table = table_at(sheet, target.row, target.col)?;
+        let (first_col, last_col) = (table.range.start.col, table.range.end.col);
+        let (top, last) = (table.range.start.row, table.last_data_row());
+        let shown = |row: &u32| {
+            sheet
+                .row_info
+                .get(row)
+                .is_none_or(|info| info.hidden != Some(true))
+        };
+        let (row, col) = if shift {
+            if target.col != first_col {
+                return None;
+            }
+            ((top..target.row).rev().find(shown)?, last_col)
+        } else {
+            if target.col != last_col || target.row > last {
+                return None;
+            }
+            match (target.row + 1..=last).find(shown) {
+                Some(row) => (row, first_col),
+                None => {
+                    let args = serde_json::json!({
+                        "sheet": target.sheet, "row": target.row, "col": target.col,
+                    });
+                    // Refused (merged cells or another table under it): Tab leaves the table.
+                    self.edit.as_mut()?.apply_raw("addTableRow", args).ok()?;
+                    self.sync_model_from_edit();
+                    (last + 1, first_col)
+                }
+            }
+        };
+        self.tab_trail = (!shift).then_some((first_col, row, first_col));
+        Some((
+            row as i32 - target.row as i32,
+            col as i32 - target.col as i32,
+        ))
     }
 
     /// Move the active cell to the next cell of a multi-cell selection (see [`next_in_ranges`]), keeping the ranges
@@ -2008,6 +2290,7 @@ pub(crate) fn apply_surface_key(
                 field.insert(key);
                 edit.cell_mut()
                     .set_buffer(field.text().to_owned(), field.anchor(), field.focus());
+                edit.complete_entry();
                 Surface::Edited
             } else {
                 Surface::Ignored
@@ -2140,7 +2423,15 @@ fn refusal_message(e: &nitro_xml::opc::edit::EditError) -> String {
 fn is_sheet_layout_command(id: &str) -> bool {
     matches!(
         id,
-        "format.hide-rows" | "format.hide-columns" | "format.unhide-rows" | "format.unhide-columns"
+        "data.group"
+            | "data.ungroup"
+            | "data.show-detail"
+            | "data.hide-detail"
+            | "data.clear-outline"
+            | "format.hide-rows"
+            | "format.hide-columns"
+            | "format.unhide-rows"
+            | "format.unhide-columns"
     ) || [
         "format.row-height:",
         "format.column-width:",

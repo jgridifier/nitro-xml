@@ -25,6 +25,7 @@ mod gradient_coincident_stops;
 mod gradient_definition;
 mod gradient_markup;
 mod gradient_stop_edit;
+pub mod live;
 pub mod manual_layout_resolve;
 mod png_first_pixel;
 mod render_space;
@@ -55,6 +56,6 @@ pub use render_space::{
 pub use svg_text_metrics::ChartSvgMeasureOptions;
 pub use undrawn_plot::{
     group_shows_data_labels, note_undrawn_axis_options, note_undrawn_data_labels,
-    note_undrawn_plot, note_unmodelled_elements, undrawn_axis_options_message,
+    note_undrawn_plot, note_undrawn_shared, note_unmodelled_elements, undrawn_axis_options_message,
     undrawn_plot_message,
 };

@@ -412,7 +412,7 @@ enum Halt {
     Deferred(u32),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct TableMeta {
     name: String,
     display: String,
@@ -1388,6 +1388,60 @@ impl CalcEngine {
         self.in_data_tables = false;
     }
 
+    /// Goal Seek: the value of `input` for which the formula at `goal` gives `target`. The workbook is left as it
+    /// was. `None` when the formula has no number to start from. Needs a built, calculated graph.
+    pub(crate) fn goal_seek(
+        &mut self,
+        sheet: u32,
+        goal: CellAddress,
+        target: f64,
+        input: CellAddress,
+    ) -> Option<super::goal_seek::Found> {
+        let inputs = [input];
+        let saved = self
+            .sheets
+            .get(sheet as usize)
+            .and_then(|grid| grid.get(input.row, input.col))
+            .map(|cell| cell.value.to_scalar());
+        let start = match &saved {
+            Some(Scalar::Number(n)) => *n,
+            _ => 0.0,
+        };
+        let tracking = std::mem::replace(&mut self.track_changes, false);
+        let tables = std::mem::replace(&mut self.in_data_tables, true);
+        let reads = self.table_reads(sheet, &[goal]);
+        let cone = self.table_cone(sheet, &inputs, reads.as_ref());
+        let mut fast = cone.is_some();
+        let mut recalc = |engine: &mut Self| {
+            if fast {
+                fast = engine.recalc_cone(cone.as_deref().unwrap_or(&[]));
+            }
+            if !fast {
+                engine.recalc_inputs(sheet, &inputs);
+            }
+        };
+        let found = super::goal_seek::seek(start, target, |x| {
+            self.set_cell(sheet, input.row, input.col, Scalar::Number(x));
+            recalc(self);
+            match self.cell_scalar(sheet, goal.row, goal.col) {
+                Scalar::Number(n) => Some(n),
+                _ => None,
+            }
+        });
+        match saved {
+            Some(value) => self.set_cell(sheet, input.row, input.col, value),
+            None => {
+                if let Some(grid) = self.sheets.get_mut(sheet as usize) {
+                    grid.remove_at(input.row, input.col);
+                }
+            }
+        }
+        recalc(self);
+        self.in_data_tables = tables;
+        self.track_changes = tracking;
+        found
+    }
+
     /// The formulas a data table's formula cells read, directly or through other formulas. `None` when that
     /// can't be known from the graph alone (a volatile or dynamic reference, an unknown function, a formula not
     /// parsed yet) or is too large to be worth knowing: the table is then always recalculated in full.
@@ -1547,6 +1601,63 @@ impl CalcEngine {
         }
         self.replace_book(seed);
         self.carried = carried;
+    }
+
+    /// Take the sheets' tables as they are now, and drop from the graph every formula that can read them otherwise than
+    /// before. Returns those formulas' cells, for [`Self::recalculate_from`] to read again. A formula whose every table
+    /// reference is to its own row (`Sales[[#This Row],[Price]]`) keeps its place when the tables only grew.
+    pub(crate) fn set_tables(&mut self, tables: Vec<Vec<CalcTableSeed>>) -> Vec<CellPos> {
+        let mut changed = false;
+        let mut only_grew = true;
+        let mut names: Vec<String> = Vec::new();
+        for (grid, seeds) in self.sheets.iter_mut().zip(tables) {
+            let next: Vec<TableMeta> = seeds.into_iter().map(TableMeta::from).collect();
+            if next == grid.tables {
+                continue;
+            }
+            changed = true;
+            names.extend(
+                next.iter()
+                    .chain(&grid.tables)
+                    .flat_map(|t| [t.name.clone(), t.display.clone()]),
+            );
+            only_grew &= next.len() == grid.tables.len()
+                && next.iter().zip(&grid.tables).all(|(new, old)| {
+                    new.name == old.name
+                        && new.display == old.display
+                        && new.header == old.header
+                        && new.totals == old.totals
+                        && new.range.start == old.range.start
+                        && new.range.end.row >= old.range.end.row
+                        && new.range.end.col >= old.range.end.col
+                        && new.columns.starts_with(&old.columns)
+                });
+            grid.tables = next;
+        }
+        if !changed {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (sheet, grid) in self.sheets.iter().enumerate() {
+            for (row, col, cell) in grid.iter() {
+                if cell
+                    .formula()
+                    .is_some_and(|f| names_a_table(f, only_grew, &names))
+                {
+                    out.push(CellPos {
+                        sheet: sheet as u32,
+                        row,
+                        col,
+                    });
+                }
+            }
+        }
+        for at in &out {
+            if let Some(id) = self.by_cell.get(&(at.sheet, at.row, at.col)).copied() {
+                self.remove_node(id);
+            }
+        }
+        out
     }
 
     /// Copy one edited cell into the grid before [`Self::recalculate_from`].
@@ -2529,6 +2640,11 @@ impl CalcEngine {
         }
         self.block_cache.insert(key, block.clone());
         block
+    }
+
+    /// What a cell holds now; `Null` for an empty one.
+    pub(crate) fn value_at(&self, sheet: u32, row: u32, col: u32) -> DumpCellValue {
+        scalar_to_dump(&self.cell_scalar(sheet, row, col))
     }
 
     fn cell_scalar(&self, sheet: u32, row: u32, col: u32) -> Scalar {
@@ -4356,7 +4472,7 @@ fn round15(value: f64) -> f64 {
     }
 }
 
-fn number_to_text(value: f64) -> String {
+pub(super) fn number_to_text(value: f64) -> String {
     if value == 0.0 {
         return "0".to_owned();
     }
@@ -4914,6 +5030,51 @@ fn parse_table_xml(xml: &str) -> Option<TableMeta> {
 
 /// Whether a stored formula calls `NOW()` or `TODAY()`: its cached value is the time the file was saved,
 /// so opening the workbook must calculate it again (Excel recalculates volatile formulas on open).
+/// Whether `formula` names a table: by a structured reference, or by one of `names` alone (`ROWS(Sales)`). With
+/// `own_row_apart` a formula whose structured references are all to its own row does not count.
+fn names_a_table(formula: &str, own_row_apart: bool, names: &[String]) -> bool {
+    let text = formula.as_bytes();
+    let (mut depth, mut refs, mut own) = (0_i32, 0_u32, 0_u32);
+    let mut quoted = false;
+    let mut i = 0;
+    while i < text.len() {
+        match text[i] {
+            b'"' if depth == 0 => quoted = !quoted,
+            _ if quoted => {}
+            b'\'' if depth > 0 => i += 1,
+            b'[' => {
+                if depth == 0 {
+                    refs += 1;
+                    let rest = &text[i + 1..];
+                    let row = b"[#this row]";
+                    if rest.first() == Some(&b'@')
+                        || rest.len() >= row.len() && rest[..row.len()].eq_ignore_ascii_case(row)
+                    {
+                        own += 1;
+                    }
+                }
+                depth += 1;
+            }
+            b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    if refs > 0 {
+        return !own_row_apart || own < refs;
+    }
+    let part = |b: Option<&u8>| b.is_some_and(|b| is_name_byte(*b) || *b >= 0x80);
+    names.iter().any(|name| {
+        let name = name.as_bytes();
+        !name.is_empty()
+            && text.windows(name.len()).enumerate().any(|(at, word)| {
+                word.eq_ignore_ascii_case(name)
+                    && !part(at.checked_sub(1).and_then(|i| text.get(i)))
+                    && !part(text.get(at + name.len()))
+            })
+    })
+}
+
 pub(crate) fn formula_reads_clock(formula: &str) -> bool {
     let bytes = formula.as_bytes();
     let mut from = 0;

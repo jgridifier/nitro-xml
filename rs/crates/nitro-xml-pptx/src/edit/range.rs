@@ -226,6 +226,8 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
         // `dirty` and `err` stay).
         seg.bold = false;
         seg.italic = false;
+        seg.not_bold = false;
+        seg.not_italic = false;
         seg.underline = false;
         seg.strike = false;
         seg.double_strike = false;
@@ -250,9 +252,11 @@ pub(super) fn apply_patch(seg: &mut TextSegmentSnap, patch: &TextStylePatch<'_>)
     }
     if let Some(v) = patch.bold {
         seg.bold = v;
+        seg.not_bold = !v;
     }
     if let Some(v) = patch.italic {
         seg.italic = v;
+        seg.not_italic = !v;
     }
     if let Some(v) = patch.underline {
         seg.underline = v;
@@ -373,6 +377,8 @@ pub fn style_at(el: &EditableElement, offset: usize) -> TextSegmentSnap {
     TextSegmentSnap {
         bold: own.is_some_and(|s| s.bold),
         italic: own.is_some_and(|s| s.italic),
+        not_bold: own.is_some_and(|s| s.not_bold),
+        not_italic: own.is_some_and(|s| s.not_italic),
         underline: own.and_then(|s| s.underline).unwrap_or(false),
         strike: own.and_then(|s| s.strike).unwrap_or(false),
         double_strike: own.and_then(|s| s.double_strike).unwrap_or(false),
@@ -443,6 +449,30 @@ pub fn inherited_text(el: &EditableElement) -> Vec<Option<&LevelText>> {
         }
     }
     out
+}
+
+/// The shape with bold and italic on every run that shows them, its own or its list level's (a title bold in the
+/// master). The toggles and their buttons go by what the text shows; the shape itself when its styles add neither.
+pub fn with_shown_marks(el: &EditableElement) -> std::borrow::Cow<'_, EditableElement> {
+    use std::borrow::Cow;
+    if !el.level_text.iter().any(|l| l.bold || l.italic) {
+        return Cow::Borrowed(el);
+    }
+    let levels: Vec<(bool, bool)> = inherited_text(el)
+        .into_iter()
+        .map(|l| l.map_or((false, false), |l| (l.bold, l.italic)))
+        .collect();
+    let mut out = el.clone();
+    for (seg, (bold, italic)) in out.text_segments.iter_mut().zip(levels) {
+        seg.bold |= bold && !seg.not_bold;
+        seg.italic |= italic && !seg.not_italic;
+    }
+    if let Some(level) = el.level_text.first() {
+        let style = out.text_style.get_or_insert_with(Default::default);
+        style.bold |= level.bold && !style.not_bold;
+        style.italic |= level.italic && !style.not_italic;
+    }
+    Cow::Owned(out)
 }
 
 /// What the text at `offset` inherits from its paragraph's list level.

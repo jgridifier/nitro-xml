@@ -101,8 +101,7 @@
       "cmd": "chart.type",
       "args": {
         "kind": "column"
-      },
-      "gap": "Change Chart Type works only on charts inserted in this session"
+      }
     },
     {
       "name": "churn pie: commentary font colour",

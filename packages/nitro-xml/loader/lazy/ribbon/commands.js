@@ -627,19 +627,55 @@ export const QAT = [
   it("edit.redo", "redo", "Redo", "Redo (Ctrl+Y)"),
 ];
 
-/** Insert Chart gallery: clustered column and bar, line, pie over the selected range (#606). */
+/** Every chart type the engine writes, by Office's names: the Insert Chart and Change Chart Type menus of both apps. */
 export const CHART_TYPES = [
-  it("insert.chart-column", "chart", "Column", "Clustered column chart of the selected range"),
-  it("insert.chart-bar", "chart", "Bar", "Clustered bar chart of the selected range"),
-  it("insert.chart-line", "chart", "Line", "Line chart of the selected range"),
-  it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
+  ["column", "Column"],
+  ["column-stacked", "Stacked Column"],
+  ["column-percent", "100% Stacked Column"],
+  ["bar", "Bar"],
+  ["bar-stacked", "Stacked Bar"],
+  ["bar-percent", "100% Stacked Bar"],
+  ["line", "Line"],
+  ["line-markers", "Line with Markers"],
+  ["line-stacked", "Stacked Line"],
+  ["area", "Area"],
+  ["area-stacked", "Stacked Area"],
+  ["area-percent", "100% Stacked Area"],
+  ["pie", "Pie"],
+  ["doughnut", "Doughnut"],
+  ["scatter", "Scatter"],
+  ["scatter-lines", "Scatter with Lines"],
+  ["combo", "Column and Line"],
+  ["combo-secondary", "Column and Line on Secondary Axis"],
 ];
+/** Excel's Insert Chart gallery (#606). The four first types keep the ids they had before there were more. */
+const XLSX_CHART_TYPES = CHART_TYPES.map(([k, l]) =>
+  it(["column", "bar", "line", "pie"].includes(k) ? `insert.chart-${k}` : `insert.chart=${k}`, "chart", l, `${l} chart of the selected range`),
+);
+/** A Chart Design entry, ticked while the selected chart has that value; `need` greys it where it can't apply. */
+const look = (key, value, i, l, t, need) => it(`chart.${key === "kind" ? "type" : key}=${value === true ? "on" : value === false ? "off" : value}`, i, l, t, { ct: [key, value], ...(need ? { need } : {}) });
+// Functions, not constants: each app gets its own objects, since tabsFor writes every control's key on them.
+const chartTypeMenu = () => menu("chart", "Change Chart Type", CHART_TYPES.map(([k, l]) => look("kind", k, "chart", l, `Change to: ${l}`)), "Change Chart Type");
+const chartLayout = () => ({
+  g: "Chart Layouts",
+  big: [
+    { i: "text", l: "Chart Titles", t: "Chart Titles: the chart's title and its axis titles", dlg: "charttitles" },
+    menu("chartLegend", "Legend", [["none", "None"], ["right", "Right"], ["top", "Top"], ["left", "Left"], ["bottom", "Bottom"]].map(([k, l]) => look("legend", k, "chartLegend", l, k === "none" ? "Legend: none" : `Legend: ${l.toLowerCase()} of the chart`)), "Legend: where it goes, or none"),
+    menu(
+      "chartLabels",
+      "Data Labels",
+      [look("labels", "none", "chartLabels", "None", "No data labels"), look("labels", "value", "chartLabels", "Values", "Show each value"), look("labels", "percent", "chartLabels", "Percentages", "Show each slice's share", "round")],
+      "Data Labels: show the values on the chart",
+    ),
+    menu("chartGridlines", "Gridlines", [look("gridlines", true, "chartGridlines", "Show Gridlines", "Show the value axis' gridlines", "axes"), look("gridlines", false, "chartGridlines", "Hide Gridlines", "Hide the value axis' gridlines", "axes")], "Gridlines: show or hide them"),
+  ],
+});
 
 /** Office theme accents for the gallery swatches: black (Excel's "no accent" column), then accent 1 to 6. */
 const TABLE_ACCENTS = ["#262626", "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
 const tint = (hex, t) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + 255 * t).toString(16).padStart(2, "0")).join("");
 /** Home > Format as Table: the 60 built-in styles (Light 1-21, Medium 1-28, Dark 1-11) as swatch entries; the engine paints the real look. */
-export const TABLE_STYLES = [
+const tableStyles = () => [
   ...[["Light", 21], ["Medium", 28], ["Dark", 11]].flatMap(([family, count]) =>
     Array.from({ length: count }, (_, n) => {
       const c = TABLE_ACCENTS[n % 7];
@@ -652,8 +688,24 @@ export const TABLE_STYLES = [
 ];
 
 const XLSX_INSERT = [
-  { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
-  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
+  {
+    g: "Tables",
+    big: [
+      it("insert.pivot-table", "pivot", "PivotTable", "PivotTable: summarize a long list by dragging its columns around"),
+      it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table"),
+    ],
+  },
+  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: XLSX_CHART_TYPES }] },
+  {
+    g: "Sparklines",
+    big: [
+      it("insert.sparkline-line", "sparkLine", "Line", "Line sparklines: a small line chart in each cell"),
+      it("insert.sparkline-column", "sparkColumn", "Column", "Column sparklines: a small column chart in each cell"),
+      it("insert.sparkline-winloss", "sparkWinLoss", "Win/Loss", "Win/Loss sparklines: up for a gain, down for a loss"),
+    ],
+  },
+  { g: "Filters", big: [it("insert.slicer", "slicer", "Slicer", "Slicer: buttons that filter a table or a PivotTable")] },
+  { g: "Links", big: [it("insert.link", "link", "Link", "Link (Ctrl+K): the cell opens a web page, an email or a place in this workbook")] },
 ];
 
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
@@ -846,10 +898,8 @@ const HIDE_MENU = [
   it("format.unhide-columns", "hidden", "Unhide Columns", "Unhide Columns (Ctrl+Shift+0)"),
   it("sheet.unhide", "hidden", "Unhide Sheet...", "Unhide a hidden sheet"),
 ];
-/**
- * Home > Cells > Format. Protect Sheet and Lock Cell are not here: the engine has no sheet protection (the Protection tab of
- * Format Cells only records the cell flags), so a button would do nothing.
- */
+const PROTECT_TIP = "Protect Sheet: keep people from changing the locked cells";
+/** Home > Cells > Format. Lock Cell is checked while the active cell is locked, which only a protected sheet acts on. */
 const FORMAT_MENU = [
   it("format.row-height", "spacing", "Row Height...", "Row Height: set the height of the selected rows"),
   it("format.autofit-rows", "fitPage", "AutoFit Row Height", "AutoFit Row Height: fit the selected rows to their content"),
@@ -860,8 +910,26 @@ const FORMAT_MENU = [
   it("sheet.rename", "text", "Rename Sheet", "Rename the active sheet"),
   it("sheet.move-copy", "duplicate", "Move or Copy Sheet...", "Move or copy the active sheet"),
   it("sheet.tab-color", "color", "Tab Color", "Tab Color: colour the active sheet's tab"),
+  it("review.protect-sheet", "protect", "Protect Sheet...", PROTECT_TIP, { prot: 1 }),
+  it("format.lock-cell", "protect", "Lock Cell", "Lock Cell: whether the selected cells can be changed while the sheet is protected"),
   it("format.cells", "numFmtNumber", "Format Cells...", "Format Cells (Ctrl+1)"),
 ];
+
+/** Home > Alignment > Orientation: Excel's five angles (a second pick of the same one turns the text level) and the dialog. */
+const ORIENTATION = {
+  i: "orientation",
+  l: "",
+  t: "Orientation: turn the text to an angle or stack its letters",
+  tid: "home.orientation",
+  m: [
+    it("home.orientation=counterclockwise", "orientation", "Angle Counterclockwise"),
+    it("home.orientation=clockwise", "orientation", "Angle Clockwise"),
+    it("home.orientation=vertical", "orientation", "Vertical Text"),
+    it("home.orientation=up", "orientation", "Rotate Text Up"),
+    it("home.orientation=down", "orientation", "Rotate Text Down"),
+    it("home.alignment-settings", "cellText", "Format Cell Alignment...", "Format Cells, Alignment tab"),
+  ],
+};
 
 const XLSX_HOME = [
   XLSX_CLIP,
@@ -888,8 +956,8 @@ const XLSX_HOME = [
   {
     g: "Alignment",
     rows: [
-      [it("home.align-top", "top", "Top align"), it("home.align-middle", "middle", "Middle align"), it("home.align-bottom", "bottom", "Bottom align"), it("home.wrap-text", "wrap", "Wrap text")],
-      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), ...MERGE],
+      [it("home.align-top", "top", "Top align"), it("home.align-middle", "middle", "Middle align"), it("home.align-bottom", "bottom", "Bottom align"), ORIENTATION, it("home.wrap-text", "wrap", "Wrap text")],
+      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), it("home.indent-decrease", "outdent", "Decrease Indent"), it("home.indent-increase", "indent", "Increase Indent"), ...MERGE],
     ],
   },
   {
@@ -903,7 +971,7 @@ const XLSX_HOME = [
     g: "Styles",
     big: [
       { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_MENU, cfm: 1 },
-      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: TABLE_STYLES },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", tbl: 1, m: tableStyles() },
     ],
   },
   {
@@ -972,8 +1040,10 @@ const XLSX_FORMULAS = [
   {
     g: "Formula Auditing",
     big: [
-      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents (Ctrl+[): select the cells the active cell's formula reads"),
-      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents (Ctrl+]): select the cells whose formulas read the active cell"),
+      it("formulas.trace-precedents", "tracePrecedents", "Trace Precedents", "Trace Precedents: draw arrows from the cells the active cell's formula reads. Press again to go a level further"),
+      it("formulas.trace-dependents", "traceDependents", "Trace Dependents", "Trace Dependents: draw arrows to the cells whose formulas read the active cell. Press again to go a level further"),
+      it("formulas.remove-arrows", "removeArrows", "Remove Arrows", "Remove Arrows: take away the arrows Trace Precedents and Trace Dependents drew"),
+      it("formulas.evaluate", "evaluateFormula", "Evaluate Formula", "Evaluate Formula: work out the active cell's formula one part at a time"),
       it("formulas.show-formulas", "showFormulas", "Show Formulas", "Show Formulas (Ctrl+`): show the formulas in the cells instead of their values", { p: 1, vw: "vf" }),
     ],
   },
@@ -1044,6 +1114,7 @@ const XLSX_PAGE_LAYOUT = [
 ];
 
 const XLSX_DATA = [
+  { g: "Refresh", big: [it("data.refresh-all", "refresh", "Refresh All", "Refresh All: work every PivotTable out again from its data as it is now")] },
   {
     g: "Sort & Filter",
     big: [
@@ -1059,12 +1130,63 @@ const XLSX_DATA = [
   },
   {
     g: "Data Tools",
-    big: [it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed")],
+    big: [
+      it("data.text-to-columns", "textToColumns", "Text to Columns", "Text to Columns: split one column of text into several"),
+      it("data.flash-fill", "flashFill", "Flash Fill", "Flash Fill (Ctrl+E): fill the column from one or two examples you typed beside your data"),
+      it("data.remove-duplicates", "removeDuplicates", "Remove Duplicates", "Remove Duplicates: delete rows that repeat an earlier row"),
+      it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed"),
+    ],
+  },
+  {
+    g: "Forecast",
+    big: [
+      { ...menu("whatIf", "What-If Analysis", [
+        it("data.goal-seek", "whatIf", "Goal Seek...", "Goal Seek: find the input that gives a formula the result you want"),
+        it("data.data-table", "table", "Data Table...", "Data Table: a formula's results for a range of inputs"),
+      ], "What-If Analysis: Goal Seek and Data Table"), tid: "what-if" },
+    ],
+  },
+  {
+    g: "Outline",
+    big: [
+      it("data.group", "groupLines", "Group", "Group rows or columns so they can be hidden together (Alt+Shift+Right)"),
+      {
+        ...menu("ungroupLines", "Ungroup", [
+          it("data.ungroup", "ungroupLines", "Ungroup...", "Ungroup rows or columns (Alt+Shift+Left)"),
+          it("data.clear-outline", "ungroupLines", "Clear Outline", "Clear Outline: remove every group on this sheet"),
+        ], "Ungroup rows or columns"),
+        tid: "ungroup-menu",
+      },
+      it("data.subtotal", "subtotal", "Subtotal", "Subtotal: add a total row under each group of equal values, and group the rows"),
+    ],
+    rows: [
+      [it("data.show-detail", "showDetail", "Show Detail", "Show Detail: open the group at the active cell", { lbl: 1 })],
+      [it("data.hide-detail", "hideDetail", "Hide Detail", "Hide Detail: close the group at the active cell", { lbl: 1 })],
+    ],
   },
 ];
 
-/** Review > Notes: Excel's legacy comments. New and Edit open the inline editor in `xlsx-notes.js`; the others are engine commands. */
+/** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
+const COMMENT_NAV = [
+  { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
+  { i: "nextComment", l: "Next", t: "Go to the next comment", cs: 1 },
+  { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
+];
+
+/**
+ * Review > Comments and Notes. New Comment opens a draft for the active cell in the comments pane, or answers the comment
+ * it has (lazy/xlsx-comments.js). Notes are Excel's legacy comments: New and Edit open the inline editor in
+ * `xlsx-notes.js`; the others are engine commands.
+ */
 const XLSX_REVIEW = [
+  {
+    g: "Comments",
+    big: [
+      { i: "commentNew", l: "New Comment", t: "New Comment (Ctrl+Shift+F2): on the active cell", cm: "new" },
+      { i: "commentDel", l: "Delete", t: "Delete the comment of the active cell and its replies", cm: "delete" },
+      ...COMMENT_NAV,
+    ],
+  },
   {
     g: "Notes",
     big: [
@@ -1074,6 +1196,10 @@ const XLSX_REVIEW = [
       it("review.toggle-note", "noteShow", "Show/Hide Note"),
       it("review.show-all-notes", "noteShowAll", "Show All Notes"),
     ],
+  },
+  {
+    g: "Protect",
+    big: [it("review.protect-sheet", "protect", "Protect Sheet", PROTECT_TIP, { prot: 1 })],
   },
 ];
 
@@ -1478,7 +1604,6 @@ const COLOR_MENU = [
   ["blackwhite", "Black and White: 50%"],
 ].map(([v, l]) => it(`picture.color=${v}`, "picColor", l, `Recolor: ${l}`));
 const PICTURE_TRANSPARENCY = [0, 15, 30, 50, 65, 80, 95].map((p) => it(`picture.transparency=${p}`, "picTransp", `${p}%`, `Picture transparency: ${p}%`));
-// Three labelled rows, not big buttons, so the shared Shape Format tab keeps its width.
 const ADJUST_GROUP = {
   g: "Adjust",
   rows: [
@@ -1491,36 +1616,212 @@ const PICTURE_GROUP = {
   g: "Picture",
   big: [
     it("picture.change", "picture", "Change Picture", "Change Picture: replace it with another image file, keeping its place and size"),
-    { ...menu("crop", "Crop", CROP_MENU, "Crop the picture to an aspect ratio"), tid: "format-crop" },
+    it("picture.crop", "crop", "Crop", "Crop: drag the edges of the picture, or the picture behind them"),
+    { ...splitBig("crop", "Crop", CROP_MENU), tid: "format-crop" },
     it("picture.reset", "undo", "Reset Picture", "Reset Picture: remove the crop and the color and brightness changes"),
-    { ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" },
   ],
 };
 /**
  * PowerPoint's Shape Format tab, for what the engine does: Arrange (z-order, Group, Align, Rotate) and Size (Height,
- * Width, Lock Aspect Ratio, Rotation). It shows while shapes, pictures, lines or groups are selected (a table has
- * Table Layout). Typed sizes act on every selected shape as one undo step.
+ * Width, Lock Aspect Ratio, Rotation). It shows while shapes, lines, charts or groups are selected (a table has
+ * Table Layout, a picture Picture Format). Typed sizes act on every selected shape as one undo step.
  */
-/** Insert > Chart and Chart Design > Change Chart Type (#1434): the chart types the engine writes. */
-const SLIDE_CHART_TYPES = [
-  ["column", "Column"],
-  ["bar", "Bar"],
-  ["line", "Line"],
-  ["pie", "Pie"],
-  ["doughnut", "Doughnut"],
-  ["area", "Area"],
-];
 /** Insert > Illustrations > Chart: each type goes in with PowerPoint's sample data, ready for Edit Data. */
 const chartMenu = menu(
   "chart",
   "Chart",
-  SLIDE_CHART_TYPES.map(([k, l]) => it("insert.chart=" + k, "chart", l, `${l} chart`)),
+  CHART_TYPES.map(([k, l]) => it("insert.chart=" + k, "chart", l, `${l} chart`)),
   "Chart: insert a chart with sample data, then change it with Edit Data",
 );
-/** PowerPoint's Chart Design tab (contextual), for a chart made with Insert > Chart. */
+/** PowerPoint's Chart Design tab (contextual), for any chart on the slide. */
 const PPTX_CHART_DESIGN = [
-  { g: "Type", big: [menu("chart", "Change Chart Type", SLIDE_CHART_TYPES.map(([k, l]) => it("chart.type=" + k, "chart", l, `Change to a ${l.toLowerCase()} chart`)), "Change Chart Type")] },
-  { g: "Data", big: [{ ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" }] },
+  chartLayout(),
+  {
+    g: "Data",
+    big: [
+      it("chart.switch", "wrap", "Switch Row/Column", "Switch Row/Column: turn the chart's series into its categories"),
+      { ...it("chart.edit-data", "table", "Edit Data", "Edit Data: the chart's categories, series and values"), dlg: "chartdata" },
+    ],
+  },
+  { g: "Type", big: [chartTypeMenu()] },
+];
+/**
+ * Excel's Table Design tab: the table's name and size, what it can become, its options (`xt` names each in the state the
+ * grid carries for the table under the active cell) and the styles gallery.
+ */
+const xlsxTableDesign = () => [
+  {
+    g: "Properties",
+    rows: [
+      [it("table.name", "table", "Table Name", "Table Name: what formulas call this table", { sz: "tname", txt: 1 })],
+      [{ i: "sizeWidth", l: "Resize Table", t: "Resize Table: add or remove rows and columns", tid: "table.resize", dlg: "tablesize", lbl: 1 }],
+    ],
+  },
+  {
+    g: "Tools",
+    big: [
+      it("data.remove-duplicates", "removeDuplicates", "Remove Duplicates", "Remove Duplicates: delete rows that repeat an earlier row", { tid: "table.remove-duplicates" }),
+      it("table.convert-to-range", "table", "Convert to Range", "Convert to Range: plain cells that keep their look", { tid: "table.to-range" }),
+      it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this table", { tid: "table.insert-slicer" }),
+    ],
+  },
+  {
+    g: "Table Style Options",
+    rows: [
+      [
+        it("table.header-row", "accept", "Header Row", "Header Row: show the column names over the table", { cb: 1, xt: "headerRow" }),
+        it("table.total-row", "accept", "Total Row", "Total Row: add up the table in a row under it", { cb: 1, xt: "totalsRow" }),
+        it("table.banded-rows", "accept", "Banded Rows", "Shade even and odd rows differently", { cb: 1, xt: "bandedRows" }),
+      ],
+      [
+        it("table.first-column", "accept", "First Column", "Format the first column of the table specially", { cb: 1, xt: "firstColumn" }),
+        it("table.last-column", "accept", "Last Column", "Format the last column of the table specially", { cb: 1, xt: "lastColumn" }),
+        it("table.banded-columns", "accept", "Banded Columns", "Shade even and odd columns differently", { cb: 1, xt: "bandedColumns" }),
+      ],
+      [it("table.filter-button", "accept", "Filter Button", "Show filter buttons in the header row", { cb: 1, xt: "filterButton" })],
+    ],
+  },
+  { g: "Table Styles", big: [{ i: "table", l: "Table Styles", t: "Table Styles: pick a look for this table", tid: "table.styles", tbl: 1, m: tableStyles().slice(0, -1) }] },
+];
+/** Excel's Sparkline tab: shown while the active cell has one; it changes the whole group. */
+const spk = (id, l, t, st) => it(`sparkline.${id}`, "accept", l, t, { cb: 1, st });
+const XLSX_SPARKLINE = [
+  { g: "Sparkline", big: [it("sparkline.edit-data", "table", "Edit Data", "Edit Data: the cells these sparklines read, and where they go")] },
+  {
+    g: "Type",
+    big: [
+      it("sparkline.kind=line", "sparkLine", "Line", "Show these sparklines as lines", { p: 1, kd: "line" }),
+      it("sparkline.kind=column", "sparkColumn", "Column", "Show these sparklines as columns", { p: 1, kd: "column" }),
+      it("sparkline.kind=winloss", "sparkWinLoss", "Win/Loss", "Show these sparklines as wins and losses", { p: 1, kd: "winloss" }),
+    ],
+  },
+  {
+    g: "Show",
+    rows: [
+      [spk("high", "High Point", "Mark the highest value", "high"), spk("low", "Low Point", "Mark the lowest value", "low"), spk("negative", "Negative Points", "Mark the values below zero", "negative")],
+      [spk("first", "First Point", "Mark the first value", "first"), spk("last", "Last Point", "Mark the last value", "last"), spk("markers", "Markers", "Mark every value of a line", "markers")],
+    ],
+  },
+  {
+    g: "Style",
+    big: [
+      menu(
+        "color",
+        "Sparkline Color",
+        [["dark1", "Text", "#000000"], ["accent1", "Accent 1", "#4472C4"], ["accent2", "Accent 2", "#ED7D31"], ["accent3", "Accent 3", "#A5A5A5"], ["accent4", "Accent 4", "#FFC000"], ["accent5", "Accent 5", "#5B9BD5"], ["accent6", "Accent 6", "#70AD47"]].map(([k, l, c]) =>
+          it(`sparkline.color=${k}`, "color", l, `Sparkline Color: ${l}`, { ss: [c, c, "#FFFFFF"] }),
+        ),
+        "Sparkline Color: a colour of the workbook's theme",
+      ),
+    ],
+  },
+  { g: "Axis", rows: [[spk("axis", "Show Axis", "A line at zero, where the values cross it", "axis")], [spk("same-scale", "Same Scale for All", "One scale for the whole group, so that the cells compare", "sameScale")]] },
+  {
+    g: "Group",
+    big: [
+      menu("clear", "Clear", [it("sparkline.clear", "clear", "Clear Selected Sparklines"), it("sparkline.clear-group", "clear", "Clear Sparkline Group")], "Clear: take the sparklines out of the cells"),
+    ],
+  },
+];
+/** Excel's Slicer tab: shown while a slicer is selected. `slc` reads what is picked off the grid's slicer state. */
+const slicerStyles = () =>
+  [["Light", 0], ["Dark", 1]].flatMap(([family, dark]) =>
+    TABLE_ACCENTS.slice(1).map((c, n) => it(`slicer.style=SlicerStyle${family}${n + 1}`, "slicer", `${family} ${n + 1}`, `Slicer Style ${family} ${n + 1}`, { ss: dark ? [c, c, "#FFFFFF"] : [tint(c, 0.6), c, "#262626"], slc: ["style", `SlicerStyle${family}${n + 1}`] })),
+  );
+const XLSX_SLICER = [
+  { g: "Slicer", big: [it("slicer.settings", "slicerSettings", "Slicer Settings", "Slicer Settings: caption, order and buttons with no rows left"), it("slicer.clear", "clear", "Clear Filter", "Clear Filter: press every button of this slicer (Alt+C)")] },
+  { g: "Slicer Styles", big: [{ i: "slicer", l: "Slicer Styles", t: "Slicer Styles: pick a look for this slicer", tid: "slicer.styles", tbl: 1, m: slicerStyles() }] },
+  {
+    g: "Buttons",
+    big: [
+      menu("columns", "Columns", [1, 2, 3, 4, 5, 6].map((n) => it(`slicer.columns=${n}`, "columns", String(n), `Buttons in ${n} ${n === 1 ? "column" : "columns"}`, { slc: ["columns", n] })), "Columns: how many buttons side by side"),
+      menu("sortAsc", "Sort", [it("slicer.sort=ascending", "sortAsc", "Sort A to Z", "Buttons from A to Z", { slc: ["descending", false] }), it("slicer.sort=descending", "sortDesc", "Sort Z to A", "Buttons from Z to A", { slc: ["descending", true] })], "Sort the buttons"),
+    ],
+    rows: [[it("slicer.header", "accept", "Header", "Show the caption and its two buttons", { cb: 1, slc: ["showCaption", true] })]],
+  },
+  { g: "Arrange", big: [it("slicer.delete", "tableDel", "Delete", "Delete this slicer (Delete); the filter stays")] },
+];
+/** Excel's two PivotTable tabs: shown while the active cell is in one. `pv` reads a check off the grid's PivotTable state. */
+const XLSX_PIVOT_ANALYZE = [
+  {
+    g: "Active Field",
+    big: [
+      it("pivot.expand", "pivotExpand", "Expand Field", "Expand Field: show the items under every item of this field"),
+      it("pivot.collapse", "pivotCollapse", "Collapse Field", "Collapse Field: hide the items under every item of this field"),
+    ],
+  },
+  {
+    g: "Group",
+    big: [
+      it("pivot.group", "group", "Group Field", "Group Field (Alt+Shift+Right): show a column of dates by days, months, quarters or years"),
+      it("pivot.ungroup", "ungroup", "Ungroup", "Ungroup (Alt+Shift+Left): show every date of the column again"),
+    ],
+  },
+  { g: "Filter", big: [it("insert.slicer", "slicer", "Insert Slicer", "Insert Slicer: buttons that filter this PivotTable by a field", { tid: "pivot.insert-slicer" })] },
+  {
+    g: "Data",
+    big: [
+      it("pivot.refresh", "refresh", "Refresh", "Refresh: work this PivotTable out again from its data as it is now"),
+      it("pivot.change-source", "pivotSource", "Change Data Source", "Change Data Source: pick other cells or another table for this PivotTable"),
+    ],
+  },
+  {
+    g: "Actions",
+    big: [
+      it("pivot.clear", "clear", "Clear", "Clear: take every field out of this PivotTable"),
+      it("pivot.remove", "tableDel", "Delete", "Delete this PivotTable and its cells; the data it reads stays"),
+    ],
+  },
+  { g: "Show", big: [it("pivot.field-list", "pivotFields", "Field List", "Field List: show or hide the PivotTable Fields pane", { p: 1, pvf: 1 })] },
+];
+const pvc = (id, l, t, pv) => it(`pivot.${id}`, "accept", l, t, { cb: 1, pv });
+const pivotStyles = () => [
+  ...["Light", "Medium", "Dark"].flatMap((family) =>
+    Array.from({ length: 28 }, (_, n) => ({ c: `pivot.style=PivotStyle${family}${n + 1}`, i: "table", tid: `pivot.style-${family.toLowerCase()}-${n + 1}`, l: `${family} ${n + 1}`, t: `PivotTable Style: ${family} ${n + 1}` })),
+  ),
+  it("pivot.style=none", "clear", "Clear", "Clear: take the style off this PivotTable"),
+];
+const xlsxPivotDesign = () => [
+  {
+    g: "Layout",
+    big: [
+      { ...menu("pivotSubtotals", "Subtotals", [
+        it("pivot.subtotals=off", "pivotSubtotals", "Do Not Show Subtotals"),
+        it("pivot.subtotals=on", "pivotSubtotals", "Show Subtotals"),
+      ], "Subtotals: a total for each item of the outer fields"), tid: "pivot.subtotals" },
+      { ...menu("sum", "Grand Totals", [
+        it("pivot.grand-totals=off", "sum", "Off for Rows and Columns"),
+        it("pivot.grand-totals=both", "sum", "On for Rows and Columns"),
+        it("pivot.grand-totals=rows", "sum", "On for Rows Only"),
+        it("pivot.grand-totals=columns", "sum", "On for Columns Only"),
+      ], "Grand Totals: the totals at the end of the rows and the columns"), tid: "pivot.grand-totals" },
+      { ...menu("pivot", "Report Layout", [
+        it("pivot.layout=compact", "pivot", "Show in Compact Form", "Compact form: all row fields in one column"),
+        it("pivot.layout=outline", "pivot", "Show in Outline Form", "Outline form: a column for each row field"),
+        it("pivot.layout=tabular", "pivot", "Show in Tabular Form", "Tabular form: a column for each row field, items beside each other"),
+      ], "Report Layout: how the row fields are laid out"), tid: "pivot.layout" },
+    ],
+  },
+  {
+    g: "PivotTable Style Options",
+    rows: [
+      [pvc("row-headers", "Row Headers", "Set off the row labels", "rowHeaders"), pvc("banded-rows", "Banded Rows", "Shade every other row", "bandedRows")],
+      [pvc("column-headers", "Column Headers", "Set off the column labels", "columnHeaders"), pvc("banded-columns", "Banded Columns", "Shade every other column", "bandedColumns")],
+    ],
+  },
+  { g: "PivotTable Styles", big: [{ i: "table", l: "PivotTable Styles", t: "PivotTable Styles: pick a look for this PivotTable", tid: "pivot.styles", tbl: 1, drawn: "pivot", m: pivotStyles() }] },
+];
+/** Excel's Chart Design tab: the same, with the chart's cells picked by Select Data. */
+const XLSX_CHART_DESIGN = [
+  chartLayout(),
+  {
+    g: "Data",
+    big: [
+      it("chart.switch", "wrap", "Switch Row/Column", "Switch Row/Column: turn the chart's series into its categories"),
+      { i: "table", l: "Select Data", t: "Select Data: the cells the chart reads", dlg: "chartrange" },
+    ],
+  },
+  { g: "Type", big: [chartTypeMenu()] },
 ];
 /**
  * Shape Format > Shape Styles (#1285): PowerPoint's Theme Styles gallery, six rows by seven theme colours. A pick sets
@@ -1627,6 +1928,51 @@ const SHAPE_STYLES_GROUP = {
     ],
   ],
 };
+/** The Arrange group of Shape Format and Picture Format (made anew for each: a tab numbers its own controls). */
+const arrangeGroup = () => ({
+  g: "Arrange",
+  big: [
+    it("home.bring-forward", "forward", "Bring Forward"),
+    it("home.send-backward", "back", "Send Backward"),
+    it("home.group", "group", "Group", "Group the selected shapes"),
+    it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
+    { ...SELECTION_PANE },
+    {
+      ...menu(
+        "alignLeft",
+        "Align",
+        [
+          "arrange.align-left",
+          "arrange.align-center",
+          "arrange.align-right",
+          "arrange.align-top",
+          "arrange.align-middle",
+          "arrange.align-bottom",
+          "arrange.distribute-horizontal",
+          "arrange.distribute-vertical",
+          "arrange.align-to-slide",
+          "arrange.align-to-selection",
+        ].map(arrangeEntry),
+        "Align the selected shapes",
+      ),
+      tid: "format-align",
+    },
+    {
+      ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map(arrangeEntry), "Rotate or flip the selected shapes"),
+      tid: "format-rotate",
+    },
+  ],
+});
+/** The Size group of Shape Format and Picture Format. */
+const sizeGroup = () => ({
+  // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
+  g: "Size",
+  rows: [
+    [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
+    [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
+  ],
+});
+const altText = () => ({ ...it("format.alt-text", "altText", "Alt Text", "Alt Text: what a screen reader says for the selected shapes"), dlg: "alt" });
 const PPTX_SHAPE_FORMAT = [
   {
     // Edit Shape > Change Shape (#1430): the shapes gallery, where a pick changes the selected shapes' preset.
@@ -1635,61 +1981,34 @@ const PPTX_SHAPE_FORMAT = [
   },
   SHAPE_STYLES_GROUP,
   WORDART_GROUP,
-  {
-    g: "Arrange",
-    big: [
-      it("home.bring-forward", "forward", "Bring Forward"),
-      it("home.send-backward", "back", "Send Backward"),
-      it("home.group", "group", "Group", "Group the selected shapes"),
-      it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
-      SELECTION_PANE,
-      {
-        ...menu(
-          "alignLeft",
-          "Align",
-          [
-            "arrange.align-left",
-            "arrange.align-center",
-            "arrange.align-right",
-            "arrange.align-top",
-            "arrange.align-middle",
-            "arrange.align-bottom",
-            "arrange.distribute-horizontal",
-            "arrange.distribute-vertical",
-            "arrange.align-to-slide",
-            "arrange.align-to-selection",
-          ].map(arrangeEntry),
-          "Align the selected shapes",
-        ),
-        tid: "format-align",
-      },
-      {
-        ...menu("rotateRight", "Rotate", ["arrange.rotate-right", "arrange.rotate-left", "arrange.flip-vertical", "arrange.flip-horizontal"].map(arrangeEntry), "Rotate or flip the selected shapes"),
-        tid: "format-rotate",
-      },
-    ],
-  },
+  arrangeGroup(),
   {
     g: "Text",
     big: [{ ...menu("wrap", "Text Box", TEXT_BOX_MENU, "Text box: AutoFit, wrap and margins"), tid: "format-text-box" }],
   },
+  { g: "Accessibility", big: [altText()] },
+  sizeGroup(),
+];
+/** PowerPoint's Picture Format tab, while a picture is selected. */
+const PPTX_PICTURE_FORMAT = [
   ADJUST_GROUP,
   PICTURE_GROUP,
   {
-    // Two rows, so this tab is no taller than Home: a taller body moves the slide when the tab comes and goes with the selection.
-    g: "Size",
+    g: "Picture Styles",
     rows: [
-      [sizeBox("format.height", "sizeHeight", "Height", "Shape Height", "height"), sizeBox("format.rotation", "rotateAngle", "Rotation", "Shape Rotation (degrees)", "rotation")],
-      [sizeBox("format.width", "sizeWidth", "Width", "Shape Width", "width"), it("format.lock-aspect", "lockAspect", "Lock Aspect Ratio", "Lock Aspect Ratio: resizing keeps the proportions", { p: 1, lbl: 1 })],
+      colorSplit("home.shape-outline", "outline", "Picture Border", "outline", { lbl: 1, tid: "picture-border" }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES]).map((b, n) => (n ? { ...b, tid: "picture-border-options" } : b)),
+      [
+        {
+          ...menu("shadow", "Picture Effects", [{ ...menu("shadow", "Shadow", SHADOW_PRESETS.map((x) => ({ ...x })), "Shadow"), tid: "picture-shadow" }], "Picture Effects: shadow"),
+          tid: "picture-effects",
+          lbl: 1,
+        },
+      ],
     ],
   },
-];
-
-/** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
-const COMMENT_NAV = [
-  { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
-  { i: "nextComment", l: "Next", t: "Go to the next comment", cs: 1 },
-  { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
+  { g: "Accessibility", big: [altText()] },
+  arrangeGroup(),
+  sizeGroup(),
 ];
 
 /**
@@ -1715,7 +2034,7 @@ const PPTX_REVIEW = [
 ];
 
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
-export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Chart Design": "chart" };
+export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
@@ -1743,7 +2062,7 @@ export function tabsFor(format, unit, edit) {
       },
     ];
   }
-  if (format === "pptx" && !edit) viewOnly.Review = [{ g: "Comments", big: [...COMMENT_NAV] }];
+  if (format !== "docx" && !edit) viewOnly.Review = [{ g: "Comments", big: [...COMMENT_NAV] }];
   const tabs =
     format === "xlsx" && edit
       ? {
@@ -1941,8 +2260,17 @@ export function tabsFor(format, unit, edit) {
   tabs.View = view(format, edit);
   // Contextual: shown only while the caret is in a table, or the table is selected (see CONTEXT_TABS).
   if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
+  if (format === "xlsx" && edit) {
+    tabs["Table Design"] = xlsxTableDesign();
+    tabs["Chart Design"] = XLSX_CHART_DESIGN;
+    tabs.Sparkline = XLSX_SPARKLINE;
+    tabs.Slicer = XLSX_SLICER;
+    tabs["PivotTable Analyze"] = XLSX_PIVOT_ANALYZE;
+    tabs["PivotTable Design"] = xlsxPivotDesign();
+  }
   if (format === "pptx" && edit) {
     tabs["Shape Format"] = PPTX_SHAPE_FORMAT;
+    tabs["Picture Format"] = PPTX_PICTURE_FORMAT;
     tabs["Table Design"] = PPTX_TABLE_DESIGN;
     tabs["Table Layout"] = PPTX_TABLE_LAYOUT;
     tabs["Chart Design"] = PPTX_CHART_DESIGN;

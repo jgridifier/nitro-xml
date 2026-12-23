@@ -60,34 +60,40 @@ export function attachTableGallery(o) {
   pop.dataset.testid = "table-gallery";
   o.root.append(pop);
   let opener = null;
-  let styles = null; // the thumbnails' data, read the first time the gallery opens
+  // The thumbnails' data by engine op, read the first time each gallery opens.
+  let styles = {};
+  // Format as Table, or the PivotTable Styles (`it.drawn`): the same grid over the engine's other set of drawings.
+  const setOf = (it) => (it.drawn === "pivot" ? { op: "host-pivot-styles", mark: "=PivotStyle", title: "PivotTable Style", label: "PivotTable Styles" } : { op: "host-table-styles", mark: "=TableStyle", title: "Table Style", label: "Format as Table" });
 
   /** The style drawings, once per document. A failed read is not kept: the next open asks again. */
-  function load() {
-    if (!styles) {
-      const read = hostRead(o.el, "host-table-styles", "");
-      styles = read;
+  function load(op) {
+    if (!styles[op]) {
+      const read = hostRead(o.el, op, "");
+      const kept = styles;
+      kept[op] = read;
       read.catch(() => {
-        if (styles === read) styles = null;
+        if (kept[op] === read) delete kept[op];
       });
     }
-    return styles;
+    return styles[op];
   }
 
   /** The sections and their tiles; the thumbnails are drawn into the empty `.tg-p` frames when the engine's drawings arrive. */
   function render(it) {
+    const set = setOf(it);
+    pop.setAttribute("aria-label", set.label);
     let h = "";
     for (const family of SECTIONS) {
-      const entries = it.m.filter((m) => m.c && m.c.includes(`=TableStyle${family}`));
+      const entries = it.m.filter((m) => m.c && m.c.includes(`${set.mark}${family}`));
       h += `<div class="lgm-h">${family}</div><div class="tgm-g" role="group" aria-label="${family}">`;
       for (const m of entries) {
-        const title = `Table Style ${m.l}`;
+        const title = `${set.title} ${m.l}`;
         h += `<button type="button" role="menuitem" class="tgi" tabindex="-1" data-c="${esc(m.c)}" data-testid="${esc(o.testId(m))}" aria-label="${esc(title)}" title="${esc(title)}"><span class="tg-p"></span></button>`;
       }
       h += "</div>";
     }
     h += '<div class="tgm-n" role="status" aria-live="polite"></div><div class="lgm-s" role="separator"></div>';
-    for (const m of it.m.filter((x) => !x.c.includes("=TableStyle"))) {
+    for (const m of it.m.filter((x) => !x.c.includes(set.mark))) {
       h += `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${esc(o.testId(m))}" data-c="${esc(m.c)}">${m.i ? o.svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
     }
     pop.innerHTML = h;
@@ -133,7 +139,7 @@ export function attachTableGallery(o) {
     pop.style.top = r.bottom - b.top + "px";
     pop.querySelector(".tgi").focus();
     // The drawings come from the engine; the tiles are usable (and named) before they arrive.
-    load()
+    load(setOf(it).op)
       .then((data) => opener === btn && paint(data))
       .catch((e) => o.fail(e));
   }
@@ -194,7 +200,7 @@ export function attachTableGallery(o) {
     /** A new document: the drawings belong to the old one's theme. */
     reset() {
       close(false);
-      styles = null;
+      styles = {};
     },
     destroy() {
       document.removeEventListener("pointerdown", onPointer);

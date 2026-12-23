@@ -13,7 +13,7 @@ const CLEAR_CAP = 10_000;
 const FORMAT_CMDS = new Set([
   "home.bold", "home.italic", "home.strikethrough", "home.underline", "home.underline-double",
   "home.grow-font", "home.shrink-font", "home.align-left", "home.align-center", "home.align-right",
-  "home.align-top", "home.align-middle", "home.align-bottom", "home.wrap-text",
+  "home.align-top", "home.align-middle", "home.align-bottom", "home.wrap-text", "home.indent-increase", "home.indent-decrease",
   "home.percent", "home.format-percent", "home.comma", "home.accounting",
   "home.format-general", "home.format-number", "home.format-currency",
   "home.format-scientific", "home.format-date", "home.format-time",
@@ -26,12 +26,13 @@ const STRUCT_CMDS = new Set([
 ]);
 
 const STYLE = `
-.nx-live .xg-root .xg-overlay>.xg-outline,.nx-live .xg-root .xg-overlay>.xg-active,.nx-live .xg-root .xg-overlay>.xg-handle{display:none!important}
-.nx-sel-outline,.nx-sel-active,.nx-sel-handle{display:none}
-.nx-live .nx-sel-outline,.nx-live .nx-sel-active,.nx-live .nx-sel-handle{display:block}
+.nx-live .xg-root .xg-overlay>.xg-shade,.nx-live .xg-root .xg-overlay>.xg-outline,.nx-live .xg-root .xg-overlay>.xg-active,.nx-live .xg-root .xg-overlay>.xg-handle{display:none!important}
+.nx-sel-shade,.nx-sel-outline,.nx-sel-active,.nx-sel-handle{display:none}
+.nx-live .nx-sel-shade,.nx-live .nx-sel-outline,.nx-live .nx-sel-active,.nx-live .nx-sel-handle{display:block}
 .nx-sel-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
-.nx-sel-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.14));pointer-events:none}
+.xg-root .xg-shade,.nx-sel-shade{background:var(--xve-selection,color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent))}
+.nx-sel-shade{position:absolute;pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
 @keyframes nx-ants{50%{border-color:#fff}}
@@ -1043,10 +1044,24 @@ export function attach(el) {
     return Math.max(1, Math.floor(Math.max(0, state.viewH - state.headerH - state.frozenH) / rowH));
   }
 
-  function moveArrow(key, shift) {
+  /** Columns in one Alt+PageDown: what fits beside the frozen band. */
+  function pageCols() {
     readGridMetrics();
+    const room = state.viewW - state.headerW - state.frozenW;
+    let col = state.active.col;
+    for (let used = 0; col < MAX_COL; col++) {
+      used += colRect(col).width || 64;
+      if (used > room) break;
+    }
+    return Math.max(1, col - state.active.col);
+  }
+
+  function moveArrow(key, shift, sideways) {
+    readGridMetrics();
+    if (sideways) key = key === "PageDown" ? "PageRight" : "PageLeft";
+    const across = sideways ? pageCols() : 1;
     const page = key === "PageDown" || key === "PageUp" ? pageRows() : 1;
-    const step = key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
+    const step = key === "PageRight" ? [0, across] : key === "PageLeft" ? [0, -across] : key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
     const cur = state.ranges[state.ranges.length - 1] || { r0: 0, c0: 0, r1: 0, c1: 0, kind: "cell" };
     if (shift) {
       const endR = cur.r0 === state.anchor.row ? cur.r1 : cur.r0;
@@ -1108,8 +1123,8 @@ export function attach(el) {
     try {
       await clearRangesNow(ranges);
     } catch (e) {
-      // Delete over a PivotTable: nothing changed; say why in Excel's words.
-      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      // Delete over a PivotTable or locked cells: nothing changed; say why in Excel's words.
+      if (!(e && (e.code === "pivot_cell_read_only" || e.code === "sheet_protected"))) throw e;
       await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
     }
   }
@@ -1152,21 +1167,30 @@ export function attach(el) {
     if (!el.document) return;
     if (isEditing()) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
-    // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
-    if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
+    // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement), and so does a slicer's list.
+    if (e.composedPath().some((n) => n === el._ch || (n.classList && (n.classList.contains("nx") || n.classList.contains("xg-sl-list"))) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
     // Ctrl+arrows, Ctrl+Home/End: the viewer moves the selection itself (after this handler), so read it back.
     // A jump may scroll the view (to the first unfrozen cell, or the last used one): repaint once the engine's frame lands.
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End")) {
       setTimeout(() => void adoptEngineSelection(true).then(() => { state.awaitFrame = true; origElTick(); }).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error)), 0);
     }
-    // A selected chart (#1262) takes the arrow keys: each press nudges it one pixel (one undo step) and the cell cursor stays.
+    // A selected chart or slicer (#1262) takes the arrow keys: each press nudges it one pixel (one undo step) and the cell cursor stays.
     if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && el._readonly === false
       && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")
-      && sr.querySelector(".xg-chart.xg-obj-sel")) {
+      && sr.querySelector(".xg-obj-sel")) {
       e.preventDefault();
       e.stopPropagation();
       el.shellAction("cmd", `chart.nudge-${e.key.slice(5).toLowerCase()}`).catch((error) => el._emitError(error));
+      return;
+    }
+    // Alt+PageDown / Alt+PageUp: one screen right or left.
+    if (!e.ctrlKey && !e.metaKey && e.altKey && (e.key === "PageDown" || e.key === "PageUp")) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressViewer = true;
+      moveArrow(e.key, e.shiftKey, true);
+      queueMicrotask(clearSuppress);
       return;
     }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown")) {
@@ -1181,8 +1205,8 @@ export function attach(el) {
       if (el._readonly === false) {
         e.preventDefault();
         e.stopPropagation();
-        // A selected chart (#606) takes the key: Delete removes it, not the cells under the outline.
-        if (sr.querySelector(".xg-chart.xg-obj-sel")) {
+        // A selected chart or slicer (#606) takes the key: Delete removes it, not the cells under the outline.
+        if (sr.querySelector(".xg-obj-sel")) {
           el.shellAction("cmd", "chart.delete").catch((error) => el._emitError(error));
         } else void clearRanges(state.ranges);
       }
@@ -1284,7 +1308,7 @@ export function attach(el) {
         schedulePaint();
         return res;
       }
-      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:")) {
+      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:") || arg.startsWith("home.orientation=")) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {
           await origShell("select", rangeRef(rg));
@@ -1323,6 +1347,8 @@ export function attach(el) {
       // Rust only paints the last range; keep the overlay for multi-range selections.
       if (state.ranges.length === 1) setLive(false);
     }
+    // The cell editor is the engine's, and only the engine's shade goes under it.
+    if (state.live && !state.dragging && state.ranges.length === 1 && gridEditorMounted()) setLive(false);
     paintOverlayNow();
   };
   const mo = new MutationObserver(onFrame);
@@ -1451,6 +1477,12 @@ export function attach(el) {
         if (r && r.width) return r;
       }
       return null;
+    },
+    /** Address of the active cell, a merged one's upper-left. It is right before the outline has moved there. */
+    activeRef: () => {
+      const { row, col } = state.active;
+      const rg = expandForMerges({ r0: row, c0: col, r1: row, c1: col, kind: "cell" });
+      return formatAddr(rg.r0, rg.c0);
     },
     /** Kind of the last range: cell | row | col | all. */
     kind: () => state.ranges[state.ranges.length - 1].kind,

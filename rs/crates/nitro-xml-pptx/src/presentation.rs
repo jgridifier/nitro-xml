@@ -404,6 +404,16 @@ pub struct Slide {
     pub scheme_colors: BTreeMap<String, String>,
 }
 
+impl Slide {
+    /// The slide's own shapes: `elements` begins with what the master and layout draw (a logo, a rule). These are the
+    /// shapes an edit session has, in the same order.
+    pub fn own_elements(&self) -> impl Iterator<Item = &crate::slide::DumpElement> {
+        self.elements
+            .iter()
+            .filter(|el| el.id.starts_with(&self.path))
+    }
+}
+
 pub struct SlideMasterLayout {
     pub path: String,
     pub name: Option<String>,
@@ -1581,6 +1591,20 @@ impl<'a> Presentation<'a> {
     /// Chart part XML for `r_id` on a slide, layout, or master part.
     pub fn chart_part_xml(&mut self, owner_part: &str, r_id: &str) -> Option<String> {
         self.part_xml_by_rel(owner_part, r_id)
+    }
+
+    /// Whether a chart part's data is a workbook outside the deck (a linked chart), not one embedded in it.
+    pub fn chart_data_is_linked(&mut self, part: &str, xml: &str) -> bool {
+        let Some(at) = xml.find("externalData ") else {
+            return false;
+        };
+        let tag = &xml[at..xml[at..].find('>').map_or(xml.len(), |n| at + n)];
+        self.package.rels(part).is_ok_and(|rels| {
+            rels.values().any(|r| {
+                r.mode == nitro_xml_opc::opc::RelMode::External
+                    && tag.contains(&format!("\"{}\"", r.id))
+            })
+        })
     }
 
     /// The target of a relationship, or `None` with a note when it could not be resolved.

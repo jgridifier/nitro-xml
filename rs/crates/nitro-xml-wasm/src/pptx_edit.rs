@@ -269,6 +269,7 @@ fn format_args(id: &str) -> Option<(&'static str, Value)> {
         "format.wrap-text",
         "format.text-margins",
         "home.columns",
+        "picture.crop",
         "picture.crop-aspect",
         "picture.corrections",
         "picture.color",
@@ -384,6 +385,10 @@ fn header_footer_args(id: &str) -> Option<(&'static str, Value)> {
         "insert.chart",
         "chart.edit-data",
         "chart.type",
+        "chart.legend",
+        "chart.labels",
+        "chart.gridlines",
+        "chart.titles",
         "transitions.set",
         "review.comment-new",
         "review.comment-reply",
@@ -512,8 +517,7 @@ impl PptxState {
         let painted: Vec<String> = self
             .pres
             .slide_if_loaded(slide)?
-            .elements
-            .iter()
+            .own_elements()
             .map(|e| e.id.clone())
             .collect();
         (host.len() == painted.len()).then_some((host, painted))
@@ -529,10 +533,10 @@ impl PptxState {
         let Some(host) = edit.session.host.slides.get_mut(slide) else {
             return;
         };
-        if host.elements.len() != painted.elements.len() {
+        if host.elements.len() != painted.own_elements().count() {
             return;
         }
-        for (el, from) in host.elements.iter_mut().zip(&painted.elements) {
+        for (el, from) in host.elements.iter_mut().zip(painted.own_elements()) {
             if !from.inherited_level_text.is_empty() && el.level_text != from.inherited_level_text {
                 el.level_text = from.inherited_level_text.clone();
             }
@@ -2927,6 +2931,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "picture.crop",
+                label: "Crop",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "picture.crop-aspect",
                 label: "Crop to Aspect Ratio",
                 enabled: true,
@@ -2987,6 +2996,11 @@ impl PptxState {
                 enabled: true,
             },
             RibbonItem {
+                id: "chart.switch",
+                label: "Switch Row/Column",
+                enabled: true,
+            },
+            RibbonItem {
                 id: "chart.edit-data",
                 label: "Edit Data",
                 enabled: true,
@@ -2994,6 +3008,26 @@ impl PptxState {
             RibbonItem {
                 id: "chart.type",
                 label: "Change Chart Type",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.legend",
+                label: "Legend",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.labels",
+                label: "Data Labels",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.gridlines",
+                label: "Gridlines",
+                enabled: true,
+            },
+            RibbonItem {
+                id: "chart.titles",
+                label: "Chart Titles",
                 enabled: true,
             },
             RibbonItem {
@@ -3520,28 +3554,44 @@ impl PptxState {
         } else {
             ""
         };
-        // Something other than a table is selected: the ribbon offers its Shape Format tab (a table has Table Layout).
-        let shape_format = if host_ids.iter().any(|id| {
-            host.slide(self.active as u32)
-                .is_ok_and(|s| s.elements.iter().any(|e| e.id == *id && e.type_ != "table"))
-        }) {
-            "1"
-        } else {
-            ""
+        // A picture is selected: the ribbon offers Picture Format. Something other than a picture or a table: Shape
+        // Format (a table has Table Layout).
+        let selected_type = |wanted: &dyn Fn(&str) -> bool| -> &'static str {
+            let Ok(s) = host.slide(self.active as u32) else {
+                return "";
+            };
+            let mut types = host_ids.iter().filter_map(|id| {
+                let el = s.elements.iter().find(|e| e.id == *id)?;
+                Some(el.type_.as_str())
+            });
+            if types.any(wanted) {
+                "1"
+            } else {
+                ""
+            }
         };
-        // Chart Design (#1434): the type of the selected chart made with Insert > Chart; empty for anything else, a
-        // chart from the file included (its data stays as authored).
+        let picture_format = selected_type(&|t| t == "picture");
+        let shape_format = selected_type(&|t| !matches!(t, "table" | "picture"));
+        // Crop's handles (pptx-crop.js): the one selected picture and its crop, left, top, right and bottom as fractions.
+        // The page finds it on the slide, so by its id there.
+        let crop = match (&host_ids[..], host.slide(self.active as u32)) {
+            ([id], Ok(s)) if self.selected_ids.len() == 1 => (s.elements.iter())
+                .find(|e| e.id == *id && e.type_ == "picture")
+                .map(|e| {
+                    let told =
+                        serde_json::json!({ "id": self.selected_ids[0], "crop": e.crop.unwrap_or_default() });
+                    esc(&told.to_string())
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        // Chart Design (#1434, #1449): what the selected chart shows (type, legend, labels, ...), as JSON; empty for
+        // anything else and for a chart this editor can't change.
         let chart = host_ids
             .first()
-            .and_then(|id| {
-                host.slide(self.active as u32).ok().and_then(|s| {
-                    s.elements
-                        .iter()
-                        .find(|e| e.id == *id)
-                        .and_then(|e| e.new_chart.as_ref())
-                        .map(|c| c.kind.clone())
-                })
-            })
+            .and_then(|id| host.chart_xml(self.active as u32, id).ok())
+            .and_then(|xml| nitro_xml::opc::chart::describe_chart(&xml).ok())
+            .map(|told| esc(&told.to_string()))
             .unwrap_or_default();
         // The Align Text, Text Direction, AutoFit and Wrap checks (#1423).
         let [p_anchor, p_vert, p_fit, p_wrap] =
@@ -3792,7 +3842,7 @@ impl PptxState {
             .map(|(cols, rows)| format!("{cols}x{rows}"))
             .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-pcharspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\" data-ptable=\"{table}\" data-pspan=\"{span}\" data-pformat=\"{shape_format}\" data-ppicture=\"{picture_format}\" data-pcrop=\"{crop}\" data-pchart=\"{chart}\" data-pfh=\"{}\" data-pfw=\"{}\" data-pfr=\"{}\" data-pfontref=\"{}\" data-plink=\"{link}\"{text_body}{paragraph}{table_look}{header_footer}{background}{slide_size}{variants}{transition}{animation}{sections}{show}{comments}></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
             spacing.map(|s| s.to_string()).unwrap_or_default(),
@@ -4279,20 +4329,31 @@ pub(crate) fn comment_json(c: &nitro_xml_pptx::edit::comments::SlideComment) -> 
 impl PptxState {
     /// Every slide's comment threads, `{ schema: 1, comments: [{ slide, ...thread }] }` in slide order: from the
     /// editor when there is one (so unsaved edits show), else read from the package.
-    /// The selected chart's data for Edit Data (#1434): `{schema, chart: {kind, title, categories, series}}`, with
-    /// `chart` null unless the selection is a chart made with Insert > Chart.
+    /// The selected chart for Chart Design's dialogs (#1434, #1449): `{schema, chart: {kind, title, legend, ...,
+    /// categories, series}}`, with `chart` null unless the selection is a chart this editor can change.
     pub fn chart_json(&mut self) -> Value {
         let ids = self.selected_session_ids();
         let chart = self.edit.as_ref().and_then(|ed| {
-            let slide = ed.session.host.slide(self.active as u32).ok()?;
+            let host = &ed.session.host;
             let id = ids.first()?;
-            slide
+            let xml = host.chart_xml(self.active as u32, id).ok()?;
+            let mut told = nitro_xml::opc::chart::describe_chart(&xml).ok()?;
+            let own = host
+                .slide(self.active as u32)
+                .ok()?
                 .elements
                 .iter()
                 .find(|e| e.id == *id)?
                 .new_chart
-                .as_ref()
-                .and_then(|c| serde_json::to_value(c).ok())
+                .as_ref();
+            // A pie made here keeps the series it doesn't show.
+            let data = match own {
+                Some(c) => serde_json::json!({ "categories": c.categories, "series": c.series }),
+                None => serde_json::to_value(nitro_xml::opc::chart::chart_data(&xml).ok()?).ok()?,
+            };
+            told["categories"] = data["categories"].clone();
+            told["series"] = data["series"].clone();
+            Some(told)
         });
         serde_json::json!({ "schema": 1, "chart": chart })
     }
@@ -5124,7 +5185,7 @@ mod tests {
             .expect("insert chart");
         state.refresh_view(&original).expect("refresh");
         let html = state.ribbon_html();
-        assert!(html.contains(r#"data-pchart="bar""#), "{html}");
+        assert!(html.contains("&quot;kind&quot;:&quot;bar&quot;"), "{html}");
         let data = state.chart_json();
         assert_eq!(
             data["chart"]["series"].as_array().map(Vec::len),
@@ -5138,7 +5199,9 @@ mod tests {
             .expect("edit data");
         state.dispatch_chrome("chart.type=line").expect("type");
         state.refresh_view(&original).expect("refresh");
-        assert!(state.ribbon_html().contains(r#"data-pchart="line""#));
+        assert!(state
+            .ribbon_html()
+            .contains("&quot;kind&quot;:&quot;line&quot;"));
         assert_eq!(
             state.chart_json()["chart"]["categories"],
             serde_json::json!(["A"])
@@ -6387,6 +6450,77 @@ mod tests {
         );
         assert_eq!(done_len(&state), 0);
         assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    #[test]
+    fn catches_an_inserted_shape_lost_on_a_deck_with_a_logo_on_its_master() {
+        // Catches: the painted slide counting the master's picture as a shape of its own, so on a deck with a logo a shape
+        // added in the session was never matched with its edit: the ribbon said nothing was selected, its text had no
+        // inherited font, and a command on it was refused.
+        let (mut state, original, _) = bullets_state();
+        let bytes: Arc<[u8]> = Arc::from(original);
+        state.dispatch_chrome("insert.shape").expect("insert");
+        state.refresh_view(&bytes).expect("view");
+        let edit = state.edit.as_ref().expect("edit");
+        let added = edit.session.host.slide(0).expect("slide").elements.last();
+        let added = added.expect("shape").id.clone();
+        assert_eq!(state.selected_session_ids(), std::slice::from_ref(&added));
+        assert_ne!(
+            state.selected_ids,
+            std::slice::from_ref(&added),
+            "the view has its own name for it"
+        );
+        state.dispatch_chrome("home.bold").expect("bold");
+        let edit = state.edit.as_ref().expect("edit");
+        let el = edit.session.host.slide(0).expect("slide").elements.last();
+        let el = el.expect("shape");
+        assert!(!el.level_text.is_empty(), "what typed text inherits");
+        assert!(el.text_style.as_ref().is_some_and(|t| t.bold));
+    }
+
+    #[test]
+    fn catches_bold_from_the_master_that_cannot_be_turned_off() {
+        // Catches: a title the master makes bold showing Bold unpressed and staying bold however often it is pressed,
+        // because only bold written on the run itself counted.
+        let (mut state, original, _) = bullets_state();
+        state
+            .refresh_view(&Arc::from(original.clone()))
+            .expect("view");
+        let title = "ppt/slides/slide1.xml-shape-0".to_owned();
+        state.selected_ids = vec![title.clone()];
+        let pressed = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            nitro_xml_pptx::editor::pressed_commands(&edit.session, 0, Some(&title))
+                .contains(&"home.bold")
+        };
+        let painted = |state: &PptxState| {
+            let slide = state.pres.slide_if_loaded(0).expect("painted");
+            let el = slide.elements.iter().find(|e| e.id == title);
+            el.expect("title").font_bold
+        };
+        assert!(painted(&state));
+        assert!(pressed(&state), "the title shows bold");
+        state.dispatch_chrome("home.bold").expect("off");
+        state
+            .refresh_view(&Arc::from(original.clone()))
+            .expect("view");
+        assert!(!pressed(&state));
+        assert!(!painted(&state));
+        let saved = state.save_bytes(&original).expect("save");
+        let again = PptxState::open(Arc::from(saved)).expect("reopen");
+        assert!(!painted(&again), "b=\"0\" is in the file");
+        state.dispatch_chrome("home.bold").expect("on");
+        assert!(pressed(&state));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state
+            .refresh_view(&Arc::from(original.clone()))
+            .expect("view");
+        assert!(pressed(&state) && painted(&state));
+        assert!(
+            !title_bold_mask(&state).contains('b'),
+            "back to what the file said"
+        );
     }
 
     /// The title's text with a `b` under each bold letter and a `-` under each plain one (spaces stay spaces).

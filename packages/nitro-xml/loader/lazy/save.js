@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // A clean save preserves the original ZIP, already retained by the WASM handle.
-// Once an edit-capable command runs, serialize the model, including undo/redo.
+// Once an edit-capable command runs, serialize the model, including undo/redo. A drag (a chart moved by the mouse) is no
+// command of the page's: the undo history says that it changed something.
 // Keep byte copying and transfer off the initial viewer load path.
 export function postSave(handle, worker, type, dirty) {
   const original = type === "original-bytes";
@@ -9,7 +10,7 @@ export function postSave(handle, worker, type, dirty) {
   const rs = original ? "" : handle.refitOtherSlides || "";
   if (rp || rs) return worker.postMessage({ type: "saved", rp, rs, rc: handle.refitCommits | 0 });
   const bytes = new Uint8Array(
-    original || !dirty ? handle.takePackageBytes() : handle.saveDocument(),
+    original || !(dirty || handle.editPosition()) ? handle.takePackageBytes() : handle.saveDocument(),
   );
   // `ep`: where the undo history stood when these bytes were made (the unsaved-changes baseline).
   worker.postMessage({ type: original ? type : "saved", bytes, ep: handle.editPosition() }, [bytes.buffer]);

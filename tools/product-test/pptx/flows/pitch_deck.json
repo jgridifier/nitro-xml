@@ -168,8 +168,7 @@
       "cmd": "chart.type",
       "args": {
         "kind": "column"
-      },
-      "gap": "Change Chart Type works only on charts inserted in this session"
+      }
     },
     {
       "name": "competition: nudge our dot group",
@@ -180,8 +179,7 @@
       "cmd": "format.width",
       "args": {
         "value": "2 in"
-      },
-      "gap": "Format > Size does not resize a group"
+      }
     },
     {
       "name": "team: crop first photo",

@@ -366,6 +366,12 @@ pub fn gallery_json() -> &'static str {
     &GALLERY.0
 }
 
+/// The gallery's name of a preset (`rightArrow` is "Arrow: Right").
+pub fn preset_label(preset: &str) -> Option<&'static str> {
+    let mut all = CATEGORIES.iter().flat_map(|category| category.shapes);
+    all.find(|(id, _)| *id == preset).map(|(_, label)| *label)
+}
+
 /// Every entry the gallery offers, in gallery order, as `(id, preset to insert)`.
 pub fn gallery_presets() -> impl Iterator<Item = (&'static str, &'static str)> {
     CATEGORIES.iter().flat_map(|category| {

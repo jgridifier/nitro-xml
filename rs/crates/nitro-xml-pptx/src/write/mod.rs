@@ -4,6 +4,7 @@
 
 mod animation_xml;
 mod cell_format_xml;
+mod charts_xml;
 pub(crate) mod clones;
 mod comments_xml;
 mod equation_xml;
@@ -165,6 +166,8 @@ fn save_slides(
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut pic_plans = HashMap::new();
+    // Chart parts and embedded workbooks changed this session.
+    let mut replaced: Vec<(String, Vec<u8>)> = Vec::new();
     // Slide relationships that must be written back: a layout override or a new notes slide.
     let mut layout_rels: HashMap<String, IndexMap<String, Relationship>> = HashMap::new();
     let mut notes = if host.notes_dirty.is_empty() {
@@ -221,7 +224,17 @@ fn save_slides(
             })?;
             rels_changed |= added;
             rels_changed |= add_link_rels(slide, &mut current);
-            let (map, planned) = plan_pictures(slide, &current, &mut used_parts, &host.media_store);
+            let (mut map, mut planned) =
+                plan_pictures(slide, &current, &mut used_parts, &host.media_store);
+            replaced.extend(charts_xml::plan(
+                host,
+                slide,
+                &current,
+                &mut pkg,
+                &mut used_parts,
+                &mut map,
+                &mut planned,
+            )?);
             pic_plans.insert(
                 slide.path.clone(),
                 (current.clone(), map, planned, clone_sources),
@@ -241,6 +254,9 @@ fn save_slides(
         slides: Vec::new(),
     };
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
+    for (part, bytes) in replaced {
+        writer.replace(&part, bytes);
+    }
     for slide in &host.slides {
         let content_dirty = host.dirty_parts.contains(&slide.path);
         if content_dirty {
@@ -300,6 +316,7 @@ pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
         || slide.elements.iter().any(|el| {
             el.image.is_some()
                 || el.new_chart.is_some()
+                || el.file_chart.as_ref().is_some_and(|c| c.is_changed())
                 || el.smartart.as_ref().is_some_and(|s| s.dirty)
                 || (el.smartart.is_some() && el.geometry_dirty)
         })
@@ -1740,6 +1757,67 @@ mod tests {
             .find(|e| e.id.contains("conn"))
             .expect("connector");
         (shapes[0].id.clone(), shapes[1].id.clone(), conn.id.clone())
+    }
+
+    #[test]
+    fn catches_a_group_that_cannot_be_resized_or_leaves_its_members_behind() {
+        // Catches: Shape Format > Size refusing a group (#1450), its members keeping their size and place while the
+        // frame grows, and the saved file showing the members elsewhere than the editor did.
+        let close = |a: f64, b: f64| (a - b).abs() < 0.51;
+        let boxes = |host: &PptxHost, id: Option<&str>| -> Vec<[f64; 4]> {
+            let mut els = host.slides[0].elements.iter();
+            let g = els
+                .find(|e| e.type_ == "group" && id.is_none_or(|id| e.id == id))
+                .expect("group");
+            std::iter::once(g)
+                .chain(&g.children)
+                .map(|e| [e.x, e.y, e.width, e.height])
+                .collect()
+        };
+        for from_file in [true, false] {
+            let bytes = connector_group_package();
+            let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+            let (a, b, _) = ids_of_kinds(&editor);
+            let id = if from_file {
+                let els = &editor.session.host.slides[0].elements;
+                let group = els.iter().find(|e| e.type_ == "group").expect("group");
+                group.id.clone()
+            } else {
+                let host = &mut editor.session.host;
+                host.group_shapes(0, &[a, b], "made-here").expect("group");
+                "made-here".to_owned()
+            };
+            let before = boxes(&editor.session.host, Some(&id));
+            editor.select_elements([id.clone()]);
+            let wide = serde_json::json!({ "value": "4 in" });
+            editor
+                .dispatch_command("format.width", &wide)
+                .expect("width");
+            let after = boxes(&editor.session.host, Some(&id));
+            let f = 384.0 / before[0][2];
+            assert!(close(after[0][2], 384.0), "{after:?}");
+            for (was, is) in before.iter().zip(&after).skip(1) {
+                assert!(close(is[0], was[0] * f) && close(is[2], was[2] * f));
+                assert!(close(is[1], was[1]) && close(is[3], was[3]));
+            }
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let again = PptxHost::open(&saved).expect("reopen");
+            let reopened = again.slides[0]
+                .elements
+                .iter()
+                .filter(|e| e.type_ == "group");
+            let found = reopened.map(|g| g.id.clone()).any(|gid| {
+                let read = boxes(&again, Some(&gid));
+                read.iter()
+                    .zip(&after)
+                    .all(|(r, a)| r.iter().zip(a).all(|(r, a)| close(*r, *a)))
+            });
+            assert!(found, "from_file {from_file}: the saved group is elsewhere");
+            editor
+                .dispatch_command("edit.undo", &serde_json::Value::Null)
+                .expect("undo");
+            assert_eq!(boxes(&editor.session.host, Some(&id)), before);
+        }
     }
 
     #[test]

@@ -811,7 +811,7 @@
       "name": "insert_chart",
       "format": "xlsx",
       "command": "insertChart",
-      "description": "Insert a chart of `kind` built from `range` (one cell charts its current region). Returns the chart id via later get_content.",
+      "description": "Insert a chart of `kind` built from `range` (one cell charts its current region). get_content then lists it with its id.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -834,9 +834,23 @@
             "type": "string",
             "enum": [
               "column",
+              "column-stacked",
+              "column-percent",
               "bar",
+              "bar-stacked",
+              "bar-percent",
               "line",
-              "pie"
+              "line-markers",
+              "line-stacked",
+              "area",
+              "area-stacked",
+              "area-percent",
+              "pie",
+              "doughnut",
+              "scatter",
+              "scatter-lines",
+              "combo",
+              "combo-secondary"
             ]
           }
         }
@@ -857,16 +871,106 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "kind": {
             "type": "string",
             "enum": [
               "column",
+              "column-stacked",
+              "column-percent",
               "bar",
+              "bar-stacked",
+              "bar-percent",
               "line",
-              "pie"
+              "line-markers",
+              "line-stacked",
+              "area",
+              "area-stacked",
+              "area-percent",
+              "pie",
+              "doughnut",
+              "scatter",
+              "scatter-lines",
+              "combo",
+              "combo-secondary"
             ]
+          }
+        }
+      }
+    },
+    {
+      "name": "set_chart_look",
+      "format": "xlsx",
+      "command": "setChartLook",
+      "description": "Change how chart `id` looks: kind, title, legend side, data labels, gridlines and axis titles. What you leave out stays as it is; empty title text takes that title off.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "column",
+              "column-stacked",
+              "column-percent",
+              "bar",
+              "bar-stacked",
+              "bar-percent",
+              "line",
+              "line-markers",
+              "line-stacked",
+              "area",
+              "area-stacked",
+              "area-percent",
+              "pie",
+              "doughnut",
+              "scatter",
+              "scatter-lines",
+              "combo",
+              "combo-secondary"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "legend": {
+            "type": "string",
+            "enum": [
+              "none",
+              "right",
+              "top",
+              "left",
+              "bottom"
+            ]
+          },
+          "labels": {
+            "type": "string",
+            "enum": [
+              "none",
+              "value",
+              "percent"
+            ],
+            "description": "percent is for pie and doughnut."
+          },
+          "gridlines": {
+            "type": "boolean"
+          },
+          "categoryTitle": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "valueTitle": {
+            "type": "string",
+            "maxLength": 255
           }
         }
       }
@@ -875,21 +979,27 @@
       "name": "set_chart_range",
       "format": "xlsx",
       "command": "setChartRange",
-      "description": "Point chart `id` at a new source range on its own sheet.",
+      "description": "Point chart `id` at a new source range on its own sheet (for a chart that came with the file also `Data!A1:C9`). `seriesIn` says whether each series is a row or a column; without `range` the chart keeps its cells and only turns (Switch Row/Column).",
       "inputSchema": {
         "type": "object",
         "required": [
-          "id",
-          "range"
+          "id"
         ],
         "properties": {
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "range": {
             "type": "string"
+          },
+          "seriesIn": {
+            "type": "string",
+            "enum": [
+              "rows",
+              "columns"
+            ]
           }
         }
       }
@@ -909,7 +1019,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "title": {
             "type": "string",
@@ -936,7 +1046,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "x": {
             "type": "number"
@@ -969,7 +1079,7 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
           },
           "dx": {
             "type": "number"
@@ -994,7 +1104,1344 @@
           "id": {
             "type": "integer",
             "minimum": 1,
-            "description": "Chart id (the first chart of a session is 1)."
+            "description": "Chart id, as get_content lists it under the sheet's `charts`."
+          }
+        }
+      }
+    },
+    {
+      "name": "create_table",
+      "format": "xlsx",
+      "command": "createTable",
+      "description": "Make an Excel table of `range` (one cell takes its current region), with banded rows and filter buttons. `headers` says whether the first row names the columns (guessed when left out). Prefer a table to loose formatting for data people will sort, filter or add to; formulas can then name columns, as in =SUM(Table1[Price]).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "range": {
+            "type": "string",
+            "description": "A1 range, optionally with the sheet: 'A1:C3' or 'Sheet1!A1:C3'."
+          },
+          "headers": {
+            "type": "boolean"
+          },
+          "style": {
+            "type": "string",
+            "description": "Built-in style name; TableStyleMedium2 when left out."
+          }
+        }
+      }
+    },
+    {
+      "name": "set_table_options",
+      "format": "xlsx",
+      "command": "setTableOptions",
+      "description": "Change the Excel table at a cell: its name, its range (the header row stays where it is), a total row, filter buttons, banded rows or columns, bold first or last column. Formulas that name the table follow a new name.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "range": {
+            "type": "string",
+            "description": "The whole table with its header row, e.g. 'A4:F20'."
+          },
+          "headerRow": {
+            "type": "boolean"
+          },
+          "totalsRow": {
+            "type": "boolean"
+          },
+          "filterButton": {
+            "type": "boolean"
+          },
+          "bandedRows": {
+            "type": "boolean"
+          },
+          "bandedColumns": {
+            "type": "boolean"
+          },
+          "firstColumn": {
+            "type": "boolean"
+          },
+          "lastColumn": {
+            "type": "boolean"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "set_table_style",
+      "format": "xlsx",
+      "command": "setTableStyle",
+      "description": "Give the Excel table at a cell another built-in style, such as TableStyleLight9, TableStyleMedium2 or TableStyleDark3.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "style"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "style": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "add_table_row",
+      "format": "xlsx",
+      "command": "addTableRow",
+      "description": "Add an empty row at the end of the Excel table at a cell. It takes the column formulas; a total row and the cells under the table move down.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "convert_table_to_range",
+      "format": "xlsx",
+      "command": "convertTableToRange",
+      "description": "Turn the Excel table at a cell back into plain cells. They keep their look, and formulas that named the table name its cells.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "insert_sparklines",
+      "format": "xlsx",
+      "command": "insertSparklines",
+      "description": "Put a small chart (line, column or winloss) in each cell of `location` (one column or one row, e.g. 'N2:N8'), one for each row or column of `data` (e.g. 'B2:M8'). Good for showing a trend beside a row of numbers.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "sheet",
+          "kind",
+          "data",
+          "location"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "line",
+              "column",
+              "winloss"
+            ]
+          },
+          "data": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "set_sparklines",
+      "format": "xlsx",
+      "command": "setSparklines",
+      "description": "Change the group of sparklines at a cell: its kind, marked points (high, low, negative, first, last, markers), a zero axis, one shared scale, and its color (accent1 to accent6, dark1 or #RRGGBB).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "line",
+              "column",
+              "winloss"
+            ]
+          },
+          "high": {
+            "type": "boolean"
+          },
+          "low": {
+            "type": "boolean"
+          },
+          "negative": {
+            "type": "boolean"
+          },
+          "first": {
+            "type": "boolean"
+          },
+          "last": {
+            "type": "boolean"
+          },
+          "markers": {
+            "type": "boolean"
+          },
+          "axis": {
+            "type": "boolean"
+          },
+          "sameScale": {
+            "type": "boolean"
+          },
+          "color": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "one": {
+            "type": "boolean"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "clear_sparklines",
+      "format": "xlsx",
+      "command": "clearSparklines",
+      "description": "Take the sparklines out of the cells of `range`; with `group: true`, the whole groups they belong to.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "range": {
+            "type": "string",
+            "description": "A1 range, optionally with the sheet: 'A1:C3' or 'Sheet1!A1:C3'."
+          },
+          "group": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "create_pivot_table",
+      "format": "xlsx",
+      "command": "createPivotTable",
+      "description": "Summarize a table of data: a PivotTable groups its rows by the fields in `rows` and `columns` and works out `values` for each group. `source` is the data with its column names in the first row ('Data!A1:F500', or a table's name). Example: { sheet: 0, source: 'Data!A1:F500', rows: ['Region'], columns: ['Quarter'], values: [{ field: 'Sales', function: 'sum' }] }. It goes on a new sheet unless `to` names a cell. Prefer it to writing SUMIFS formulas for a summary the user will want to rearrange.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "description": "Column names of the data, outermost first."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "description": "Column names of the data, outermost first."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "description": "Column names of the data, outermost first."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "field"
+              ],
+              "properties": {
+                "field": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
+                "function": {
+                  "type": "string",
+                  "enum": [
+                    "sum",
+                    "count",
+                    "average",
+                    "max",
+                    "min",
+                    "product",
+                    "countNums",
+                    "stdDev",
+                    "stdDevp",
+                    "var",
+                    "varp"
+                  ]
+                },
+                "showAs": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "percentOfTotal",
+                    "percentOfCol",
+                    "percentOfRow"
+                  ],
+                  "description": "Show the number as its share of a total"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "numberFormat": {
+                  "type": "string",
+                  "description": "e.g. '#,##0' or '0.0%'"
+                }
+              }
+            }
+          },
+          "hide": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array"
+            },
+            "description": "Items to leave out, by field name; [] shows them all again."
+          },
+          "group": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "days",
+                  "months",
+                  "quarters",
+                  "years"
+                ]
+              }
+            },
+            "description": "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too."
+          },
+          "sort": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "ascending",
+                "descending"
+              ]
+            }
+          },
+          "collapse": {
+            "type": "object",
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "item": {},
+              "collapsed": {
+                "type": "boolean"
+              }
+            }
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "outline",
+              "tabular"
+            ]
+          },
+          "subtotals": {
+            "type": "boolean"
+          },
+          "grandTotalRow": {
+            "type": "boolean"
+          },
+          "grandTotalColumn": {
+            "type": "boolean"
+          },
+          "style": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "PivotStyleLight1 to 28, PivotStyleMedium1 to 28, PivotStyleDark1 to 28; null for none."
+          },
+          "rowHeaders": {
+            "type": "boolean"
+          },
+          "columnHeaders": {
+            "type": "boolean"
+          },
+          "bandedRows": {
+            "type": "boolean"
+          },
+          "bandedColumns": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Cover cells that hold something. Ask the user first."
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "set_pivot_table",
+      "format": "xlsx",
+      "command": "setPivotTable",
+      "description": "Change a PivotTable, by its name (`pivot`) or a cell in it. Each of rows, columns, filters and values replaces the list it had; what is left out stays. `hide` leaves items out by field ({ Region: ['West'] }), `sort` orders a field, `group` shows dates by month, quarter or year ({ Date: ['months', 'years'] }), `collapse` folds a row field.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pivot": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "description": "Column names of the data, outermost first."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "description": "Column names of the data, outermost first."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            },
+            "description": "Column names of the data, outermost first."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "field"
+              ],
+              "properties": {
+                "field": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
+                "function": {
+                  "type": "string",
+                  "enum": [
+                    "sum",
+                    "count",
+                    "average",
+                    "max",
+                    "min",
+                    "product",
+                    "countNums",
+                    "stdDev",
+                    "stdDevp",
+                    "var",
+                    "varp"
+                  ]
+                },
+                "showAs": {
+                  "type": "string",
+                  "enum": [
+                    "normal",
+                    "percentOfTotal",
+                    "percentOfCol",
+                    "percentOfRow"
+                  ],
+                  "description": "Show the number as its share of a total"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "numberFormat": {
+                  "type": "string",
+                  "description": "e.g. '#,##0' or '0.0%'"
+                }
+              }
+            }
+          },
+          "hide": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array"
+            },
+            "description": "Items to leave out, by field name; [] shows them all again."
+          },
+          "group": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "days",
+                  "months",
+                  "quarters",
+                  "years"
+                ]
+              }
+            },
+            "description": "Columns of dates to show by these units, by field name; [] shows single dates again. Months of several years need years too."
+          },
+          "sort": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "ascending",
+                "descending"
+              ]
+            }
+          },
+          "collapse": {
+            "type": "object",
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              },
+              "item": {},
+              "collapsed": {
+                "type": "boolean"
+              }
+            }
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "compact",
+              "outline",
+              "tabular"
+            ]
+          },
+          "subtotals": {
+            "type": "boolean"
+          },
+          "grandTotalRow": {
+            "type": "boolean"
+          },
+          "grandTotalColumn": {
+            "type": "boolean"
+          },
+          "style": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "PivotStyleLight1 to 28, PivotStyleMedium1 to 28, PivotStyleDark1 to 28; null for none."
+          },
+          "rowHeaders": {
+            "type": "boolean"
+          },
+          "columnHeaders": {
+            "type": "boolean"
+          },
+          "bandedRows": {
+            "type": "boolean"
+          },
+          "bandedColumns": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Cover cells that hold something. Ask the user first."
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "show_pivot_details",
+      "format": "xlsx",
+      "command": "showPivotDetails",
+      "description": "List the rows of data behind one number of a PivotTable, as a table on a new sheet: what a double-click on it does in Excel. `row` and `col` name the number's cell.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "refresh_pivot_tables",
+      "format": "xlsx",
+      "command": "refreshPivotTables",
+      "description": "Work PivotTables out again after their data changed (they do not follow it by themselves, as in Excel). `all: true` does every one in the workbook.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "pivot": {
+            "type": "string"
+          },
+          "replace": {
+            "type": "boolean"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "remove_pivot_table",
+      "format": "xlsx",
+      "command": "removePivotTable",
+      "description": "Take a PivotTable and its cells off the sheet. Its data stays, and its slicers go with it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pivot": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "insert_slicer",
+      "format": "xlsx",
+      "command": "insertSlicer",
+      "description": "Put filter buttons for people to click beside an Excel table or a PivotTable: one slicer for each of `fields`, on the sheet `sheet`. Name the source with `table` or `pivot` (a PivotTable on that sheet), or give a cell in it. Good on a dashboard.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "fields"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "table": {
+            "type": "string"
+          },
+          "pivot": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "set_slicer",
+      "format": "xlsx",
+      "command": "setSlicer",
+      "description": "Change the slicer `name`: caption, header, columns of buttons, style (SlicerStyleLight1 to 6, SlicerStyleDark1 to 6), order, and its box in pixels at 100% zoom.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "showCaption": {
+            "type": "boolean"
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "style": {
+            "type": "string"
+          },
+          "descending": {
+            "type": "boolean"
+          },
+          "crossFilter": {
+            "type": "string",
+            "enum": [
+              "showItemsWithDataAtTop",
+              "showItemsWithNoData",
+              "none"
+            ]
+          },
+          "hideNoData": {
+            "type": "boolean"
+          },
+          "box": {
+            "type": "object",
+            "required": [
+              "x",
+              "y",
+              "w",
+              "h"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "w": {
+                "type": "number"
+              },
+              "h": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "set_slicer_items",
+      "format": "xlsx",
+      "command": "setSlicerItems",
+      "description": "Filter with the slicer `name`: the buttons in `items` are pressed and no others; `null` clears the filter. `getSlicers()` lists the slicers with their buttons.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "items"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "items": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "replace": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_slicer",
+      "format": "xlsx",
+      "command": "deleteSlicer",
+      "description": "Delete the slicer `name`. What it filtered stays filtered.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "protect_sheet",
+      "format": "xlsx",
+      "command": "protectSheet",
+      "description": "Protect a worksheet, so that its locked cells refuse every edit (`sheet_protected`), or take the protection off with `protect: false`. Cells are locked unless their style has protection: { locked: false }: unlock the input cells first with apply_style. `allow` lists what stays possible, e.g. { formatCells: true, sort: true }. Unprotect only when the user asked for it; a sheet with a password must be unprotected by the user.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "sheet"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "protect": {
+            "type": "boolean"
+          },
+          "allow": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "add_comment",
+      "format": "xlsx",
+      "command": "addComment",
+      "description": "Add a comment to a cell that has neither a comment nor a note. `getComments()` lists the workbook's comments with their ids.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "sheet": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Sheet index (0-based) or sheet name."
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "col": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "author": {
+            "type": "string"
+          },
+          "cell": {
+            "type": "string",
+            "description": "A1 address, optionally with the sheet: 'B3' or 'Sheet1!B3' or \"'My sheet'!B3\"."
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "cell"
+            ]
+          },
+          {
+            "required": [
+              "sheet",
+              "row",
+              "col"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "reply_to_comment",
+      "format": "xlsx",
+      "command": "replyToComment",
+      "description": "Reply to a cell's comment. A reply reopens a resolved one.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "parentId",
+          "text"
+        ],
+        "properties": {
+          "parentId": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "author": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "edit_comment",
+      "format": "xlsx",
+      "command": "editComment",
+      "description": "Replace the text of a comment or reply.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "resolve_comment",
+      "format": "xlsx",
+      "command": "resolveComment",
+      "description": "Mark a comment resolved (or reopen it with resolved: false).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
+          },
+          "resolved": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_comment",
+      "format": "xlsx",
+      "command": "deleteComment",
+      "description": "Delete a comment with its replies, or one reply.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of a comment or reply, as getComments() gives it."
           }
         }
       }

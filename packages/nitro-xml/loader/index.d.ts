@@ -159,22 +159,118 @@ export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; na
 export interface XlsxDeleteSheetEdit { command: "deleteSheet"; index: number }
 /** Insert or delete rows or columns. Charts follow (their series ranges and boxes move as in Excel); a chart that cannot is refused with `shift_chart_ref_unsupported` and nothing changes. */
 export interface XlsxRowColEdit { command: "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"; sheet: number; at: number; count: number }
-/** Charts (#606). `id` is the chart's id (the first chart of a session is 1); a bad or missing argument rejects with `chart_bad_argument`, an unknown id with `chart_not_found`. */
-export interface XlsxInsertChartEdit { command: "insertChart"; sheet: number; /** A1 range; one cell charts its current region. */ range: string; kind: "column" | "bar" | "line" | "pie" }
-export interface XlsxSetChartTypeEdit { command: "setChartType"; id: number; kind: "column" | "bar" | "line" | "pie" }
-/** Point a chart at a new source range of its own sheet (rejects with `chart_bad_range`, `chart_empty_selection`, `chart_no_numeric_series`, `chart_too_large`). */
-export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; range: string }
+/** Every chart type the engine writes: Office's clustered, stacked and 100% forms, and columns with a line. */
+export type NitroChartType =
+  | "column" | "column-stacked" | "column-percent" | "bar" | "bar-stacked" | "bar-percent"
+  | "line" | "line-markers" | "line-stacked" | "area" | "area-stacked" | "area-percent"
+  | "pie" | "doughnut" | "scatter" | "scatter-lines" | "combo" | "combo-secondary";
+/** Charts (#606), made here or in the file: `getContent()` lists them with their `id`. A bad or missing argument rejects with `chart_bad_argument`, an unknown id with `chart_not_found`. */
+export interface XlsxInsertChartEdit { command: "insertChart"; sheet: number; /** A1 range; one cell charts its current region. */ range: string; kind: NitroChartType }
+export interface XlsxSetChartTypeEdit { command: "setChartType"; id: number; kind: NitroChartType }
+/** Chart Design: what a field leaves out stays as it is; empty title text takes that title off. */
+export interface XlsxSetChartLookEdit { command: "setChartLook"; id: number; kind?: NitroChartType; title?: string; legend?: "none" | "right" | "top" | "left" | "bottom"; labels?: "none" | "value" | "percent"; gridlines?: boolean; categoryTitle?: string; valueTitle?: string }
+/** Point a chart at a new source range of its own sheet, or, for a chart that came with the file, of any (`Data!A1:C9`; rejects with `chart_bad_range`, `chart_empty_selection`, `chart_no_numeric_series`, `chart_too_large`). */
+/** Which cells a chart reads. `seriesIn` alone keeps the cells and turns the series the other way (Switch Row/Column). */
+export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; range?: string; seriesIn?: "rows" | "columns" }
 /** Set the title text; empty text removes the title (at most 255 characters, no control characters). */
 export interface XlsxSetChartTitleEdit { command: "setChartTitle"; id: number; title: string }
 export interface XlsxSetChartBoxEdit { command: "setChartBox"; id: number; x: number; y: number; w: number; h: number }
 /** Move a chart by `dx`, `dy` pixels (at 100% zoom); a nudge that would move nothing is refused as `chart_no_change`. */
 export interface XlsxNudgeChartEdit { command: "nudgeChart"; id: number; dx: number; dy: number }
 export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
+/** Excel tables. `row` and `col` name any cell of the table. Refusals: `table_not_found`, `table_overlap`, `table_name`, `table_name_taken`, `table_range`, `table_merged`, `table_filter`, `table_totals_row`. */
+export interface XlsxCreateTableEdit { command: "createTable"; sheet: number; /** A1 range; one cell takes its current region. */ range: string; /** Whether the first row names the columns; guessed when left out. */ headers?: boolean; /** A built-in style name; `TableStyleMedium2` when left out. */ style?: string }
+export interface XlsxSetTableOptionsEdit { command: "setTableOptions"; sheet: number; row: number; col: number; name?: string; /** The whole table with its header row; the header stays in its row. */ range?: string; /** Off empties the header cells; on puts the column names back, over the table or in a new row. */ headerRow?: boolean; totalsRow?: boolean; filterButton?: boolean; bandedRows?: boolean; bandedColumns?: boolean; firstColumn?: boolean; lastColumn?: boolean }
+export interface XlsxSetTableStyleEdit { command: "setTableStyle"; sheet: number; row: number; col: number; style: string }
+export interface XlsxTableAtEdit { command: "addTableRow" | "convertTableToRange"; sheet: number; row: number; col: number }
+/** Sparklines: `data` has a row or a column for each cell of `location`. Refusals: `sparkline_data_range`, `sparkline_location`, `sparkline_not_found`, `sparkline_invalid`. */
+export interface XlsxInsertSparklinesEdit { command: "insertSparklines"; sheet: number; kind: "line" | "column" | "winloss"; /** `B2:M8` or `'Other sheet'!B2:M8`. */ data: string; /** One column or one row of cells on `sheet`. */ location: string }
+/** Change the sparkline group that has a sparkline at `row`, `col`; what is left out stays as it is. */
+export interface XlsxSetSparklinesEdit { command: "setSparklines"; sheet: number; row: number; col: number; kind?: "line" | "column" | "winloss"; high?: boolean; low?: boolean; negative?: boolean; first?: boolean; last?: boolean; markers?: boolean; axis?: boolean; /** One scale for the whole group. */ sameScale?: boolean; /** `accent1` to `accent6` or `dark1` (they follow the theme), or `#RRGGBB`. */ color?: string; /** Edit Data: what the group reads and the cells it stands in, as for `insertSparklines`. */ data?: string; location?: string; /** With `data` or `location`: only the sparkline of this cell. */ one?: boolean }
+/** Take out the sparklines in `range`, or with `group` the whole groups they belong to. */
+export interface XlsxClearSparklinesEdit { command: "clearSparklines"; sheet: number; range: string; group?: boolean }
+/** A column of a PivotTable's data: its name, or its position from 0. */
+export type XlsxPivotField = string | number;
+export type XlsxPivotFunction = "sum" | "count" | "average" | "max" | "min" | "product" | "countNums" | "stdDev" | "stdDevp" | "var" | "varp";
+/** A value to work out. Left out, `function` is `sum` for numbers and `count` for anything else, `name` is like "Sum of Sales" and `numberFormat` the format of the data. */
+export interface XlsxPivotValue { field: XlsxPivotField; function?: XlsxPivotFunction; /** The number as its share of a total. */ showAs?: "normal" | "percentOfTotal" | "percentOfCol" | "percentOfRow"; name?: string; numberFormat?: string }
+/** What a PivotTable shows. Each list replaces the one it had; what is left out stays. A field is on one of `rows`, `columns` and `filters`. */
+export interface XlsxPivotLayout {
+  rows?: XlsxPivotField[]; columns?: XlsxPivotField[]; filters?: XlsxPivotField[]; values?: (XlsxPivotField | XlsxPivotValue)[];
+  /** The items not shown, by field name, as they read in the report; `[]` shows all of them again. */
+  hide?: Record<string, (string | number | boolean | null)[]>;
+  sort?: Record<string, "ascending" | "descending">;
+  /**
+   * Shows a column of dates by these units; `[]` shows its single dates again. The smallest unit takes the column's place and the
+   * others are fields of their own, `Years (Date)`, put before it in `rows` or `columns`. Refused with `pivot_cannot_group` for a
+   * column that holds anything but dates.
+   */
+  group?: Record<string, ("days" | "months" | "quarters" | "years")[]>;
+  /** Fold one item of a row field, or with no `item` all of them; `collapsed: false` unfolds. */
+  collapse?: { field: XlsxPivotField; item?: string | number | boolean | null; collapsed?: boolean };
+  layout?: "compact" | "outline" | "tabular"; subtotals?: boolean; /** The row of totals at the end. */ grandTotalRow?: boolean; /** The column of totals at the end. */ grandTotalColumn?: boolean;
+  /** `PivotStyleLight16` and the like; `null` for none. */
+  style?: string | null; rowHeaders?: boolean; columnHeaders?: boolean; bandedRows?: boolean; bandedColumns?: boolean;
+  name?: string;
+  /** Take the place of cells that hold something; refused with `pivot_would_overwrite` otherwise. */
+  replace?: boolean;
+}
+/**
+ * Make a PivotTable. Its numbers are worked out by these commands alone: editing the data changes nothing until
+ * `refreshPivotTables`, as in Excel. Refusals: `pivot_source`, `pivot_field_names`, `pivot_invalid`, `pivot_name_taken`,
+ * `pivot_nothing_shown`, `pivot_overlap`, `pivot_no_room`, `pivot_too_big`, `pivot_would_overwrite`, `pivot_not_found`, `pivot_unsupported`.
+ */
+export interface XlsxCreatePivotTableEdit extends XlsxPivotLayout { command: "createPivotTable"; /** The sheet a `source` or `to` without a sheet name is on. */ sheet: number; /** `Data!A1:F500` with the column names in its first row, or the name of a table or a range. Left out, the data around `row`, `col`. */ source?: string; row?: number; col?: number; /** Its top left cell, like `G3` or `Summary!A3`; a new sheet when left out. */ to?: string }
+/** Change the PivotTable named `pivot`, or the one at `row`, `col`. `source` gives it other data. */
+export interface XlsxSetPivotTableEdit extends XlsxPivotLayout { command: "setPivotTable"; sheet: number; pivot?: string; row?: number; col?: number; source?: string }
+/** The rows of data behind the number at `row`, `col` of a PivotTable, as a table on a new sheet (a double-click in Excel). Refusals: `pivot_not_found`, `pivot_no_rows`. */
+export interface XlsxShowPivotDetailsEdit { command: "showPivotDetails"; sheet: number; row: number; col: number }
+/** Work PivotTables out again from their data as it is now: one (`pivot`, or `row` and `col`), or with `all` every one in the workbook. */
+export interface XlsxRefreshPivotTablesEdit { command: "refreshPivotTables"; sheet: number; all?: boolean; pivot?: string; row?: number; col?: number; replace?: boolean }
+/** Take a PivotTable and its cells off the sheet; its data stays, and its slicers go with it. */
+export interface XlsxRemovePivotTableEdit { command: "removePivotTable"; sheet: number; pivot?: string; row?: number; col?: number }
+/** `SlicerStyleLight1` to `6` and `SlicerStyleDark1` to `6`: the theme's six accent colours. */
+export type XlsxSlicerStyle = `SlicerStyle${"Light" | "Dark"}${1 | 2 | 3 | 4 | 5 | 6}`;
+/**
+ * Add filter buttons on the sheet `sheet`, one slicer for each field: of the table `table` or the PivotTable `pivot`, or of the one
+ * at `row`, `col`. A PivotTable's slicer can filter by a field that is not in the report. Refusals: `slicer_no_source`,
+ * `slicer_invalid`, and a PivotTable's own.
+ */
+export interface XlsxInsertSlicerEdit { command: "insertSlicer"; sheet: number; fields: string[]; table?: string; pivot?: string; row?: number; col?: number }
+/** Change the slicer `name` (as `getSlicers()` gives it). `crossFilter` is what becomes of buttons whose rows other filters hide; `box` is its place in pixels at 100% zoom. Refusals: `slicer_not_found`, `slicer_invalid`, `slicer_no_change`. */
+export interface XlsxSetSlicerEdit { command: "setSlicer"; name: string; caption?: string; showCaption?: boolean; /** Buttons side by side, 1 to 100. */ columns?: number; style?: XlsxSlicerStyle; descending?: boolean; crossFilter?: "showItemsWithDataAtTop" | "showItemsWithNoData" | "none"; /** PivotTables only: leave those buttons out. */ hideNoData?: boolean; box?: { x: number; y: number; w: number; h: number } }
+/** Press the buttons named by `items` and no others; `null` clears the filter. `replace` as for `setPivotTable`. */
+export interface XlsxSetSlicerItemsEdit { command: "setSlicerItems"; name: string; items: string[] | null; replace?: boolean }
+/** Delete a slicer. What it filtered stays filtered, except a PivotTable's field that is not in the report. */
+export interface XlsxDeleteSlicerEdit { command: "deleteSlicer"; name: string }
+/** What people may still do on a protected sheet; what is left out is not allowed. `objects` covers charts and notes. */
+export type XlsxProtectionAllowance = "formatCells" | "formatColumns" | "formatRows" | "insertColumns" | "insertRows" | "insertHyperlinks" | "deleteColumns" | "deleteRows" | "sort" | "autoFilter" | "pivotTables" | "objects" | "scenarios" | "selectLockedCells" | "selectUnlockedCells";
+/**
+ * Review > Protect Sheet. While a sheet is protected, every edit of its locked cells is refused with `sheet_protected`,
+ * for typing, commands and `applyEdit` alike (cells are locked unless their style says `protection: { locked: false }`).
+ * `protect: false` takes it off. A sheet with a password needs `hash`: get it with
+ * `el.shellAction("host-protection", JSON.stringify({ check: password }))`, or, for a new one,
+ * `{ password, salt: [16 random bytes] }`. A plain password is never part of an edit.
+ */
+export interface XlsxProtectSheetEdit { command: "protectSheet"; sheet: number; protect?: boolean; allow?: Partial<Record<XlsxProtectionAllowance, boolean>>; hash?: string | { algorithmName: string; hashValue: string; saltValue: string; spinCount: number } }
+/** New Comment on a cell that has neither a comment nor a note. `created` is ISO 8601 (default: now). */
+export interface XlsxAddCommentEdit { command: "addComment"; sheet: number; row: number; col: number; text: string; author?: string; created?: string }
+/** `parentId`: the comment (or any reply of it) to answer. A reply reopens a resolved comment. */
+export interface XlsxReplyCommentEdit { command: "replyToComment"; parentId: string; text: string; author?: string; created?: string }
+export interface XlsxEditCommentEdit { command: "editComment"; id: string; text: string }
+export interface XlsxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
+/** A comment goes with its replies; a reply goes alone. */
+export interface XlsxDeleteCommentEdit { command: "deleteComment"; id: string }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
   | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
-  | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
-  | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit;
+  | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartLookEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
+  | XlsxSetChartBoxEdit | XlsxNudgeChartEdit | XlsxDeleteChartEdit
+  | XlsxCreateTableEdit | XlsxSetTableOptionsEdit | XlsxSetTableStyleEdit | XlsxTableAtEdit
+  | XlsxInsertSparklinesEdit | XlsxSetSparklinesEdit | XlsxClearSparklinesEdit | XlsxProtectSheetEdit
+  | XlsxCreatePivotTableEdit | XlsxSetPivotTableEdit | XlsxShowPivotDetailsEdit | XlsxRefreshPivotTablesEdit | XlsxRemovePivotTableEdit
+  | XlsxInsertSlicerEdit | XlsxSetSlicerEdit | XlsxSetSlicerItemsEdit | XlsxDeleteSlicerEdit
+  | XlsxAddCommentEdit | XlsxReplyCommentEdit | XlsxEditCommentEdit | XlsxResolveCommentEdit | XlsxDeleteCommentEdit;
 
 /**
  * Which paragraph an edit acts on: `blockIndex` (position, as `getContent()` lists it at that
@@ -726,7 +822,19 @@ export type NitroXlsxContent = {
   schema: 1;
   format: "xlsx";
   activeSheet: string | null;
-  sheets: { name: string; index: number; hidden: boolean; usedRange: string | null }[];
+  sheets: {
+    name: string; index: number; hidden: boolean; usedRange: string | null;
+    /** Its charts, bottom to top, with the `id` the chart edits take. Listed once the document can be edited. */
+    charts?: NitroXlsxChart[];
+    /** Its PivotTables, by the name the PivotTable edits take. Listed once the document can be edited. */
+    pivotTables?: { name: string; range: string }[];
+  }[];
+};
+/** A chart of a sheet, made here or in the file. `range` is `null` when it reads more than one block of plain cells. */
+export type NitroXlsxChart = {
+  id: number; sheet: number; kind: NitroChartType | null; title: string | null; range: string | null;
+  legend?: "none" | "right" | "top" | "left" | "bottom"; labels?: "none" | "value" | "percent"; gridlines?: boolean;
+  axes?: boolean; categoryTitle?: string | null; valueTitle?: string | null;
 };
 export type NitroContent = NitroDocxContent | NitroPptxContent | NitroXlsxContent;
 export type NitroRangeOptions = { formulas?: boolean; formats?: boolean; styles?: boolean };
@@ -896,6 +1004,8 @@ export type NitroCommandId =
   | "home.clear-formats" | "home.clear-contents" | "home.clear-comments" | "home.clear-hyperlinks"
   | "data.sort-asc" | "data.sort-desc" | "data.sort-custom" | "data.filter"
   | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" | "data.validation"
+  | "data.text-to-columns" | "data.remove-duplicates" | "data.flash-fill" | "data.subtotal" | "data.goal-seek" | "data.data-table"
+  | "data.group" | "data.ungroup" | "data.clear-outline" | "data.show-detail" | "data.hide-detail"
   | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
   | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
   | "home.select-constants" | "home.select-validation"
@@ -905,6 +1015,19 @@ export type NitroCommandId =
   | "home.format-long-date" | "home.format-fraction" | "home.format-text" | "format.cells-font"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
   | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
+  /** Table Design (Excel): `table.name=<name>`, `table.resize=<range>`; the options toggle, or take `=on` / `=off`. */
+  /**
+   * PivotTables (Excel). `pivot.layout=compact|outline|tabular`, `pivot.subtotals=on|off`,
+   * `pivot.grand-totals=both|rows|columns|off`, `pivot.style=PivotStyleLight16` (`pivot.style=none`); the options toggle.
+   */
+  | "insert.pivot-table" | "data.refresh-all" | "pivot.refresh" | "pivot.change-source" | "pivot.field-list"
+  | "pivot.expand" | "pivot.collapse" | "pivot.clear" | "pivot.remove" | "pivot.layout" | "pivot.subtotals" | "pivot.grand-totals"
+  | "pivot.style" | "pivot.row-headers" | "pivot.column-headers" | "pivot.banded-rows" | "pivot.banded-columns"
+  | "insert.sparkline-line" | "insert.sparkline-column" | "insert.sparkline-winloss"
+  | "sparkline.kind" | "sparkline.high" | "sparkline.low" | "sparkline.negative" | "sparkline.first" | "sparkline.last"
+  | "sparkline.markers" | "sparkline.axis" | "sparkline.same-scale" | "sparkline.color" | "sparkline.clear" | "sparkline.clear-group"
+  | "table.name" | "table.resize" | "table.header-row" | "table.total-row" | "table.filter-button" | "table.banded-rows" | "table.banded-columns" | "table.first-column" | "table.last-column"
+  | "insert.chart" | "chart.type" | "chart.legend" | "chart.labels" | "chart.gridlines" | "chart.titles" | "chart.range"
   | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
   | "review.new-note" | "review.edit-note" | "review.delete-note" | "review.toggle-note" | "review.show-all-notes"
   | "home.shape-fill" | "home.shape-outline" | "home.shape-dash"
@@ -1211,6 +1334,8 @@ export class ShellViewerElement extends ViewerElement {
   gridlines?: "show" | "hide";
   /** Excel sheets (`headings="hide" | "show"` attribute): hide or force the row/column headings. View-only, never saved; the ribbon's Headings checkbox supersedes it. */
   headings?: "show" | "hide";
+  /** Excel sheets (`scrollbars="hide" | "show"` attribute): the grid's scrollbars. Editable sheets show them by default, read-only ones do not. Toggles live. */
+  scrollbars?: "show" | "hide";
   /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
   spellchecker?: NitroSpellchecker | null;
   /** Override the location of the lazily fetched en-US word list. */
@@ -1341,9 +1466,37 @@ export function defineNitroXlsx(): void;
 export class NitroXlsxElement extends ShellViewerElement {
   /**
    * The author a new note (Review > New Note, Shift+F2) is written as: the note starts with this name and a colon,
-   * as in Excel. Unset or empty, it is "Author". Read when the note is created; a plain property.
+   * as in Excel. Comments and replies are written as this author too. Unset or empty, it is "Author". Read when the
+   * note or comment is created; a plain property.
    */
   reviewAuthor?: string;
+  /**
+   * Every threaded comment of the workbook, in sheet order, then row by row, including unsaved edits. Works read-only,
+   * without loading any sheet. Notes (Excel's older, unthreaded kind) are not among them. Rejects with `no_document`,
+   * `open_failed`.
+   */
+  getComments(): Promise<NitroCellComments>;
+  /**
+   * Add a comment as `reviewAuthor` on `cell` (A1 style) of `sheet` (index); by default the active cell of the active
+   * sheet. One undo step. Rejects with a `NitroError`: `comment_exists`, `comment_note_here` (the cell has a note),
+   * `bad_argument`, `read_only`. Emits `nitro-comment-change` (`add`).
+   */
+  addComment(opts: { text: string; sheet?: number; cell?: string }): Promise<NitroCellComment | null>;
+  /** Reply to the comment `id` as `reviewAuthor`; reopens a resolved one. Emits `reply`. */
+  replyComment(id: string, text: string): Promise<NitroCellCommentReply | null>;
+  /** Replace the text of a comment or reply (its @mentions go). Emits `edit`. */
+  editComment(id: string, text: string): Promise<NitroCellComment | NitroCellCommentReply | null>;
+  /** Resolve the comment `id`, or reopen it with `done: false`. Emits `resolve` or `reopen`. */
+  resolveComment(id: string, done?: boolean): Promise<NitroCellComment | null>;
+  /** Delete a comment with its replies, or one reply. Emits `delete`. */
+  deleteComment(id: string): Promise<void>;
+  /**
+   * Every PivotTable of the workbook, in sheet order, as it stands now. Works read-only. `nitro-pivot-change` says when
+   * to ask again. Rejects with `no_document`, `open_failed`.
+   */
+  getPivots(): Promise<NitroPivots>;
+  /** Every slicer of the workbook with its buttons, in sheet order. Works read-only. Rejects with `no_document`, `open_failed`. */
+  getSlicers(): Promise<NitroSlicers>;
   /** Sheet list with used ranges; `offset` / `limit` do not apply to workbooks. */
   getContent(): Promise<NitroXlsxContent>;
   /**
@@ -1460,6 +1613,68 @@ export class NitroPptxElement extends ShellViewerElement {
   /** Delete a reply, or a thread with its replies. Emits `delete`. */
   deleteComment(id: string): Promise<void>;
 }
+/** A reply in an Excel comment. `created` is ISO 8601 (may be empty). */
+export type NitroCellCommentReply = { id: string; author: string; created: string; text: string };
+/** An Excel comment: `sheet`, `row` and `col` are zero-based, `cell` is the same place as `B7`. */
+export type NitroCellComment = NitroCellCommentReply & {
+  sheet: number;
+  sheetName: string;
+  row: number;
+  col: number;
+  cell: string;
+  resolved: boolean;
+  replies: NitroCellCommentReply[];
+};
+/** `<nitro-xlsx>.getComments()` result. */
+export type NitroCellComments = { schema: 1; comments: NitroCellComment[] };
+/** A PivotTable. Fields are named as in its data. */
+export type NitroPivot = {
+  /** Index and name of its sheet. */
+  sheet: number;
+  sheetName: string;
+  name: string;
+  /** The cells it takes, its report filters included. */
+  range: string;
+  style: string | null;
+  fields: string[];
+  /** Why Nitro shows it as saved and can't change it; the keys below are then missing. */
+  readOnlyBecause?: string;
+  /** `Sheet!A1:D20`, or the name of a table or a range. */
+  source?: string;
+  rows?: string[];
+  columns?: string[];
+  filters?: string[];
+  values?: { field: string; function: string; name: string; numberFormat: string }[];
+  /** The fields with items filtered out, by the report or by a slicer. */
+  filtered?: string[];
+};
+/** `getPivots()` result. */
+export type NitroPivots = { schema: 1; pivots: NitroPivot[] };
+/** `nitro-pivot-change`: PivotTables were made, changed, filtered, refreshed or removed, undo and redo included. `sheets` are the indexes of their sheets. */
+export type NitroPivotChangeEvent = CustomEvent<{ sheets: number[] }>;
+/** A slicer. It filters `field` of the table `table` (on sheet `tableSheet`) or of the PivotTables `pivots`. */
+export type NitroSlicer = {
+  name: string;
+  /** Index of the sheet it stands on. */
+  sheet: number;
+  caption: string;
+  showCaption: boolean;
+  columns: number;
+  style: string;
+  descending: boolean;
+  crossFilter: "showItemsWithDataAtTop" | "showItemsWithNoData" | "none";
+  field: string;
+  table?: string;
+  tableSheet?: number;
+  pivots?: { sheet: number; name: string }[];
+  hideNoData?: boolean;
+  /** Whether it filters anything out. */
+  filtered: boolean;
+  /** The buttons in the order shown; `hasData` is false when other filters leave none of its rows. */
+  items: { text: string; selected: boolean; hasData: boolean }[];
+};
+/** `getSlicers()` result. */
+export type NitroSlicers = { schema: 1; slicers: NitroSlicer[] };
 /** A reply in a PowerPoint comment thread. `created` is ISO 8601 (may be empty in old files). */
 export type NitroSlideCommentReply = { id: string; author: string; initials: string; created: string; text: string };
 /** A PowerPoint comment thread: `slide` is zero-based; `pos` is its marker in EMU from the slide's top left, `null` for the whole slide. */
@@ -1604,6 +1819,7 @@ declare global {
     "nitro-goto": NitroGoToEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-pivot-change": NitroPivotChangeEvent;
     "nitro-repaired": NitroRepairEventMap["nitro-repaired"];
     "nitro-edit": CustomEvent<NitroEditEvent>;
     "nitro-command": NitroCommandEvent;

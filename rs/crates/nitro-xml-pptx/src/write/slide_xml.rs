@@ -1203,6 +1203,13 @@ fn apply_shape_link(shape: &mut Element, el: &EditableElement) {
 /// Change Picture (#1424): a picture loaded from the file whose image was replaced points its `a:blip` at the new
 /// image's relationship.
 fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<String, String>) {
+    // A changed chart whose part another chart shows too gets a part of its own (`charts_xml`).
+    if el.file_chart.is_some() && shape.local == "graphicFrame" {
+        if let Some(rel) = pic_rels.get(&el.id) {
+            retarget_chart(shape, rel);
+        }
+        return;
+    }
     if el.image.is_some() && shape.local == "sp" && el.fill_mode.as_deref() == Some("picture") {
         if let Some(rel) = pic_rels.get(&el.id) {
             apply_picture_fill(shape, rel);
@@ -1230,6 +1237,25 @@ fn retarget_blip(shape: &mut Element, el: &EditableElement, pic_rels: &HashMap<S
             local: "embed".to_owned(),
             value: rel.clone(),
         }),
+    }
+}
+
+/// Point the frame's `c:chart` at another chart part.
+fn retarget_chart(el: &mut Element, rel: &str) {
+    if el.local == "chart" {
+        if let Some(id) = el
+            .attrs
+            .iter_mut()
+            .find(|a| a.local == "id" && a.ns.as_deref() == Some(ns::R))
+        {
+            id.value = rel.to_owned();
+        }
+        return;
+    }
+    for child in &mut el.children {
+        if let Node::Element(child) = child {
+            retarget_chart(child, rel);
+        }
     }
 }
 
@@ -2074,9 +2100,21 @@ fn apply_line_ends(shape: &mut Element, head: Option<&LineEnd>, tail: Option<&Li
 /// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
 /// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
 /// the authored `a:prstDash` (a solid line is the default).
+/// Whether a child of `a:ln` says how the line is filled.
+fn is_line_fill(node: &Node) -> bool {
+    matches!(node, Node::Element(e) if e.ns.as_deref() == Some(ns::A)
+        && matches!(e.local.as_str(), "noFill" | "solidFill" | "gradFill" | "pattFill"))
+}
+
 fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
     let has_line_style =
         child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
+    // A placeholder can take its line from the layout.
+    let may_inherit = ["nvSpPr", "nvPicPr"].iter().any(|nv| {
+        child_ref(shape, nv, ns::P)
+            .and_then(|nv| child_ref(nv, "nvPr", ns::P))
+            .is_some_and(|nv| child_ref(nv, "ph", ns::P).is_some())
+    });
     let Some(ln) = ensure_ln(shape) else {
         return;
     };
@@ -2097,6 +2135,17 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
         // outline its default 1 pt.
         if color != crate::edit::color::NO_LINE && width.is_none() && !had_width && !has_line_style
         {
+            set_attr(ln, "w", "12700");
+        }
+    } else if (width.is_some() || dash.is_some_and(|d| !d.trim().is_empty()))
+        && !has_line_style
+        && !may_inherit
+        && !ln.children.iter().any(is_line_fill)
+    {
+        // A weight or a dash picked where there is no line yet draws one, in the theme's first accent.
+        ln.children
+            .insert(0, Node::Element(solid_fill_of("scheme:accent1")));
+        if !had_width && width.is_none() {
             set_attr(ln, "w", "12700");
         }
     }
@@ -2135,6 +2184,8 @@ fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
     TextStyleSnap {
         bold: seg.bold,
         italic: seg.italic,
+        not_bold: seg.not_bold,
+        not_italic: seg.not_italic,
         font_size: seg.font_size,
         color: seg.color.clone(),
         underline: Some(seg.underline),
@@ -2989,6 +3040,8 @@ fn style_first_run(
 fn style_authored(style: &TextStyleSnap) -> bool {
     style.bold
         || style.italic
+        || style.not_bold
+        || style.not_italic
         || style.underline.is_some()
         || style.strike.is_some()
         || style.double_strike.is_some()
@@ -3062,10 +3115,10 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
             None => remove_attr(rpr, "sz"),
         }
     }
-    if style.bold != base.bold {
+    if (style.bold, style.not_bold) != (base.bold, base.not_bold) {
         set_attr(rpr, "b", if style.bold { "1" } else { "0" });
     }
-    if style.italic != base.italic {
+    if (style.italic, style.not_italic) != (base.italic, base.not_italic) {
         set_attr(rpr, "i", if style.italic { "1" } else { "0" });
     }
     if style.underline != base.underline {
@@ -3240,9 +3293,14 @@ fn new_shape_xml(
 
     let mut c_nv_pr = elem(ns::P, "cNvPr");
     set_attr(&mut c_nv_pr, "id", &id.to_string());
-    let name = ph
-        .and_then(|p| p.name.clone())
-        .unwrap_or_else(|| format!("Rectangle {id}"));
+    let name = ph.and_then(|p| p.name.clone()).unwrap_or_else(|| {
+        // The Selection Pane lists shapes by these names, which are PowerPoint's: TextBox, Oval, Arrow: Right.
+        let kind = match tx_box {
+            Some("1") => "TextBox",
+            _ => crate::edit::shape_gallery::preset_label(prst).unwrap_or("Shape"),
+        };
+        format!("{kind} {id}")
+    });
     set_attr(&mut c_nv_pr, "name", &name);
     let mut c_nv_sp_pr = elem(ns::P, "cNvSpPr");
     if let Some(tx_box) = tx_box {

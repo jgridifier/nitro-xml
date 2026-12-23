@@ -327,7 +327,7 @@ pub fn svg_rel_key(element_id: &str) -> String {
 }
 
 /// `{stem}N{ext}` with the lowest `N` (from 1) no part uses.
-fn alloc_numbered(used: &mut BTreeSet<String>, stem: &str, ext: &str) -> String {
+pub(super) fn alloc_numbered(used: &mut BTreeSet<String>, stem: &str, ext: &str) -> String {
     let mut n = 1u32;
     loop {
         let name = format!("{stem}{n}{ext}");

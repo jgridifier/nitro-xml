@@ -105,6 +105,18 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
         set_style(ctx, id, "transform", &transform);
     }
 
+    // The border straddles the picture's edge, so with one the clip goes on a box of its own inside `outer`.
+    let outer = id;
+    let border = border_of(el);
+    let id = if border.is_some() {
+        let frame = create_child(ctx, outer, "div");
+        set_style(ctx, frame, "position", "absolute");
+        set_style(ctx, frame, "inset", "0");
+        frame
+    } else {
+        outer
+    };
+
     // Picture shape geometry (custGeom pathData, or prstGeom) clips the frame —
     // never the `<img>` (upstream `resolveShapeGeometry` / `getResolvedShapeClipPath`).
     if let (Some(path_data), Some(path_width), Some(path_height)) =
@@ -178,8 +190,21 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
     }
     // P5 a:tile sx/sy uses intrinsic pixels via NaturalWidth read-back (#127).
     ctx.push_layout_read(img, LayoutReadKind::NaturalWidth, 0, None);
+    if let Some((color, width)) = border {
+        super::shape::paint_centered_stroke_overlay(ctx, outer, el, el.height, color, width);
+    }
     // EMF/WMF → TODO metafile S3 (`nitro_xml_render::metafile`).
     ctx.view_ir.push_painted("image", el, None);
+}
+
+/// Colour and width (px) of the picture's border. A frame of the file's own drawing (`a:custGeom`) gets none: its outline
+/// is not one this painter can follow.
+fn border_of(el: &DumpElement) -> Option<(&str, f64)> {
+    let width = el.stroke_width_px.filter(|w| *w > 0.0)?;
+    if el.path_data.is_some() || el.stroke_fill_mode.as_deref() == Some("none") {
+        return None;
+    }
+    Some((el.stroke_color.as_deref()?, width))
 }
 
 /// Build container transform (rotate, scaleX, scaleY) from element's transforms.

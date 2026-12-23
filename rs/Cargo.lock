@@ -357,6 +357,7 @@ dependencies = [
  "regex",
  "ryu",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

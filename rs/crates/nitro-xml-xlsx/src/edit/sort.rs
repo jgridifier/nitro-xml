@@ -128,7 +128,7 @@ pub struct SortRequest<'a> {
     pub header: Option<bool>,
 }
 
-fn is_text_cell(c: &DumpCell) -> bool {
+pub(super) fn is_text_cell(c: &DumpCell) -> bool {
     c.formula.is_none() && matches!(&c.value, DumpCellValue::String(s) if !s.trim().is_empty())
 }
 
@@ -233,10 +233,19 @@ fn resolve(
     sheet: &ActiveWorksheet,
     req: &SortRequest<'_>,
 ) -> Option<(CellRange, bool)> {
-    let selected = req
-        .range
-        .and_then(parse_range)
-        .is_some_and(|r| r.start != r.end);
+    let selection = req.range.and_then(parse_range);
+    // In a table the whole table sorts, whatever part of it is selected, and never its total row or what is under it.
+    if let Some(t) = crate::table::table_at(sheet, req.row, req.col) {
+        let within = |r: &CellRange| {
+            t.contains(r.start.row, r.start.col) && t.contains(r.end.row, r.end.col)
+        };
+        if selection.as_ref().is_none_or(within) {
+            let mut range = t.range.clone();
+            range.end.row = t.last_data_row();
+            return Some((range, t.header_row));
+        }
+    }
+    let selected = selection.is_some_and(|r| r.start != r.end);
     let in_af = sheet.auto_filter.as_ref().filter(|af| {
         req.row >= af.range.start.row
             && req.row <= af.range.end.row
@@ -517,6 +526,21 @@ pub fn reapply_sort(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError
 /// Most cells a sort snapshots cell by cell for undo and recalculates from; a larger one snapshots the sheet and
 /// recalculates everything.
 const SORT_CELL_CAP: u64 = 262_144;
+
+/// The sheet and cells a `sortRange` with these arguments moves.
+pub(crate) fn target(host: &XlsxHost, args: &Value) -> Option<(u32, CellRange)> {
+    let sheet = req_u32(args, "sheet").ok()?;
+    let req = SortRequest {
+        row: req_u32(args, "row").ok()?,
+        col: req_u32(args, "col").ok()?,
+        range: opt_str(args, "range").ok()?,
+        levels: Vec::new(),
+        ascending: true,
+        header: opt_bool_opt(args, "header").ok()?,
+    };
+    let (range, _) = resolve(&host.workbook, host.sheet(sheet).ok()?, &req)?;
+    Some((sheet, range))
+}
 
 /// The undo scope of a `sortRange`: the cells of the range it will sort (in bands, so cells it fills are emptied
 /// again on undo) with the sheet's AutoFilter, hyperlinks and notes, which move or remember the sort. A sort was

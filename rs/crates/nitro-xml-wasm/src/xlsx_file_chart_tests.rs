@@ -81,3 +81,29 @@ fn a_viewer_leaves_the_chart_alone() {
     mouse(&mut h, 0, 300, 400);
     assert!(h.xlsx.as_ref().unwrap().selected_chart.is_none());
 }
+
+#[test]
+fn a_move_undone_leaves_the_drawing_as_it_was_in_the_file() {
+    // Catches: a chart that was moved, retitled and deleted, then brought back by Undo, and is saved somewhere else.
+    let drawing = |bytes: &[u8]| {
+        let mut p = nitro_xml::opc::opc::Package::open(bytes).expect("package");
+        (p.text("xl/drawings/drawing1.xml")
+            .expect("read")
+            .expect("text"))
+        .to_owned()
+    };
+    let mut h = open(false);
+    let was = at(&h);
+    let (x, y) = (was.0 + 120, was.1 + 90);
+    mouse(&mut h, 0, x, y);
+    mouse(&mut h, 1, x + 60, y + 25);
+    mouse(&mut h, 2, x + 60, y + 25);
+    assert_ne!(drawing(&h.save_document().expect("save")), drawing(CITIES));
+    let look = format!(r#"{{"command":"setChartTitle","id":{FILE_CHART_ID},"title":"T"}}"#);
+    h.apply_edit(&look).expect("title");
+    h.shell_action("cmd", "chart.delete").expect("delete");
+    for _ in 0..3 {
+        h.shell_action("cmd", "edit.undo").expect("undo");
+    }
+    assert_eq!(drawing(&h.save_document().expect("save")), drawing(CITIES));
+}

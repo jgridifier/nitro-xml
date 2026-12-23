@@ -160,7 +160,8 @@ const CHECKS = [
 			await cells(page, 'years, quarters and months', { A4: '2025', B4: '30', A5: 'Qtr4', A6: 'Nov', A7: 'Dec', A8: '2026', B8: '120', A9: 'Qtr1', A10: 'Feb', B10: '70', A12: 'Jul', A13: 'Grand Total', B13: '150' });
 			await snap(page, 'pivot-dates');
 			const g = await geom(page);
-			await select(page, g, 'A5');
+			// A cell that stays in the report when its rows go: the pane follows the active cell.
+			await select(page, g, 'A3');
 			await page.keyboard.press('Control+z');
 			await area(page, 'rows', '');
 			await page.keyboard.press('Control+y');

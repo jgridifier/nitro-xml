@@ -120,6 +120,21 @@ const CHECKS = [
 			await buttons(page, 'Region', null);
 			await page.keyboard.press('Control+z');
 			await buttons(page, 'Region', 'East -North -West');
+
+			// Catches: a list that jumps back to its top with the next frame of the grid.
+			await edit(page, { command: 'setSlicer', name: 'Region', box: { x: 420, y: 20, w: 180, h: 90 } });
+			const list = () => inEl(page, 'xlsx', (el, sr) => { const l = sr.querySelector('.xg-slicer[data-slicer="Region"] .xg-sl-list'); const r = l.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, h: r.height, top: l.scrollTop, most: l.scrollHeight - l.clientHeight }; });
+			let l = await list();
+			for (const end = Date.now() + TIMEOUT; l.h > 80 && Date.now() < end; l = await list()) await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+			await page.mouse.move(l.x, l.y);
+			await page.mouse.wheel(0, 200);
+			for (const end = Date.now() + TIMEOUT; !(l.top > 0) && Date.now() < end; l = await list()) await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+			const down = l.top;
+			if (!(down > 0)) return `the wheel does not scroll the list: ${JSON.stringify(l)}`;
+			await press(page, 'Region', 'West');
+			await buttons(page, 'Region', '-East -North West');
+			l = await list();
+			if (Math.abs(l.top - Math.min(down, l.most)) > 1) return `the list jumped from ${down} to ${l.top} after a press`;
 			return null;
 		},
 	},

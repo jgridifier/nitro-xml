@@ -200,11 +200,9 @@ export function attach(el) {
 
   /** What the active cell's red mark stands for: "note", "comment", or "" without one. */
   function activeMark() {
-    const box = el._nxGridSel && el._nxGridSel.activeBox();
-    if (!box) return "";
-    const cell = sr.elementsFromPoint(box.left + 3, box.top + 3).find((n) => n.dataset && /^cell-/.test(n.dataset.testid || ""));
-    if (!cell || !cell.querySelector(".xg-cm")) return "";
-    return el._nxCommentCells && el._nxCommentCells.has(cell.dataset.testid.slice(5)) ? "comment" : "note";
+    const at = el._nxGridSel && el._nxGridSel.activeRef();
+    if (!at || ![...sr.querySelectorAll(`[data-testid="cell-${at}"]`)].some((n) => n.querySelector(".xg-cm"))) return "";
+    return el._nxCommentCells && el._nxCommentCells.has(at) ? "comment" : "note";
   }
 
   function cellItems(fc, link) {

@@ -38,6 +38,55 @@ function hostApi(el, sr) {
   new MutationObserver(look).observe(sr, { subtree: true, attributes: true, attributeFilter: ["data-pivots"] });
 }
 
+/** Whether the buttons that are painted, `items` of `total`, reach over what the list shows from `top` on, `height` high. */
+export function covered(items, total, top, height) {
+  if (!items.length || items.length >= total) return true;
+  const [a, b] = [items[0], items[items.length - 1]];
+  return (Number(a.dataset.i) === 0 || a.offsetTop <= top) && (Number(b.dataset.i) === total - 1 || b.offsetTop + b.offsetHeight >= top + height);
+}
+
+/**
+ * A frame draws the grid anew, slicers included, so what the page itself holds of a list goes with the old nodes: how far
+ * it is scrolled, the button the arrows are on and the keyboard. This puts them on the new list of the same slicer.
+ */
+export function keepLists(root, active) {
+  const views = new Map();
+  let focused = null;
+  let leaving = 0;
+  const nameOf = (list) => part(list, ".xg-slicer")?.dataset.slicer;
+  const view = (name) => views.get(name) || views.set(name, { top: 0, at: -1 }).get(name);
+  const mark = (list) => {
+    const { at } = view(nameOf(list));
+    for (const n of list.querySelectorAll(".xg-sl-item")) n.classList.toggle("xg-sl-at", Number(n.dataset.i) === at);
+  };
+  root.addEventListener("focusin", (e) => {
+    clearTimeout(leaving);
+    const list = part(e.target, ".xg-sl-list");
+    focused = list ? nameOf(list) : null;
+  });
+  // The list goes with the frame, or the person left it: a new list in the same turn says which.
+  root.addEventListener("focusout", (e) => {
+    clearTimeout(leaving);
+    if (e.relatedTarget) focused = null;
+    else leaving = setTimeout(() => (focused = null));
+  });
+  const restore = () => {
+    if (!views.size && focused === null) return;
+    for (const list of root.querySelectorAll(".xg-sl-list")) {
+      const name = nameOf(list);
+      const was = views.get(name);
+      if (was && list.scrollTop !== was.top) list.scrollTop = was.top;
+      if (was && was.at >= 0) mark(list);
+      if (name === focused && !active()) {
+        clearTimeout(leaving);
+        list.focus({ preventScroll: true });
+      }
+    }
+  };
+  new MutationObserver(restore).observe(root, { childList: true });
+  return { view, mark, nameOf, forget: () => views.clear() };
+}
+
 export function attach(el) {
   const sr = el.shadowRoot;
   const v = sr && sr.querySelector(".v");
@@ -46,6 +95,8 @@ export function attach(el) {
   const fail = (e) => {
     if (!/disposed/.test(String(e && e.message))) el._emitError(e);
   };
+  const lists = keepLists(el._r || v, () => sr.activeElement);
+  el.addEventListener("nitro-load", () => lists.forget());
   /** What of a slicer is at the pointer: its button, its tool, its list or the box itself. */
   const at = (e) => {
     for (const n of sr.elementsFromPoint(e.clientX, e.clientY)) {
@@ -113,10 +164,11 @@ export function attach(el) {
     e.stopImmediatePropagation();
   };
   let held = false;
+  let ours = false;
   sr.addEventListener(
     "pointerdown",
     (e) => {
-      held = false;
+      held = ours = false;
       if (e.button !== 0) return;
       const hit = at(e);
       if (!hit || hit.grip) return;
@@ -131,10 +183,11 @@ export function attach(el) {
         return;
       }
       if (!hit.item && !hit.tool) return;
-      held = true;
+      held = ours = true;
       take(e);
+      // The list takes the keyboard, whatever of the slicer was pressed: Ctrl+Z, the arrows and Delete are about it.
+      hit.box.querySelector(".xg-sl-list")?.focus({ preventScroll: true });
       if (hit.tool) return tool(hit);
-      list.focus({ preventScroll: true });
       mark(list, Number(hit.item.dataset.i));
       void press(hit.name, Number(hit.item.dataset.i), e);
     },
@@ -144,7 +197,10 @@ export function attach(el) {
     sr.addEventListener(
       type,
       (e) => {
-        if (held && at(e)) e.stopImmediatePropagation();
+        if (!held || !at(e)) return;
+        e.stopImmediatePropagation();
+        // The focus is given by the press; the browser's own choice would be a button that the next frame replaces.
+        if (ours && type === "mousedown") e.preventDefault();
       },
       true,
     );
@@ -161,17 +217,28 @@ export function attach(el) {
     },
     { capture: true, passive: false },
   );
-  // Only the buttons near the ones in view are there: the engine paints the next ones as the list moves.
+  // Of a very long list only the buttons near the ones in view are there. The engine is told how far it is scrolled for
+  // its next frame; one is asked for only when the list comes to buttons that are not painted.
   let sent = 0;
   sr.addEventListener(
     "scroll",
     (e) => {
-      const list = e.target;
-      if (!part(list, ".xg-sl-list") || sent) return;
+      const list = part(e.target, ".xg-sl-list");
+      const name = list && lists.nameOf(list);
+      if (!name || !list.isConnected) return;
+      const now = lists.view(name);
+      const to = Math.round(list.scrollTop);
+      if (to === Math.round(now.top)) return;
+      now.top = list.scrollTop;
+      if (sent) return;
       sent = requestAnimationFrame(() => {
         sent = 0;
-        const name = part(list, ".xg-slicer")?.dataset.slicer;
-        if (name) ask({ do: "scroll", name, to: Math.round(list.scrollTop) }).catch(fail);
+        const shown = [...sr.querySelectorAll(".xg-sl-list")].find((n) => lists.nameOf(n) === name);
+        if (!shown) return;
+        const items = shown.querySelectorAll(".xg-sl-item");
+        const spec = { do: "scroll", name, to: Math.round(now.top) };
+        const whole = covered(items, Number(items[0]?.getAttribute("aria-setsize")), shown.scrollTop, shown.clientHeight);
+        (whole ? raw(spec) : ask(spec)).catch(fail);
       });
     },
     true,
@@ -179,8 +246,8 @@ export function attach(el) {
 
   // ---- keyboard: the list is one stop; the arrows move in it, Space presses ----
   const mark = (list, i) => {
-    list._nxAt = i;
-    for (const n of list.querySelectorAll(".xg-sl-item")) n.classList.toggle("xg-sl-at", Number(n.dataset.i) === i);
+    lists.view(lists.nameOf(list)).at = i;
+    lists.mark(list);
   };
   sr.addEventListener(
     "keydown",
@@ -212,7 +279,7 @@ export function attach(el) {
       if (!all.length) return;
       const total = Number(all[0].getAttribute("aria-setsize"));
       const wide = all.filter((n) => n.style.top === all[0].style.top).length || 1;
-      const now = list._nxAt ?? -1;
+      const now = lists.view(name).at;
       const to = { ArrowDown: now < 0 ? 0 : now + wide, ArrowUp: now - wide, ArrowRight: now + 1, ArrowLeft: now - 1, Home: 0, End: total - 1 }[e.key];
       if (e.key === " " || e.key === "Enter") {
         take(e);

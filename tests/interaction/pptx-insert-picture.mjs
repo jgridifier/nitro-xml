@@ -320,7 +320,8 @@ try {
 	};
 	const whole = await cropped();
 	await page.getByRole('tab', { name: 'Picture Format', exact: true }).click();
-	await page.getByTestId('ribbon-command-picture.crop').click();
+	// The toolbar over the slide has a Crop of its own.
+	await page.locator('.ox .rbn [data-testid="ribbon-command-picture.crop"]').click();
 	// Catches: the Crop button only opening the list of shapes, with no handles to drag.
 	check(await until(async () => page.getByTestId('crop-l').isVisible()), 'Crop shows no handles');
 	await drag('crop-l', 50, 0);

@@ -1478,6 +1478,12 @@ export function attach(el) {
       }
       return null;
     },
+    /** Address of the active cell, a merged one's upper-left. It is right before the outline has moved there. */
+    activeRef: () => {
+      const { row, col } = state.active;
+      const rg = expandForMerges({ r0: row, c0: col, r1: row, c1: col, kind: "cell" });
+      return formatAddr(rg.r0, rg.c0);
+    },
     /** Kind of the last range: cell | row | col | all. */
     kind: () => state.ranges[state.ranges.length - 1].kind,
     anchorOf: (idx) => {

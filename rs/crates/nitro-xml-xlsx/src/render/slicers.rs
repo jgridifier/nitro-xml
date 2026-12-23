@@ -25,6 +25,8 @@ const PLACE: u32 = 10_000_000;
 const EACH: u32 = 2_000;
 /// Ids before the buttons of the list.
 const FIRST_BUTTON: u32 = 20;
+/// The longest list whose buttons are all painted.
+const WHOLE: usize = 200;
 
 /// Sizes at 100% zoom, in pixels.
 const HEAD: f64 = 28.0;
@@ -235,9 +237,14 @@ pub(super) fn paint<I: StringIntern>(
         .unwrap_or(0)
         .clamp(0, (total - g.list_height).max(0));
     let page = g.list_height / step + 1;
-    let first = ((scroll / step) - page).max(0) as usize * g.columns;
     let most = (EACH - FIRST_BUTTON) as usize;
-    let count = ((3 * page + 1) as usize * g.columns).min(most);
+    // An ordinary list is there whole, so that scrolling it takes no frame; of a longer one, what is near.
+    let (first, count) = if buttons.values.len() <= WHOLE {
+        (0, WHOLE)
+    } else {
+        let first = ((scroll / step) - page).max(0) as usize * g.columns;
+        (first, ((3 * page + 1) as usize * g.columns).min(most))
+    };
     let shown = buttons.values.iter().enumerate().skip(first).take(count);
     for (n, (i, v)) in shown.enumerate() {
         let id = base + FIRST_BUTTON + n as u32;

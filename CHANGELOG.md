@@ -3,7 +3,7 @@
 
 ## 0.6.0 — 2026-12-23
 
-Everything merged since `v0.5.0` (53 commits). No breaking API changes. Packages versioned 0.6.0
+Everything merged since `v0.5.0` (54 commits). No breaking API changes. Packages versioned 0.6.0
 together: `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/node`, `@nitro-xml/vue`,
 `@nitro-xml/angular`, `@nitro-xml/svelte`, and `nitro-xml` on PyPI (not yet published there).
 `@nitro-xml/server` stays in the publish manifest with no package in the tree yet.
@@ -26,7 +26,7 @@ together: `nitro-xml`, `@nitro-xml/react`, `@nitro-xml/node`, `@nitro-xml/vue`,
   #1446); sections, comments, charts, icons, media, WordArt, shape styles, links and the
   Selection Pane (#1444); Header & Footer > Apply to All updates the slide masters (#1447);
   Format Painter carries spacing, bullets, underline style, kerning and scheme colours (#1472);
-  groups keep their content (#1470).
+  groups keep their content (#1470). Undo and Redo history dropdowns for Excel and PowerPoint (#1311).
 - **Word and equations**: text inside smart tags and inline content controls (#1393); paragraphs
   inside block-level content controls shown and saved (#1406); edits to paragraphs with simple
   fields or spelling marks saved in tracked changes (#1389); one equation engine for typed math

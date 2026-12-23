@@ -191,9 +191,9 @@ export function attach(el) {
           tr("loader.settled", {});
           if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxGridSel.selectCellAt(e.clientX, e.clientY) });
         }
-        // On a number of a PivotTable it lists the rows behind it, as in Excel.
-        if (plain && sr.querySelector(".xg-root")?.dataset.pivotState && (await (await import("./xlsx-pivot-tools.js")).details(el))) return;
-        const r = await key("F2");
+        // In a PivotTable, where typing is refused, it lists the rows behind the number (`xlsx-pivot.js`).
+        el._nxDbl = plain;
+        const r = await key("F2").finally(() => (el._nxDbl = false));
         tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });
         el._tick();
       });

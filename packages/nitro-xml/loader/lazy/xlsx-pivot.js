@@ -81,7 +81,11 @@ export function attach(el) {
     const innerKey = doc.editorKey.bind(doc);
     doc.editorKey = async (ev, mac) => {
       const res = await innerKey(ev, mac);
-      if (refused(res)) void showPivotRefusal(el, res.pe);
+      // A double-click on a number of a PivotTable lists the rows behind it, as in Excel; on any other cell of it the change is refused.
+      if (refused(res)) {
+        const listed = el._nxDbl && res.pe.code !== PROTECTED ? import("./xlsx-pivot-tools.js").then((m) => m.details(el)) : Promise.resolve(false);
+        void listed.then((ok) => ok || showPivotRefusal(el, res.pe)).catch((e) => el._emitError(e));
+      }
       return res;
     };
   }

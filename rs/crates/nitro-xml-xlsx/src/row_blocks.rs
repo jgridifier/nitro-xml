@@ -427,7 +427,7 @@ impl<'a> RowBlockParser<'a> {
 fn first_by_name(root: &Element) -> HashMap<String, &Element> {
     let mut by_name: HashMap<String, &Element> = HashMap::new();
     for node in elements(root) {
-        by_name.entry(node.local.clone()).or_insert(node);
+        by_name.entry(node.local.to_string()).or_insert(node);
     }
     by_name
 }

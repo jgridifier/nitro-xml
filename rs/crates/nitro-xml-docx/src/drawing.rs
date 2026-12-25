@@ -414,7 +414,7 @@ fn parse_diagram_graphic(
     if let Some(r) = rel_ids_el {
         for attr in &r.attrs {
             if attr.local.ends_with("Id") || attr.local.contains("Rel") {
-                relationship_ids.insert(attr.local.clone(), json!(attr.value));
+                relationship_ids.insert(attr.local.to_string(), json!(attr.value));
             }
         }
     }

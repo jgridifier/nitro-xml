@@ -9,6 +9,10 @@
   with the reason, titles that spill past frozen columns. PowerPoint: Tab in new bullets, Ctrl+Enter to the next
   placeholder, Up/Down between table cells, the caret in inserted rows and columns, typing format kept across line
   breaks, typing right after New Slide, and new shapes in Office's shape style.
+- **PowerPoint text fits its box**: "Shrink text on overflow" makes the text smaller, and larger again, while it is typed,
+  resized or formatted, in PowerPoint's own steps, and saves the scale (#1478). On a device with no Calibri and no web
+  fonts, Calibri text is drawn at Calibri's width, so lines and labels break where Office breaks them (#1480).
+- **Equations made in PowerPoint** in the last paragraph of a text box are drawn, at their own size and place (#1477).
 - `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
   not entered; no `nitro-validation` event is sent for it.
 

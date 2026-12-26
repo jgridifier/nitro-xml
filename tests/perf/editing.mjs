@@ -35,7 +35,7 @@ const ONLY = flag('--only');
 const OUT = flag('--out') ?? join(tmpdir(), `nitro-editing-${process.pid}`);
 const CHROME = flag('--chrome') ?? process.env.PERF_CHROME ?? null;
 const LARGE = !argv.includes('--no-large');
-const N = 15;
+const N = 15; // repeats per action
 const PT = join(ROOT, 'fixtures/product-test');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' };
 

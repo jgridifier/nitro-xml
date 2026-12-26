@@ -14,14 +14,12 @@ use nitro_xml_opc::drawingml::{resolve_drawing_color, DrawingFill};
 
 use super::pie_labels;
 use super::{
-    cache_texts, def_rpr, esc, family_css, fmt_axis, labels, merge, push_legend, style_palette,
-    theme_accents, title_supported, title_text, LegendStyle, TextStyle, VmTheme, PX_PER_PT,
+    cache_texts, def_rpr, esc, fit, fmt_axis, labels, merge, style_palette, theme_accents,
+    title_supported, title_text, TextStyle, VmTheme,
 };
 
 /// `PIE_AUTO_INSET_PX`: constant padding PowerPoint leaves inside an automatic pie plot area.
 const PIE_AUTO_INSET_PX: f64 = 6.7;
-/// The title is drawn at the viewer default (12 px); authored title formatting is not ported.
-const TITLE_PX: f64 = 12.0;
 
 /// ECMAScript `Number::toString` for a finite number (what a JS template literal emits).
 fn js_num(v: f64) -> String {
@@ -70,40 +68,36 @@ struct PieLayout {
     cy: f64,
     outer_r: f64,
     inner_r: f64,
-    size: f64,
 }
 
-/// `chartTitleBand(12).bandHeight` (the reservation `chartTitleReservePx` makes for a title).
-fn title_band() -> (f64, f64) {
-    let baseline = 10.8 * PX_PER_PT + TITLE_PX * 0.95;
-    (baseline, baseline + TITLE_PX * 0.25 + 3.6 * PX_PER_PT)
+/// What the title and the legend take from each side of the chart.
+#[derive(Default)]
+struct Margins {
+    top: f64,
+    bottom: f64,
+    left: f64,
+    right: f64,
 }
 
-/// `computePieLayout` without a manual plot-area layout (those charts fall back to S1).
+/// `computePieLayout` without a manual plot-area layout (those charts fall back to S1), over the whole chart: upstream
+/// lays a pie out in a square in its middle, which cut off a legend wider than the square.
 fn compute_pie_layout(
-    w: f64,
-    h: f64,
-    has_title: bool,
-    has_legend: bool,
+    (w, h): (f64, f64),
+    m: &Margins,
     hole: Option<f64>,
     doughnut: bool,
 ) -> PieLayout {
-    let size = w.max(1.0).min(h.max(1.0));
-    let title_offset = if has_title { title_band().1 } else { 0.0 };
-    let legend_offset = if has_legend { 20.0 } else { 0.0 };
-    let cx = size / 2.0;
-    let cy = title_offset + (size - title_offset - legend_offset) / 2.0;
-    let outer_r = ((size - title_offset - legend_offset) * 0.42 - PIE_AUTO_INSET_PX).max(0.0);
+    let (free_w, free_h) = (w - m.left - m.right, h - m.top - m.bottom);
+    let outer_r = (free_w.min(free_h).max(1.0) * 0.42 - PIE_AUTO_INSET_PX).max(0.0);
     let hole_ratio = match hole {
         Some(hs) if doughnut => hs.clamp(10.0, 90.0) / 100.0,
         _ => 0.55,
     };
     PieLayout {
-        cx,
-        cy,
+        cx: m.left + free_w / 2.0,
+        cy: m.top + free_h / 2.0,
         outer_r,
         inner_r: if doughnut { outer_r * hole_ratio } else { 0.0 },
-        size,
     }
 }
 
@@ -293,21 +287,7 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
         categories = (1..=values.len()).map(|i| i.to_string()).collect();
     }
 
-    let has_title = space.title.is_some();
-    let has_legend = space.legend.is_some();
-    let layout = compute_pie_layout(
-        w as f64,
-        h as f64,
-        has_title,
-        has_legend,
-        g.hole_size,
-        doughnut,
-    );
-    let svg_w = layout.size.max(100.0);
-    let svg_h = layout.size.max(60.0);
-    let start_angle = -std::f64::consts::FRAC_PI_2
-        + g.first_slice_angle.unwrap_or(0.0) * std::f64::consts::PI / 180.0;
-    let slices = compute_pie_slices(&values, &layout, start_angle);
+    let (svg_w, svg_h) = (w.max(1) as f64, h.max(1) as f64);
     let palette = style_palette(space.style, theme_accents(&theme.scheme));
 
     let mut chart_style = TextStyle {
@@ -318,6 +298,36 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
     if let Some(r) = &space_rpr {
         chart_style = merge(&chart_style, r);
     }
+    let title = title_text(space)
+        .filter(|_| space.title.is_some())
+        .map(|t| fit::Title::new(&t, svg_w, &chart_style, space_rpr.as_ref()));
+    let title_band = title.as_ref().map(|t| t.height);
+    let legend = space.legend.as_ref().map(|source| {
+        let own = def_rpr(source.tx_pr.as_ref(), &theme.scheme);
+        let entries = categories
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (palette[i % palette.len()].clone(), c.clone(), None))
+            .collect();
+        let style = merge(&chart_style, &own.or(space_rpr.clone()).unwrap_or_default());
+        fit::Legend::new(source, style, entries, (svg_w, svg_h), title_band, true)
+    });
+    let mut margins = Margins {
+        top: title_band.unwrap_or(0.0),
+        ..Default::default()
+    };
+    if let Some(legend) = &legend {
+        *match legend.side {
+            'b' => &mut margins.bottom,
+            't' => &mut margins.top,
+            'l' => &mut margins.left,
+            _ => &mut margins.right,
+        } += legend.reserve;
+    }
+    let layout = compute_pie_layout((svg_w, svg_h), &margins, g.hole_size, doughnut);
+    let start_angle = -std::f64::consts::FRAC_PI_2
+        + g.first_slice_angle.unwrap_or(0.0) * std::f64::consts::PI / 180.0;
+    let slices = compute_pie_slices(&values, &layout, start_angle);
 
     let mut o = String::new();
     let _ = write!(
@@ -326,24 +336,8 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
         js_num(svg_w),
         js_num(svg_h)
     );
-    let title = title_text(space);
     if let Some(t) = &title {
-        let fam = family_css(&chart_style.family);
-        let _ = write!(
-            o,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" font-weight=\"600\"",
-            js_num(svg_w / 2.0),
-            js_num(title_band().0),
-            js_num(TITLE_PX)
-        );
-        if let Some(f) = &fam {
-            let _ = write!(o, " font-family=\"{}\"", esc(f));
-        }
-        let _ = write!(
-            o,
-            " fill=\"#1e293b\" data-chart-part=\"title\">{}</text>",
-            esc(t)
-        );
+        t.draw(&mut o, svg_w);
     }
     for (i, (d, _)) in slices.iter().enumerate() {
         let tip = {
@@ -381,7 +375,7 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
         (w as f64, h as f64),
     ) {
         let slice_geometry: Vec<pie_labels::Slice> = slices.into_iter().map(|(_, s)| s).collect();
-        let built = pie_labels::build(
+        let mut built = pie_labels::build(
             &data_labels,
             &slice_geometry,
             &values,
@@ -409,43 +403,13 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
                 js_num(l.y2)
             );
         }
+        let below = svg_h - margins.top - margins.bottom;
+        labels::spread(&mut built.labels, (0.0, margins.top, svg_w, below));
         labels::write_labels(&mut o, &built.labels);
     }
 
-    if let Some(legend) = &space.legend {
-        // `legendPos` r / l / b all use the bottom-centred row; `t` and `tr` move it.
-        let pos = legend.position.as_deref().unwrap_or("b");
-        let (lx, ly, vertical) = match pos {
-            "t" => (
-                svg_w / 2.0,
-                if has_title {
-                    24.0 + (title_band().1 - 20.0)
-                } else {
-                    8.0
-                },
-                false,
-            ),
-            "tr" => (
-                svg_w - 75.0,
-                if has_title { title_band().1 + 4.0 } else { 8.0 },
-                true,
-            ),
-            _ => (svg_w / 2.0, svg_h - 8.0, false),
-        };
-        let entries: Vec<(String, String, Option<String>)> = categories
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (palette[i % palette.len()].clone(), c.clone(), None))
-            .collect();
-        let leg_rpr = def_rpr(legend.tx_pr.as_ref(), &theme.scheme);
-        push_legend(
-            &mut o,
-            &LegendStyle {
-                text: merge(&chart_style, &leg_rpr.or(space_rpr).unwrap_or_default()),
-            },
-            &entries,
-            (lx, ly, vertical),
-        );
+    if let Some(legend) = &legend {
+        legend.draw(&mut o);
     }
     o.push_str("</svg>");
     Some(o)
@@ -453,6 +417,7 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
 
 #[cfg(test)]
 mod tests {
+    use super::super::PX_PER_PT;
     use super::*;
     use nitro_xml_opc::chart::parse_chart_space_xml;
     use std::collections::HashMap;

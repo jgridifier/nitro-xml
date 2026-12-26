@@ -9,7 +9,7 @@ import { page } from "./shadow-dom.mjs";
 
 let p = page();
 const { watchFrame } = await import("../lazy/office-frame.js");
-const { scopeEvents } = await import("../lazy/frame-scope.js");
+const { offFrame, scopeEvents } = await import("../lazy/frame-scope.js");
 const { mountOffice } = await import("../lazy/ribbon/index.js");
 const { setMode } = await import("../lazy/embedded/index.js");
 const { applyTheme } = await import("../lazy/theme.js");
@@ -95,6 +95,23 @@ test("no frame without mode=full, with toolbar=plain, or inside a host's own fra
   assert.equal(el._ch.parentNode, el.shadowRoot);
   assert.equal(el.closest(".ox"), ui.root);
   ui.destroy();
+});
+
+test("in a frame the host mounted, the document's keys reach it", async () => {
+  // Catches: every key typed in the demo (or any page that calls mountOffice) dropped, because its events pass the host's
+  // frame on the way out and were taken for the ribbon's own.
+  const container = p.doc.createElement("div");
+  p.doc.body.append(container);
+  for (const format of ["xlsx", "docx", "pptx"]) {
+    const el = viewer({}, { format });
+    const got = [];
+    const ui = mountOffice({ container, el, format, mode: "full", edit: true, onFile() {}, onMode() {} });
+    el.shadowRoot.addEventListener("keydown", (e) => got.push(e.key));
+    el.addEventListener("keydown", offFrame((e) => got.push(`${e.key} on the element`)));
+    p.key(el._v, "a");
+    assert.deepEqual(got, ["a", "a on the element"], format);
+    ui.destroy();
+  }
 });
 
 test("mode and toolbar can change at any time, and nothing stays behind", async () => {

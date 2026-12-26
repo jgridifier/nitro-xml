@@ -128,7 +128,8 @@ export function mountOffice(o) {
   const root = document.createElement("div");
   root.className = "ox";
   root.dataset.app = o.format;
-  markRoot(root);
+  // In a frame the host mounted, the document's events pass through `.ox` too, and the ribbon's never reach the element.
+  if (o.hosted) markRoot(root);
   const base = o.theme === null ? null : (o.theme ?? getTheme());
   applyTheme(root, base);
   const style = document.createElement("style");

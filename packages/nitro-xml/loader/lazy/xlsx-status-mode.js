@@ -7,8 +7,8 @@
 const MODES = new Set(['Ready', 'Enter', 'Edit', 'Point']);
 const SYNC_EVENTS = ['nx-chrome', 'nitro-load', 'nitro-parse-complete', 'nitro-first-paint'];
 
-export function mountStatusMode(el, span, getChrome) {
-  if (!span) return;
+export function mountStatusMode(el, span, getChrome, signal) {
+  if (!span || signal?.aborted) return;
   let watched = null;
   let refused = '';
   const mo = new MutationObserver(sync);
@@ -34,6 +34,7 @@ export function mountStatusMode(el, span, getChrome) {
     if (span.textContent !== mode) span.textContent = mode;
   }
 
-  for (const ev of SYNC_EVENTS) el.addEventListener(ev, sync);
+  for (const ev of SYNC_EVENTS) el.addEventListener(ev, sync, { signal });
+  signal?.addEventListener('abort', () => mo.disconnect());
   sync();
 }

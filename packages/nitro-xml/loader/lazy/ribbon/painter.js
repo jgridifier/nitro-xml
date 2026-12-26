@@ -5,13 +5,15 @@
 // `data-painter` attribute on the viewer, styled in style.js (SHADOW_CSS). A refusal from the engine
 // (`painter_*` code: merge overlap, nothing copied, ...) is shown in a message and also reaches the host as an
 // `error` event.
+import { fromFrame, offFrame } from "../frame-scope.js";
 const COPY = "home.format-painter";
 const PASTE = "home.format-paste";
 
 /**
- * @param {{ el: any, root: ParentNode, act: (op: string, arg?: string) => Promise<any>, sync: () => void }} o
+ * @param {{ el: any, root: ParentNode, act: (op: string, arg?: string) => Promise<any>, sync: () => void, life?: AbortSignal }} o
+ *   life: ends with the frame, for an element that outlives it
  */
-export function createPainter({ el, root, act, sync }) {
+export function createPainter({ el, root, act, sync, life }) {
   /** @type {'off'|'once'|'sticky'} */
   let mode = "off";
   /** Set while the copy that arms the brush is in flight. */
@@ -20,6 +22,7 @@ export function createPainter({ el, root, act, sync }) {
   /** Paints run one after another. */
   let queue = Promise.resolve();
   const live = new AbortController();
+  life?.addEventListener("abort", () => (live.abort(), el.removeAttribute("data-painter")), { once: true });
   const gone = () => {
     if (root.isConnected) return false;
     live.abort();
@@ -97,13 +100,13 @@ export function createPainter({ el, root, act, sync }) {
   el.addEventListener(
     "pointerup",
     (e) => {
-      if (gone() || e.button !== 0) return;
+      if (gone() || e.button !== 0 || fromFrame(e)) return;
       paint();
     },
     { capture: true, signal },
   );
   // Starting a new gesture clears the last refusal.
-  el.addEventListener("pointerdown", dismiss, { capture: true, signal });
+  el.addEventListener("pointerdown", offFrame(dismiss), { capture: true, signal });
   document.addEventListener(
     "keydown",
     (e) => {

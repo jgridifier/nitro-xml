@@ -7,6 +7,7 @@ import { hostAction } from "./autofilter.js";
 import { applyChromePatch } from "./chrome-patch.js";
 import { cleanMessage, edited, focusGrid, openDialog } from "./xlsx-dialog-kit.js";
 import { alertBox } from "./xlsx-names.js";
+import { fromFrame } from "./frame-scope.js";
 
 const STYLE = `
 .xg-fo{position:fixed;z-index:20;display:flex;flex-direction:column;align-items:flex-start;gap:2px;font:var(--t-md,var(--nx-text-md,13px))/1.3 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
@@ -266,7 +267,7 @@ export function attach(el) {
   }, true);
   for (const type of ["nitro-edit", "nitro-selectionchange"]) el.addEventListener(type, recheckSoon);
   document.addEventListener("pointerdown", (e) => {
-    if (box && !e.composedPath().includes(box) && !sr.contains(e.target) && e.target !== el) hide();
+    if (box && !e.composedPath().includes(box) && ((!sr.contains(e.target) && e.target !== el) || fromFrame(e))) hide();
   }, true);
 
   // ---- double-click on the fill handle (called by the input proxy before it opens the cell editor) ----

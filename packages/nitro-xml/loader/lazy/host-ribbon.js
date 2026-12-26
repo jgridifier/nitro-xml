@@ -571,7 +571,7 @@ export function attachRibbon(el) {
     set(v) {
       if (!v) {
         this._ribbonCfg = null;
-        if (el._emb) {
+        if (el._emb || el._officeFrame) {
           import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch((error) => console.error("[nitro-xml] Failed to reset embedded ribbon", error));
         }
         if (el._ch && el._ch.firstChild && el._d) {
@@ -590,8 +590,8 @@ export function attachRibbon(el) {
       this._ribbonCfg = cfg;
       // Apply immediately if chrome is already populated.
       if (el._ch && el._ch.firstChild) applyRibbonToChrome(el._ch, cfg, el);
-      // Also sync the embedded toolbar (hide + add) if it's already mounted.
-      if (el._emb) {
+      // Also sync the embedded toolbar or the Office frame (hide + add) if it's already mounted.
+      if (el._emb || el._officeFrame) {
         import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch((error) => console.error("[nitro-xml] Failed to sync embedded ribbon", error));
       }
     },

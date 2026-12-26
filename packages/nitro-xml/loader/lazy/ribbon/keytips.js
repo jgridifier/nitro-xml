@@ -14,6 +14,7 @@
 // cell editor or a text caret while the mode is on.
 import { CONTROL_TIPS, FILE_TIPS, MENU_TIPS, TAB_TIPS, assignTips } from "./keytip-data.js";
 import { firstLetter, nextRow, typedLetter } from "../menu-letters.js";
+import { focused } from "../frame-scope.js";
 
 export const KEYTIPS_CSS = `
 .kt{position:absolute;inset:0;z-index:60;pointer-events:none;overflow:hidden}
@@ -45,11 +46,12 @@ const foldChip = (b) => {
 const shown = (b) => !b.hidden && !b.closest("[hidden]") && (b.offsetParent !== null || !!foldChip(b));
 
 /**
- * @param {{ root: HTMLElement, refocus?: () => void }} o the ribbon frame (`.ox`); its `data-app` names the format.
+ * @param {{ root: HTMLElement, refocus?: () => void, page?: boolean }} o the ribbon frame (`.ox`); its `data-app` names the format.
+ *   page: Alt pressed while nothing on the page has the focus is for this frame too (false for a frame among other content).
  *   `refocus` gives the keyboard to the document, called on leaving the tips when nothing else has it.
  * @returns {{ destroy(): void }}
  */
-export function attachKeyTips({ root, refocus }) {
+export function attachKeyTips({ root, refocus, page = true }) {
   const format = root.dataset.app;
   const $$ = (s) => [...root.querySelectorAll(s)];
   const layer = document.createElement("div");
@@ -158,7 +160,7 @@ export function attachKeyTips({ root, refocus }) {
   };
   /** Nothing that is typed into has the keyboard: it is nowhere, or on a ribbon control outside a menu or an open group. */
   const idle = () => {
-    const at = document.activeElement;
+    const at = focused(root);
     return !at || at === document.body || (!!at.closest(".rib, .qat") && !at.closest(`${MENU}, .rg[data-open]`));
   };
   /** Leave the tips for the document, as Office does: arrows and typing go to the sheet or slide again. */
@@ -244,7 +246,7 @@ export function attachKeyTips({ root, refocus }) {
     } else if (hits.length && badged) {
       typed = next;
       render();
-    } else if (!(badged && typed)) nextRow(rowsOf(m), ch, document.activeElement, (b) => firstLetter(entryLabel(b)))?.focus();
+    } else if (!(badged && typed)) nextRow(rowsOf(m), ch, focused(root), (b) => firstLetter(entryLabel(b)))?.focus();
   };
   const press = (ch) => {
     const next = typed + ch;
@@ -256,11 +258,11 @@ export function attachKeyTips({ root, refocus }) {
     render();
   };
 
-  /** Focus is in the frame (or nowhere), and not in a menu or dialog that owns its keys. */
+  /** Focus is in the frame (or nowhere, when the page is the editor: `page`), and not in a menu or dialog that owns its keys. */
   const inScope = (e) => {
     const path = e.composedPath();
     if (path.some((n) => n.matches?.(`${MENU}, .cfd, [role=dialog], [role=menu]`))) return false;
-    return path.includes(root) || path[0] === document.body || path[0] === document.documentElement;
+    return path.includes(root) || (page && (path[0] === document.body || path[0] === document.documentElement));
   };
   /** The ribbon menu an event happened in (a flyout before the menu it hangs from), or undefined. */
   const menuAt = (e) => {
@@ -361,11 +363,13 @@ export function attachKeyTips({ root, refocus }) {
   const onBlur = onPointer;
   const onScroll = () => mode === "menu" && render(); // the badges follow a long menu's rows
 
+  // Focus moving between two controls of one shadow root never shows on the document: there, listen on the frame.
+  const focusRoot = root.getRootNode() === document ? document : root;
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("pointerdown", onPointer, true);
   window.addEventListener("blur", onBlur);
-  document.addEventListener("focusin", onFocusIn, true);
+  focusRoot.addEventListener("focusin", onFocusIn, true);
   root.addEventListener("scroll", onScroll, true);
   const rbnIn = root.querySelector(".rbn-in");
   const strip = root.querySelector("[role=tablist]");
@@ -382,7 +386,7 @@ export function attachKeyTips({ root, refocus }) {
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("blur", onBlur);
-      document.removeEventListener("focusin", onFocusIn, true);
+      focusRoot.removeEventListener("focusin", onFocusIn, true);
       root.removeEventListener("scroll", onScroll, true);
       layer.remove();
       style.remove();

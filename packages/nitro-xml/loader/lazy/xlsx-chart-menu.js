@@ -5,6 +5,7 @@
 // commands; Select Data and Edit Title ask for the text in the grid's modal and send `setChartRange` /
 // `setChartTitle` with the chart's id, which the engine validates (a refusal surfaces as a coded `error` event).
 // What the menu offers comes from the engine (`ui.chart`: id, type, source range, title), never from the DOM.
+import { fromFrame } from "./frame-scope.js";
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
 
@@ -24,7 +25,7 @@ export function attach(el) {
   const fail = (err) => el._emitError(err);
   const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
   const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
-  const inChrome = (e) => e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
+  const inChrome = (e) => fromFrame(e) || e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
   const frame = () => new Promise((r) => requestAnimationFrame(r));
   const selectedEl = () => sr.querySelector(":is(.xg-chart,.xg-slicer).xg-obj-sel");
 

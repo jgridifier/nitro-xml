@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Existing shell keyboard/chrome handlers, loaded before the first document opens.
 import { applyChromePatch } from "./chrome-patch.js";
+import { offFrame, scopeEvents } from "./frame-scope.js";
+import { watchFrame } from "./office-frame.js";
+/** Runs on every connect. Resolves once the Office frame is up when the element wants one (`mode="full"`): the open waits for it. */
 export function bindShell() {
+// Before any other module listens there: keys and clicks on the ribbon are not the document's.
+scopeEvents(this.shadowRoot);
 const g = (o, a) => this.shellAction(o, a || "");
 // A refusal of a key reaches the host (`error` / `nitro-error`); it belongs to that key alone, so nothing else carries it.
 const fail = (err) => this._emitError(err);
@@ -16,7 +21,7 @@ ch.oninput = (e) => {
 e.target.classList.contains("q") && g("find-query", e.target.value).catch(fail);
 };
 const mac=typeof navigator!="undefined"&&/mac|iphone|ipad|ipod/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||"");
-this.onkeydown = (e) => {
+this.onkeydown = offFrame((e) => {
 if (!this._d) return;
 const q = e.target.classList.contains("q");
 const m = e.ctrlKey || e.metaKey;
@@ -76,5 +81,6 @@ return;
 if (!this._readonly && !inFind && this._d.editorKey) {
 void this._d.editorKey(e, mac).then(paintEdit).catch(fail);
 }
-};
+});
+return watchFrame(this);
 }

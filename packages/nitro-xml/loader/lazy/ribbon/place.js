@@ -5,6 +5,7 @@
 // default position so the gallery is usable without a pointer. Escape cancels. The result is one
 // undoable `insert.shape` / `insert.text-box` edit carrying the real preset and box.
 import { applyChromePatch } from "../chrome-patch.js";
+import { fromFrame } from "../frame-scope.js";
 
 const DEFAULT = { "text-box": [240, 48], shape: [200, 120], line: [200, 0] };
 const DRAG_PX = 4;
@@ -138,7 +139,7 @@ export function armPlacement(el, kind, touched, now, ends) {
     "pointerdown",
     (e) => {
       const s = stage();
-      if (e.button !== 0 || !s) return;
+      if (e.button !== 0 || !s || fromFrame(e)) return;
       const r = s.getBoundingClientRect();
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
       e.preventDefault();
@@ -205,7 +206,7 @@ export function armPlacement(el, kind, touched, now, ends) {
       }
       // Nothing is placed yet: text and navigation keys must not reach the shapes already on the slide (PowerPoint
       // waits for the click or drag). Ctrl / Meta / Alt chords (undo, zoom, save) and Tab stay live.
-      if (!start && !e.ctrlKey && !e.metaKey && !e.altKey && e.composedPath().includes(el) && ([...e.key].length === 1 || /^(Backspace|Delete|Arrow|Home$|End$|Page)/.test(e.key))) {
+      if (!start && !e.ctrlKey && !e.metaKey && !e.altKey && e.composedPath().includes(el) && !fromFrame(e) && ([...e.key].length === 1 || /^(Backspace|Delete|Arrow|Home$|End$|Page)/.test(e.key))) {
         e.preventDefault();
         e.stopPropagation();
       }

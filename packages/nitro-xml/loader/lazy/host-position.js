@@ -79,7 +79,9 @@ export async function reload(el, bytes, {keepPosition = true, name} = {}) {
   await d.open(new Uint8Array(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)), name || d._name, {readonly:el.readonly});
   await el._dT?.rebase(true);
   el._dy = !!el._dT?.dirty;
+  await el._dirtyFrame?.(true);
   await el._ao();
+  el._officeFrame?.opened();
   await setPosition(el, position);
   if (el._hl && el._hl.length) await (await import('./host-highlights.js')).onReload(el);
 }

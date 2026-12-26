@@ -35,8 +35,12 @@ import { fontNamesFor } from "../font-names.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { attachKeyTips } from "./keytips.js";
 import { cmdReader, ready } from "../cmd-state.js";
+import { focused, fromFrame, markRoot } from "../frame-scope.js";
+import { mountHostButtons } from "./host-buttons.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
+/** File menu entries by the command id a host hides (`el.ribbon.hide`). */
+const FILE_ID = { new: "file.new", open: "file.open", save: "file.save", print: "file.print", pdf: "file.export-pdf" };
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
   docx: { name: "Word", tile: "W", unit: "Page", noun: "document", ext: ".docx,.docm,.dotx,.dotm" },
@@ -71,11 +75,32 @@ export function setTheme(t) {
 /**
  * @param {{ container: HTMLElement, el: HTMLElement, format: 'xlsx'|'docx'|'pptx', chrome?: boolean,
  *   mode: 'full'|'embedded'|'view', links?: [string,string][], onMode: (m:string)=>void,
- *   theme?: 'office'|'quiet'|'dark'|Record<string,string> (docs/theme.md; default: saved/system light|dark),
- *   onFile: (f:File)=>void, onSample: ()=>void, onClose?: ()=>void, edit?: boolean }} o
+ *   theme?: 'office'|'quiet'|'dark'|Record<string,string>|null (docs/theme.md; default: saved/system light|dark; null: the page's CSS tokens),
+ *   onFile: (f:File)=>void, onSample?: ()=>void, onClose?: ()=>void, edit?: boolean, hosted?: boolean, surface?: HTMLElement,
+ *   allow?: (id:string)=>boolean }} o
  *   edit: the element is writable and the format's editor is wired to the handle (xlsx today).
+ *   onMode, onSample, onClose: leave one out and the entry that calls it is not there.
+ *   hosted: the element draws this frame itself (`mode="full"`, office-frame.js): `surface` is the box that shows its document,
+ *   and the page around it is the host's, so nothing here touches the page: no theme switch, no leave-page prompt, no
+ *   whole-page shortcuts. `allow(id)` is asked before Open and New replace the document.
  */
 export function mountOffice(o) {
+  // The host brings the frame: the one the element may have drawn itself makes room for it.
+  if (!o.hosted && o.el._officeFrame) o.el._officeFrame.destroy();
+  // Ends with destroy(): the element can outlive this frame (a mode or read-only change mounts another).
+  const life = new AbortController();
+  const { signal } = life;
+  const onEl = (type, fn) => o.el.addEventListener(type, fn, { signal });
+  const allow = (id) => !o.allow || o.allow(id);
+  // `el.ribbon.hide` and `configureCommands` take built-in commands off the frame an element draws itself; read once per sync.
+  let hostHidden = new Set();
+  let hostOff = new Set();
+  const readHostCommands = () => {
+    if (!o.hosted) return;
+    hostHidden = o.el._rbHide ? o.el._rbHide() : hostHidden;
+    hostOff = (o.el._ext && o.el._ext.dis) || hostOff;
+  };
+  const named = (set, id) => !!id && set.size > 0 && (set.has(id) || set.has(id.split("=")[0]));
   const app = APPS[o.format];
   const full = o.chrome !== false;
   const edit = !!o.edit;
@@ -103,7 +128,8 @@ export function mountOffice(o) {
   const root = document.createElement("div");
   root.className = "ox";
   root.dataset.app = o.format;
-  const base = o.theme ?? getTheme();
+  markRoot(root);
+  const base = o.theme === null ? null : (o.theme ?? getTheme());
   applyTheme(root, base);
   const style = document.createElement("style");
   style.textContent = CSS + COLLAPSE_CSS + FIT_CSS;
@@ -139,15 +165,15 @@ export function mountOffice(o) {
   const links = (o.links || []).map(([h, t]) => `<a href="${esc(h)}">${esc(t)}</a>`).join("");
   const seg = (m, l) => `<button type="button" data-mode="${m}" aria-pressed="${o.mode === m}" title="${l} toolbar mode">${l}</button>`;
   root.innerHTML = `${links ? `<nav class="demo" aria-label="Demo links">${links}</nav>` : ""}
-<header class="tb" role="banner">
+<header class="tb" role="${o.hosted ? "group" : "banner"}"${o.hosted ? ` aria-label="${esc(app.name)} title bar"` : ""}>
   <span class="tile" aria-hidden="true">${app.tile}</span>
   <button type="button" class="ib" data-q="open" aria-label="Open file" title="Open file">${svg("open")}</button>
   <span class="sep" aria-hidden="true"></span>
   ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib${x.uh ? " uha" : ""}" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}"${x.uh ? ` data-uh="${x.uh}" aria-haspopup="menu" aria-expanded="false"` : ""}>${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
-  <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
+  <div class="doc"><h1 data-doc${o.hosted ? ' aria-level="2"' : ""}>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
-  <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}${seg("view", "View")}</div>
-  <button type="button" class="ib" data-q="theme" aria-label="Toggle dark theme" title="Toggle light / dark theme">${svg("moon")}</button>
+  ${o.onMode ? `<div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}${seg("view", "View")}</div>` : ""}
+  ${o.hosted ? "" : `<button type="button" class="ib" data-q="theme" aria-label="Toggle dark theme" title="Toggle light / dark theme">${svg("moon")}</button>`}
 </header>
 ${
   full
@@ -159,17 +185,17 @@ ${
 <div class="fm" role="menu" hidden aria-label="File">
   ${edit && o.format === "xlsx" ? `<button type="button" role="menuitem" data-f="new" data-testid="file-new">${svg("table")}New workbook<small>Start with an empty workbook</small></button>` : ""}
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
-  <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
+  ${o.onSample ? `<button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>` : ""}
   ${edit ? `<button type="button" role="menuitem" data-f="save">${svg("save")}Save a copy<small>Download a copy to your device</small></button>` : ""}
   <button type="button" role="menuitem" data-f="print">${svg("print")}Print…<small>Open the print dialog (Ctrl+P)</small></button>
   <button type="button" role="menuitem" data-f="pdf">${svg("pdf")}Export › Save as PDF…<small>Open the print dialog and choose “Save as PDF”</small></button>
-  <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
+  ${o.onClose ? `<button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>` : ""}
 </div>
 <div class="dm" role="menu" hidden></div>
 <div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" role="toolbar" aria-labelledby="ox-t-Home" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
     : ""
 }
-<div class="body" role="main" aria-label="${esc(app.name)} document">
+<div class="body" role="${o.hosted ? "group" : "main"}" aria-label="${esc(app.name)} document">
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? `<div class="cm-marks"></div>` : ""}</div>
@@ -199,11 +225,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const $ = (s) => root.querySelector(s);
   const $$ = (s) => [...root.querySelectorAll(s)];
   const stage = $(".stage");
-  stage.prepend(o.el);
+  stage.prepend(o.surface || o.el);
 
   if (o.format === "docx" && full) {
     import("../docx-word-count.js")
-      .then((m) => m.attach(o.el, root))
+      .then((m) => signal.aborted || m.attach(o.el, root))
       .catch((e) => console.error("nitro-xml: word count failed to load", e));
   }
 
@@ -266,7 +292,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) ? (await el.shellAction("zoom-save", ""), r) : r;
   };
   // Home > Format Painter (#589): brush mode for editable workbooks and decks.
-  const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync() }) : null;
+  const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync(), life: signal }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind, now, ends) => {
@@ -278,7 +304,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let shadowStyle = null;
   function skin() {
     const sr = o.el.shadowRoot;
-    if (!sr || !full || shadowStyle?.isConnected) return;
+    if (!sr || !full || shadowStyle?.isConnected || signal.aborted) return;
     shadowStyle = document.createElement("style");
     shadowStyle.textContent = SHADOW_CSS + (o.format === "docx" ? CANVAS_CSS : o.format === "pptx" ? DESK_CSS : "");
     sr.appendChild(shadowStyle);
@@ -380,7 +406,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let stacksAgain = false;
   let stacksFailed = false;
   const askStacks = () => {
-    if (!stepLists) return;
+    const d = o.el._d;
+    if (!stepLists || !d) return;
     if (stacksAsking) {
       stacksAgain = true;
       return;
@@ -400,6 +427,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       (e) => {
         stacksAsking = false;
         stacksAgain = false;
+        // The document was closed or replaced under the question: the new one is asked on its own.
+        if (signal.aborted || o.el._d !== d) return;
         // Off rather than a stale count. `stacksFailed` keeps the sync below from asking again in a loop.
         stacks = null;
         stacksFailed = true;
@@ -514,7 +543,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     sync();
     if (!on) (o.el._v || o.el).focus({ preventScroll: true });
   };
-  if (o.format === "xlsx" && edit && full) o.el.addEventListener("nitro-pivot-fields", () => setPivotPane(!pivotPaneOn));
+  if (o.format === "xlsx" && edit && full) onEl("nitro-pivot-fields", () => setPivotPane(!pivotPaneOn));
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
   // PowerPoint comments (#1432): set once the comments code below has run; sync() tells it the slide and the chrome.
@@ -550,7 +579,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
   };
   if (o.format === "docx") {
-    for (const ev of ["nitro-load", "nitro-parse-complete", "nitro-change", "nitro-track-changes"]) o.el.addEventListener(ev, () => void refreshReviewCount());
+    for (const ev of ["nitro-load", "nitro-parse-complete", "nitro-change", "nitro-track-changes"]) onEl(ev, () => void refreshReviewCount());
     void refreshReviewCount();
   }
   // Contextual tabs (Table Layout) show while the caret is in their context, and fall back to Home when it leaves.
@@ -569,13 +598,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
   };
   if (o.format === "docx" && edit && full) {
-    o.el.addEventListener("nitro-table-context", (e) => setContext("table", !!e.detail.inTable));
+    onEl("nitro-table-context", (e) => setContext("table", !!e.detail.inTable));
   }
   if (o.format === "docx" && edit) {
-    o.el.addEventListener("nitro-parse-complete", showRedlines);
-    o.el.addEventListener("nitro-track-changes", () => sync());
+    onEl("nitro-parse-complete", showRedlines);
+    onEl("nitro-track-changes", () => sync());
   }
   function sync() {
+    if (signal.aborted) return;
     // Read-only viewers are ready once a page has painted; editors unlock on `nitro-parse-complete`.
     if (o.format === "docx" && !edit && o.el._d && o.el._d !== reviewDoc && o.el.shadowRoot?.querySelector(".dve-print-line")) {
       reviewDoc = o.el._d;
@@ -642,7 +672,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       pivotHint.hidden = !t;
     }
     const rd = cmdReader(ch());
-    for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
+    readHostCommands();
+    if (o.hosted) {
+      for (const b of $$(".fm [data-f]")) b.hidden = named(hostHidden, FILE_ID[b.dataset.f]);
+      $("[data-q=open]").hidden = named(hostHidden, "file.open");
+    }
+    for (const b of [...$$(".rbn .rb:not([data-hcmd])"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
       if (it.freeze) {
         // Excel swaps the menu's first entry for Unfreeze Panes while the sheet is frozen.
@@ -667,13 +702,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           dis ||
           !ready(ch()) ||
           cmd.dis ||
+          named(hostOff, it.c) ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn) ||
           (stepLists && (it.c === "edit.undo" || it.c === "edit.redo") && !(stacks && stacks[it.c === "edit.undo" ? "undo" : "redo"] > 0));
         // The first sync with the chrome in place asks the engine how deep the history is.
         if (stepLists && stacks === null && !stacksAsking && !stacksFailed && ready(ch())) askStacks();
-        b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has);
+        b.hidden = officeCommandHidden(o.format, ready(ch()), cmd.has) || named(hostHidden, it.c);
         on = it.c === "data.filter" ? afOn : m.on;
         if (it.kd) on = spark?.kind === it.kd;
         if (it.pvf) on = !!pivot && pivotPaneOn;
@@ -864,7 +900,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       b.disabled = b.dataset.sc === "-1" ? sheets.scrollLeft <= 0 : sheets.scrollLeft >= max - 1;
     }
   }
-  o.el.addEventListener("nx-find-dialog", sync);
+  onEl("nx-find-dialog", sync);
   let watchedDom = null;
   let watchedXg = null;
   // The grid observer only follows the AutoFilter attributes on `.xg-root`; a frame's DOM swap re-binds it but does
@@ -916,12 +952,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   if (full) frameChrome(true);
   const WATCH_EVENTS = ["nx-chrome", "nitro-load", "nitro-parse-complete", "nitro-first-paint"];
-  for (const ev of WATCH_EVENTS) o.el.addEventListener(ev, kick);
+  for (const ev of WATCH_EVENTS) onEl(ev, kick);
   watch();
 
   if (o.format === "xlsx" && full) {
-    import("../xlsx-status-sum.js").then(({ mountSelStats }) => mountSelStats(o.el, $("[data-sel-stats]"), ch));
-    if (edit) import("../xlsx-status-mode.js").then(({ mountStatusMode }) => mountStatusMode(o.el, $("[data-status-mode]"), ch)).catch((err) => o.el._emitError(err));
+    import("../xlsx-status-sum.js").then(({ mountSelStats }) => mountSelStats(o.el, $("[data-sel-stats]"), ch, signal));
+    if (edit) import("../xlsx-status-mode.js").then(({ mountStatusMode }) => mountStatusMode(o.el, $("[data-status-mode]"), ch, signal)).catch((err) => o.el._emitError(err));
   }
 
   if (o.format === "docx" && full) {
@@ -934,7 +970,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           return l;
         }
       };
-      o.el.addEventListener("nitro-spell", (ev) => {
+      onEl("nitro-spell", (ev) => {
         const { count, lang } = ev.detail || {};
         sp.hidden = false;
         sp.textContent = `${name(lang || "en-US")} \u00b7 ${count ? `${count} spelling issue${count === 1 ? "" : "s"}` : "no spelling issues"}`;
@@ -956,7 +992,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (!t || !root.contains(t) || t.disabled || t.hidden) return;
     if (t.classList.contains("rgc")) return group(t.parentElement, !t.parentElement.dataset.open);
     if (t.dataset.mode) return o.onMode(t.dataset.mode);
-    if (t.dataset.q === "open") return pick.click();
+    // A button the host added (`el.ribbon.add`, `registerCommand`).
+    if (t.dataset.hcmd) return void (group(null), act("cmd", t.dataset.hcmd).catch(fail), back(e));
+    if (t.dataset.q === "open") return void (allow("file.open") && pick.click());
     if (t.dataset.q === "theme") {
       const dark = root.dataset.theme !== "dark";
       const next = dark ? "dark" : base === "dark" ? "office" : base;
@@ -1061,8 +1099,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.dataset.f) {
       menu(false);
       docFocus.focus();
-      if (t.dataset.f === "open") pick.click();
-      else if (t.dataset.f === "new") import("../blank-xlsx.js").then((m) => accept(m.blankFile())).catch((x) => o.el._emitError(x));
+      if (t.dataset.f === "open") allow("file.open") && pick.click();
+      else if (t.dataset.f === "new") allow("file.new") && import("../blank-xlsx.js").then((m) => accept(m.blankFile())).catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "sample") o.onSample();
       else if (t.dataset.f === "save") act("cmd", "file.save").catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
@@ -1075,7 +1113,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   root.addEventListener("click", (e) => {
     const b = e.detail > 0 && e.target.closest?.("button");
     if (!b || !b.closest(".rib, .tb, .foot")) return;
-    const at = document.activeElement;
+    const at = focused(root);
     const left = !at || at === document.body || (at !== o.el && !at.getClientRects().length) || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
     if (left) docFocus.focus();
   });
@@ -1093,7 +1131,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       menuEl.querySelector("button").focus();
     }
   }
-  document.addEventListener("pointerdown", (e) => menuEl && !menuEl.hidden && !e.composedPath().some((n) => n === menuEl || n === $(".file")) && menu(false));
+  document.addEventListener("pointerdown", (e) => menuEl && !menuEl.hidden && !e.composedPath().some((n) => n === menuEl || n === $(".file")) && menu(false), { signal });
   // Dropdown (number format): one popup, filled from the control's own entries.
   const dm = $(".dm");
   // The Font box's list: the element's names (`fontNames`, font-names.js) as the list opens, so a host can change them
@@ -1147,10 +1185,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     };
     dm.innerHTML = it.m
       .filter((m) => !m.pgOnly || pl[m.pg[0]] === m.pgOnly)
+      // (A menu whose checks are matched by position keeps every entry.)
+      .filter((m) => m.chk || m.ct || !named(hostHidden, m.c))
       .map((m) => {
         // An item follows its command's enabled state in the engine's chrome (Align, Rotate, Flip need a selected shape).
         // A Page Layout entry is also off when its state key is unset (Clear Print Area without one) or it only reports (Custom margins).
-        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && rdm(m.c).dis) || !!m.pgOnly || !!(m.pgNeed && !pl[m.pgNeed]);
+        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn) || !!(m.c && (rdm(m.c).dis || named(hostOff, m.c))) || !!m.pgOnly || !!(m.pgNeed && !pl[m.pgNeed]);
         const label = m.pgOnly && Array.isArray(pl.mv) ? `${m.l}: ${pl.mv.join(", ")} in` : m.prot && xg?.dataset.protect ? "Unprotect Sheet..." : m.l;
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
@@ -1191,7 +1231,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     btn.setAttribute("aria-expanded", "true");
     dm.querySelector("button").focus();
   }
-  document.addEventListener("pointerdown", (e) => dm && !dm.hidden && !e.composedPath().some((n) => n === dm || n === dm._for) && dropdown(false));
+  document.addEventListener("pointerdown", (e) => dm && !dm.hidden && !e.composedPath().some((n) => n === dm || n === dm._for) && dropdown(false), { signal });
   // Narrow frames (CSS container query) collapse each ribbon group to a chip; its buttons open as a popup.
   function group(g, open) {
     for (const x of $$(".rg[data-open]")) {
@@ -1216,7 +1256,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const first = [...pop.querySelectorAll(".rb")].find((b) => !b.disabled && !b.hidden);
     first && first.focus();
   }
-  document.addEventListener("pointerdown", (e) => $(".rg[data-open]") && !e.composedPath().some((n) => n.classList?.contains("rg")) && group(null));
+  document.addEventListener("pointerdown", (e) => $(".rg[data-open]") && !e.composedPath().some((n) => n.classList?.contains("rg")) && group(null), { signal });
   function paneToggle() {
     const pane = $(".pane");
     if (!pane) return;
@@ -1233,7 +1273,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (!rp.hidden) {
       if (!reviewPane) {
         const { mountReviewPane } = await import("../docx-review.js");
-        reviewPane = mountReviewPane({ pane: rp, el: o.el, edit });
+        reviewPane = mountReviewPane({ pane: rp, el: o.el, edit, signal });
       }
       await reviewPane.refresh();
     }
@@ -1259,6 +1299,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           edit,
           root,
           src: m.paneSource(o.el, act),
+          signal,
           slide: () => (pptxCm ? Math.max(0, page.at) : (o.el._d?._position?.sheet ?? Math.max(0, page.at))),
         });
         o.el[pptxCm ? "_pcmDraft" : "_xcmDraft"] = () => comments.draft();
@@ -1267,7 +1308,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     const m = await import("../docx-comments.js");
     const cp = $(".cm-pane");
-    if (!comments && cp) comments = m.mountCommentsPane({ pane: cp, el: o.el, edit, root });
+    if (!comments && cp) comments = m.mountCommentsPane({ pane: cp, el: o.el, edit, root, signal });
     return m;
   }
   // New Comment from the keyboard can arrive before the pane was ever opened; it mounts it first.
@@ -1305,7 +1346,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     try {
       if (!selPane) {
         const m = await import("../pptx-selection-pane.js");
-        selPane = m.mountSelectionPane({ pane: sp, el: o.el, edit, root, send: act });
+        selPane = m.mountSelectionPane({ pane: sp, el: o.el, edit, root, send: act, signal });
       }
       sp.hidden = !sp.hidden;
       if (!sp.hidden) await selPane.refresh(true);
@@ -1321,7 +1362,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     try {
       if (!animPane) {
         const m = await import("../pptx-animation-pane.js");
-        animPane = m.mountAnimationPane({ pane: ap, el: o.el, edit, root, send: act });
+        animPane = m.mountAnimationPane({ pane: ap, el: o.el, edit, root, send: act, signal });
       }
       ap.hidden = !ap.hidden;
       if (!ap.hidden) await animPane.refresh(true);
@@ -1391,7 +1432,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         void openPptxComments();
       }
     };
-    o.el.addEventListener("nitro-load", () => {
+    onEl("nitro-load", () => {
       pcmTried = false;
       if (o.el._readonly) void openPptxComments();
     });
@@ -1409,7 +1450,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
   }
   // The editor reports `nitro-parse-complete`; the read-only viewer has no edit session, only `nitro-load`.
-  if (o.format === "docx" && full) for (const t of ["nitro-parse-complete", "nitro-load"]) o.el.addEventListener(t, () => void openComments());
+  if (o.format === "docx" && full) for (const t of ["nitro-parse-complete", "nitro-load"]) onEl(t, () => void openComments());
   async function stepReview(delta) {
     try {
       const { stepChange } = await import("../docx-review.js");
@@ -1456,7 +1497,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const p = $("#ox-p");
     p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
     $(".rbn-in").setAttribute("aria-labelledby", p.getAttribute("aria-labelledby"));
-    $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
+    $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${o.hosted ? `This ${app.noun} is open for reading.` : `${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.`}</span></div>`);
+    if (o.hosted && name === "Home") mountHostButtons($(".rbn-in"), o.el, edit, svg("chevDown"));
     previewStyles($(".rbn-in"), byKey);
     renderRibbon();
     rove();
@@ -1472,7 +1514,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     for (const x of styleGroup.rows.flat()) byKey.set(x.k, x);
     if ($("[role=tab][data-t][aria-selected=true]")?.dataset.t === "Home") selectTab("Home");
   }
-  if (styleGroup) o.el.addEventListener("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));
+  if (styleGroup) onEl("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));
   // ---- ribbon collapse (lazy/ribbon/collapse.js) ----
   // `ribbonCollapsed` is the saved state. `ribbonPeek` is a tab click on a collapsed ribbon: the body shows
   // as an overlay under the tab row until Escape, an outside pointer press, or a ribbon command closes it.
@@ -1490,7 +1532,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // The overlay sits under the tab row; measured here and again on every frame resize.
     p.style.top = peek ? $(".tabs").offsetTop + $(".tabs").offsetHeight + "px" : "";
     // Focus must not stay inside a body that is now hidden: hand it to the active tab.
-    if (p.hidden && p.contains(document.activeElement)) $("[role=tab][data-t][aria-selected=true]").focus({ preventScroll: true });
+    if (p.hidden && p.contains(focused(root))) $("[role=tab][data-t][aria-selected=true]").focus({ preventScroll: true });
     const col = $(".col");
     const label = ribbonCollapsed ? "Expand the ribbon" : "Collapse the ribbon";
     col.setAttribute("aria-expanded", String(!p.hidden));
@@ -1516,7 +1558,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (!ribbonPeek || e.key !== "Escape" || (dm && !dm.hidden) || $(".rg[data-open]") || (menuEl && !menuEl.hidden)) return;
     e.preventDefault();
     closePeek();
-    if (root.querySelector(".rib").contains(document.activeElement)) docFocus.focus();
+    if (root.querySelector(".rib").contains(focused(root))) docFocus.focus();
   };
   const onRibbonPointer = (e) => ribbonPeek && !e.composedPath().includes($(".rib")) && closePeek();
   document.addEventListener("keydown", onRibbonEscape, true);
@@ -1537,7 +1579,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       return toggleRibbon();
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = e.target;
+    // A key pressed in the document comes from the viewer element, however deep in it.
+    const t = root.contains(e.target) ? e.target : o.el;
     if (dm && !dm.hidden && (t.closest(".dm") || t === dm._for)) {
       const l = [...dm.querySelectorAll("button")];
       if (e.key === "Escape") {
@@ -1596,7 +1639,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   });
   if (o.format === "docx" && full) {
     const ctrlFHandler = (e) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && root.isConnected) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && root.isConnected && (!o.hosted || e.composedPath().includes(root))) {
         e.preventDefault();
         e.stopPropagation();
         void navToggle("Results");
@@ -1613,7 +1656,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   // A font box's input has to take focus from a press (it is typed into); every other control keeps focus where it was.
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .szb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => root.contains(e.target) && e.target.closest(".rb, .szb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
   // A control showing or hiding changes the ribbon's width: measure again (a `disabled` flip does not).
   const rv = new MutationObserver((recs) => {
     rove();
@@ -1624,7 +1667,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek ? renderRibbon() : ribbonFit && ribbonFit.fit())).observe(root);
   full && document.fonts && document.fonts.ready.then(() => ribbonFit.fit());
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
-  if (edit && full && o.format === "xlsx") o.el._nxSheetTabs = attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
+  if (edit && full && o.format === "xlsx") o.el._nxSheetTabs = attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()), signal });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
   // A presentation's Find is the Find dialog (find-replace.js) however it is opened: the header search box hands what is
@@ -2048,7 +2091,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         $(".sb input"),
       ].filter((n) => n === (host()._v || host()) || shown(n));
       const path = e.composedPath();
-      const at = regions.findIndex((n) => path.includes(n) || (n === (host()._v || host()) && path.includes(host())));
+      const at = regions.findIndex((n) => path.includes(n) || (n === (host()._v || host()) && path.includes(host()) && !fromFrame(e)));
       const to = regions[(Math.max(at, 0) + (e.shiftKey ? regions.length - 1 : 1)) % regions.length];
       e.preventDefault();
       e.stopPropagation();
@@ -2078,6 +2121,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     attachThumbMenu({
       pl: $(".pl"),
       root,
+      // Placed at the pointer, in viewport terms: beside the frame, not in it (see `isFixed` in frame-scope.js).
+      menuRoot: o.hosted ? root.getRootNode() : root,
       act,
       ch,
       fallback: () => ($(".pl [aria-current=true]") || host()._v || host()).focus({ preventScroll: true }),
@@ -2094,7 +2139,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (!i) return;
     i.textContent = text || "";
     i.dataset.s = kind || "";
-    i.title = kind === "ro" ? "This format is view-only in the browser build: its editor is not wired to the WASM handle yet." : "";
+    i.title = kind === "ro" && !o.hosted ? "This format is view-only in the browser build: its editor is not wired to the WASM handle yet." : "";
   };
   const warn = (e) => dirty && (e.preventDefault(), (e.returnValue = ""));
   let track = null;
@@ -2117,14 +2162,18 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       }
       if (force) track.force();
     };
-    o.el.addEventListener("nitro-save", (e) => {
+    onEl("nitro-save", (e) => {
       state = "saved";
       track.saved(e.detail);
     });
-    addEventListener("beforeunload", warn);
+    // The host saves with `el.save()`, which fires no `nitro-save`: the element reads clean, and so does its own frame.
+    if (o.hosted) onEl("nitro-change", (e) => dirty && !e.detail.dirty && void track.rebase());
+    // The page around an element's own frame is the host's, and so is asking before it is left (`el.dirty`, `nitro-change`).
+    if (!o.hosted) addEventListener("beforeunload", warn);
     // The engine's chrome and the typed-cell path both mutate behind the element: re-check after an action.
     const shell = o.el.shellAction.bind(o.el);
     o.el.shellAction = async (op, arg) => {
+      if (signal.aborted) return shell(op, arg);
       const was = order();
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) (track.touch(), askStacks());
@@ -2136,7 +2185,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
     };
-    o.el.addEventListener("nitro-edit", () => {
+    onEl("nitro-edit", () => {
       track.touch();
       askStacks();
       sync();
@@ -2156,13 +2205,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   root.append(pick);
   const okExt = (n) => app.ext.split(",").some((x) => n.toLowerCase().endsWith(x));
   function accept(f) {
+    if (!okExt(f.name) && o.hosted) return o.el._emitError(Object.assign(new Error(`“${f.name}” is not a ${app.ext.split(",")[0]} file.`), { code: "unsupported_format" }));
     if (!okExt(f.name)) return ui.error(`“${f.name}” isn’t a ${app.ext.split(",")[0]} file. Choose a ${app.name} ${app.noun} to open.`);
     o.onFile(f);
   }
   let depth = 0;
   let wasHidden = true;
   const over = $(".over");
-  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  // A file dragged over an element's own frame is the host page's to take, or the slide's (a picture).
+  const hasFiles = (e) => !o.hosted && e.dataTransfer && [...e.dataTransfer.types].includes("Files");
   root.addEventListener("dragenter", (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
@@ -2209,7 +2260,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
 <h1>${kind === "drag" ? `Drop to open` : `Drop a ${ext} here or click to browse`}</h1>
 <p>The file is processed entirely in your browser. Nothing is uploaded.</p>
 <p class="err" role="alert"${kind === "error" ? "" : " hidden"}>${esc(text || "")}</p>
-<div class="row"><button type="button" class="btn pri" data-d="browse">Browse files</button><button type="button" class="btn" data-d="sample">Open the sample ${app.noun}</button></div></div>`;
+<div class="row"><button type="button" class="btn pri" data-d="browse">Browse files</button>${o.onSample ? `<button type="button" class="btn" data-d="sample">Open the sample ${app.noun}</button>` : ""}</div></div>`;
     kind === "error" && over.querySelector(".err").scrollIntoView?.({ block: "nearest" });
   }
   over.addEventListener("click", (e) => {
@@ -2268,8 +2319,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       over.hidden = true;
       root.removeAttribute("data-nofile");
     },
+    /** The host's buttons or hidden commands changed: draw the open tab again. */
+    hostButtons() {
+      const open = $("[role=tab][data-t][aria-selected=true]")?.dataset.t;
+      if (open === "Home") selectTab("Home");
+      else sync();
+    },
     destroy() {
-      for (const ev of WATCH_EVENTS) o.el.removeEventListener(ev, kick);
+      if (signal.aborted) return;
+      life.abort();
+      shadowStyle && shadowStyle.remove();
       if (full) frameChrome(false);
       track && track.destroy();
       io && io.disconnect();
@@ -2278,7 +2337,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       thumbs && thumbs.stop();
       pivotPane && pivotPane.destroy();
       notes && notes.destroy();
-      delete o.el._nxNotesPane;
+      // What the element's own commands reach through this frame: its panes and its sheet tabs.
+      for (const k of ["_nxNotesPane", "_cmMount", "_pcmDraft", "_xcmDraft", "_nxSheetTabs"]) delete o.el[k];
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
       sizeBoxes && sizeBoxes.destroy();
@@ -2287,7 +2347,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       tablePick && tablePick.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
-      tablePick && tablePick.destroy();
+      tables && tables.destroy();
+      cfMenu && cfMenu.destroy();
+      uhList && uhList.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);
@@ -2303,7 +2365,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   };
   if (full) selectTab("Home");
   // Alt KeyTips (keytips.js): Alt or F10 badges the tabs, letters pick a tab and run a control.
-  const keyTips = full ? attachKeyTips({ root, refocus: docFocus.focus }) : null;
+  const keyTips = full ? attachKeyTips({ root, refocus: docFocus.focus, page: !o.hosted }) : null;
   const destroyFrame = ui.destroy;
   ui.destroy = () => (keyTips && keyTips.destroy(), destroyFrame.call(ui));
   return ui;

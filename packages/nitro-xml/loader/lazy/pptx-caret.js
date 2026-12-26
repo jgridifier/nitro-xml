@@ -43,6 +43,7 @@ const STYLE =
 import { keyQueue } from "./pptx-keys.js";
 import { cellAcross, cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
 import { attachCellRange } from "./pptx-cell-range.js";
+import { frameOf } from "./frame-scope.js";
 
 export function attach(el) {
   if (el._nxpc) return;
@@ -1761,7 +1762,7 @@ export function attach(el) {
     }
     if (op === "cmd" && editable()) preReplaceState = null;
     // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
-    const ribbon = op === "cmd" && arg === "insert.link" && editable() && el.closest?.(".ox");
+    const ribbon = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
     if (ribbon) {
       void import("./ribbon/spacing-dialog.js").then((d) => d.openSpacingDialog(ribbon, (id) => el.shellAction("cmd", id), null, "link", el._ch), (e) => el._emitError(e));
       return {};

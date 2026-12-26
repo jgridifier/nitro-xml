@@ -9,6 +9,7 @@
 // Viewer chrome (ribbon, rulers, caret, selection, squiggles, comment rail, notes, overlays) is not in the
 // printed subtree: every sibling on the path from the printed subtree up to <html> is `display:none` in print.
 import { hostRead, nitroError } from "./s.js";
+import { appendWhole } from "./frame-scope.js";
 
 const LIMIT_MS = 120000;
 const frame = () => new Promise((r) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(r) : setTimeout(r, 0)));
@@ -60,7 +61,8 @@ function addStyle(root, css, undo) {
   undo.push(() => st.remove());
 }
 
-/** Keep `target` and the path above it; hide everything beside that path, in the page and in every shadow root. */
+/** Keep `target` and the path above it; hide everything beside that path, in the page and in every shadow root. The path is
+ * the one it is drawn on: a node shown through a slot (the Office frame's stage) goes up through the slot. */
 function isolate(target, undo) {
   const mark = (n, a) => {
     n.setAttribute(a, "");
@@ -78,7 +80,7 @@ function isolate(target, undo) {
     } else {
       addStyle(cur, BASE_CSS, undo);
     }
-    cur = parent;
+    cur = cur.assignedSlot || parent;
   }
 }
 
@@ -117,7 +119,7 @@ function snap(node) {
 function surfaceOf(sr, undo) {
   const surface = document.createElement("div");
   surface.className = "nxp-surface";
-  sr.append(surface);
+  appendWhole(sr, surface);
   undo.push(() => surface.remove());
   addStyle(sr, SURFACE_CSS, undo);
   return surface;

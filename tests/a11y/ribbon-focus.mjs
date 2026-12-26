@@ -90,8 +90,11 @@ function judge(s) {
 
 async function walk(page, theme) {
 	const stops = [];
+	// Start above the frame: the xlsx demo opens with the grid focused, and Tab after a blur goes on from where the focus was.
 	await page.evaluate(() => {
-		document.activeElement && document.activeElement.blur();
+		document.body.tabIndex = -1;
+		document.body.focus();
+		document.body.removeAttribute('tabindex');
 		window.scrollTo(0, 0);
 	});
 	let first = null;

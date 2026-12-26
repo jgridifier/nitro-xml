@@ -883,8 +883,8 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
-    /// After a Table Layout command the caret stays in the cell it was in, which an insert above or to the left moved
-    /// down or right. A deleted row or column leaves it in the cell that took its place (the last one when it was the
+    /// After Insert Above / Below / Left / Right the caret is in the new row or column, in the column or row it was in, so
+    /// typing fills the new cells and never the old one. After the other Table Layout commands it stays in its cell. A deleted row or column leaves it in the cell that took its place (the last one when it was the
     /// last), and a deleted table leaves no caret. Undo and Redo bring the caret back as they do for any cell edit.
     fn follow_table_layout(
         &mut self,
@@ -902,13 +902,18 @@ impl PptxState {
         };
         let (row, col) = (row as usize, col as usize);
         let candidates: Vec<(usize, usize)> = match id {
-            "tablelayout.row-above" => vec![(row + 1, col)],
-            "tablelayout.col-left" => vec![(row, col + 1)],
+            "tablelayout.row-above" => self.inserted_stops(slide, &table, (row, col), true),
+            "tablelayout.row-below" => self.inserted_stops(slide, &table, (row + 1, col), true),
+            "tablelayout.col-left" => self.inserted_stops(slide, &table, (row, col), false),
+            "tablelayout.col-right" => self.inserted_stops(slide, &table, (row, col + 1), false),
             "tablelayout.delete-row" => vec![(row, col), (row.saturating_sub(1), col)],
             "tablelayout.delete-column" => vec![(row, col), (row, col.saturating_sub(1))],
             _ => vec![(row, col)],
         };
-        let deleted = id.starts_with("tablelayout.delete");
+        // The cells an insert or a delete leaves the caret in take it at their start.
+        let at_start = id.starts_with("tablelayout.delete")
+            || id.starts_with("tablelayout.row-")
+            || id.starts_with("tablelayout.col-");
         // A merged cell takes the caret, at the end of the text the merge gathered into it.
         let merged = id == "tablelayout.merge";
         let landed = candidates.into_iter().find_map(|(r, c)| {
@@ -923,7 +928,7 @@ impl PptxState {
         };
         let after = crate::pptx::PptxTextCaret {
             shape_id: cell,
-            offset: if deleted {
+            offset: if at_start {
                 0
             } else if merged {
                 len
@@ -933,6 +938,53 @@ impl PptxState {
         };
         self.mark_cell_edit(before, after.clone(), false);
         self.text_caret = Some(after);
+    }
+
+    /// Where the caret can go in a row (or column) just inserted at `at`: the cell `at` itself, else the first cell of that
+    /// row or column. The ones a merge grew over are no cells of their own; when it grew over all of them the caret goes to
+    /// the merged cell.
+    fn inserted_stops(
+        &self,
+        slide: u32,
+        table: &str,
+        at: (usize, usize),
+        is_row: bool,
+    ) -> Vec<(usize, usize)> {
+        let Some(rows) = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slide(slide).ok())
+            .and_then(|s| s.elements.iter().find(|e| e.id == table))
+            .and_then(|e| e.table.as_ref())
+            .map(|t| &t.rows)
+        else {
+            return Vec::new();
+        };
+        let own = |(r, c): (usize, usize)| {
+            rows.get(r)
+                .and_then(|row| row.cells.get(c))
+                .is_some_and(|cell| !cell.h_merge && !cell.v_merge)
+        };
+        let line = if is_row {
+            (0..rows.get(at.0).map_or(0, |row| row.cells.len()))
+                .map(|c| (at.0, c))
+                .collect::<Vec<_>>()
+        } else {
+            (0..rows.len()).map(|r| (r, at.1)).collect()
+        };
+        let mut stops: Vec<_> = std::iter::once(at)
+            .chain(line)
+            .filter(|cell| own(*cell))
+            .collect();
+        if stops.is_empty() {
+            let before = if is_row {
+                (0..at.0).rev().map(|r| (r, at.1)).find(|cell| own(*cell))
+            } else {
+                (0..at.1).rev().map(|c| (at.0, c)).find(|cell| own(*cell))
+            };
+            stops.extend(before);
+        }
+        stops
     }
 
     /// A command named by `home.indent@at:<from>:<to>` acts on a text range of the caret's shape: the ribbon's
@@ -6125,6 +6177,72 @@ mod tests {
             state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
             Some(new_cell.as_str())
         );
+    }
+
+    #[test]
+    fn catches_typing_after_insert_row_or_column_going_into_the_old_cell() {
+        // Catches: the caret staying mid-word in the old cell after Insert Above / Below / Left / Right, so the text typed for
+        // the new row or column corrupts the old one (#1479); and a caret put in a cell a merge covers.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let caret = |state: &PptxState| {
+            let c = state.text_caret.as_ref().expect("caret");
+            (c.shape_id.clone(), c.offset)
+        };
+        let alpha = cell_id(&table, 1, 0);
+        for (id, new_cell, old_cell) in [
+            ("tablelayout.row-above", (1, 0), (2, 0)),
+            ("tablelayout.row-below", (2, 0), (1, 0)),
+            ("tablelayout.col-left", (1, 0), (1, 1)),
+            ("tablelayout.col-right", (1, 1), (1, 0)),
+        ] {
+            state.set_text_caret(&alpha, 2);
+            state.dispatch_chrome(id).expect("insert");
+            let new_cell = cell_id(&table, new_cell.0, new_cell.1);
+            assert_eq!(caret(&state), (new_cell.clone(), 0), "{id}");
+            type_str(&mut state, &["Q"]);
+            assert_eq!(
+                state.shape_text_on_slide(0, &new_cell).as_deref(),
+                Some("Q")
+            );
+            let old_cell = cell_id(&table, old_cell.0, old_cell.1);
+            assert_eq!(
+                state.shape_text_on_slide(0, &old_cell).as_deref(),
+                Some("Alpha"),
+                "{id}"
+            );
+            state.dispatch_chrome("edit.undo").expect("undo typing");
+            state.dispatch_chrome("edit.undo").expect("undo insert");
+            assert_eq!(caret(&state), (alpha.clone(), 2), "undo of {id}");
+        }
+        // Column 1 merged down both rows: a row inserted inside the merge has no cell of its own there.
+        state
+            .set_cell_range(&format!("{table}:0:0:1:0"))
+            .expect("range");
+        state.set_text_caret(&cell_id(&table, 0, 0), 0);
+        state.dispatch_chrome("tablelayout.merge").expect("merge");
+        state
+            .dispatch_chrome("tablelayout.row-below")
+            .expect("insert in the merge");
+        assert_eq!(caret(&state), (cell_id(&table, 1, 1), 0));
     }
 
     #[test]

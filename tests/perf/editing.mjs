@@ -157,8 +157,9 @@ const nameBox = async (page, ref) => {
 	await nb.click();
 	await nb.fill(ref);
 	await nb.press('Enter');
+	// The box shows what was typed from the start: the go-to is done once the focus is back in the grid. Typing sooner lands in the box.
 	try {
-		await page.waitForFunction((r) => [r, r.split(':')[0]].includes(document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value), ref, { ...T, timeout: 10_000 });
+		await page.waitForFunction((r) => { const sr = document.querySelector('nitro-xlsx').shadowRoot; const nb = sr.querySelector('.xfb-name'); return nb && sr.activeElement !== nb && [r, r.split(':')[0]].includes(nb.value); }, ref, { ...T, timeout: 10_000 });
 	} catch {
 		const seen = await page.evaluate(() => { const sr = document.querySelector('nitro-xlsx').shadowRoot; const d = document.querySelector('dialog[open]'); return { name: sr.querySelector('.xfb-name')?.value, focus: sr.activeElement?.className ?? null, edit: sr.querySelector('.xg-edit')?.textContent ?? null, message: d ? d.textContent.slice(0, 120) : null }; });
 		throw new Error(`the Name Box did not go to ${ref}: ${JSON.stringify(seen)}`);

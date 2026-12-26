@@ -1148,7 +1148,7 @@ fn append_paint_run<I: StringIntern>(
             run_model,
             paragraph_rtl,
             paint,
-            paragraph_strut_size,
+            run_model.run_font_size_px.unwrap_or(paragraph_strut_size),
             stack,
             run_line_height_zero,
             mathml,

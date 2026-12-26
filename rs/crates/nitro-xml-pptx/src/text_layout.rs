@@ -603,6 +603,7 @@ pub fn parse_text_paint_body(
             let mut align = p_pr
                 .and_then(|pp| attr(pp, "algn"))
                 .and_then(parse_paragraph_align);
+            align = crate::inline_equation::block_equation_align(p, align).or(align);
             if align.is_none() {
                 if let Some(ctx) = list_styles {
                     let level = para_level;
@@ -798,7 +799,10 @@ pub fn parse_text_paint_body(
     // text but keeps `a:br` as a `'\n'` run. Match that: empty `<a:t/>` alone does
     // not count; line_break runs do (poi-with_japanese Rectangle 3 p22/p27/p28).
     let has_content = |p: &TextPaintParagraph| -> bool {
-        p.runs.iter().any(|r| !r.text.is_empty() || r.line_break) || p.bullet_marker.is_some()
+        p.runs
+            .iter()
+            .any(|r| !r.text.is_empty() || r.line_break || r.equation_mathml.is_some())
+            || p.bullet_marker.is_some()
     };
 
     let mut last_content_idx = None;
@@ -1066,6 +1070,7 @@ fn collect_paint_runs(
         if let Node::Element(el) = child {
             if crate::inline_equation::is_equation(el) {
                 if let Some(mathml) = crate::inline_equation::equation_mathml(el) {
+                    let r_pr = crate::inline_equation::equation_run_properties(el);
                     runs.push(TextPaintRun {
                         text: String::new(),
                         rtl: None,
@@ -1076,13 +1081,15 @@ fn collect_paint_runs(
                         field_type: None,
                         is_field: false,
                         run_font_family: None,
-                        run_font_size_px: None,
+                        run_font_size_px: r_pr.and_then(|rp| {
+                            resolve_run_paint_style(rp, font_scheme, "").font_size_px
+                        }),
                         run_font_bold: None,
                         run_font_italic: None,
                         run_font_kern_hundredths: None,
                         run_text_caps: None,
                         run_lang: None,
-                        run_text_color: None,
+                        run_text_color: r_pr.and_then(parse_run_solid_fill_hex),
                         script_fonts: None,
                         equation_mathml: Some(mathml),
                         hyperlink_click: false,

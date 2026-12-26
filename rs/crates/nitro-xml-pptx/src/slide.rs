@@ -437,6 +437,7 @@ fn sp_tree_child_id(prefix: &str, kind: &str, index: usize, options: &SpTreeOpti
 
 /// Unwrap `mc:AlternateContent` Choice (else Fallback) in place so spTree children are visible.
 pub fn unwrap_alternate_content_deep(root: &mut Element) {
+    let paragraph = root.local == "p" && root.ns.as_deref() == Some(ns::A);
     let mut i = 0;
     while i < root.children.len() {
         let hoist = match &root.children[i] {
@@ -450,6 +451,7 @@ pub fn unwrap_alternate_content_deep(root: &mut Element) {
                     .next()
                     .filter(|f| find_local_deep(f, "oleObj").is_some());
                 let branch = ole_fallback
+                    .or_else(|| crate::inline_equation::paragraph_branch(el).filter(|_| paragraph))
                     .or_else(|| children_local(el, "Choice", ns::MC).into_iter().next())
                     .or_else(|| children_local(el, "Fallback", ns::MC).into_iter().next());
                 branch.map(|b| b.children.clone())

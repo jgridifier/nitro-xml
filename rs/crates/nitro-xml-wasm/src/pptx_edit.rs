@@ -5085,6 +5085,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_equation_saved_by_powerpoint_missing_from_the_slide() {
+        // Catches: #1477, an equation in the last paragraph of a text box taken for an empty one and not painted; content
+        // this reader does not know painting nothing, not even its Fallback; an equation painted at the text box's size instead of its own; and
+        // typing beside one dropping it from the file.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/product-test/pptx/equations.pptx");
+        let original = std::fs::read(&path).expect("equations.pptx");
+        let mut state = PptxState::open(Arc::from(original.clone())).expect("open");
+        let strings = painted_strings(&mut state);
+        let equations: Vec<&String> = strings.iter().filter(|s| s.starts_with("<math")).collect();
+        assert_eq!(equations.len(), 4, "{equations:?}");
+        assert!(equations.iter().any(|m| m.contains("munderover")));
+        assert!(strings.iter().any(|s| s == "32px"), "24 pt equations");
+        assert!(strings.iter().any(|s| s == "fallback"), "of new content");
+
+        state.ensure_edit(&original).expect("ensure_edit");
+        let id = "ppt/slides/slide1.xml-shape-4";
+        state.selected_ids = vec![id.to_owned()];
+        state.set_text_caret(id, 5);
+        type_str(&mut state, &["!"]);
+        let xml = slide1_xml(&mut state, &original);
+        assert!(xml.contains("where!"), "{xml}");
+        // The file's five, and one for the equation that had none (PowerPoint reads it only in one).
+        assert_eq!(xml.matches("<mc:AlternateContent").count(), 6);
+        assert_eq!(xml.matches("</m:oMath>").count(), 5, "{xml}");
+    }
+
+    #[test]
     fn catches_animation_pane_list_or_row_edits_not_reaching_the_engine() {
         // Catches: the Animation Pane listing the slide's effects out of play order, under session ids the painted
         // deck does not use (a row click would select nothing), without its click numbers, or its row edits

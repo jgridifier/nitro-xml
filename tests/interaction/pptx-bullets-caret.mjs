@@ -211,6 +211,24 @@ try {
 		await page.context().close();
 	}
 
+	// ---- Ctrl+M with the caret in text, then typing at once: the text is the new slide's title ----
+	{
+		const page = await open();
+		await lineLocator(page).click();
+		await page.keyboard.press('Control+m');
+		await page.keyboard.type('Fresh title');
+		const slides = async () => {
+			const z = await savedZip(page);
+			return Object.keys(z).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).map((n) => z[n]().toString('utf8'));
+		};
+		// Catches: the characters typed right after Ctrl+M dropped (nothing is selected on the new slide), or typed into the old slide.
+		const got = await until(page, async () => (await slides()).filter((x) => x.includes('<a:t>Fresh title</a:t>')), (v) => v.length === 1, 'text typed after Ctrl+M');
+		check('new-slide-typing', got.length === 1 && /<p:ph type="title"/.test(got[0].slice(0, got[0].indexOf('Fresh title')).split('<p:sp>').pop()), 'the text typed after Ctrl+M is not in the new slide\'s title');
+		check('new-slide-old-text', second(await savedZip(page)).text === LINE, `the old slide's line became "${second(await savedZip(page)).text}"`);
+		check('new-slide-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
 	// ---- Find highlights exactly the word it found ----
 	{
 		const page = await open();

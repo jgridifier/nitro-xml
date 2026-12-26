@@ -108,6 +108,8 @@ pub struct PptxState {
     pub(crate) clip_nudge: u32,
     /// The text box just placed by Insert > Text Box; it goes again if the user clicks away empty.
     pub(crate) fresh_box: Option<String>,
+    /// The slide New Slide just added (its editor id): typing with nothing selected starts in its empty title.
+    pub(crate) fresh_slide: Option<String>,
     /// The page is editing the selected shape's text (caret in it): its outline is drawn dashed.
     pub(crate) text_edit: bool,
     /// The deck is editable, so selections draw handles and drags commit.
@@ -190,6 +192,7 @@ impl PptxState {
             format_clip: None,
             clip_nudge: 1,
             fresh_box: None,
+            fresh_slide: None,
             text_edit: false,
             interactive: false,
             editable_open: false,

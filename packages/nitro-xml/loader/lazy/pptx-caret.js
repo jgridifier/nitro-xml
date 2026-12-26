@@ -1366,6 +1366,8 @@ export function attach(el) {
       if (r && r.pe) refuse(r.pe);
       if (r && r.handled) {
         if (r.k) setFromK(r.k);
+        // Typed on a new slide with nothing selected: the engine put the text in its title, which is now being edited.
+        if (isTyping && r.k && !editing) setEditing(true);
         // Clear selection on any handled non-typing key
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
       }
@@ -1396,6 +1398,14 @@ export function attach(el) {
     // Alt+Left / Alt+Right rotate the selected shape (browser Back otherwise): the default is cancelled here, at once,
     // because the shortcut lookup that decides what the key does is asynchronous and the page would be gone by then.
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) e.preventDefault();
+    // New Slide joins the queue of typed keys at once: behind the asynchronous shortcut lookup, the characters typed next
+    // went to the old slide.
+    if ((mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && /^m$/i.test(e.key)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      el.shellAction("cmd", "insert.slide").then(() => el._tick(), (err) => el._fail && el._fail(err));
+      return;
+    }
     if (e.key === "Escape" && !held) {
       note.clear();
       if (editing && caret && splitCell(caret.shapeId)) {

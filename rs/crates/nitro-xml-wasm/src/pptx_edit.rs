@@ -891,7 +891,56 @@ impl PptxState {
         }
         self.pull_editor_selection();
         self.note_fresh_box(id);
+        if id == "insert.slide" {
+            self.fresh_slide = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.session.host.slide(e.selection.slide_index).ok())
+                .map(|s| s.id.clone());
+        }
         Ok(OfficeEffect::Applied)
+    }
+
+    /// Text typed with nothing selected on the slide New Slide just added starts in its title (the first empty
+    /// placeholder that takes text when the layout has no title), as in PowerPoint: that shape is selected and gets the
+    /// caret. On any other slide, or once the title has text, such keys have no shape to go to.
+    fn enter_fresh_slide_title(&mut self) {
+        let active = self.active;
+        let Some(fresh) = self.fresh_slide.as_deref() else {
+            return;
+        };
+        let Some(slide) = self
+            .edit
+            .as_ref()
+            .filter(|e| e.selection.primary_id().is_none())
+            .and_then(|e| e.session.host.slide(active as u32).ok())
+            .filter(|s| s.id == fresh)
+        else {
+            return;
+        };
+        let kind = |e: &nitro_xml_pptx::edit::host::EditableElement| {
+            e.placeholder.as_ref().map(|p| p.type_.to_ascii_lowercase())
+        };
+        let is_title = |k: &str| matches!(k, "title" | "ctrtitle");
+        let target = slide
+            .elements
+            .iter()
+            .find(|e| kind(e).is_some_and(|k| is_title(&k)))
+            .or_else(|| {
+                slide.elements.iter().find(|e| {
+                    kind(e).is_some_and(|k| !matches!(k.as_str(), "dt" | "ftr" | "sldnum" | "pic"))
+                })
+            })
+            .filter(|e| e.text_body && shape_plain(e).is_empty())
+            .map(|e| e.id.clone());
+        let Some(id) = target else { return };
+        self.selected_ids = vec![self.painted_shape_id(active, &id)];
+        self.sync_editor_selection();
+        self.text_caret = Some(crate::pptx::PptxTextCaret {
+            shape_id: id,
+            offset: 0,
+        });
+        self.text_edit = true;
     }
 
     /// After Insert Above / Below / Left / Right the caret is in the new row or column, in the column or row it was in, so
@@ -1884,6 +1933,7 @@ impl PptxState {
         let format_clip = self.format_clip.take();
         let clip_nudge = self.clip_nudge;
         let fresh_box = self.fresh_box.take();
+        let fresh_slide = self.fresh_slide.take();
         let text_caret = self.text_caret.take();
         let typing = self.typing.take();
         let notes_run = self.notes_run.take();
@@ -1919,6 +1969,7 @@ impl PptxState {
         next.format_clip = format_clip;
         next.clip_nudge = clip_nudge;
         next.fresh_box = fresh_box;
+        next.fresh_slide = fresh_slide;
         next.interactive = interactive;
         // The reopened view is still the same text edit: the caret stays in the shape, its outline stays dashed,
         // and an emptied placeholder keeps its prompt hidden until the user leaves.
@@ -2158,6 +2209,9 @@ impl PptxState {
         // Keys only ever edit the shape that is selected: with nothing selected they do nothing, as in PowerPoint
         // (the first shape of the slide, usually its title, must never take them).
         self.sync_editor_selection();
+        if !is_enter && !matches!(key, "Backspace" | "Delete") {
+            self.enter_fresh_slide_title();
+        }
         let (slide, id, text) = {
             let edit = self
                 .edit
@@ -6631,6 +6685,51 @@ mod tests {
         );
         assert_eq!(done_len(&state), 0);
         assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    #[test]
+    fn catches_text_typed_right_after_new_slide_lost() {
+        // Catches: characters typed after Ctrl+M dropped because nothing is selected on the new slide, where PowerPoint
+        // starts typing in its title; and that rule reaching a slide that is not new, or a title that has text.
+        let (mut state, original, _) = bullets_state();
+        state.dispatch_chrome("insert.slide").expect("new slide");
+        state.refresh_view(&original).expect("refresh");
+        assert_eq!((state.active, state.selected_ids.len()), (1, 0));
+        type_str(&mut state, &["N", "text:ew "]);
+        state.refresh_view(&original).expect("refresh");
+        type_str(&mut state, &["d"]);
+        let caret = state.text_caret.clone().expect("caret");
+        assert_eq!(
+            state.shape_text_on_slide(1, &caret.shape_id).as_deref(),
+            Some("New d")
+        );
+        assert_eq!(caret.offset, 5);
+        assert!(state.text_edit && state.selected_ids.len() == 1);
+        let title = {
+            let host = &state.edit.as_ref().expect("edit").session.host;
+            let slide = host.slide(1).expect("slide");
+            let el = slide
+                .elements
+                .iter()
+                .find(|e| e.id == caret.shape_id)
+                .expect("title");
+            el.placeholder.as_ref().map(|p| p.type_.clone())
+        };
+        assert!(
+            title
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("title")),
+            "{title:?}"
+        );
+        // Nothing selected again: the title has text, so no shape takes the key.
+        state.selected_ids.clear();
+        state.text_caret = None;
+        if let Some(e) = state.edit.as_mut() {
+            e.selection.clear();
+        }
+        assert!(!state
+            .type_key("X", false, false, false, false)
+            .expect("key"));
     }
 
     #[test]

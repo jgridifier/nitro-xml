@@ -810,6 +810,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
       $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
+      // The rail follows the current slide, however it changed (PageDown, New Slide, Find): only when it changes, so a rail the
+      // user scrolled stays put, and by its own scroll position, so the host page never moves. Not laid out yet: the next sync.
+      const scroller = pane.closest(".pane");
+      if (view === "sorter") delete pane.dataset.at;
+      else if (pane.children[at] && pane.dataset.at !== String(at) && scroller.clientHeight) {
+        pane.dataset.at = String(at);
+        const [box, thumb] = [scroller.getBoundingClientRect(), pane.children[at].getBoundingClientRect()];
+        if (thumb.top < box.top) scroller.scrollTop += thumb.top - box.top;
+        else if (thumb.bottom > box.bottom) scroller.scrollTop += thumb.bottom - box.bottom;
+      }
     }
     const sheets = $(".sheets");
     if (sheets) {

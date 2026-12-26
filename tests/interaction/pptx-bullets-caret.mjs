@@ -225,6 +225,11 @@ try {
 		const got = await until(page, async () => (await slides()).filter((x) => x.includes('<a:t>Fresh title</a:t>')), (v) => v.length === 1, 'text typed after Ctrl+M');
 		check('new-slide-typing', got.length === 1 && /<p:ph type="title"/.test(got[0].slice(0, got[0].indexOf('Fresh title')).split('<p:sp>').pop()), 'the text typed after Ctrl+M is not in the new slide\'s title');
 		check('new-slide-old-text', second(await savedZip(page)).text === LINE, `the old slide's line became "${second(await savedZip(page)).text}"`);
+		// Catches: Ctrl+Enter doing nothing instead of going on to the slide's next placeholder.
+		await page.keyboard.press('Control+Enter');
+		await page.keyboard.type('Fresh body');
+		const body = await until(page, async () => (await slides()).filter((x) => x.includes('<a:t>Fresh body</a:t>')), (v) => v.length === 1, 'text typed after Ctrl+Enter');
+		check('next-placeholder', body.length === 1 && body[0].includes('Fresh title') && !/type="title"/.test(body[0].slice(0, body[0].indexOf('Fresh body')).split('<p:sp>').pop()), 'the text typed after Ctrl+Enter is not in the next placeholder');
 		check('new-slide-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
 		await page.context().close();
 	}

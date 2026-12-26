@@ -901,6 +901,41 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
+    /// Ctrl+Enter: the title or body placeholder after the one selected or edited (the first one from anywhere else), as
+    /// the painted deck names it. `None` after the last one, where PowerPoint adds a slide.
+    pub(crate) fn next_text_placeholder(&mut self) -> Option<String> {
+        let active = self.active;
+        let at = match &self.text_caret {
+            Some(caret) => Some(caret.shape_id.clone()),
+            None => self
+                .selected_ids
+                .first()
+                .cloned()
+                .map(|id| self.host_shape_id(active, &id)),
+        };
+        let slide = self.edit.as_ref()?.session.host.slide(active as u32).ok()?;
+        let stops: Vec<&str> = slide
+            .elements
+            .iter()
+            .filter(|e| {
+                e.text_body
+                    && e.placeholder.as_ref().is_some_and(|p| {
+                        !matches!(
+                            p.type_.to_ascii_lowercase().as_str(),
+                            "dt" | "ftr" | "sldnum" | "hdr" | "pic"
+                        )
+                    })
+            })
+            .map(|e| e.id.as_str())
+            .collect();
+        let next = match at.and_then(|id| stops.iter().position(|s| *s == id)) {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        let id = (*stops.get(next)?).to_owned();
+        Some(self.painted_shape_id(active, &id))
+    }
+
     /// Text typed with nothing selected on the slide New Slide just added starts in its title (the first empty
     /// placeholder that takes text when the layout has no title), as in PowerPoint: that shape is selected and gets the
     /// caret. On any other slide, or once the title has text, such keys have no shape to go to.
@@ -6820,6 +6855,24 @@ mod tests {
         );
         assert_eq!(done_len(&state), 0);
         assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    #[test]
+    fn catches_ctrl_enter_not_walking_the_placeholders() {
+        // Catches: Ctrl+Enter staying where it is instead of going title, body, then (`None`) on to a new slide.
+        let (mut state, original, _) = bullets_state();
+        state.dispatch_chrome("insert.slide").expect("new slide");
+        state.refresh_view(&original).expect("refresh");
+        let mut seen = Vec::new();
+        while let Some(id) = state.next_text_placeholder() {
+            assert!(!seen.contains(&id) && seen.len() < 10, "{id} twice");
+            state.text_caret = Some(crate::pptx::PptxTextCaret {
+                shape_id: state.host_shape_id(1, &id),
+                offset: 0,
+            });
+            seen.push(id);
+        }
+        assert!(seen.len() >= 2, "{seen:?}");
     }
 
     #[test]

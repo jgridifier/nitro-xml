@@ -1425,6 +1425,19 @@ export function attach(el) {
       el.shellAction("cmd", "insert.slide").then(() => el._tick(), (err) => el._fail && el._fail(err));
       return;
     }
+    // Ctrl+Enter: on to the next title or body placeholder with its text selected; after the last one, a new slide.
+    if (e.key === "Enter" && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const go = async () => {
+        const r = await el.shellAction("pptx-tab", "placeholder"), id = r && r.id;
+        if (id) await tracked(el._nxPptxSelectRange(id, 0, cpLen(shapeTextOf(id))));
+        else await el.shellAction("cmd", "insert.slide");
+        el._tick();
+      };
+      (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
+      return;
+    }
     if (e.key === "Escape" && !held) {
       note.clear();
       if (editing && caret && splitCell(caret.shapeId)) {

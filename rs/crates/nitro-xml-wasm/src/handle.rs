@@ -3608,7 +3608,22 @@ impl Handle {
 
     /// Tab (`next`) / Shift+Tab (`prev`) with no text being edited: select the next or previous shape of the slide in
     /// z-order and repaint. Reply `{ "id", "name" }` of the shape now selected, `{}` on a slide with no shapes.
+    /// `placeholder` (Ctrl+Enter) selects nothing: `{ "id" }` of the next title or body placeholder, `{}` after the last.
     fn pptx_tab_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if arg == "placeholder" {
+            if self.events.len() > 0 {
+                process_frame(self);
+            }
+            let next = self
+                .pptx
+                .as_mut()
+                .filter(|_| !self.editor.read_only())
+                .and_then(|p| p.next_text_placeholder());
+            return Ok(match next {
+                Some(id) => serde_json::json!({ "id": id }).to_string(),
+                None => "{}".into(),
+            });
+        }
         let backwards = match arg {
             "next" => false,
             "prev" => true,

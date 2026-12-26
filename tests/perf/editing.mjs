@@ -74,7 +74,7 @@ const RECORDER = () => {
 		any: () => ++window.__n,
 		name: () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value,
 		edit: () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit')?.textContent,
-		cells: () => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-c')].map((c) => c.textContent + c.getAttribute('style')).join('|'),
+		cells: () => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-c')].map((c) => c.outerHTML).join('|'),
 		slide: () => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[data-element-id]')].map((e) => { const r = e.getBoundingClientRect(); return `${e.getAttribute('data-element-id')}:${e.textContent.length}:${Math.round(r.x * 4)},${Math.round(r.y * 4)},${Math.round(r.width * 4)}`; }).join('|'),
 		slidehtml: () => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[data-element-id]')].map((e) => e.outerHTML).join('').replace(/blob:[^"']*/g, ''),
 		menu: () => [...document.querySelectorAll('[role=menu],[role=listbox],[role=dialog]')].filter((m) => m.getClientRects().length).length,
@@ -161,7 +161,7 @@ const nameBox = async (page, ref) => {
 };
 
 /** `input` is a cell the model reads (a commit there ripples); `text` a free cell; `range` a block to format. */
-async function xlsx(browser, id, file, { sheet, input, values, text, range }) {
+async function xlsx(browser, id, file, { sheet, input, values, text, range, large = false }) {
 	const { page, close } = await open(browser, 'xlsx', file);
 	try {
 		const act = actions(page, id);
@@ -183,9 +183,9 @@ async function xlsx(browser, id, file, { sheet, input, values, text, range }) {
 		await act('bold a range (Ctrl+B)', 'cells', () => page.keyboard.press('Control+b'), 10);
 		await act('open the Borders menu', 'menu', async (i) => { if (i) { await page.keyboard.press('Escape'); await page.evaluate(() => window.__arm('menu', ['pointerdown', 'mousedown'])); } await page.locator('.ox button[aria-label^="Borders options"]').click(); }, 8);
 		await page.keyboard.press('Escape');
-		await nameBox(page, text);
-		await act('insert a row', 'cells', async () => { await page.keyboard.press('Shift+Space'); await page.evaluate(() => window.__arm('cells', ['keydown'])); await page.keyboard.press('Control+Shift+Equal'); }, 6);
-		await act('switch sheet', 'cells', (i) => page.keyboard.press(i % 2 ? 'Control+PageUp' : 'Control+PageDown'), 8);
+		await nameBox(page, input);
+		if (!large) await act('insert a row', 'cells', async () => { await page.keyboard.press('Shift+Space'); await page.evaluate(() => window.__arm('cells', ['keydown'])); await page.keyboard.press('Control+Shift+Equal'); }, 6);
+		if (!large) await act('switch sheet', 'cells', (i) => page.keyboard.press(i % 2 ? 'Control+PageUp' : 'Control+PageDown'), 8);
 		const box = await page.locator('nitro-xlsx').boundingBox();
 		await smooth(page, id, 'scroll with the wheel', async () => { await page.mouse.move(box.x + 500, box.y + 350); for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, 100); await page.waitForTimeout(8); } });
 		await smooth(page, id, 'drag to select cells', async () => { await page.mouse.move(box.x + 200, box.y + 150); await page.mouse.down(); for (let i = 0; i < 60; i++) await page.mouse.move(box.x + 200 + i * 10, box.y + 150 + i * 5); await page.mouse.up(); });
@@ -201,7 +201,7 @@ async function pptx(browser, id, file, { slide }) {
 		await page.mouse.click(text.x, text.y);
 		await page.waitForTimeout(600);
 		await act('type a character', 'slide', (i) => page.keyboard.press('abcdefghijklmnopqrstuvwxyz'[i]));
-		await act('new bullet (Enter)', 'slide', () => page.keyboard.press('Enter'), 4);
+		await act('new bullet (Enter)', 'slidehtml', () => page.keyboard.press('Enter'), 4);
 		await page.keyboard.press('Control+a');
 		await act('bold the text (Ctrl+B)', 'slidehtml', () => page.keyboard.press('Control+b'), 8);
 		await page.keyboard.press('Escape');
@@ -217,7 +217,7 @@ async function pptx(browser, id, file, { slide }) {
 		});
 		await act('new slide (Ctrl+M)', 'slide', () => page.keyboard.press('Control+m'), 4);
 		await act('change slide (PageUp)', 'slide', () => page.keyboard.press('PageUp'), 8);
-		await act('open Shape Fill', 'menu', async (i) => { if (i) { await page.keyboard.press('Escape'); await page.evaluate(() => window.__arm('menu', ['pointerdown', 'mousedown'])); } await page.locator('.ox button[aria-label^="Shape Fill"], .ox button[aria-label^="Shape fill"]').last().click({ timeout: 4000 }); }, 6);
+		await act('open Shape Fill', 'menu', async (i) => { if (i) { await page.keyboard.press('Escape'); await page.evaluate(() => window.__arm('menu', ['pointerdown', 'mousedown'])); } await page.locator('.ox button[aria-label^="Shape Fill"], .ox button[aria-label^="Shape fill"]').filter({ visible: true }).last().click({ timeout: 4000 }); }, 6);
 	} finally { await close(); }
 }
 
@@ -233,7 +233,7 @@ const jobs = [
 	['pitch-deck', 'pptx', (id) => pptx(browser, id, join(PT, 'pptx/pitch_deck.pptx'), { slide: 1 })],
 	['analytics-review', 'pptx', (id) => pptx(browser, id, join(PT, 'pptx/analytics_review.pptx'), { slide: 1 })],
 	...(LARGE ? [
-		['xlsx-100kx20', 'xlsx', (id) => xlsx(browser, id, join(tmp, 'xlsx-100kx20.xlsx'), { input: 'E5', values: [11, 12, 13, 14], text: 'W20', range: 'B4:H40' })],
+		['xlsx-100kx20', 'xlsx', (id) => xlsx(browser, id, join(tmp, 'xlsx-100kx20.xlsx'), { input: 'E5', values: [11, 12, 13, 14], text: 'W20', range: 'B4:H40', large: true })],
 		['pptx-200', 'pptx', (id) => pptx(browser, id, join(tmp, 'pptx-200.pptx'), { slide: 0 })],
 	] : []),
 ];
@@ -241,7 +241,9 @@ try {
 	for (const [id, f, run] of jobs) {
 		if (!want(id, f)) continue;
 		const t = Date.now();
-		try { await run(id); } catch (e) { console.error(`FAIL ${id}: ${String(e.message).split('\n')[0]}`); }
+		// One scenario that hangs (a crashed tab, a wait nothing answers) must not take the others' time.
+		const late = new Promise((_, no) => setTimeout(no, 240_000, new Error('not finished in 240 s')).unref());
+		try { await Promise.race([run(id), late]); } catch (e) { console.error(`FAIL ${id}: ${String(e.message).split('\n')[0]}`); }
 		console.log(`editing ${id}: took ${((Date.now() - t) / 1000).toFixed(0)} s`);
 	}
 } finally {

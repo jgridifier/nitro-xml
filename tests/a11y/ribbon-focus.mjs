@@ -178,6 +178,8 @@ export async function runRibbonFocusChecks() {
 						await page.waitForFunction(() => document.querySelector('nitro-xlsx')?.document, null, { timeout: 60_000 });
 						// The lazy text-input proxy is what receives Ctrl+S; wait for it so the check is not a race against its attach.
 						await page.waitForFunction(() => document.querySelector('nitro-xlsx')?._nxpTa, null, { timeout: 60_000 });
+						// The demo gives the grid the focus once the workbook is open; a walk that starts before that is thrown off it.
+						await page.waitForFunction(() => document.activeElement === document.querySelector('nitro-xlsx'), null, { timeout: 60_000 });
 						return { ctx, page };
 					};
 					// Each check gets a pristine page so one cannot leave focus somewhere lucky for the other.

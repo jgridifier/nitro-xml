@@ -157,7 +157,12 @@ const nameBox = async (page, ref) => {
 	await nb.click();
 	await nb.fill(ref);
 	await nb.press('Enter');
-	await page.waitForFunction((r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value === r.split(':')[0] || document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value === r, ref, T);
+	try {
+		await page.waitForFunction((r) => [r, r.split(':')[0]].includes(document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value), ref, { ...T, timeout: 10_000 });
+	} catch {
+		const seen = await page.evaluate(() => { const sr = document.querySelector('nitro-xlsx').shadowRoot; const d = document.querySelector('dialog[open]'); return { name: sr.querySelector('.xfb-name')?.value, focus: sr.activeElement?.className ?? null, edit: sr.querySelector('.xg-edit')?.textContent ?? null, message: d ? d.textContent.slice(0, 120) : null }; });
+		throw new Error(`the Name Box did not go to ${ref}: ${JSON.stringify(seen)}`);
+	}
 };
 
 /** `input` is a cell the model reads (a commit there ripples); `text` a free cell; `range` a block to format. */
@@ -215,9 +220,11 @@ async function pptx(browser, id, file, { slide }) {
 			for (let i = 0; i < 90; i++) await page.mouse.move(b.x + i * 2, b.y + i);
 			await page.mouse.up();
 		});
+		// While the dragged shape is still selected: with nothing selected the button is off.
+		await act('open Shape Fill', 'menu', async (i) => { if (i) { await page.keyboard.press('Escape'); await page.evaluate(() => window.__arm('menu', ['pointerdown', 'mousedown'])); } await page.locator('.ox button[aria-label^="Shape Fill"], .ox button[aria-label^="Shape fill"]').filter({ visible: true }).last().click({ timeout: 4000 }); }, 6);
+		await page.keyboard.press('Escape');
 		await act('new slide (Ctrl+M)', 'slide', () => page.keyboard.press('Control+m'), 4);
 		await act('change slide (PageUp)', 'slide', () => page.keyboard.press('PageUp'), 8);
-		await act('open Shape Fill', 'menu', async (i) => { if (i) { await page.keyboard.press('Escape'); await page.evaluate(() => window.__arm('menu', ['pointerdown', 'mousedown'])); } await page.locator('.ox button[aria-label^="Shape Fill"], .ox button[aria-label^="Shape fill"]').filter({ visible: true }).last().click({ timeout: 4000 }); }, 6);
 	} finally { await close(); }
 }
 

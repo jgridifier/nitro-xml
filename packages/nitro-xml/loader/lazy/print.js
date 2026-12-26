@@ -10,8 +10,11 @@
 // printed subtree: every sibling on the path from the printed subtree up to <html> is `display:none` in print.
 import { hostRead, nitroError } from "./s.js";
 import { appendWhole } from "./frame-scope.js";
+import { fontsIn } from "./load-fonts.js";
 
 const LIMIT_MS = 120000;
+/** How long a print waits for a face still on its way; after that the text prints in the font it is shown in. */
+const FONT_MS = 5000;
 const frame = () => new Promise((r) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(r) : setTimeout(r, 0)));
 const fmtOf = (el) => el.localName.slice(6);
 const px = (v) => `${Math.round(v * 1000) / 1000}px`;
@@ -33,6 +36,8 @@ export async function settle(el) {
   const d = el._d;
   if (!d) throw nitroError("no_document", "nitro-xml print: no document is loaded");
   const end = performance.now() + LIMIT_MS;
+  // Pages laid out before a face arrives would print in another font than the one on the screen a moment later.
+  await Promise.race([fontsIn(), new Promise((r) => setTimeout(r, FONT_MS))]);
   const late = () => nitroError("print_timeout", `nitro-xml print: the document did not finish laying out within ${LIMIT_MS} ms`);
   for (;;) {
     while (el._raf) {

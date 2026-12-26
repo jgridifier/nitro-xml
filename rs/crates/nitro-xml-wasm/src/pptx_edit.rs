@@ -2453,11 +2453,14 @@ impl PptxState {
         let args = serde_json::json!({
             "slideIndex": slide, "elementId": id, "offset": at, "text": brk,
         });
-        self.edit
+        let edit = self
+            .edit
             .as_mut()
-            .ok_or_else(|| "no edit session".to_string())?
-            .dispatch_command("pasteText", &args)
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.dispatch_command("pasteText", &args)
             .map_err(|e| e.to_string())?;
+        // It is typing, and the text typed next folds into its step.
+        edit.session.history.relabel_last("Typing");
         self.notes_run = None;
         self.pull_editor_selection();
         Ok(())
@@ -5458,6 +5461,27 @@ mod tests {
         let hits = nitro_xml_pptx::edit::find::find_text(&edit.session.host, &q);
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].start, hits[0].end), (11, 17));
+    }
+
+    #[test]
+    fn catches_typed_text_with_a_new_line_named_paste_in_the_undo_list() {
+        // Catches: Enter and Shift+Enter leaving a "Paste" step, which the text typed after them then folds into.
+        let (mut state, shape_id) = deck_state();
+        state.set_text_caret(shape_id, 9);
+        for shift in [false, true] {
+            state
+                .type_key("Enter", false, false, false, shift)
+                .expect("enter");
+            type_str(&mut state, &["a", "b"]);
+            let (undo, _) = state
+                .edit
+                .as_ref()
+                .expect("edit")
+                .history_labels()
+                .expect("labels");
+            assert_eq!(undo.first().map(String::as_str), Some("Typing"), "{undo:?}");
+            assert!(!undo.iter().any(|l| l == "Paste"), "{undo:?}");
+        }
     }
 
     #[test]

@@ -526,7 +526,8 @@ try {
 	// Catches: Esc leaving the picker open, or inserting.
 	check(await until(async () => !(await picker.isVisible())), 'Esc did not close the picker');
 	check((await tableCount()) === 3, 'Esc inserted a table');
-	check(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Insert a table'), 'focus did not return to the Table button after Esc');
+	// Office gives the keyboard back to the slide, not to the ribbon button.
+	check(await page.evaluate(() => !!document.activeElement?.closest('nitro-pptx')), 'the slide did not get the keyboard back after Esc');
 
 	// "Insert Table..." opens a rows and columns dialog.
 	await tableBtn.click();

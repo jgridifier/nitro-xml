@@ -3,7 +3,9 @@
  * Alt KeyTips on the Excel and PowerPoint ribbon (#1262 slice G, #1285): a lone Alt shows a badge on every tab, a tab's letter
  * selects it and badges its controls, a control's letters run it as a click would (B opens Borders, 1 bolds, FC opens Font
  * Color, SH opens Shapes), multi-letter tips narrow as they are typed, an unmatched key does nothing, Esc steps back one level,
- * and a click or Alt again ends the mode. Alt combined with another key (Alt+F1, Alt+Down, Alt+Enter in a cell) keeps its own
+ * and a click or Alt again ends the mode. A menu that a tip opens badges its entries, and their letters run them (Alt H O I fits the
+ * column), submenus included; right-click menus take letters too (Shift+F10, C copies). Esc out of a menu, or a command run
+ * with the mouse, leaves the keyboard with the sheet. Alt combined with another key (Alt+F1, Alt+Down, Alt+Enter in a cell) keeps its own
  * job and shows no badges, and while a cell is being edited the letters go to KeyTips, not the cell.
  * Real keyboard and mouse against the xlsx and pptx demos (Chromium by default). Waits on state only: nothing here sleeps.
  * Run: bun tests/interaction/ribbon-keytips.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
@@ -88,6 +90,15 @@ const cellIsBold = async (page, ref) => {
 	const fonts = [...(/<fonts[^>]*>([\s\S]*?)<\/fonts>/.exec(styles)?.[1] ?? '').matchAll(/<font\b[^>]*?(?:\/>|>[\s\S]*?<\/font>)/g)].map((m) => m[0]);
 	return /<b\/>|<b val="1"\/>/.test(fonts[fontId] ?? '');
 };
+/** Whether the saved cell's style has a top border (cell -> cellXfs -> borders). */
+const cellHasTopBorder = async (page, ref) => {
+	const z = zipEntries(await saved(page));
+	const styles = z['xl/styles.xml']().toString('utf8');
+	const s = Number(new RegExp(`<c [^>]*r="${ref}"[^>]*?\\bs="(\\d+)"`).exec(z['xl/worksheets/sheet1.xml']().toString('utf8'))?.[1] ?? 0);
+	const xfs = [...(/<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles)?.[1] ?? '').matchAll(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
+	const borders = [...(/<borders[^>]*>([\s\S]*?)<\/borders>/.exec(styles)?.[1] ?? '').matchAll(/<border\b[^>]*?(?:\/>|>[\s\S]*?<\/border>)/g)].map((m) => m[0]);
+	return /<top style="/.test(borders[Number(/borderId="(\d+)"/.exec(xfs[s] ?? '')?.[1] ?? 0)] ?? '');
+};
 const errorsSeen = (page) => page.evaluate(() => window.__nxErrs.slice());
 const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
 
@@ -167,12 +178,13 @@ const CHECKS = [
 			if ((await mode(page)) !== 'controls') return `an unmatched key left ${await mode(page)}`;
 			await press(page, 'b');
 			await step('the Borders menu opens', menuOpen(page).locator('[data-testid="ribbon-command-home.border-bottom"]').waitFor({ state: 'visible', timeout: TIMEOUT }));
-			await waitMode(page, '');
+			await waitMode(page, 'menu');
 			await until('focus is on the first Borders item', async () => (await focusedId(page)) === 'ribbon-command-home.border-bottom', () => focusedId(page));
 			await press(page, 'ArrowDown');
 			await until('ArrowDown moves to the next item', async () => (await focusedId(page)) === 'ribbon-command-home.border-top', () => focusedId(page));
 			await press(page, 'Escape');
 			await until('Esc closes the menu', async () => (await menuOpen(page).count()) === 0);
+			await waitMode(page, '');
 			await selectCell(page, 'O5');
 			await press(page, 'Alt');
 			await waitMode(page, 'tabs');
@@ -227,7 +239,117 @@ const CHECKS = [
 			if (await page.getByTestId('color-menu').isVisible()) return 'F alone opened a colour menu';
 			await press(page, 'c');
 			await step('the Font Color menu opens', page.getByTestId('color-menu').waitFor({ state: 'visible', timeout: TIMEOUT }));
+			// Swatches have no letter, as in Excel; More Colors has.
+			await waitMode(page, 'menu');
+			await waitTips(page, 'the menu\'s own entries have badges', has('M'));
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.keytips.menu-entries-have-letters-that-run-them',
+		// Catches: Alt H B, Alt H O and Alt W F opening menus in which every letter does nothing (or reaches the cell), entries
+		// with no badge, a submenu (Hide & Unhide) that takes no letters, and the keyboard not back on the sheet afterwards.
+		fn: async (page) => {
+			const focus = () => step('the grid has the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
+			const width = () => page.locator('nitro-xlsx .xg-hdr-col .xg-hd[data-index="14"]').evaluate((n) => n.getBoundingClientRect().width);
+			await selectCell(page, 'O5');
+			const before = await width();
+			await press(page, 'Alt', 'h', 'o');
+			await waitTips(page, 'the Format menu has badges', has('H', 'A', 'W', 'I', 'U', 'E'));
+			await press(page, 'i');
+			await until('Alt H O I fits column O to its one digit', async () => (await width()) < before, async () => ({ before, now: await width() }));
 			await waitMode(page, '');
+			await focus();
+			await press(page, 'Alt', 'h', 'b');
+			await waitTips(page, 'the Borders menu has badges', has('O', 'P', 'N', 'A'));
+			await press(page, 'p');
+			await until('Alt H B P gives the saved cell a top border', () => cellHasTopBorder(page, 'O5'));
+			await focus();
+			await press(page, 'Alt', 'h', 'o', 'u');
+			await waitTips(page, 'the Hide & Unhide submenu has its own badges', (t) => has('R', 'C', 'S', 'O')(t) && !t.includes('W'));
+			await press(page, 'c');
+			const header = (col) => page.locator(`nitro-xlsx .xg-hdr-col .xg-hd[data-index="${col}"]`).count();
+			await until('Alt H O U C hides column O, not its neighbours', async () => (await header(14)) === 0 && (await header(13)) === 1);
+			await selectCell(page, 'C4');
+			await press(page, 'Alt', 'w', 'f');
+			await waitTips(page, 'the Freeze Panes menu has badges', has('F', 'R', 'C'));
+			await press(page, 'f');
+			await until('Alt W F F freezes the saved sheet above and left of C4', async () => /<pane\b[^>]*topLeftCell="C4"[^>]*>/.test(zipEntries(await saved(page))['xl/worksheets/sheet1.xml']().toString('utf8')));
+			await focus();
+			if (await editorText(page)) return `a letter reached the cell (${await editorText(page)})`;
+			if ((await errorsSeen(page)).length) return `page errors ${JSON.stringify(await errorsSeen(page))}`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.keytips.shift-f10-c-copies',
+		// Catches: a letter in the right-click menu doing nothing, so Shift+F10, C, Enter ran the first row, Cut; and a letter that
+		// several rows share running one of them.
+		fn: async (page) => {
+			const menu = page.locator('nitro-xlsx .nx-cx[role=menu]');
+			const row = () => inEl(page, 'xlsx', (el, sr) => sr.activeElement?.textContent || '');
+			const openCellMenu = async () => {
+				await press(page, 'Shift+F10');
+				await step('the cell menu opens', menu.first().waitFor({ state: 'visible', timeout: TIMEOUT }));
+				await until('focus is in the menu', async () => (await row()) === 'Cut', row);
+			};
+			await selectCell(page, 'O7');
+			await openCellMenu();
+			await press(page, 'c');
+			await step('the menu closes', menu.waitFor({ state: 'detached', timeout: TIMEOUT }));
+			await until('the editor holds the copied cells', () => inEl(page, 'xlsx', (el) => !!el._nxpHoldsCells()));
+			await selectCell(page, 'P7');
+			await page.getByTestId('ribbon-command-home.paste').locator('visible=true').click();
+			await step('Paste writes the copy', page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="cell-P7"]')?.textContent.trim() === '3', null, { timeout: TIMEOUT, polling: 'raf' }));
+			if ((await page.getByTestId('cell-O7').textContent()).trim() !== '3') return 'O7 was cut, not copied';
+			await selectCell(page, 'O8');
+			await openCellMenu();
+			await press(page, 'n');
+			await until('N goes to Clear Contents', async () => (await row()) === 'Clear Contents', row);
+			await press(page, 'n');
+			await until('N again goes to Insert Note', async () => (await row()) === 'Insert Note', row);
+			await press(page, 'Escape');
+			await step('Esc closes the menu', menu.waitFor({ state: 'detached', timeout: TIMEOUT }));
+			await step('the grid has the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
+			if ((await page.getByTestId('cell-O8').textContent()).trim() !== '4') return 'a shared letter cleared O8';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.keytips.esc-out-of-a-menu-then-typing-goes-into-the-cell',
+		// Catches: Esc leaving the focus on the ribbon button (or the sheet tab), so arrows and typing are lost until the sheet is
+		// clicked: from a menu, a gallery, a colour menu and the File menu opened with the mouse, a menu reached by key tips, a
+		// ribbon control reached with Tab, and the sheet tab's right-click menu. And a toggle that the mouse left the focus on.
+		fn: async (page) => {
+			const id = (x) => page.getByTestId(`ribbon-command-${x}`).locator('visible=true');
+			const openMenus = page.locator('.ox .dm:not([hidden]), .ox .fm:not([hidden]), .ox .shm');
+			const ways = [
+				['Borders by mouse', () => id('borders-menu').click()],
+				['Font Color by mouse', () => id('home.font-color-options').click()],
+				['Format as Table by mouse', () => id('home.format-as-table').click()],
+				['Conditional Formatting by mouse', () => id('conditional-formatting').click()],
+				['File by mouse', () => page.locator('.ox .tabs .file').click()],
+				['a sheet tab by right-click', () => page.locator('.ox .sheets [role=tab]').first().click({ button: 'right' })],
+				['Sort & Filter by key tips', () => press(page, 'Alt', 'h', 's')],
+			];
+			for (const [name, open] of ways) {
+				await selectCell(page, 'O5');
+				await open();
+				await step(`${name} opens`, openMenus.first().waitFor({ state: 'visible', timeout: TIMEOUT }));
+				await until(`${name}: focus is in the menu`, () => page.evaluate(() => !!document.activeElement?.closest('[role=menu]')));
+				await press(page, 'Escape');
+				await until(`${name}: Esc closes it`, async () => (await openMenus.count()) === 0);
+				await page.keyboard.type('x');
+				await until(`${name}: typing after Esc goes into the cell`, async () => (await editorText(page)) === 'x', () => editorText(page));
+				await press(page, 'Escape');
+				await until(`${name}: the cell edit ends`, async () => (await editorText(page)) === '');
+			}
+			await id('home.bold').focus();
+			await press(page, 'Escape');
+			await step('Esc on a ribbon button gives the grid the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
+			await id('home.bold').click();
+			await press(page, 'ArrowDown');
+			await waitSelection(page, 'O6');
 			return null;
 		},
 	},
@@ -322,8 +444,25 @@ const CHECKS = [
 			await waitTips(page, 'narrowed to S tips', (t) => t.length > 0 && t.every((x) => x.startsWith('S')));
 			await press(page, 'h');
 			await step('the Shapes gallery opens', page.getByTestId('shape-gallery').waitFor({ state: 'visible', timeout: TIMEOUT }));
-			await waitMode(page, '');
+			await waitMode(page, 'menu');
 			if ((await errorsSeen(page)).length) return `page errors ${JSON.stringify(await errorsSeen(page))}`;
+			return null;
+		},
+	},
+	{
+		id: 'pptx.keytips.alt-h-g-a-l-aligns-left',
+		// Catches: PowerPoint's Alt H G A L stopping in the Arrange menu: A must narrow to the Align entries and L run Align Left.
+		fn: async (page) => {
+			await selectBody(page);
+			const off = async () => Number(/<a:off x="(-?\d+)"/.exec(await bodyXml(page))?.[1]);
+			if ((await off()) === 0) return 'the card body starts at the left edge';
+			await press(page, 'Alt', 'h', 'g');
+			await waitTips(page, 'the Arrange menu has badges', has('R', 'K', 'F', 'B', 'AL', 'AC', 'OR'));
+			await press(page, 'a');
+			await waitTips(page, 'narrowed to the Align entries', (t) => t.length > 0 && t.every((x) => x.startsWith('A')));
+			await press(page, 'l');
+			await until('the saved shape is at the left edge of the slide', async () => (await off()) === 0, off);
+			await waitMode(page, '');
 			return null;
 		},
 	},

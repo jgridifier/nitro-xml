@@ -141,6 +141,8 @@ pub struct PptxState {
     pub(crate) cell_redo: Vec<crate::pptx_edit::CellMark>,
     /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
     pub(crate) text_edited: bool,
+    /// Any edit ran: the next `refresh_view` asks the shapes that shrink their text to fit, where their look changed.
+    pub(crate) fit_edited: bool,
     /// `(slide, painted id)` of an `a:spAutoFit` shape awaiting its measured height, with the
     /// history length right after the text edit that asked for it.
     /// Refits committed to the model since open.
@@ -208,6 +210,7 @@ impl PptxState {
             cell_marks: Vec::new(),
             cell_redo: Vec::new(),
             text_edited: false,
+            fit_edited: false,
             refit_marks: std::collections::BTreeMap::new(),
             refit_commits: 0,
             measure_return: None,

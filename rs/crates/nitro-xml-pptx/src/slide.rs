@@ -185,6 +185,9 @@ pub struct DumpElement {
     /// `a:spAutoFit` / `a:normAutofit` / `a:noAutofit` from `a:bodyPr` (paint only).
     #[serde(skip)]
     pub auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
+    /// How far `a:normAutofit` shrinks the text (paint only).
+    #[serde(skip)]
+    pub norm_fit: Option<crate::text_layout::NormFit>,
     /// `a:bodyPr/a:prstTxWarp/@prst` (WordArt preset, paint only).
     #[serde(skip)]
     pub text_warp_preset: Option<String>,
@@ -434,6 +437,7 @@ fn sp_tree_child_id(prefix: &str, kind: &str, index: usize, options: &SpTreeOpti
 
 /// Unwrap `mc:AlternateContent` Choice (else Fallback) in place so spTree children are visible.
 pub fn unwrap_alternate_content_deep(root: &mut Element) {
+    let paragraph = root.local == "p" && root.ns.as_deref() == Some(ns::A);
     let mut i = 0;
     while i < root.children.len() {
         let hoist = match &root.children[i] {
@@ -447,6 +451,7 @@ pub fn unwrap_alternate_content_deep(root: &mut Element) {
                     .next()
                     .filter(|f| find_local_deep(f, "oleObj").is_some());
                 let branch = ole_fallback
+                    .or_else(|| crate::inline_equation::paragraph_branch(el).filter(|_| paragraph))
                     .or_else(|| children_local(el, "Choice", ns::MC).into_iter().next())
                     .or_else(|| children_local(el, "Fallback", ns::MC).into_iter().next());
                 branch.map(|b| b.children.clone())
@@ -2197,6 +2202,7 @@ fn build_dump(
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
         auto_fit_mode: extras.auto_fit_mode,
+        norm_fit: extras.norm_fit,
         text_warp_preset: extras.text_warp_preset,
         text_warp_adj: extras.text_warp_adj,
         text_warp_adj2: extras.text_warp_adj2,
@@ -2586,6 +2592,8 @@ struct PaintExtras {
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
     auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
+    norm_fit: Option<crate::text_layout::NormFit>,
+    line_reduction: f64,
     text_warp_preset: Option<String>,
     text_warp_adj: Option<i32>,
     text_warp_adj2: Option<i32>,
@@ -3081,6 +3089,7 @@ fn shape_paint_extras(
             presentation_default_ea_line_break(ctx.presentation_level_styles);
         extras.compat_line_spacing = compat_line_spacing;
         extras.auto_fit_mode = auto_fit_mode;
+        extras.line_reduction = line_spacing_reduction.unwrap_or(0.0);
 
         // Parse text warp preset from a:bodyPr/a:prstTxWarp
         if let Some(body_pr_el) = body_pr {
@@ -3558,6 +3567,11 @@ fn apply_norm_autofit_to_extras(
             scale_norm_autofit_font_size_px(font_px, box_height_px, inset_tb, para_count)
         }
     };
+    extras.norm_fit = Some(crate::text_layout::NormFit {
+        font_scale: font_scale_mult.unwrap_or_else(|| scale_px(sz) / sz.max(1.0)),
+        line_reduction: extras.line_reduction,
+        stated: font_scale_mult.is_some(),
+    });
     extras.font_size_px = Some(scale_px(sz));
     for paras in [
         &mut extras.text_paint_paragraphs,

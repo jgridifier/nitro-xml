@@ -3,6 +3,7 @@
 
 use nitro_xml_pptx::edit::host::PptxHost;
 use nitro_xml_pptx::editor::PptxEditor;
+use nitro_xml_pptx::render::{FitText, Refit};
 use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
@@ -55,6 +56,9 @@ pub(crate) struct PptxTyping {
     offset: usize,
     done_len: usize,
 }
+
+/// The shapes with text before an edit, and whether it was a text edit.
+type FitBefore = (Vec<FitText>, bool);
 
 /// The caret before and after one table cell edit, and the undo-list length once the edit was in it.
 /// Undo puts the caret back where it was before the edit (the cell and the offset), Redo where it went.
@@ -870,6 +874,8 @@ impl PptxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        // Undo brings back the size that went with the text.
+        self.fit_edited = !history_move;
         if let Err(e) = edit.dispatch_command(id, &font_args) {
             let message = e.to_string();
             // A refusal (a cell with line breaks, a format with no cell picked) is an answer for the viewer, not a failure.
@@ -1340,6 +1346,7 @@ impl PptxState {
                 args["cell"] = serde_json::json!({ "row": row, "col": col });
             }
         }
+        self.fit_edited = true;
         edit.dispatch_command("paintShapeFormat", &args)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
@@ -1717,6 +1724,7 @@ impl PptxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        self.fit_edited = true;
         edit.dispatch_batch("patchShapeGeometry", &parsed)
             .map_err(|e| e.to_string())?;
         self.notes_run = None;
@@ -1796,6 +1804,7 @@ impl PptxState {
             .map(|v| v as u32);
         self.sync_editor_selection();
         self.text_edited |= command == "setShapeText";
+        self.fit_edited = true;
         let before = self.done_len();
         let edit = self
             .edit
@@ -1942,11 +1951,7 @@ impl PptxState {
         };
         let slides = crate::pptx_incr::parse_plan(&mut self.pres, &plan)?;
         // The view is rebuilt: nothing below fails.
-        let texts_before = if std::mem::take(&mut self.text_edited) {
-            self.autofit_texts()
-        } else {
-            Vec::new()
-        };
+        let texts_before = self.autofit_before_refresh();
         for (i, slide) in slides {
             self.pres.install_slide(i, slide);
             self.adopt_inherited_text(i);
@@ -1979,11 +1984,7 @@ impl PptxState {
     /// Re-parse the painted deck from the bytes a save would produce, keeping the edit session.
     pub fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
         let (bytes, save_ids) = self.save_bytes_reporting(original)?;
-        let texts_before = if std::mem::take(&mut self.text_edited) {
-            self.autofit_texts()
-        } else {
-            Vec::new()
-        };
+        let texts_before = self.autofit_before_refresh();
         let active = self.active;
         let selected = self.selected_ids.clone();
         let text_edit = self.text_edit;
@@ -2055,7 +2056,7 @@ impl PptxState {
         active: usize,
         selected: Vec<String>,
         text_caret: Option<crate::pptx::PptxTextCaret>,
-        texts_before: Vec<(String, String)>,
+        (texts_before, text_edited): FitBefore,
     ) {
         let n = self.pres.slide_count();
         if n > 0 {
@@ -2073,51 +2074,57 @@ impl PptxState {
         });
         // Upstream refits an `a:spAutoFit` box when a text edit commits: ask the shapes whose
         // text just changed for a measurement (the painter queues the read, the host applies it).
-        let edited: Vec<String> = self
-            .autofit_texts()
-            .into_iter()
-            .filter(|(id, text)| {
-                texts_before
-                    .iter()
-                    .any(|(before_id, before)| before_id == id && before != text)
-            })
-            .map(|(id, _)| id)
-            .collect();
+        if texts_before.is_empty() {
+            return;
+        }
         let done = self.done_len().unwrap_or(0);
-        let texts_now = self.autofit_texts();
-        for id in edited {
-            let text = texts_now
+        for now in self.autofit_texts() {
+            let edited = texts_before
                 .iter()
-                .find(|(now_id, _)| *now_id == id)
-                .map(|(_, text)| text.clone())
-                .unwrap_or_default();
-            self.sp_autofit.slide_mut(self.active).request_refit(&id);
-            self.refit_marks.insert((self.active, id), (done, text));
+                .any(|before| before.id == now.id && before.wants_refit(&now, text_edited));
+            if !edited {
+                continue;
+            }
+            self.sp_autofit
+                .slide_mut(self.active)
+                .request_refit(&now.id);
+            self.refit_marks
+                .insert((self.active, now.id), (done, now.text));
         }
     }
 
-    /// `(id, text)` of the active slide's `a:spAutoFit` shapes as painted.
-    fn autofit_texts(&mut self) -> Vec<(String, String)> {
+    /// The autofit shapes as painted before a refresh, when the edit it shows can change how their text fits; else none.
+    fn autofit_before_refresh(&mut self) -> FitBefore {
+        let text_edited = std::mem::take(&mut self.text_edited);
+        let edited = std::mem::take(&mut self.fit_edited);
+        let shapes = if text_edited || edited {
+            self.autofit_texts()
+        } else {
+            Vec::new()
+        };
+        (shapes, text_edited)
+    }
+
+    /// The active slide's shapes with text, as painted.
+    fn autofit_texts(&mut self) -> Vec<FitText> {
         let Ok(slide) = self.pres.slide(self.active) else {
             return Vec::new();
         };
+        let count = slide.elements.len();
         slide
             .elements
             .iter()
-            .filter(|el| {
-                el.auto_fit_mode == Some(nitro_xml_pptx::TextAutoFitMode::Shrink) && el.height > 0.0
-            })
-            .map(|el| (el.id.clone(), el.text.clone().unwrap_or_default()))
+            .filter_map(|el| FitText::of(el, count))
             .collect()
     }
 
-    /// Write each measured `a:spAutoFit` height into the model. When the text edit that asked
+    /// Write each measured `a:spAutoFit` height and `a:normAutofit` text scale into the model. When the text edit that asked
     /// for it is still the newest history step the height folds into that step, so one Ctrl+Z
     /// reverts both; otherwise (another edit ran first) it is its own step, never dropped, so a
     /// save never carries a stale `a:ext/@cy`. Returns the applied edit specs.
     pub(crate) fn commit_resolved_refits(&mut self) -> Result<Vec<String>, String> {
         let mut specs = Vec::new();
-        for (slide, id, height) in self.sp_autofit.take_resolved() {
+        for (slide, id, change) in self.sp_autofit.take_resolved() {
             let mark = self.refit_marks.remove(&(slide, id.clone()));
             // Painted ids are positions: a delete or reorder since the request can leave the
             // id on another shape. Only the shape that still holds the measured text is resized.
@@ -2134,7 +2141,7 @@ impl PptxState {
             let host_id = self
                 .editor_ids(slide, std::slice::from_ref(&id), true)
                 .pop()
-                .unwrap_or(id);
+                .unwrap_or_else(|| id.clone());
             let exists = self
                 .edit
                 .as_ref()
@@ -2143,23 +2150,42 @@ impl PptxState {
             if !exists {
                 continue;
             }
-            let spec = serde_json::json!({
-                "command": "patchShapeGeometry",
-                "slideIndex": slide,
-                "elementId": host_id,
-                "height": height,
-            })
+            let spec = match change {
+                Refit::Height(height) => serde_json::json!({
+                    "command": "patchShapeGeometry",
+                    "slideIndex": slide,
+                    "elementId": host_id,
+                    "height": height,
+                }),
+                Refit::Scale(font, line) => serde_json::json!({
+                    "command": "setShapeAutofit",
+                    "slideIndex": slide,
+                    "elementId": host_id,
+                    "mode": "normal",
+                    "fontScale": font,
+                    "lnSpcReduction": line,
+                }),
+            }
             .to_string();
-            let folds = mark.is_some_and(|(done, _)| self.done_len() == Some(done));
+            let folds = mark
+                .as_ref()
+                .is_some_and(|(done, _)| self.done_len() == Some(*done));
             // `apply_raw_edit` ends a typing run; the refit is part of it, so the run goes on.
             let typing = self.typing.take();
             let applied = self.apply_raw_edit(&spec);
             self.typing = typing;
+            self.fit_edited = false;
             applied?;
             if folds {
                 if let Some(edit) = self.edit.as_mut() {
                     edit.session.history.merge_last_into_previous();
                 }
+            }
+            if let (Refit::Scale(..), Some((_, text))) = (change, mark) {
+                // The next measurement, at this scale, says whether it was the right one.
+                self.sp_autofit.slide_mut(slide).continue_refit(&id);
+                self.refit_marks
+                    .insert((slide, id), (self.done_len().unwrap_or(0), text));
             }
             self.refit_commits += 1;
             specs.push(spec);
@@ -5059,6 +5085,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_equation_saved_by_powerpoint_missing_from_the_slide() {
+        // Catches: #1477, an equation in the last paragraph of a text box taken for an empty one and not painted; content
+        // this reader does not know painting nothing, not even its Fallback; an equation painted at the text box's size instead of its own; and
+        // typing beside one dropping it from the file.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/product-test/pptx/equations.pptx");
+        let original = std::fs::read(&path).expect("equations.pptx");
+        let mut state = PptxState::open(Arc::from(original.clone())).expect("open");
+        let strings = painted_strings(&mut state);
+        let equations: Vec<&String> = strings.iter().filter(|s| s.starts_with("<math")).collect();
+        assert_eq!(equations.len(), 4, "{equations:?}");
+        assert!(equations.iter().any(|m| m.contains("munderover")));
+        assert!(strings.iter().any(|s| s == "32px"), "24 pt equations");
+        assert!(strings.iter().any(|s| s == "fallback"), "of new content");
+
+        state.ensure_edit(&original).expect("ensure_edit");
+        let id = "ppt/slides/slide1.xml-shape-4";
+        state.selected_ids = vec![id.to_owned()];
+        state.set_text_caret(id, 5);
+        type_str(&mut state, &["!"]);
+        let xml = slide1_xml(&mut state, &original);
+        assert!(xml.contains("where!"), "{xml}");
+        // The file's five, and one for the equation that had none (PowerPoint reads it only in one).
+        assert_eq!(xml.matches("<mc:AlternateContent").count(), 6);
+        assert_eq!(xml.matches("</m:oMath>").count(), 5, "{xml}");
+    }
+
+    #[test]
     fn catches_animation_pane_list_or_row_edits_not_reaching_the_engine() {
         // Catches: the Animation Pane listing the slide's effects out of play order, under session ids the painted
         // deck does not use (a row click would select nothing), without its click numbers, or its row edits
@@ -6142,6 +6196,85 @@ mod tests {
             &mut reads,
         );
         state.commit_resolved_refits().expect("refit").len()
+    }
+
+    /// The demo deck with its first title shrinking its text on overflow, `room` px high, after `text` was typed.
+    fn norm_fit_state(text: &[&str]) -> (PptxState, Vec<u8>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let (mut state, shape_id) = deck_state();
+        let spec = serde_json::json!({
+            "command": "setShapeAutofit", "slideIndex": 0, "elementId": shape_id, "mode": "normal",
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("autofit");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 1, "turning it on fits the text");
+        assert_eq!(measure_and_commit(&mut state, 60.0), 0);
+        type_str(&mut state, text);
+        state.refresh_view(&original).expect("refresh_view");
+        (state, original)
+    }
+
+    fn slide1_xml(state: &mut PptxState, original: &[u8]) -> String {
+        let saved = state.save_bytes(original).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = zip.read("ppt/slides/slide1.xml").expect("read");
+        String::from_utf8(xml.expect("part")).expect("utf8")
+    }
+
+    #[test]
+    fn catches_shrink_text_on_overflow_not_shrinking_while_typing() {
+        // Catches: text typed into a "Shrink text on overflow" box running over its end at full size, the scale missing
+        // from the saved file, or a scale that takes an undo step of its own.
+        let (mut state, original) = norm_fit_state(&["a"]);
+        let done = done_len(&state);
+        assert_eq!(pending(&state), 1);
+        // Too high: a smaller size is tried, then measured again and kept.
+        assert_eq!(measure_and_commit(&mut state, 190.0), 1);
+        assert_eq!(pending(&state), 1, "the new size is measured too");
+        state.refresh_view(&original).expect("refresh_view");
+        let xml = slide1_xml(&mut state, &original);
+        let scale = xml
+            .split("<a:normAutofit fontScale=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|v| v.parse::<u32>().ok())
+            .expect("the file states the scale");
+        assert!((25_000..100_000).contains(&scale), "{scale}");
+        assert_eq!(done_len(&state), done, "part of the typing's undo step");
+        assert_eq!(measure_and_commit(&mut state, 153.0), 0);
+        assert_eq!(pending(&state), 0);
+        let edit = state.edit.as_mut().expect("edit");
+        edit.session.undo().expect("undo");
+        assert!(!slide1_xml(&mut state, &original).contains("fontScale"));
+    }
+
+    #[test]
+    fn catches_a_larger_font_overflowing_a_box_that_shrinks_its_text() {
+        // Catches: a font size, a smaller box or a paste that no longer fits leaving the text at full size, because only
+        // typing asked for a measurement.
+        let (mut state, original) = norm_fit_state(&["a"]);
+        assert_eq!(measure_and_commit(&mut state, 60.0), 0);
+        let id = state.selected_ids[0].clone();
+        let spec = serde_json::json!({
+            "command": "patchShapeGeometry", "slideIndex": 0, "elementId": id, "height": 40.0,
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("resize");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 1);
+        assert_eq!(measure_and_commit(&mut state, 60.0), 1);
+        // A move changes nothing about the fit.
+        state.refresh_view(&original).expect("refresh_view");
+        while pending(&state) > 0 {
+            measure_and_commit(&mut state, 39.0);
+            state.refresh_view(&original).expect("refresh_view");
+        }
+        let spec = serde_json::json!({
+            "command": "patchShapeGeometry", "slideIndex": 0, "elementId": id, "x": 40.0,
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("move");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 0);
     }
 
     fn pending(state: &PptxState) -> usize {

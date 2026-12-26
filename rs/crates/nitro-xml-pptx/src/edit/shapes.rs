@@ -118,6 +118,10 @@ pub struct TextStyleSnap {
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit_mode: Option<String>,
+    /// `a:normAutofit/@fontScale` and `@lnSpcReduction` in thousandths of a percent: how far the text has shrunk to fit.
+    /// `None` when the file states no scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_scale: Option<(u32, u32)>,
 }
 
 /// The text box settings of `a:bodyPr` the editor changes (#1423): Align Text, Text Direction, Wrap text in shape and the

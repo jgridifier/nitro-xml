@@ -1065,6 +1065,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             ext: Default::default(),
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
+            fit_scale: editor.and_then(|e| e.fit_scale),
         })
     } else {
         None

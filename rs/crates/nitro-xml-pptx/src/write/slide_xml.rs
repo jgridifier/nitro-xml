@@ -1106,7 +1106,16 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
                 .find_map(|seg| seg.typeface.clone());
         }
     }
-    let style_changed = style != el.orig_text_style;
+    // The AutoFit choice is the shape's (`apply_body_props`), not its runs'.
+    let of_runs = |style: &Option<TextStyleSnap>| {
+        style.clone().map(|s| TextStyleSnap {
+            auto_fit: None,
+            auto_fit_mode: None,
+            fit_scale: None,
+            ..s
+        })
+    };
+    let style_changed = of_runs(&style) != of_runs(&el.orig_text_style);
     let authored = style.as_ref().is_some_and(style_authored);
     // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
     // that had no run yet gets its style once the text has created one.
@@ -1453,7 +1462,10 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
         .orig_text_style
         .as_ref()
         .and_then(|s| s.auto_fit_mode.as_deref());
-    if now == was && fit_now == fit_was {
+    let scale =
+        |s: &Option<crate::edit::shapes::TextStyleSnap>| s.as_ref().and_then(|s| s.fit_scale);
+    let (scale_now, scale_was) = (scale(&el.text_style), scale(&el.orig_text_style));
+    if now == was && fit_now == fit_was && scale_now == scale_was {
         return Ok(());
     }
     ensure_text_body(shape, el)?;
@@ -1485,7 +1497,7 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
             None => remove_attr(body, name),
         }
     }
-    if fit_now != fit_was {
+    if fit_now != fit_was || scale_now != scale_was {
         remove_children(body, ns::A, &["noAutofit", "normAutofit", "spAutoFit"]);
         let node = match fit_now {
             Some("none") => Some("noAutofit"),
@@ -1496,7 +1508,14 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
         if let Some(local) = node {
             // The AutoFit choice follows `a:prstTxWarp` and comes before `a:scene3d`, `a:sp3d`, `a:flatTx` and `a:extLst`.
             let at = child_index(body, "prstTxWarp", ns::A).map_or(0, |i| i + 1);
-            body.children.insert(at, Node::Element(elem(ns::A, local)));
+            let mut choice = elem(ns::A, local);
+            if let Some((font, line)) = scale_now.filter(|_| local == "normAutofit") {
+                set_attr(&mut choice, "fontScale", &font.to_string());
+                if line > 0 {
+                    set_attr(&mut choice, "lnSpcReduction", &line.to_string());
+                }
+            }
+            body.children.insert(at, Node::Element(choice));
         }
     }
     Ok(())

@@ -2194,6 +2194,8 @@ impl Handle {
         self.docx
             .as_ref()
             .is_some_and(|d| !d.paint_caught_up() || !d.session.layout_complete())
+            // A slide whose text is being fitted to its box is measured again at each size it tries.
+            || self.refit_pending() > 0
     }
 
     /// True when the pending frame appends to the DOM already painted (the loader keeps its nodes).

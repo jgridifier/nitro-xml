@@ -65,6 +65,17 @@ pub fn norm_autofit_font_scale_multiplier(
     Some(raw / 100_000.0)
 }
 
+/// How far "Shrink text on overflow" has shrunk a shape's text, as painted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NormFit {
+    /// `@fontScale`, 1.0 = 100%.
+    pub font_scale: f64,
+    /// `@lnSpcReduction`, 0.1 = 10%.
+    pub line_reduction: f64,
+    /// The file states the scale; `false` when it is estimated from the paragraph count.
+    pub stated: bool,
+}
+
 /// Apply `normAutofit` `fontScale` (upstream `scaleFontSizeForAutoFit` on CSS px sizes).
 pub fn scale_font_size_for_autofit(font_size_px: f64, font_scale: f64) -> f64 {
     if font_scale == 1.0 || !font_scale.is_finite() {
@@ -377,7 +388,7 @@ fn paragraph_level(p: &Element) -> i32 {
 }
 
 /// Tab stop from `a:pPr/a:tabLst` (upstream `TabStopSpec` subset).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextPaintTabStop {
     pub position_px: f64,
     pub align: TextTabAlign,
@@ -392,7 +403,7 @@ pub enum TextTabAlign {
 }
 
 /// Phonetic guide on a run (`a:ruby`), ready for `<ruby>` / `<rt>` painting.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextPaintRuby {
     pub annotation: String,
     pub font_size_px: Option<f64>,
@@ -401,7 +412,7 @@ pub struct TextPaintRuby {
 }
 
 /// One styled run inside a painted paragraph (upstream `ParagraphRun` subset).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextPaintRun {
     pub text: String,
     pub rtl: Option<bool>,
@@ -445,7 +456,7 @@ pub struct TextPaintRun {
 }
 
 /// Paragraph-level BiDi + alignment for painters (upstream `RenderParagraph` subset).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextPaintParagraph {
     pub runs: Vec<TextPaintRun>,
     pub align: Option<TextAlignCss>,
@@ -592,6 +603,7 @@ pub fn parse_text_paint_body(
             let mut align = p_pr
                 .and_then(|pp| attr(pp, "algn"))
                 .and_then(parse_paragraph_align);
+            align = crate::inline_equation::block_equation_align(p, align).or(align);
             if align.is_none() {
                 if let Some(ctx) = list_styles {
                     let level = para_level;
@@ -787,7 +799,10 @@ pub fn parse_text_paint_body(
     // text but keeps `a:br` as a `'\n'` run. Match that: empty `<a:t/>` alone does
     // not count; line_break runs do (poi-with_japanese Rectangle 3 p22/p27/p28).
     let has_content = |p: &TextPaintParagraph| -> bool {
-        p.runs.iter().any(|r| !r.text.is_empty() || r.line_break) || p.bullet_marker.is_some()
+        p.runs
+            .iter()
+            .any(|r| !r.text.is_empty() || r.line_break || r.equation_mathml.is_some())
+            || p.bullet_marker.is_some()
     };
 
     let mut last_content_idx = None;
@@ -941,6 +956,10 @@ fn resolve_paint_paragraph_spacing(
                 .map(|r| proportional * (1.0 - r))
                 .unwrap_or(proportional);
             (Some(format_spacing_multiplier(adjusted)), false)
+        } else if let Some(r) = reduction.filter(|r| *r > 0.0 && *r < 1.0) {
+            // No line spacing stated is 100%, which AutoFit reduces like any other.
+            let single = if compat { 1.0 } else { DEFAULT_LINE_HEIGHT };
+            (Some(format_spacing_multiplier(single * (1.0 - r))), false)
         } else if compat {
             // Upstream `proportionalLineHeight`: compatLnSpc + no spcPct → 1
             // (legacy metrics), not the block DEFAULT_LINE_HEIGHT 1.2.
@@ -1051,6 +1070,7 @@ fn collect_paint_runs(
         if let Node::Element(el) = child {
             if crate::inline_equation::is_equation(el) {
                 if let Some(mathml) = crate::inline_equation::equation_mathml(el) {
+                    let r_pr = crate::inline_equation::equation_run_properties(el);
                     runs.push(TextPaintRun {
                         text: String::new(),
                         rtl: None,
@@ -1061,13 +1081,15 @@ fn collect_paint_runs(
                         field_type: None,
                         is_field: false,
                         run_font_family: None,
-                        run_font_size_px: None,
+                        run_font_size_px: r_pr.and_then(|rp| {
+                            resolve_run_paint_style(rp, font_scheme, "").font_size_px
+                        }),
                         run_font_bold: None,
                         run_font_italic: None,
                         run_font_kern_hundredths: None,
                         run_text_caps: None,
                         run_lang: None,
-                        run_text_color: None,
+                        run_text_color: r_pr.and_then(parse_run_solid_fill_hex),
                         script_fonts: None,
                         equation_mathml: Some(mathml),
                         hyperlink_click: false,

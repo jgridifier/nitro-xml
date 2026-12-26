@@ -3,6 +3,9 @@
 
 use nitro_xml_opc::xml::{ns, Element, Node};
 
+use crate::inheritance::{child_local, children_local};
+use crate::text_layout::TextAlignCss;
+
 /// MathML for an equation in a text body: `m:oMath`, `m:oMathPara`, or PowerPoint's `a14:m` wrapper around one
 /// (#1441). An equation that is only text keeps the single-token form painted before the equation engine.
 pub fn equation_mathml(el: &Element) -> Option<String> {
@@ -24,6 +27,74 @@ pub fn is_equation(el: &Element) -> bool {
             .ns
             .as_deref()
             .is_some_and(|u| u.contains("drawing/2010/main"))
+}
+
+/// What an `mc:AlternateContent` in a paragraph (how an equation among text is saved) shows: the equation or text of its
+/// Choice, or its Fallback, the same thing as plain text, when the Choice holds nothing that can be drawn (#1477).
+pub fn paragraph_branch(alternate: &Element) -> Option<&Element> {
+    let shows = |branch: &&Element| {
+        branch.children.iter().any(|n| match n {
+            Node::Element(e) if is_equation(e) => equation_mathml(e).is_some(),
+            Node::Element(e) => e.ns.as_deref() == Some(ns::A),
+            _ => false,
+        })
+    };
+    let choice = children_local(alternate, "Choice", ns::MC);
+    choice
+        .iter()
+        .copied()
+        .find(shows)
+        .or_else(|| child_local(alternate, "Fallback", ns::MC))
+        .or_else(|| choice.first().copied())
+}
+
+/// The character properties an equation is written in: those of its first run (`m:r/a:rPr`). The whole equation takes its
+/// size and color, as PowerPoint sets one size for an equation.
+pub fn equation_run_properties(el: &Element) -> Option<&Element> {
+    if el.local == "r" && el.ns.as_deref() == Some(ns::M) {
+        return child_local(el, "rPr", ns::A);
+    }
+    el.children.iter().find_map(|c| match c {
+        Node::Element(e) => equation_run_properties(e),
+        _ => None,
+    })
+}
+
+/// Where an equation on its own line (`m:oMathPara`) stands when it is all its paragraph holds: `m:jc`, else the paragraph's
+/// `own` alignment, else centered. `None` for a paragraph with anything else in it.
+pub fn block_equation_align(p: &Element, own: Option<TextAlignCss>) -> Option<TextAlignCss> {
+    fn math_para(el: &Element) -> Option<&Element> {
+        if el.local == "oMathPara" && el.ns.as_deref() == Some(ns::M) {
+            return Some(el);
+        }
+        el.children.iter().find_map(|c| match c {
+            Node::Element(e) => math_para(e),
+            _ => None,
+        })
+    }
+    let mut found = None;
+    for child in &p.children {
+        let Node::Element(e) = child else { continue };
+        if is_equation(e) && found.is_none() {
+            found = Some(math_para(e)?);
+        } else if !matches!(e.local.as_str(), "pPr" | "endParaRPr") {
+            return None;
+        }
+    }
+    let jc = child_local(found?, "oMathParaPr", ns::M)
+        .and_then(|pr| child_local(pr, "jc", ns::M))
+        .and_then(|jc| {
+            jc.attrs
+                .iter()
+                .find(|a| a.local == "val")
+                .map(|a| a.value.as_str())
+        });
+    Some(match jc {
+        Some("left") => TextAlignCss::Left,
+        Some("right") => TextAlignCss::Right,
+        Some(_) => TextAlignCss::Center,
+        None => own.unwrap_or(TextAlignCss::Center),
+    })
 }
 
 /// A text body that is one equation (Insert > Equation's text box), as its linear text (#1441).

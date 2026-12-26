@@ -190,6 +190,12 @@ export async function prep(fonts, fontSource) {
   const f = await expandFonts(fonts ?? _fd.f, fontSource);
   const s = typeof fontSource == "function" || fontSource == "page" ? "off" : fontSource;
   if (f?.length) await lfm(f);
+  // Beside the open, never in its way: text laid out before the face is there is laid out again with it.
+  if (typeof document !== "undefined" && (fontSource === false || fontSource === "off")) {
+    import("./calibri-fit.js")
+      .then((m) => m.fitCalibri(f, fontSource))
+      .catch((e) => console.warn("[nitro-xml] fallback font width:", e));
+  }
   return [f, s];
 }
 

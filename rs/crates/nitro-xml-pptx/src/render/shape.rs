@@ -5,7 +5,7 @@ use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_inner_markup_stub, set_style};
 use super::pattern_tile::get_pattern_tile;
 use super::prst_geom::{apply_preset_geometry, preset_stroke_outline_path};
-use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
+use super::shape_autofit_resize::{queue_autofit_scroll_height, queue_text_extent_read};
 use super::stroke_dash::{css_border_compound_style, svg_stroke_dasharray};
 use super::text::{paint_text_body, TextBodyPaint};
 use crate::slide::DumpElement;
@@ -111,7 +111,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
             body_paint.paragraphs = Some(paragraphs);
         }
         let block = paint_text_body(ctx, id, text, body_paint);
-        queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+        queue_autofit_scroll_height(ctx, el, block, painted_h);
         queue_text_extent_read(ctx, el, id);
     }
     ctx.view_ir
@@ -452,6 +452,7 @@ pub(crate) mod tests {
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,
+            norm_fit: None,
             text_warp_preset: None,
             text_warp_adj: None,
             text_warp_adj2: None,

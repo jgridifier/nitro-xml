@@ -47,13 +47,12 @@ fn paint_grid<I: StringIntern>(
     set_style(ctx, table, "height", "100%");
     set_style(ctx, table, "border-collapse", "collapse");
     set_style(ctx, table, "table-layout", "fixed");
-    // Match shape text paint / visual Liberation pin (test_slides soft band).
-    set_style(
-        ctx,
-        table,
-        "font-family",
-        "\"Liberation Sans\", Arial, sans-serif",
+    // The theme's body font, as shape text; the visual Liberation pin when the theme names none.
+    let stack = data.default_font_family.as_deref().map_or_else(
+        || "\"Liberation Sans\", Arial, sans-serif".to_owned(),
+        |face| substitute_font_family_stack(Some(face)),
     );
+    set_style(ctx, table, "font-family", &stack);
     // Upstream `defaultCellFontSize` from master `p:otherStyle` lvl1 (commonly 18pt).
     if let Some(pt) = data.default_cell_font_size_pt.filter(|p| *p > 0.0) {
         let s = format!("{pt:.4}")
@@ -379,6 +378,16 @@ mod tests {
         );
         paint(&mut ctx, &table, 1);
         intern.0
+    }
+
+    #[test]
+    fn catches_cell_text_with_no_font_of_its_own_ignoring_the_theme() {
+        // Catches: a table's text drawn in Liberation Sans / Arial whatever the theme's body font is (here Calibri).
+        let strings = painted_strings_with_cell_text("x");
+        assert!(strings.iter().any(|s| s.contains("Calibri")), "{strings:?}");
+        assert!(!strings
+            .iter()
+            .any(|s| s == "\"Liberation Sans\", Arial, sans-serif"));
     }
 
     #[test]

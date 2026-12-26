@@ -1706,6 +1706,11 @@ fn parse_graphic_frame(frame: &Element, id: String, ctx: &ParseCtx) -> Option<Du
             ctx.color_map,
             ctx.table_style_map,
             default_cell_font_size_pt,
+            crate::theme::resolve_theme_typeface(
+                "+mn-lt",
+                ctx.font_scheme,
+                crate::theme::ThemeTypefaceScript::Latin,
+            ),
         ));
         return Some(el);
     }

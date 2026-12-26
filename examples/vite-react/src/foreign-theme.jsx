@@ -64,7 +64,7 @@ function App() {
           </button>
         ))}
       </div>
-      <div data-testid="status">ready={ready ? "yes" : "no"}</div>
+      <div data-testid="app-status">ready={ready ? "yes" : "no"}</div>
       <div style={{ height: 600, marginTop: 12, border: `1px solid ${FOREIGN_THEME.border}` }}>
         <NitroViewer
           key={format}

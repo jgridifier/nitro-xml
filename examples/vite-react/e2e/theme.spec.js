@@ -27,7 +27,7 @@ async function cs(page, tag, sel, prop) {
 /** The plain toolbar (`toolbar="plain"`): the chrome the engine draws. The Office frame of mode="full" has its own test below. */
 async function open(page, format, query = "") {
   await page.goto(`/foreign-theme.html?format=${format}&toolbar=plain${query}`);
-  await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+  await expect(page.getByTestId("app-status")).toContainText("ready=yes", { timeout: 90_000 });
   await page.locator(`nitro-${format}`).locator(".chrome").waitFor({ state: "attached" });
   await page.locator(`nitro-${format}`).locator(".xve-ribbon").first().waitFor({ state: "attached" });
 }
@@ -58,7 +58,7 @@ test("mode=full: the Office frame wears the host's token map, inside the wrapper
   // Catches: the frame drawn in Office colours over a dark host theme, or standing out of the box React gave it (#603).
   for (const format of ["xlsx", "docx", "pptx"]) {
     await page.goto(`/foreign-theme.html?format=${format}`);
-    await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+    await expect(page.getByTestId("app-status")).toContainText("ready=yes", { timeout: 90_000 });
     const el = page.locator(`nitro-${format}`);
     await expect(el.getByRole("tab", { name: "Home", exact: true })).toBeVisible();
     await expect(el.locator(".rbn")).toHaveCSS("background-color", rgb(T.bg));
@@ -116,7 +116,7 @@ test("grid popups and tips (xlsx overlay chrome) read the chrome tokens, the she
 
 test("a token set only through the wrapper's style prop reaches the grid chrome (secondary path)", async ({ page }) => {
   await page.goto("/foreign-theme.html?format=xlsx&theme=default&styleToken=1");
-  await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+  await expect(page.getByTestId("app-status")).toContainText("ready=yes", { timeout: 90_000 });
   await page.locator("nitro-xlsx").locator(".xg-root").waitFor({ state: "attached" });
   // Catches: custom properties on the wrapper div failing to inherit through the shadow root.
   const bg = await page.evaluate(() => {

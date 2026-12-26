@@ -93,9 +93,9 @@ const KIND = { insert: "Inserted", delete: "Deleted", moveTo: "Moved to", moveFr
 
 /**
  * Mount the Reviewing Pane into an <aside>. `act(cmd)` runs a chrome command; `edit` shows
- * per-item Accept / Reject.
+ * per-item Accept / Reject. `signal` ends the listeners on the element.
  */
-export function mountReviewPane({ pane, el, edit }) {
+export function mountReviewPane({ pane, el, edit, signal }) {
   pane.innerHTML = `<div class="rv-head"><strong>Revisions</strong><span class="rv-count"></span></div><div class="rv-list" role="list"></div>`;
   const list = pane.querySelector(".rv-list");
   const count = pane.querySelector(".rv-count");
@@ -167,7 +167,7 @@ export function mountReviewPane({ pane, el, edit }) {
     }
   }
   const again = () => void refresh();
-  el.addEventListener("nitro-change", again);
-  el.addEventListener("nitro-track-changes", again);
+  el.addEventListener("nitro-change", again, { signal });
+  el.addEventListener("nitro-track-changes", again, { signal });
   return { refresh };
 }

@@ -298,7 +298,7 @@ export function attachColorPickers(o) {
     kind = null;
     pop.hidden = true;
     b.setAttribute("aria-expanded", "false");
-    focus && b.focus();
+    focus && o.refocus();
   }
   function open(arrow, it) {
     if (opener === arrow) return close(true);
@@ -317,7 +317,6 @@ export function attachColorPickers(o) {
 
   // ---- More Colors ----
   function openMore(k) {
-    const from = opener;
     close(false);
     o.root.querySelector(".cfd.cpd")?.remove();
     const el = document.createElement("div");
@@ -364,7 +363,7 @@ export function attachColorPickers(o) {
       if (a === "ok") ok();
       else if (a === "cancel") {
         el.remove();
-        from ? from.focus() : o.refocus();
+        o.refocus();
       }
     });
     el.addEventListener("keydown", (e) => {
@@ -377,7 +376,7 @@ export function attachColorPickers(o) {
       } else if (e.key === "Escape") {
         e.preventDefault();
         el.remove();
-        from ? from.focus() : o.refocus();
+        o.refocus();
       } else if (e.key === "Enter" && e.target.tagName !== "BUTTON") ok();
     });
     input.focus();

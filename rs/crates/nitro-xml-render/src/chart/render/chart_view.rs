@@ -73,6 +73,20 @@ pub struct ChartViewModel {
     pub category_label_offset: f64,
     /// Drawn in place of the ported plot area when the host asks for it and the chart needs it.
     pub live: Option<super::live::LivePlot>,
+    pub live_host: LiveHost,
+}
+
+/// What a host that sets `live_plots` gets beyond the ported chart: the file's own legend settings, and a plot area to
+/// turn to when the ported one would cut or overprint its labels. Empty for S1 oracle parity.
+#[derive(Clone, Debug, Default)]
+pub struct LiveHost {
+    pub on: bool,
+    /// Entries the file takes out of the legend (`c:legendEntry/c:delete`).
+    pub legend_deleted: Vec<usize>,
+    pub legend_layout: Option<nitro_xml_opc::chart::ChartManualLayout>,
+    /// The file sets the legend's text size, on the legend or for the whole chart.
+    pub legend_sized: bool,
+    pub spare: Option<super::live::LivePlot>,
 }
 
 fn supported_type(t: ChartSummaryType) -> bool {
@@ -284,8 +298,9 @@ pub fn chart_summary_view(
         legend_overlay: false,
         category_label_offset: 100.0,
         live: None,
+        live_host: LiveHost::default(),
     };
-    if type_ == ChartSummaryType::Scatter {
+    if matches!(type_, ChartSummaryType::Scatter | ChartSummaryType::Bubble) {
         for (i, s) in model.series.iter_mut().enumerate() {
             let cats = &raw_categories[i];
             let numeric = !cats.is_empty() && cats.iter().all(|c| c.is_number());

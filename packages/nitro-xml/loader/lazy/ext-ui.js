@@ -4,6 +4,7 @@
 import { nitroError } from "./s.js";
 import { openMenu } from "./ctxmenu.js";
 import { state, context, ctxItems, customState } from "./ext.js";
+import { viewOffset } from "./frame-scope.js";
 
 const bad = (m, code = "bad_extension") => nitroError(code, "nitro-xml extension API: " + m);
 
@@ -135,7 +136,7 @@ export function paint(el) {
   const s = el._ext;
   const ch = el._ch;
   if (!s) return;
-  const roots = [ch, el.shadowRoot].filter(Boolean);
+  const roots = [ch, el.shadowRoot, el._officeFrame && el._officeFrame.root].filter(Boolean);
   for (const c of s.cmds.values()) {
     const st = customState(el, c);
     for (const root of roots) {
@@ -157,7 +158,7 @@ export function paint(el) {
 
 /** The dropdown of a `menu` command, under its button. */
 export async function openCommandMenu(el, c) {
-  const b = (el._ch && el._ch.querySelector(`[data-ext="${c.id}"]`)) || (el.shadowRoot && el.shadowRoot.querySelector(`[data-hcmd="${c.id}"]`));
+  const b = (el._ch && el._ch.querySelector(`[data-ext="${c.id}"]`)) || [el._officeFrame && el._officeFrame.root, el.shadowRoot].map((r) => r && r.querySelector(`[data-hcmd="${c.id}"]`)).find(Boolean);
   const r = b ? b.getBoundingClientRect() : el.getBoundingClientRect();
   const ctx = context(el);
   const wrap = (f) => (f ? !!f(ctx) : true);
@@ -219,9 +220,8 @@ export async function showPane(el, p) {
       hidePane(el, p);
     }
   });
-  const v = el._v;
   const fit = () => {
-    a.style.top = (v ? v.offsetTop : 0) + "px";
+    a.style.top = viewOffset(el).top + "px";
   };
   sr.appendChild(a);
   room(el, p.width);

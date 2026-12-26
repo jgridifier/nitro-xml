@@ -73,9 +73,17 @@ pub(super) fn equation_shape(mut shape: Element, q: &EquationSnap) -> Element {
     wrap(shape, &q.linear)
 }
 
-/// An equation shape the model did not change but that is not in an `mc:AlternateContent` (a copy of one), wrapped.
+/// An equation shape the model did not change but that is not in an `mc:AlternateContent` (a copy of one), wrapped. One whose
+/// paragraph has its own keeps it as it is: two of them, one in the other, say nothing more.
 pub(super) fn wrap_equation_shape(shape: Element, el: &EditableElement) -> Element {
+    fn holds_alternate(el: &Element) -> bool {
+        el.children.iter().any(|c| match c {
+            Node::Element(e) => e.local == "AlternateContent" || holds_alternate(e),
+            _ => false,
+        })
+    }
     match &el.equation {
+        Some(_) if holds_alternate(&shape) => shape,
         Some(q) => wrap(shape, &q.linear),
         None => shape,
     }

@@ -80,6 +80,13 @@ A mapping only fetches when `fontSource` is a URL you set, so the promise that a
 Google still holds. Mappings take effect for documents opened after you set them. A mapped name is added to the picker
 when `fontNames` is not set.
 
+## Calibri with no web fonts
+
+With `fontSource: false` nothing is fetched, so a device without Calibri draws it in its own Arial or Liberation Sans, whose
+letters are about 8% wider. Nitro then scales that font to Calibri's width and line position, under the name `Carlito`, which
+every Calibri text falls back to. Lines, cells and labels break where Office breaks them. It stands back when the device has
+Calibri or Carlito, or when your `fonts` list supplies either.
+
 ## Related
 
 - [Font source](../packages/nitro-xml/loader/README.md#font-supply-without-google-fonts-fonts-fontsource--566):

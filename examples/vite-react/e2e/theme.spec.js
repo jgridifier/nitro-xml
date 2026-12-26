@@ -24,8 +24,9 @@ async function cs(page, tag, sel, prop) {
   );
 }
 
+/** The plain toolbar (`toolbar="plain"`): the chrome the engine draws. The Office frame of mode="full" has its own test below. */
 async function open(page, format, query = "") {
-  await page.goto(`/foreign-theme.html?format=${format}${query}`);
+  await page.goto(`/foreign-theme.html?format=${format}&toolbar=plain${query}`);
   await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
   await page.locator(`nitro-${format}`).locator(".chrome").waitFor({ state: "attached" });
   await page.locator(`nitro-${format}`).locator(".xve-ribbon").first().waitFor({ state: "attached" });
@@ -51,6 +52,22 @@ test("foreign token map restyles the ribbon, tabs, formula bar and toolbar (xlsx
     getComputedStyle(document.querySelector("nitro-xlsx").shadowRoot.querySelector(".xve-ribbon")).getPropertyValue("--xl").trim(),
   );
   expect(acc.toLowerCase()).toBe(T.accent);
+});
+
+test("mode=full: the Office frame wears the host's token map, inside the wrapper's box", async ({ page }) => {
+  // Catches: the frame drawn in Office colours over a dark host theme, or standing out of the box React gave it (#603).
+  for (const format of ["xlsx", "docx", "pptx"]) {
+    await page.goto(`/foreign-theme.html?format=${format}`);
+    await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+    const el = page.locator(`nitro-${format}`);
+    await expect(el.getByRole("tab", { name: "Home", exact: true })).toBeVisible();
+    await expect(el.locator(".rbn")).toHaveCSS("background-color", rgb(T.bg));
+    await expect(el.locator(".tabs")).toHaveCSS("background-color", rgb(T["bg-subtle"]));
+    await expect(el.locator(".tb")).toHaveCSS("background-color", rgb(T.titlebar));
+    const [outer, frame] = [await el.boundingBox(), await el.locator(".ox").boundingBox()];
+    expect(Math.abs(outer.height - frame.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(outer.width - frame.width)).toBeLessThanOrEqual(1);
+  }
 });
 
 test("pptx ribbon and toolbar follow the theme; the painted slide does not", async ({ page }) => {

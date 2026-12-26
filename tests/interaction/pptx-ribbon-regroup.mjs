@@ -232,10 +232,10 @@ try {
 	check(JSON.stringify(before.texts) === JSON.stringify(FIXTURE) && before.margins === 4, `the fixture is not what the test expects: ${JSON.stringify(before)}`);
 	const cases = [
 		// id, what the table holds after it, caret cell after it (row, col) when the table is still there
-		['tablelayout.row-above', { rows: 3, cols: 2, texts: [['Name', 'Value'], ['', ''], ['Alpha', '42']], margins: 6 }, [2, 0]],
-		['tablelayout.row-below', { rows: 3, cols: 2, texts: [['Name', 'Value'], ['Alpha', '42'], ['', '']], margins: 6 }, [1, 0]],
-		['tablelayout.col-left', { rows: 2, cols: 3, texts: [['', 'Name', 'Value'], ['', 'Alpha', '42']], margins: 6 }, [1, 1]],
-		['tablelayout.col-right', { rows: 2, cols: 3, texts: [['Name', '', 'Value'], ['Alpha', '', '42']], margins: 6 }, [1, 0]],
+		['tablelayout.row-above', { rows: 3, cols: 2, texts: [['Name', 'Value'], ['', ''], ['Alpha', '42']], margins: 6 }, [1, 0]],
+		['tablelayout.row-below', { rows: 3, cols: 2, texts: [['Name', 'Value'], ['Alpha', '42'], ['', '']], margins: 6 }, [2, 0]],
+		['tablelayout.col-left', { rows: 2, cols: 3, texts: [['', 'Name', 'Value'], ['', 'Alpha', '42']], margins: 6 }, [1, 0]],
+		['tablelayout.col-right', { rows: 2, cols: 3, texts: [['Name', '', 'Value'], ['Alpha', '', '42']], margins: 6 }, [1, 1]],
 		['tablelayout.delete-row', { rows: 1, cols: 2, texts: [['Name', 'Value']], margins: 2 }, [0, 0]],
 		['tablelayout.delete-column', { rows: 2, cols: 1, texts: [['Value'], ['42']], margins: 2 }, [1, 0]],
 	];
@@ -245,7 +245,8 @@ try {
 		// Catches: the command acting on another row or column than the caret's, or adding bare cells without the cell properties.
 		await button(id).click();
 		check(await until(shapeIs(want)), `${id}: expected ${JSON.stringify(want)}, got ${JSON.stringify(await shape())}`);
-		// Catches: the caret left in a cell that moved or is gone, so the next key or command acts on the wrong cell.
+		// Catches: the caret left in the old cell after an insert (typing then goes into its text, #1479), or in a cell that
+		// moved or is gone, so the next key or command acts on the wrong cell.
 		check(await until(() => caretIn(...caret)), `${id}: the caret is not in cell ${caret}`);
 		await page.keyboard.press('Control+z');
 		// Catches: the command taking several undo steps, or Undo leaving the row, column or cells behind.
@@ -257,6 +258,19 @@ try {
 		await clickEmptySlide();
 		await openTab('Home');
 	}
+
+	// Catches: text typed right after Insert Below going into the old cell, mid-word, with the new row left empty (#1479).
+	await clickCell(1, 0);
+	await openTab('Table Layout');
+	await button('tablelayout.row-below').click();
+	check(await until(shapeIs({ rows: 3 })), 'Insert Below did not add the row before typing');
+	await page.keyboard.type('Beta');
+	check(await until(shapeIs({ texts: [['Name', 'Value'], ['Alpha', '42'], ['Beta', '']] })), `typing after Insert Below: ${JSON.stringify((await shape()).texts)}`);
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	check(await until(shapeIs({ texts: FIXTURE, rows: 2 })), 'two Ctrl+Z did not take back the typing and the row');
+	await clickEmptySlide();
+	await openTab('Home');
 
 	// ---- Delete Rows on the last row removes the table, as PowerPoint does; one Ctrl+Z brings it back ----
 	await clickCell(1, 0);

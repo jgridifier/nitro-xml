@@ -2,7 +2,8 @@
 // Office-style context menu shell (#557), lazy: off the eager budget. It only draws a `role=menu`, moves focus
 // with the arrow keys and hands the activated row back to its caller; which rows exist, whether they are enabled
 // and which existing command each one runs is decided by the per-app files (xlsx-ctxmenu.js, pptx-ctxmenu.js,
-// ribbon/thumb-menu.js).
+// ribbon/thumb-menu.js). A letter runs or finds a row as in Office (menu-letters.js).
+import { letterKey } from "./menu-letters.js";
 
 const STYLE = `
 .nx-cx{position:fixed;z-index:60;box-sizing:border-box;min-width:200px;max-width:min(320px,94vw);display:flex;flex-direction:column;padding:4px;background:var(--nx-surface-2,var(--bg,var(--nx-bg,#fff)));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,var(--nx-radius-lg,6px));box-shadow:var(--sh,var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22)));animation:nx-in var(--d2,var(--nx-dur-2,150ms)) var(--ez-out,var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)));font:var(--t-md,var(--nx-text-md,13px))/1.3 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
@@ -158,6 +159,7 @@ export function openMenu({ root, x, y, label, items, fallback, onError, area }) 
     else if (e.key === "Home") l[0].focus();
     else if (e.key === "End") l[l.length - 1].focus();
     else if (e.key === "ArrowRight" && l[at] && l[at].dataset.sub && l[at].getAttribute("aria-disabled") !== "true") l[at].click();
+    else if (letterKey(e, l, l[at])) handled = true;
     else handled = e.key !== "Enter" && e.key !== " " && e.key !== "ArrowRight" && e.key !== "ArrowLeft";
     // Nothing typed into the menu may reach the document behind it (a letter would start a cell edit).
     e.stopPropagation();

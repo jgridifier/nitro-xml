@@ -35,6 +35,7 @@ pub struct EditorText {
     pub color: Option<String>,
     pub auto_fit: Option<bool>,
     pub auto_fit_mode: Option<String>,
+    pub fit_scale: Option<(u32, u32)>,
     /// The shape's own `a:bodyPr` settings (#1423).
     pub body: super::shapes::TextBodyProps,
 }
@@ -48,6 +49,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
     let mut out = EditorText {
         auto_fit,
         auto_fit_mode,
+        fit_scale: read_fit_scale(tx),
         body: read_body_props(tx),
         ..EditorText::default()
     };
@@ -415,6 +417,13 @@ pub(crate) fn read_body_props(tx: &Element) -> super::shapes::TextBodyProps {
         columns: attr(body, "numCol").and_then(|v| v.trim().parse::<u32>().ok()),
         column_gap: emu("spcCol"),
     }
+}
+
+/// `a:normAutofit`'s font scale and line spacing reduction, when it states a scale.
+fn read_fit_scale(tx: &Element) -> Option<(u32, u32)> {
+    let norm = child_local(child_local(tx, "bodyPr", ns::A)?, "normAutofit", ns::A)?;
+    let pct = |name| attr(norm, name).and_then(|v| v.trim().parse::<u32>().ok());
+    Some((pct("fontScale")?, pct("lnSpcReduction").unwrap_or(0)))
 }
 
 fn read_autofit(tx: &Element) -> (Option<bool>, Option<String>) {
@@ -1291,20 +1300,26 @@ impl TextBodyChange {
                     el.body.column_gap = (*gap > 0).then_some(*gap);
                 }
             }
-            Self::AutoFit(mode) => set_autofit(el, mode)?,
+            Self::AutoFit(mode) => set_autofit(el, mode, None)?,
         }
         Ok(())
     }
 }
 
 /// `autoFitModePatch`: `autoFit` is true for every mode except `none`.
-pub fn set_autofit(el: &mut EditableElement, mode: &str) -> Result<(), String> {
+/// `fit_scale` is how far `normal` shrinks the text (see [`TextStyleSnap::fit_scale`]).
+pub fn set_autofit(
+    el: &mut EditableElement,
+    mode: &str,
+    fit_scale: Option<(u32, u32)>,
+) -> Result<(), String> {
     if !matches!(mode, "none" | "normal" | "shrink") {
         return Err(format!("setShapeAutofit mode {mode}"));
     }
     let style = el.text_style.get_or_insert_with(TextStyleSnap::default);
     style.auto_fit_mode = Some(mode.to_owned());
     style.auto_fit = Some(mode != "none");
+    style.fit_scale = fit_scale.filter(|_| mode == "normal");
     Ok(())
 }
 
@@ -1486,6 +1501,8 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
                 arg_id(args),
                 arg_u32_opt(args, "elementIndex"),
                 &mode,
+                arg_u32_opt(args, "fontScale")
+                    .map(|scale| (scale, arg_u32_opt(args, "lnSpcReduction").unwrap_or(0))),
             )
             .map_err(map_err)?;
             Ok(change(ChangeKind::Format, "setShapeAutofit"))
@@ -2182,11 +2199,12 @@ impl PptxHost {
         element_id: Option<&str>,
         element_index: Option<u32>,
         mode: &str,
+        fit_scale: Option<(u32, u32)>,
     ) -> Result<(), String> {
         {
             let slide = self.slide_mut(slide_index)?;
             let idx = Self::resolve_index(slide, element_id, element_index)?;
-            set_autofit(&mut slide.elements[idx], mode)?;
+            set_autofit(&mut slide.elements[idx], mode, fit_scale)?;
         }
         self.touch(slide_index)
     }

@@ -1837,7 +1837,15 @@ fn restored_scope_of(step: &nitro_xml_opc::edit::HistoryStep) -> Option<Restored
     {
         return Some(RestoredScope::Cells {
             sheet,
-            ranges: change.ranges.clone(),
+            // A step may name a cell the replay way (`R80C2`): the host reads addresses.
+            ranges: change
+                .ranges
+                .iter()
+                .map(|r| {
+                    crate::edit::host::parse_edit_scope_range(r)
+                        .map_or_else(|| r.clone(), |range| crate::format_range(&range))
+                })
+                .collect(),
         });
     }
     None

@@ -34,6 +34,7 @@ if (this._raf) cancelAnimationFrame(this._raf);
 this._ro && this._ro.disconnect();
 this._d && this._d.dispose();
 this._d = null;
+this._officeFrame?.destroy();
 }
 get document() {
 return this._d;
@@ -72,7 +73,7 @@ this._ro = new ResizeObserver(() => this._fit());
 this._ro.observe(this._v);
 }
 }
-/** Report the surface size to the engine; `f` pushes it even when the canvas size is unchanged (a newly opened document). */
+/** Report the surface size; `f`: also when the canvas size is unchanged. */
 _fit(f) {
 if (!this._d || this._openingPosition) return;
 const d = globalThis.devicePixelRatio || 1;
@@ -94,7 +95,7 @@ dpr: d,
 });
 this._tick();
 }
-/** Box that pointer coordinates are measured from (the canvas; pptx overrides it with the slide). */
+/** Box that pointer coordinates are measured from. */
 _pr() {
 return this._c.getBoundingClientRect();
 }

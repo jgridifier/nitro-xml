@@ -3,6 +3,7 @@
 
 use nitro_xml_pptx::edit::host::PptxHost;
 use nitro_xml_pptx::editor::PptxEditor;
+use nitro_xml_pptx::render::{FitText, Refit};
 use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
@@ -55,6 +56,9 @@ pub(crate) struct PptxTyping {
     offset: usize,
     done_len: usize,
 }
+
+/// The shapes with text before an edit, and whether it was a text edit.
+type FitBefore = (Vec<FitText>, bool);
 
 /// The caret before and after one table cell edit, and the undo-list length once the edit was in it.
 /// Undo puts the caret back where it was before the edit (the cell and the offset), Redo where it went.
@@ -624,6 +628,17 @@ impl PptxState {
         ]))
     }
 
+    /// Whether the text caret stands at the start of a paragraph (an empty one too).
+    pub(crate) fn caret_at_paragraph_start(&self) -> bool {
+        let (Some(caret), Some(edit)) = (self.text_caret.as_ref(), self.edit.as_ref()) else {
+            return false;
+        };
+        caret.offset == 0
+            || self
+                .shape_text_on_slide(edit.selection.slide_index, &caret.shape_id)
+                .is_some_and(|text| text.chars().nth(caret.offset - 1) == Some('\n'))
+    }
+
     fn pull_editor_selection(&mut self) {
         let Some(edit) = self.edit.as_ref() else {
             return;
@@ -859,6 +874,8 @@ impl PptxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        // Undo brings back the size that went with the text.
+        self.fit_edited = !history_move;
         if let Err(e) = edit.dispatch_command(id, &font_args) {
             let message = e.to_string();
             // A refusal (a cell with line breaks, a format with no cell picked) is an answer for the viewer, not a failure.
@@ -880,11 +897,95 @@ impl PptxState {
         }
         self.pull_editor_selection();
         self.note_fresh_box(id);
+        if id == "insert.slide" {
+            self.fresh_slide = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.session.host.slide(e.selection.slide_index).ok())
+                .map(|s| s.id.clone());
+        }
         Ok(OfficeEffect::Applied)
     }
 
-    /// After a Table Layout command the caret stays in the cell it was in, which an insert above or to the left moved
-    /// down or right. A deleted row or column leaves it in the cell that took its place (the last one when it was the
+    /// Ctrl+Enter: the title or body placeholder after the one selected or edited (the first one from anywhere else), as
+    /// the painted deck names it. `None` after the last one, where PowerPoint adds a slide.
+    pub(crate) fn next_text_placeholder(&mut self) -> Option<String> {
+        let active = self.active;
+        let at = match &self.text_caret {
+            Some(caret) => Some(caret.shape_id.clone()),
+            None => self
+                .selected_ids
+                .first()
+                .cloned()
+                .map(|id| self.host_shape_id(active, &id)),
+        };
+        let slide = self.edit.as_ref()?.session.host.slide(active as u32).ok()?;
+        let stops: Vec<&str> = slide
+            .elements
+            .iter()
+            .filter(|e| {
+                e.text_body
+                    && e.placeholder.as_ref().is_some_and(|p| {
+                        !matches!(
+                            p.type_.to_ascii_lowercase().as_str(),
+                            "dt" | "ftr" | "sldnum" | "hdr" | "pic"
+                        )
+                    })
+            })
+            .map(|e| e.id.as_str())
+            .collect();
+        let next = match at.and_then(|id| stops.iter().position(|s| *s == id)) {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        let id = (*stops.get(next)?).to_owned();
+        Some(self.painted_shape_id(active, &id))
+    }
+
+    /// Text typed with nothing selected on the slide New Slide just added starts in its title (the first empty
+    /// placeholder that takes text when the layout has no title), as in PowerPoint: that shape is selected and gets the
+    /// caret. On any other slide, or once the title has text, such keys have no shape to go to.
+    fn enter_fresh_slide_title(&mut self) {
+        let active = self.active;
+        let Some(fresh) = self.fresh_slide.as_deref() else {
+            return;
+        };
+        let Some(slide) = self
+            .edit
+            .as_ref()
+            .filter(|e| e.selection.primary_id().is_none())
+            .and_then(|e| e.session.host.slide(active as u32).ok())
+            .filter(|s| s.id == fresh)
+        else {
+            return;
+        };
+        let kind = |e: &nitro_xml_pptx::edit::host::EditableElement| {
+            e.placeholder.as_ref().map(|p| p.type_.to_ascii_lowercase())
+        };
+        let is_title = |k: &str| matches!(k, "title" | "ctrtitle");
+        let target = slide
+            .elements
+            .iter()
+            .find(|e| kind(e).is_some_and(|k| is_title(&k)))
+            .or_else(|| {
+                slide.elements.iter().find(|e| {
+                    kind(e).is_some_and(|k| !matches!(k.as_str(), "dt" | "ftr" | "sldnum" | "pic"))
+                })
+            })
+            .filter(|e| e.text_body && shape_plain(e).is_empty())
+            .map(|e| e.id.clone());
+        let Some(id) = target else { return };
+        self.selected_ids = vec![self.painted_shape_id(active, &id)];
+        self.sync_editor_selection();
+        self.text_caret = Some(crate::pptx::PptxTextCaret {
+            shape_id: id,
+            offset: 0,
+        });
+        self.text_edit = true;
+    }
+
+    /// After Insert Above / Below / Left / Right the caret is in the new row or column, in the column or row it was in, so
+    /// typing fills the new cells and never the old one. After the other Table Layout commands it stays in its cell. A deleted row or column leaves it in the cell that took its place (the last one when it was the
     /// last), and a deleted table leaves no caret. Undo and Redo bring the caret back as they do for any cell edit.
     fn follow_table_layout(
         &mut self,
@@ -902,13 +1003,18 @@ impl PptxState {
         };
         let (row, col) = (row as usize, col as usize);
         let candidates: Vec<(usize, usize)> = match id {
-            "tablelayout.row-above" => vec![(row + 1, col)],
-            "tablelayout.col-left" => vec![(row, col + 1)],
+            "tablelayout.row-above" => self.inserted_stops(slide, &table, (row, col), true),
+            "tablelayout.row-below" => self.inserted_stops(slide, &table, (row + 1, col), true),
+            "tablelayout.col-left" => self.inserted_stops(slide, &table, (row, col), false),
+            "tablelayout.col-right" => self.inserted_stops(slide, &table, (row, col + 1), false),
             "tablelayout.delete-row" => vec![(row, col), (row.saturating_sub(1), col)],
             "tablelayout.delete-column" => vec![(row, col), (row, col.saturating_sub(1))],
             _ => vec![(row, col)],
         };
-        let deleted = id.starts_with("tablelayout.delete");
+        // The cells an insert or a delete leaves the caret in take it at their start.
+        let at_start = id.starts_with("tablelayout.delete")
+            || id.starts_with("tablelayout.row-")
+            || id.starts_with("tablelayout.col-");
         // A merged cell takes the caret, at the end of the text the merge gathered into it.
         let merged = id == "tablelayout.merge";
         let landed = candidates.into_iter().find_map(|(r, c)| {
@@ -923,7 +1029,7 @@ impl PptxState {
         };
         let after = crate::pptx::PptxTextCaret {
             shape_id: cell,
-            offset: if deleted {
+            offset: if at_start {
                 0
             } else if merged {
                 len
@@ -933,6 +1039,53 @@ impl PptxState {
         };
         self.mark_cell_edit(before, after.clone(), false);
         self.text_caret = Some(after);
+    }
+
+    /// Where the caret can go in a row (or column) just inserted at `at`: the cell `at` itself, else the first cell of that
+    /// row or column. The ones a merge grew over are no cells of their own; when it grew over all of them the caret goes to
+    /// the merged cell.
+    fn inserted_stops(
+        &self,
+        slide: u32,
+        table: &str,
+        at: (usize, usize),
+        is_row: bool,
+    ) -> Vec<(usize, usize)> {
+        let Some(rows) = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slide(slide).ok())
+            .and_then(|s| s.elements.iter().find(|e| e.id == table))
+            .and_then(|e| e.table.as_ref())
+            .map(|t| &t.rows)
+        else {
+            return Vec::new();
+        };
+        let own = |(r, c): (usize, usize)| {
+            rows.get(r)
+                .and_then(|row| row.cells.get(c))
+                .is_some_and(|cell| !cell.h_merge && !cell.v_merge)
+        };
+        let line = if is_row {
+            (0..rows.get(at.0).map_or(0, |row| row.cells.len()))
+                .map(|c| (at.0, c))
+                .collect::<Vec<_>>()
+        } else {
+            (0..rows.len()).map(|r| (r, at.1)).collect()
+        };
+        let mut stops: Vec<_> = std::iter::once(at)
+            .chain(line)
+            .filter(|cell| own(*cell))
+            .collect();
+        if stops.is_empty() {
+            let before = if is_row {
+                (0..at.0).rev().map(|r| (r, at.1)).find(|cell| own(*cell))
+            } else {
+                (0..at.1).rev().map(|c| (at.0, c)).find(|cell| own(*cell))
+            };
+            stops.extend(before);
+        }
+        stops
     }
 
     /// A command named by `home.indent@at:<from>:<to>` acts on a text range of the caret's shape: the ribbon's
@@ -1193,6 +1346,7 @@ impl PptxState {
                 args["cell"] = serde_json::json!({ "row": row, "col": col });
             }
         }
+        self.fit_edited = true;
         edit.dispatch_command("paintShapeFormat", &args)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
@@ -1346,6 +1500,35 @@ impl PptxState {
                 .is_some_and(|k| !k.is_empty() && k.iter().all(|k| *k == want))
         };
         Some((all(ListKind::Bullet), all(ListKind::Numbered)))
+    }
+
+    /// While text is edited in a table cell: the font and size (points) the font boxes show, of the caret's or the selected
+    /// text; one the selected text does not agree on is `None`. `None` altogether outside a cell.
+    fn cell_font_state(&self) -> Option<(Option<String>, Option<f64>)> {
+        use nitro_xml_pptx::edit::cell_format::{cell_ref, default_font_px, shown_fonts};
+        let table = self.selected_table()?;
+        let (row, col) = self.caret_cell_of_selected_table()?;
+        let cell = cell_ref(table, row, col)?;
+        let caret = self.text_caret.as_ref()?;
+        let range = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let fonts = shown_fonts(cell, range, default_font_px(table));
+        let (face, px) = fonts.first()?.clone();
+        let points = (px * 72.0 / 96.0 * 100.0).round() / 100.0;
+        Some((
+            fonts.iter().all(|(f, _)| *f == face).then_some(face),
+            fonts
+                .iter()
+                .all(|(_, p)| (p - px).abs() < 1e-6)
+                .then_some(points),
+        ))
     }
 
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
@@ -1541,6 +1724,7 @@ impl PptxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        self.fit_edited = true;
         edit.dispatch_batch("patchShapeGeometry", &parsed)
             .map_err(|e| e.to_string())?;
         self.notes_run = None;
@@ -1620,6 +1804,7 @@ impl PptxState {
             .map(|v| v as u32);
         self.sync_editor_selection();
         self.text_edited |= command == "setShapeText";
+        self.fit_edited = true;
         let before = self.done_len();
         let edit = self
             .edit
@@ -1766,11 +1951,7 @@ impl PptxState {
         };
         let slides = crate::pptx_incr::parse_plan(&mut self.pres, &plan)?;
         // The view is rebuilt: nothing below fails.
-        let texts_before = if std::mem::take(&mut self.text_edited) {
-            self.autofit_texts()
-        } else {
-            Vec::new()
-        };
+        let texts_before = self.autofit_before_refresh();
         for (i, slide) in slides {
             self.pres.install_slide(i, slide);
             self.adopt_inherited_text(i);
@@ -1803,11 +1984,7 @@ impl PptxState {
     /// Re-parse the painted deck from the bytes a save would produce, keeping the edit session.
     pub fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
         let (bytes, save_ids) = self.save_bytes_reporting(original)?;
-        let texts_before = if std::mem::take(&mut self.text_edited) {
-            self.autofit_texts()
-        } else {
-            Vec::new()
-        };
+        let texts_before = self.autofit_before_refresh();
         let active = self.active;
         let selected = self.selected_ids.clone();
         let text_edit = self.text_edit;
@@ -1821,6 +1998,7 @@ impl PptxState {
         let format_clip = self.format_clip.take();
         let clip_nudge = self.clip_nudge;
         let fresh_box = self.fresh_box.take();
+        let fresh_slide = self.fresh_slide.take();
         let text_caret = self.text_caret.take();
         let typing = self.typing.take();
         let notes_run = self.notes_run.take();
@@ -1856,6 +2034,7 @@ impl PptxState {
         next.format_clip = format_clip;
         next.clip_nudge = clip_nudge;
         next.fresh_box = fresh_box;
+        next.fresh_slide = fresh_slide;
         next.interactive = interactive;
         // The reopened view is still the same text edit: the caret stays in the shape, its outline stays dashed,
         // and an emptied placeholder keeps its prompt hidden until the user leaves.
@@ -1877,7 +2056,7 @@ impl PptxState {
         active: usize,
         selected: Vec<String>,
         text_caret: Option<crate::pptx::PptxTextCaret>,
-        texts_before: Vec<(String, String)>,
+        (texts_before, text_edited): FitBefore,
     ) {
         let n = self.pres.slide_count();
         if n > 0 {
@@ -1895,51 +2074,57 @@ impl PptxState {
         });
         // Upstream refits an `a:spAutoFit` box when a text edit commits: ask the shapes whose
         // text just changed for a measurement (the painter queues the read, the host applies it).
-        let edited: Vec<String> = self
-            .autofit_texts()
-            .into_iter()
-            .filter(|(id, text)| {
-                texts_before
-                    .iter()
-                    .any(|(before_id, before)| before_id == id && before != text)
-            })
-            .map(|(id, _)| id)
-            .collect();
+        if texts_before.is_empty() {
+            return;
+        }
         let done = self.done_len().unwrap_or(0);
-        let texts_now = self.autofit_texts();
-        for id in edited {
-            let text = texts_now
+        for now in self.autofit_texts() {
+            let edited = texts_before
                 .iter()
-                .find(|(now_id, _)| *now_id == id)
-                .map(|(_, text)| text.clone())
-                .unwrap_or_default();
-            self.sp_autofit.slide_mut(self.active).request_refit(&id);
-            self.refit_marks.insert((self.active, id), (done, text));
+                .any(|before| before.id == now.id && before.wants_refit(&now, text_edited));
+            if !edited {
+                continue;
+            }
+            self.sp_autofit
+                .slide_mut(self.active)
+                .request_refit(&now.id);
+            self.refit_marks
+                .insert((self.active, now.id), (done, now.text));
         }
     }
 
-    /// `(id, text)` of the active slide's `a:spAutoFit` shapes as painted.
-    fn autofit_texts(&mut self) -> Vec<(String, String)> {
+    /// The autofit shapes as painted before a refresh, when the edit it shows can change how their text fits; else none.
+    fn autofit_before_refresh(&mut self) -> FitBefore {
+        let text_edited = std::mem::take(&mut self.text_edited);
+        let edited = std::mem::take(&mut self.fit_edited);
+        let shapes = if text_edited || edited {
+            self.autofit_texts()
+        } else {
+            Vec::new()
+        };
+        (shapes, text_edited)
+    }
+
+    /// The active slide's shapes with text, as painted.
+    fn autofit_texts(&mut self) -> Vec<FitText> {
         let Ok(slide) = self.pres.slide(self.active) else {
             return Vec::new();
         };
+        let count = slide.elements.len();
         slide
             .elements
             .iter()
-            .filter(|el| {
-                el.auto_fit_mode == Some(nitro_xml_pptx::TextAutoFitMode::Shrink) && el.height > 0.0
-            })
-            .map(|el| (el.id.clone(), el.text.clone().unwrap_or_default()))
+            .filter_map(|el| FitText::of(el, count))
             .collect()
     }
 
-    /// Write each measured `a:spAutoFit` height into the model. When the text edit that asked
+    /// Write each measured `a:spAutoFit` height and `a:normAutofit` text scale into the model. When the text edit that asked
     /// for it is still the newest history step the height folds into that step, so one Ctrl+Z
     /// reverts both; otherwise (another edit ran first) it is its own step, never dropped, so a
     /// save never carries a stale `a:ext/@cy`. Returns the applied edit specs.
     pub(crate) fn commit_resolved_refits(&mut self) -> Result<Vec<String>, String> {
         let mut specs = Vec::new();
-        for (slide, id, height) in self.sp_autofit.take_resolved() {
+        for (slide, id, change) in self.sp_autofit.take_resolved() {
             let mark = self.refit_marks.remove(&(slide, id.clone()));
             // Painted ids are positions: a delete or reorder since the request can leave the
             // id on another shape. Only the shape that still holds the measured text is resized.
@@ -1956,7 +2141,7 @@ impl PptxState {
             let host_id = self
                 .editor_ids(slide, std::slice::from_ref(&id), true)
                 .pop()
-                .unwrap_or(id);
+                .unwrap_or_else(|| id.clone());
             let exists = self
                 .edit
                 .as_ref()
@@ -1965,23 +2150,42 @@ impl PptxState {
             if !exists {
                 continue;
             }
-            let spec = serde_json::json!({
-                "command": "patchShapeGeometry",
-                "slideIndex": slide,
-                "elementId": host_id,
-                "height": height,
-            })
+            let spec = match change {
+                Refit::Height(height) => serde_json::json!({
+                    "command": "patchShapeGeometry",
+                    "slideIndex": slide,
+                    "elementId": host_id,
+                    "height": height,
+                }),
+                Refit::Scale(font, line) => serde_json::json!({
+                    "command": "setShapeAutofit",
+                    "slideIndex": slide,
+                    "elementId": host_id,
+                    "mode": "normal",
+                    "fontScale": font,
+                    "lnSpcReduction": line,
+                }),
+            }
             .to_string();
-            let folds = mark.is_some_and(|(done, _)| self.done_len() == Some(done));
+            let folds = mark
+                .as_ref()
+                .is_some_and(|(done, _)| self.done_len() == Some(*done));
             // `apply_raw_edit` ends a typing run; the refit is part of it, so the run goes on.
             let typing = self.typing.take();
             let applied = self.apply_raw_edit(&spec);
             self.typing = typing;
+            self.fit_edited = false;
             applied?;
             if folds {
                 if let Some(edit) = self.edit.as_mut() {
                     edit.session.history.merge_last_into_previous();
                 }
+            }
+            if let (Refit::Scale(..), Some((_, text))) = (change, mark) {
+                // The next measurement, at this scale, says whether it was the right one.
+                self.sp_autofit.slide_mut(slide).continue_refit(&id);
+                self.refit_marks
+                    .insert((slide, id), (self.done_len().unwrap_or(0), text));
             }
             self.refit_commits += 1;
             specs.push(spec);
@@ -2095,6 +2299,9 @@ impl PptxState {
         // Keys only ever edit the shape that is selected: with nothing selected they do nothing, as in PowerPoint
         // (the first shape of the slide, usually its title, must never take them).
         self.sync_editor_selection();
+        if !is_enter && !matches!(key, "Backspace" | "Delete") {
+            self.enter_fresh_slide_title();
+        }
         let (slide, id, text) = {
             let edit = self
                 .edit
@@ -2220,10 +2427,19 @@ impl PptxState {
             self.mark_cell_edit(before, after, continues);
         }
         // A character format held for the caret (Ctrl+B at a word edge) goes on the text just typed, in the same undo
-        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there.
+        // step as the typing. Enter and Shift+Enter take it along to the line they open; deleting moves the caret off it,
+        // and it is dropped there.
         if kind == "ins" && !is_enter {
             self.format_typed_text(slide, &id_for_caret, caret_cp, new_cp)?;
         } else if let Some(edit) = self.edit.as_mut() {
+            if is_enter
+                && edit
+                    .commands
+                    .pending_style_at(&id_for_caret, caret_cp)
+                    .is_some()
+            {
+                edit.commands.pending_follows_typing(new_cp);
+            }
             edit.commands.caret_moved_to(&id_for_caret, new_cp);
         }
         self.ribbon_selection = None;
@@ -2298,11 +2514,14 @@ impl PptxState {
         let args = serde_json::json!({
             "slideIndex": slide, "elementId": id, "offset": at, "text": brk,
         });
-        self.edit
+        let edit = self
+            .edit
             .as_mut()
-            .ok_or_else(|| "no edit session".to_string())?
-            .dispatch_command("pasteText", &args)
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.dispatch_command("pasteText", &args)
             .map_err(|e| e.to_string())?;
+        // It is typing, and the text typed next folds into its step.
+        edit.session.history.relabel_last("Typing");
         self.notes_run = None;
         self.pull_editor_selection();
         Ok(())
@@ -3490,12 +3709,23 @@ impl PptxState {
         // The selected shapes' shared font name and size (points) ride the same chrome refresh as the
         // toggles; the ribbon's boxes read them: what the caret's run, the selected text or the whole shape shows,
         // inherited values included. Absent for a mixed selection.
-        let (face, pt) = nitro_xml_pptx::editor::shape_font_state(
-            &edit.session,
-            self.active as u32,
-            &ids,
-            self.touched_text_range(),
-        );
+        let (mut face, mut pt) = self.cell_font_state().unwrap_or_else(|| {
+            nitro_xml_pptx::editor::shape_font_state(
+                &edit.session,
+                self.active as u32,
+                &ids,
+                self.touched_text_range(),
+            )
+        });
+        // A font or size held for the next typed text shows at once.
+        if let Some(held) = edit.commands.pending_run_format() {
+            if let Some(f) = held.style.get("typeface").and_then(Value::as_str) {
+                face = Some(f.to_owned());
+            }
+            if let Some(px) = held.style.get("fontSize").and_then(Value::as_f64) {
+                pt = Some((px * 72.0 / 96.0 * 100.0).round() / 100.0);
+            }
+        }
         // A theme font reference (`+mj-lt`, `+mn-lt`) shows as the theme's face, as PowerPoint's box does; the
         // reference rides along (`data-pfontref`) so the Font list marks its Theme Fonts entry (#1245).
         let (face, face_ref) = match face {
@@ -4855,6 +5085,34 @@ mod tests {
     }
 
     #[test]
+    fn catches_equation_saved_by_powerpoint_missing_from_the_slide() {
+        // Catches: #1477, an equation in the last paragraph of a text box taken for an empty one and not painted; content
+        // this reader does not know painting nothing, not even its Fallback; an equation painted at the text box's size instead of its own; and
+        // typing beside one dropping it from the file.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/product-test/pptx/equations.pptx");
+        let original = std::fs::read(&path).expect("equations.pptx");
+        let mut state = PptxState::open(Arc::from(original.clone())).expect("open");
+        let strings = painted_strings(&mut state);
+        let equations: Vec<&String> = strings.iter().filter(|s| s.starts_with("<math")).collect();
+        assert_eq!(equations.len(), 4, "{equations:?}");
+        assert!(equations.iter().any(|m| m.contains("munderover")));
+        assert!(strings.iter().any(|s| s == "32px"), "24 pt equations");
+        assert!(strings.iter().any(|s| s == "fallback"), "of new content");
+
+        state.ensure_edit(&original).expect("ensure_edit");
+        let id = "ppt/slides/slide1.xml-shape-4";
+        state.selected_ids = vec![id.to_owned()];
+        state.set_text_caret(id, 5);
+        type_str(&mut state, &["!"]);
+        let xml = slide1_xml(&mut state, &original);
+        assert!(xml.contains("where!"), "{xml}");
+        // The file's five, and one for the equation that had none (PowerPoint reads it only in one).
+        assert_eq!(xml.matches("<mc:AlternateContent").count(), 6);
+        assert_eq!(xml.matches("</m:oMath>").count(), 5, "{xml}");
+    }
+
+    #[test]
     fn catches_animation_pane_list_or_row_edits_not_reaching_the_engine() {
         // Catches: the Animation Pane listing the slide's effects out of play order, under session ids the painted
         // deck does not use (a row click would select nothing), without its click numbers, or its row edits
@@ -5292,6 +5550,27 @@ mod tests {
         let hits = nitro_xml_pptx::edit::find::find_text(&edit.session.host, &q);
         assert_eq!(hits.len(), 1);
         assert_eq!((hits[0].start, hits[0].end), (11, 17));
+    }
+
+    #[test]
+    fn catches_typed_text_with_a_new_line_named_paste_in_the_undo_list() {
+        // Catches: Enter and Shift+Enter leaving a "Paste" step, which the text typed after them then folds into.
+        let (mut state, shape_id) = deck_state();
+        state.set_text_caret(shape_id, 9);
+        for shift in [false, true] {
+            state
+                .type_key("Enter", false, false, false, shift)
+                .expect("enter");
+            type_str(&mut state, &["a", "b"]);
+            let (undo, _) = state
+                .edit
+                .as_ref()
+                .expect("edit")
+                .history_labels()
+                .expect("labels");
+            assert_eq!(undo.first().map(String::as_str), Some("Typing"), "{undo:?}");
+            assert!(!undo.iter().any(|l| l == "Paste"), "{undo:?}");
+        }
     }
 
     #[test]
@@ -5919,6 +6198,85 @@ mod tests {
         state.commit_resolved_refits().expect("refit").len()
     }
 
+    /// The demo deck with its first title shrinking its text on overflow, `room` px high, after `text` was typed.
+    fn norm_fit_state(text: &[&str]) -> (PptxState, Vec<u8>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let (mut state, shape_id) = deck_state();
+        let spec = serde_json::json!({
+            "command": "setShapeAutofit", "slideIndex": 0, "elementId": shape_id, "mode": "normal",
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("autofit");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 1, "turning it on fits the text");
+        assert_eq!(measure_and_commit(&mut state, 60.0), 0);
+        type_str(&mut state, text);
+        state.refresh_view(&original).expect("refresh_view");
+        (state, original)
+    }
+
+    fn slide1_xml(state: &mut PptxState, original: &[u8]) -> String {
+        let saved = state.save_bytes(original).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = zip.read("ppt/slides/slide1.xml").expect("read");
+        String::from_utf8(xml.expect("part")).expect("utf8")
+    }
+
+    #[test]
+    fn catches_shrink_text_on_overflow_not_shrinking_while_typing() {
+        // Catches: text typed into a "Shrink text on overflow" box running over its end at full size, the scale missing
+        // from the saved file, or a scale that takes an undo step of its own.
+        let (mut state, original) = norm_fit_state(&["a"]);
+        let done = done_len(&state);
+        assert_eq!(pending(&state), 1);
+        // Too high: a smaller size is tried, then measured again and kept.
+        assert_eq!(measure_and_commit(&mut state, 190.0), 1);
+        assert_eq!(pending(&state), 1, "the new size is measured too");
+        state.refresh_view(&original).expect("refresh_view");
+        let xml = slide1_xml(&mut state, &original);
+        let scale = xml
+            .split("<a:normAutofit fontScale=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|v| v.parse::<u32>().ok())
+            .expect("the file states the scale");
+        assert!((25_000..100_000).contains(&scale), "{scale}");
+        assert_eq!(done_len(&state), done, "part of the typing's undo step");
+        assert_eq!(measure_and_commit(&mut state, 153.0), 0);
+        assert_eq!(pending(&state), 0);
+        let edit = state.edit.as_mut().expect("edit");
+        edit.session.undo().expect("undo");
+        assert!(!slide1_xml(&mut state, &original).contains("fontScale"));
+    }
+
+    #[test]
+    fn catches_a_larger_font_overflowing_a_box_that_shrinks_its_text() {
+        // Catches: a font size, a smaller box or a paste that no longer fits leaving the text at full size, because only
+        // typing asked for a measurement.
+        let (mut state, original) = norm_fit_state(&["a"]);
+        assert_eq!(measure_and_commit(&mut state, 60.0), 0);
+        let id = state.selected_ids[0].clone();
+        let spec = serde_json::json!({
+            "command": "patchShapeGeometry", "slideIndex": 0, "elementId": id, "height": 40.0,
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("resize");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 1);
+        assert_eq!(measure_and_commit(&mut state, 60.0), 1);
+        // A move changes nothing about the fit.
+        state.refresh_view(&original).expect("refresh_view");
+        while pending(&state) > 0 {
+            measure_and_commit(&mut state, 39.0);
+            state.refresh_view(&original).expect("refresh_view");
+        }
+        let spec = serde_json::json!({
+            "command": "patchShapeGeometry", "slideIndex": 0, "elementId": id, "x": 40.0,
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("move");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 0);
+    }
+
     fn pending(state: &PptxState) -> usize {
         state.sp_autofit.pending_refits(state.active)
     }
@@ -6128,6 +6486,72 @@ mod tests {
     }
 
     #[test]
+    fn catches_typing_after_insert_row_or_column_going_into_the_old_cell() {
+        // Catches: the caret staying mid-word in the old cell after Insert Above / Below / Left / Right, so the text typed for
+        // the new row or column corrupts the old one (#1479); and a caret put in a cell a merge covers.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let caret = |state: &PptxState| {
+            let c = state.text_caret.as_ref().expect("caret");
+            (c.shape_id.clone(), c.offset)
+        };
+        let alpha = cell_id(&table, 1, 0);
+        for (id, new_cell, old_cell) in [
+            ("tablelayout.row-above", (1, 0), (2, 0)),
+            ("tablelayout.row-below", (2, 0), (1, 0)),
+            ("tablelayout.col-left", (1, 0), (1, 1)),
+            ("tablelayout.col-right", (1, 1), (1, 0)),
+        ] {
+            state.set_text_caret(&alpha, 2);
+            state.dispatch_chrome(id).expect("insert");
+            let new_cell = cell_id(&table, new_cell.0, new_cell.1);
+            assert_eq!(caret(&state), (new_cell.clone(), 0), "{id}");
+            type_str(&mut state, &["Q"]);
+            assert_eq!(
+                state.shape_text_on_slide(0, &new_cell).as_deref(),
+                Some("Q")
+            );
+            let old_cell = cell_id(&table, old_cell.0, old_cell.1);
+            assert_eq!(
+                state.shape_text_on_slide(0, &old_cell).as_deref(),
+                Some("Alpha"),
+                "{id}"
+            );
+            state.dispatch_chrome("edit.undo").expect("undo typing");
+            state.dispatch_chrome("edit.undo").expect("undo insert");
+            assert_eq!(caret(&state), (alpha.clone(), 2), "undo of {id}");
+        }
+        // Column 1 merged down both rows: a row inserted inside the merge has no cell of its own there.
+        state
+            .set_cell_range(&format!("{table}:0:0:1:0"))
+            .expect("range");
+        state.set_text_caret(&cell_id(&table, 0, 0), 0);
+        state.dispatch_chrome("tablelayout.merge").expect("merge");
+        state
+            .dispatch_chrome("tablelayout.row-below")
+            .expect("insert in the merge");
+        assert_eq!(caret(&state), (cell_id(&table, 1, 1), 0));
+    }
+
+    #[test]
     fn catches_a_format_held_in_a_table_cell_missing_the_typed_text_or_taking_two_undo_steps() {
         // Catches: Italic at the end of a cell's text being dropped because the cell's text path held no format (the typed
         // text plain), reaching the "42" already there, or leaving two undo steps (the typing, then the format).
@@ -6195,6 +6619,68 @@ mod tests {
             before + 1,
             "the typing and its format are not one undo step"
         );
+    }
+
+    #[test]
+    fn catches_blank_font_boxes_with_the_caret_in_a_table_cell() {
+        // Catches: the Font and Font Size boxes empty while a cell is edited, not following what is picked for its text, or
+        // still showing the old size after one is picked for the text to be typed.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let boxes = |state: &PptxState| {
+            let html = state.ribbon_html();
+            let read = |name: &str| {
+                let at = html.find(name).expect(name) + name.len();
+                html[at..].split('"').next().unwrap_or("").to_owned()
+            };
+            (read("data-pfont=\""), read("data-psize=\""))
+        };
+        assert_eq!(boxes(&state).1, "", "the table as a whole");
+        state.text_edit = true;
+        state.set_text_caret(&cell_id(&table, 1, 0), 2);
+        let (face, size) = boxes(&state);
+        assert!(!face.is_empty() && !face.starts_with('+'), "{face}");
+        assert_eq!(size, "12");
+        // The first two letters of "Alpha" get their own font and size: the caret in each part, then all of it.
+        for id in ["home.font-name=Georgia", "home.font-size=20"] {
+            state
+                .dispatch_chrome(&format!("{id}@at:0:2"))
+                .expect("format");
+        }
+        state.ribbon_selection = None;
+        state.set_text_caret(&cell_id(&table, 1, 0), 1);
+        assert_eq!(boxes(&state), ("Georgia".to_owned(), "20".to_owned()));
+        state.set_text_caret(&cell_id(&table, 1, 0), 5);
+        assert_eq!(boxes(&state), (face, "12".to_owned()));
+        state.ribbon_selection = Some(crate::pptx::PptxRibbonSelection {
+            shape_id: cell_id(&table, 1, 0),
+            from: 0,
+            to: 5,
+        });
+        assert_eq!(boxes(&state), (String::new(), String::new()));
+        state.ribbon_selection = None;
+        state
+            .dispatch_chrome("home.font-size=32@at:5:5")
+            .expect("hold");
+        assert_eq!(boxes(&state).1, "32");
     }
 
     #[test]
@@ -6374,6 +6860,57 @@ mod tests {
     }
 
     #[test]
+    fn catches_tab_in_a_new_empty_bullet_not_changing_its_level() {
+        // Catches: the caret in the empty bullet Enter just made not reported as at a paragraph start (so Tab typed a tab
+        // character), and a level given to an empty paragraph lost by the text typed into it.
+        let (mut state, original, shape_id) = bullets_state();
+        let len = |state: &PptxState| {
+            state
+                .shape_text_on_slide(0, shape_id)
+                .expect("text")
+                .chars()
+                .count()
+        };
+        state.set_text_caret(shape_id, 3);
+        assert!(!state.caret_at_paragraph_start());
+        for at in [
+            end_of(&state, shape_id, "Each stage of the process"),
+            len(&state),
+        ] {
+            let before = saved_body(&state, &original);
+            state.set_text_caret(shape_id, at);
+            type_str(&mut state, &["Enter"]);
+            assert!(state.caret_at_paragraph_start());
+            let at = at + 1;
+            state
+                .dispatch_chrome(&format!("home.indent@at:{at}:{at}"))
+                .expect("indent");
+            state.set_text_caret(shape_id, at);
+            type_str(&mut state, &["Q"]);
+            let body = saved_body(&state, &original);
+            let q = &body[..body.find("<a:t>Q</a:t>").expect("typed")];
+            let level = |xml: &str| {
+                let ppr = &xml[xml.rfind("<a:p>").expect("paragraph")..];
+                ppr.split("lvl=\"")
+                    .nth(1)
+                    .map_or(0, |l| l[..1].parse::<u32>().expect("level"))
+            };
+            let above = level(&q[..q.rfind("<a:p>").expect("paragraph above")]);
+            assert_eq!(level(q), above + 1, "{body}");
+            state
+                .dispatch_chrome(&format!("home.outdent@at:{at}:{at}"))
+                .expect("outdent");
+            let body = saved_body(&state, &original);
+            let q = &body[..body.find("<a:t>Q</a:t>").expect("typed")];
+            assert_eq!(level(q), above, "{body}");
+            for _ in 0..4 {
+                state.dispatch_chrome("edit.undo").expect("undo");
+            }
+            assert_eq!(saved_body(&state, &original), before);
+        }
+    }
+
+    #[test]
     fn catches_shift_enter_splitting_the_paragraph_instead_of_inserting_a_line_break() {
         // Catches: Shift+Enter (#1113) acting as Enter: a new paragraph (new bullet, spacing) instead of an `a:br`
         // in the same paragraph, with the caret after the break so typing lands on the line it opens.
@@ -6451,6 +6988,69 @@ mod tests {
         );
         assert_eq!(done_len(&state), 0);
         assert!(saved_body(&state, &original).contains("Purpose"));
+    }
+
+    #[test]
+    fn catches_ctrl_enter_not_walking_the_placeholders() {
+        // Catches: Ctrl+Enter staying where it is instead of going title, body, then (`None`) on to a new slide.
+        let (mut state, original, _) = bullets_state();
+        state.dispatch_chrome("insert.slide").expect("new slide");
+        state.refresh_view(&original).expect("refresh");
+        let mut seen = Vec::new();
+        while let Some(id) = state.next_text_placeholder() {
+            assert!(!seen.contains(&id) && seen.len() < 10, "{id} twice");
+            state.text_caret = Some(crate::pptx::PptxTextCaret {
+                shape_id: state.host_shape_id(1, &id),
+                offset: 0,
+            });
+            seen.push(id);
+        }
+        assert!(seen.len() >= 2, "{seen:?}");
+    }
+
+    #[test]
+    fn catches_text_typed_right_after_new_slide_lost() {
+        // Catches: characters typed after Ctrl+M dropped because nothing is selected on the new slide, where PowerPoint
+        // starts typing in its title; and that rule reaching a slide that is not new, or a title that has text.
+        let (mut state, original, _) = bullets_state();
+        state.dispatch_chrome("insert.slide").expect("new slide");
+        state.refresh_view(&original).expect("refresh");
+        assert_eq!((state.active, state.selected_ids.len()), (1, 0));
+        type_str(&mut state, &["N", "text:ew "]);
+        state.refresh_view(&original).expect("refresh");
+        type_str(&mut state, &["d"]);
+        let caret = state.text_caret.clone().expect("caret");
+        assert_eq!(
+            state.shape_text_on_slide(1, &caret.shape_id).as_deref(),
+            Some("New d")
+        );
+        assert_eq!(caret.offset, 5);
+        assert!(state.text_edit && state.selected_ids.len() == 1);
+        let title = {
+            let host = &state.edit.as_ref().expect("edit").session.host;
+            let slide = host.slide(1).expect("slide");
+            let el = slide
+                .elements
+                .iter()
+                .find(|e| e.id == caret.shape_id)
+                .expect("title");
+            el.placeholder.as_ref().map(|p| p.type_.clone())
+        };
+        assert!(
+            title
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("title")),
+            "{title:?}"
+        );
+        // Nothing selected again: the title has text, so no shape takes the key.
+        state.selected_ids.clear();
+        state.text_caret = None;
+        if let Some(e) = state.edit.as_mut() {
+            e.selection.clear();
+        }
+        assert!(!state
+            .type_key("X", false, false, false, false)
+            .expect("key"));
     }
 
     #[test]
@@ -6834,6 +7434,69 @@ mod tests {
             body[run_start..typed].contains(" b=\"1\""),
             "typed Y is bold in the file"
         );
+    }
+
+    #[test]
+    fn catches_the_typing_format_lost_after_a_line_break() {
+        // Catches: Bold and a colour chosen for typing gone after Shift+Enter (or Enter): held and not typed with yet, typed
+        // with, or simply the format of the text the break was put after.
+        for shift in [true, false] {
+            for (held_first, typed) in [(true, ""), (true, "X"), (false, "X")] {
+                let (mut state, original, shape_id) = bullets_state();
+                let end = end_of(&state, shape_id, "What we do and why we do it");
+                state.set_text_caret(shape_id, end);
+                for id in ["home.bold", "home.font-color=C00000"] {
+                    state
+                        .dispatch_chrome(&format!("{id}@at:{end}:{end}"))
+                        .expect("hold");
+                }
+                let mut at = end;
+                for c in typed.chars() {
+                    type_str(&mut state, &[&c.to_string()]);
+                    at += 1;
+                }
+                if !held_first {
+                    // The caret left and came back: nothing is held, the text before it is still bold and red.
+                    state.set_text_caret(shape_id, 0);
+                    state.set_text_caret(shape_id, at);
+                }
+                state
+                    .type_key("Enter", false, false, false, shift)
+                    .expect("break");
+                type_str(&mut state, &["Y", "text:es"]);
+                let body = saved_body(&state, &original);
+                let what = format!("shift {shift}, held {held_first}, typed {typed:?}");
+                let y = body.find("<a:t>Y").expect(&what);
+                let run = &body[body[..y].rfind("<a:r>").expect("run")..y];
+                assert!(
+                    run.contains(" b=\"1\"") && run.contains("C00000"),
+                    "{what}: {run}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catches_bold_on_one_line_undone_by_enter_in_another() {
+        // Catches: a whole line's Bold missing from the saved (and painted) text once Enter anywhere in the shape added a
+        // paragraph, because changed formats were placed by position and the positions no longer matched.
+        let (mut state, original, shape_id) = bullets_state();
+        let line = "To provide an overview of the Talent Review process for HRBPs";
+        let end = end_of(&state, shape_id, line);
+        let start = end - line.chars().count();
+        state
+            .dispatch_chrome(&format!("home.bold@at:{start}:{end}"))
+            .expect("bold");
+        let bold = |state: &PptxState| {
+            let body = saved_body(state, &original);
+            let at = body.find(&format!("<a:t>{line}</a:t>")).expect("line");
+            body[body[..at].rfind("<a:r>").expect("run")..at].contains(" b=\"1\"")
+        };
+        assert!(bold(&state));
+        let at = end_of(&state, shape_id, "Each stage");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter"]);
+        assert!(bold(&state));
     }
 
     #[test]

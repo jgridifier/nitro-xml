@@ -9,7 +9,7 @@ import { openMenu, menuOpen } from "../ctxmenu.js";
 import { cmdReader } from "../cmd-state.js";
 
 /**
- * @param {{ pl: HTMLElement, root: HTMLElement, act: (op: string, arg?: string) => Promise<any>,
+ * @param {{ pl: HTMLElement, root: HTMLElement, menuRoot?: ParentNode, act: (op: string, arg?: string) => Promise<any>,
  *   ch: () => Element|null, fallback: () => void, onError: (e: unknown) => void }} o
  */
 export function attachThumbMenu(o) {
@@ -60,7 +60,7 @@ export function attachThumbMenu(o) {
   };
   // contextmenu="browser" on the element: the host keeps the browser's own menu (#557).
   const browserMenu = () => !!o.root.host && o.root.host.getAttribute("contextmenu") === "browser";
-  const open = (x, y) => openMenu({ root: o.root, x, y, label: "Slide", items: items(), fallback: o.fallback, onError: o.onError });
+  const open = (x, y) => openMenu({ root: o.menuRoot || o.root, x, y, label: "Slide", items: items(), fallback: o.fallback, onError: o.onError });
   async function openFor(b, x, y) {
     if (b.getAttribute("aria-current") !== "true") await o.act("sheet", b.dataset.g);
     open(x, y);
@@ -70,7 +70,7 @@ export function attachThumbMenu(o) {
     if (!b || e.defaultPrevented || browserMenu()) return;
     e.preventDefault();
     if (e.button === 2) openFor(b, e.clientX, e.clientY).catch(o.onError);
-    else if (!menuOpen(o.root)) {
+    else if (!menuOpen(o.menuRoot || o.root)) {
       const r = b.getBoundingClientRect();
       openFor(b, r.left + 8, r.bottom).catch(o.onError);
     }

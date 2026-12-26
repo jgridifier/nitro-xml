@@ -24,6 +24,10 @@ pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
 /// Default solid fill from `createShapeElement` (`ElementFactory`).
 pub const DEFAULT_SHAPE_FILL: &str = "#4472C4";
 
+/// The fill of a shape inserted with Office's own style ([`EditableElement::office_style`]): the theme's accent 1, which
+/// its `a:fillRef` gives it, so the writer spells out no fill of its own for it.
+pub const OFFICE_SHAPE_FILL: &str = "scheme:accent1";
+
 /// Outline of an inserted Line: Office's default line (accent 1, darkened 50%) at 1 pt (12700 EMU).
 pub const DEFAULT_LINE_COLOR: &str = "#2F528F";
 pub const DEFAULT_LINE_WIDTH_PX: f64 = 12_700.0 / EMU_PER_PIXEL as f64;
@@ -114,6 +118,10 @@ pub struct TextStyleSnap {
     pub auto_fit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_fit_mode: Option<String>,
+    /// `a:normAutofit/@fontScale` and `@lnSpcReduction` in thousandths of a percent: how far the text has shrunk to fit.
+    /// `None` when the file states no scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_scale: Option<(u32, u32)>,
 }
 
 /// The text box settings of `a:bodyPr` the editor changes (#1423): Align Text, Text Direction, Wrap text in shape and the
@@ -892,6 +900,20 @@ fn remap_lines(
         } else {
             flat.as_slice()
         };
+        // A line a break has just opened has no run yet: its text goes on in the break's own format, as in PowerPoint.
+        let opened = (li > 0 && seg_src.is_empty())
+            .then(|| breaks.get(li - 1))
+            .flatten()
+            .map(|br| TextSegmentSnap {
+                src: br.src,
+                ..br.copy_run_style()
+            });
+        let opened: Vec<&TextSegmentSnap> = opened.iter().collect();
+        let seg_src = if opened.is_empty() {
+            seg_src
+        } else {
+            opened.as_slice()
+        };
         out.extend(remap_paragraph(line, seg_src, element_style));
     }
     out
@@ -1527,6 +1549,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             let flip_horizontal = arg_flag(args, "flipH")?.unwrap_or(false);
             let flip_vertical = arg_flag(args, "flipV")?.unwrap_or(false);
             let (head_end, tail_end) = arg_line_ends(args)?;
+            let office_style = arg_flag(args, "officeStyle")?.unwrap_or(false);
             h.add_shape(
                 slide,
                 NewShape {
@@ -1540,6 +1563,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     flip_vertical,
                     head_end,
                     tail_end,
+                    office_style,
                 },
             )
             .map_err(map_err)?;

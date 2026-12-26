@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Pointer, key and wheel forwarding. Loaded after connect; the surface and first paint do not need it.
 import { EventKind as EK, KeyId } from "../events.js";
+const bound = new WeakSet();
 export function bindInput(el) {
+// Runs on every connect; an element that moved in the page already has its listeners, and a second set would send each key twice.
+if (bound.has(el._v)) return;
+bound.add(el._v);
 import("./sr-live.js").then((m) => m.attach(el)).catch((e) => el._emitError(e));
 const keys = (e) => ({
 shiftKey: !!e.shiftKey,

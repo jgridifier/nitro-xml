@@ -5,7 +5,7 @@ use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_inner_markup_stub, set_style};
 use super::pattern_tile::get_pattern_tile;
 use super::prst_geom::{apply_preset_geometry, preset_stroke_outline_path};
-use super::shape_autofit_resize::{queue_sp_autofit_scroll_height, queue_text_extent_read};
+use super::shape_autofit_resize::{queue_autofit_scroll_height, queue_text_extent_read};
 use super::stroke_dash::{css_border_compound_style, svg_stroke_dasharray};
 use super::text::{paint_text_body, TextBodyPaint};
 use crate::slide::DumpElement;
@@ -111,7 +111,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
             body_paint.paragraphs = Some(paragraphs);
         }
         let block = paint_text_body(ctx, id, text, body_paint);
-        queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
+        queue_autofit_scroll_height(ctx, el, block, painted_h);
         queue_text_extent_read(ctx, el, id);
     }
     ctx.view_ir
@@ -452,6 +452,7 @@ pub(crate) mod tests {
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,
+            norm_fit: None,
             text_warp_preset: None,
             text_warp_adj: None,
             text_warp_adj2: None,
@@ -626,6 +627,35 @@ pub(crate) mod tests {
                 "{prst} {w}x{h} painted its fill: {:?}",
                 intern.0
             );
+        }
+    }
+
+    #[test]
+    fn catches_a_straight_horizontal_or_vertical_line_with_a_shadow_painting_nothing() {
+        // Catches: the shadow filter's region given in percent of the line's box, which has no height for a horizontal line
+        // and no width for a vertical one, so the browser draws neither the shadow nor the line.
+        for (w, h) in [(200.0, 0.0), (0.0, 90.0), (200.0, 120.0)] {
+            let mut el = line_el("line", w, h, false, false);
+            el.box_shadow = Some("0px 2px 4px rgba(0, 0, 0, 0.38)".to_owned());
+            el.stroke_width_px = Some(2.0);
+            let joined = paint_shape(&el).0.join("\n");
+            let filter = &joined[joined.find("<filter").expect("filter")..];
+            let filter = &filter[..filter.find('>').expect("tag")];
+            assert!(
+                filter.contains("filterUnits=\"userSpaceOnUse\"") && !filter.contains('%'),
+                "{filter}"
+            );
+            let number = |name: &str| -> f64 {
+                let at = filter.find(&format!(" {name}=\"")).expect(name) + name.len() + 3;
+                let rest = &filter[at..];
+                rest[..rest.find('"').expect("quote")]
+                    .parse()
+                    .expect("number")
+            };
+            // The stroke, and its shadow 2 px lower and blurred over 4 px, fit on both sides of the line.
+            assert!(number("x") <= -6.0 && number("y") <= -6.0, "{filter}");
+            assert!(number("x") + number("width") >= w + 9.0, "{filter}");
+            assert!(number("y") + number("height") >= h + 9.0, "{filter}");
         }
     }
 

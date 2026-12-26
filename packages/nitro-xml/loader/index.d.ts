@@ -966,6 +966,8 @@ export interface NitroSpellchecker {
 /** `nitro-spell-add`: the user chose Add to Dictionary. The core keeps it for the session only; persist it host-side. */
 export interface NitroSpellAddDetail { word: string; words: string[]; }
 export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
+/** The `mode` attribute of the viewer elements. */
+export type NitroViewMode = "full" | "embedded" | "view";
 /** Chrome theme: a built-in name, `"auto"`, or `--nx-*` tokens (`"--nx-accent"`, `accent` or `fontSans`). See docs/theme.md. */
 export type NitroTheme = import("../theme/index.js").NitroTheme;
 
@@ -1330,6 +1332,13 @@ export class ShellViewerElement extends ViewerElement {
   ): Promise<NitroMergeReport | NitroDocxMergeReport | NitroPptxMergeReport>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
+  /**
+   * What surrounds the document (`mode` attribute; toggles live). `"full"`: the Office frame (title bar, File menu, tabbed
+   * ribbon, panes, status bar), drawn inside the element's box. `"embedded"`: one compact toolbar. `"view"`: a read-first
+   * bar. With no attribute the element keeps its plain toolbar and this reads `"full"`. The attribute `toolbar="plain"`
+   * keeps the plain toolbar in `mode="full"` too, for a host that draws its own.
+   */
+  mode: NitroViewMode;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
   gridlines?: "show" | "hide";
   /** Excel sheets (`headings="hide" | "show"` attribute): hide or force the row/column headings. View-only, never saved; the ribbon's Headings checkbox supersedes it. */

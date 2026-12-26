@@ -1045,7 +1045,15 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_xfrm(shape, el);
     apply_aspect_lock(shape, el);
     // A picture fill is written with its relationship, in `retarget_blip`.
-    if let Some(mode) = el.fill_mode.as_deref().filter(|m| *m != "picture") {
+    // The fill Office's own shape style already gives is not repeated on the shape.
+    let styled_fill = el.office_style
+        && el.fill_mode.as_deref() == Some("solid")
+        && el.fill_color.as_deref() == Some(crate::edit::shapes::OFFICE_SHAPE_FILL);
+    if let Some(mode) = el
+        .fill_mode
+        .as_deref()
+        .filter(|m| *m != "picture" && !styled_fill)
+    {
         apply_fill(shape, mode, el.fill_color.as_deref());
     }
     if el.stroke_color.is_some() || el.stroke_width.is_some() || el.stroke_dash.is_some() {
@@ -1098,7 +1106,16 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
                 .find_map(|seg| seg.typeface.clone());
         }
     }
-    let style_changed = style != el.orig_text_style;
+    // The AutoFit choice is the shape's (`apply_body_props`), not its runs'.
+    let of_runs = |style: &Option<TextStyleSnap>| {
+        style.clone().map(|s| TextStyleSnap {
+            auto_fit: None,
+            auto_fit_mode: None,
+            fit_scale: None,
+            ..s
+        })
+    };
+    let style_changed = of_runs(&style) != of_runs(&el.orig_text_style);
     let authored = style.as_ref().is_some_and(style_authored);
     // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
     // that had no run yet gets its style once the text has created one.
@@ -1445,7 +1462,10 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
         .orig_text_style
         .as_ref()
         .and_then(|s| s.auto_fit_mode.as_deref());
-    if now == was && fit_now == fit_was {
+    let scale =
+        |s: &Option<crate::edit::shapes::TextStyleSnap>| s.as_ref().and_then(|s| s.fit_scale);
+    let (scale_now, scale_was) = (scale(&el.text_style), scale(&el.orig_text_style));
+    if now == was && fit_now == fit_was && scale_now == scale_was {
         return Ok(());
     }
     ensure_text_body(shape, el)?;
@@ -1477,7 +1497,7 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
             None => remove_attr(body, name),
         }
     }
-    if fit_now != fit_was {
+    if fit_now != fit_was || scale_now != scale_was {
         remove_children(body, ns::A, &["noAutofit", "normAutofit", "spAutoFit"]);
         let node = match fit_now {
             Some("none") => Some("noAutofit"),
@@ -1488,7 +1508,14 @@ fn apply_body_props(shape: &mut Element, el: &EditableElement) -> Result<(), Str
         if let Some(local) = node {
             // The AutoFit choice follows `a:prstTxWarp` and comes before `a:scene3d`, `a:sp3d`, `a:flatTx` and `a:extLst`.
             let at = child_index(body, "prstTxWarp", ns::A).map_or(0, |i| i + 1);
-            body.children.insert(at, Node::Element(elem(ns::A, local)));
+            let mut choice = elem(ns::A, local);
+            if let Some((font, line)) = scale_now.filter(|_| local == "normAutofit") {
+                set_attr(&mut choice, "fontScale", &font.to_string());
+                if line > 0 {
+                    set_attr(&mut choice, "lnSpcReduction", &line.to_string());
+                }
+            }
+            body.children.insert(at, Node::Element(choice));
         }
     }
     Ok(())
@@ -3089,6 +3116,26 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
             _ => None,
         })
         .collect();
+    // `apply_run_styles` places a changed format by position, so it can't once the edit added or removed runs or paragraphs:
+    // then the runs kept in place take their format here, over what the file gives them (by paragraph, then run).
+    let before = crate::edit::text::parse_editor_text(tx).segments;
+    let counts_differ = before.len()
+        != el
+            .text_segments
+            .iter()
+            .filter(|s| !s.is_list_marker)
+            .count();
+    let mut file_styles: Vec<Vec<TextStyleSnap>> = Vec::new();
+    if counts_differ {
+        file_styles.push(Vec::new());
+        for seg in &before {
+            if is_separator(seg) {
+                file_styles.push(Vec::new());
+            } else if let Some(last) = file_styles.last_mut() {
+                last.push(segment_style(seg));
+            }
+        }
+    }
     let rebuilt: Vec<Node> = groups
         .iter()
         .enumerate()
@@ -3099,7 +3146,13 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
                 .or(existing.last())
                 .cloned()
                 .unwrap_or_else(|| elem(ns::A, "p"));
-            rewrite_paragraph(template, at, &existing, group, &fields).map(Node::Element)
+            let styles = if existing.get(at).is_some() {
+                file_styles.get(at)
+            } else {
+                file_styles.last()
+            };
+            let styles = styles.map(Vec::as_slice).unwrap_or_default();
+            rewrite_paragraph(template, at, &existing, group, &fields, styles).map(Node::Element)
         })
         .collect::<Result<_, _>>()?;
     tx.children
@@ -3129,6 +3182,7 @@ fn rewrite_paragraph(
     existing: &[Element],
     group: &[&crate::edit::shapes::TextSegmentSnap],
     fields: &[&Element],
+    file_styles: &[TextStyleSnap],
 ) -> Result<Element, String> {
     let runs: Vec<usize> = p
         .children
@@ -3152,12 +3206,22 @@ fn rewrite_paragraph(
                 }
         });
     if aligned {
-        for (&i, seg) in runs.iter().zip(group) {
+        for (k, (&i, seg)) in runs.iter().zip(group).enumerate() {
             if let Node::Element(r) = &mut p.children[i] {
                 if !is_a(r, "br") && run_text(r) != seg.text {
                     if let Some(t) = child_mut(r, "t", ns::A) {
                         set_text(t, &seg.text);
                     }
+                }
+                let Some(had) = file_styles.get(k).filter(|_| !is_a(r, "br")) else {
+                    continue;
+                };
+                let now = segment_style(seg);
+                if seg.format_cleared {
+                    strip_rpr(r);
+                    upsert_rpr(r, &now, Some(&TextStyleSnap::default()));
+                } else if now != *had {
+                    upsert_rpr(r, &now, Some(had));
                 }
             }
         }
@@ -3638,7 +3702,12 @@ fn new_shape_xml(
     // Fill and line are applied by `apply_element` so solid vs none share one path.
 
     let mut body_pr = elem(ns::A, "bodyPr");
-    set_attr(&mut body_pr, "wrap", "square");
+    if el.office_style {
+        // Its `anchor` is the model's (`apply_body_props`).
+        set_attr(&mut body_pr, "rtlCol", "0");
+    } else {
+        set_attr(&mut body_pr, "wrap", "square");
+    }
     let mut rpr = elem(ns::A, "rPr");
     set_attr(&mut rpr, "lang", "en-US");
     let mut t = elem(ns::A, "t");
@@ -3651,6 +3720,12 @@ fn new_shape_xml(
     r.children.push(Node::Element(rpr));
     r.children.push(Node::Element(t));
     let mut p = elem(ns::A, "p");
+    if el.office_style {
+        // Every paragraph the text gets is made from this one.
+        let mut p_pr = elem(ns::A, "pPr");
+        set_attr(&mut p_pr, "algn", "ctr");
+        p.children.push(Node::Element(p_pr));
+    }
     p.children.push(Node::Element(r));
     let mut tx = elem(ns::P, "txBody");
     tx.children.push(Node::Element(body_pr));
@@ -3660,11 +3735,40 @@ fn new_shape_xml(
     let mut sp = elem(ns::P, "sp");
     sp.children.push(Node::Element(nv));
     sp.children.push(Node::Element(sp_pr));
+    if el.office_style {
+        sp.children.push(Node::Element(office_shape_style()));
+    }
     sp.children.push(Node::Element(tx));
     apply_element(&mut sp, el)?;
     // apply_element may rewrite xfrm rot again; new shapes already carry it.
     // A second apply_fill runs when fill_mode is set — new shapes from addShape are.
     Ok(sp)
+}
+
+/// The `p:style` Office puts on a shape it inserts: accent 1 fill, an outline of a darker accent 1, no effect, and text in
+/// the theme's body font and light colour.
+fn office_shape_style() -> Element {
+    let reference = |name: &str, idx: &str, colour: &str, shade: Option<&str>| {
+        let mut clr = elem(ns::A, "schemeClr");
+        set_attr(&mut clr, "val", colour);
+        if let Some(val) = shade {
+            let mut shade = elem(ns::A, "shade");
+            set_attr(&mut shade, "val", val);
+            clr.children.push(Node::Element(shade));
+        }
+        let mut el = elem(ns::A, name);
+        set_attr(&mut el, "idx", idx);
+        el.children.push(Node::Element(clr));
+        Node::Element(el)
+    };
+    let mut style = elem(ns::P, "style");
+    style.children = vec![
+        reference("lnRef", "2", "accent1", Some("15000")),
+        reference("fillRef", "1", "accent1", None),
+        reference("effectRef", "0", "accent1", None),
+        reference("fontRef", "minor", "lt1", None),
+    ];
+    style
 }
 
 fn new_picture_xml(el: &EditableElement, id: i64, rel_id: &str) -> Element {

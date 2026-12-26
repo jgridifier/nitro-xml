@@ -163,6 +163,30 @@ try {
 		await page.context().close();
 	}
 
+	// ---- Tab / Shift+Tab in the empty bullet Enter just made, in a list and in a numbered one ----
+	for (const kind of ['bullets', 'numbering']) {
+		const page = await open();
+		await bulleted(page, kind);
+		// The last paragraph with text: the new one is the end of the body, which the slide does not paint at rest.
+		await page.keyboard.press('Control+End');
+		await page.keyboard.press('Enter');
+		await page.keyboard.press('Tab');
+		await page.keyboard.type('Sub');
+		const last = async () => {
+			const sp = (await savedZip(page))['ppt/slides/slide1.xml']().toString('utf8').split('<p:sp>').find((s) => s.includes('Content Placeholder')) ?? '';
+			const p = [...sp.matchAll(/<a:p>(.*?)<\/a:p>/gs)].map((m) => m[1]).find((x) => /<a:t>\t?Sub/.test(x)) ?? '';
+			return { text: /<a:t>([^<]*)/.exec(p)?.[1], lvl: Number(/<a:pPr\b[^>]*\blvl="(\d)"/.exec(p)?.[1] ?? 0) };
+		};
+		// Catches: Tab right after Enter typing a tab character into the new empty bullet instead of indenting it.
+		const got = await until(page, last, (v) => v.text !== undefined, `${kind}: Tab in the new bullet`);
+		check(`${kind}-tab-empty`, got.text === 'Sub' && got.lvl === 1, `${kind}: Tab in a new empty bullet gave ${JSON.stringify(got)}`);
+		await page.keyboard.press('Shift+Tab');
+		const back = await until(page, last, (v) => v.lvl === 0, `${kind}: Shift+Tab`);
+		check(`${kind}-shift-tab`, back.text === 'Sub' && back.lvl === 0, `${kind}: Shift+Tab gave ${JSON.stringify(back)}`);
+		check(`${kind}-tab-errors`, page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
 	// ---- Enter mid-line in a numbered paragraph: the new paragraph is numbered by its place, nothing is saved as text ----
 	{
 		const page = await open();
@@ -184,6 +208,29 @@ try {
 		const xml = (await savedZip(page))['ppt/slides/slide1.xml']().toString('utf8');
 		check('numbered-saved', !/<a:t>\d+\.\s*<\/a:t>/.test(xml) && (xml.match(/<a:buAutoNum\b/g) ?? []).length >= 2, `saved numbering: ${(xml.match(/<a:t>\d+\.[^<]*<\/a:t>/g) ?? []).join(',')} autonum ${(xml.match(/<a:buAutoNum\b/g) ?? []).length}`);
 		check('numbered-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
+	// ---- Ctrl+M with the caret in text, then typing at once: the text is the new slide's title ----
+	{
+		const page = await open();
+		await lineLocator(page).click();
+		await page.keyboard.press('Control+m');
+		await page.keyboard.type('Fresh title');
+		const slides = async () => {
+			const z = await savedZip(page);
+			return Object.keys(z).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).map((n) => z[n]().toString('utf8'));
+		};
+		// Catches: the characters typed right after Ctrl+M dropped (nothing is selected on the new slide), or typed into the old slide.
+		const got = await until(page, async () => (await slides()).filter((x) => x.includes('<a:t>Fresh title</a:t>')), (v) => v.length === 1, 'text typed after Ctrl+M');
+		check('new-slide-typing', got.length === 1 && /<p:ph type="title"/.test(got[0].slice(0, got[0].indexOf('Fresh title')).split('<p:sp>').pop()), 'the text typed after Ctrl+M is not in the new slide\'s title');
+		check('new-slide-old-text', second(await savedZip(page)).text === LINE, `the old slide's line became "${second(await savedZip(page)).text}"`);
+		// Catches: Ctrl+Enter doing nothing instead of going on to the slide's next placeholder.
+		await page.keyboard.press('Control+Enter');
+		await page.keyboard.type('Fresh body');
+		const body = await until(page, async () => (await slides()).filter((x) => x.includes('<a:t>Fresh body</a:t>')), (v) => v.length === 1, 'text typed after Ctrl+Enter');
+		check('next-placeholder', body.length === 1 && body[0].includes('Fresh title') && !/type="title"/.test(body[0].slice(0, body[0].indexOf('Fresh body')).split('<p:sp>').pop()), 'the text typed after Ctrl+Enter is not in the next placeholder');
+		check('new-slide-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
 		await page.context().close();
 	}
 

@@ -238,7 +238,8 @@ const countLiveWrites = (page, fmt) =>
 		[TAG[fmt], LIVE],
 	);
 
-export const snap = (page, fmt) => page.locator(TAG[fmt]).ariaSnapshot();
+/** The accessibility tree of the viewer; the inert one beside it only paints the slide pane's thumbnails. */
+export const snap = (page, fmt) => page.locator(`${TAG[fmt]}:not([inert])`).ariaSnapshot();
 
 // ---- result collection ----
 
@@ -314,15 +315,15 @@ async function excel(browser, base, r) {
 		// Click the centre of the part of the cell a person can see. A merged cell across a freeze split has a DOM box wider
 		// than its pane, and panes are `overflow:clip` (see tests/interaction/xlsx-grid-clip.mjs), so the centre of the
 		// box itself can lie outside the pane where nothing can be clicked.
-		const click = async (ref) => {
+		const click = async (ref, down = 0.5) => {
 			const cell = page.locator(`[data-testid="cell-${ref}"]`);
-			const vis = await cell.evaluate((c) => {
+			const vis = await cell.evaluate((c, down) => {
 				const b = c.getBoundingClientRect();
 				const p = c.closest('.xg-q, .xg-hbox').getBoundingClientRect();
 				const l = Math.max(b.left, p.left), t = Math.max(b.top, p.top);
 				const rr = Math.min(b.right, p.right), bb = Math.min(b.bottom, p.bottom);
-				return rr > l && bb > t ? { x: (l + rr) / 2 - b.left, y: (t + bb) / 2 - b.top } : null;
-			});
+				return rr > l && bb > t ? { x: (l + rr) / 2 - b.left, y: t + (bb - t) * down - b.top } : null;
+			}, down);
 			if (!vis) throw new Error(`cell ${ref} has no visible part inside its grid pane`);
 			await cell.click({ position: vis });
 		};
@@ -341,7 +342,8 @@ async function excel(browser, base, r) {
 		const writes = await page.evaluate(() => window.__srWrites);
 		r.check('xlsx key repeat does not storm: 5 key presses, at most 3 announcements', writes <= 3, `${writes} writes`);
 
-		await click('A14');
+		// Its second row: a press there made the covered cell A15 the active one, and it was read as blank.
+		await click('A14', 0.8);
 		const merged = await waitLive(page, 'xlsx', /^A14, .+, merged$/);
 		r.check('xlsx merged cell says "merged"', true, merged);
 

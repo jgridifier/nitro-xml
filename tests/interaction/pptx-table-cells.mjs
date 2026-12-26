@@ -306,6 +306,24 @@ try {
 	check(await until(textsAre([['Name', 'Value'], ['W', '42']])), `typing over a Shift+click selection: ${JSON.stringify(await texts())}`);
 	await undoTo(FIXTURE, 'Undo did not restore the cell text (Shift+click)');
 
+	// Down on the last line of a cell goes to the cell below, Up on the first line to the one above; past the table's edge the caret stays.
+	await page.mouse.click(box.x + 1, box.y + box.h / 2);
+	check(await until(() => caretIn(1, 0)), 'the click before ArrowUp did not put the caret in the cell');
+	await page.keyboard.press('ArrowUp');
+	// Catches: ArrowUp / ArrowDown stopping at the start or end of the cell's text instead of moving to the next cell.
+	check(await until(() => caretIn(0, 0)), 'ArrowUp on the first line did not move the caret to the cell above');
+	await page.keyboard.press('Home');
+	await page.keyboard.type('U');
+	check(await until(textsAre([['UName', 'Value'], ['Alpha', '42']])), `typing after ArrowUp: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (ArrowUp)');
+	await page.keyboard.press('Home');
+	await page.keyboard.press('ArrowDown');
+	check(await until(() => caretIn(1, 0)), 'ArrowDown on the last line did not move the caret to the cell below');
+	await page.keyboard.press('ArrowDown');
+	await page.keyboard.type('D');
+	check(await until(textsAre([['Name', 'Value'], ['AlphaD', '42']])), `typing after ArrowDown in the last row: ${JSON.stringify(await texts())}`);
+	await undoTo(FIXTURE, 'Undo did not restore the cell text (ArrowDown)');
+
 	// Shift+Arrow extends it too.
 	await page.mouse.click(box.x + 1, box.y + box.h / 2);
 	check(await until(() => caretIn(1, 0)), 'the click before Shift+Arrow did not put the caret in the cell');
@@ -526,7 +544,8 @@ try {
 	// Catches: Esc leaving the picker open, or inserting.
 	check(await until(async () => !(await picker.isVisible())), 'Esc did not close the picker');
 	check((await tableCount()) === 3, 'Esc inserted a table');
-	check(await page.evaluate(() => document.activeElement && document.activeElement.getAttribute('aria-label') === 'Insert a table'), 'focus did not return to the Table button after Esc');
+	// Office gives the keyboard back to the slide, not to the ribbon button.
+	check(await page.evaluate(() => !!document.activeElement?.closest('nitro-pptx')), 'the slide did not get the keyboard back after Esc');
 
 	// "Insert Table..." opens a rows and columns dialog.
 	await tableBtn.click();

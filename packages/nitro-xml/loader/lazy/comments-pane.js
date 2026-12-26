@@ -38,9 +38,9 @@ const initials = (c) => c.initials || (c.author || "?").split(/\s+/).map((w) => 
  * current slide or sheet, and `src` is where the comments live: `read()` (threads with their `slide`), `add`, `reply`,
  * `edit`, `resolve`, `remove`, `author()`, `go(slide)`, the words of the pane, and optionally `target()` (what New Comment
  * is about, asked when the draft opens), `label(c)` (a line above the comment), `open(c)` (go to what it is about) and
- * `here(data)` (the thread of the current selection).
+ * `here(data)` (the thread of the current selection). `signal` ends the listeners on the element.
  */
-export function mountPane({ pane, marks, el, edit, root, slide, src }) {
+export function mountPane({ pane, marks, el, edit, root, slide, src, signal }) {
   pane.classList.add("cm-flow");
   pane.innerHTML =
     '<div class="cm-head"><strong>Comments</strong><span class="cm-count"></span>' +
@@ -325,8 +325,8 @@ export function mountPane({ pane, marks, el, edit, root, slide, src }) {
     } else paintMarks();
   }
 
-  el.addEventListener("nitro-load", () => void refresh());
-  el._r && el._r.addEventListener("scroll", () => paintMarks(), { passive: true });
+  el.addEventListener("nitro-load", () => void refresh(), { signal });
+  el._r && el._r.addEventListener("scroll", () => paintMarks(), { passive: true, signal });
   new ResizeObserver(() => paintMarks()).observe(marks || pane);
   void refresh();
   return ctl;

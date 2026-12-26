@@ -9,7 +9,7 @@ Host apps that embed `<nitro-xlsx>`, `<nitro-docx>` or `<nitro-pptx>` want one s
 ## API
 | Surface | Form |
 | --- | --- |
-| Attribute | `<nitro-pptx mode="embedded" src="deck.pptx">` (`mode="full"` or absent = today's UI) |
+| Attribute | `<nitro-pptx mode="embedded" src="deck.pptx">` (`mode="full"` = the Office frame, absent = the plain toolbar) |
 | JS option | `el.mode = "embedded"` (property reflects the attribute; can be set before or after connect, and toggled at runtime) |
 | Events | unchanged (`nitro-save`, `nitro-copy`, `nitro-find`, `nitro-hyperlink`); the toolbar only calls the existing `shellAction(op, arg)` entry point |
 | Parts | `part="embedded-toolbar"`, `part="embedded-group"`, `part="embedded-button"` so hosts can theme with `::part`; `theme` attribute/property and `--nx-*` tokens; see [theme.md](theme.md) |

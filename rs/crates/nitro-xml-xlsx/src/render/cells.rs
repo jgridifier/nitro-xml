@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/xlsx/grid/cell-layer.ts; changes listed in PROVENANCE.md.
 
+use super::edit_look::{edit_look, EditLook, Edited};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -717,10 +718,6 @@ pub fn paint<I: StringIntern>(
     let sizes = header_sizes(sheet, metrics, metrics.last_row);
     let vis = visible_cells_for_host(metrics, viewport, sizes.w, sizes.h);
     let (rows, cols) = paint_indices(&vis);
-    if rows.is_empty() || cols.is_empty() {
-        paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints);
-        return;
-    }
     // Prefer the maintained sheet index. Rebuilding over cells_1m is ~150–250ms per
     // paint and was the xlsx/L edit-cell ~90ms session-p50 outlier (React embed) when
     // the mut-frame `_nxPainted` short-circuit missed and tick ran a full paint.
@@ -731,6 +728,18 @@ pub fn paint<I: StringIntern>(
         rebuilt = CellIndex::build(sheet);
         &rebuilt
     };
+    let edited = Edited {
+        workbook,
+        sheet,
+        index,
+        sheet_index,
+        all_sheets,
+        hide_pivots: viewport.hide_pivots,
+    };
+    if rows.is_empty() || cols.is_empty() {
+        paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints, &edited);
+        return;
+    }
     // Live grid matches upstream grid-view.ts: metrics.zoom is percent (e.g. 100).
     // View-IR dumps still pass zoom/100 for FakeTextMeasure — do not change that path here.
     let zoom = metrics.zoom;
@@ -828,11 +837,105 @@ pub fn paint<I: StringIntern>(
         );
         n += 1;
     }
-    paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints);
+    // The oracle cuts spilled text at the freeze line, so the parity harness (`hide_pivots`) keeps the cut.
+    if viewport.frozen_cols > 0 && !viewport.hide_pivots {
+        for item in items.iter().filter(|i| i.overflowing) {
+            let Some(layer) = spill_layer(viewport, metrics, item) else {
+                continue;
+            };
+            paint_spill(
+                buf,
+                intern,
+                &keys,
+                (div, span),
+                n,
+                item,
+                metrics.zoom,
+                layer,
+                &mut font_memo,
+            );
+            n += 1;
+        }
+    }
+    paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints, &edited);
+}
+
+/// The pane across the freeze line that a cell's spilled text runs into, if it does (a title in a frozen A1 over
+/// the columns to its right, #1476).
+fn spill_layer(
+    viewport: &GridPaintViewport,
+    metrics: &crate::view::metrics::GridMetrics,
+    item: &CellItem,
+) -> Option<u32> {
+    let line = metrics.col_left(viewport.frozen_cols);
+    let left = item.x + item.text_left;
+    let crosses = left < line && left + item.text_width > line;
+    let other = if item.col < viewport.frozen_cols {
+        viewport.frozen_cols
+    } else {
+        0
+    };
+    crosses.then(|| cell_layer(viewport, item.row, other))
+}
+
+/// The same text once more in the neighbouring pane: every pane clips its own cells, and they share coordinates, so
+/// the two halves meet at the freeze line as in Excel. Only the text, and nothing for a screen reader.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn paint_spill<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    keys: &PaintKeys,
+    (div, span): (u32, u32),
+    n: usize,
+    item: &CellItem,
+    zoom: f64,
+    layer: u32,
+    font_memo: &mut FontCssMemo,
+) {
+    let mut text = item.clone();
+    text.view.fill = None;
+    text.view.borders = Default::default();
+    text.view.data_bar = None;
+    text.view.icon = None;
+    text.view.sparkline = None;
+    text.view.has_comment = false;
+    text.error_mark = false;
+    paint_one_cell(
+        buf,
+        intern,
+        keys,
+        div,
+        span,
+        n,
+        &text,
+        zoom,
+        false,
+        layer,
+        &mut String::new(),
+        &mut StyleInternMemo::new(),
+        font_memo,
+    );
+    let id = CELL_BASE + n as u32;
+    set_attr_v(buf, intern, id, keys.role, "presentation");
+    set_attr_v(buf, intern, id, keys.aria_hidden, "true");
+    let test_id = intern.intern("data-testid");
+    set_attr_v(
+        buf,
+        intern,
+        id,
+        test_id,
+        &format!(
+            "spill-{}{}",
+            crate::address::column_label(item.col),
+            item.row + 1
+        ),
+    );
 }
 
 /// Viewer first-paint has no edit hints; keep the overlay body out of line so cold open
 /// does not TurboFan-compile the caret DOM path (#30 xlsx S peak_mem).
+#[allow(clippy::too_many_arguments)]
 fn paint_edit_overlay<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
@@ -841,6 +944,7 @@ fn paint_edit_overlay<I: StringIntern>(
     viewport: &GridPaintViewport,
     sizes: HeaderSizes,
     hints: &EditorPaintHints,
+    edited: &Edited<'_>,
 ) {
     let Some(edit) = &hints.edit else {
         return;
@@ -874,7 +978,17 @@ fn paint_edit_overlay<I: StringIntern>(
     } else {
         viewport.scroll_x.max(0)
     };
-    let visible_right = scroll_x + (viewport.width - sizes.w).max(0);
+    let scroll_y = if edit.row < viewport.frozen_rows {
+        0
+    } else {
+        viewport.scroll_y.max(0)
+    };
+    let visible = Visible {
+        right: scroll_x + (viewport.width - sizes.w).max(0),
+        top: scroll_y,
+        bottom: scroll_y + (viewport.height - sizes.h).max(0),
+    };
+    let look = edit_look(edited, metrics, edit.row, edit.col);
     paint_edit_overlay_body(
         buf,
         intern,
@@ -883,8 +997,16 @@ fn paint_edit_overlay<I: StringIntern>(
         edit,
         (parent, list_parent),
         (list_off_x, list_off_y),
-        visible_right,
+        &visible,
+        &look,
     );
+}
+
+/// The visible edges of the grid in the plane the editor sits in.
+struct Visible {
+    right: i32,
+    top: i32,
+    bottom: i32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -897,14 +1019,22 @@ fn paint_edit_overlay_body<I: StringIntern>(
     edit: &super::EditOverlay,
     (parent, list_parent): (u32, u32),
     (list_off_x, list_off_y): (i32, i32),
-    visible_right: i32,
+    visible: &Visible,
+    look: &EditLook,
 ) {
     let div = intern.intern("div");
     let span = intern.intern("span");
     let left = metrics.col_left(edit.col);
     let top = metrics.row_top(edit.row);
-    let w = metrics.col_width(edit.col).max(8);
-    let h = metrics.row_height(edit.row).max(8);
+    let (w, h) = (look.width, look.height);
+    let pad = ((2.0 * look.scale).round() as i32).max(1);
+    // A wrapped cell keeps its width while it is edited; any other text may run over the cells to its right.
+    let max_w = if look.wrap {
+        w
+    } else {
+        (visible.right - left).max(w)
+    };
+    let box_h = look.text_height(&edit.text, max_w - 2 * pad).max(h);
     buf.create_element(EDITOR_BOX, div, parent);
     set_attr_v(buf, intern, EDITOR_BOX, keys.class, "xg-edit");
     set_style_v(buf, intern, EDITOR_BOX, keys.position, "absolute");
@@ -920,34 +1050,36 @@ fn paint_edit_overlay_body<I: StringIntern>(
         intern.intern("overflowWrap"),
     );
     buf.set_style(EDITOR_BOX, min_width, intern_px(intern, w));
-    buf.set_style(
-        EDITOR_BOX,
-        max_width,
-        intern_px(intern, (visible_right - left).max(w)),
-    );
+    buf.set_style(EDITOR_BOX, max_width, intern_px(intern, max_w));
     set_style_v(buf, intern, EDITOR_BOX, keys.height, "auto");
     buf.set_style(EDITOR_BOX, min_height, intern_px(intern, h));
     set_style_v(buf, intern, EDITOR_BOX, overflow_wrap, "anywhere");
-    set_style_v(buf, intern, EDITOR_BOX, keys.background, "#fff");
+    set_style_v(buf, intern, EDITOR_BOX, keys.background, &look.background);
+    set_style_v(buf, intern, EDITOR_BOX, keys.color, &look.color);
+    // An outline, not a border: the text then sits exactly where the cell's own text does.
+    let (outline, text_align, align_content, line_height) = (
+        intern.intern("outline"),
+        intern.intern("textAlign"),
+        intern.intern("alignContent"),
+        intern.intern("lineHeight"),
+    );
     set_style_v(
         buf,
         intern,
         EDITOR_BOX,
-        keys.border,
+        outline,
         "2px solid var(--nx-accent, #217346)",
     );
+    set_style_v(buf, intern, EDITOR_BOX, text_align, look.text_align);
+    set_style_v(buf, intern, EDITOR_BOX, align_content, look.align_content);
     set_style_v(buf, intern, EDITOR_BOX, keys.box_sizing, "border-box");
     set_style_v(buf, intern, EDITOR_BOX, keys.z_index, "6");
     set_style_v(buf, intern, EDITOR_BOX, keys.overflow, "hidden");
     set_style_v(buf, intern, EDITOR_BOX, keys.white_space, "pre-wrap");
-    set_style_v(
-        buf,
-        intern,
-        EDITOR_BOX,
-        keys.font,
-        "13px Calibri,Carlito,sans-serif",
-    );
-    set_style_v(buf, intern, EDITOR_BOX, keys.padding, "0 2px");
+    set_style_v(buf, intern, EDITOR_BOX, keys.font, &look.font);
+    // After `font`, which resets it. The same line height as the cell's own text (`.xg-t`).
+    set_style_v(buf, intern, EDITOR_BOX, line_height, "1.15");
+    set_style_v(buf, intern, EDITOR_BOX, keys.padding, &format!("0 {pad}px"));
     let (before, _) = split_caret(&edit.text, edit.caret);
     let caret = before.len();
     buf.create_element(EDITOR_BEFORE, span, EDITOR_BOX);
@@ -964,7 +1096,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     set_style_v(buf, intern, EDITOR_CARET, keys.display, "inline-block");
     set_style_v(buf, intern, EDITOR_CARET, keys.width, "1px");
     set_style_v(buf, intern, EDITOR_CARET, keys.height, "1em");
-    set_style_v(buf, intern, EDITOR_CARET, keys.background, "#111");
+    set_style_v(buf, intern, EDITOR_CARET, keys.background, "currentColor");
     set_style_v(
         buf,
         intern,
@@ -982,7 +1114,14 @@ fn paint_edit_overlay_body<I: StringIntern>(
         super::edit_refs::RUN_BASE + super::edit_refs::RUN_AFTER,
     );
     if edit.suggestions.is_empty() {
-        paint_arg_tip(buf, intern, keys, edit, (left, top, h));
+        // Under the cell, as in Excel, so it does not cover the rows above that a formula often points at.
+        let fits_below = top + box_h + 2 + TIP_H <= visible.bottom;
+        let tip_top = if fits_below || top - TIP_H - 2 < visible.top {
+            top + box_h + 2
+        } else {
+            top - TIP_H - 2
+        };
+        paint_arg_tip(buf, intern, keys, edit, (left, tip_top));
         return;
     }
     // Function-name list (Tab accepts), hung under the cell like Excel's.
@@ -993,7 +1132,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     buf.set_style(
         EDITOR_LIST,
         keys.top,
-        intern_px(intern, top + h + list_off_y),
+        intern_px(intern, top + box_h + list_off_y),
     );
     set_style_v(
         buf,
@@ -1045,24 +1184,29 @@ fn paint_edit_overlay_body<I: StringIntern>(
         }
         buf.set_text(id, intern.intern(name));
     }
-    paint_arg_tip(buf, intern, keys, edit, (left, top, h));
+    let tip_top = if top >= TIP_H + 2 {
+        top - TIP_H - 2
+    } else {
+        top + box_h + 2
+    };
+    paint_arg_tip(buf, intern, keys, edit, (left, tip_top));
 }
 
-/// Signature hint (`SUM(number1, [number2], ...)`) with the current argument bold. It sits above
-/// the cell when there is room, so it never covers the function list hung below.
+/// Height of the signature hint.
+const TIP_H: i32 = 20;
+
+/// Signature hint (`SUM(number1, [number2], ...)`) with the current argument bold.
 fn paint_arg_tip<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
     keys: &PaintKeys,
     edit: &super::EditOverlay,
-    (left, top, h): (i32, i32, i32),
+    (left, tip_top): (i32, i32),
 ) {
     let Some((name, params, current)) = &edit.tooltip else {
         return;
     };
-    const TIP_H: i32 = 20;
     let (div, span) = (intern.intern("div"), intern.intern("span"));
-    let tip_top = if top >= TIP_H { top - TIP_H } else { top + h };
     buf.create_element(EDITOR_TIP, div, OVERLAY_ID);
     set_attr_v(buf, intern, EDITOR_TIP, keys.class, "xg-edit-tip");
     set_style_v(buf, intern, EDITOR_TIP, keys.position, "absolute");

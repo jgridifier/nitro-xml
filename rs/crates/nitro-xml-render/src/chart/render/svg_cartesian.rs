@@ -84,6 +84,66 @@ fn value_data_bounds(model: &ChartViewModel) -> (f64, f64) {
     }
 }
 
+/// Whether the ported axes would cut or overprint their labels in `area`, so a live host should draw [`super::live`]'s
+/// plot area instead: a category label cut with an ellipsis, or tick labels with no room between them.
+pub fn crowded(model: &ChartViewModel, area: Rect) -> bool {
+    let Some(axis) = model.value_axis.as_ref() else {
+        return false;
+    };
+    let size = |part: &str| {
+        chart_text_attributes(model, part, 10.0)
+            .size
+            .unwrap_or(10.0)
+    };
+    let (value_size, category_size) = (size("valueAxis"), size("categoryAxis"));
+    let widest = |texts: &mut dyn Iterator<Item = String>, size: f64| {
+        texts.map(|t| text_width(&t, size)).fold(8.0, f64::max)
+    };
+    let tick_w = |ticks: &[f64], percent: bool, size: f64| {
+        widest(
+            &mut ticks.iter().map(|t| format_axis_value(*t, percent)),
+            size,
+        )
+    };
+    let ticks = &axis.scale.ticks;
+    let label_w = tick_w(ticks, axis.percent, value_size);
+    let gaps = |ticks: &[f64]| ticks.len().saturating_sub(1).max(1) as f64;
+    let below = |size: f64, least: f64| (area.h - (size * 1.5).max(least)).max(1.0);
+    let w = (area.w - label_w - 14.0).max(1.0);
+    if model.type_ == ChartSummaryType::Scatter {
+        let across = model
+            .x_axis
+            .as_ref()
+            .is_some_and(|s| tick_w(&s.ticks, false, category_size) + 4.0 > w / gaps(&s.ticks));
+        let last = model.x_axis.as_ref().and_then(|s| s.ticks.last());
+        let over = last.is_some_and(|t| tick_w(&[*t], false, category_size) / 2.0 > 14.0);
+        return across || over || below(category_size, 20.0) / gaps(ticks) < value_size;
+    }
+    let cats = model.categories.len().max(1);
+    let step = |length: f64| {
+        (cats as f64 / (length / 14.0).floor().max(1.0))
+            .ceil()
+            .max(1.0)
+    };
+    let cut = |room: f64, step: f64| {
+        model
+            .categories
+            .iter()
+            .step_by(step as usize)
+            .any(|c| text_width(c, category_size) > room)
+    };
+    if model.horizontal {
+        let h = below(value_size, 16.0);
+        let cat_w = area.w * 0.3 - 6.0;
+        let row = h / cats as f64 * step(h);
+        let w = area.w
+            - 4.0
+            - (cat_w + 6.0).min(widest(&mut model.categories.iter().cloned(), category_size) + 6.0);
+        return cut(cat_w, 1.0) || row < category_size || label_w + 4.0 > w / gaps(ticks);
+    }
+    cut(w / cats as f64 * step(w), step(w)) || below(category_size, 20.0) / gaps(ticks) < value_size
+}
+
 fn axes(
     model: &ChartViewModel,
     area: Rect,
@@ -137,18 +197,32 @@ fn axes(
             + 6.0,
     );
     let plot = if model.horizontal {
+        // The first and last tick labels stand half outside the plot.
+        let half = |t: Option<&f64>| {
+            t.filter(|_| model.live_host.on).map_or(0.0, |t| {
+                text_width(&format_axis_value(*t, percent), value_size) / 2.0
+            })
+        };
+        let left = (half(scale.ticks.first()) - 8.0 - cat_w).max(0.0);
+        let right = (half(scale.ticks.last()) - 12.0).max(0.0);
         Rect {
-            x: area.x + cat_w,
+            x: area.x + cat_w + left,
             y: area.y,
-            w: (area.w - cat_w - 4.0).max(1.0),
+            w: (area.w - cat_w - 4.0 - left - right).max(1.0),
             h: (area.h - (value_size * 1.5).max(16.0)).max(1.0),
         }
     } else if p9_bar3d {
         if let Some(layout) = plot_layout {
+            // Upstream's 40 px band cuts wide tick labels at the chart's edge.
+            let more = if model.live_host.on {
+                (label_w - 46.0).max(0.0)
+            } else {
+                0.0
+            };
             Rect {
-                x: layout.plot_left,
+                x: layout.plot_left + more,
                 y: layout.plot_top,
-                w: layout.plot_width,
+                w: (layout.plot_width - more).max(1.0),
                 h: layout.plot_height,
             }
         } else {
@@ -189,7 +263,21 @@ fn axes(
     let min = scale.min;
     let band_size = if model.horizontal { plot.h } else { plot.w } / cats as f64;
     out.push(chart_area_rect(model, "plotArea", plot));
+    // On a live host, tick labels with no room beside each other thin out; their gridlines stay.
+    let every = if model.live_host.on {
+        let (need, length) = if model.horizontal {
+            let widest = labels.iter().map(|l| text_width(l, value_size));
+            (widest.fold(0.0, f64::max) + 4.0, plot.w)
+        } else {
+            (value_size * 0.95, plot.h)
+        };
+        let gap = length / scale.ticks.len().saturating_sub(1).max(1) as f64;
+        ((need / gap).ceil() as usize).max(1)
+    } else {
+        1
+    };
     for (i, t) in scale.ticks.iter().enumerate() {
+        let value_labels = value_labels && i % every == 0;
         let p = if model.horizontal {
             plot.x + ((t - min) / span) * plot.w
         } else {

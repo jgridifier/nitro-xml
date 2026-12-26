@@ -1,6 +1,29 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## Unreleased
+
+- **The full Office ribbon in your page** (#603): `mode="full"` on `<nitro-xlsx>`, `<nitro-docx>`, `<nitro-pptx>` and in
+  the React, Vue, Angular and Svelte wrappers now shows the whole frame (title bar, File, tabbed ribbon, panes, status
+  bar) with no second call, inside the element's own box. It replaces the plain grey toolbar that mode had;
+  `toolbar="plain"` (also a wrapper prop) keeps that one. An element with no `mode`, `embedded` and `view` are as before,
+  and so are hosts that call `mountOffice` themselves.
+- **Excel and PowerPoint editing** (#1481): letters run entries in ribbon and right-click menus and Esc returns to the
+  document. Excel: moving border on copied cells and Enter to paste them, whole-screen Page Up/Down, a cell editor that
+  keeps the cell's look and zoom, Undo and Redo that go to the cells they change, formulas Excel would refuse sent back
+  with the reason, titles that spill past frozen columns. PowerPoint: Tab in new bullets, Ctrl+Enter to the next
+  placeholder, Up/Down between table cells, the caret in inserted rows and columns, typing format kept across line
+  breaks, typing right after New Slide, and new shapes in Office's shape style.
+- **Charts from PowerPoint and Excel files**: bubble charts are drawn; a legend keeps its own space and lists every
+  entry; category labels wrap, turn or thin out instead of being cut; data labels move off each other; titles and
+  labels take the text size the file sets, and a chart with one named series gets its automatic title.
+- **PowerPoint text fits its box**: "Shrink text on overflow" makes the text smaller, and larger again, while it is typed,
+  resized or formatted, in PowerPoint's own steps, and saves the scale (#1478). On a device with no Calibri and no web
+  fonts, Calibri text is drawn at Calibri's width, so lines and labels break where Office breaks them (#1480).
+- **Equations made in PowerPoint** in the last paragraph of a text box are drawn, at their own size and place (#1477).
+- `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
+  not entered; no `nitro-validation` event is sent for it.
+
 ## 0.6.0 — 2026-12-23
 
 Everything merged since `v0.5.0` (54 commits). No breaking API changes. Packages versioned 0.6.0

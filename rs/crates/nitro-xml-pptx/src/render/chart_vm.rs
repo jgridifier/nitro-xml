@@ -14,10 +14,15 @@ use std::fmt::Write as _;
 
 use nitro_xml_opc::chart::{ChartAxis, ChartGroupKind, ChartSpace, ChartTextBody};
 use nitro_xml_opc::drawingml::{resolve_drawing_color, DrawingFill};
-use nitro_xml_render::chart::{group_shows_data_labels, THEME_SLOTS};
+use nitro_xml_render::chart::label_fit::{
+    category_plan, text_turn, wrap_words, CategoryAsk, CategoryPlan, CATEGORY_SHARE, LINE,
+};
+use nitro_xml_render::chart::{chart_date_text, group_shows_data_labels, THEME_SLOTS};
 
 use super::font_substitution::substitute_font_family_stack;
 
+#[path = "chart_vm_fit.rs"]
+mod fit;
 #[path = "chart_vm_labels.rs"]
 mod labels;
 #[path = "chart_vm_line.rs"]
@@ -204,6 +209,23 @@ fn cache_texts(src: Option<&nitro_xml_opc::chart::ChartDataSource>) -> Vec<Strin
     out
 }
 
+/// The date code of categories that are day numbers: the axis' own, else the one their cache carries.
+fn date_code(
+    source: Option<&nitro_xml_opc::chart::ChartDataSource>,
+    axis: &ChartAxis,
+) -> Option<String> {
+    let cache = source?
+        .cache
+        .as_ref()
+        .filter(|c| c.cache_type == "number")?;
+    axis.number_format
+        .as_ref()
+        .filter(|f| f.source_linked != Some(true) && f.format_code != "General")
+        .map(|f| f.format_code.clone())
+        .or_else(|| cache.format_code.clone())
+        .filter(|code| chart_date_text(1.0, code).is_some())
+}
+
 /// Plain-title subset: no authored run/title formatting, layout or overlay.
 fn title_supported(space: &ChartSpace) -> bool {
     let Some(t) = &space.title else { return true };
@@ -258,11 +280,11 @@ fn radar_body(
     categories: &[String],
     l: &Layout,
     palette: &[String],
+    text: (&TextStyle, f64),
 ) {
     let cx = l.left + l.pw() / 2.0;
     let ph = (l.bottom - l.top).max(1.0);
     let cy = l.top + ph / 2.0;
-    let radius = (l.pw().min(ph) / 2.0 - 4.0).max(1.0);
     let cat_count = categories.len().max(1);
     let max_val = series
         .iter()
@@ -271,21 +293,41 @@ fn radar_body(
     let angle = |i: usize| {
         std::f64::consts::PI * 2.0 * i as f64 / cat_count as f64 - std::f64::consts::PI / 2.0
     };
-    let none: Option<String> = None;
+    let (style, size) = text;
+    let name = |i: usize| categories.get(i).map(String::as_str).unwrap_or("");
+    // Where a label's middle stands beyond the rim: its near edge clears the web.
+    let out = |i: usize| {
+        let half = estimate_text_width(name(i), size) / 2.0;
+        10f64.max(4.0 + half * angle(i).cos().abs() + size * 0.4 * angle(i).sin().abs())
+    };
+    // The web shrinks until every label is inside the plot area.
+    let radius = (0..cat_count)
+        .flat_map(|i| {
+            let (cos, sin) = (angle(i).cos().abs(), angle(i).sin().abs());
+            let half = estimate_text_width(name(i), size) / 2.0;
+            [
+                (cos > 0.01).then(|| (l.pw() / 2.0 + 6.0 - half) / cos - out(i)),
+                (sin > 0.01).then(|| (ph / 2.0 + 6.0 - size * 0.45) / sin - out(i)),
+            ]
+        })
+        .flatten()
+        .fold(l.pw().min(ph) / 2.0 - 4.0, f64::min)
+        .max(1.0);
+    let family = family_css(&style.family);
     // Perimeter labels come before the primitives in the DOM projector.
     for i in 0..cat_count {
         let a = angle(i);
         push_text(
             o,
             &Text {
-                x: cx + (radius + 10.0) * a.cos(),
-                y: cy + (radius + 10.0) * a.sin(),
-                text: categories.get(i).map(String::as_str).unwrap_or(""),
+                x: cx + (radius + out(i)) * a.cos(),
+                y: cy + (radius + out(i)) * a.sin(),
+                text: name(i),
                 anchor: "middle",
-                size: DEFAULT_TEXT_PX,
-                fill: "#64748b",
-                bold: None,
-                family: &none,
+                size,
+                fill: style.color.as_deref().unwrap_or(AXIS_LABEL_COLOR),
+                bold: style.bold,
+                family: &family,
                 baseline: Some("central"),
             },
         );
@@ -407,6 +449,21 @@ fn interval_ticks(range: &Range, unit: Option<f64>) -> Vec<f64> {
     let last = ((range.max + tol) / u).floor() as i64;
     let count = (last - first + 1).clamp(0, 2000);
     (0..count).map(|i| (first + i) as f64 * u).collect()
+}
+
+/// `generateAxisTicks`: an authored `c:majorUnit` first, then the automatic unit, then five even steps.
+fn axis_ticks(range: &Range, axis: &ChartAxis) -> Vec<f64> {
+    let explicit = interval_ticks(range, axis.major_unit);
+    if !explicit.is_empty() {
+        return explicit;
+    }
+    let automatic = interval_ticks(range, range.unit);
+    if !automatic.is_empty() {
+        return automatic;
+    }
+    (0..=5)
+        .map(|i| range.min + range.span / 5.0 * i as f64)
+        .collect()
 }
 
 /// `generateMinorAxisTicks`: the `c:minorUnit` ticks, less those on a major unit.
@@ -543,66 +600,6 @@ fn cat_tick(placement: Option<&str>, len: f64, top: bool) -> Option<(f64, f64)> 
         Some("cross") => Some((-len, len)),
         Some("in") => Some((0.0, if top { len } else { -len })),
         _ => Some((0.0, if top { -len } else { len })),
-    }
-}
-
-/// Legend text style after the chart-wide / legend `txPr` cascade.
-struct LegendStyle {
-    text: TextStyle,
-}
-
-/// `computeChartLegendLayout` + `appendChartLegendSvg`: swatch and label per `(color, label)` entry.
-fn push_legend(
-    o: &mut String,
-    style: &LegendStyle,
-    entries: &[(String, String, Option<String>)],
-    (lx, ly, vertical): (f64, f64, bool),
-) {
-    let leg = &style.text;
-    let have_style =
-        leg.size_pt.is_some() || leg.color.is_some() || leg.family.is_some() || leg.bold.is_some();
-    let size = if have_style {
-        leg.size_pt.map(|p| p * PX_PER_PT).unwrap_or(9.0)
-    } else {
-        9.0
-    };
-    let fill = leg.color.clone().unwrap_or_else(|| "#475569".into());
-    let fam = family_css(&leg.family);
-    let cnt = entries.len() as f64;
-    for (i, (color, label, swatch)) in entries.iter().enumerate() {
-        let (x, y) = if vertical {
-            (lx, ly + i as f64 * 14.0)
-        } else {
-            (lx - cnt * 80.0 / 2.0 + i as f64 * 80.0, ly)
-        };
-        let _ = write!(
-            o,
-            "<g class=\"pptxv-chart-legend-item\" transform=\"translate({x:.1},{y:.1})\">"
-        );
-        match swatch {
-            Some(markup) => o.push_str(markup),
-            None => {
-                let _ = write!(
-                    o,
-                    "<rect x=\"0\" y=\"-7\" width=\"10\" height=\"10\" rx=\"2\" fill=\"{color}\"></rect>"
-                );
-            }
-        }
-        push_text(
-            o,
-            &Text {
-                x: 13.0,
-                y: 3.0,
-                text: label,
-                anchor: "start",
-                size,
-                fill: &fill,
-                bold: leg.bold,
-                family: &fam,
-                baseline: None,
-            },
-        );
-        o.push_str("</g>");
     }
 }
 
@@ -809,6 +806,13 @@ pub fn render(
         let _ = cats;
         if categories.is_empty() {
             categories = cache_texts(s.categories.as_ref());
+            if let Some(code) = date_code(s.categories.as_ref(), cat_ax) {
+                for c in &mut categories {
+                    if let Some(day) = c.parse().ok().and_then(|v| chart_date_text(v, &code)) {
+                        *c = day;
+                    }
+                }
+            }
         }
         let name =
             s.tx.as_ref()
@@ -866,10 +870,49 @@ pub fn render(
     let (wf, hf) = (w.max(1) as f64, h.max(1) as f64);
     let offset = 4.0 + 8.0 * (cat_ax.label_offset.unwrap_or(100.0) / 100.0);
     let cat_top = cat_ax.position.as_deref() == Some("t");
-    let widest_label = categories
+    let title = title_text(space)
+        .filter(|_| space.title.is_some())
+        .map(|t| fit::Title::new(&t, wf, &chart_style, space_rpr.as_ref()));
+    let title_band = title.as_ref().map(|t| t.height);
+    let palette = style_palette(space.style, theme_accents(&theme.scheme));
+    let legend = space.legend.as_ref().map(|source| {
+        let own = def_rpr(source.tx_pr.as_ref(), &theme.scheme);
+        let entries = series
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let color = s
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| palette[i % palette.len()].clone());
+                let key = line_series.get(i).map(|ls| line::legend_swatch(ls, &color));
+                (color, s.name.clone(), key)
+            })
+            .collect();
+        let style = merge(&chart_style, &own.or(space_rpr.clone()).unwrap_or_default());
+        fit::Legend::new(source, style, entries, (wf, hf), title_band, false)
+    });
+    // A horizontal bar chart's names down the left: a long one breaks into lines before it takes the plot's place.
+    let name_width = |t: &str| estimate_text_width(t, cat_px);
+    let names: Vec<Vec<String>> = if horizontal {
+        categories
+            .iter()
+            .map(|c| wrap_words(c, wf * 0.35, &mut |t| name_width(t)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let widest_label = names
         .iter()
-        .map(|c| estimate_text_width(c, DEFAULT_TEXT_PX))
+        .flatten()
+        .map(|c| name_width(c))
         .fold(0.0, f64::max);
+    // The band under a horizontal bar chart holds the value axis' text, elsewhere the categories'.
+    let under = if horizontal {
+        cat_px.max(val_px)
+    } else {
+        cat_px
+    };
     let mut l = Layout {
         w: wf,
         h: hf,
@@ -883,38 +926,71 @@ pub fn render(
         bottom: if is_radar {
             hf - 8.0
         } else {
-            hf - (24f64).max(offset + cat_px * 1.2)
+            hf - (24f64).max(offset + under * LINE)
         },
     };
     if cat_top {
         l.bottom = hf - 8.0;
-        l.top += (24f64).max(offset + cat_px * 1.2);
+        l.top += (24f64).max(offset + cat_px * LINE);
     }
-    // Title band (chartTitleBand at the 12px default title size).
-    const TITLE_PX: f64 = 12.0;
-    let title_baseline = 10.8 * PX_PER_PT + TITLE_PX * 0.95;
-    let title = title_text(space);
-    if space.title.is_some() {
-        l.top += title_baseline + TITLE_PX * 0.25 + 3.6 * PX_PER_PT;
+    l.top += title_band.unwrap_or(0.0);
+    if title_band.is_none() && !is_radar && !horizontal && !cat_top {
+        // The top tick label stands half above the plot.
+        l.top = l.top.max(val_px * 0.45);
     }
-    let legend = space.legend.as_ref();
-    let legend_pos = legend
-        .and_then(|x| x.position.clone())
-        .unwrap_or_else(|| "b".into());
-    let side = match legend_pos.as_str() {
-        "tr" | "r" => 'r',
-        "t" => 't',
-        "l" => 'l',
-        _ => 'b',
-    };
-    if legend.is_some() && legend_pos != "tr" {
-        match side {
-            'b' => l.bottom -= 20.0,
-            't' => l.top += 20.0,
-            'r' => l.right -= 80.0,
-            _ => l.left += 80.0,
+    let mut free_right = wf;
+    if let Some(legend) = &legend {
+        if legend.side == 'r' {
+            free_right -= legend.reserve;
+        }
+        match legend.side {
+            'b' => l.bottom -= legend.reserve,
+            't' => l.top += legend.reserve,
+            'r' => l.right -= legend.reserve,
+            _ => l.left += legend.reserve,
         }
     }
+    // Category labels that don't fit side by side break into lines, turn or thin out; the plot gives them the height.
+    let cat_deleted = cat_ax.deleted == Some(true);
+    let slots = if is_line {
+        (categories.len().max(2) - 1) as f64
+    } else {
+        categories.len().max(1) as f64
+    };
+    let plan_categories = |l: &Layout| -> CategoryPlan {
+        category_plan(
+            &categories,
+            l.pw() / slots,
+            hf * CATEGORY_SHARE,
+            cat_px,
+            CategoryAsk {
+                skip: None,
+                angle: text_turn(cat_ax.tx_pr.as_ref()),
+                // A line chart's first and last points stand on the plot's edges.
+                ends: if is_line { f64::INFINITY } else { 8.0 },
+            },
+            &mut |t| estimate_text_width(t, cat_px),
+        )
+    };
+    let upright = !is_radar && !horizontal && !cat_deleted;
+    let flat_band = (24f64).max(offset + cat_px * LINE);
+    // Give the labels their height in place of `before`, which the plot already leaves them.
+    let cat_band = |l: &mut Layout, plan: &CategoryPlan, before: f64| -> f64 {
+        let band = (24f64).max(offset + plan.height);
+        if cat_top {
+            l.top += band - before;
+        } else {
+            l.bottom -= band - before;
+        }
+        band
+    };
+    let mut cat_plan = plan_categories(&l);
+    let mut band = flat_band;
+    if upright {
+        band = cat_band(&mut l, &cat_plan, band);
+    }
+    // The file sets the plot area itself, without its axis labels.
+    let mut inner = false;
     let auto_ph = (l.bottom - l.top).max(1.0);
     let ph = if horizontal { l.pw() } else { auto_ph };
     // `c:plotArea/c:layout/c:manualLayout`: an `outer` target keeps the axis bands inside it.
@@ -934,9 +1010,12 @@ pub fn render(
             l.top = r.y;
             l.right = r.x + r.width;
             l.bottom = r.y + r.height;
-            if pl.manual.layout_target.as_deref() != Some("inner") {
+            band = flat_band;
+            if pl.manual.layout_target.as_deref() == Some("inner") {
+                inner = true;
+            } else {
                 l.left += (if horizontal { widest_label + 4.0 } else { 0.0 }).max(40.0);
-                l.bottom -= (24f64).max(offset + cat_px * 1.2) - 8.0;
+                l.bottom -= (24f64).max(offset + under * LINE) - 8.0;
             }
         }
     }
@@ -995,6 +1074,62 @@ pub fn render(
         with_axis_bounds(range, val_ax)
     };
 
+    let val_ticks = axis_ticks(&range, val_ax);
+    if upright {
+        if !inner {
+            // The value axis' band is as wide as its widest label, 40 px at least.
+            let widest = val_ticks
+                .iter()
+                .map(|v| estimate_text_width(&fmt_val_tick(*v, val_ax), val_px))
+                .fold(0.0, f64::max);
+            l.left += (widest + 6.0 - 40.0).max(0.0);
+        }
+        cat_plan = plan_categories(&l);
+        if is_line && cat_plan.angle == 0.0 {
+            // A line chart's last label stands half outside the plot.
+            let last = cat_plan
+                .lines
+                .last()
+                .filter(|_| (cat_plan.lines.len() - 1) % cat_plan.step == 0)
+                .into_iter()
+                .flatten()
+                .map(|t| estimate_text_width(t, cat_px))
+                .fold(0.0, f64::max);
+            l.right = l.right.min(free_right - last / 2.0 - 1.0).max(l.left + 1.0);
+        }
+        if cat_plan.angle < 0.0 && !inner {
+            // Turned labels reach left of the first category, or right of the last from an axis at the top.
+            let turn = cat_plan.angle.to_radians().cos();
+            let pitch = l.pw() / slots;
+            let first = if is_line { 0.0 } else { 0.5 };
+            let count = categories.len();
+            let reach = (0..count)
+                .step_by(cat_plan.step)
+                .map(|i| {
+                    let beyond = if cat_top { count - 1 - i } else { i };
+                    let w = estimate_text_width(&cat_plan.lines[i][0], cat_px);
+                    w * turn - (beyond as f64 + first) * pitch
+                })
+                .fold(0.0, f64::max);
+            let most = wf * 0.2;
+            if cat_top {
+                l.right -= (reach + cat_px * 0.5 - (free_right - l.right)).clamp(0.0, most);
+            } else {
+                l.left += (reach + 2.0 - l.left).clamp(0.0, most);
+            }
+            cat_plan = plan_categories(&l);
+        }
+        cat_band(&mut l, &cat_plan, band);
+    }
+
+    if horizontal {
+        // So does the last tick label under horizontal bars.
+        let last = val_ticks
+            .last()
+            .map_or(0.0, |v| estimate_text_width(&fmt_axis(*v), val_px));
+        l.right = l.right.min(free_right - last / 2.0 - 1.0).max(l.left + 1.0);
+    }
+
     let label_series: Vec<(&str, &[f64])> = series
         .iter()
         .map(|s| (s.name.as_str(), s.values.as_slice()))
@@ -1009,7 +1144,6 @@ pub fn render(
     );
     let mut placed: Vec<labels::Placed> = Vec::new();
 
-    let palette = style_palette(space.style, theme_accents(&theme.scheme));
     let mut o = String::new();
     let mut defs = String::new();
     let _ = write!(
@@ -1020,44 +1154,22 @@ pub fn render(
     let defs_at = o.len();
 
     if let Some(t) = &title {
-        let fam = family_css(&chart_style.family);
-        let _ = write!(
-            o,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"{}\" font-weight=\"600\"",
-            n(l.w / 2.0),
-            n(title_baseline),
-            n(TITLE_PX)
-        );
-        if let Some(f) = &fam {
-            let _ = write!(o, " font-family=\"{}\"", esc(f));
-        }
-        let _ = write!(
-            o,
-            " fill=\"#1e293b\" data-chart-part=\"title\">{}</text>",
-            esc(t)
-        );
+        t.draw(&mut o, l.w);
     }
 
     if is_radar {
-        radar_body(&mut o, g, &series, &categories, &l, &palette);
+        radar_body(
+            &mut o,
+            g,
+            &series,
+            &categories,
+            &l,
+            &palette,
+            (&cat_style, cat_px),
+        );
     } else if !horizontal {
         // Value axis (buildPrimaryAxis / buildGridlinesAndLabels)
         let show_grid = val_ax.major_gridlines;
-        // generateAxisTicks: an authored `c:majorUnit` first, then the automatic unit, then
-        // five even steps.
-        let explicit = interval_ticks(&range, val_ax.major_unit);
-        let ticks: Vec<f64> = if !explicit.is_empty() {
-            explicit
-        } else {
-            let automatic = interval_ticks(&range, range.unit);
-            if !automatic.is_empty() {
-                automatic
-            } else {
-                (0..=5)
-                    .map(|i| range.min + range.span / 5.0 * i as f64)
-                    .collect()
-            }
-        };
         // `buildPrimaryAxis`: minor gridlines come before the major ticks, from `c:minorUnit`.
         if val_ax.minor_gridlines {
             for v in minor_ticks(&range, val_ax) {
@@ -1076,7 +1188,7 @@ pub fn render(
             .clone()
             .unwrap_or_else(|| AXIS_LABEL_COLOR.into());
         let major_tick = val_ax.major_tick_mark.as_deref();
-        for v in &ticks {
+        for v in &val_ticks {
             let y = value_y(*v, &range, l.top, l.bottom);
             if show_grid {
                 push_line(&mut o, l.left, y, l.right, y, GRIDLINE_COLOR);
@@ -1127,34 +1239,66 @@ pub fn render(
             .clone()
             .unwrap_or_else(|| AXIS_LABEL_COLOR.into());
         // `buildCategoryAxisPlan`: a deleted category axis draws no labels (nor tick marks).
-        let cat_deleted = cat_ax.deleted == Some(true);
-        for (i, c) in categories.iter().enumerate() {
+        for (i, c) in categories.iter().enumerate().step_by(cat_plan.step) {
             if c.is_empty() || cat_deleted {
                 continue;
             }
+            let lines = &cat_plan.lines[i];
             let x = if is_line {
                 l.left + l.pw() * i as f64 / (cat_count.max(2) - 1) as f64
             } else {
                 l.left + group_w * (i as f64 + 0.5)
             };
-            push_text(
-                &mut o,
-                &Text {
-                    x,
-                    y: if cat_top {
-                        axis_y - offset - 0.2 * cat_px
-                    } else {
-                        axis_y + offset + 0.8 * cat_px
+            let label = |o: &mut String, at: (f64, f64), text: &str, anchor: &str| {
+                push_text(
+                    o,
+                    &Text {
+                        x: at.0,
+                        y: at.1,
+                        text,
+                        anchor,
+                        size: cat_px,
+                        fill: &cat_fill,
+                        bold: cat_style.bold,
+                        family: &cat_fam,
+                        baseline: None,
                     },
-                    text: c,
-                    anchor: "middle",
-                    size: cat_px,
-                    fill: &cat_fill,
-                    bold: cat_style.bold,
-                    family: &cat_fam,
-                    baseline: None,
-                },
+                );
+            };
+            if cat_plan.angle == 0.0 {
+                let rows = lines.len() as f64 - 1.0;
+                for (k, line) in lines.iter().enumerate() {
+                    let y = if cat_top {
+                        axis_y - offset - 0.2 * cat_px - (rows - k as f64) * cat_px * LINE
+                    } else {
+                        axis_y + offset + 0.8 * cat_px + k as f64 * cat_px * LINE
+                    };
+                    label(&mut o, (x, y), line, "middle");
+                }
+                continue;
+            }
+            // Turned text starts or ends at its tick, its middle on it.
+            let sin = cat_plan.angle.to_radians().sin();
+            let y = if cat_top {
+                axis_y - offset + cat_px * 0.2
+            } else {
+                axis_y + offset + cat_px * (0.35 + 0.35 * (1.0 - sin.abs()))
+            };
+            let _ = write!(
+                o,
+                "<g transform=\"translate({:.2} {:.2}) rotate({})\">",
+                x - cat_px * 0.35 * sin,
+                y,
+                n(cat_plan.angle)
             );
+            let ends = (cat_plan.angle < 0.0) != cat_top;
+            label(
+                &mut o,
+                (0.0, 0.0),
+                &lines[0],
+                if ends { "end" } else { "start" },
+            );
+            o.push_str("</g>");
         }
 
         // Lines (buildLines): each series at its own (or running-sum) heights.
@@ -1358,25 +1502,33 @@ pub fn render(
                 .map(|i| range.min + range.span / 5.0 * i as f64)
                 .collect(),
         };
-        let none: Option<String> = None;
+        let val_fam = family_css(&val_style.family);
+        let val_fill = val_style.color.as_deref().unwrap_or(AXIS_LABEL_COLOR);
         if val_ax.major_gridlines {
             for v in &ticks {
                 let x = x_of(*v);
                 push_line(&mut o, x, l.top, x, l.bottom, GRIDLINE_COLOR);
             }
         }
-        for v in &ticks {
+        // Every tick label that has room beside its neighbours.
+        let widest = ticks
+            .iter()
+            .map(|v| estimate_text_width(&fmt_axis(*v), val_px))
+            .fold(0.0, f64::max);
+        let pitch = l.pw() / (ticks.len().max(2) - 1) as f64;
+        let every = (((widest + val_px * 0.3) / pitch).ceil() as usize).max(1);
+        for v in ticks.iter().step_by(every) {
             push_text(
                 &mut o,
                 &Text {
                     x: x_of(*v),
-                    y: l.bottom + 12.0,
+                    y: l.bottom + 12.0 + (val_px - DEFAULT_TEXT_PX).max(0.0) * 0.85,
                     text: &fmt_axis(*v),
                     anchor: "middle",
-                    size: DEFAULT_TEXT_PX,
-                    fill: AXIS_LABEL_COLOR,
-                    bold: None,
-                    family: &none,
+                    size: val_px,
+                    fill: val_fill,
+                    bold: val_style.bold,
+                    family: &val_fam,
                     baseline: None,
                 },
             );
@@ -1393,21 +1545,35 @@ pub fn render(
         // reference draws top-down; that difference is listed in parity/visual/intended-diffs.json.
         let row_top = |ci: usize| l.top + band * (cat_count - 1 - ci.min(cat_count - 1)) as f64;
         let series_slots = series.len().max(1);
-        for (i, c) in categories.iter().enumerate() {
-            push_text(
-                &mut o,
-                &Text {
-                    x: l.left - 4.0,
-                    y: row_top(i) + band * 0.5,
-                    text: c,
-                    anchor: "end",
-                    size: DEFAULT_TEXT_PX,
-                    fill: AXIS_LABEL_COLOR,
-                    bold: None,
-                    family: &none,
-                    baseline: Some("central"),
-                },
-            );
+        let cat_fam = family_css(&cat_style.family);
+        // Names thin out where a row is shorter than its text.
+        let every = ((cat_px / band).ceil() as usize).max(1);
+        let most = ((band * every as f64 / (cat_px * LINE)).floor() as usize).max(1);
+        for (i, lines) in names.iter().enumerate().step_by(every) {
+            let shown = lines.len().min(most);
+            for (k, line) in lines[..shown].iter().enumerate() {
+                let line = if k + 1 == most && lines.len() > most {
+                    format!("{line}…")
+                } else {
+                    line.clone()
+                };
+                push_text(
+                    &mut o,
+                    &Text {
+                        x: l.left - 4.0,
+                        y: row_top(i)
+                            + band * 0.5
+                            + (k as f64 - (shown as f64 - 1.0) / 2.0) * cat_px * LINE,
+                        text: &line,
+                        anchor: "end",
+                        size: cat_px,
+                        fill: cat_style.color.as_deref().unwrap_or(AXIS_LABEL_COLOR),
+                        bold: cat_style.bold,
+                        family: &cat_fam,
+                        baseline: Some("central"),
+                    },
+                );
+            }
         }
         let gap = g.gap_width.unwrap_or(150.0) as i32;
         let overlap = g.overlap.unwrap_or(0.0) as i32;
@@ -1518,36 +1684,16 @@ pub fn render(
         ));
     }
     // Data labels paint over the marks and the user-shape overlay, under the legend.
+    let above = title_band.unwrap_or(0.0);
+    let below = legend
+        .as_ref()
+        .filter(|legend| legend.side == 'b')
+        .map_or(0.0, |legend| legend.reserve);
+    labels::spread(&mut placed, (0.0, above, l.w, l.h - above - below));
     labels::write_labels(&mut o, &placed);
     // Legend (buildLegend + computeChartLegendLayout)
-    if legend.is_some() {
-        let (lx, ly, vertical) = match side {
-            'r' => (l.w - 75.0, l.top, true),
-            'l' => (4.0, l.top, true),
-            't' => (l.w / 2.0, 28.0, false),
-            _ => (l.w / 2.0, l.h - 8.0, false),
-        };
-        let entries: Vec<(String, String, Option<String>)> = series
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
-                let color = s
-                    .color
-                    .clone()
-                    .unwrap_or_else(|| palette[i % palette.len()].clone());
-                let swatch = line_series.get(i).map(|ls| line::legend_swatch(ls, &color));
-                (color, s.name.clone(), swatch)
-            })
-            .collect();
-        let leg_rpr = legend.and_then(|x| def_rpr(x.tx_pr.as_ref(), &theme.scheme));
-        push_legend(
-            &mut o,
-            &LegendStyle {
-                text: merge(&chart_style, &leg_rpr.or(space_rpr).unwrap_or_default()),
-            },
-            &entries,
-            (lx, ly, vertical),
-        );
+    if let Some(legend) = &legend {
+        legend.draw(&mut o);
     }
     if !defs.is_empty() {
         o.insert_str(defs_at, &format!("<defs>{defs}</defs>"));

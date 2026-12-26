@@ -17,6 +17,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + 
  */
 export async function setMode(host, mode) {
   if (typeof mode === "boolean") mode = mode ? "embedded" : "full";
+  // Another mode puts its own bar on the element: the Office frame of `mode="full"` comes down first.
+  if (mode !== "full" && host._officeFrame) host._officeFrame.destroy();
   let cur = host._emb;
   if (cur && cur.k !== mode) cur.destroy();
   if (mode === "view") return import("../view/index.js").then((m) => m.setView(host)).catch((e) => host._emitError(e));
@@ -31,9 +33,10 @@ export async function setMode(host, mode) {
   if (host._ribbonCfg || host._ext) host._emb.syncRibbon(host);
 }
 
-/** Called by ribbon setter to sync hide/add on the live embedded toolbar. */
+/** Called by ribbon setter to sync hide/add on the live embedded toolbar, or on the Office frame of `mode="full"`. */
 export function syncEmbeddedRibbon(host) {
   if (host._emb) host._emb.syncRibbon(host);
+  if (host._officeFrame) host._officeFrame.syncCommands();
 }
 
 /** Back-compat alias for syncEmbeddedRibbon. */

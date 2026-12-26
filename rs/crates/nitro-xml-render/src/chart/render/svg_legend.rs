@@ -3,10 +3,14 @@
 
 use super::chart_plot_layout::{chart_title_reserve_px, CHART_PX_PER_PT};
 use super::chart_view::ChartViewModel;
+use super::label_fit::{legend_plan, LegendText, LINE};
+use super::manual_layout_resolve::{
+    has_manual_layout_fields, resolve_manual_layout_rect, ChartLayoutRect,
+};
 use super::summary::ChartSummaryType;
 use super::svg_appearance::{chart_area_rect, chart_text_attributes};
 use super::svg_text_metrics::{chart_text_width, fit_chart_text, ChartSvgMeasureOptions};
-use super::svg_util::{rect, text, Rect, TextAttrs};
+use super::svg_util::{rect, text, text_width, Rect, TextAttrs};
 
 /// P9 `computeChartLegendLayout` defaults (`chart-legend-layout.ts`).
 const P9_LEGEND_FONT_SIZE: f64 = 9.0;
@@ -37,6 +41,35 @@ pub fn chart_legend_svg(
     frame_h: f64,
     measure: &mut ChartSvgMeasureOptions<'_>,
 ) -> LegendResult {
+    if !is_p9_bar3d_legend(model) && needs_live_legend(model, area.w) {
+        return match live_legend_svg(model, area, (frame_w, frame_h), measure) {
+            Some(legend) => {
+                let mut plot = area;
+                if !model.legend_overlay {
+                    match model.legend_position.as_str() {
+                        "t" => plot.y += legend.reserve,
+                        "l" => plot.x += legend.reserve,
+                        _ => {}
+                    }
+                    if matches!(model.legend_position.as_str(), "t" | "b") {
+                        plot.h -= legend.reserve;
+                    } else {
+                        plot.w -= legend.reserve;
+                    }
+                }
+                LegendResult {
+                    plot,
+                    markup: legend.markup,
+                    foreground: model.legend_overlay,
+                }
+            }
+            None => LegendResult {
+                plot: area,
+                markup: String::new(),
+                foreground: false,
+            },
+        };
+    }
     let mut automatic: Vec<String> = Vec::new();
     let mut bounds_box: Option<Rect> = None;
     let reserved = if is_p9_bar3d_legend(model) {
@@ -93,6 +126,159 @@ fn legend_entries(model: &ChartViewModel) -> Vec<(String, String)> {
         .iter()
         .map(|s| (s.name.clone(), s.color.clone()))
         .collect()
+}
+
+/// Text bigger than this overprints the ported legend's fixed key and line positions.
+const PORTED_LEGEND_TEXT_MAX: f64 = 16.0;
+
+pub struct LiveLegend {
+    pub markup: String,
+    /// What the plot area gives up on the legend's side.
+    pub reserve: f64,
+}
+
+/// Whether the legend as ported would cut, overprint or drop an entry in a chart (or an area of it) `width` wide, or
+/// ignore what the file says of it. Always false off a live host.
+pub fn needs_live_legend(model: &ChartViewModel, width: f64) -> bool {
+    let host = &model.live_host;
+    if !host.on || !model.show_legend {
+        return false;
+    }
+    if !host.legend_deleted.is_empty()
+        || has_manual_layout_fields(host.legend_layout.as_ref())
+        || model.legend_position == "tr"
+    {
+        return true;
+    }
+    let entries = legend_entries(model);
+    let flat = matches!(model.legend_position.as_str(), "t" | "b");
+    let widths =
+        |size: f64| -> Vec<f64> { entries.iter().map(|(l, _)| text_width(l, size)).collect() };
+    let size = chart_text_attributes(model, "legend", 10.0)
+        .size
+        .unwrap_or(10.0);
+    if model.is3_d
+        && model.bar3d_extrusion
+        && matches!(
+            model.type_,
+            ChartSummaryType::Bar | ChartSummaryType::Column
+        )
+        && !model.horizontal
+    {
+        let room = P9_LEGEND_ITEM_WIDTH - 16.0;
+        return host.legend_sized
+            || widths(P9_LEGEND_FONT_SIZE).iter().any(|w| *w > room)
+            || (flat && entries.len() as f64 * P9_LEGEND_ITEM_WIDTH > width);
+    }
+    if size > PORTED_LEGEND_TEXT_MAX {
+        return true;
+    }
+    let widths = widths(size);
+    if flat {
+        widths.iter().map(|w| w + 20.0).sum::<f64>() > width
+            || widths.iter().any(|w| w + 20.0 > width / 2.0)
+    } else {
+        widths.iter().any(|w| w + 22.0 > width * 0.35)
+    }
+}
+
+/// A legend laid out by [`legend_plan`]: every entry in full, on as many rows as they need, where the file puts it.
+pub fn live_legend_svg(
+    model: &ChartViewModel,
+    area: Rect,
+    (frame_w, frame_h): (f64, f64),
+    measure: &mut ChartSvgMeasureOptions<'_>,
+) -> Option<LiveLegend> {
+    let entries: Vec<(String, String)> = legend_entries(model)
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !model.live_host.legend_deleted.contains(i))
+        .map(|(_, e)| e)
+        .collect();
+    if !model.show_legend || entries.is_empty() {
+        return None;
+    }
+    let attrs = chart_text_attributes(model, "legend", 10.0);
+    let size = attrs.size.unwrap_or(10.0);
+    let swatch = (size * 0.6).clamp(8.0, 14.0);
+    let labels: Vec<String> = entries.iter().map(|(l, _)| l.clone()).collect();
+    let style = LegendText::new(size, swatch + size * 0.4);
+    let mut width = |t: &str| chart_text_width(t, &attrs, measure);
+    let mut plan = legend_plan(
+        &labels,
+        &model.legend_position,
+        (area.x, area.y, area.w, area.h),
+        style,
+        &mut width,
+    );
+    let (x, y, w, h) = plan.bounds;
+    let automatic = ChartLayoutRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    };
+    let layout = model.live_host.legend_layout.as_ref();
+    if let Some(set) = resolve_manual_layout_rect(layout, frame_w, frame_h, automatic) {
+        let sized = layout.is_some_and(|l| l.width.is_some() && l.height.is_some());
+        if sized {
+            // The file's own box: entries flow in it across or down, whichever its shape asks for.
+            let position = if set.width > set.height { "t" } else { "l" };
+            let reserve = plan.reserve;
+            plan = legend_plan(
+                &labels,
+                position,
+                (set.x, set.y, set.width, set.height),
+                LegendText {
+                    share: 1.0,
+                    ..style
+                },
+                &mut width,
+            );
+            plan.reserve = reserve;
+        } else {
+            for item in &mut plan.items {
+                item.x += set.x - x;
+                item.baseline += set.y - y;
+            }
+            plan.bounds.0 = set.x;
+            plan.bounds.1 = set.y;
+        }
+    }
+    let (x, y, w, h) = plan.bounds;
+    let mut out = vec![chart_area_rect(
+        model,
+        "legend",
+        Rect {
+            x: x - 4.0,
+            y,
+            w: w + 8.0,
+            h,
+        },
+    )];
+    for item in &plan.items {
+        let middle = item.baseline - size * 0.33;
+        out.push(rect(
+            item.x,
+            middle - swatch / 2.0,
+            swatch,
+            swatch,
+            &entries[item.index].1,
+            None,
+        ));
+        for (k, l) in item.lines.iter().enumerate() {
+            out.push(text(
+                item.x + style.key,
+                item.baseline + k as f64 * size * LINE,
+                l,
+                &attrs,
+            ));
+        }
+    }
+    Some(LiveLegend {
+        markup: format!("<g data-chart-part=\"legend\">{}</g>", out.join("")),
+        reserve: plan.reserve,
+    })
 }
 
 fn p9_legend_text_attrs() -> TextAttrs {

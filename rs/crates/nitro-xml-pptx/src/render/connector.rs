@@ -78,10 +78,18 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         shadow_id.as_deref(),
         el.box_shadow.as_deref().and_then(parse_css_box_shadow),
     ) {
-        // Upstream connector.ts `feDropShadow` (effectRef outerShdw).
+        // Upstream connector.ts `feDropShadow` (effectRef outerShdw). Its region is a percentage of the stroke's box, which
+        // is empty for a horizontal or vertical line (the browser then draws nothing), so it is given in pixels here: that
+        // same half a box on each side, and room for the stroke, its arrowheads and the shadow.
+        let room = stroke_width * 6.0 + shadow.dx.abs().max(shadow.dy.abs()) + shadow.blur * 1.5;
+        let (rx, ry) = (w_line / 2.0 + room, h_line / 2.0 + room);
         inner.push_str(&format!(
-            "<filter id=\"{sid}\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\">\
+            "<filter id=\"{sid}\" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\">\
 <feDropShadow dx=\"{}\" dy=\"{}\" stdDeviation=\"{}\" flood-color=\"{}\" flood-opacity=\"{}\"/></filter>",
+            -rx,
+            -ry,
+            w_line + 2.0 * rx,
+            h_line + 2.0 * ry,
             shadow.dx,
             shadow.dy,
             shadow.blur / 2.0,

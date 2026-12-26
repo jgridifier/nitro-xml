@@ -35,7 +35,6 @@ export const TAB_TIPS = {
 
 /** Office's tips for the Clipboard and Font groups, shared by every format that has the control (Word has no Format Painter). */
 const CLIP_FONT = {
-  "home.paste": "V",
   "home.cut": "X",
   "home.font-name": "FF",
   "home.font-size": "FS",
@@ -53,6 +52,8 @@ export const CONTROL_TIPS = {
   xlsx: {
     Home: {
       ...CLIP_FONT,
+      // V opens the Paste menu, as in Office (then P pastes, V pastes values).
+      "paste-options": "V",
       copy: "C",
       "home.format-painter": "FP",
       "borders-menu": "B",
@@ -184,6 +185,7 @@ export const CONTROL_TIPS = {
   pptx: {
     Home: {
       ...CLIP_FONT,
+      "paste-options": "V",
       "home.copy": "C",
       "home.format-painter": "FP",
       "home.font-color-options": "FC",
@@ -215,6 +217,8 @@ export const CONTROL_TIPS = {
   docx: {
     Home: {
       ...CLIP_FONT,
+      // Word's Paste is one button, not a split.
+      "home.paste": "V",
       "home.copy": "C",
       // Word's Font Color is one button, not a face and an arrow.
       "home.font-color": "FC",
@@ -234,6 +238,67 @@ export const CONTROL_TIPS = {
     Insert: { "insert.table": "T", "insert.picture": "P", "insert.page-break": "B" },
   },
 };
+
+/**
+ * Office's letters for the entries of the ribbon's menus, by format, then entry (the same ids as above). An entry has one
+ * letter wherever it is listed; one that is not here gets an automatic tip. PowerPoint's Align and Rotate entries stand in the
+ * Arrange menu itself, so they take both letters Office's submenus need: A L is Align Left there and here.
+ */
+export const MENU_TIPS = {
+  xlsx: {
+    // Paste
+    "home.paste": "P", "home.paste-values": "V", "home.paste-formulas": "F", "home.paste-formatting": "R", "home.paste-transpose": "T",
+    // Borders
+    "home.border-bottom": "O", "home.border-top": "P", "home.border-left": "L", "home.border-right": "R", "home.border-none": "N",
+    "home.border-all": "A", "home.border-outside": "S", "home.border-thick-outside": "T", "home.border-bottom-double": "B",
+    "home.border-thick-bottom": "H", "home.border-top-bottom": "D", "border-line-color": "I", "border-line-style": "Y",
+    // Orientation
+    "home.orientation=counterclockwise": "O", "home.orientation=clockwise": "L", "home.orientation=vertical": "V",
+    "home.orientation=up": "U", "home.orientation=down": "D", "home.alignment-settings": "M",
+    // Merge & Center
+    "home.merge-center": "C", "home.merge-across": "A", "home.merge-cells": "M", "home.unmerge": "U",
+    // Conditional Formatting and its submenus
+    "cf-highlight": "H", "cf-topbottom": "T", "cf-databars": "D", "cf-colorscales": "S", "cf-iconsets": "I", "cf-new-rule": "N",
+    "cf-clear": "C", "home.cf-manage": "R",
+    "cf-gt": "G", "cf-lt": "L", "cf-between": "B", "cf-eq": "E", "cf-text": "T", "home.cf-duplicate": "D",
+    "home.cf-top10-items": "T", "home.cf-top10-percent": "P", "home.cf-bottom10-items": "B", "home.cf-bottom10-percent": "O",
+    "home.cf-above-average": "A", "home.cf-below-average": "V",
+    "cf-more-highlight": "M", "cf-more-topbottom": "M", "cf-more-databars": "M", "cf-more-colorscales": "M", "cf-more-iconsets": "M",
+    "home.cf-clear-selection": "S", "home.cf-clear-sheet": "E",
+    // Insert, Delete
+    "cells.insert": "I", "cells.insert-rows": "R", "cells.insert-columns": "C", "sheet.insert": "S",
+    "cells.delete": "D", "cells.delete-rows": "R", "cells.delete-columns": "C", "sheet.delete": "S",
+    // Format, then Hide & Unhide
+    "format.row-height": "H", "format.autofit-rows": "A", "format.column-width": "W", "format.autofit-columns": "I",
+    "format.default-width": "D", "format.hide-unhide": "U", "sheet.rename": "R", "sheet.move-copy": "M", "sheet.tab-color": "T",
+    "review.protect-sheet": "P", "format.lock-cell": "L", "format.cells": "E",
+    "format.hide-rows": "R", "format.hide-columns": "C", "sheet.hide": "S",
+    "format.unhide-rows": "O", "format.unhide-columns": "L", "sheet.unhide": "H",
+    // AutoSum, Fill, Sort & Filter
+    "home.autosum": "S", "home.autosum-average": "A", "home.autosum-count": "C", "home.autosum-max": "M", "home.autosum-min": "I",
+    "home.fill-down": "D", "home.fill-right": "R", "home.fill-up": "U", "home.fill-left": "L", "home.fill-series": "S",
+    "data.sort-asc": "S", "data.sort-desc": "O", "data.sort-custom": "U", "data.filter": "F", "data.filter-clear": "C", "data.filter-reapply": "Y",
+    // Freeze Panes (its first entry is Unfreeze Panes while the sheet is frozen)
+    "view.freeze-panes": "F", "view.unfreeze-panes": "F", "view.freeze-top-row": "R", "view.freeze-first-column": "C",
+    // Font and Fill Color
+    "color-more": "M",
+  },
+  pptx: {
+    // Arrange
+    "home.bring-to-front": "R", "home.send-to-back": "K", "home.bring-forward": "F", "home.send-backward": "B",
+    "home.group": "G", "home.ungroup": "U",
+    "arrange.align-left": "AL", "arrange.align-center": "AC", "arrange.align-right": "AR", "arrange.align-top": "AT",
+    "arrange.align-middle": "AM", "arrange.align-bottom": "AB", "arrange.distribute-horizontal": "AH", "arrange.distribute-vertical": "AV",
+    "arrange.align-to-slide": "AA", "arrange.align-to-selection": "AO",
+    "arrange.rotate-right": "OR", "arrange.rotate-left": "OL", "arrange.flip-vertical": "OV", "arrange.flip-horizontal": "OH",
+    "selection-pane": "P",
+    // Font, Fill and Outline colours
+    "color-more": "M",
+  },
+  docx: {},
+};
+/** The File menu, in every format. */
+export const FILE_TIPS = { "file.new": "N", "file.open": "O", "file.save": "A", "file.print": "P", "file.pdf": "E", "file.close": "C" };
 
 /** The id a control carries in its test id (commands.js `testId`), which is how the tips and the DOM meet. */
 export const controlId = (x) => x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-");

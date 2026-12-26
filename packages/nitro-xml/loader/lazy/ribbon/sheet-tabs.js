@@ -2,13 +2,16 @@
 // Excel sheet-tab bar editing (#684): + button, double-click rename, drag reorder, right-click menu.
 // Thin shell: every change is one `sheet.do:<json>` chrome command, so the Rust core owns the rules
 // (name validation, formula refs, hide, colour), the undo step and the save. Loaded lazily with the ribbon.
+import { letterKey } from "../menu-letters.js";
+import { focused } from "../frame-scope.js";
 const SLOP = 5;
 const COLORS = ["#C00000", "#FF8C00", "#FFC000", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#7030A0", "#7F7F7F", "#000000"];
 
 /**
- * @param {{ root: HTMLElement, o: any, act: Function, settled: () => Promise<void>, chrome: () => HTMLElement | null, onChange: () => void }} k
+ * @param {{ root: HTMLElement, o: any, act: Function, settled: () => Promise<void>, chrome: () => HTMLElement | null, onChange: () => void, signal?: AbortSignal }} k
+ *   signal: ends the listeners on the document
  */
-export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
+export function attachSheetTabs({ root, o, act, settled, chrome, onChange, signal }) {
   const bar = root.querySelector(".shbar");
   const strip = root.querySelector(".sheets");
   if (!bar || !strip) return;
@@ -16,8 +19,8 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
   const tabs = () => [...strip.children];
   // A sheet that was just added or picked takes the keyboard, as in Excel, unless it is in a box of the page.
   const toGrid = () => {
-    const a = document.activeElement;
-    if (!a || a === document.body || root.contains(a)) (o.el._v || o.el).focus({ preventScroll: true });
+    const a = focused(root);
+    if (!a || a === document.body || a === o.el || root.contains(a)) (o.el._v || o.el).focus({ preventScroll: true });
   };
   const run = async (spec) => {
     await act("cmd", "sheet.do:" + JSON.stringify(spec));
@@ -37,11 +40,13 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     return run({ op: "addSheet", at: active() + 1 });
   };
   root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && insertAfterActive().then(toGrid, fail));
+  // An element that draws its own frame (`o.hosted`) shares the page with the host's content: only its own keys count.
+  const mine = (e) => root.isConnected && (!o.hosted || e.composedPath().includes(root));
   // On the document: the grid's keyboard focus may sit outside the ribbon frame (or nowhere).
   document.addEventListener(
     "keydown",
     (e) => {
-      if (!root.isConnected || !writable() || !e.shiftKey || e.key !== "F11" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!mine(e) || !writable() || !e.shiftKey || e.key !== "F11" || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.composedPath()[0];
       // Another page field keeps its own keys, and so does a cell being edited; the grid's own input proxy does not.
       if (t && t.matches && t.matches("input, textarea, select, [contenteditable]") && !root.contains(t) && t !== o.el._nxpTa) return;
@@ -49,14 +54,14 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
       e.preventDefault();
       run({ op: "addSheet", at: active() }).catch((err) => (fail(err), o.el._emitError(err)));
     },
-    true,
+    { capture: true, signal },
   );
 
   // Ctrl+PageUp / Ctrl+PageDown: previous / next sheet (the grid would otherwise scroll).
   document.addEventListener(
     "keydown",
     (e) => {
-      if (!root.isConnected || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== "PageUp" && e.key !== "PageDown")) return;
+      if (!mine(e) || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== "PageUp" && e.key !== "PageDown")) return;
       const l = tabs();
       const at = l.findIndex((t) => t.getAttribute("aria-current") === "true");
       const to = l[at + (e.key === "PageUp" ? -1 : 1)];
@@ -64,7 +69,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
       e.stopPropagation();
       to && act("sheet", to.dataset.g);
     },
-    true,
+    { capture: true, signal },
   );
 
   // Ctrl+S with the keyboard focus on a tab (Tab key or arrows): the tab bar is outside the sheet element, so its shortcuts never see the key.
@@ -124,10 +129,13 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
       e.stopPropagation();
       if (e.key === "Enter") {
         e.preventDefault();
-        commit();
+        // An unchanged name closes the box at once: the keyboard goes back to the sheet, as after a rename.
+        if (input.value === before) (close(), toGrid());
+        else commit();
       } else if (e.key === "Escape") {
         e.preventDefault();
         close();
+        toGrid();
       }
     });
     input.addEventListener("blur", () => !done && (err.hidden ? commit() : close()));
@@ -202,14 +210,28 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu.remove();
     menu = null;
   };
+  /** The keys of the tab bar's menus: arrows, letters, and Esc, which hands the keyboard to `back` (the sheet, by default). */
+  const menuKeys = (m, back = toGrid) =>
+    m.addEventListener("keydown", (e) => {
+      const bs = [...m.querySelectorAll("button:not(:disabled)")];
+      const i = bs.indexOf(e.target);
+      if (e.key === "ArrowDown") bs[(i + 1) % bs.length].focus();
+      else if (e.key === "ArrowUp") bs[(i - 1 + bs.length) % bs.length].focus();
+      else if (e.key === "Escape") (closeMenu(), back());
+      else if (!letterKey(e, bs, e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
   strip.addEventListener("contextmenu", (e) => {
     if (!writable() || o.el.getAttribute("contextmenu") === "browser") return;
     e.preventDefault();
     const tab = e.target.closest("[role=tab]");
-    openMenu(e.clientX, e.clientY, tab);
+    openMenu(e.clientX, e.clientY, tab, e.button !== 2); // Shift+F10 and the Menu key raise it with no right button
   });
-  function openMenu(x, y, tab) {
+  function openMenu(x, y, tab, byKey) {
     closeMenu();
+    // Reached with the keyboard on the tab: Esc goes back to the tab. From the sheet or with the mouse, to the sheet.
+    const onTab = byKey && !!tab && tab === focused(root);
     const index = tab ? Number(tab.dataset.g) : 0;
     const only = tabs().length < 2;
     const items = [
@@ -234,6 +256,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
       b.disabled = !!off;
       b.addEventListener("click", () => {
         closeMenu();
+        toGrid(); // a box or dialog the row opens takes the keyboard next
         Promise.resolve(fn()).catch(fail);
       });
       menu.append(b);
@@ -243,13 +266,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu.style.setProperty("bottom", rb.bottom - bar.getBoundingClientRect().top + "px");
     root.append(menu);
     menu.querySelector("button:not(:disabled)")?.focus();
-    menu.addEventListener("keydown", (e) => {
-      const bs = [...menu.querySelectorAll("button:not(:disabled)")];
-      const i = bs.indexOf(e.target);
-      if (e.key === "ArrowDown") (e.preventDefault(), bs[(i + 1) % bs.length].focus());
-      else if (e.key === "ArrowUp") (e.preventDefault(), bs[(i - 1 + bs.length) % bs.length].focus());
-      else if (e.key === "Escape") (e.preventDefault(), closeMenu(), tab?.focus());
-    });
+    menuKeys(menu, () => (onTab && tab.isConnected ? tab.focus() : toGrid()));
   }
   // Move or Copy: pick the sheet to go before (or the end); "Create a copy" duplicates instead of moving.
   function moveCopy(tab, index) {
@@ -274,7 +291,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     const no = document.createElement("button");
     no.type = "button";
     no.textContent = "Cancel";
-    const close = () => (dlg.remove(), tab?.focus());
+    const close = () => (dlg.remove(), toGrid());
     ok.addEventListener("click", () => {
       const before = Number(sel.value);
       close();
@@ -308,13 +325,13 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     const no = document.createElement("button");
     no.type = "button";
     no.textContent = "Cancel";
-    const close = () => (dlg.remove(), tab?.focus());
+    const close = () => (dlg.remove(), toGrid());
     ok.addEventListener("click", () => (close(), run({ op: "deleteSheet", index }).catch(fail)));
     no.addEventListener("click", close);
     dlg.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Escape") (e.preventDefault(), close());
-      else if (e.key === "Tab") (e.preventDefault(), (document.activeElement === ok ? no : ok).focus());
+      else if (e.key === "Tab") (e.preventDefault(), (focused(root) === ok ? no : ok).focus());
     });
     dlg.append(msg, ok, no);
     root.append(dlg);
@@ -328,6 +345,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu.setAttribute("aria-label", "Tab Color");
     const pick = (c) => {
       closeMenu();
+      toGrid();
       run({ op: "setTabColor", index, color: c }).catch(fail);
     };
     for (const c of COLORS) {
@@ -352,7 +370,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu.style.setProperty("bottom", rb.bottom - bar.getBoundingClientRect().top + "px");
     root.append(menu);
     menu.querySelector("button")?.focus();
-    menu.addEventListener("keydown", (e) => e.key === "Escape" && (e.preventDefault(), closeMenu(), tab?.focus()));
+    menuKeys(menu);
   }
   // Hidden sheets are not tabs: the chrome lists them as `[data-hid]` for this menu.
   const hiddenSheets = () => [...(chrome()?.querySelectorAll(".t [data-hid]") || [])].map((n) => ({ index: Number(n.dataset.hid), name: n.textContent }));
@@ -367,7 +385,7 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
       b.type = "button";
       b.setAttribute("role", "menuitem");
       b.textContent = s.name;
-      b.addEventListener("click", () => (closeMenu(), run({ op: "setSheetState", index: s.index, state: "visible" }).catch(fail)));
+      b.addEventListener("click", () => (closeMenu(), toGrid(), run({ op: "setSheetState", index: s.index, state: "visible" }).catch(fail)));
       menu.append(b);
     }
     const rb = root.getBoundingClientRect();
@@ -375,9 +393,9 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     menu.style.setProperty("bottom", rb.bottom - bar.getBoundingClientRect().top + "px");
     root.append(menu);
     menu.querySelector("button")?.focus();
-    menu.addEventListener("keydown", (e) => e.key === "Escape" && (e.preventDefault(), closeMenu()));
+    menuKeys(menu);
   }
-  document.addEventListener("pointerdown", (e) => menu && !e.composedPath().includes(menu) && closeMenu(), true);
+  document.addEventListener("pointerdown", (e) => menu && !e.composedPath().includes(menu) && closeMenu(), { capture: true, signal });
 
   // Home > Cells > Format > Organize Sheets: the same rename box, Move or Copy dialog, colour menu and Unhide list as the tab
   // bar's right-click menu, opened on the active sheet.

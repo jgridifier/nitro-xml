@@ -152,7 +152,7 @@ try {
 	await page.locator('[data-testid="color-more-cancel"]').click();
 	await page.waitForFunction(() => !document.querySelector('[data-testid="color-more-dialog"]'), null, { timeout: TIMEOUT, polling: 'raf' });
 
-	// Keyboard: ArrowDown on the arrow opens the grid, the arrows move across and down it, Escape closes it and returns.
+	// Keyboard: ArrowDown on the arrow opens the grid, the arrows move across and down it, Escape closes it and returns to the slide.
 	await page.locator(ARROW('home.shape-fill')).focus();
 	await page.keyboard.press('ArrowDown');
 	await expanded(page, ARROW('home.shape-fill'), true, 'keyboard open');
@@ -166,7 +166,8 @@ try {
 	check(/Background 1$/.test(first || '') && /Text 1$/.test(right || '') && /Text 1, Darker|Text 1, Lighter/.test(down || ''), `the grid is not theme columns by tint rows (${first} / ${right} / ${down})`);
 	await page.keyboard.press('Escape');
 	await expanded(page, ARROW('home.shape-fill'), false, 'Escape');
-	check(await page.evaluate((s) => document.activeElement === document.querySelector(s), ARROW('home.shape-fill')), 'Escape did not return focus to the arrow');
+	// Office gives the keyboard back to the slide, not to the ribbon button.
+	check(await page.evaluate(() => !!document.activeElement?.closest('nitro-pptx')), 'Escape did not give the keyboard back to the slide');
 	check(JSON.stringify(await geometry()) === JSON.stringify(before), 'a colour menu moved the ribbon or the canvas');
 	await context.close();
 } finally {

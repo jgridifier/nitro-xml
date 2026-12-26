@@ -4,6 +4,8 @@
 mod activex;
 mod chart;
 mod chart3d;
+#[cfg(test)]
+mod chart_fit_tests;
 mod chart_user_shapes;
 mod chart_vm;
 #[cfg(test)]

@@ -358,6 +358,12 @@ export function attachKeyTips({ root, refocus }) {
     if (m && (opening || mode === "menu")) showMenu(m);
     else if (mode === "menu" || (mode !== "off" && !e.composedPath().includes(root))) off();
   };
+  // The document hands the keyboard on inside itself (the grid to its text input), and then no `focusin` leaves it: what tells
+  // that a menu was left is the entry losing the focus to something that is no menu.
+  const onFocusOut = (e) => {
+    const to = e.relatedTarget;
+    if (mode === "menu" && to && menuAt(e) && !to.closest?.(MENU)) off();
+  };
   const onBlur = onPointer;
   const onScroll = () => mode === "menu" && render(); // the badges follow a long menu's rows
 
@@ -366,6 +372,7 @@ export function attachKeyTips({ root, refocus }) {
   window.addEventListener("pointerdown", onPointer, true);
   window.addEventListener("blur", onBlur);
   document.addEventListener("focusin", onFocusIn, true);
+  document.addEventListener("focusout", onFocusOut, true);
   root.addEventListener("scroll", onScroll, true);
   const rbnIn = root.querySelector(".rbn-in");
   const strip = root.querySelector("[role=tablist]");
@@ -383,6 +390,7 @@ export function attachKeyTips({ root, refocus }) {
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("focusin", onFocusIn, true);
+      document.removeEventListener("focusout", onFocusOut, true);
       root.removeEventListener("scroll", onScroll, true);
       layer.remove();
       style.remove();

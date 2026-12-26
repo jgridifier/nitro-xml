@@ -252,6 +252,11 @@ const CHECKS = [
 				const e = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit');
 				return e ? { text: e.textContent, font: getComputedStyle(e).fontSize } : null;
 			}, null, (e) => e && e.text === '7', { timeout: TIMEOUT, label: 'editor text' }));
+			// Catches: Ctrl+Left jumping to another cell, or doing nothing, instead of going back a word in the text.
+			await page.keyboard.type(' two three');
+			await page.keyboard.press('Control+ArrowLeft');
+			await page.keyboard.type('x');
+			await step('Ctrl+Left goes back a word', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit')?.textContent ?? null, null, (t) => t === '7 two xthree', { timeout: TIMEOUT, label: 'editor text' }));
 			await page.keyboard.press('Escape');
 			return now.font === font ? null : `the editor's font is ${now.font}, the cell's ${font}`;
 		},

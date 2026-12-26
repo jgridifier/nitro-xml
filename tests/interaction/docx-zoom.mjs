@@ -83,11 +83,15 @@ async function probe(page) {
 		let hit = null;
 		if (caret) {
 			let best = Infinity;
+			// Counted along the paragraph: the end of one span and the start of the next are the same place.
+			const before = new Map();
 			for (const s of sr.querySelectorAll('.dve-print-line > span')) {
 				const node = s.firstChild;
 				if (!node || node.nodeType !== 3 || !node.data) continue;
 				const bid = s.closest('[data-bid]') && s.closest('[data-bid]').dataset.bid;
 				const cps = Array.from(node.data);
+				const from = before.get(bid) || 0;
+				before.set(bid, from + cps.length);
 				let u = 0;
 				for (let i = 0; i <= cps.length; i++) {
 					const r = document.createRange();
@@ -115,7 +119,7 @@ async function probe(page) {
 					const d = Math.hypot(x - caret.x, top + h / 2 - (caret.top + caret.h / 2));
 					if (d < best) {
 						best = d;
-						hit = { bid, index: i, delta: d };
+						hit = { bid, index: from + i, delta: d };
 					}
 				}
 			}

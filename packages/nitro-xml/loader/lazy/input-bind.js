@@ -56,6 +56,9 @@ if (arrow && /nitro-(pptx|docx)/.test(el.localName)) return;
 // Excel's Alt+Shift+Right / Left (Group, Ungroup) is a command for the shell's key handler, not a longer selection.
 if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (id === KeyId.ArrowLeft || id === KeyId.ArrowRight) && el._readonly === false && !el.shadowRoot?.querySelector(".xfb-editing")) return e.preventDefault();
 const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
+// Ctrl+A, Ctrl+arrows and Ctrl+Home / End in a cell being edited (or just opened by a character) act on its text: the shell's
+// key handler sends them to the editor. Here they would select cells, or be lost.
+if ((e.ctrlKey || e.metaKey) && ((arrow && !e.key.startsWith("Page")) || selectAll || corner) && el.localName === "nitro-xlsx" && (el.shadowRoot?.querySelector(".xfb-editing") || el._nxGridSel?.opening())) return e.preventDefault();
 if (arrow || selectAll || corner) {
 e.preventDefault();
 e.stopPropagation();

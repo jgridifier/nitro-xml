@@ -177,7 +177,11 @@ const CHECKS = [
 		id: 'full.opt-out-and-live-changes',
 		fn: async (page, base, check) => {
 			await open(page, base, el('xlsx', 'toolbar="plain"'));
-			let g = await look(page, 'xlsx');
+			// The editor's own toolbar comes a moment after the first paint.
+			let g;
+			const drawn = Date.now() + 10_000;
+			do g = await look(page, 'xlsx');
+			while (!g.plain && Date.now() < drawn);
 			check(!g.frame && g.plain, `toolbar="plain": ${JSON.stringify(g)}`);
 			await typeCell(page, 'xlsx', 6, 2, 'G3', '55');
 			await waitValue(page, 'xlsx', 'G3', 55);

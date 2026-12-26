@@ -196,3 +196,173 @@ fn a_scatter_chart_keeps_its_horizontal_axis_settings() {
         "the lowest gridline and the axis: {lines:?}"
     );
 }
+
+/// Every circle's centre and radius.
+fn circles(svg: &str) -> Vec<(f64, f64, f64)> {
+    svg.split("<circle ")
+        .skip(1)
+        .map(|c| {
+            let v = ["cx=\"", "cy=\"", "r=\""].map(|k| {
+                let from = c.find(k).unwrap() + k.len();
+                c[from..].split('"').next().unwrap().parse::<f64>().unwrap()
+            });
+            (v[0], v[1], v[2])
+        })
+        .collect()
+}
+
+fn bubbles_of(sizes: &str, options: &str) -> ChartSpace {
+    let nums = |tag: &str, v: &str| {
+        let list: Vec<&str> = v.split(' ').collect();
+        let pts: String = list
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("<c:pt idx=\"{i}\"><c:v>{v}</c:v></c:pt>"))
+            .collect();
+        format!("<c:{tag}><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val=\"{}\"/>{pts}</c:numLit></c:{tag}>", list.len())
+    };
+    let plot = format!(
+        "<c:bubbleChart><c:varyColors val=\"0\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx><c:v>Segments</c:v></c:tx><c:invertIfNegative val=\"0\"/>{}{}{}</c:ser>{options}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:bubbleChart>",
+        nums("xVal", "20 45 70 85"),
+        nums("yVal", "1.31 1.17 0.96 0.91"),
+        nums("bubbleSize", sizes)
+    );
+    let axes = axis("valAx", 1, 2, "b", SHOWN)
+        + &axis("valAx", 2, 1, "l", &format!("{SHOWN}<c:majorGridlines/>"));
+    space(&plot, &axes)
+}
+
+#[test]
+fn a_bubble_chart_draws_its_bubbles_sized_by_area_unless_the_file_says_width() {
+    // Catches: a bubble chart drawn as "bubble charts are not drawn", radii in proportion to the size instead of its
+    // square root, a bubble scale or `sizeRepresents` ignored, and bubbles past the ends of the axes.
+    let drawn = |sizes: &str, options: &str| circles(&draw(&bubbles_of(sizes, options), true));
+    let area = drawn("100 400 900 1600", "<c:bubbleScale val=\"100\"/>");
+    let ratio = |c: &[(f64, f64, f64)], i: usize| c[i].2 / c[3].2;
+    assert_eq!(area.len(), 4);
+    for (i, want) in [0.25, 0.5, 0.75].into_iter().enumerate() {
+        assert!((ratio(&area, i) - want).abs() < 0.01, "{area:?}");
+    }
+    let half = drawn("100 400 900 1600", "<c:bubbleScale val=\"50\"/>");
+    assert!((half[3].2 / area[3].2 - 0.5).abs() < 0.03, "{half:?}");
+    let wide = drawn("100 400 900 1600", "<c:sizeRepresents val=\"w\"/>");
+    assert!((ratio(&wide, 1) - 0.25).abs() < 0.01, "{wide:?}");
+    // The values go right and down, as the points do.
+    assert!(area.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+    assert!(area.iter().all(|c| c.0 + c.2 < 480.0 && c.1 - c.2 > 0.0));
+    // A negative or an empty bubble is no bubble, unless the file shows them.
+    assert_eq!(drawn("100 -400 0 1600", "").len(), 2);
+    assert_eq!(
+        drawn("100 -400 0 1600", "<c:showNegBubbles val=\"1\"/>").len(),
+        3
+    );
+    // The reference painter stays as it is.
+    assert!(draw(&bubbles_of("1 2 3 4", ""), false).contains("bubble charts are not drawn"));
+}
+
+/// The chart of `space` with text at `pt` points throughout, as PowerPoint's decks have it.
+fn with_text(mut space: ChartSpace, pt: u32, legend: &str) -> ChartSpace {
+    let xml = format!("<c:chartSpace {NS}><c:chart><c:plotArea/>{legend}</c:chart><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"{pt}00\"/></a:pPr></a:p></c:txPr></c:chartSpace>");
+    let text = parse_chart_space_xml(&xml).chart_space;
+    space.tx_pr = text.tx_pr;
+    space.legend = text.legend;
+    space
+}
+
+/// `(x, y, size, text)` of the text drawn upright, less what stands in a turned group.
+fn upright(svg: &str) -> Vec<(f64, f64, f64, String)> {
+    svg.split("<text ")
+        .skip(1)
+        .map(|t| {
+            let v = ["x=\"", "y=\"", "font-size=\""].map(|k| {
+                let from = t.find(k).unwrap() + k.len();
+                t[from..].split('"').next().unwrap().parse::<f64>().unwrap()
+            });
+            let text = t.split_once('>').unwrap().1.split('<').next().unwrap();
+            (v[0], v[1], v[2], text.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn a_crowded_chart_turns_its_labels_instead_of_cutting_them() {
+    // Catches: nine months under a small line chart cut to "Jan-…", and the chart-wide text size left out of the axes.
+    let mut plot = columns("");
+    for (i, m) in ["Jan-26", "Feb-26", "Mar-26"].iter().enumerate() {
+        plot = plot.replace(
+            &format!("<c:v>Q{}</c:v>", i + 1),
+            &format!("<c:v>{m}-mean</c:v>"),
+        );
+    }
+    let axes = axis("catAx", 1, 2, "b", SHOWN)
+        + &axis("valAx", 2, 1, "l", &format!("{SHOWN}<c:majorGridlines/>"));
+    let plain = space(&plot, &axes);
+    let svg = draw(&with_text(plain.clone(), 18, ""), true);
+    assert!(!svg.contains('…'), "{svg}");
+    assert_eq!(svg.matches("rotate(-45)").count(), 3, "{svg}");
+    assert!(svg.contains("Mar-26-mean"));
+    let sizes: Vec<f64> = upright(&svg).iter().map(|t| t.2).collect();
+    assert!(sizes.iter().all(|s| (s - 24.0).abs() < 0.01), "{sizes:?}");
+    // Small enough to fit, it is the reference painter's drawing again.
+    let small = with_text(plain, 7, "");
+    assert!(!draw(&small, true).contains("rotate("));
+}
+
+#[test]
+fn a_legend_keeps_its_own_space_drops_deleted_entries_and_overlays_only_when_told() {
+    // Catches: legend text at 18 pt over the axis labels, an entry the file deletes still listed, and `c:overlay`
+    // ignored.
+    let line = |i: usize, name: &str| ser(i, name, &[1.0, 2.0, 3.0], "");
+    let plot = format!(
+        "<c:lineChart><c:grouping val=\"standard\"/>{}{}{}<c:marker val=\"1\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:lineChart>",
+        line(0, "North America"),
+        line(1, "Europe and the Middle East"),
+        line(2, "Asia")
+    );
+    let axes = axis("catAx", 1, 2, "b", SHOWN)
+        + &axis("valAx", 2, 1, "l", &format!("{SHOWN}<c:majorGridlines/>"));
+    let with = |inner: &str| {
+        let legend = format!("<c:legend><c:legendPos val=\"b\"/>{inner}</c:legend>");
+        upright(&draw(&with_text(space(&plot, &axes), 18, &legend), true))
+    };
+    let at =
+        |t: &[(f64, f64, f64, String)], text: &str| t.iter().find(|t| t.3 == text).map(|t| t.1);
+    let full = with("<c:overlay val=\"0\"/>");
+    let axis_labels = at(&full, "Q1").unwrap();
+    for name in ["North America", "Europe and the Middle East", "Asia"] {
+        let y = at(&full, name).unwrap_or_else(|| panic!("{name}: {full:?}"));
+        assert!(
+            y - 24.0 * 0.75 > axis_labels && y < 320.0,
+            "{name} at {y}: {full:?}"
+        );
+    }
+    let fewer = with("<c:legendEntry><c:idx val=\"1\"/><c:delete val=\"1\"/></c:legendEntry>");
+    assert!(at(&fewer, "Asia").is_some() && at(&fewer, "Europe and the Middle East").is_none());
+    let over = with("<c:overlay val=\"1\"/>");
+    assert!(
+        at(&over, "Q1").unwrap() > axis_labels,
+        "the plot keeps the room"
+    );
+}
+
+#[test]
+fn a_title_takes_the_size_the_file_gives_it() {
+    // Catches: every title drawn at 18 pt bold: the chart-wide size scaled by 1.2, a size and weight of its own, and the
+    // name of a lone series Office puts over its chart.
+    let axes = axis("catAx", 1, 2, "b", SHOWN)
+        + &axis("valAx", 2, 1, "l", &format!("{SHOWN}<c:majorGridlines/>"));
+    let title = |space: &ChartSpace, text: &str| {
+        let svg = draw(space, true);
+        upright(&svg).into_iter().find(|t| t.3 == text).map(|t| t.2)
+    };
+    let mut chart = with_text(space(&columns(""), &axes), 15, "");
+    chart.auto_title_deleted = None;
+    assert_eq!(title(&chart, "Revenue"), Some(24.0), "15 pt x 1.2");
+    chart.auto_title_deleted = Some(true);
+    assert_eq!(title(&chart, "Revenue"), None);
+    let own = format!("<c:chartSpace {NS}><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr sz=\"1400\" b=\"0\"/></a:pPr><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea/></c:chart></c:chartSpace>");
+    chart.title = parse_chart_space_xml(&own).chart_space.title;
+    chart.auto_title_deleted = None;
+    let size = title(&chart, "Sales").expect("title");
+    assert!((size - 14.0 * 4.0 / 3.0).abs() < 0.01, "{size}");
+}

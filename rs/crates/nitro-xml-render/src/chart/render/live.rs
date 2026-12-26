@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! What the ported chart painter leaves out, for the live viewers and editors (#1466): the second plot group of a combo
 //! chart with its own value axis, data labels, axis titles, axis bounds and number formats, gridlines turned off, lines
-//! without markers, and scatter charts with lines.
+//! without markers, scatter charts with lines, and bubble charts. It also takes over a chart whose labels the ported
+//! painter would cut or overprint: here they wrap, turn or thin out ([`super::label_fit`]).
 //!
 //! The ported painter is compared with its reference drawing by drawing, so it stays as it is. A host that sets
 //! `live_plots` gets this plot area instead, for the charts that need it ([`draws`]); title, legend and frame are the
 //! ported ones either way.
 
 use nitro_xml_opc::chart::{
-    ChartAxis, ChartDataLabels, ChartGroupKind, ChartPlotGroup, ChartSpace, ChartSpaceSeries,
+    chart_source_values, ChartAxis, ChartDataLabels, ChartGroupKind, ChartPlotGroup, ChartSpace,
+    ChartSpaceSeries,
 };
 use nitro_xml_opc::drawingml::{DrawingColor, DrawingFill};
 
 use super::bar_cluster_geometry::clustered_bar_geometry;
 use super::chart_scale::{format_axis_value, nice_scale, AxisScale, NiceScaleOptions};
 use super::chart_view::{ChartSeriesView, ChartViewModel};
+use super::label_fit::{
+    category_plan, separate, text_turn, wrap_words, CategoryAsk, CategoryPlan, LabelBox,
+    CATEGORY_SHARE, LINE,
+};
 use super::summary::{ChartSummary, ChartSummaryType};
 use super::summary_from_space::{chart_summary_from_space, group_series};
 use super::svg_appearance::{chart_area_rect, chart_stroke, chart_text_attributes};
@@ -44,6 +50,8 @@ struct Look {
     marker: Option<f64>,
     smooth: bool,
     labels: Vec<Option<Label>>,
+    /// A bubble's radius as a share of the largest one a chart of this size draws; negative for a negative size.
+    bubbles: Vec<Option<f64>>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +88,7 @@ struct Axis {
     far: bool,
     /// Where it stands on the axis it crosses, when not at zero.
     at: Option<f64>,
+    ask: CategoryAsk,
 }
 
 /// The plot area of one chart, ready to draw over a [`ChartViewModel`] that holds the series of every group.
@@ -100,11 +109,16 @@ fn axis_of<'a>(space: &'a ChartSpace, g: &ChartPlotGroup, value: bool) -> Option
         .axes
         .iter()
         .filter(|a| a.id.is_some_and(|id| g.axis_ids.contains(&(id as i64))));
-    if g.kind == ChartGroupKind::Scatter {
+    if by_value(g.kind) {
         let across = |a: &&ChartAxis| matches!(a.position.as_deref(), Some("b" | "t"));
         return on.find(|a| across(a) != value);
     }
     on.find(|a| (a.kind == "val") == value)
+}
+
+/// Charts with a value axis both ways.
+fn by_value(kind: ChartGroupKind) -> bool {
+    matches!(kind, ChartGroupKind::Scatter | ChartGroupKind::Bubble)
 }
 
 fn round(kind: ChartGroupKind) -> bool {
@@ -132,7 +146,7 @@ fn axis_code(axis: Option<&ChartAxis>, group: &ChartPlotGroup) -> Option<String>
 
 /// The number code of a scatter chart's horizontal axis.
 fn across_code(axis: Option<&ChartAxis>, group: &ChartPlotGroup) -> Option<String> {
-    if group.kind != ChartGroupKind::Scatter {
+    if !by_value(group.kind) {
         return None;
     }
     match axis.and_then(|a| a.number_format.as_ref()) {
@@ -146,7 +160,7 @@ fn across_code(axis: Option<&ChartAxis>, group: &ChartPlotGroup) -> Option<Strin
 
 /// The date code of the categories, when they are dates: the axis' own, else the one their numbers carry.
 fn date_code(space: &ChartSpace, g: &ChartPlotGroup) -> Option<String> {
-    if g.kind == ChartGroupKind::Scatter {
+    if by_value(g.kind) {
         return None;
     }
     let cache = g.series.first()?.categories.as_ref()?.cache.as_ref()?;
@@ -162,7 +176,7 @@ fn date_code(space: &ChartSpace, g: &ChartPlotGroup) -> Option<String> {
 }
 
 /// `serial` (days since 1900) in a date code such as `mmm-yy`, or `None` when `code` isn't one.
-fn date_text(serial: f64, code: &str) -> Option<String> {
+pub fn date_text(serial: f64, code: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -292,49 +306,62 @@ fn axis_needs(axis: Option<&ChartAxis>, value: bool) -> bool {
     })
 }
 
+/// Whether this painter can draw `space` at all.
+pub fn can_draw(space: &ChartSpace) -> bool {
+    let groups = &space.plot_area.groups;
+    let across = |g: &ChartPlotGroup| g.bar_direction.as_deref() == Some("bar");
+    !groups.is_empty()
+        && groups.iter().all(|g| {
+            let single = groups.len() == 1;
+            let picture = |s: &ChartSpaceSeries| {
+                s.picture_options.is_some()
+                    || matches!(
+                        s.sp_pr.as_ref().and_then(|p| p.fill.as_ref()),
+                        Some(DrawingFill::Picture { .. })
+                    )
+            };
+            match g.kind {
+                ChartGroupKind::Bar => {
+                    !g.is3_d && (single || !across(g)) && !g.series.iter().any(picture)
+                }
+                // Drawn flat by either painter.
+                ChartGroupKind::Line | ChartGroupKind::Area => true,
+                ChartGroupKind::Scatter
+                | ChartGroupKind::Bubble
+                | ChartGroupKind::Pie
+                | ChartGroupKind::Doughnut => single,
+                _ => false,
+            }
+        })
+}
+
 /// Whether this painter can draw `space`, and draws something of it that the ported painter leaves out.
 pub fn draws(space: &ChartSpace) -> bool {
     let groups = &space.plot_area.groups;
     let Some(first) = groups.first() else {
         return false;
     };
-    let across = |g: &ChartPlotGroup| g.bar_direction.as_deref() == Some("bar");
-    let can = groups.iter().all(|g| {
-        let single = groups.len() == 1;
-        let picture = |s: &ChartSpaceSeries| {
-            s.picture_options.is_some()
-                || matches!(
-                    s.sp_pr.as_ref().and_then(|p| p.fill.as_ref()),
-                    Some(DrawingFill::Picture { .. })
-                )
-        };
-        match g.kind {
-            ChartGroupKind::Bar => {
-                !g.is3_d && (single || !across(g)) && !g.series.iter().any(picture)
+    can_draw(space)
+        && (groups.len() > 1
+            || group_shows_data_labels(first)
+            || match first.kind {
+                k if round(k) => false,
+                _ if first.is3_d => false,
+                ChartGroupKind::Line => first
+                    .series
+                    .iter()
+                    .any(|s| marker_radius(first, s).is_none() || line_hidden(s)),
+                ChartGroupKind::Scatter => first.series.iter().any(|s| !line_hidden(s)),
+                ChartGroupKind::Bubble => true,
+                // The ported painter lays the first of several areas over the others; Office the last.
+                ChartGroupKind::Area => first.series.len() > 1,
+                _ => false,
             }
-            ChartGroupKind::Line | ChartGroupKind::Area => !g.is3_d,
-            ChartGroupKind::Scatter | ChartGroupKind::Pie | ChartGroupKind::Doughnut => single,
-            _ => false,
-        }
-    });
-    can && (groups.len() > 1
-        || group_shows_data_labels(first)
-        || match first.kind {
-            k if round(k) => false,
-            ChartGroupKind::Line => first
-                .series
-                .iter()
-                .any(|s| marker_radius(first, s).is_none() || line_hidden(s)),
-            ChartGroupKind::Scatter => first.series.iter().any(|s| !line_hidden(s)),
-            // The ported painter lays the first of several areas over the others; Office the last.
-            ChartGroupKind::Area => first.series.len() > 1,
-            _ => false,
-        }
-        || (!round(first.kind)
-            && (date_code(space, first).is_some()
-                || axis_needs(axis_of(space, first, false), false)
-                || axis_needs(axis_of(space, first, true), true)
-                || axis_code(axis_of(space, first, true), first).is_some())))
+            || (!round(first.kind)
+                && (date_code(space, first).is_some()
+                    || axis_needs(axis_of(space, first, false), false)
+                    || axis_needs(axis_of(space, first, true), true)
+                    || axis_code(axis_of(space, first, true), first).is_some())))
 }
 
 /// The chart's summary with the series of every plot group, in drawing order.
@@ -375,7 +402,62 @@ fn axis_view(axis: Option<&ChartAxis>, code: Option<String>) -> Axis {
         far: a.crosses.as_deref() == Some("max"),
         at: finite(a.crosses_at)
             .or_else(|| (a.crosses.as_deref() == Some("min")).then_some(f64::NEG_INFINITY)),
+        ask: CategoryAsk {
+            skip: finite(a.tick_label_skip)
+                .filter(|k| *k >= 1.0)
+                .map(|k| k as usize),
+            angle: text_turn(a.tx_pr.as_ref()),
+            ends: 6.0,
+        },
     }
+}
+
+/// Every bubble's radius as a share of the largest one drawn at 100%: `c:sizeRepresents` makes the size its area (the
+/// default) or its width, and `c:bubbleScale` scales them all. Zero and unshown negative sizes draw nothing.
+fn bubble_radii(g: &ChartPlotGroup) -> Vec<Vec<Option<f64>>> {
+    if g.kind != ChartGroupKind::Bubble {
+        return vec![Vec::new(); g.series.len()];
+    }
+    let sizes: Vec<Vec<Option<f64>>> = g
+        .series
+        .iter()
+        .map(|s| {
+            let read: Vec<Option<f64>> = chart_source_values(s.bubble_sizes.as_ref())
+                .iter()
+                .map(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))
+                .collect();
+            if read.is_empty() {
+                // No sizes at all: every bubble is as big as the next.
+                let points = chart_source_values(s.y_values.as_ref().or(s.values.as_ref()));
+                return vec![Some(1.0); points.len()];
+            }
+            read
+        })
+        .collect();
+    let negative = g.show_negative_bubbles == Some(true);
+    let shown = |v: &f64| v.is_finite() && *v != 0.0 && (negative || *v > 0.0);
+    let largest = sizes
+        .iter()
+        .flatten()
+        .flatten()
+        .filter(|v| shown(v))
+        .map(|v| v.abs())
+        .fold(0.0, f64::max);
+    let scale = g.bubble_scale.unwrap_or(100.0).clamp(0.0, 300.0) / 100.0;
+    let by_width = g.size_represents.as_deref() == Some("w");
+    sizes
+        .iter()
+        .map(|s| {
+            s.iter()
+                .map(|v| {
+                    let v = v.filter(|v| shown(v))?;
+                    let part = v.abs() / largest;
+                    let radius = scale * if by_width { part } else { part.sqrt() };
+                    Some(radius.copysign(v))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 fn labels_of(
@@ -398,7 +480,7 @@ fn labels_of(
             Some("stacked" | "percentStacked") => "ctr",
             _ => "outEnd",
         },
-        ChartGroupKind::Line | ChartGroupKind::Scatter => "r",
+        ChartGroupKind::Line | ChartGroupKind::Scatter | ChartGroupKind::Bubble => "r",
         ChartGroupKind::Pie => "bestFit",
         _ => "ctr",
     };
@@ -430,6 +512,15 @@ fn labels_of(
                         format_chart_number(value, code.as_deref())
                             .unwrap_or_else(|| format_axis_value(value, false)),
                     );
+                }
+                if o.show_bubble_size == Some(true) && g.kind == ChartGroupKind::Bubble {
+                    let size = chart_source_values(s.bubble_sizes.as_ref())
+                        .get(i)
+                        .and_then(|v| v.as_f64());
+                    parts.extend(size.map(|v| {
+                        format_chart_number(v, code.as_deref())
+                            .unwrap_or_else(|| format_axis_value(v, false))
+                    }));
                 }
                 if o.show_percent == Some(true) && round(g.kind) && total > 0.0 {
                     let share = value.abs() / total;
@@ -468,7 +559,12 @@ fn labels_of(
         .collect()
 }
 
-fn look_of(g: &ChartPlotGroup, s: &ChartSpaceSeries, labels: Vec<Option<Label>>) -> Look {
+fn look_of(
+    g: &ChartPlotGroup,
+    s: &ChartSpaceSeries,
+    labels: Vec<Option<Label>>,
+    bubbles: Vec<Option<f64>>,
+) -> Look {
     let own = s.sp_pr.as_ref().and_then(|p| p.line.as_ref());
     let joined =
         matches!(g.kind, ChartGroupKind::Line | ChartGroupKind::Scatter) && !line_hidden(s);
@@ -500,6 +596,7 @@ fn look_of(g: &ChartPlotGroup, s: &ChartSpaceSeries, labels: Vec<Option<Label>>)
             .flatten(),
         smooth: s.smooth == Some(true),
         labels,
+        bubbles,
     }
 }
 
@@ -526,6 +623,7 @@ pub fn plan(
             ChartGroupKind::Line => ChartSummaryType::Line,
             ChartGroupKind::Area => ChartSummaryType::Area,
             ChartGroupKind::Scatter => ChartSummaryType::Scatter,
+            ChartGroupKind::Bubble => ChartSummaryType::Bubble,
             ChartGroupKind::Doughnut => ChartSummaryType::Doughnut,
             _ => ChartSummaryType::Pie,
         };
@@ -548,13 +646,13 @@ pub fn plan(
             },
             grouping,
         });
-        for (k, s) in g.series.iter().enumerate() {
+        for ((k, s), bubbles) in g.series.iter().enumerate().zip(bubble_radii(g)) {
             let labels = model
                 .series
                 .get(at + k)
                 .map(|v| labels_of(g, s, v, &model.categories, color))
                 .unwrap_or_default();
-            looks.push(look_of(g, s, labels));
+            looks.push(look_of(g, s, labels, bubbles));
         }
         at += g.series.len();
     }
@@ -661,6 +759,32 @@ fn scale_of(axis: &Axis, (lo, hi): (f64, f64)) -> AxisScale {
     ticks(min, max, unit)
 }
 
+/// `scale` with fewer ticks while their labels, each `need` px along the axis, don't fit in `length`. A unit or a bound the
+/// file sets stays.
+fn roomy(
+    mut scale: AxisScale,
+    axis: &Axis,
+    length: f64,
+    need: &dyn Fn(&AxisScale) -> f64,
+) -> AxisScale {
+    for _ in 0..8 {
+        let gaps = scale.ticks.len().saturating_sub(1);
+        if axis.unit.is_some() || gaps < 2 || need(&scale) <= length / gaps as f64 {
+            break;
+        }
+        let power = 10f64.powf(scale.major_unit.log10().floor());
+        let unit = [2.0, 5.0, 10.0, 20.0]
+            .iter()
+            .map(|k| k * power)
+            .find(|u| *u > scale.major_unit * 1.001)
+            .unwrap_or(scale.major_unit * 2.0);
+        let min = axis.min.unwrap_or((scale.min / unit).floor() * unit);
+        let max = axis.max.unwrap_or((scale.max / unit).ceil() * unit);
+        scale = ticks(min, max, unit);
+    }
+    scale
+}
+
 fn percent_scale() -> AxisScale {
     ticks(0.0, 1.0, 0.1)
 }
@@ -718,9 +842,73 @@ fn on(fill: &str) -> &'static str {
     }
 }
 
+/// A label ready to draw, once it is clear of the others.
+struct Spot {
+    lines: Vec<String>,
+    attrs: TextAttrs,
+    x: f64,
+    /// The middle of the label's lines.
+    y: f64,
+}
+
+impl Spot {
+    fn size(&self) -> f64 {
+        self.attrs.size.unwrap_or(10.0)
+    }
+    /// From the anchor to the middle of the text.
+    fn offset(&self, w: f64) -> f64 {
+        match self.attrs.anchor {
+            Some("middle") => 0.0,
+            Some("end") => -w / 2.0,
+            _ => w / 2.0,
+        }
+    }
+    fn width(&self) -> f64 {
+        self.lines
+            .iter()
+            .map(|l| text_width(l, self.size()))
+            .fold(0.0, f64::max)
+    }
+    fn draw(&self, out: &mut Vec<String>) {
+        let size = self.size();
+        let top = self.y - (self.lines.len() as f64 - 1.0) * size * 0.6;
+        for (k, l) in self.lines.iter().enumerate() {
+            out.push(text(
+                self.x,
+                top + k as f64 * size * LINE + size * 0.35,
+                l,
+                &self.attrs,
+            ));
+        }
+    }
+}
+
+/// Move labels that cover each other apart, inside `area`, and draw them.
+fn draw_spots(mut spots: Vec<Spot>, area: Rect, out: &mut Vec<String>) {
+    let mut boxes: Vec<LabelBox> = spots
+        .iter()
+        .map(|s| {
+            let w = s.width();
+            LabelBox {
+                x: s.x + s.offset(w),
+                y: s.y,
+                w,
+                h: ((s.lines.len() as f64 - 1.0) * LINE + 0.85) * s.size(),
+            }
+        })
+        .collect();
+    let before = boxes.clone();
+    separate(&mut boxes, (area.x, area.y, area.w, area.h));
+    for ((spot, was), now) in spots.iter_mut().zip(&before).zip(&boxes) {
+        spot.x += now.x - was.x;
+        spot.y += now.y - was.y;
+        spot.draw(out);
+    }
+}
+
 /// A label with its middle line at `y`; on a mark's own fill (`inside`) it takes the colour that reads there.
 fn push_label(
-    out: &mut Vec<String>,
+    out: &mut Vec<Spot>,
     label: &Label,
     x: f64,
     y: f64,
@@ -738,16 +926,12 @@ fn push_label(
     if label.bold {
         attrs.weight = Some("bold");
     }
-    let size = attrs.size.unwrap_or(10.0);
-    let top = y - (label.lines.len() as f64 - 1.0) * size * 0.6;
-    for (k, l) in label.lines.iter().enumerate() {
-        out.push(text(
-            x,
-            top + k as f64 * size * 1.2 + size * 0.35,
-            l,
-            &attrs,
-        ));
-    }
+    out.push(Spot {
+        lines: label.lines.clone(),
+        attrs,
+        x,
+        y,
+    });
 }
 
 fn label_size(label: &Label, base: &TextAttrs) -> (f64, f64) {
@@ -769,7 +953,7 @@ fn marks(
     places: [&Place<'_>; 2],
     base: &TextAttrs,
     out: &mut Vec<String>,
-) -> Vec<String> {
+) -> Vec<Spot> {
     let mut labels = Vec::new();
     let mut centred = base.clone();
     centred.anchor = Some("middle");
@@ -948,6 +1132,93 @@ fn marks(
     labels
 }
 
+/// The radius of a chart's largest bubble at 100%: a quarter of the plot's shorter side across, as Office draws it.
+fn largest_bubble(plot: Rect) -> f64 {
+    plot.w.min(plot.h) / 8.0
+}
+
+/// The values a bubble chart's axis has to reach for its bubbles to fit: `(lo, hi)` of the points and room for each
+/// one's radius. An axis from zero stays at zero, and any other chart's values stay as they are.
+fn bubble_room(
+    plot: &LivePlot,
+    model: &ChartViewModel,
+    area: Rect,
+    across: bool,
+    (lo, hi): (f64, f64),
+) -> (f64, f64) {
+    if plot.groups[0].kind != ChartSummaryType::Bubble {
+        return (lo, hi);
+    }
+    let radius = largest_bubble(area);
+    let share = radius / if across { area.w } else { area.h }.max(1.0);
+    let span = hi.max(0.0) - lo.min(0.0);
+    let (mut least, mut most) = (lo, hi);
+    for (s, look) in model.series.iter().zip(&plot.looks) {
+        let values = if across {
+            s.x_values.as_deref().unwrap_or(&[])
+        } else {
+            &s.values
+        };
+        for (v, r) in values.iter().zip(&look.bubbles) {
+            if let (Some(v), Some(r)) = (v, r) {
+                let room = span * share * r.abs();
+                least = least.min(v - room);
+                most = most.max(v + room);
+            }
+        }
+    }
+    (if lo >= 0.0 { least.max(0.0) } else { least }, most)
+}
+
+/// One series of a bubble chart, in the file's order: a later bubble lies over an earlier one.
+fn bubbles(
+    (si, s): (usize, &ChartSeriesView),
+    look: &Look,
+    points: &[Option<(f64, f64)>],
+    largest: f64,
+    base: &TextAttrs,
+    out: &mut Vec<String>,
+    labels: &mut Vec<Spot>,
+) {
+    for (i, (p, r)) in points.iter().zip(&look.bubbles).enumerate() {
+        let (Some((x, y)), Some(share)) = (*p, *r) else {
+            continue;
+        };
+        let color = s
+            .point_colors
+            .as_ref()
+            .and_then(|c| c.get(i))
+            .unwrap_or(&s.color);
+        let r = share.abs() * largest;
+        // A negative size is drawn hollow.
+        let paint = if share < 0.0 {
+            format!("fill=\"#FFFFFF\" stroke=\"{color}\"")
+        } else {
+            format!("fill=\"{color}\"")
+        };
+        out.push(format!(
+            "<g data-chart-series=\"{si}\" data-chart-point=\"{i}\"><circle cx=\"{}\" cy=\"{}\" r=\"{}\" {paint}/></g>",
+            n(x),
+            n(y),
+            n(r)
+        ));
+        let Some(Some(label)) = look.labels.get(i) else {
+            continue;
+        };
+        let (_, h) = label_size(label, base);
+        let mut attrs = base.clone();
+        let (x, y, anchor, inside) = match label.pos.as_str() {
+            "t" => (x, y - r - h / 2.0, "middle", None),
+            "b" => (x, y + r + h / 2.0, "middle", None),
+            "l" => (x - r - GAP, y, "end", None),
+            "ctr" => (x, y, "middle", (share > 0.0).then_some(color.as_str())),
+            _ => (x + r + GAP, y, "start", None),
+        };
+        attrs.anchor = Some(anchor);
+        push_label(labels, label, x, y, &attrs, inside);
+    }
+}
+
 /// One series of a line or scatter chart: its line, its markers and its labels.
 #[allow(clippy::too_many_arguments)]
 fn joined(
@@ -958,7 +1229,7 @@ fn joined(
     filter: &str,
     base: &TextAttrs,
     out: &mut Vec<String>,
-    labels: &mut Vec<String>,
+    labels: &mut Vec<Spot>,
 ) {
     if let Some((width, dash)) = &look.line {
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
@@ -1043,20 +1314,46 @@ fn turned(x: f64, y: f64, angle: f64, content: &str, attrs: &TextAttrs) -> Strin
     )
 }
 
+/// The chart's own data-label text, else the text of `part`.
+fn label_attrs(model: &ChartViewModel, part: &str) -> TextAttrs {
+    let own = model
+        .appearance
+        .as_ref()
+        .is_some_and(|a| a.contains_key("dataLabel"));
+    chart_text_attributes(model, if own { "dataLabel" } else { part }, 10.0)
+}
+
 fn round_plot(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
-    let mut base = chart_text_attributes(model, "legend", 10.0);
+    let mut base = label_attrs(model, "legend");
     base.anchor = None;
+    let whole = area;
+    // A long label breaks into lines rather than run off the chart.
+    let looks: Vec<Vec<Option<Label>>> = plot
+        .looks
+        .iter()
+        .map(|look| {
+            look.labels
+                .iter()
+                .map(|l| {
+                    let mut l = l.clone()?;
+                    let size = l.size.or(base.size).unwrap_or(10.0);
+                    let room = (area.w * 0.25).max(size * 4.0);
+                    l.lines = l
+                        .lines
+                        .iter()
+                        .flat_map(|t| wrap_words(t, room, &mut |t| text_width(t, size)))
+                        .collect();
+                    Some(l)
+                })
+                .collect()
+        })
+        .collect();
     let Some(first) = model.series.first() else {
         return pie_svg(model, area);
     };
     let doughnut = plot.groups[0].kind == ChartSummaryType::Doughnut;
     let sum = |s: &ChartSeriesView| s.values.iter().flatten().filter(|v| **v > 0.0).sum::<f64>();
-    let labels = |si: usize| {
-        plot.looks
-            .get(si)
-            .map(|l| l.labels.as_slice())
-            .unwrap_or(&[])
-    };
+    let labels = |si: usize| looks.get(si).map(Vec::as_slice).unwrap_or(&[]);
     let half = |a: Rect| (a.w.min(a.h) / 2.0 - 4.0).max(1.0);
     // A label goes outside when the chart says so, or when its slice has no room for it.
     let outside = |label: &Label, share: f64, r: f64| {
@@ -1097,6 +1394,7 @@ fn round_plot(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         }
     }
     let mut out = vec![pie_svg(model, area)];
+    let mut spots = Vec::new();
     let (cx, cy, radius) = (area.x + area.w / 2.0, area.y + area.h / 2.0, half(area));
     let rings = if doughnut { model.series.len() } else { 1 };
     let ring = if doughnut {
@@ -1130,7 +1428,7 @@ fn round_plot(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                 let r = radius + GAP;
                 let x = cx + r * mid.sin() + w / 2.0 * mid.sin();
                 let y = cy - r * mid.cos() - h / 2.0 * mid.cos();
-                push_label(&mut out, label, x, y, &attrs, None);
+                push_label(&mut spots, label, x, y, &attrs, None);
                 continue;
             }
             let r = match (doughnut, label.pos.as_str()) {
@@ -1140,7 +1438,7 @@ fn round_plot(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                 _ => radius * 0.65,
             };
             push_label(
-                &mut out,
+                &mut spots,
                 label,
                 cx + r * mid.sin(),
                 cy - r * mid.cos(),
@@ -1149,6 +1447,7 @@ fn round_plot(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             );
         }
     }
+    draw_spots(spots, whole, &mut out);
     out.join("")
 }
 
@@ -1160,7 +1459,9 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     ) {
         return round_plot(plot, model, area);
     }
-    let scatter = plot.groups[0].kind == ChartSummaryType::Scatter;
+    let bubble = plot.groups[0].kind == ChartSummaryType::Bubble;
+    // Values both ways.
+    let scatter = bubble || plot.groups[0].kind == ChartSummaryType::Scatter;
     let across = plot.groups[0].kind == ChartSummaryType::Bar;
     let value_attrs = chart_text_attributes(model, "valueAxis", 10.0);
     let category_attrs = chart_text_attributes(model, "categoryAxis", 10.0);
@@ -1183,16 +1484,43 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         } else if percent(secondary) {
             scale_of(axis, (0.0, 1.0))
         } else {
-            scale_of(axis, extent(plot, model, secondary))
+            let (lo, hi) = extent(plot, model, secondary);
+            scale_of(axis, bubble_room(plot, model, area, false, (lo, hi)))
         }
     };
-    let main = scale(&plot.value, false);
-    let second = plot.second.as_ref().map(|a| (a, scale(a, true)));
+    // Room for the labels under the plot, before it is known what they are.
+    let tall = (area.h - GAP * 2.0 - cs * 1.4).max(1.0);
+    let wide = area.w * 0.8;
+    let thin = |s: AxisScale, axis: &Axis, p: bool, length: f64| {
+        let need = |s: &AxisScale| {
+            if across {
+                s.ticks
+                    .iter()
+                    .map(|t| text_width(&tick_text(*t, axis, p), vs))
+                    .fold(0.0, f64::max)
+                    + vs * 0.4
+            } else {
+                vs
+            }
+        };
+        roomy(s, axis, length, &need)
+    };
+    let length = if across { wide } else { tall };
+    let mut main = thin(
+        scale(&plot.value, false),
+        &plot.value,
+        percent(false),
+        length,
+    );
+    let mut second = plot
+        .second
+        .as_ref()
+        .map(|a| (a, thin(scale(a, true), a, percent(true), length)));
     let texts = |s: &AxisScale, a: &Axis, p: bool| -> Vec<String> {
         s.ticks.iter().map(|t| tick_text(*t, a, p)).collect()
     };
-    let main_texts = texts(&main, &plot.value, percent(false));
-    let second_texts = second.as_ref().map(|(a, s)| texts(s, a, percent(true)));
+    let mut main_texts = texts(&main, &plot.value, percent(false));
+    let mut second_texts = second.as_ref().map(|(a, s)| texts(s, a, percent(true)));
     let widest =
         |t: &[String], size: f64| t.iter().map(|l| text_width(l, size)).fold(8.0, f64::max);
 
@@ -1205,10 +1533,16 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
             (lo.min(*v), hi.max(*v))
         });
-        scale_of(
-            &plot.category,
-            if lo.is_finite() { (lo, hi) } else { (0.0, 1.0) },
-        )
+        let seen = if lo.is_finite() { (lo, hi) } else { (0.0, 1.0) };
+        let scale = scale_of(&plot.category, bubble_room(plot, model, area, true, seen));
+        let need = |s: &AxisScale| {
+            s.ticks
+                .iter()
+                .map(|t| text_width(&tick_text(*t, &plot.category, false), cs))
+                .fold(0.0, f64::max)
+                + cs * 0.4
+        };
+        roomy(scale, &plot.category, wide, &need)
     });
     let cat_texts: Vec<String> = match &x_scale {
         Some(s) => texts(s, &plot.category, false),
@@ -1242,6 +1576,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         !plot.value.hidden
     };
     let mut cat_w = 0.0;
+    let mut cat_lines: Vec<Vec<String>> = Vec::new();
     if labels_left {
         let w = if across {
             cat_w = widest(&cat_texts, cs).min(area.w * 0.3);
@@ -1256,32 +1591,98 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             right += widest(t, vs) + GAP;
         }
     }
-    let width = (area.w - left - right).max(1.0);
-    let mut slant = false;
+    // The first and last labels along a value axis at the bottom stand half outside the plot, which starts 8 px in.
+    let along = if across && !plot.value.hidden {
+        Some((&main_texts, vs))
+    } else if scatter && !plot.category.hidden {
+        Some((&cat_texts, cs))
+    } else {
+        None
+    };
+    if let Some((texts, size)) = along {
+        let half = |t: Option<&String>| {
+            t.map_or(0.0, |t| {
+                // A percent sign is far wider than the estimate's average letter.
+                let sign = if t.ends_with('%') { size * 0.3 } else { 0.0 };
+                (text_width(t, size) + sign) / 2.0 - 9.2
+            })
+        };
+        left = left.max(half(texts.first()));
+        right = right.max(half(texts.last()));
+    }
+    let mut width = (area.w - left - right).max(1.0);
+    let mut upright = CategoryPlan {
+        lines: Vec::new(),
+        angle: 0.0,
+        step: 1,
+        height: 0.0,
+    };
     let value_on_top = across && plot.category.reversed && !plot.value.far;
     let mut step = 1usize;
     if across {
-        let row = (area.h - top - bottom).max(1.0) / cats as f64;
-        step = ((cs * 1.1 / row).ceil() as usize).max(1);
         if !plot.value.hidden {
             *(if value_on_top { &mut top } else { &mut bottom }) += vs * 1.4;
         }
+        let row = (area.h - top - bottom).max(1.0) / cats as f64;
+        step = plot
+            .category
+            .ask
+            .skip
+            .unwrap_or(((cs * 1.1 / row).ceil() as usize).max(1));
+        // A long name takes as many lines as its bar has room for, then an ellipsis.
+        let most = ((row * step as f64 / (cs * LINE)).floor() as usize).max(1);
+        cat_lines = cat_texts
+            .iter()
+            .map(|t| {
+                let lines = wrap_words(t, cat_w + 1.0, &mut |t| text_width(t, cs));
+                if lines.len() > most {
+                    let mut kept = lines[..most - 1].to_vec();
+                    kept.push(lines[most - 1..].join(" "));
+                    kept
+                } else {
+                    lines
+                }
+            })
+            .collect();
+    } else if !plot.category.hidden && scatter {
+        bottom += cs * 1.4;
     } else if !plot.category.hidden {
-        let band = width
-            / if scatter {
-                cat_texts.len().max(1)
-            } else {
-                cats
-            } as f64;
-        let longest = widest(&cat_texts, cs);
-        // Labels that don't fit side by side slant, as Excel draws them; many of them thin out.
-        slant = !scatter && longest > band - 2.0 && cats > 1;
-        let need = if slant { cs * 1.4 } else { 0.0 };
-        step = ((need / band.max(0.1)).ceil() as usize).max(1);
-        bottom += if slant {
-            (longest * 0.72 + cs).min(area.h * 0.35)
+        let fit_in = |width: f64| {
+            category_plan(
+                &cat_texts,
+                width / cats as f64,
+                area.h * CATEGORY_SHARE,
+                cs,
+                plot.category.ask,
+                &mut |t| text_width(t, cs),
+            )
+        };
+        upright = fit_in(width);
+        // Turned labels reach left of the first category: the plot makes room for them.
+        let reach = |p: &CategoryPlan, width: f64| {
+            let band = width / cats as f64;
+            p.lines
+                .iter()
+                .enumerate()
+                .step_by(p.step)
+                .map(|(i, l)| {
+                    text_width(&l[0], cs) * p.angle.to_radians().cos() - (i as f64 + 0.5) * band
+                })
+                .fold(0.0, f64::max)
+        };
+        if upright.angle < 0.0 {
+            let more = (reach(&upright, width) - left - 4.0).clamp(0.0, area.w * 0.2);
+            if more > 0.0 {
+                left += more;
+                width = (width - more).max(1.0);
+                upright = fit_in(width);
+            }
+        }
+        step = upright.step;
+        bottom += if upright.angle == 0.0 {
+            upright.height + cs * 0.2
         } else {
-            cs * 1.4
+            upright.height
         };
     }
     let frame = Rect {
@@ -1290,6 +1691,12 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         w: width,
         h: (area.h - top - bottom).max(1.0),
     };
+    // The labels under the plot may have left it shorter than it looked.
+    let length = if across { frame.w } else { frame.h };
+    main = thin(main, &plot.value, percent(false), length);
+    second = second.map(|(a, s)| (a, thin(s, a, percent(true), length)));
+    main_texts = texts(&main, &plot.value, percent(false));
+    second_texts = second.as_ref().map(|(a, s)| texts(s, a, percent(true)));
     let place = |scale| Place {
         plot: frame,
         scale,
@@ -1358,12 +1765,14 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         .into_iter()
         .chain(second.as_ref().map(|(a, _)| *a))
         .any(|a| a.min.is_some() || a.max.is_some());
+    let mut cut = cut;
     let mut drawn = Vec::new();
-    let base = value_attrs.clone();
+    let base = label_attrs(model, "valueAxis");
     let labels = match &x_scale {
         Some(xs) => {
             let mut labels = Vec::new();
-            for (s, look) in model.series.iter().zip(&plot.looks) {
+            let largest = largest_bubble(frame);
+            for (si, (s, look)) in model.series.iter().zip(&plot.looks).enumerate() {
                 let points: Vec<Option<(f64, f64)>> = s
                     .values
                     .iter()
@@ -1374,7 +1783,29 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                         Some((frame.x + part * frame.w, main_place.value((*v)?)))
                     })
                     .collect();
-                joined(model, look, s, &points, "", &base, &mut drawn, &mut labels);
+                if bubble {
+                    let r = |i: usize| look.bubbles.get(i).copied().flatten().unwrap_or(0.0).abs();
+                    cut |= points.iter().enumerate().any(|(i, p)| {
+                        p.is_some_and(|(x, y)| {
+                            let r = r(i) * largest;
+                            x - r < frame.x
+                                || x + r > frame.x + frame.w
+                                || y - r < frame.y
+                                || y + r > frame.y + frame.h
+                        })
+                    });
+                    bubbles(
+                        (si, s),
+                        look,
+                        &points,
+                        largest,
+                        &base,
+                        &mut drawn,
+                        &mut labels,
+                    );
+                } else {
+                    joined(model, look, s, &points, "", &base, &mut drawn, &mut labels);
+                }
             }
             labels
         }
@@ -1428,26 +1859,45 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             if across {
                 a.anchor = Some("end");
                 let y = main_place.band(i) + cs * 0.3;
-                out.push(text(frame.x - GAP, y, &fit(label, cat_w + 1.0, cs), &a));
+                let Some(lines) = cat_lines.get(i) else {
+                    continue;
+                };
+                let first = y - (lines.len() as f64 - 1.0) * cs * LINE / 2.0;
+                for (k, l) in lines.iter().enumerate() {
+                    let y = first + k as f64 * cs * LINE;
+                    out.push(text(frame.x - GAP, y, &fit(l, cat_w + 1.0, cs), &a));
+                }
                 continue;
             }
             let x = match &x_scale {
                 Some(s) => frame.x + (s.ticks[i] - s.min) / (s.max - s.min).max(1e-12) * frame.w,
                 None => main_place.band(i),
             };
-            if slant {
-                a.anchor = Some("end");
-                let room = ((bottom - cs) / 0.72).max(cs * 3.0);
-                out.push(turned(
-                    x + cs * 0.3,
-                    frame.y + frame.h + cs,
-                    -45.0,
-                    &fit(label, room, cs),
-                    &a,
-                ));
-            } else {
-                a.anchor = Some("middle");
-                out.push(text(x, frame.y + frame.h + cs + 3.0, label, &a));
+            let under = frame.y + frame.h;
+            match upright.lines.get(i) {
+                Some(lines) if upright.angle != 0.0 => {
+                    let turn = upright.angle;
+                    // Turned text ends (or starts) at its tick, its middle on it.
+                    a.anchor = Some(if turn < 0.0 { "end" } else { "start" });
+                    let sin = turn.to_radians().sin();
+                    out.push(turned(
+                        x - cs * 0.424 * sin,
+                        under + cs * (1.0 - 0.7 * (sin.abs() - 0.708).max(0.0)),
+                        turn,
+                        &lines[0],
+                        &a,
+                    ));
+                }
+                Some(lines) => {
+                    a.anchor = Some("middle");
+                    for (k, l) in lines.iter().enumerate() {
+                        out.push(text(x, under + cs + 3.0 + k as f64 * cs * LINE, l, &a));
+                    }
+                }
+                None => {
+                    a.anchor = Some("middle");
+                    out.push(text(x, under + cs + 3.0, label, &a));
+                }
             }
         }
     }
@@ -1480,7 +1930,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             &title,
         ));
     }
-    out.extend(labels);
+    draw_spots(labels, area, &mut out);
     out.join("")
 }
 

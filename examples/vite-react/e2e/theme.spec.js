@@ -59,7 +59,7 @@ test("mode=full: the Office frame wears the host's token map, inside the wrapper
   for (const format of ["xlsx", "docx", "pptx"]) {
     await page.goto(`/foreign-theme.html?format=${format}`);
     await expect(page.getByTestId("app-status")).toContainText("ready=yes", { timeout: 90_000 });
-    const el = page.locator(`nitro-${format}`);
+    const el = page.locator(`nitro-${format}:not([inert])`); // the slide pane paints its thumbnails with an inert second one
     await expect(el.getByRole("tab", { name: "Home", exact: true })).toBeVisible();
     await expect(el.locator(".rbn")).toHaveCSS("background-color", rgb(T.bg));
     await expect(el.locator(".tabs")).toHaveCSS("background-color", rgb(T["bg-subtle"]));

@@ -253,7 +253,8 @@ const CHECKS = [
 			const focus = () => step('the grid has the keyboard', page.waitForFunction(gridFocus, null, { timeout: TIMEOUT, polling: 'raf' }));
 			const width = () => page.locator('nitro-xlsx .xg-hdr-col .xg-hd[data-index="14"]').evaluate((n) => n.getBoundingClientRect().width);
 			await selectCell(page, 'O5');
-			const before = await width();
+			// The header is drawn again as the selection moves: read it once it has a width.
+			const before = await until('column O has a width', width, width);
 			await press(page, 'Alt', 'h', 'o');
 			await waitTips(page, 'the Format menu has badges', has('H', 'A', 'W', 'I', 'U', 'E'));
 			await press(page, 'i');
@@ -457,7 +458,7 @@ const CHECKS = [
 			const off = async () => Number(/<a:off x="(-?\d+)"/.exec(await bodyXml(page))?.[1]);
 			if ((await off()) === 0) return 'the card body starts at the left edge';
 			await press(page, 'Alt', 'h', 'g');
-			await waitTips(page, 'the Arrange menu has badges', has('R', 'K', 'F', 'B', 'AL', 'AC', 'OR'));
+			await waitTips(page, 'the Arrange menu has badges', has('R', 'K', 'F', 'B', 'AL', 'AC')); // the last rows may be scrolled out of the menu
 			await press(page, 'a');
 			await waitTips(page, 'narrowed to the Align entries', (t) => t.length > 0 && t.every((x) => x.startsWith('A')));
 			await press(page, 'l');

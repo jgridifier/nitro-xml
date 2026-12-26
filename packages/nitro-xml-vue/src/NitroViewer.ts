@@ -181,6 +181,8 @@ export const NitroViewer = defineComponent({
     headings: { type: String as PropType<"show" | "hide">, default: undefined },
     // "browser" keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default "app".
     contextMenu: { type: String as PropType<"app" | "browser">, default: undefined },
+    // mode="full" only: "plain" keeps the element's small built-in toolbar in place of the Office ribbon. Default "office".
+    toolbar: { type: String as PropType<"office" | "plain">, default: undefined },
     commands: Array as PropType<CmdDef[]>,
     contextItems: Array as PropType<CtxDef[]>,
     panes: Array as PropType<PaneDef[]>,
@@ -262,6 +264,7 @@ export const NitroViewer = defineComponent({
         if (props.gridlines === "show" || props.gridlines === "hide") node.setAttribute("gridlines", props.gridlines);
         if (props.headings === "show" || props.headings === "hide") node.setAttribute("headings", props.headings);
         if (props.contextMenu === "browser") node.setAttribute("contextmenu", "browser");
+        if (props.toolbar === "plain") node.setAttribute("toolbar", "plain");
         node.style.height = "100%";
         node.style.minHeight = "320px";
         node.addEventListener("nitro-load", () => emit("load", node));
@@ -331,6 +334,11 @@ export const NitroViewer = defineComponent({
       if (!el) return;
       if (v === "browser") el.setAttribute("contextmenu", "browser");
       else el.removeAttribute("contextmenu");
+    });
+    watch(() => props.toolbar, (v) => {
+      if (!el) return;
+      if (v === "plain") el.setAttribute("toolbar", "plain");
+      else el.removeAttribute("toolbar");
     });
     watch(() => props.spellchecker, (v) => {
       if (!el) return;

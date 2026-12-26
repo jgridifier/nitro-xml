@@ -26,6 +26,8 @@ export type NitroViewerProps = {
   headings?: "show" | "hide";
   /** `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live. */
   contextMenu?: "app" | "browser";
+  /** `mode="full"` only: `"plain"` keeps the element's small built-in toolbar in place of the Office ribbon, for a host that draws its own. Default `"office"`. Toggles live. */
+  toolbar?: "office" | "plain";
   /** Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; a change to a closure alone re-registers nothing. Registration errors reach `onError`. */
   commands?: NitroCommandDef[];
   /** Extension API: right-click rows, shown while `when(ctx)` holds. */

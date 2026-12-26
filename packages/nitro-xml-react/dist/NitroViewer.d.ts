@@ -56,6 +56,8 @@ export type NitroViewerProps = {
     headings?: "show" | "hide";
     /** `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live. */
     contextMenu?: "app" | "browser";
+    /** `mode="full"` only: `"plain"` keeps the element's small built-in toolbar in place of the Office ribbon, for a host that draws its own. Default `"office"`. Toggles live. */
+    toolbar?: "office" | "plain";
     /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
     spellchecker?: NitroSpellchecker;
     /** Fired after open + first paint attempt with the host element. */

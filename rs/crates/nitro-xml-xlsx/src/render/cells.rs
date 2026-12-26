@@ -957,11 +957,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
         intern.intern("overflowWrap"),
     );
     buf.set_style(EDITOR_BOX, min_width, intern_px(intern, w));
-    buf.set_style(
-        EDITOR_BOX,
-        max_width,
-        intern_px(intern, max_w),
-    );
+    buf.set_style(EDITOR_BOX, max_width, intern_px(intern, max_w));
     set_style_v(buf, intern, EDITOR_BOX, keys.height, "auto");
     buf.set_style(EDITOR_BOX, min_height, intern_px(intern, h));
     set_style_v(buf, intern, EDITOR_BOX, overflow_wrap, "anywhere");
@@ -987,13 +983,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     set_style_v(buf, intern, EDITOR_BOX, keys.z_index, "6");
     set_style_v(buf, intern, EDITOR_BOX, keys.overflow, "hidden");
     set_style_v(buf, intern, EDITOR_BOX, keys.white_space, "pre-wrap");
-    set_style_v(
-        buf,
-        intern,
-        EDITOR_BOX,
-        keys.font,
-        &look.font,
-    );
+    set_style_v(buf, intern, EDITOR_BOX, keys.font, &look.font);
     // After `font`, which resets it. The same line height as the cell's own text (`.xg-t`).
     set_style_v(buf, intern, EDITOR_BOX, line_height, "1.15");
     set_style_v(buf, intern, EDITOR_BOX, keys.padding, &format!("0 {pad}px"));

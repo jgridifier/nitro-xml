@@ -35,7 +35,11 @@ impl EditLook {
         let width = f64::from(width.max(1));
         let lines: f64 = text
             .split('\n')
-            .map(|line| (estimate_width_sized(line, self.font_px, bold) / width).ceil().max(1.0))
+            .map(|line| {
+                (estimate_width_sized(line, self.font_px, bold) / width)
+                    .ceil()
+                    .max(1.0)
+            })
             .sum();
         (lines * self.font_px * 1.15).ceil() as i32
     }
@@ -86,9 +90,10 @@ pub(super) fn edit_look(
     let vertical = align
         .and_then(|a| a.vertical.as_deref())
         .unwrap_or("bottom");
-    let merge = sheet.merges.iter().find(|m| {
-        row >= m.start.row && row <= m.end.row && col >= m.start.col && col <= m.end.col
-    });
+    let merge = sheet
+        .merges
+        .iter()
+        .find(|m| row >= m.start.row && row <= m.end.row && col >= m.start.col && col <= m.end.col);
     let (width, height) = match merge {
         Some(m) => (
             metrics.col_left(m.end.col + 1) - metrics.col_left(m.start.col),

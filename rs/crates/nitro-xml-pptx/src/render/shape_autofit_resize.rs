@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/render/shape-autofit-resize.ts; changes in PROVENANCE.md.
 
+//! `a:normAutofit` shapes go the same way, with a text scale in place of a height (see [`super::norm_fit`]).
+//!
 //! Upstream resizes an `a:spAutoFit` shape only when an inline text edit commits
 //! (`resolveInlineEditAutoFitHeight`); `renderSlideStage` paints the authored `a:ext/@cy`.
 //! So a shape is measured only after a text edit asked for it ([`SpAutofitSlideState::request_refit`]):
@@ -13,8 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use nitro_xml_render::measure::{LayoutReadBatch, LAYOUT_RESULT_LANES};
 
 use super::context::{PaintContext, StringIntern};
+use super::norm_fit::FitMemo;
 use crate::slide::DumpElement;
-use crate::text_layout::TextAutoFitMode;
+use crate::text_layout::{NormFit, TextAutoFitMode};
 use nitro_xml_render::measure::LayoutReadKind;
 
 /// Matches upstream `MIN_ELEMENT_SIZE` / `AUTOFIT_MIN_SHAPE_HEIGHT_PX`.
@@ -43,9 +46,27 @@ pub fn compute_auto_fit_shape_height_px(
     Some(next)
 }
 
+/// A shape whose text is measured, and what the height is held against.
+#[derive(Debug, Clone)]
+pub(crate) struct FitRead {
+    id: String,
+    height: f64,
+    /// For `a:normAutofit`: the painted scale, and the top and bottom insets together.
+    norm: Option<(NormFit, f64)>,
+}
+
+/// What a measurement changes about a shape.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Refit {
+    /// `a:spAutoFit`: the shape's new height, px.
+    Height(f64),
+    /// `a:normAutofit`: `(@fontScale, @lnSpcReduction)`.
+    Scale(u32, u32),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LayoutReadRecord {
-    pub autofit: Option<(String, f64, TextAutoFitMode)>,
+    pub autofit: Option<FitRead>,
     /// The shape whose painted text box this read asks for ([`LayoutReadKind::ContentRect`]).
     pub text_extent: Option<String>,
 }
@@ -59,8 +80,10 @@ pub type TextExtents = BTreeMap<String, [f64; 4]>;
 pub struct SpAutofitSlideState {
     /// Elements whose text just changed and still await a measurement.
     refit: BTreeSet<String>,
-    /// `(element id, new height px)` decided from a measurement, not yet written to the model.
-    resolved: Vec<(String, f64)>,
+    /// `(element id, change)` decided from a measurement, not yet written to the model.
+    resolved: Vec<(String, Refit)>,
+    /// What is known about the fit of each `a:normAutofit` shape edited so far.
+    norm: BTreeMap<String, FitMemo>,
     last_read_records: Vec<LayoutReadRecord>,
     /// Painted text boxes of the text shapes, from the last read-back.
     text_extents: TextExtents,
@@ -92,6 +115,14 @@ impl SpAutofitSlideState {
 
     pub fn request_refit(&mut self, element_id: &str) {
         self.refit.insert(element_id.to_owned());
+        if let Some(memo) = self.norm.get_mut(element_id) {
+            memo.restart();
+        }
+    }
+
+    /// Measure again after a [`Refit::Scale`] was applied: the step is confirmed or corrected.
+    pub fn continue_refit(&mut self, element_id: &str) {
+        self.refit.insert(element_id.to_owned());
     }
 
     pub fn wants_refit(&self, element_id: &str) -> bool {
@@ -102,11 +133,9 @@ impl SpAutofitSlideState {
         // A request whose shape was not queued for measurement in this paint (deleted, undone
         // away, hidden from the painters, not spAutoFit any more) can never be answered: cancel it.
         self.refit.retain(|id| {
-            records.iter().any(|r| {
-                r.autofit
-                    .as_ref()
-                    .is_some_and(|(rec_id, _, _)| rec_id == id)
-            })
+            records
+                .iter()
+                .any(|r| r.autofit.as_ref().is_some_and(|fit| fit.id == *id))
         });
         self.last_read_records = records;
     }
@@ -120,17 +149,29 @@ impl SpAutofitSlideState {
             return;
         }
         for (i, rec) in self.last_read_records.iter().enumerate() {
-            let Some((element_id, current_height, mode)) = rec.autofit.as_ref() else {
+            let Some(FitRead { id, height, norm }) = rec.autofit.as_ref() else {
                 continue;
             };
             let measured = batch.values[i * LAYOUT_RESULT_LANES];
-            if !self.refit.remove(element_id) {
+            if !self.refit.remove(id) {
                 continue;
             }
-            if let Some(next) =
-                compute_auto_fit_shape_height_px(Some(*mode), measured, *current_height)
-            {
-                self.resolved.push((element_id.clone(), next));
+            let change = match norm {
+                Some((painted, insets)) => self
+                    .norm
+                    .entry(id.clone())
+                    .or_default()
+                    .next(painted, measured, *height, *insets)
+                    .map(|(font, line)| Refit::Scale(font, line)),
+                None => compute_auto_fit_shape_height_px(
+                    Some(TextAutoFitMode::Shrink),
+                    measured,
+                    *height,
+                )
+                .map(Refit::Height),
+            };
+            if let Some(change) = change {
+                self.resolved.push((id.clone(), change));
             }
         }
         self.last_read_records.clear();
@@ -164,8 +205,8 @@ impl SpAutofitPaintState {
         out
     }
 
-    /// Heights decided since the last call: `(slide index, element id, height px)`.
-    pub fn take_resolved(&mut self) -> Vec<(usize, String, f64)> {
+    /// Changes decided since the last call: `(slide index, element id, change)`.
+    pub fn take_resolved(&mut self) -> Vec<(usize, String, Refit)> {
         let mut out = Vec::new();
         for (slide, state) in &mut self.by_slide {
             for (id, h) in std::mem::take(&mut state.resolved) {
@@ -186,29 +227,42 @@ impl SpAutofitPaintState {
 }
 
 /// Queue the `ScrollHeight` read for a shape whose text was just edited (no-op otherwise).
-pub fn queue_sp_autofit_scroll_height<I: StringIntern>(
+pub fn queue_autofit_scroll_height<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
-    element_id: &str,
-    auto_fit_mode: Option<TextAutoFitMode>,
+    el: &DumpElement,
     text_block_node_id: u32,
     current_height_px: f64,
 ) {
-    if auto_fit_mode != Some(TextAutoFitMode::Shrink) || !ctx.sp_autofit.wants_refit(element_id) {
-        return;
-    }
     // Authored height 0 keeps overflowing, as upstream paints it.
-    if current_height_px <= 0.0 {
+    if current_height_px <= 0.0 || !ctx.sp_autofit.wants_refit(&el.id) {
         return;
     }
+    let layout = el.text_body_layout.as_ref();
+    let norm = match el.auto_fit_mode {
+        Some(TextAutoFitMode::Shrink) => None,
+        // Turned lines run along the height: its measure says nothing about how many there are. WordArt has its own size.
+        Some(TextAutoFitMode::Normal)
+            if el.text_warp_preset.is_none() && layout.is_none_or(|l| l.vert.is_none()) =>
+        {
+            let Some(painted) = el.norm_fit else {
+                return;
+            };
+            Some((
+                painted,
+                layout.map_or(0.0, |l| l.inset_top_px + l.inset_bottom_px),
+            ))
+        }
+        _ => return,
+    };
     ctx.push_layout_read(
         text_block_node_id,
         LayoutReadKind::ScrollHeight,
         0,
-        Some((
-            element_id.to_owned(),
-            current_height_px,
-            TextAutoFitMode::Shrink,
-        )),
+        Some(FitRead {
+            id: el.id.clone(),
+            height: current_height_px,
+            norm,
+        }),
     );
 }
 

@@ -43,6 +43,8 @@ mod selection;
 mod shape;
 #[cfg(test)]
 pub(crate) use shape::tests::painted_strings;
+mod fit_text;
+mod norm_fit;
 mod shape_autofit_resize;
 mod slideshow;
 mod smartart;
@@ -83,8 +85,9 @@ use nitro_xml_render::{CommandBuffer, LayoutReadBatch};
 
 use crate::presentation::Presentation;
 
+pub use fit_text::FitText;
 use shape_autofit_resize::SpAutofitPaintState as SpAutofitState;
-pub use shape_autofit_resize::{SpAutofitPaintState, TextExtents};
+pub use shape_autofit_resize::{Refit, SpAutofitPaintState, TextExtents};
 
 pub struct SlidePaintViewport {
     pub slide_index: usize,
@@ -346,6 +349,7 @@ mod tests {
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,
+            norm_fit: None,
             text_warp_preset: None,
             text_warp_adj: None,
             text_warp_adj2: None,

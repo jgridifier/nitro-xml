@@ -41,7 +41,7 @@ const STYLE =
   ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
 
 import { keyQueue } from "./pptx-keys.js";
-import { cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
+import { cellAcross, cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
 import { attachCellRange } from "./pptx-cell-range.js";
 
 export function attach(el) {
@@ -535,12 +535,16 @@ export function attach(el) {
 
   /** Sticky x of repeated Up/Down presses: valid while the caret still sits where the last line move put it. */
   let goal = null;
+  /** After `lineOffset`: the sticky x of a press that found no line to go to in that direction, else null. */
+  let offEdge = null;
 
   /**
    * Target offset for Up/Down: the offset on the previous/next visual line whose x is nearest the sticky goal x, read
    * from the same caret rects as the painted caret. The first line's Up goes to the start, the last line's Down to the end.
+   * With `enterX` the caret comes from another cell: the offset nearest that x on the first line (`down`) or the last one.
    */
-  const lineOffset = (shapeId, offset, down) => {
+  const lineOffset = (shapeId, offset, down, enterX = null) => {
+    offEdge = null;
     const shapeEl = shapeElOf(shapeId);
     if (!shapeEl) return offset;
     const paras = []; // { para, atoms, base, len }: the flat-text layout, no layout reads
@@ -602,24 +606,39 @@ export function attach(el) {
       cache.set(k, r);
       return r;
     };
-    const atLineEnd = isUp() && caret.offset === offset ? upRect(shapeEl, offset) : null; // End on a wrapped line
-    const here = atLineEnd ? { x: atLineEnd.x, top: atLineEnd.top } : pt(offset);
-    if (!here) return down ? n : 0;
-    // Only the lines next to the caret are measured: walk to the first offset on another line, then across that line.
     const step = down ? 1 : -1;
     const same = (a, b) => Math.abs(a.top - b.top) < 2;
+    /** Of the line holding offset `k` (its first one in the direction of the move), the offset nearest the goal x. */
+    const across = (k) => {
+      const line = pt(k);
+      let best = k;
+      for (; k >= 0 && k <= n && (!pt(k) || same(pt(k), line)); k += step) {
+        if (pt(k) && Math.abs(pt(k).x - goal.x) < Math.abs(pt(best).x - goal.x)) best = k;
+      }
+      goal.offset = best;
+      return best;
+    };
+    if (enterX !== null) {
+      let k = down ? 0 : n;
+      while (k >= 0 && k <= n && !pt(k)) k += step;
+      if (k < 0 || k > n) return down ? 0 : n;
+      goal = { shapeId, offset: k, x: enterX };
+      return across(k);
+    }
+    // End on a wrapped line; and in a cell the start of a line below a wrap, or Up there would leave the cell.
+    const onLine = caret && caret.offset === offset ? (isUp() ? upRect(shapeEl, offset) : isDown() && splitCell(shapeId) ? downRect(shapeEl, offset) : null) : null;
+    const here = onLine ? { x: onLine.x, top: onLine.top } : pt(offset);
+    if (!here) return down ? n : 0;
+    // Only the lines next to the caret are measured: walk to the first offset on another line, then across that line.
     let k = offset + step;
     while (k >= 0 && k <= n && (!pt(k) || same(pt(k), here))) k += step;
-    if (k < 0) return 0;
-    if (k > n) return n;
-    const line = pt(k);
-    if (!goal || goal.shapeId !== shapeId || goal.offset !== offset) goal = { shapeId, offset, x: here.x };
-    let best = k;
-    for (; k >= 0 && k <= n && (!pt(k) || same(pt(k), line)); k += step) {
-      if (pt(k) && Math.abs(pt(k).x - goal.x) < Math.abs(pt(best).x - goal.x)) best = k;
+    const sticky = goal && goal.shapeId === shapeId && goal.offset === offset;
+    if (k < 0 || k > n) {
+      offEdge = sticky ? goal.x : here.x;
+      return k < 0 ? 0 : n;
     }
-    goal.offset = best;
-    return best;
+    if (!sticky) goal = { shapeId, offset, x: here.x };
+    return across(k);
   };
 
   // ---- Caret placement ----
@@ -1588,12 +1607,16 @@ export function attach(el) {
       if (!caret) return;
       const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
       let newOff;
+      let toCell = null; // Up / Down past the first or last line of a table cell: the cell above or below
       let newUp = false; // the new caret sits at the end of a wrapped line (see `upAt`)
       let newDown = false; // ... or at the start of the line below the wrap (`downAt`)
       if (word && isArrow) {
         newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
       } else if (vert) {
-        newOff = lineOffset(caret.shapeId, caret.offset, e.key === "ArrowDown");
+        const down = e.key === "ArrowDown";
+        newOff = lineOffset(caret.shapeId, caret.offset, down);
+        toCell = offEdge !== null && !e.shiftKey && splitCell(caret.shapeId) ? cellAcross(dom, caret.shapeId, down) : null;
+        if (toCell) newOff = lineOffset(toCell, 0, down, offEdge);
       } else if (isArrow) {
         if (hasSel && !e.shiftKey) {
           // Plain Left/Right collapses to the selection edge without moving further.
@@ -1610,7 +1633,7 @@ export function attach(el) {
       if (vert && !word) newDown = true; // Up/Down put the caret on the line they went to
       newDown = !!newDown;
       // End twice on a wrapped line is the second press
-      const sameSpot = newOff === caret.offset && newUp === isUp() && newDown === isDown();
+      const sameSpot = !toCell && newOff === caret.offset && newUp === isUp() && newDown === isDown();
 
       if (e.shiftKey) {
         // Shift+nav: extend selection
@@ -1627,7 +1650,8 @@ export function attach(el) {
         const hadSel = !!anchor;
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
         if (!sameSpot || hadSel) {
-          caret = { shapeId: caret.shapeId, offset: newOff };
+          if (toCell) lastCell = toCell;
+          caret = { shapeId: toCell || caret.shapeId, offset: newOff };
           upAt = newUp ? caret : null;
           downAt = newDown ? caret : null;
           void syncModel(caret);

@@ -837,7 +837,100 @@ pub fn paint<I: StringIntern>(
         );
         n += 1;
     }
+    // The oracle cuts spilled text at the freeze line, so the parity harness (`hide_pivots`) keeps the cut.
+    if viewport.frozen_cols > 0 && !viewport.hide_pivots {
+        for item in items.iter().filter(|i| i.overflowing) {
+            let Some(layer) = spill_layer(viewport, metrics, item) else {
+                continue;
+            };
+            paint_spill(
+                buf,
+                intern,
+                &keys,
+                (div, span),
+                n,
+                item,
+                metrics.zoom,
+                layer,
+                &mut font_memo,
+            );
+            n += 1;
+        }
+    }
     paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints, &edited);
+}
+
+/// The pane across the freeze line that a cell's spilled text runs into, if it does (a title in a frozen A1 over
+/// the columns to its right, #1476).
+fn spill_layer(
+    viewport: &GridPaintViewport,
+    metrics: &crate::view::metrics::GridMetrics,
+    item: &CellItem,
+) -> Option<u32> {
+    let line = metrics.col_left(viewport.frozen_cols);
+    let left = item.x + item.text_left;
+    let crosses = left < line && left + item.text_width > line;
+    let other = if item.col < viewport.frozen_cols {
+        viewport.frozen_cols
+    } else {
+        0
+    };
+    crosses.then(|| cell_layer(viewport, item.row, other))
+}
+
+/// The same text once more in the neighbouring pane: every pane clips its own cells, and they share coordinates, so
+/// the two halves meet at the freeze line as in Excel. Only the text, and nothing for a screen reader.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn paint_spill<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    keys: &PaintKeys,
+    (div, span): (u32, u32),
+    n: usize,
+    item: &CellItem,
+    zoom: f64,
+    layer: u32,
+    font_memo: &mut FontCssMemo,
+) {
+    let mut text = item.clone();
+    text.view.fill = None;
+    text.view.borders = Default::default();
+    text.view.data_bar = None;
+    text.view.icon = None;
+    text.view.sparkline = None;
+    text.view.has_comment = false;
+    text.error_mark = false;
+    paint_one_cell(
+        buf,
+        intern,
+        keys,
+        div,
+        span,
+        n,
+        &text,
+        zoom,
+        false,
+        layer,
+        &mut String::new(),
+        &mut StyleInternMemo::new(),
+        font_memo,
+    );
+    let id = CELL_BASE + n as u32;
+    set_attr_v(buf, intern, id, keys.role, "presentation");
+    set_attr_v(buf, intern, id, keys.aria_hidden, "true");
+    let test_id = intern.intern("data-testid");
+    set_attr_v(
+        buf,
+        intern,
+        id,
+        test_id,
+        &format!(
+            "spill-{}{}",
+            crate::address::column_label(item.col),
+            item.row + 1
+        ),
+    );
 }
 
 /// Viewer first-paint has no edit hints; keep the overlay body out of line so cold open

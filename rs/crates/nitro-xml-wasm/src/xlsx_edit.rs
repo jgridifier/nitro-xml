@@ -35,6 +35,8 @@ pub struct PendingValidation {
     pub col: u32,
     pub text: String,
     pub rule: Option<serde_json::Value>,
+    /// The entry is a formula that cannot be read, not a value a rule refused.
+    pub formula: bool,
 }
 
 impl PendingValidation {
@@ -54,6 +56,9 @@ impl PendingValidation {
         );
         obj.insert("text".into(), self.text.clone().into());
         obj.insert("rule".into(), self.rule.clone().unwrap_or_default());
+        if self.formula {
+            obj.insert("formula".into(), true.into());
+        }
         v
     }
 }
@@ -1352,11 +1357,11 @@ impl XlsxState {
                 // An undo or redo that put back only a sheet's view settings (gridlines, headings, freeze
                 // panes, zoom), its sizes, or a few cells: re-read just that, never the whole grid.
                 let restored = self.edit.as_ref().and_then(|e| e.restored_scope().cloned());
-                match restored {
+                match &restored {
                     Some(RestoredScope::Settings { sheet }) => {
-                        self.sync_view_flags_from_edit(sheet)
+                        self.sync_view_flags_from_edit(*sheet)
                     }
-                    Some(RestoredScope::Layout { sheet, .. }) => self.sync_layout_from_edit(sheet),
+                    Some(RestoredScope::Layout { sheet, .. }) => self.sync_layout_from_edit(*sheet),
                     Some(RestoredScope::Cells { sheet, ranges }) => {
                         let coords: Option<Vec<(u32, u32)>> = ranges
                             .iter()
@@ -1365,12 +1370,15 @@ impl XlsxState {
                             .map(|v| v.concat());
                         match coords {
                             Some(coords) if coords.len() <= BORDER_CELL_CAP as usize => {
-                                self.sync_cells_from_edit(sheet, &coords)
+                                self.sync_cells_from_edit(*sheet, &coords)
                             }
                             _ => self.sync_model_from_edit(),
                         }
                     }
                     None => self.sync_model_from_edit(),
+                }
+                if let Some(RestoredScope::Cells { sheet, ranges }) = &restored {
+                    self.show_restored_cells(*sheet as usize, ranges);
                 }
             } else if id.starts_with("data.") {
                 // Sort and filter rewrite rows and row visibility; with the grid in the host the
@@ -1818,6 +1826,29 @@ impl XlsxState {
         let Some(edit) = self.edit.as_mut() else {
             return Ok(false);
         };
+        // A formula Excel would not take keeps the editor open too, and no answer enters it.
+        if let Some(message) = edit
+            .cell()
+            .is_editing()
+            .then(|| nitro_xml_xlsx::editor::formula_check::entry_problem(edit.cell().text()))
+            .flatten()
+        {
+            let cell = edit.cell();
+            self.pending_validation = Some(PendingValidation {
+                violation: Violation {
+                    style: AlertStyle::Stop,
+                    title: "Formula not entered".to_owned(),
+                    message: message.to_owned(),
+                },
+                sheet: cell.sheet(),
+                row: cell.row(),
+                col: cell.col(),
+                text: cell.text().to_owned(),
+                rule: None,
+                formula: true,
+            });
+            return Ok(false);
+        }
         if !allowed {
             // A refused value keeps the editor open; the loader asks the user what to do (#777).
             if let Some(Verdict::Invalid(violation)) = edit.pending_edit_verdict() {
@@ -1831,6 +1862,7 @@ impl XlsxState {
                     col,
                     text,
                     rule: edit.validation_rule_json(sheet, row, col),
+                    formula: false,
                 });
                 return Ok(false);
             }
@@ -2105,6 +2137,44 @@ impl XlsxState {
             self.active = idx;
             self.workbook.active_sheet = idx as u32;
         }
+    }
+
+    /// After an undo or redo of cells, go to them as Excel does: their sheet, with them selected and in view. A
+    /// selection that already covers them stays (undoing a fill or a format leaves the range as it was picked).
+    fn show_restored_cells(&mut self, sheet: usize, ranges: &[String]) {
+        let ranges: Vec<CellRange> = ranges
+            .iter()
+            .filter_map(|r| nitro_xml_xlsx::parse_range(r))
+            .collect();
+        let Some(first) = ranges.first().map(|r| r.start) else {
+            return;
+        };
+        // The edit session is open, so its host holds every sheet and no file bytes are read.
+        if sheet != self.active && self.set_active_sheet(&[], sheet).is_err() {
+            return;
+        }
+        let Some(target) = self.sheet_mut(sheet) else {
+            return;
+        };
+        let covers = |a: &CellRange, b: &CellRange| {
+            a.start.row <= b.start.row
+                && a.start.col <= b.start.col
+                && a.end.row >= b.end.row
+                && a.end.col >= b.end.col
+        };
+        let covered = target.view.selection.as_ref().is_some_and(|sel| {
+            ranges
+                .iter()
+                .all(|r| sel.ranges.iter().any(|s| covers(s, r)))
+        });
+        if !covered {
+            let mut selection = select_cell(target, first);
+            if ranges.len() > 1 || ranges[0].end != first {
+                selection.ranges = ranges;
+            }
+            target.view.selection = Some(selection);
+        }
+        self.scroll_to_cell(first.row, first.col);
     }
 
     /// Grow every selected range to whole rows (`rows`), whole columns (`cols`) or, when that is what
@@ -3064,6 +3134,60 @@ mod tests {
         assert_eq!(name(next_in_ranges(&ranges, at("D1"), true, false)), "A1");
         assert_eq!(name(next_in_ranges(&ranges, at("A1"), true, true)), "D1");
         assert!(next_in_ranges(&ranges, at("B1"), true, false).is_none());
+    }
+
+    #[test]
+    fn catches_a_broken_formula_leaving_the_cell_editor() {
+        // Catches: Enter putting `=1+` in the cell as a dead value instead of keeping the editor open with the reason.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let x = h.xlsx.as_mut().unwrap();
+        x.formula_focus().unwrap();
+        x.edit
+            .as_mut()
+            .unwrap()
+            .cell_mut()
+            .set_buffer("=1+".into(), 3, 3);
+        assert!(!x.formula_commit().unwrap());
+        let pending = x.pending_validation_json().expect("the reason");
+        assert_eq!(pending["formula"], true);
+        assert!(x.edit.as_ref().unwrap().cell().is_editing());
+        let cell = x.edit.as_mut().unwrap().cell_mut();
+        cell.set_buffer("=1+2".into(), 4, 4);
+        assert!(x.formula_commit().unwrap());
+        assert!(x.pending_validation_json().is_none());
+    }
+
+    #[test]
+    fn catches_undo_out_of_sight_changing_a_cell_nobody_sees() {
+        // Catches: Ctrl+Z putting back a cell that is scrolled away or on another sheet and leaving the view and the
+        // selection where they were (Excel goes to the change), or shrinking a selection that covers it.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":80,"col":2,"text":"far"}"#)
+            .unwrap();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_selection_ref("A1").unwrap();
+        x.set_host_scroll(Some(0.0), Some(0.0)).unwrap();
+        x.dispatch_chrome("edit.undo").unwrap();
+        assert_eq!(x.selection_ref_now().as_deref(), Some("C81"));
+        assert!(x.visible_top_left().0 > 0, "the undone cell is in view");
+        x.apply_selection_ref("A1").unwrap();
+        x.dispatch_chrome("edit.redo").unwrap();
+        assert_eq!(x.selection_ref_now().as_deref(), Some("C81"));
+        x.apply_selection_ref("B79:D83|B79").unwrap();
+        x.dispatch_chrome("edit.undo").unwrap();
+        assert_eq!(x.selection_ref_now().as_deref(), Some("B79:D83"));
     }
 
     #[test]

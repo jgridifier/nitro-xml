@@ -209,6 +209,90 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.copied-cells-wear-dashes-and-enter-pastes-them-once',
+		// Catches: Ctrl+C showing nothing on the copied cells, Enter moving down instead of pasting them, the dashes staying after
+		// that paste (a second Enter would paste again), and Escape or typing leaving them there.
+		fn: async (page) => {
+			const marks = (n) => step(`${n} dashed outline(s)`, pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.nx-sel-copy').length, null, (k) => k === n, { timeout: TIMEOUT, label: 'copy marks' }));
+			const text = (ref, want) => step(`${ref} holds ${want}`, pollUntil(page, (id) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="${id}"]`)?.textContent ?? null, `cell-${ref}`, (t) => t === want, { timeout: TIMEOUT, label: ref }));
+			await page.getByTestId('cell-A1').click();
+			await page.keyboard.press('Control+c');
+			await marks(1);
+			await page.keyboard.press('ArrowRight');
+			await page.keyboard.press('Enter');
+			await text('B1', 'Region');
+			await marks(0);
+			await page.keyboard.press('Enter');
+			await waitBar(page, { bar: '', name: 'B2' }, 'the next Enter only moves down');
+			await page.keyboard.press('Control+c');
+			await marks(1);
+			await page.keyboard.press('Escape');
+			await marks(0);
+			await page.keyboard.press('Control+c');
+			await marks(1);
+			await page.keyboard.type('x');
+			await marks(0);
+			await page.keyboard.press('Enter');
+			await text('B2', 'x');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.editing-keys-stay-in-the-cell-being-typed-in',
+		// Catches: Ctrl+A right after typing selecting the whole sheet instead of the cell's text, so the next key landed beside the
+		// old text (#1475), and the editor drawn in its own small font instead of the cell's.
+		fn: async (page) => {
+			await page.getByTestId('cell-A2').click();
+			const font = await page.evaluate(() => getComputedStyle(document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="cell-A2"] .xg-t')).fontSize);
+			await page.keyboard.type('12345');
+			await page.keyboard.press('Control+a');
+			await page.keyboard.type('7');
+			const now = await step('only the new text is left', pollUntil(page, () => {
+				const e = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit');
+				return e ? { text: e.textContent, font: getComputedStyle(e).fontSize } : null;
+			}, null, (e) => e && e.text === '7', { timeout: TIMEOUT, label: 'editor text' }));
+			await page.keyboard.press('Escape');
+			return now.font === font ? null : `the editor's font is ${now.font}, the cell's ${font}`;
+		},
+	},
+	{
+		id: 'xlsx.a-formula-excel-would-refuse-is-not-entered',
+		// Catches: `=1+` or a call with arguments missing entered as a dead cell; the reason not said; Retry losing what was typed.
+		fn: async (page) => {
+			await goTo(page, 'B7', 1, 6);
+			for (const [typed, reason] of [['=1+', 'problem with this formula'], ['=ROUND(2', 'too few arguments']]) {
+				await page.keyboard.type(typed);
+				await page.keyboard.press('Enter');
+				const alert = page.getByTestId('validation-alert');
+				await step(`${typed} is sent back`, alert.waitFor({ timeout: TIMEOUT }));
+				const said = await alert.textContent();
+				if (!said.includes(reason)) return `${typed}: the alert says ${said}`;
+				await page.getByTestId('validation-retry').click();
+				await step('the text is still there', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit')?.textContent ?? null, null, (t) => t === typed, { timeout: TIMEOUT, label: 'editor text' }));
+				await page.keyboard.press('Escape');
+				await waitBar(page, { bar: '', name: 'B7' }, 'nothing was entered');
+			}
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.page-down-shows-the-next-screen-and-undo-goes-back-to-its-cell',
+		// Catches: PageDown moving the cell cursor to the last visible row without turning the page, and Undo changing a cell that is
+		// scrolled out of sight without going there.
+		fn: async (page) => {
+			await goTo(page, 'B2', 1, 1);
+			await page.keyboard.type('here');
+			await page.keyboard.press('Enter');
+			const at = () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value.trim() ?? '';
+			await page.keyboard.press('PageDown');
+			await page.keyboard.press('PageDown');
+			const down = await step('two screens down', pollUntil(page, at, null, (s) => Number(/\d+/.exec(s)?.[0]) > 30, { timeout: TIMEOUT, label: 'paged' }));
+			await page.keyboard.press('Control+z');
+			await waitBar(page, { bar: '', name: 'B2' }, `Undo goes back to B2 from ${down}`);
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxEditingCoreChecks(browserNames) {

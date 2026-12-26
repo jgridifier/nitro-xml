@@ -378,7 +378,7 @@ export function attach(el) {
     showing = true;
     let answer;
     try {
-      fire(p.style === "stop" ? "blocked" : "warned", p);
+      if (!p.formula) fire(p.style === "stop" ? "blocked" : "warned", p);
       answer = await alertDialog(p);
     } finally {
       showing = false;

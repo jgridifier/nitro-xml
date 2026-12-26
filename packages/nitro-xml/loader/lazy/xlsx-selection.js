@@ -1207,9 +1207,10 @@ export function attach(el) {
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement), and so does a slicer's list.
     if (e.composedPath().some((n) => n === el._ch || (n.classList && (n.classList.contains("nx") || n.classList.contains("xg-sl-list"))) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
-    // Ctrl+arrows, Ctrl+Home/End: the viewer moves the selection itself (after this handler), so read it back.
+    // Ctrl+arrows, Ctrl+Home/End, and Ctrl+Z/Y (which go to what they change): the viewer moves the selection itself
+    // (after this handler), so read it back.
     // A jump may scroll the view (to the first unfrozen cell, or the last used one): repaint once the engine's frame lands.
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End")) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || /^[zy]$/i.test(e.key))) {
       setTimeout(() => void adoptEngineSelection(true).then(() => { state.awaitFrame = true; origElTick(); }).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error)), 0);
     }
     // A selected chart or slicer (#1262) takes the arrow keys: each press nudges it one pixel (one undo step) and the cell cursor stays.
@@ -1365,8 +1366,8 @@ export function attach(el) {
       el.document._nxPainted = 0;
       origElTick();
     }
-    // Select Row / Select Column move the engine's selection past this overlay.
-    if (op === "cmd" && /^edit\.select-(row|column)$/.test(arg)) await adoptEngineSelection(true);
+    // Select Row / Select Column, Undo and Redo move the engine's selection past this overlay.
+    if (op === "cmd" && /^edit\.(select-(row|column)$|undo|redo)/.test(arg)) await adoptEngineSelection(true);
     if (op === "sheet" || op === "zoom-in" || op === "zoom-out" || op === "zoom-set") {
       state.colMap.clear();
       state.rowMap.clear();

@@ -47,6 +47,8 @@ export async function boot(opts) {
     const editable = EDITABLE[format] && !VIEWER_ONLY && (mode !== "view" || new URLSearchParams(location.search).has("edit"));
     e.setAttribute("readonly", editable ? "false" : "");
     e.setAttribute("mode", mode);
+    // This page is the workbook, so arrows and typing work as soon as it is open. An embedded element never takes focus.
+    if (editable && format === "xlsx" && mode === "full") e.setAttribute("autofocus", "");
     // Ctrl+S and the Save button download through the element; name the file after the opened one.
     e._fileName = () => lastName;
     return e;

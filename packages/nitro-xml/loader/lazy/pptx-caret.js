@@ -1499,16 +1499,14 @@ export function attach(el) {
     if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && (firstCellOfSelectedTable() || (caret && splitCell(caret.shapeId) && editing))) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      // The decision waits for the keys already queued; the action is issued after the queue call returns (it is not re-entrant).
-      const decide = async () => listLevelCommand(e.shiftKey);
-      const decided = el._nxPptxKeys ? el._nxPptxKeys.order(decide) : decide();
-      decided
-        .then((cmd) => {
-          if (cmd) return el.shellAction("cmd", cmd);
-          const go = () => tracked(moveCell(e.shiftKey));
-          return el._nxPptxKeys ? el._nxPptxKeys.order(go) : go();
-        })
-        .then(() => el._tick(), (err) => el._fail && el._fail(err));
+      // It waits for the keys already queued, and goes ahead of the ones typed since: they belong to the next cell.
+      const go = async () => {
+        const cmd = listLevelCommand(e.shiftKey);
+        if (cmd) await commandInOrder(cmd);
+        else await tracked(moveCell(e.shiftKey));
+        el._tick();
+      };
+      (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
       return;
     }
 

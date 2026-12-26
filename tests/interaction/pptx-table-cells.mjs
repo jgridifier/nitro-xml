@@ -436,6 +436,18 @@ try {
 	await page.keyboard.type('S');
 	check(await until(textsAre([['S', 'Value'], ['Alpha', '42']])), `typing after Shift+Tab: ${JSON.stringify(await texts())}`);
 	await undoTo(FIXTURE, 'Undo did not restore the cell after Shift+Tab and typing');
+	// Catches: text typed right after Tab, before the next cell has the caret, landing in the cell Tab left.
+	box = await textBox(0, 0);
+	await page.mouse.click(box.x + box.w / 2, box.y + box.h / 2);
+	check(await until(() => caretIn(0, 0)), 'the click on the first cell did not put the caret in it');
+	for (const t of ['x', 'y', 'z']) {
+		await page.keyboard.press('Tab');
+		await page.keyboard.type(t);
+	}
+	check(await until(textsAre([['Name', 'x'], ['y', 'z']])), `filling cells with Tab in between, quickly: ${JSON.stringify(await texts())}`);
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	await undoTo(FIXTURE, 'Undo did not restore the cells filled quickly');
 
 	// Tab in the last cell adds a row (as one undo step), copying the last row's cell properties and height.
 	box = await textBox(1, 1);

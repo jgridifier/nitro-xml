@@ -17,6 +17,10 @@
 - **Charts from PowerPoint and Excel files**: bubble charts are drawn; a legend keeps its own space and lists every
   entry; category labels wrap, turn or thin out instead of being cut; data labels move off each other; titles and
   labels take the text size the file sets, and a chart with one named series gets its automatic title.
+- **PowerPoint text fits its box**: "Shrink text on overflow" makes the text smaller, and larger again, while it is typed,
+  resized or formatted, in PowerPoint's own steps, and saves the scale (#1478). On a device with no Calibri and no web
+  fonts, Calibri text is drawn at Calibri's width, so lines and labels break where Office breaks them (#1480).
+- **Equations made in PowerPoint** in the last paragraph of a text box are drawn, at their own size and place (#1477).
 - `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
   not entered; no `nitro-validation` event is sent for it.
 

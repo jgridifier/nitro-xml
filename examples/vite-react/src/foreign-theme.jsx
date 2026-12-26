@@ -28,6 +28,8 @@ function App() {
   const themed = params.get("theme") !== "default";
   // `?styleToken=1`: set a token through the wrapper's `style` prop instead of `theme` (secondary path).
   const styleToken = params.get("styleToken") === "1";
+  // `?toolbar=plain`: the small built-in toolbar in place of the Office ribbon.
+  const toolbar = params.get("toolbar") === "plain" ? "plain" : undefined;
   const [format, setFormat] = useState(params.get("format") || "xlsx");
   const [ready, setReady] = useState(false);
   const entry = useMemo(() => FORMATS.find((f) => f.id === format) || FORMATS[0], [format]);
@@ -70,6 +72,7 @@ function App() {
           fileName={entry.name}
           editable
           mode="full"
+          toolbar={toolbar}
           theme={themed ? FOREIGN_THEME : undefined}
           onReady={() => setReady(true)}
           style={styleToken ? { height: "100%", "--nx-bg": FOREIGN_THEME.bg } : { height: "100%" }}

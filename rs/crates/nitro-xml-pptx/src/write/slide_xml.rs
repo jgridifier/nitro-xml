@@ -1045,7 +1045,15 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     apply_xfrm(shape, el);
     apply_aspect_lock(shape, el);
     // A picture fill is written with its relationship, in `retarget_blip`.
-    if let Some(mode) = el.fill_mode.as_deref().filter(|m| *m != "picture") {
+    // The fill Office's own shape style already gives is not repeated on the shape.
+    let styled_fill = el.office_style
+        && el.fill_mode.as_deref() == Some("solid")
+        && el.fill_color.as_deref() == Some(crate::edit::shapes::OFFICE_SHAPE_FILL);
+    if let Some(mode) = el
+        .fill_mode
+        .as_deref()
+        .filter(|m| *m != "picture" && !styled_fill)
+    {
         apply_fill(shape, mode, el.fill_color.as_deref());
     }
     if el.stroke_color.is_some() || el.stroke_width.is_some() || el.stroke_dash.is_some() {
@@ -3638,7 +3646,12 @@ fn new_shape_xml(
     // Fill and line are applied by `apply_element` so solid vs none share one path.
 
     let mut body_pr = elem(ns::A, "bodyPr");
-    set_attr(&mut body_pr, "wrap", "square");
+    if el.office_style {
+        // Its `anchor` is the model's (`apply_body_props`).
+        set_attr(&mut body_pr, "rtlCol", "0");
+    } else {
+        set_attr(&mut body_pr, "wrap", "square");
+    }
     let mut rpr = elem(ns::A, "rPr");
     set_attr(&mut rpr, "lang", "en-US");
     let mut t = elem(ns::A, "t");
@@ -3651,6 +3664,12 @@ fn new_shape_xml(
     r.children.push(Node::Element(rpr));
     r.children.push(Node::Element(t));
     let mut p = elem(ns::A, "p");
+    if el.office_style {
+        // Every paragraph the text gets is made from this one.
+        let mut p_pr = elem(ns::A, "pPr");
+        set_attr(&mut p_pr, "algn", "ctr");
+        p.children.push(Node::Element(p_pr));
+    }
     p.children.push(Node::Element(r));
     let mut tx = elem(ns::P, "txBody");
     tx.children.push(Node::Element(body_pr));
@@ -3660,11 +3679,40 @@ fn new_shape_xml(
     let mut sp = elem(ns::P, "sp");
     sp.children.push(Node::Element(nv));
     sp.children.push(Node::Element(sp_pr));
+    if el.office_style {
+        sp.children.push(Node::Element(office_shape_style()));
+    }
     sp.children.push(Node::Element(tx));
     apply_element(&mut sp, el)?;
     // apply_element may rewrite xfrm rot again; new shapes already carry it.
     // A second apply_fill runs when fill_mode is set — new shapes from addShape are.
     Ok(sp)
+}
+
+/// The `p:style` Office puts on a shape it inserts: accent 1 fill, an outline of a darker accent 1, no effect, and text in
+/// the theme's body font and light colour.
+fn office_shape_style() -> Element {
+    let reference = |name: &str, idx: &str, colour: &str, shade: Option<&str>| {
+        let mut clr = elem(ns::A, "schemeClr");
+        set_attr(&mut clr, "val", colour);
+        if let Some(val) = shade {
+            let mut shade = elem(ns::A, "shade");
+            set_attr(&mut shade, "val", val);
+            clr.children.push(Node::Element(shade));
+        }
+        let mut el = elem(ns::A, name);
+        set_attr(&mut el, "idx", idx);
+        el.children.push(Node::Element(clr));
+        Node::Element(el)
+    };
+    let mut style = elem(ns::P, "style");
+    style.children = vec![
+        reference("lnRef", "2", "accent1", Some("15000")),
+        reference("fillRef", "1", "accent1", None),
+        reference("effectRef", "0", "accent1", None),
+        reference("fontRef", "minor", "lt1", None),
+    ];
+    style
 }
 
 fn new_picture_xml(el: &EditableElement, id: i64, rel_id: &str) -> Element {

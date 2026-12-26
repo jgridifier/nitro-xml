@@ -24,6 +24,10 @@ pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
 /// Default solid fill from `createShapeElement` (`ElementFactory`).
 pub const DEFAULT_SHAPE_FILL: &str = "#4472C4";
 
+/// The fill of a shape inserted with Office's own style ([`EditableElement::office_style`]): the theme's accent 1, which
+/// its `a:fillRef` gives it, so the writer spells out no fill of its own for it.
+pub const OFFICE_SHAPE_FILL: &str = "scheme:accent1";
+
 /// Outline of an inserted Line: Office's default line (accent 1, darkened 50%) at 1 pt (12700 EMU).
 pub const DEFAULT_LINE_COLOR: &str = "#2F528F";
 pub const DEFAULT_LINE_WIDTH_PX: f64 = 12_700.0 / EMU_PER_PIXEL as f64;
@@ -1527,6 +1531,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             let flip_horizontal = arg_flag(args, "flipH")?.unwrap_or(false);
             let flip_vertical = arg_flag(args, "flipV")?.unwrap_or(false);
             let (head_end, tail_end) = arg_line_ends(args)?;
+            let office_style = arg_flag(args, "officeStyle")?.unwrap_or(false);
             h.add_shape(
                 slide,
                 NewShape {
@@ -1540,6 +1545,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                     flip_vertical,
                     head_end,
                     tail_end,
+                    office_style,
                 },
             )
             .map_err(map_err)?;

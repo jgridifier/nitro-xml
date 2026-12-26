@@ -1439,6 +1439,7 @@ mod tests {
                 flip_vertical: false,
                 head_end: None,
                 tail_end: None,
+                office_style: false,
             },
         )
         .expect("shape");
@@ -3031,6 +3032,7 @@ mod line_save_tests {
                 flip_vertical: false,
                 head_end: None,
                 tail_end: None,
+                office_style: false,
             },
         )
         .expect("add line");

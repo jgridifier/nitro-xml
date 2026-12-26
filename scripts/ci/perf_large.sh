@@ -19,7 +19,7 @@ only=()
 rm -rf "$OUT"; mkdir -p "$OUT"
 # What editing feels like on everyday files (tests/perf/editing.mjs): the full demos, key and mouse input. Informational.
 if [ "${PERF_EDITING:-1}" = 1 ]; then
-  node tests/perf/editing.mjs --out "$2/editing" || echo "::warning::perf_large: the editing measurement failed (see log)"
+  timeout -k 10 1200 node tests/perf/editing.mjs --out "$2/editing" || echo "::warning::perf_large: the editing measurement failed (see log)"
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$2/editing/editing.md" ] && cat "$2/editing/editing.md" >>"$GITHUB_STEP_SUMMARY"
 fi
 start=$(date +%s)

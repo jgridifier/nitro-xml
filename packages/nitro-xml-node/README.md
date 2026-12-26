@@ -57,7 +57,8 @@ See `examples/node-efs-react/`. Out of scope: versioning, locking, queueing.
 import { chromium } from "playwright";
 import { toPdf, PdfConvertError } from "@nitro-xml/node/convert";
 
-const browser = await chromium.launch();
+// Unhinted text keeps the letter spacing even at every zoom of the PDF.
+const browser = await chromium.launch({ args: ["--font-render-hinting=none"] });
 try {
   const pdf = await toPdf(new Uint8Array(await readFile("report.docx")), { browser, timeoutMs: 60000 });
   await writeFile("report.pdf", pdf);

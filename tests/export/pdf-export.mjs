@@ -177,7 +177,8 @@ writeFileSync(
 	fontConf,
 	`<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include><match target="pattern"><edit name="antialias" mode="assign"><bool>true</bool></edit><edit name="hinting" mode="assign"><bool>false</bool></edit><edit name="hintstyle" mode="assign"><const>hintnone</const></edit><edit name="autohint" mode="assign"><bool>false</bool></edit><edit name="rgba" mode="assign"><const>none</const></edit><edit name="lcdfilter" mode="assign"><const>lcdnone</const></edit></match></fontconfig>`,
 );
-const browser = await chromium.launch({ env: { ...process.env, FONTCONFIG_FILE: fontConf } });
+// Faces the page loads itself (Calibri's stand-in, calibri-fit.js) do not go through fontconfig: headless Chromium hints them by this flag.
+const browser = await chromium.launch({ env: { ...process.env, FONTCONFIG_FILE: fontConf }, args: ['--font-render-hinting=none'] });
 const opts = { browser, nitroXmlDir: NITRO };
 const docx = readFileSync(join(ROOT, 'fixtures/real/docx/python-docx-sct-section-props.docx'));
 const pptx = readFileSync(join(ROOT, 'fixtures/real/pptx/poi-60810.pptx'));

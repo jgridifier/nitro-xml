@@ -338,6 +338,8 @@ export function attach(el) {
     painterNewer = false;
     dropPaste(); // a new copy ends the Paste Options of the paste before it
     dropCut(false); // a new copy ends a pending cut (cutCells marks its own after copying)
+    dropCopy();
+    if (isXlsx && lastCopy && !editingCell()) void markCopy();
     return r;
   };
   const copyOut = async () => {
@@ -415,6 +417,45 @@ export function attach(el) {
   // The clipboard text of a cut that was cancelled (Escape, an edit): Excel's Paste is unavailable for it, so pasting it does nothing.
   let cancelledCut = null;
   const touchCut = () => void checkCut();
+  /**
+   * The cells the last Copy took: moving dashes stand round them, as in Excel, and Enter pastes them, until an edit that is
+   * not a paste of them, a key that starts one, or Escape. `ep` is where the undo history was at the copy or its last paste.
+   */
+  let copied = null;
+  const touchCopy = () => void checkCopy();
+  const repaintSel = () => el._nxGridSel && el._nxGridSel.repaint && el._nxGridSel.repaint();
+  const dropCopy = () => {
+    if (!copied) return;
+    if (el._d && el._d._mutationTouches) el._d._mutationTouches.delete(touchCopy);
+    copied = null;
+    el._nxCopied = null;
+    repaintSel();
+  };
+  const markCopy = async () => {
+    const text = lastCopy;
+    try {
+      const [{ rg, sheet }, ep] = await Promise.all([sel(), editPos()]);
+      // A newer copy, a cut of these cells or an edit came in between: nothing to mark.
+      if (!rg || text !== lastCopy || pendingCut || editingCell()) return;
+      copied = { text, ep };
+      el._nxCopied = { sheet, rg };
+      repaintSel();
+      if (el._d && el._d._mutationTouches) el._d._mutationTouches.add(touchCopy);
+    } catch (e) {
+      el._emitError(e);
+    }
+  };
+  /** Any edit since the copy that was not a paste of it ends the marks. */
+  const checkCopy = async () => {
+    const c = copied;
+    if (!c || c.pasting) return;
+    try {
+      const ep = await editPos();
+      if (copied === c && !c.pasting && ep !== null && ep !== c.ep) dropCopy();
+    } catch (e) {
+      el._emitError(e);
+    }
+  };
   /** Ends the pending cut: the outline goes; `cancelled` also makes a paste of its text a no-op. */
   const dropCut = (cancelled) => {
     if (cancelled && pendingCut) cancelledCut = pendingCut.text;
@@ -444,9 +485,30 @@ export function attach(el) {
       el._emitError(e);
     }
   };
+  // Keys that leave the marks of a Copy or Cut alone: moving, selecting, copying again, pasting, and the ribbon's Alt.
+  const KEEPS_MARKS = /^(Arrow|Page|Home$|End$|Tab$|Shift$|Control$|Alt|Meta$|CapsLock$|F6$|F10$|ContextMenu$)/;
   listen(sr, "keydown", (e) => {
-    if (e.key === "Escape" && pendingCut && !editingCell()) dropCut(true);
+    if ((!pendingCut && !copied) || editingCell() || e.isComposing) return;
+    if (e.key === "Escape") {
+      dropCut(true);
+      return dropCopy();
+    }
+    if (e.target !== ta) return;
+    // Enter pastes what the dashes stand round, once, and takes them away (Excel's "press ENTER to paste").
+    if (e.key === "Enter" && !CMD_KEY(e) && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return void pasteText(lastCopy).then(dropCopy, report);
+    }
+    if (e.altKey || KEEPS_MARKS.test(e.key) || (CMD_KEY(e) && /^[cvxa ]$/i.test(e.key))) return;
+    // A key that types or edits ends them at once: waiting for the engine's answer would let a quick Enter paste over it.
+    if (CMD_KEY(e) || [...e.key].length === 1 || /^(F2|Delete|Backspace)$/.test(e.key)) {
+      if (!CMD_KEY(e)) dropCut(true);
+      dropCopy();
+    }
   }, true);
+  listen(ta, "compositionstart", () => (dropCut(true), dropCopy()));
+  listen(sr, "dblclick", () => (dropCut(true), dropCopy()));
   const colName = (c) => {
     let s = "";
     for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
@@ -484,7 +546,9 @@ export function attach(el) {
       // Both requests go out before any later click is flushed, so the cells marked are the ones cut.
       const [, { rg, sheet }] = await Promise.all([copyOut(), sel()]);
       if (!rg || (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > 100000) return;
-      pendingCut = { sheet, rg, text: lastCopy, ep: await editPos() };
+      const ep = await editPos();
+      dropCopy();
+      pendingCut = { sheet, rg, text: lastCopy, ep };
       cancelledCut = null;
       el._nxCut = { sheet, rg };
       el._nxGridSel && el._nxGridSel.repaint && el._nxGridSel.repaint();
@@ -600,7 +664,20 @@ export function attach(el) {
     for (let i = 0; i < t.down; i++) for (const r of rows) out.push(Array.from({ length: t.across }, () => r).flat());
     return out;
   };
-  const pasteInto = async (mode, text, sheet, row, col, fill) => {
+  const pasteInto = async (...args) => {
+    // A paste of the copied cells is no reason to end their marks: the history position after it is the new one to compare with.
+    const c = copied && args[1] === copied.text ? copied : null;
+    if (c) c.pasting = true;
+    try {
+      return await pasteNow(...args);
+    } finally {
+      if (c) {
+        c.ep = await editPos();
+        c.pasting = false;
+      }
+    }
+  };
+  const pasteNow = async (mode, text, sheet, row, col, fill) => {
     const ours = !!lastCells && text === lastCopy;
     const clip = ours && hasClip(lastCells) && !lastCells.cut ? lastCells : null;
     if (mode === "formats") {

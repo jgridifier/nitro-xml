@@ -50,7 +50,10 @@ const inFind = (e.composedPath ? e.composedPath() : []).some(
 // Alt+Enter is a line break in the cell, never a shortcut: it goes to the editor now, in order with the keys typed around it
 // (after the async shortcut match below it landed behind the characters typed next).
 const lineBreak = e.altKey && !e.ctrlKey && !e.metaKey && e.key == "Enter";
-if (!this._readonly && !lineBreak && (e.ctrlKey || e.metaKey || e.altKey)) {
+// Selecting, moving and deleting by word in a cell being edited are the editor's keys, never a shortcut: they go to it now.
+// Behind the async match below, Ctrl+A landed after the characters typed next, which were then added to the old formula (#1475).
+const inCell = (e.ctrlKey || e.metaKey) && !e.altKey && /^(a|Arrow.*|Home|End|Backspace|Delete)$/i.test(e.key) && this.localName === "nitro-xlsx" && ch.querySelector(".xfb-editing");
+if (!this._readonly && !lineBreak && !inCell && (e.ctrlKey || e.metaKey || e.altKey)) {
 void this._d.matchShortcut(e, mac).then((hit) => {
 if (hit && (hit.command || hit.action)) {
 e.preventDefault();

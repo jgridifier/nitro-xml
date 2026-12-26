@@ -7,6 +7,7 @@ pub(crate) mod chart_refs;
 mod chart_sheet;
 mod cond_format;
 mod drawings;
+mod edit_look;
 mod edit_refs;
 mod geometry;
 mod grid;

@@ -1066,7 +1066,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const b = e.detail > 0 && e.target.closest?.("button");
     if (!b || !b.closest(".rib, .tb, .foot")) return;
     const at = document.activeElement;
-    const left = !at || at === document.body || !at.getClientRects().length || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
+    const left = !at || at === document.body || (at !== o.el && !at.getClientRects().length) || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
     if (left) docFocus.focus();
   });
   const menuEl = $(".fm");
@@ -1549,7 +1549,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       return t.click();
     }
     // Esc closes an open group or the File menu, and from any control of the frame it gives the keyboard back to the document.
-    if (e.key === "Escape" && !e.defaultPrevented && ($(".rg[data-open]") || (menuEl && !menuEl.hidden) || t.closest(".rib, .tb, .foot"))) {
+    if (e.key === "Escape" && ($(".rg[data-open]") || (menuEl && !menuEl.hidden) || (!e.defaultPrevented && t.closest(".rib, .tb, .foot")))) {
       e.preventDefault();
       group(null);
       menu(false);

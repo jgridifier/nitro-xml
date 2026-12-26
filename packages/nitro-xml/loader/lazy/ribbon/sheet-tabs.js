@@ -222,12 +222,12 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     if (!writable() || o.el.getAttribute("contextmenu") === "browser") return;
     e.preventDefault();
     const tab = e.target.closest("[role=tab]");
-    openMenu(e.clientX, e.clientY, tab);
+    openMenu(e.clientX, e.clientY, tab, e.button !== 2); // Shift+F10 and the Menu key raise it with no right button
   });
-  function openMenu(x, y, tab) {
+  function openMenu(x, y, tab, byKey) {
     closeMenu();
     // Reached with the keyboard on the tab: Esc goes back to the tab. From the sheet or with the mouse, to the sheet.
-    const onTab = !!tab && tab === document.activeElement;
+    const onTab = byKey && !!tab && tab === document.activeElement;
     const index = tab ? Number(tab.dataset.g) : 0;
     const only = tabs().length < 2;
     const items = [

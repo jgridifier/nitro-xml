@@ -18,8 +18,8 @@ use super::bar_cluster_geometry::clustered_bar_geometry;
 use super::chart_scale::{format_axis_value, nice_scale, AxisScale, NiceScaleOptions};
 use super::chart_view::{ChartSeriesView, ChartViewModel};
 use super::label_fit::{
-    category_plan, separate, text_turn, wrap_words, CategoryAsk, CategoryPlan, LabelBox,
-    CATEGORY_SHARE, LINE,
+    category_plan, separate, text_turn, words_width, wrap_words, CategoryAsk, CategoryPlan,
+    LabelBox, CATEGORY_SHARE, LINE,
 };
 use super::summary::{ChartSummary, ChartSummaryType};
 use super::summary_from_space::{chart_summary_from_space, group_series};
@@ -1634,7 +1634,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         cat_lines = cat_texts
             .iter()
             .map(|t| {
-                let lines = wrap_words(t, cat_w + 1.0, &mut |t| text_width(t, cs));
+                let lines = wrap_words(t, cat_w + 1.0, &mut |t| words_width(t, cs, None));
                 if lines.len() > most {
                     let mut kept = lines[..most - 1].to_vec();
                     kept.push(lines[most - 1..].join(" "));
@@ -1654,7 +1654,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                 area.h * CATEGORY_SHARE,
                 cs,
                 plot.category.ask,
-                &mut |t| text_width(t, cs),
+                &mut |t| words_width(t, cs, None),
             )
         };
         upright = fit_in(width);
@@ -1666,7 +1666,8 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                 .enumerate()
                 .step_by(p.step)
                 .map(|(i, l)| {
-                    text_width(&l[0], cs) * p.angle.to_radians().cos() - (i as f64 + 0.5) * band
+                    words_width(&l[0], cs, None) * p.angle.to_radians().cos()
+                        - (i as f64 + 0.5) * band
                 })
                 .fold(0.0, f64::max)
         };

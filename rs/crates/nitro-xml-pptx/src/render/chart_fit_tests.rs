@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Where the words of a deck's charts end up: every chart of the product-test decks, read back from the drawn SVG.
-//! Boxes come from the painters' own width estimate, which runs a little wider than Calibri.
+//! Boxes are as wide as Calibri sets the words.
 
 use super::chart::paint_pptx_chart_xml;
 use crate::Presentation;
@@ -33,15 +33,7 @@ fn number(tag: &str, name: &str) -> f64 {
 }
 
 fn width(text: &str, size: f64) -> f64 {
-    text.chars()
-        .map(|c| match c {
-            ' ' => 0.28,
-            '.' | ',' | '-' | '(' | ')' => 0.33,
-            c if c.is_uppercase() => 0.6,
-            _ => 0.52,
-        })
-        .sum::<f64>()
-        * size
+    nitro_xml_render::chart::label_fit::words_width(text, size, None)
 }
 
 type Matrix = [f64; 6];

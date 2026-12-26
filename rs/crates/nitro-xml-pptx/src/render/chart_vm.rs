@@ -15,7 +15,8 @@ use std::fmt::Write as _;
 use nitro_xml_opc::chart::{ChartAxis, ChartGroupKind, ChartSpace, ChartTextBody};
 use nitro_xml_opc::drawingml::{resolve_drawing_color, DrawingFill};
 use nitro_xml_render::chart::label_fit::{
-    category_plan, text_turn, wrap_words, CategoryAsk, CategoryPlan, CATEGORY_SHARE, LINE,
+    category_plan, text_turn, words_width, wrap_words, CategoryAsk, CategoryPlan, CATEGORY_SHARE,
+    LINE,
 };
 use nitro_xml_render::chart::{chart_date_text, group_shows_data_labels, THEME_SLOTS};
 
@@ -930,7 +931,8 @@ pub fn render(
         },
     };
     if cat_top {
-        l.bottom = hf - 8.0;
+        // The lowest tick label stands half below the plot.
+        l.bottom = hf - (val_px * 0.45).max(8.0);
         l.top += (24f64).max(offset + cat_px * LINE);
     }
     l.top += title_band.unwrap_or(0.0);
@@ -952,6 +954,7 @@ pub fn render(
     }
     // Category labels that don't fit side by side break into lines, turn or thin out; the plot gives them the height.
     let cat_deleted = cat_ax.deleted == Some(true);
+    let cat_family = cat_style.family.as_deref();
     let slots = if is_line {
         (categories.len().max(2) - 1) as f64
     } else {
@@ -969,7 +972,7 @@ pub fn render(
                 // A line chart's first and last points stand on the plot's edges.
                 ends: if is_line { f64::INFINITY } else { 8.0 },
             },
-            &mut |t| estimate_text_width(t, cat_px),
+            &mut |t| words_width(t, cat_px, cat_family),
         )
     };
     let upright = !is_radar && !horizontal && !cat_deleted;
@@ -1093,7 +1096,7 @@ pub fn render(
                 .filter(|_| (cat_plan.lines.len() - 1) % cat_plan.step == 0)
                 .into_iter()
                 .flatten()
-                .map(|t| estimate_text_width(t, cat_px))
+                .map(|t| words_width(t, cat_px, cat_family))
                 .fold(0.0, f64::max);
             l.right = l.right.min(free_right - last / 2.0 - 1.0).max(l.left + 1.0);
         }
@@ -1107,7 +1110,7 @@ pub fn render(
                 .step_by(cat_plan.step)
                 .map(|i| {
                     let beyond = if cat_top { count - 1 - i } else { i };
-                    let w = estimate_text_width(&cat_plan.lines[i][0], cat_px);
+                    let w = words_width(&cat_plan.lines[i][0], cat_px, cat_family);
                     w * turn - (beyond as f64 + first) * pitch
                 })
                 .fold(0.0, f64::max);

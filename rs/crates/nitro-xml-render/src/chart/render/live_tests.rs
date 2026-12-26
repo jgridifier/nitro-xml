@@ -291,7 +291,7 @@ fn a_crowded_chart_turns_its_labels_instead_of_cutting_them() {
     for (i, m) in ["Jan-26", "Feb-26", "Mar-26"].iter().enumerate() {
         plot = plot.replace(
             &format!("<c:v>Q{}</c:v>", i + 1),
-            &format!("<c:v>{m}-mean</c:v>"),
+            &format!("<c:v>{m}-average</c:v>"),
         );
     }
     let axes = axis("catAx", 1, 2, "b", SHOWN)
@@ -300,7 +300,7 @@ fn a_crowded_chart_turns_its_labels_instead_of_cutting_them() {
     let svg = draw(&with_text(plain.clone(), 18, ""), true);
     assert!(!svg.contains('…'), "{svg}");
     assert_eq!(svg.matches("rotate(-45)").count(), 3, "{svg}");
-    assert!(svg.contains("Mar-26-mean"));
+    assert!(svg.contains("Mar-26-average"));
     let sizes: Vec<f64> = upright(&svg).iter().map(|t| t.2).collect();
     assert!(sizes.iter().all(|s| (s - 24.0).abs() < 0.01), "{sizes:?}");
     // Small enough to fit, it is the reference painter's drawing again.

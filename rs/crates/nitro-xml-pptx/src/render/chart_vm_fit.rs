@@ -5,7 +5,9 @@
 
 use std::fmt::Write as _;
 
-use nitro_xml_render::chart::label_fit::{legend_plan, wrap_words, LegendPlan, LegendText, LINE};
+use nitro_xml_render::chart::label_fit::{
+    legend_plan, words_width, wrap_words, LegendPlan, LegendText, LINE,
+};
 
 use super::{esc, estimate_text_width, family_css, n, push_text, Text, TextStyle, PX_PER_PT};
 
@@ -35,7 +37,9 @@ impl Title {
             * authored
                 .and_then(|s| s.size_pt)
                 .map_or(TITLE_PT, |pt| pt * TITLE_SCALE);
-        let lines = wrap_words(text, w * 0.85, &mut |t| estimate_text_width(t, size) * BOLD);
+        let lines = wrap_words(text, w * 0.85, &mut |t| {
+            words_width(t, size, chart.family.as_deref()) * BOLD
+        });
         let baseline = 10.8 * PX_PER_PT + size * 0.95;
         let height =
             baseline + (lines.len() - 1) as f64 * size * LINE + size * 0.25 + 3.6 * PX_PER_PT;
@@ -164,7 +168,7 @@ impl Legend {
             position,
             area,
             LegendText::new(size, 13.0 * key_scale(size)),
-            &mut |t| estimate_text_width(t, size),
+            &mut |t| words_width(t, size, style.family.as_deref()),
         );
         Self {
             entries,

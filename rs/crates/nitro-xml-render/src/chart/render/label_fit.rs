@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Room for a chart's words, shared by the shared painter's live path and PowerPoint's chart view model: a legend that
 //! takes the space its text needs, category labels that wrap or turn before they are cut, and data labels moved off each
-//! other. Widths come from the caller, so each painter keeps its own estimate.
+//! other. Widths come from the caller; [`words_width`] is the one to use for whole words.
 //!
 //! What Office does by default is the target: a legend keeps its own space unless `c:overlay` is set, entries flow into
 //! as many rows as they need, category labels wrap at spaces, else turn 45 degrees, else thin out.
@@ -14,6 +14,41 @@ pub const LEGEND_SHARE: f64 = 0.4;
 const MAX_CATEGORY_LINES: usize = 3;
 /// More labels than this are left where they are: moving them apart would only shuffle a solid block of text.
 const MAX_SEPARATED: usize = 400;
+
+/// Widths of the characters from space to `~` in Calibri, the font Office charts are set in, in thousandths of an em.
+#[rustfmt::skip]
+const CALIBRI: [u16; 95] = [
+    226, 326, 401, 498, 507, 715, 682, 221, 303, 303, 498, 498, 250, 306, 252, 386,
+    507, 507, 507, 507, 507, 507, 507, 507, 507, 507, 268, 268, 498, 498, 498, 463,
+    894, 579, 544, 533, 615, 488, 459, 631, 623, 252, 319, 520, 420, 855, 646, 662,
+    517, 673, 543, 459, 487, 642, 567, 890, 519, 487, 468, 307, 386, 307, 498, 498,
+    291, 479, 525, 423, 525, 498, 305, 471, 525, 229, 239, 455, 229, 799, 525, 527,
+    525, 525, 349, 391, 335, 525, 452, 715, 433, 453, 395, 314, 460, 314, 498,
+];
+
+/// How wide `text` is at `size`, to tell whether it fits: Calibri's own widths, a tenth more for another `family`
+/// (Arial, Helvetica and Aptos all set wider). An average per letter is off by a quarter for a word like "Category".
+pub fn words_width(text: &str, size: f64, family: Option<&str>) -> f64 {
+    let em: f64 = text
+        .chars()
+        .map(|c| match c as u32 {
+            code @ 0x20..=0x7e => f64::from(CALIBRI[code as usize - 0x20]) / 1000.0,
+            0x300..=0x36f => 0.0,
+            0x1100..=0x11ff
+            | 0x2e80..=0xa4cf
+            | 0xac00..=0xd7af
+            | 0xf900..=0xfaff
+            | 0xff00..=0xff60
+            | 0x1f300..=0x1faff => 1.0,
+            _ => 0.53,
+        })
+        .sum();
+    let narrow = family.is_none_or(|f| {
+        let f = f.trim_start_matches(['"', '\'']).to_ascii_lowercase();
+        f.starts_with("calibri") || f.starts_with("carlito")
+    });
+    em * size * if narrow { 1.0 } else { 1.1 }
+}
 
 /// `text` broken at spaces into lines no wider than `max`; a longer word keeps a line to itself.
 pub fn wrap_words(text: &str, max: f64, width: &mut dyn FnMut(&str) -> f64) -> Vec<String> {

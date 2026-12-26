@@ -202,3 +202,27 @@ fn text_rotation_reads_the_file_and_leaves_automatic_to_the_chart() {
     assert_eq!(turn(" rot=\"-60000000\""), None);
     assert_eq!(turn(""), None);
 }
+
+#[test]
+fn words_are_as_wide_as_calibri_sets_them() {
+    // Catches: "Category 1" taken for a quarter wider than it is, so PowerPoint's default chart turned its labels 45 degrees
+    // where Office sets them flat, and its legend took a fifth more of the slide than its text.
+    let em = |t: &str| words_width(t, 1.0, None);
+    assert!((em("Category 1") - 4.378).abs() < 1e-9);
+    assert!((em("Series 1") - 3.157).abs() < 1e-9);
+    assert_eq!(words_width("Q1", 10.0, Some("Calibri")), 10.0 * em("Q1"));
+    assert!(words_width("Q1", 10.0, Some("Arial")) > 10.0 * em("Q1"));
+    assert_eq!(em("売上"), 2.0);
+    // The default 16 cm chart: four categories at 18 pt.
+    let labels = strings(&["Category 1", "Category 2", "Category 3", "Category 4"]);
+    let plan = category_plan(
+        &labels,
+        115.0,
+        190.0,
+        24.0,
+        CategoryAsk::default(),
+        &mut |t| words_width(t, 24.0, None),
+    );
+    assert_eq!((plan.angle, plan.step), (0.0, 1));
+    assert_eq!(plan.lines[0], ["Category 1"]);
+}

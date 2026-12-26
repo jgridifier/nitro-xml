@@ -43,6 +43,17 @@ export default defineConfig({ worker: { format: "es" } });
 
 The host persists returned bytes. `onChange` reports saves, not every keystroke. Mount a new editor for a new document and disable save while it loads.
 
+## Full editor
+
+`mode="full"` shows the whole Office frame (title bar, File, tabbed ribbon, status bar) around the document, inside the box the wrapper has:
+
+```tsx
+<NitroViewer file={file} fileName="budget.xlsx" editable mode="full" style={{ height: 720 }}
+  onChange={bytes => upload(bytes)} />
+```
+
+`toolbar="plain"` keeps the small built-in toolbar instead. Details, themes and custom buttons: [Full editor](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#full-editor).
+
 ## Props
 
 Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/wrapper-contract.json) (`node scripts/gen-readme-props.mjs`).
@@ -53,13 +64,14 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension); also the `file-name` attribute shown in `mode="view"` |
 | `editable` | `boolean` | Default `false`; toggles live without reopening |
-| `mode` | `"embedded" \| "full" \| "view"` | Maps to the web component `mode` attribute. `"view"` is the calm read-first viewer (docs/view-mode.md) |
+| `mode` | `"embedded" \| "full" \| "view"` | Maps to the web component `mode` attribute. `"embedded"` (default) is one compact toolbar, `"full"` the whole Office frame (title bar, File, tabbed ribbon, status bar), `"view"` the calm read-first viewer (docs/view-mode.md) |
 | `viewActions` | `string[] \| string` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `contextMenu` | `"app" \| "browser"` | `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`; toggles live |
+| `toolbar` | `"office" \| "plain"` | `mode="full"` only: `"plain"` keeps the element's small built-in toolbar in place of the Office ribbon, for a host that draws its own. Default `"office"`; toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `commands` | `NitroCommandDef[]` | Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; closures may change without re-registering; registration errors go to `onError` |
 | `contextItems` | `NitroContextItemDef[]` | Extension API: right-click rows shown while `when(ctx)` holds |

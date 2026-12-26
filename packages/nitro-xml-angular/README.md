@@ -29,11 +29,12 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `file` | `[file]` | Bytes, Blob, File or URL |
 | `fileName` | `[fileName]` | Required for raw bytes (format from extension); also the `file-name` attribute shown in `mode="view"` |
 | `editable` | `[editable]` | Default `false`; toggles live without reopening |
-| `mode` | `[mode]` | `"embedded"` (default), `"full"` or `"view"` (calm read-first viewer, docs/view-mode.md) |
+| `mode` | `[mode]` | `"embedded"` (default, one compact toolbar), `"full"` (the whole Office frame: title bar, File, tabbed ribbon, status bar) or `"view"` (calm read-first viewer, docs/view-mode.md) |
 | `viewActions` | `[viewActions]` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `gridlines` | `[gridlines]` | Excel: `"show"` or `"hide"`; unset follows each sheet's View setting. View-only, never saved; the ribbon checkbox supersedes it. Toggles live |
 | `headings` | `[headings]` | Excel: `"show"` or `"hide"` row/column headings; same rules as `gridlines` |
 | `contextMenu` | `[contextMenu]` | `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"` |
+| `toolbar` | `[toolbar]` | `mode="full"` only: `"plain"` keeps the element's small built-in toolbar in place of the Office ribbon, for a host that draws its own. Default `"office"`. Toggles live |
 | `theme` | `[theme]` | Preset name or `--nx-*` token map |
 | `spellcheck` | `[spellcheck]` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `spellchecker` | `[spellchecker]` | Host `check(words, lang)` replaces the built-in en-US dictionary |

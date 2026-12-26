@@ -14,7 +14,7 @@ await el.registerCommand({ id: "acme.send-review", label: "Send to review", onCl
 
 ## Where things render
 
-The element draws its own ribbon: `<nitro-xlsx>` has a tabbed ribbon with one tab, Home, split into groups; `<nitro-docx>` and `<nitro-pptx>` have a flat toolbar; `mode="embedded"` has its own compact toolbar. Custom commands render in all three. `tab` and `group` apply to the xlsx Home tab only; elsewhere every custom command joins the "Actions" group. The demo's Office frame (`loader/lazy/ribbon`, `mountOffice`) is a separate host-side UI that hides the element's ribbon; it does not draw custom commands, but `executeCommand`, shortcuts, menus, panes and events work under it.
+With `mode="full"` the element draws the Office frame, and custom commands render on its Home tab, in the group they name or in "Actions". The plain toolbar (no `mode`, or `toolbar="plain"`) and embedded mode draw them too: `<nitro-xlsx>` has a tabbed ribbon with one tab, Home, split into groups; `<nitro-docx>` and `<nitro-pptx>` have a flat toolbar; `mode="embedded"` has its own compact toolbar. `tab` and `group` apply to the Office frame and the xlsx Home tab; elsewhere every custom command joins the "Actions" group. A frame a host mounts itself (`mountOffice` in `loader/lazy/ribbon`, as the demo pages do) is a separate host-side UI that hides the element's ribbon; it does not draw custom commands, but `executeCommand`, shortcuts, menus, panes and events work under it.
 
 ## Ribbon commands
 

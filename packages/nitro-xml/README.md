@@ -133,6 +133,46 @@ export default defineConfig({ worker: { format: "es" } });
 The host owns persistence; `save()` returns bytes and `onChange` reports saves.
 See the [0.2.0 changes and known limits](https://github.com/jgridifier/nitro-xml/blob/main/CHANGELOG.md#020--2026-11-20) in the CHANGELOG, and the [0.1.0 release notes](https://github.com/jgridifier/nitro-xml/blob/main/docs/releases/0.1.0.md) for earlier limits and known losses.
 
+## Full editor
+
+`mode="full"` gives an element the whole Office frame: title bar with Quick Access, the File menu, the tabbed ribbon,
+slide thumbnails and panes, sheet tabs and status bar. There is nothing else to call.
+
+```html
+<nitro-xlsx mode="full" readonly="false" src="/budget.xlsx" style="height: 720px"></nitro-xlsx>
+<script type="module">
+  import { defineNitroXlsx } from "nitro-xml/loader";
+  defineNitroXlsx();
+  const el = document.querySelector("nitro-xlsx");
+  // Save in the ribbon, or Ctrl+S: save to your own storage instead of downloading a copy.
+  el.addEventListener("nitro-command", async (e) => {
+    if (e.detail.id !== "file.save") return;
+    e.preventDefault();
+    await upload(await el.save());
+  });
+</script>
+```
+
+```tsx
+<NitroViewer file={file} fileName="budget.xlsx" editable mode="full" style={{ height: 720 }} />
+```
+
+- **Size.** The frame fills the element's box and never grows past it, so give the element (or the React wrapper) a
+  height. The ribbon and bars take about 220 px of it; groups fold into menus as the box gets narrower.
+- **Read-only.** Without `readonly="false"` (React: `editable`) the frame is a viewer's: Home, View and what reads the file.
+  Changing it later swaps the ribbon in place; the document stays open.
+- **Look.** `theme`, `--nx-*` variables and `createTheme` colour the frame as they colour the rest. The page's own CSS
+  does not reach into it: the frame is inside the element's shadow root.
+- **Your own commands** (`el.ribbon`, `registerCommand`, `configureCommands`) show on its Home tab.
+- **File > Save** fires `nitro-save` with the bytes and downloads a copy, unless you cancel `nitro-command` as above.
+- **File > Open and New** load into the same element and ask first when there are unsaved edits. Hide them with
+  `el.ribbon = { hide: ["file.open", "file.new"] }`, or cancel `nitro-command` and open a file your own way.
+- **Cost.** The frame is a lazy chunk, fetched only by an element that has `mode="full"`. If it cannot be fetched, the
+  element reports the error and opens with the plain toolbar.
+- **Opting out.** `toolbar="plain"` (React, Vue, Svelte, Angular: the `toolbar` prop) keeps the small built-in toolbar
+  that `mode="full"` showed before, for a host that draws its own. An element with no `mode` attribute keeps it too, and
+  `mode="embedded"` is one compact toolbar. A frame you mount yourself with `mountOffice` takes the place of this one.
+
 ## Editing with `applyEdit`
 
 `applyEdit(spec)` runs one edit command headlessly (the same path the ribbon uses, so it is undoable
@@ -256,7 +296,8 @@ paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
 
 - Always: `canvas`, `dom`, `message`
 - Embedded mode: `embedded-toolbar`, `embedded-group`, `embedded-button`
-- Shell chrome (when it is rendered): `toolbar`, `zoom`, `find`, `find-status`,
+- Shell chrome (when it is rendered; the Office frame of `mode="full"` replaces the ribbon, toolbar, zoom and tabs here,
+  and is themed with `--nx-*` variables): `toolbar`, `zoom`, `find`, `find-status`,
   `tabs`, `diagnostics`
 - Excel formula bar: `formula-bar`, `name-box`, `formula-input`
 - Excel ribbon: `ribbon`, `ribbon-tabs`, `ribbon-panel`, `ribbon-group`

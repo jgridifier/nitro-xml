@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+- **The full Office ribbon in your page** (#603): `mode="full"` on `<nitro-xlsx>`, `<nitro-docx>`, `<nitro-pptx>` and in
+  the React, Vue, Angular and Svelte wrappers now shows the whole frame (title bar, File, tabbed ribbon, panes, status
+  bar) with no second call, inside the element's own box. It replaces the plain grey toolbar that mode had;
+  `toolbar="plain"` (also a wrapper prop) keeps that one. An element with no `mode`, `embedded` and `view` are as before,
+  and so are hosts that call `mountOffice` themselves.
 - **Excel and PowerPoint editing** (#1481): letters run entries in ribbon and right-click menus and Esc returns to the
   document. Excel: moving border on copied cells and Enter to paste them, whole-screen Page Up/Down, a cell editor that
   keeps the cell's look and zoom, Undo and Redo that go to the cells they change, formulas Excel would refuse sent back

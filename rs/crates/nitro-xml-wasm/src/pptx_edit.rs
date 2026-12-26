@@ -1460,6 +1460,35 @@ impl PptxState {
         Some((all(ListKind::Bullet), all(ListKind::Numbered)))
     }
 
+    /// While text is edited in a table cell: the font and size (points) the font boxes show, of the caret's or the selected
+    /// text; one the selected text does not agree on is `None`. `None` altogether outside a cell.
+    fn cell_font_state(&self) -> Option<(Option<String>, Option<f64>)> {
+        use nitro_xml_pptx::edit::cell_format::{cell_ref, default_font_px, shown_fonts};
+        let table = self.selected_table()?;
+        let (row, col) = self.caret_cell_of_selected_table()?;
+        let cell = cell_ref(table, row, col)?;
+        let caret = self.text_caret.as_ref()?;
+        let range = match &self.ribbon_selection {
+            Some(s)
+                if s.shape_id == caret.shape_id
+                    && (s.from == caret.offset || s.to == caret.offset) =>
+            {
+                (s.from.min(s.to), s.from.max(s.to))
+            }
+            _ => (caret.offset, caret.offset),
+        };
+        let fonts = shown_fonts(cell, range, default_font_px(table));
+        let (face, px) = fonts.first()?.clone();
+        let points = (px * 72.0 / 96.0 * 100.0).round() / 100.0;
+        Some((
+            fonts.iter().all(|(f, _)| *f == face).then_some(face),
+            fonts
+                .iter()
+                .all(|(_, p)| (p - px).abs() < 1e-6)
+                .then_some(points),
+        ))
+    }
+
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
     fn note_fresh_box(&mut self, command: &str) {
         if command == "insert.text-box" {
@@ -3616,12 +3645,23 @@ impl PptxState {
         // The selected shapes' shared font name and size (points) ride the same chrome refresh as the
         // toggles; the ribbon's boxes read them: what the caret's run, the selected text or the whole shape shows,
         // inherited values included. Absent for a mixed selection.
-        let (face, pt) = nitro_xml_pptx::editor::shape_font_state(
-            &edit.session,
-            self.active as u32,
-            &ids,
-            self.touched_text_range(),
-        );
+        let (mut face, mut pt) = self.cell_font_state().unwrap_or_else(|| {
+            nitro_xml_pptx::editor::shape_font_state(
+                &edit.session,
+                self.active as u32,
+                &ids,
+                self.touched_text_range(),
+            )
+        });
+        // A font or size held for the next typed text shows at once.
+        if let Some(held) = edit.commands.pending_run_format() {
+            if let Some(f) = held.style.get("typeface").and_then(Value::as_str) {
+                face = Some(f.to_owned());
+            }
+            if let Some(px) = held.style.get("fontSize").and_then(Value::as_f64) {
+                pt = Some((px * 72.0 / 96.0 * 100.0).round() / 100.0);
+            }
+        }
         // A theme font reference (`+mj-lt`, `+mn-lt`) shows as the theme's face, as PowerPoint's box does; the
         // reference rides along (`data-pfontref`) so the Font list marks its Theme Fonts entry (#1245).
         let (face, face_ref) = match face {
@@ -6387,6 +6427,68 @@ mod tests {
             before + 1,
             "the typing and its format are not one undo step"
         );
+    }
+
+    #[test]
+    fn catches_blank_font_boxes_with_the_caret_in_a_table_cell() {
+        // Catches: the Font and Font Size boxes empty while a cell is edited, not following what is picked for its text, or
+        // still showing the old size after one is picked for the text to be typed.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let boxes = |state: &PptxState| {
+            let html = state.ribbon_html();
+            let read = |name: &str| {
+                let at = html.find(name).expect(name) + name.len();
+                html[at..].split('"').next().unwrap_or("").to_owned()
+            };
+            (read("data-pfont=\""), read("data-psize=\""))
+        };
+        assert_eq!(boxes(&state).1, "", "the table as a whole");
+        state.text_edit = true;
+        state.set_text_caret(&cell_id(&table, 1, 0), 2);
+        let (face, size) = boxes(&state);
+        assert!(!face.is_empty() && !face.starts_with('+'), "{face}");
+        assert_eq!(size, "12");
+        // The first two letters of "Alpha" get their own font and size: the caret in each part, then all of it.
+        for id in ["home.font-name=Georgia", "home.font-size=20"] {
+            state
+                .dispatch_chrome(&format!("{id}@at:0:2"))
+                .expect("format");
+        }
+        state.ribbon_selection = None;
+        state.set_text_caret(&cell_id(&table, 1, 0), 1);
+        assert_eq!(boxes(&state), ("Georgia".to_owned(), "20".to_owned()));
+        state.set_text_caret(&cell_id(&table, 1, 0), 5);
+        assert_eq!(boxes(&state), (face, "12".to_owned()));
+        state.ribbon_selection = Some(crate::pptx::PptxRibbonSelection {
+            shape_id: cell_id(&table, 1, 0),
+            from: 0,
+            to: 5,
+        });
+        assert_eq!(boxes(&state), (String::new(), String::new()));
+        state.ribbon_selection = None;
+        state
+            .dispatch_chrome("home.font-size=32@at:5:5")
+            .expect("hold");
+        assert_eq!(boxes(&state).1, "32");
     }
 
     #[test]

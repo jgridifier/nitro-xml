@@ -15,7 +15,7 @@ const recent = [];
 let cached = null; // the engine's categories, read once per page
 
 /**
- * @param {{ root: HTMLElement, el: any, place: (preset: string, now?: boolean, ends?: { headEnd?: object, tailEnd?: object }) => void, fail: (e: unknown) => void }} o
+ * @param {{ root: HTMLElement, el: any, place: (preset: string, now?: boolean, ends?: { headEnd?: object, tailEnd?: object }) => void, refocus: () => void, fail: (e: unknown) => void }} o
  */
 export function attachShapeGallery(o) {
   const pop = document.createElement("div");
@@ -102,7 +102,7 @@ export function attachShapeGallery(o) {
     opener = null;
     pop.hidden = true;
     b.setAttribute("aria-expanded", "false");
-    focus && b.focus();
+    focus && o.refocus();
   }
   async function open(btn) {
     if (opener === btn) return close(true);
@@ -142,7 +142,10 @@ export function attachShapeGallery(o) {
     const shape = cached.flatMap((c) => c.shapes).find((s) => s.id === preset);
     if (!shape) return o.fail(new Error(`the shapes gallery has no entry ${preset}`));
     // Change Shape (#1430): the pick replaces the selected shapes' preset; lines are refused by the engine.
-    if (changing && o.change) return void o.change(shape.prst);
+    if (changing && o.change) {
+      o.refocus();
+      return void o.change(shape.prst);
+    }
     o.place(shape.prst, e.detail === 0, { headEnd: shape.headEnd, tailEnd: shape.tailEnd });
   });
   pop.addEventListener("keydown", (e) => {

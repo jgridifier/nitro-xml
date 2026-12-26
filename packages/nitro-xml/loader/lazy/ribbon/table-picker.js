@@ -88,7 +88,7 @@ export function attachTablePicker(o) {
     opener = null;
     pop.hidden = true;
     b.setAttribute("aria-expanded", "false");
-    focus && b.focus();
+    focus && refocus();
   }
   function open(btn, byKeyboard) {
     if (opener === btn) return close(true);
@@ -101,7 +101,7 @@ export function attachTablePicker(o) {
     pop.style.left = Math.max(0, Math.min(r.left - b.left, b.width - pop.offsetWidth)) + "px";
     pop.style.top = r.bottom - b.top + "px";
     btn.setAttribute("aria-expanded", "true");
-    if (byKeyboard) grid.focus();
+    grid.focus(); // however it was opened: Esc closes it, the arrows pick a size
   }
 
   /** The grid cell under a pointer event, as `[cols, rows]`, or null. */
@@ -124,9 +124,8 @@ export function attachTablePicker(o) {
     // The root's own menu handling must not also act on a press in this menu.
     e.stopPropagation();
     if (e.target.closest(".tpm-i")) {
-      const b = opener;
       close(false);
-      return openDialog(b);
+      return openDialog();
     }
     const at = cellAt(e);
     if (!at) return;
@@ -156,7 +155,7 @@ export function attachTablePicker(o) {
   document.addEventListener("pointerdown", onPointer);
 
   /** The "Insert Table..." dialog: columns and rows, each a whole number from 1 to the limit. */
-  function openDialog(returnTo) {
+  function openDialog() {
     o.root.querySelector(".tbd")?.remove();
     const box = document.createElement("div");
     box.className = "cfd tbd";
@@ -175,7 +174,7 @@ export function attachTablePicker(o) {
     const error = box.querySelector("[data-e]");
     const close2 = () => {
       box.remove();
-      (returnTo && returnTo.isConnected ? returnTo : { focus: refocus }).focus({ preventScroll: true });
+      refocus();
     };
     const side = (input) => {
       const n = Number(input.value);
@@ -221,7 +220,7 @@ export function attachTablePicker(o) {
   }
 
   return {
-    /** A press on the Table button (`it.tbl`); a keyboard press (Enter, Space) also moves focus into the grid. */
+    /** A press on the Table button (`it.tbl`); a keyboard press (Enter, Space) starts at one cell. */
     press: (btn, byKeyboard) => open(btn, byKeyboard),
     close: () => close(false),
     destroy() {

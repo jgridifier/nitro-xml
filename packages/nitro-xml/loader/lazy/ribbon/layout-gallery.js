@@ -104,7 +104,7 @@ export function attachLayoutGallery(o) {
     kind = null;
     pop.hidden = true;
     b.setAttribute("aria-expanded", "false");
-    focus && b.focus();
+    focus && o.refocus();
   }
   function open(btn, it) {
     if (opener === btn) return close(true);

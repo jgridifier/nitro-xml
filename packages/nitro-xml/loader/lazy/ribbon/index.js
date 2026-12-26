@@ -288,21 +288,21 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let rail = null; // the rail's multi-selection (thumb-select.js), once the rail exists
   const fontBoxes =
     (o.format === "pptx" || o.format === "xlsx" || o.format === "docx") && edit && full
-      ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
+      ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
       : null;
   // pptx Shape Format > Size: Height, Width and Rotation boxes (typed units, spinners, arrow keys); xlsx Page Layout > Scale.
   const sizeBoxes =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
-      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, table: () => tableState(), refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachSizeBoxes({ root, act, ch: () => o.el._ch, table: () => tableState(), refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
   const fontList =
     o.format === "pptx" && edit && full
-      ? attachFontList({ root, el: o.el, ch: () => o.el._ch, boxes: () => fontBoxes, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachFontList({ root, el: o.el, ch: () => o.el._ch, boxes: () => fontBoxes, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const shapes =
     o.format === "pptx" && edit && full
-      ? attachShapeGallery({ root, el: o.el, place: (kind, now, ends) => place(kind, now, ends), change: (kind) => act("cmd", "format.change-shape=" + kind).catch(fail), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      ? attachShapeGallery({ root, el: o.el, refocus: () => docFocus.focus(), place: (kind, now, ends) => place(kind, now, ends), change: (kind) => act("cmd", "format.change-shape=" + kind).catch(fail), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   // pptx Insert > Table: the rows x columns grid and the Insert Table dialog.
   const tablePick =
@@ -311,16 +311,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       : null;
   const pickers =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
-      ? attachColorPickers({ spec: o.format === "xlsx" ? XLSX_SPEC : undefined, root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachColorPickers({ spec: o.format === "xlsx" ? XLSX_SPEC : undefined, root, act, ch: () => o.el._ch, byKey, testId, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const layouts =
     o.format === "pptx" && edit && full
-      ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // xlsx Format as Table: the style gallery (a grid of thumbnails drawn from the engine's style definitions).
   const tables =
     o.format === "xlsx" && edit && full
-      ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachTableGallery({ root, el: o.el, act, testId, svg, refocus: () => docFocus.focus(), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // xlsx Home > Conditional Formatting: a menu of submenus and preview galleries (cf-menu.js), a chunk fetched on the first press.
   let cfMenu = null;
@@ -343,9 +343,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
               start,
               CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]),
               (id) => act("cmd", id).catch(fail),
-              { focus: () => (o.el._v || o.el).focus({ preventScroll: true }) },
+              { focus: () => docFocus.focus() },
             ),
-          refocus: () => (o.el._v || o.el).focus({ preventScroll: true }),
+          refocus: () => docFocus.focus(),
           fail: (e) => o.el._emitError && o.el._emitError(e),
           sync: () => sync(),
         })),
@@ -363,7 +363,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           root,
           el: o.el,
           run: (id) => act("cmd", id),
-          refocus: () => (o.el._v || o.el).focus({ preventScroll: true }),
+          refocus: () => docFocus.focus(),
           fail: (e) => o.el._emitError && o.el._emitError(e),
           sync: () => sync(),
         })),
@@ -958,10 +958,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const m = byKey.get(t.dataset.k);
       const opener = dm._for;
       // A submenu replaces this menu's entries in place.
-      if (m && m.m) return void dropdown(true, false, opener, m);
+      if (m && m.m) return void dropdown(true, opener, m);
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
-      dropdown(false, true);
+      // The keyboard goes back to the document, as in Office: Delete or an arrow key next acts on what was just inserted, not on
+      // the button whose menu it came from. A dialog or colour menu opened below takes it from there.
+      docFocus.focus();
+      if (!(m && m.pick)) group(null); // a colour menu still hangs from its button, which may be in an open group
       // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
       if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
       if (m && m.dlg === "slidesize") return void import("./slide-size-dialog.js").then((d) => d.openSlideSizeDialog(root, (id) => act("cmd", id), docFocus, ch(), m.v), fail);
@@ -972,9 +975,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.dlg) return void import("./spacing-dialog.js").then((d) => d.openSpacingDialog(root, (id) => act("cmd", id), docFocus, m.dlg, ch()), fail);
       if (m && m.sel) return void toggleSelectionPane();
       if (m && m.ap) return void toggleAnimationPane();
-      // A choice made with the keyboard goes back to the document too, as in Office: Delete or an arrow key next acts on what was just
-      // inserted, not on the button whose menu it came from.
-      return void (m && (act("cmd", m.c).catch(fail), docFocus.focus()));
+      return void (m && act("cmd", m.c).catch(fail));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
@@ -1000,7 +1001,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.spl) return void (group(null), import("./table-split.js").then((m) => m.openSplitDialog({ root, el: o.el, act, returnTo: null, fail }), fail));
       if (it.tbl && tablePick) return void (group(null), tablePick.press(t, e.detail === 0));
       if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
-      if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it.box === "font" ? fontMenu(it) : it);
+      if (it.m) return dropdown(dm.hidden || dm._for !== t, t, it.box === "font" ? fontMenu(it) : it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
       if (it.cp) return void toggleCommentsPane();
@@ -1049,6 +1050,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
       menu(false);
+      docFocus.focus();
       if (t.dataset.f === "open") pick.click();
       else if (t.dataset.f === "new") import("../blank-xlsx.js").then((m) => accept(m.blankFile())).catch((x) => o.el._emitError(x));
       else if (t.dataset.f === "sample") o.onSample();
@@ -1056,6 +1058,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
       else o.onClose && o.onClose();
     }
+  });
+  // A command run with the mouse leaves the keyboard with the document, whichever control it was (a toggle, a pane button, a
+  // view, a menu that opens late). `back` above does it for the commands it knows; this is the rule for all of them: focus that
+  // the press left nowhere, on something now hidden, or on a button of the frame goes to the document. A dialog, pane or menu that took it keeps it.
+  root.addEventListener("click", (e) => {
+    const b = e.detail > 0 && e.target.closest?.("button");
+    if (!b || !b.closest(".rib, .tb, .foot")) return;
+    const at = document.activeElement;
+    const left = !at || at === document.body || !at.getClientRects().length || (at.localName === "button" && at.closest(".rib, .tb, .foot") && !at.closest("[role=menu], .rg[data-open]"));
+    if (left) docFocus.focus();
   });
   const menuEl = $(".fm");
   function menu(open) {
@@ -1084,14 +1096,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     });
     return m.length ? { ...it, m } : it;
   }
-  function dropdown(open, focus, btn, it) {
+  function dropdown(open, btn, it) {
     if (!dm) return;
     if (!open) {
       const b = dm._for;
       dm.hidden = true;
       dm._for = null;
-      b && b.setAttribute("aria-expanded", "false");
-      return void (focus && b && b.focus());
+      return void (b && b.setAttribute("aria-expanded", "false"));
     }
     pickers && pickers.close();
     layouts && layouts.close();
@@ -1221,9 +1232,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // ---- comments (lazy/docx-comments.js; PowerPoint and Excel: comments-pane.js over pptx-comments.js or xlsx-comments.js) ----
   let comments = null;
   const fail = (e) => o.el._emitError && o.el._emitError(e);
-  // A closed dialog hands the keyboard back to the document, as Office does: the next Delete or arrow key acts on the
-  // selection, not on the ribbon button that opened it.
-  const docFocus = { focus: () => (o.el._v || o.el).focus({ preventScroll: true }) };
+  // A closed dialog, menu or gallery hands the keyboard back to the document, as Office does: the next Delete, arrow key or
+  // letter acts on the selection, not on the ribbon button that opened it. In the Slide Sorter the document is the grid of slides.
+  const docFocus = { focus: () => (view === "sorter" ? $(".pane") : o.el._v || o.el).focus({ preventScroll: true }) };
   const pptxCm = o.format === "pptx";
   const xlsxCm = o.format === "xlsx";
   async function commentsModule() {
@@ -1495,6 +1506,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (!ribbonPeek || e.key !== "Escape" || (dm && !dm.hidden) || $(".rg[data-open]") || (menuEl && !menuEl.hidden)) return;
     e.preventDefault();
     closePeek();
+    if (root.querySelector(".rib").contains(document.activeElement)) docFocus.focus();
   };
   const onRibbonPointer = (e) => ribbonPeek && !e.composedPath().includes($(".rib")) && closePeek();
   document.addEventListener("keydown", onRibbonEscape, true);
@@ -1520,7 +1532,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       const l = [...dm.querySelectorAll("button")];
       if (e.key === "Escape") {
         e.preventDefault();
-        return dropdown(false, true);
+        dropdown(false);
+        group(null);
+        return docFocus.focus();
       }
       if (e.key === "Tab") return dropdown(false);
       if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
@@ -1534,14 +1548,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       e.preventDefault();
       return t.click();
     }
-    if (e.key === "Escape" && $(".rg[data-open]")) {
-      const c = $(".rg[data-open] .rgc");
+    // Esc closes an open group or the File menu, and from any control of the frame it gives the keyboard back to the document.
+    if (e.key === "Escape" && !e.defaultPrevented && ($(".rg[data-open]") || (menuEl && !menuEl.hidden) || t.closest(".rib, .tb, .foot"))) {
+      e.preventDefault();
       group(null);
-      return c.focus();
-    }
-    if (e.key === "Escape" && menuEl && !menuEl.hidden) {
       menu(false);
-      return $(".file").focus();
+      return docFocus.focus();
     }
     const stepIn = (list, i, d) => {
       e.preventDefault();

@@ -128,6 +128,8 @@ export function keyQueue(el, inner, hasSel, canNudge) {
   };
 
   return {
+    /** Send one key from inside `order`: the queue is not re-entrant, and keys pressed since must land after this one. */
+    now: inner,
     key(ev, mac) {
       const t = plain(ev) ? "t" : arrow(ev) ? "a" : "";
       if (!t) {

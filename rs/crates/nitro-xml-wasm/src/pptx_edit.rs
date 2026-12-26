@@ -907,8 +907,8 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
-    /// Ctrl+Enter: the title or body placeholder after the one selected or edited (the first one from anywhere else), as
-    /// the painted deck names it. `None` after the last one, where PowerPoint adds a slide.
+    /// Ctrl+Enter: selects the title or body placeholder after the one selected or edited (the first one from anywhere
+    /// else) and names it as the painted deck does. `None` after the last one, where PowerPoint adds a slide.
     pub(crate) fn next_text_placeholder(&mut self) -> Option<String> {
         let active = self.active;
         let at = match &self.text_caret {
@@ -939,7 +939,11 @@ impl PptxState {
             None => 0,
         };
         let id = (*stops.get(next)?).to_owned();
-        Some(self.painted_shape_id(active, &id))
+        let painted = self.painted_shape_id(active, &id);
+        // Keys edit the selected shape, wherever the caret was.
+        self.selected_ids = vec![painted.clone()];
+        self.text_caret = None;
+        Some(painted)
     }
 
     /// Text typed with nothing selected on the slide New Slide just added starts in its title (the first empty
@@ -6999,10 +7003,12 @@ mod tests {
         let mut seen = Vec::new();
         while let Some(id) = state.next_text_placeholder() {
             assert!(!seen.contains(&id) && seen.len() < 10, "{id} twice");
-            state.text_caret = Some(crate::pptx::PptxTextCaret {
-                shape_id: state.host_shape_id(1, &id),
-                offset: 0,
-            });
+            state.set_text_caret(&id, 0);
+            // ... and the text typed next going to the placeholder the caret came from.
+            let typed = format!("Typed {}", seen.len());
+            type_str(&mut state, &[&format!("text:{typed}")]);
+            let host = state.host_shape_id(1, &id);
+            assert_eq!(state.shape_text_on_slide(1, &host), Some(typed));
             seen.push(id);
         }
         assert!(seen.len() >= 2, "{seen:?}");

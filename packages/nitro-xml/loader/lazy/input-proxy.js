@@ -339,7 +339,7 @@ export function attach(el) {
     dropPaste(); // a new copy ends the Paste Options of the paste before it
     dropCut(false); // a new copy ends a pending cut (cutCells marks its own after copying)
     dropCopy();
-    if (isXlsx && lastCopy && !editingCell()) void markCopy();
+    if (isXlsx && r && r.c != null && !editingCell()) void markCopy(); // an empty cell too
     return r;
   };
   const copyOut = async () => {
@@ -433,8 +433,11 @@ export function attach(el) {
   };
   const markCopy = async () => {
     const text = lastCopy;
+    // The cells the copy itself named: the selection may have moved on since. (A very large copy names none.)
+    const c = lastCells;
+    const at = c && c.rows && c.rows.length ? { sheet: c.sheet, rg: { r0: c.row, c0: c.col, r1: c.row + c.rows.length - 1, c1: c.col + Math.max(1, c.rows[0].length) - 1 } } : null;
     try {
-      const [{ rg, sheet }, ep] = await Promise.all([sel(), editPos()]);
+      const [{ rg, sheet }, ep] = await Promise.all([at || sel(), editPos()]);
       // A newer copy, a cut of these cells or an edit came in between: nothing to mark.
       if (!rg || text !== lastCopy || pendingCut || editingCell()) return;
       copied = { text, ep };

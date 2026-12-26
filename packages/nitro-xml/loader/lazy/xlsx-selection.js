@@ -175,6 +175,8 @@ export function attach(el) {
   // editor, so neither may make the next press look like a press inside an open editor.
   const gridEditorMounted = () => !!sr.querySelector(".xg-edit");
   const editorOpen = () => state.commitsInFlight === 0 && (state.opensInFlight > 0 || gridEditorMounted());
+  /** A character that starts an edit is on its way: the keys pressed after it are the editor's, though it isn't drawn yet. */
+  const opening = () => state.commitsInFlight === 0 && state.opensInFlight > 0;
   const v = sr && sr.querySelector(".v");
   if (!sr || !v) return;
 
@@ -238,6 +240,8 @@ export function attach(el) {
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
     opensInFlight: 0, // text / F2 editor keys sent whose reply has not landed: they may be opening the editor right now
     commitsInFlight: 0, // Enter/Tab editor keys sent whose reply has not landed: the editor is closing, not open
+    leaving: null, // while the edit an Enter or Tab ends is still on the screen: resolves to whether it is gone (see afterEdit)
+    held: 0, // keys waiting for that
     goal: null, // the scroll offset asked for and not drawn yet (see readAhead)
     live: false, // overlay outline replaces the native one until the worker frame catches up
     awaitFrame: false,
@@ -256,9 +260,8 @@ export function attach(el) {
     };
     if (typeof d.editorKey === "function") {
       const origKey = d.editorKey.bind(d);
-      d.editorKey = async (ev, mac) => {
+      const sendKey = async (ev, mac, commit) => {
         const gen = state.localGen;
-        const commit = (ev.key === "Enter" || ev.key === "Tab") && (isEditing() || state.opensInFlight > 0);
         const opens = ev.key === "F2" || (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey);
         if (commit) state.commitsInFlight++;
         if (opens) state.opensInFlight++;
@@ -284,7 +287,32 @@ export function attach(el) {
         }
         return res;
       };
+      d.editorKey = (ev, mac) => {
+        const commit = (ev.key === "Enter" || ev.key === "Tab") && (isEditing() || state.opensInFlight > 0);
+        const run = sendKey(ev, mac, commit);
+        if (commit) leave(run.then(editorGone, editorGone));
+        return run;
+      };
     }
+  }
+
+  function leave(p) {
+    state.leaving = p;
+    void p.then(() => { if (state.leaving === p) state.leaving = null; });
+  }
+  /** Resolves true once the ended edit is off the screen, false when it stays (a refused entry). */
+  async function editorGone() {
+    for (let i = 0; i < 60 && isEditing(); i++) await new Promise((ok) => requestAnimationFrame(ok));
+    return !isEditing();
+  }
+  /** Runs a key's move once the edit that Enter or Tab just ended is gone, in the order the keys came; not at all if it stays open. */
+  function afterEdit(move) {
+    state.held++;
+    leave(state.leaving.then((gone) => {
+      state.held--;
+      if (gone) move();
+      return gone;
+    }));
   }
 
   // Also wrap el._tick so suppressed events don't schedule a take-frame grid repaint
@@ -1209,7 +1237,16 @@ export function attach(el) {
 
   sr.addEventListener("keydown", (e) => {
     if (!el.document) return;
-    if (isEditing()) return;
+    // Page Up / Page Down right after the Enter that ends an edit turn the page: the editor still on the screen doesn't
+    // take them, and the arrows pressed after them wait for their turn.
+    if (state.leaving && !e.ctrlKey && !e.metaKey && (/^Page(Up|Down)$/.test(e.key) || (state.held && !e.altKey && /^Arrow/.test(e.key)))) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressViewer = true;
+      queueMicrotask(clearSuppress);
+      return afterEdit(() => moveArrow(e.key, e.shiftKey, e.altKey));
+    }
+    if (isEditing() || ((e.ctrlKey || e.metaKey) && opening())) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement), and so does a slicer's list.
     if (e.composedPath().some((n) => n === el._ch || (n.classList && (n.classList.contains("nx") || n.classList.contains("xg-sl-list"))) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
@@ -1603,6 +1640,7 @@ export function attach(el) {
       state.syncPending = link.then(() => {}, () => {});
       return link;
     },
+    opening,
     /** The cell under a client point as `{ row, col }` (clamped into the grid), or null off the cells. */
     cellAt: (clientX, clientY) => {
       if (!readGridMetrics()) return null;

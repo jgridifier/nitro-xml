@@ -1433,7 +1433,7 @@ export function attach(el) {
       const go = async () => {
         const r = await el.shellAction("pptx-tab", "placeholder"), id = r && r.id;
         if (id) await tracked(el._nxPptxSelectRange(id, 0, cpLen(shapeTextOf(id))));
-        else await el.shellAction("cmd", "insert.slide");
+        else await commandInOrder("insert.slide");
         el._tick();
       };
       (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
@@ -1573,10 +1573,10 @@ export function attach(el) {
           const back = tab ? e.shiftKey : e.key === "ArrowLeft";
           // Like PowerPoint, a plain Tab in the middle of a paragraph types a tab; at the start of a paragraph, or over
           // a selection that spans paragraphs, it demotes them. Shift+Tab and Alt+Shift+arrows always change level.
-          // The decision waits for the keys already queued (an End just before Tab has not moved the caret yet); the
-          // action itself is issued after the queue call returns, since the queue is not re-entrant.
-          const decide = async () => {
-            if (!caret) return null;
+          // The decision waits for the keys already queued (an End just before Tab has not moved the caret yet), and what
+          // it does goes ahead of the keys pressed since.
+          const go = async () => {
+            if (!caret) return;
             const [lo, hi] = selRange();
             let change = back || alt || lo === 0;
             // With only a caret the engine says whether a paragraph starts there: the slide may not show the empty bullet
@@ -1586,15 +1586,14 @@ export function attach(el) {
               const text = [...shapeTextOf(caret.shapeId)];
               change = text[lo - 1] === "\n" || text.slice(lo, hi).includes("\n");
             }
-            return { lo, hi, change };
+            if (change) await commandInOrder(back ? "home.outdent" : "home.indent");
+            else {
+              const ev = { key: lo === hi ? "text:\t" : "\t", run: lo === hi };
+              await (el._nxPptxKeys ? el._nxPptxKeys.now(ev, mac) : el.document.editorKey(ev, mac));
+            }
+            el._tick();
           };
-          const pending = el._nxPptxKeys ? el._nxPptxKeys.order(decide) : decide();
-          pending.then((d) => {
-            if (!d) return null;
-            return d.change
-              ? el.shellAction("cmd", back ? "home.outdent" : "home.indent")
-              : el.document.editorKey({ key: d.lo === d.hi ? "text:\t" : "\t", run: d.lo === d.hi }, mac);
-          }).then(() => el._tick(), (err) => el._fail && el._fail(err));
+          (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
         }
         return;
       }
@@ -1808,7 +1807,26 @@ export function attach(el) {
     return r;
   };
   // A command reads the caret and the selection the keys before it made (Home, Shift+End, typing): it waits for them.
-  el.shellAction = (op, arg) => (op === "cmd" && el._nxPptxKeys ? el._nxPptxKeys.order(() => cmdAction(op, arg)) : cmdAction(op, arg));
+  let inOrder = false; // a command sent from inside the key queue: it runs now, since the queue would wait for itself
+  el.shellAction = (op, arg) => {
+    if (op !== "cmd" || !el._nxPptxKeys) return cmdAction(op, arg);
+    if (!inOrder) return el._nxPptxKeys.order(() => cmdAction(op, arg));
+    inOrder = false;
+    return cmdAction(op, arg);
+  };
+  /**
+   * Run a command from inside the key queue, through the whole `shellAction` (the host's `nitro-command` too). A wrapper
+   * that has to wait before it passes the command on gets the ordinary place in the queue, and is not waited for here.
+   */
+  const commandInOrder = (id) => {
+    inOrder = true;
+    const run = el.shellAction("cmd", id);
+    const passedOn = !inOrder;
+    inOrder = false;
+    if (passedOn) return run;
+    run.catch((err) => el._fail && el._fail(err));
+    return undefined;
+  };
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,

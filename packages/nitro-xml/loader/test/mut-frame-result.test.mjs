@@ -34,4 +34,10 @@ describe("mut-frame result lightening", () => {
     const raw = JSON.stringify({ save: false, k: ["s", 3], removedControlChars: 2, ui: { x: 1 } });
     assert.equal(JSON.parse(lightMutResult(raw)).removedControlChars, 2);
   });
+
+  it("keeps the answers pptx keys act on: a paragraph start for Tab, the next placeholder for Ctrl+Enter", () => {
+    // Catches: lightMutResult dropping `ps` (Tab in a new bullet then typed a tab instead of indenting it) or `id`.
+    assert.equal(JSON.parse(lightMutResult(JSON.stringify({ k: ["s", 3], ps: true }))).ps, true);
+    assert.equal(JSON.parse(lightMutResult(JSON.stringify({ id: "s" }))).id, "s");
+  });
 });

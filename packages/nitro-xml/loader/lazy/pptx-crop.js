@@ -144,8 +144,8 @@ export function toggle(el) {
     const [l, t, r, b] = base;
     // The whole image, at the scale the committed crop gives it.
     const [w, h] = [box.w / (1 - l - r), box.h / (1 - t - b)];
-    const at = viewOffset(el);
-    Object.assign(layer.style, { left: `${at.left}px`, top: `${at.top}px`, width: `${v.offsetWidth}px`, height: `${v.offsetHeight}px` });
+    const view = viewOffset(el);
+    Object.assign(layer.style, { left: `${view.left}px`, top: `${view.top}px`, width: `${v.offsetWidth}px`, height: `${v.offsetHeight}px` });
     Object.assign(frame.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.w}px`, height: `${box.h}px`, transform: box.turn });
     const px = (n) => `${n}px`;
     // While the image is dragged the frame stays; while an edge is, the image does.
@@ -218,8 +218,8 @@ export function toggle(el) {
     const now = told(el);
     const next = place();
     if (!now || now.id !== at.id || !next || !image(at.id)) return end(false);
-    const at = viewOffset(el);
-    const key = JSON.stringify([now.crop, next, at.left, at.top, v.offsetWidth, v.offsetHeight]);
+    const view = viewOffset(el);
+    const key = JSON.stringify([now.crop, next, view.left, view.top, v.offsetWidth, v.offsetHeight]);
     // The crop is told before the slide shows it: until then the picture's box and its crop make an image of another size.
     if (key === drawn) return void (waiting && ++calm > (Math.abs(imageWidth(next, now.crop) - width) < 1 ? 1 : 30) && start(waiting));
     calm = 0;

@@ -9,6 +9,9 @@
   with the reason, titles that spill past frozen columns. PowerPoint: Tab in new bullets, Ctrl+Enter to the next
   placeholder, Up/Down between table cells, the caret in inserted rows and columns, typing format kept across line
   breaks, typing right after New Slide, and new shapes in Office's shape style.
+- **Charts from PowerPoint and Excel files**: bubble charts are drawn; a legend keeps its own space and lists every
+  entry; category labels wrap, turn or thin out instead of being cut; data labels move off each other; titles and
+  labels take the text size the file sets, and a chart with one named series gets its automatic title.
 - `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
   not entered; no `nitro-validation` event is sent for it.
 

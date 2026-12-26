@@ -896,6 +896,20 @@ fn remap_lines(
         } else {
             flat.as_slice()
         };
+        // A line a break has just opened has no run yet: its text goes on in the break's own format, as in PowerPoint.
+        let opened = (li > 0 && seg_src.is_empty())
+            .then(|| breaks.get(li - 1))
+            .flatten()
+            .map(|br| TextSegmentSnap {
+                src: br.src,
+                ..br.copy_run_style()
+            });
+        let opened: Vec<&TextSegmentSnap> = opened.iter().collect();
+        let seg_src = if opened.is_empty() {
+            seg_src
+        } else {
+            opened.as_slice()
+        };
         out.extend(remap_paragraph(line, seg_src, element_style));
     }
     out

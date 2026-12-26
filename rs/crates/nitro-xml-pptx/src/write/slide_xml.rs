@@ -3097,6 +3097,26 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
             _ => None,
         })
         .collect();
+    // `apply_run_styles` places a changed format by position, so it can't once the edit added or removed runs or paragraphs:
+    // then the runs kept in place take their format here, over what the file gives them (by paragraph, then run).
+    let before = crate::edit::text::parse_editor_text(tx).segments;
+    let counts_differ = before.len()
+        != el
+            .text_segments
+            .iter()
+            .filter(|s| !s.is_list_marker)
+            .count();
+    let mut file_styles: Vec<Vec<TextStyleSnap>> = Vec::new();
+    if counts_differ {
+        file_styles.push(Vec::new());
+        for seg in &before {
+            if is_separator(seg) {
+                file_styles.push(Vec::new());
+            } else if let Some(last) = file_styles.last_mut() {
+                last.push(segment_style(seg));
+            }
+        }
+    }
     let rebuilt: Vec<Node> = groups
         .iter()
         .enumerate()
@@ -3107,7 +3127,13 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
                 .or(existing.last())
                 .cloned()
                 .unwrap_or_else(|| elem(ns::A, "p"));
-            rewrite_paragraph(template, at, &existing, group, &fields).map(Node::Element)
+            let styles = if existing.get(at).is_some() {
+                file_styles.get(at)
+            } else {
+                file_styles.last()
+            };
+            let styles = styles.map(Vec::as_slice).unwrap_or_default();
+            rewrite_paragraph(template, at, &existing, group, &fields, styles).map(Node::Element)
         })
         .collect::<Result<_, _>>()?;
     tx.children
@@ -3137,6 +3163,7 @@ fn rewrite_paragraph(
     existing: &[Element],
     group: &[&crate::edit::shapes::TextSegmentSnap],
     fields: &[&Element],
+    file_styles: &[TextStyleSnap],
 ) -> Result<Element, String> {
     let runs: Vec<usize> = p
         .children
@@ -3160,12 +3187,22 @@ fn rewrite_paragraph(
                 }
         });
     if aligned {
-        for (&i, seg) in runs.iter().zip(group) {
+        for (k, (&i, seg)) in runs.iter().zip(group).enumerate() {
             if let Node::Element(r) = &mut p.children[i] {
                 if !is_a(r, "br") && run_text(r) != seg.text {
                     if let Some(t) = child_mut(r, "t", ns::A) {
                         set_text(t, &seg.text);
                     }
+                }
+                let Some(had) = file_styles.get(k).filter(|_| !is_a(r, "br")) else {
+                    continue;
+                };
+                let now = segment_style(seg);
+                if seg.format_cleared {
+                    strip_rpr(r);
+                    upsert_rpr(r, &now, Some(&TextStyleSnap::default()));
+                } else if now != *had {
+                    upsert_rpr(r, &now, Some(had));
                 }
             }
         }

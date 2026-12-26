@@ -2337,10 +2337,19 @@ impl PptxState {
             self.mark_cell_edit(before, after, continues);
         }
         // A character format held for the caret (Ctrl+B at a word edge) goes on the text just typed, in the same undo
-        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there.
+        // step as the typing. Enter and Shift+Enter take it along to the line they open; deleting moves the caret off it,
+        // and it is dropped there.
         if kind == "ins" && !is_enter {
             self.format_typed_text(slide, &id_for_caret, caret_cp, new_cp)?;
         } else if let Some(edit) = self.edit.as_mut() {
+            if is_enter
+                && edit
+                    .commands
+                    .pending_style_at(&id_for_caret, caret_cp)
+                    .is_some()
+            {
+                edit.commands.pending_follows_typing(new_cp);
+            }
             edit.commands.caret_moved_to(&id_for_caret, new_cp);
         }
         self.ribbon_selection = None;
@@ -7113,6 +7122,69 @@ mod tests {
             body[run_start..typed].contains(" b=\"1\""),
             "typed Y is bold in the file"
         );
+    }
+
+    #[test]
+    fn catches_the_typing_format_lost_after_a_line_break() {
+        // Catches: Bold and a colour chosen for typing gone after Shift+Enter (or Enter): held and not typed with yet, typed
+        // with, or simply the format of the text the break was put after.
+        for shift in [true, false] {
+            for (held_first, typed) in [(true, ""), (true, "X"), (false, "X")] {
+                let (mut state, original, shape_id) = bullets_state();
+                let end = end_of(&state, shape_id, "What we do and why we do it");
+                state.set_text_caret(shape_id, end);
+                for id in ["home.bold", "home.font-color=C00000"] {
+                    state
+                        .dispatch_chrome(&format!("{id}@at:{end}:{end}"))
+                        .expect("hold");
+                }
+                let mut at = end;
+                for c in typed.chars() {
+                    type_str(&mut state, &[&c.to_string()]);
+                    at += 1;
+                }
+                if !held_first {
+                    // The caret left and came back: nothing is held, the text before it is still bold and red.
+                    state.set_text_caret(shape_id, 0);
+                    state.set_text_caret(shape_id, at);
+                }
+                state
+                    .type_key("Enter", false, false, false, shift)
+                    .expect("break");
+                type_str(&mut state, &["Y", "text:es"]);
+                let body = saved_body(&state, &original);
+                let what = format!("shift {shift}, held {held_first}, typed {typed:?}");
+                let y = body.find("<a:t>Y").expect(&what);
+                let run = &body[body[..y].rfind("<a:r>").expect("run")..y];
+                assert!(
+                    run.contains(" b=\"1\"") && run.contains("C00000"),
+                    "{what}: {run}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catches_bold_on_one_line_undone_by_enter_in_another() {
+        // Catches: a whole line's Bold missing from the saved (and painted) text once Enter anywhere in the shape added a
+        // paragraph, because changed formats were placed by position and the positions no longer matched.
+        let (mut state, original, shape_id) = bullets_state();
+        let line = "To provide an overview of the Talent Review process for HRBPs";
+        let end = end_of(&state, shape_id, line);
+        let start = end - line.chars().count();
+        state
+            .dispatch_chrome(&format!("home.bold@at:{start}:{end}"))
+            .expect("bold");
+        let bold = |state: &PptxState| {
+            let body = saved_body(state, &original);
+            let at = body.find(&format!("<a:t>{line}</a:t>")).expect("line");
+            body[body[..at].rfind("<a:r>").expect("run")..at].contains(" b=\"1\"")
+        };
+        assert!(bold(&state));
+        let at = end_of(&state, shape_id, "Each stage");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter"]);
+        assert!(bold(&state));
     }
 
     #[test]

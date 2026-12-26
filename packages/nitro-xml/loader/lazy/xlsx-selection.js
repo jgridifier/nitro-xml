@@ -497,6 +497,12 @@ export function attach(el) {
     return { r0: row, c0: col, r1: row, c1: col };
   }
 
+  /** The cell a press means: any part of a merged cell is its upper-left cell, the one that holds the value. */
+  function cornerOf({ row, col }) {
+    const m = mergeAt(row, col);
+    return { row: m.r0, col: m.c0 };
+  }
+
   function selectionText() {
     return state.ranges.map(rangeRef).join(",");
   }
@@ -990,15 +996,16 @@ export function attach(el) {
       });
       state.ranges[state.ranges.length - 1] = rg;
     } else {
-      const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
-      state.active = { row: h.row, col: h.col };
-      state.anchor = { row: h.row, col: h.col };
+      const at = cornerOf(h);
+      const rg = expandForMerges({ r0: at.row, c0: at.col, r1: at.row, c1: at.col, kind: "cell" });
+      state.active = { ...at };
+      state.anchor = { ...at };
       if (ctrl) {
         state.ranges.push(rg);
-        state.anchors.push({ row: h.row, col: h.col });
+        state.anchors.push({ ...at });
       } else {
         state.ranges = [rg];
-        state.anchors = [{ row: h.row, col: h.col }];
+        state.anchors = [{ ...at }];
       }
     }
     state.dragging = { area: "cell", pointerId: e.pointerId, ctrl, x: e.clientX, y: e.clientY };
@@ -1574,11 +1581,12 @@ export function attach(el) {
       const h = hitTestClient(clientX, clientY);
       if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k: "loader.selectCellAt.hit", t: Math.round(performance.now()), area: h && h.area, row: h && h.row, col: h && h.col, editing: gridEditorMounted() });
       if (!h || h.area !== "cell") return false;
-      const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
-      state.active = { row: h.row, col: h.col };
-      state.anchor = { row: h.row, col: h.col };
+      const at = cornerOf(h);
+      const rg = expandForMerges({ r0: at.row, c0: at.col, r1: at.row, c1: at.col, kind: "cell" });
+      state.active = { ...at };
+      state.anchor = { ...at };
       state.ranges = [rg];
-      state.anchors = [{ row: h.row, col: h.col }];
+      state.anchors = [{ ...at }];
       schedulePaint();
       await syncSelectionToWorker();
       return true;

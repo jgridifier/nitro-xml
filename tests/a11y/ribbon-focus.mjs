@@ -91,10 +91,12 @@ function judge(s) {
 async function walk(page, theme) {
 	const stops = [];
 	// Start above the frame: the xlsx demo opens with the grid focused, and Tab after a blur goes on from where the focus was.
+	// A button there is a starting point every engine keeps; Firefox forgets a body that is focusable only for a moment.
 	await page.evaluate(() => {
-		document.body.tabIndex = -1;
-		document.body.focus();
-		document.body.removeAttribute('tabindex');
+		const start = document.createElement('button');
+		start.textContent = 'start of the walk';
+		document.body.prepend(start);
+		start.focus();
 		window.scrollTo(0, 0);
 	});
 	let first = null;

@@ -163,6 +163,30 @@ try {
 		await page.context().close();
 	}
 
+	// ---- Tab / Shift+Tab in the empty bullet Enter just made, in a list and in a numbered one ----
+	for (const kind of ['bullets', 'numbering']) {
+		const page = await open();
+		await bulleted(page, kind);
+		// The last paragraph with text: the new one is the end of the body, which the slide does not paint at rest.
+		await page.keyboard.press('Control+End');
+		await page.keyboard.press('Enter');
+		await page.keyboard.press('Tab');
+		await page.keyboard.type('Sub');
+		const last = async () => {
+			const sp = (await savedZip(page))['ppt/slides/slide1.xml']().toString('utf8').split('<p:sp>').find((s) => s.includes('Content Placeholder')) ?? '';
+			const p = [...sp.matchAll(/<a:p>(.*?)<\/a:p>/gs)].map((m) => m[1]).find((x) => /<a:t>\t?Sub/.test(x)) ?? '';
+			return { text: /<a:t>([^<]*)/.exec(p)?.[1], lvl: Number(/<a:pPr\b[^>]*\blvl="(\d)"/.exec(p)?.[1] ?? 0) };
+		};
+		// Catches: Tab right after Enter typing a tab character into the new empty bullet instead of indenting it.
+		const got = await until(page, last, (v) => v.text !== undefined, `${kind}: Tab in the new bullet`);
+		check(`${kind}-tab-empty`, got.text === 'Sub' && got.lvl === 1, `${kind}: Tab in a new empty bullet gave ${JSON.stringify(got)}`);
+		await page.keyboard.press('Shift+Tab');
+		const back = await until(page, last, (v) => v.lvl === 0, `${kind}: Shift+Tab`);
+		check(`${kind}-shift-tab`, back.text === 'Sub' && back.lvl === 0, `${kind}: Shift+Tab gave ${JSON.stringify(back)}`);
+		check(`${kind}-tab-errors`, page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
 	// ---- Enter mid-line in a numbered paragraph: the new paragraph is numbered by its place, nothing is saved as text ----
 	{
 		const page = await open();

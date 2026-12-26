@@ -3469,7 +3469,9 @@ impl Handle {
         };
         if arg.is_empty() {
             let k = pptx.caret_for_viewer();
-            return Ok(serde_json::json!({ "k": k }).to_string());
+            // `ps`: the caret is at the start of a paragraph (what Tab does there, whether or not it is painted yet).
+            let ps = pptx.caret_at_paragraph_start();
+            return Ok(serde_json::json!({ "k": k, "ps": ps }).to_string());
         }
         if arg == "@selected" {
             // The caret goes to the start of the selected shape's text (a shape just inserted).

@@ -1532,13 +1532,20 @@ export function attach(el) {
           // a selection that spans paragraphs, it demotes them. Shift+Tab and Alt+Shift+arrows always change level.
           // The decision waits for the keys already queued (an End just before Tab has not moved the caret yet); the
           // action itself is issued after the queue call returns, since the queue is not re-entrant.
-          const decide = () => {
+          const decide = async () => {
             if (!caret) return null;
             const [lo, hi] = selRange();
-            const text = [...shapeTextOf(caret.shapeId)];
-            return { lo, hi, change: back || alt || lo === 0 || text[lo - 1] === "\n" || text.slice(lo, hi).includes("\n") };
+            let change = back || alt || lo === 0;
+            // With only a caret the engine says whether a paragraph starts there: the slide may not show the empty bullet
+            // Enter just made (yet, or at all for one at the end of the text), so its painted text can't.
+            if (!change && lo === hi) change = !!(await origAction("pptx-caret", "")).ps;
+            else if (!change) {
+              const text = [...shapeTextOf(caret.shapeId)];
+              change = text[lo - 1] === "\n" || text.slice(lo, hi).includes("\n");
+            }
+            return { lo, hi, change };
           };
-          const pending = el._nxPptxKeys ? el._nxPptxKeys.order(async () => decide()) : Promise.resolve(decide());
+          const pending = el._nxPptxKeys ? el._nxPptxKeys.order(decide) : decide();
           pending.then((d) => {
             if (!d) return null;
             return d.change

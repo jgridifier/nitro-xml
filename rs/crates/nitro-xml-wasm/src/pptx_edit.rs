@@ -624,6 +624,17 @@ impl PptxState {
         ]))
     }
 
+    /// Whether the text caret stands at the start of a paragraph (an empty one too).
+    pub(crate) fn caret_at_paragraph_start(&self) -> bool {
+        let (Some(caret), Some(edit)) = (self.text_caret.as_ref(), self.edit.as_ref()) else {
+            return false;
+        };
+        caret.offset == 0
+            || self
+                .shape_text_on_slide(edit.selection.slide_index, &caret.shape_id)
+                .is_some_and(|text| text.chars().nth(caret.offset - 1) == Some('\n'))
+    }
+
     fn pull_editor_selection(&mut self) {
         let Some(edit) = self.edit.as_ref() else {
             return;
@@ -6489,6 +6500,57 @@ mod tests {
             "{body}"
         );
         assert_eq!(body.matches("lvl=\"1\"").count(), 5, "{body}");
+    }
+
+    #[test]
+    fn catches_tab_in_a_new_empty_bullet_not_changing_its_level() {
+        // Catches: the caret in the empty bullet Enter just made not reported as at a paragraph start (so Tab typed a tab
+        // character), and a level given to an empty paragraph lost by the text typed into it.
+        let (mut state, original, shape_id) = bullets_state();
+        let len = |state: &PptxState| {
+            state
+                .shape_text_on_slide(0, shape_id)
+                .expect("text")
+                .chars()
+                .count()
+        };
+        state.set_text_caret(shape_id, 3);
+        assert!(!state.caret_at_paragraph_start());
+        for at in [
+            end_of(&state, shape_id, "Each stage of the process"),
+            len(&state),
+        ] {
+            let before = saved_body(&state, &original);
+            state.set_text_caret(shape_id, at);
+            type_str(&mut state, &["Enter"]);
+            assert!(state.caret_at_paragraph_start());
+            let at = at + 1;
+            state
+                .dispatch_chrome(&format!("home.indent@at:{at}:{at}"))
+                .expect("indent");
+            state.set_text_caret(shape_id, at);
+            type_str(&mut state, &["Q"]);
+            let body = saved_body(&state, &original);
+            let q = &body[..body.find("<a:t>Q</a:t>").expect("typed")];
+            let level = |xml: &str| {
+                let ppr = &xml[xml.rfind("<a:p>").expect("paragraph")..];
+                ppr.split("lvl=\"")
+                    .nth(1)
+                    .map_or(0, |l| l[..1].parse::<u32>().expect("level"))
+            };
+            let above = level(&q[..q.rfind("<a:p>").expect("paragraph above")]);
+            assert_eq!(level(q), above + 1, "{body}");
+            state
+                .dispatch_chrome(&format!("home.outdent@at:{at}:{at}"))
+                .expect("outdent");
+            let body = saved_body(&state, &original);
+            let q = &body[..body.find("<a:t>Q</a:t>").expect("typed")];
+            assert_eq!(level(q), above, "{body}");
+            for _ in 0..4 {
+                state.dispatch_chrome("edit.undo").expect("undo");
+            }
+            assert_eq!(saved_body(&state, &original), before);
+        }
     }
 
     #[test]

@@ -2037,7 +2037,8 @@ const PPTX_REVIEW = [
 export const CONTEXT_TABS = { "Table Design": "table", "Table Layout": "table", "Shape Format": "shape", "Picture Format": "picture", "Chart Design": "chart", Sparkline: "spark", Slicer: "slicer", "PivotTable Analyze": "pivot", "PivotTable Design": "pivot" };
 
 export function tabsFor(format, unit, edit) {
-  const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
+  // Excel moves between sheets with the tabs under the grid, so its ribbon has no Previous / Next.
+  const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, ...(format === "xlsx" ? [] : [nav(unit)]), find] };
   // Word's read-only viewer: redlines are the point of an embedded view, so Review keeps the view modes.
   if (format === "docx" && !edit) {
     viewOnly.Review = [
@@ -2066,7 +2067,7 @@ export function tabsFor(format, unit, edit) {
   const tabs =
     format === "xlsx" && edit
       ? {
-          Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]],
+          Home: XLSX_HOME,
           Insert: XLSX_INSERT,
           "Page Layout": XLSX_PAGE_LAYOUT,
           Formulas: XLSX_FORMULAS,

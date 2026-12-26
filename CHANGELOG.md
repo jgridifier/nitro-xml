@@ -1,6 +1,17 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## Unreleased
+
+- **Excel and PowerPoint editing** (#1481): letters run entries in ribbon and right-click menus and Esc returns to the
+  document. Excel: moving border on copied cells and Enter to paste them, whole-screen Page Up/Down, a cell editor that
+  keeps the cell's look and zoom, Undo and Redo that go to the cells they change, formulas Excel would refuse sent back
+  with the reason, titles that spill past frozen columns. PowerPoint: Tab in new bullets, Ctrl+Enter to the next
+  placeholder, Up/Down between table cells, the caret in inserted rows and columns, typing format kept across line
+  breaks, typing right after New Slide, and new shapes in Office's shape style.
+- `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
+  not entered; no `nitro-validation` event is sent for it.
+
 ## 0.6.0 — 2026-12-23
 
 Everything merged since `v0.5.0` (54 commits). No breaking API changes. Packages versioned 0.6.0

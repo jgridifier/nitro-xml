@@ -32,6 +32,23 @@ const IDLE_MS = 300;
 const MARGIN_PX = 300;
 const MAX_PARAS_PER_PASS = 200;
 
+/**
+ * How far the word at `start..end` of `was` moved in the edited text `now`: 0 before the edit, the length difference
+ * after it, null when the edit touched the word (or typed right against it).
+ */
+export function shiftOf(was, now, start, end) {
+  if (was === now) return 0;
+  const max = Math.min(was.length, now.length);
+  let head = 0;
+  while (head < max && was[head] === now[head]) head++;
+  let tail = 0;
+  while (tail < max - head && was[was.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  if (end < head || (end === head && !/[\p{L}\p{N}'’]/u.test(now[head] || ""))) return 0;
+  const from = was.length - tail;
+  if (start > from || (start === from && !/[\p{L}\p{N}'’]/u.test(now[now.length - tail - 1] || ""))) return now.length - was.length;
+  return null;
+}
+
 export function attach(el) {
   if (el._nxs) return;
   const sr = el.shadowRoot;
@@ -49,6 +66,7 @@ export function attach(el) {
   layer.className = "nxs";
   layer.part = "spell";
   v.appendChild(layer);
+  const lines = layer.appendChild(document.createElement("div"));
 
   const pptx = el.tagName === "NITRO-PPTX";
   let engaged = false;
@@ -56,6 +74,7 @@ export function attach(el) {
   let timer = 0;
   let gen = 0;
   let marks = []; // [{ bid, start, end, word, rects:[{l,t,w,h}] , text }]
+  let drawnAt = [0, 0]; // the surface's scroll position when `marks` were drawn
   let menu = null;
   let order = []; // bids of the last checked paragraphs, document order
   const ignored = new Set(); // lower-cased, for the host-checker path
@@ -220,12 +239,52 @@ export function attach(el) {
     return [...rng.getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
   };
 
+  /** Draw the underlines of `found` (`[paragraph, start, end, word]`, offsets into the paragraph as painted now). */
+  const draw = (found) => {
+    const vr = v.getBoundingClientRect();
+    marks = [];
+    for (const [p, start, end, word] of found) {
+      const rects = rangeRects(p, start, end).map((r) => ({ l: r.left - vr.left, t: r.bottom - vr.top - 3, w: r.width, h: 3, cl: r.left, ct: r.top, cr: r.right, cb: r.bottom }));
+      if (rects.length) marks.push({ r0: 0, bid: p.bid, lang: p.lang, start, end, word, text: p.text, rects });
+    }
+    lines.textContent = lines.style.transform = "";
+    drawnAt = [dom.scrollLeft, dom.scrollTop];
+    for (const m of marks) {
+      m.r0 = lines.children.length;
+      for (const q of m.rects) {
+        const d = lines.appendChild(document.createElement("div"));
+        d.className = "nxs-r";
+        d.style.cssText = `left:${q.l}px;top:${q.t}px;width:${q.w}px`;
+      }
+    }
+    el._nxSpell = marks.map((m) => ({ r0: m.r0, bid: m.bid, word: m.word, start: m.start, end: m.end }));
+  };
+
+  /**
+   * The text was just repainted: move each underline with its word before the frame shows. The check itself waits for
+   * a pause in the typing; until then a word the edit touched has no underline.
+   */
+  let moving = 0;
+  const follow = () => {
+    moving = 0;
+    if (!marks.length || !enabled()) return;
+    const now = new Map(visibleParas().map((p) => [p.bid, p]));
+    const found = [];
+    for (const m of marks) {
+      const p = now.get(m.bid);
+      if (!p) continue;
+      p.lang = m.lang;
+      const shift = shiftOf(m.text, p.text, m.start, m.end);
+      if (shift !== null) found.push([p, m.start + shift, m.end + shift, m.word]);
+    }
+    draw(found);
+  };
+
   const run = async () => {
     timer = 0;
     const mine = ++gen;
     if (!enabled()) {
-      layer.textContent = "";
-      marks = [];
+      draw([]);
       return;
     }
     const paras = visibleParas();
@@ -238,29 +297,8 @@ export function attach(el) {
     }
     const res = await misspelled(paras);
     if (mine !== gen) return;
-    const vr = v.getBoundingClientRect();
-    layer.textContent = "";
-    marks = [];
-    paras.forEach((p, i) => {
-      for (const [s, e, word] of res[i]) {
-        const rects = rangeRects(p, s, e);
-        if (!rects.length) continue;
-        const m = { r0: layer.children.length, bid: p.bid, lang: p.lang, start: s, end: e, word, text: p.text, rects: [] };
-        for (const r of rects) {
-          const q = { l: r.left - vr.left, t: r.bottom - vr.top - 3, w: r.width, h: 3, cl: r.left, ct: r.top, cr: r.right, cb: r.bottom };
-          m.rects.push(q);
-          const d = document.createElement("div");
-          d.className = "nxs-r";
-          d.style.left = q.l + "px";
-          d.style.top = q.t + "px";
-          d.style.width = q.w + "px";
-          layer.appendChild(d);
-        }
-        marks.push(m);
-      }
-    });
+    draw(paras.flatMap((p, i) => res[i].map(([a, b, word]) => [p, a, b, word])));
     order = paras.map((p) => p.bid);
-    el._nxSpell = marks.map((m) => ({ r0: m.r0, bid: m.bid, word: m.word, start: m.start, end: m.end }));
     const langs = new Set(paras.map((p) => p.lang));
     el.dispatchEvent(new CustomEvent("nitro-spell", { detail: { count: marks.length, lang: langs.size === 1 ? [...langs][0] : paras.length ? [...langs][0] : fallbackLang() }, bubbles: true }));
   };
@@ -417,9 +455,16 @@ export function attach(el) {
   };
   for (const t of ["pointerdown", "keydown", "focusin"]) listen(el, t, engage, { capture: true });
 
-  const mo = new MutationObserver(() => schedule());
+  const mo = new MutationObserver(() => {
+    gen++; // a check of the text as it was no longer fits what is painted
+    if (marks.length && !moving) moving = requestAnimationFrame(follow);
+    schedule();
+  });
   mo.observe(dom, { subtree: true, childList: true, characterData: true });
-  listen(dom, "scroll", () => schedule(150), { passive: true });
+  listen(dom, "scroll", () => {
+    lines.style.transform = `translate(${drawnAt[0] - dom.scrollLeft}px,${drawnAt[1] - dom.scrollTop}px)`;
+    schedule(150);
+  }, { passive: true });
   listen(window, "resize", () => schedule(150));
   if (host()) schedule(IDLE_MS);
 
@@ -432,6 +477,7 @@ export function attach(el) {
     ac.abort();
     mo.disconnect();
     clearTimeout(timer);
+    cancelAnimationFrame(moving);
     closeMenu();
     st.remove();
     layer.remove();

@@ -200,7 +200,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .dm.lgm button.lgi:hover:not(:disabled){background:var(--hov)}
 .dm.lgm button.lgi:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .dm.lgm button.lgi[aria-checked=true]{border-color:var(--acc);background:var(--sel)}
-.lgi .th{display:block;position:relative;box-sizing:border-box;width:146px;height:82px;overflow:hidden;border:1px solid var(--bd);background:var(--bg)}
+.lgi .th{display:block;position:relative;box-sizing:border-box;width:146px;aspect-ratio:var(--nx-slide-shape,16/9);overflow:hidden;border:1px solid var(--bd);background:var(--bg)}
 .lgi .lgn{font-size:var(--t-xs);text-align:center;white-space:normal}
 .lgm-s{height:1px;margin:4px 0;background:var(--bd)}
 /* Format as Table gallery: Light, Medium and Dark sections of style thumbnails (7 across). The thumbnail is a sample table on document paper. */
@@ -282,10 +282,10 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 .pane button[data-sec]{flex-wrap:wrap}
 .pane button[data-sec]::before{content:attr(data-sec);flex:0 0 100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-xs);font-weight:600;color:var(--mut);padding-bottom:calc(var(--sp) * 0.5)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
-.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:var(--bg);color:var(--mut);border:1px solid var(--bd);border-radius:var(--r);font-size:var(--t-xs);overflow:hidden;white-space:nowrap;box-shadow:var(--sh1)}
+.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:var(--nx-slide-shape,16/9);display:grid;place-items:center;background:var(--bg);color:var(--mut);border:1px solid var(--bd);border-radius:var(--r);font-size:var(--t-xs);overflow:hidden;white-space:nowrap;box-shadow:var(--sh1)}
 .pane button .th[data-live]{background:#fff}
 .pane button .ph{padding:0 calc(var(--sp) * 0.75);overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.pane .sk{display:flex;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25)}.pane .sk i{flex:1;margin-left:calc(18px + var(--sp));aspect-ratio:16/9;background:var(--hov);border-radius:var(--r)}
+.pane .sk{display:flex;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25)}.pane .sk i{flex:1;margin-left:calc(18px + var(--sp));aspect-ratio:var(--nx-slide-shape,16/9);background:var(--hov);border-radius:var(--r)}
 .pane .pl{user-select:none}
 .pane .pl[data-lift] button{will-change:transform;cursor:grabbing}
 .pane .pl[data-lift] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}

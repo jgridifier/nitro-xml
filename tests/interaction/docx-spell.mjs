@@ -226,6 +226,39 @@ try {
 		await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.nxs-r').length === 0, null, { timeout: 10_000 });
 		await page.close();
 	});
+	await test('an underline moves with its word while the text before it is typed', async () => {
+		// Catches: the red underline staying where the word was until the typing pauses.
+		const { page } = await open(ctx, base);
+		await typeAtEnd(page, ' reprot');
+		const gap = () => page.evaluate(() => {
+			const el = document.querySelector('nitro-docx');
+			const m = (el._nxSpell || []).find((x) => x.word === 'reprot');
+			if (!m) return null;
+			const line = el.shadowRoot.querySelectorAll('.nxs-r')[m.r0].getBoundingClientRect();
+			for (const span of el.shadowRoot.querySelectorAll('.dve-print-line span')) {
+				const at = span.firstChild?.nodeType === 3 ? span.firstChild.data.indexOf('reprot') : -1;
+				if (at < 0) continue;
+				const r = document.createRange();
+				r.setStart(span.firstChild, at);
+				r.setEnd(span.firstChild, at + 6);
+				const word = r.getBoundingClientRect();
+				return { x: Math.round(line.left - word.left), y: Math.round(line.bottom - word.bottom), at: Math.round(word.left) };
+			}
+			return null;
+		});
+		await page.waitForFunction(() => (document.querySelector('nitro-docx')._nxSpell || []).some((m) => m.word === 'reprot'), null, { timeout: 20_000 });
+		const before = await gap();
+		for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowLeft');
+		// Faster than the 300 ms pause a new check waits for, so only the moved underline can be right.
+		for (const ch of 'wwwwww') {
+			await page.keyboard.type(ch);
+			await page.waitForTimeout(60);
+		}
+		const now = await gap();
+		want(now && now.at !== before.at, `the word did not move: ${JSON.stringify([before, now])}`);
+		want(Math.abs(now.x) <= 2 && Math.abs(now.y) <= 3, `the underline is ${now.x}, ${now.y}px from its word`);
+		await page.close();
+	});
 	await test('spellcheck=false draws nothing and never fetches the dictionary', async () => {
 		const { page, dictReqs } = await open(ctx, base, () => document.querySelector('nitro-docx').setAttribute('spellcheck', 'false'));
 		await typeAtEnd(page, ' reprot teh');

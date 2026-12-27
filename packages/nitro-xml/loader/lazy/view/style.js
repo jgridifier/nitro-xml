@@ -67,7 +67,7 @@ export const CSS = `
 .vw-rail[data-open]{opacity:1;visibility:visible}
 .vw-rail button{all:unset;box-sizing:border-box;display:flex;gap:6px;align-items:flex-start;padding:4px;border-radius:6px;cursor:pointer;color:var(--vw-muted);font-size:12px}
 .vw-rail button:hover{background:var(--vw-s2)}
-.vw-rail .vw-thb{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:block;overflow:hidden;background:var(--vw-skel);border:1px solid var(--vw-line);border-radius:3px}
+.vw-rail .vw-thb{position:relative;flex:1;min-width:0;aspect-ratio:var(--nx-slide-shape,16/9);display:block;overflow:hidden;background:var(--vw-skel);border:1px solid var(--vw-line);border-radius:3px}
 .vw-rail button[aria-current=true] .vw-thb{border-color:var(--vw-acc);box-shadow:0 0 0 1px var(--vw-acc)}
 .vw-rail button[aria-current=true]{color:var(--vw-ink)}
 .vw-ob{gap:6px;padding:0 8px}

@@ -169,6 +169,9 @@ export function createThumbs(TAG = "nitro-pptx") {
     const first = !box.dataset.live;
     const next = r.clone.cloneNode(true);
     box._thumb = r;
+    // Every box of the list takes the slide's shape at once (4:3 decks are taller), so the list settles in one step.
+    const list = box.closest(".ox,.vw-rail") || box;
+    list.style.setProperty("--nx-slide-shape", `${r.w}/${r.h}`);
     if (!fade || calm() || typeof next.animate !== "function") {
       root.replaceChildren(...r.css.map((s) => s.cloneNode(true)), next);
     } else {

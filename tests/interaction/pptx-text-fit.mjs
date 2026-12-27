@@ -5,6 +5,7 @@
  *    deck is rewritten on the way in); lines typed into it make the text smaller instead of running out of the box, the
  *    scale is saved, one text undo takes it back with the text, and deleting the lines brings the size back;
  *  - Calibri without Calibri: the page's fallback is as wide as Calibri is (#1478, #1480), with no web font.
+ *  - equations saved in the file are drawn, and a 4:3 deck's thumbnails show whole slides.
  * Waits are on state only. Run: node tests/interaction/pptx-text-fit.mjs  (needs scripts/build-wasm.sh output).
  */
 import { readFileSync } from 'node:fs';
@@ -124,6 +125,36 @@ const CHECKS = [
 			return '';
 		},
 	},
+	{
+		id: 'pptx.text-fit.equations-of-the-file-are-drawn',
+		deck: () => readFileSync(join(HERE, '../../fixtures/product-test/pptx/equations.pptx')),
+		// Catches: equations put on the slide as SVG elements, which no browser draws: the lines are there and look empty.
+		async fn(page) {
+			const read = () =>
+				[...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-equation-math')].map((e) => {
+					const m = e.querySelector('math');
+					const b = m && m.getBoundingClientRect();
+					return { ns: m && m.namespaceURI, w: b ? b.width : 0, h: b ? b.height : 0 };
+				});
+			await pollUntil(page, read, null, (all) => all.length > 0 && all.every((m) => m.ns === 'http://www.w3.org/1998/Math/MathML' && m.w > 5 && m.h > 5), { timeout: T, label: 'every equation drawn' });
+			return '';
+		},
+	},
+	{
+		id: 'pptx.thumbnails.a-4-3-deck-shows-whole-slides',
+		deck: () => readFileSync(join(HERE, '../../fixtures/product-test/pptx/analytics_review.pptx')),
+		// Catches: 4:3 slides in 16:9 thumbnails, which cut off the bottom quarter of every slide.
+		async fn(page) {
+			const read = () =>
+				[...document.querySelectorAll('.pl .th[data-live]')].slice(0, 3).map((th) => {
+					const box = th.getBoundingClientRect();
+					const slide = th.shadowRoot.querySelector('[aria-roledescription=slide]').getBoundingClientRect();
+					return { box: box.height, slide: slide.height, wide: box.width / box.height };
+				});
+			await pollUntil(page, read, null, (all) => all.length === 3 && all.every((t) => Math.abs(t.wide - 4 / 3) < 0.05 && Math.abs(t.box - t.slide) < 3), { timeout: T, label: 'thumbnails as high as their 4:3 slides' });
+			return '';
+		},
+	},
 ];
 
 export async function runPptxTextFitChecks(browserNames) {
@@ -140,7 +171,7 @@ export async function runPptxTextFitChecks(browserNames) {
 					let msg;
 					try {
 						await trackErrors(page);
-						await page.route('**/samples/deck.pptx', (route) => route.fulfill({ body: deck(), contentType: 'application/octet-stream' }));
+						await page.route('**/samples/deck.pptx', (route) => route.fulfill({ body: (c.deck || deck)(), contentType: 'application/octet-stream' }));
 						await openDemo(page, server.url, 'pptx');
 						msg = await c.fn(page);
 						const errs = await page.evaluate(() => window.__nxErrs || []);

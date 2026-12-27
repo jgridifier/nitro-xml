@@ -3,6 +3,7 @@
 // (loader/lazy/pptx-cell.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { wholeCells } from "../lazy/pptx-cell-range.js";
 import { blankLineNear, blankLines, cellAcross, onBlankLine, splitCell } from "../lazy/pptx-cell.js";
 
 globalThis.CSS ??= { escape: (s) => s };
@@ -100,4 +101,16 @@ test("the caret of a line without text is drawn on that line", () => {
   assert.equal(line.node.getBoundingClientRect().top, 20);
   // A shape with nothing in it is placed by its prompt or by the cell's box.
   assert.deepEqual(blankLines(paragraphs([[""]]), (p) => p.atoms), []);
+});
+
+test("a range of cells takes in the whole of a merged cell it touches", () => {
+  // Catches: dragging over part of a merged cell selecting a range that cuts through it, so Merge Cells was refused and a
+  // fill or a format missed the rest of the area shown as one cell.
+  const cell = ([row, col, rowSpan = 1, colSpan = 1]) => ({ dataset: { rowIndex: String(row), cellIndex: String(col) }, rowSpan, colSpan });
+  // Row 0: A, B over two columns. Row 1: D over two rows, E, F. Row 2: H, I.
+  const tds = [[0, 0], [0, 1, 1, 2], [1, 0, 2, 1], [1, 1], [1, 2], [2, 1], [2, 2]].map(cell);
+  assert.deepEqual(wholeCells({ from: [1, 1], to: [0, 1] }, tds), [0, 1, 1, 2]);
+  // B's area reaches D's row only through E, so D joins too when the range starts there.
+  assert.deepEqual(wholeCells({ from: [0, 1], to: [1, 0] }, tds), [0, 0, 2, 2]);
+  assert.deepEqual(wholeCells({ from: [2, 2], to: [1, 1] }, tds), [1, 1, 2, 2]);
 });

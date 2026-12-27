@@ -524,10 +524,7 @@ pub fn plan_shift(
         }
     }
     for (ci, chart) in host.charts.iter().enumerate() {
-        if chart.sheet_id != sheet_id {
-            continue;
-        }
-        let next = chart.shifted(shift, banded.band)?;
+        let next = chart.shifted(sheet_id, shift, banded.band)?;
         if next != *chart {
             plan.session.push((ci, next));
         }
@@ -949,6 +946,7 @@ mod tests {
         let text = |r: &Option<ChartRef>| match r {
             None => "-".to_owned(),
             Some(ChartRef::At(range)) => format_range(range),
+            Some(ChartRef::On(..)) => "another sheet".to_owned(),
             Some(ChartRef::Lost) => "#REF!".to_owned(),
         };
         let chart = &s.host().charts[0];

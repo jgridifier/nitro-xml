@@ -8,7 +8,6 @@ use std::sync::Arc;
 use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
-use crate::cf::author::{self as cf_author, CfOp};
 use crate::model::{
     ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo,
     CustomFilter, CustomFilters, DataValidation, DefinedName, DrawingAnchor, DrawingObject,
@@ -19,6 +18,7 @@ use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 
 use super::autosize::{ROW_PART_PREFIX, SIZES_PART};
+use super::cf_journal::CfJournal;
 use super::marks::{CellMarks, Link};
 use super::snap::{
     cell_style_from_snap, nullable_bool, nullable_str, object, opt_bool, opt_f64, opt_str, opt_u32,
@@ -39,24 +39,6 @@ pub struct AxisShiftRecord {
     pub band: Option<(u32, u32)>,
     /// A cut and paste (#1190): the block that moved and where it went. The fields above are then unused.
     pub rect: Option<super::move_cells::MoveRect>,
-}
-
-/// A paste of copied cells onto another sheet (#778): the conditional formats over the copied block were copied with
-/// it. Save replays it over the carried markup, in order with the shifts (`at` is how many of them came before it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CfCopyRecord {
-    pub at: u32,
-    /// The block (`r0..c1`), the sheets (`from`, `to`) and the distance it was copied by (`dr`, `dc`).
-    pub rect: super::move_cells::MoveRect,
-}
-
-/// A sheet's conditional-format model before and after one Insert / Delete Cells (#728). The model is not part of
-/// the undo snapshot (only `cf_ops` is), so the snapshot names the entries in force and restore picks the model.
-#[derive(Debug, Clone)]
-pub struct CfShiftEntry {
-    pub sheet_id: u32,
-    pub before: Vec<crate::model::ConditionalFormat>,
-    pub after: Vec<crate::model::ConditionalFormat>,
 }
 
 /// In-memory xlsx document the cell/style command runners mutate.
@@ -94,22 +76,14 @@ pub struct XlsxHost {
     /// Row/column shifts applied since open, in order. Save uses this to move
     /// conditional-format `sqref`s that are still copied from the source part.
     pub axis_shifts: Vec<AxisShiftRecord>,
-    /// Pastes of cells with conditional formats onto another sheet, in order (see [`CfCopyRecord`]).
-    pub cf_copies: Vec<CfCopyRecord>,
-    /// Conditional-format model per sheet id as opened, kept once a sheet is first authored.
-    pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
-    /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
-    pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
+    /// Everything that changed conditional formats since open, in order; save replays it over the file's own markup.
+    pub(crate) cf_log: CfJournal,
     /// Sheet ids whose data validations were edited this session: save regenerates their `<dataValidations>`.
     pub dv_authored: BTreeSet<u32>,
     /// Sheet ids whose hyperlinks were edited this session: save regenerates their `<hyperlinks>` from the model.
     pub link_authored: BTreeSet<u32>,
     /// Sheet ids whose sparklines changed this session: save writes them from the model (`edit::sparkline_ops`).
     pub spark_authored: BTreeSet<u32>,
-    /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
-    pub cf_shift_log: Vec<CfShiftEntry>,
-    /// Indexes into `cf_shift_log` that are currently applied, in order.
-    pub cf_shift_applied: Vec<usize>,
     /// The PivotTables each sheet has had this session (`edit::pivots`).
     pub pivot_log: super::pivots::PivotLog,
     /// Tab colours set this session, by sheet id: `Some("RRGGBB")` sets, `None` clears (#684).
@@ -169,9 +143,6 @@ type ChartsPlan = (
     Option<BTreeSet<u32>>,
     Vec<crate::slicer::Slicer>,
 );
-
-/// Conditional-format ops per sheet id with the blocks they produce, resolved before a restore mutates.
-type CfOpsPlan = Vec<(u32, Vec<CfOp>, Vec<crate::model::ConditionalFormat>)>;
 
 impl XlsxHost {
     /// Read the table / autofilter ranges from the source package; a cell shift needs them.
@@ -248,14 +219,10 @@ impl XlsxHost {
             dirty_precedents: Default::default(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
-            cf_copies: Vec::new(),
-            cf_base: BTreeMap::new(),
-            cf_ops: BTreeMap::new(),
+            cf_log: CfJournal::default(),
             dv_authored: BTreeSet::new(),
             link_authored: BTreeSet::new(),
             spark_authored: BTreeSet::new(),
-            cf_shift_log: Vec::new(),
-            cf_shift_applied: Vec::new(),
             pivot_log: Default::default(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
@@ -305,14 +272,10 @@ impl XlsxHost {
             dirty_precedents: Default::default(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
-            cf_copies: Vec::new(),
-            cf_base: BTreeMap::new(),
-            cf_ops: BTreeMap::new(),
+            cf_log: CfJournal::default(),
             dv_authored: BTreeSet::new(),
             link_authored: BTreeSet::new(),
             spark_authored: BTreeSet::new(),
-            cf_shift_log: Vec::new(),
-            cf_shift_applied: Vec::new(),
             pivot_log: Default::default(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
@@ -643,25 +606,6 @@ impl XlsxHost {
                 })
             })
             .collect();
-        // A copy is replayed after the shifts recorded before it (`at`): count only the ones that are kept.
-        let kept_before = |at: u32| {
-            let upto = (at as usize).min(mapped.len());
-            mapped[..upto].iter().filter(|m| m.is_some()).count() as u32
-        };
-        self.cf_copies = self
-            .cf_copies
-            .iter()
-            .filter_map(|rec| {
-                Some(CfCopyRecord {
-                    at: kept_before(rec.at),
-                    rect: super::move_cells::MoveRect {
-                        from: map(rec.rect.from)?,
-                        to: map(rec.rect.to)?,
-                        ..rec.rect
-                    },
-                })
-            })
-            .collect();
         self.axis_shifts = mapped.into_iter().flatten().collect();
     }
 
@@ -731,174 +675,36 @@ impl XlsxHost {
         }
     }
 
-    /// Author one conditional-format edit on the sheet at `index`: the painter's model and the
-    /// ops saved with the part change together. On error nothing changes.
-    pub fn cf_apply(&mut self, index: u32, op: CfOp) -> Result<(), String> {
-        let sheet = self.sheet(index)?;
-        let id = sheet.sheet_id;
-        if sheet
-            .conditional_formats
-            .iter()
-            .any(|b| b.uid >= super::move_cells_cfdv::IMPORTED_UID_BASE)
-        {
-            return Err("This sheet has conditional formats moved from another sheet in this session, and they cannot be edited yet. Save and reopen the file first.".into());
-        }
-        // With no edit in force (none yet, or all undone) the model as it stands is the base: cell moves may have changed it.
-        let base = match self.cf_base.get(&id) {
-            Some(base) if self.cf_authored(id) => base.clone(),
-            _ => sheet.conditional_formats.clone(),
-        };
-        let mut ops = self.cf_ops.get(&id).cloned().unwrap_or_default();
-        ops.push(op);
-        let blocks = cf_author::apply_ops(&base, &ops)?;
-        self.cf_base.insert(id, base);
-        self.cf_ops.insert(id, ops);
-        self.sheet_mut(index)?.conditional_formats = blocks;
-        self.dirty_sheets.insert(index);
-        Ok(())
-    }
-
-    /// Whether authored conditional-format edits are in force on the sheet `id`. A sheet whose edits were all undone
-    /// keeps its (empty) entries but is back to its own markup, so cell moves and shifts may carry its rules again.
-    pub fn cf_authored(&self, id: u32) -> bool {
-        self.cf_ops.get(&id).is_some_and(|ops| !ops.is_empty())
-    }
-
     /// What a multi-step conditional-format command must put back if one of its steps is refused.
     pub fn cf_checkpoint(&self, index: u32) -> Result<CfCheckpoint, String> {
-        let sheet = self.sheet(index)?;
-        let id = sheet.sheet_id;
+        self.sheet(index)?;
         Ok(CfCheckpoint {
             index,
-            id,
-            base: self.cf_base.get(&id).cloned(),
-            ops: self.cf_ops.get(&id).cloned(),
-            model: sheet.conditional_formats.clone(),
+            head: self.cf_log.head(),
             dirty: self.dirty_sheets.contains(&index),
         })
     }
 
     /// Undo everything since `cp`: nothing of a refused batch stays behind.
     pub fn cf_rollback(&mut self, cp: CfCheckpoint) {
-        match cp.base {
-            Some(b) => self.cf_base.insert(cp.id, b),
-            None => self.cf_base.remove(&cp.id),
-        };
-        match cp.ops {
-            Some(o) => self.cf_ops.insert(cp.id, o),
-            None => self.cf_ops.remove(&cp.id),
-        };
-        if let Some(sheet) = self.sheets.get_mut(cp.index as usize) {
-            sheet.conditional_formats = cp.model;
-        }
+        self.cf_go_to(cp.head);
         if !cp.dirty {
             self.dirty_sheets.remove(&cp.index);
         }
     }
 
-    /// Put each sheet's conditional-format model back to what the cell shifts in force left (or, with none in force,
-    /// to what it was before the first one).
-    ///
-    /// Split in two so a restore can validate before it mutates: [`Self::parse_cf_shifts`] is the
-    /// only step that can fail (it reads the snapshot and the shift log, neither of which a
-    /// restore changes), and this one cannot.
-    fn apply_cf_shifts(&mut self, applied: Vec<usize>) {
-        let mut ids: Vec<u32> = self.cf_shift_log.iter().map(|e| e.sheet_id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let model = match applied
-                .iter()
-                .rev()
-                .find(|i| self.cf_shift_log[**i].sheet_id == id)
-            {
-                Some(i) => self.cf_shift_log[*i].after.clone(),
-                None => {
-                    // `id` came from the log, so an entry for it always exists.
-                    let Some(first) = self.cf_shift_log.iter().find(|e| e.sheet_id == id) else {
-                        continue;
-                    };
-                    // A rule authored after the shift is gone with it, and so is its stale base.
-                    if self.cf_ops.get(&id).is_none_or(Vec::is_empty) {
-                        self.cf_base.remove(&id);
-                        self.cf_ops.remove(&id);
-                    }
-                    first.before.clone()
-                }
-            };
-            if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
-                sheet.conditional_formats = model;
-            }
-        }
-        self.cf_shift_applied = applied;
-    }
-
-    /// The cell shifts in force a snapshot records, as indexes into `cf_shift_log`.
-    fn parse_cf_shifts(&self, v: &Value) -> Result<Vec<usize>, String> {
-        // `state_json` always writes `cfShifts` (empty when none is in force).
-        req_array(v, "cfShifts")?
-            .iter()
-            .map(|x| {
-                x.as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .filter(|n| *n < self.cf_shift_log.len())
-                    .ok_or_else(|| "cfShifts entry is not a logged cell shift".to_owned())
-            })
-            .collect()
-    }
-
-    /// Snapshot of the authored edits, keyed by sheet id.
-    fn cf_ops_json(&self) -> Value {
-        Value::Object(
-            self.cf_ops
-                .iter()
-                .map(|(id, ops)| {
-                    (
-                        id.to_string(),
-                        Value::Array(ops.iter().map(CfOp::to_json).collect()),
-                    )
-                })
-                .collect(),
-        )
-    }
-
-    /// Read authored edits from a snapshot and rebuild each edited sheet's model from them,
-    /// without touching the host. [`Self::apply_cf_ops`] puts the result in place and cannot fail.
-    fn plan_cf_ops(&self, v: &Value) -> Result<CfOpsPlan, String> {
-        // `cfOps` is always written (an empty object when nothing was authored).
-        let snap = req(v, "cfOps")?
-            .as_object()
-            .ok_or("snapshot cfOps is not an object")?;
-        let mut ops_by_id: BTreeMap<u32, Vec<CfOp>> = BTreeMap::new();
-        for (key, list) in snap {
-            let id: u32 = key.parse().map_err(|_| format!("bad cf sheet id {key}"))?;
-            let list = list.as_array().ok_or("cf ops must be an array")?;
-            ops_by_id.insert(
-                id,
-                list.iter().map(CfOp::from_json).collect::<Result<_, _>>()?,
-            );
-        }
-        let mut plan = Vec::new();
-        for id in self.cf_base.keys().copied() {
-            // `cf_ops_json` writes only sheets that have authored edits, so a sheet with a base
-            // model and no entry has none.
-            let ops = ops_by_id.remove(&id).unwrap_or_default();
-            // `apply_ops` reads only the base model, which a restore does not touch.
-            let blocks = cf_author::apply_ops(&self.cf_base[&id], &ops)?;
-            plan.push((id, ops, blocks));
-        }
-        if let Some(id) = ops_by_id.keys().next() {
-            return Err(format!("cf ops for sheet {id} that was never authored"));
-        }
-        Ok(plan)
-    }
-
-    fn apply_cf_ops(&mut self, plan: CfOpsPlan) {
-        for (id, ops, blocks) in plan {
-            if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
-                sheet.conditional_formats = blocks;
-            }
-            self.cf_ops.insert(id, ops);
+    /// The journal entry in force a snapshot names (`cfHead`, null for none).
+    fn parse_cf_head(&self, v: &Value) -> Result<Option<usize>, String> {
+        match req(v, "cfHead")? {
+            Value::Null => Ok(None),
+            n => n
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| self.cf_log.knows(*n))
+                .map(Some)
+                .ok_or_else(|| {
+                    "cfHead is not an entry of the conditional-format journal".to_owned()
+                }),
         }
     }
 
@@ -1280,7 +1086,7 @@ impl XlsxHost {
             "sparkMeta": spark_meta,
             "noteMeta": note_meta,
             "tableMeta": table_meta,
-            "cfOps": self.cf_ops_json(),
+            "cfHead": self.cf_log.head(),
             "slicers": scopes.iter().any(|s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == SLICERS_PART))).then(|| self.slicers.to_json()),
             "pivots": self.pivot_log.to_snap(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
@@ -1301,10 +1107,6 @@ impl XlsxHost {
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
                 "rect": rec.rect.map(|m| m.to_json()),
-            })).collect::<Vec<_>>(),
-            "cfCopies": self.cf_copies.iter().map(|rec| json!({
-                "at": rec.at,
-                "rect": rec.rect.to_json(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1479,7 +1281,7 @@ impl XlsxHost {
             layout_metas.push((sheet, columns, rows, default_row_height, default_col_width));
         }
         let book = parse_book_state(v, Some(shared))?;
-        let cf_plan = self.plan_cf_ops(v)?;
+        let cf_head = self.parse_cf_head(v)?;
         self.workbook.styles = styles;
         self.workbook.active_sheet = active_sheet;
         // Only these cells change: the table of what each formula reads is updated for them rather than
@@ -1588,7 +1390,7 @@ impl XlsxHost {
         }
         self.apply_book_state(book);
         self.restore_stale_table(&restored);
-        self.apply_cf_ops(cf_plan);
+        self.cf_go_to(cf_head);
         Ok(())
     }
 
@@ -1609,14 +1411,13 @@ impl XlsxHost {
             );
         }
         json!({
-            "cfOps": self.cf_ops_json(),
+            "cfHead": self.cf_log.head(),
             "dvAuthored": self.dv_authored.iter().copied().collect::<Vec<_>>(),
             "linkAuthored": self.link_authored.iter().copied().collect::<Vec<_>>(),
             "sparkAuthored": self.spark_authored.iter().copied().collect::<Vec<_>>(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
-            "cfShifts": self.cf_shift_applied,
             "pivots": self.pivot_log.to_snap(),
             "tabColors": self.tab_color_edits.iter().map(|(id, c)| (id.to_string(), json!(c))).collect::<Map<_, _>>(),
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
@@ -1670,10 +1471,6 @@ impl XlsxHost {
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
                 "rect": rec.rect.map(|m| m.to_json()),
-            })).collect::<Vec<_>>(),
-            "cfCopies": self.cf_copies.iter().map(|rec| json!({
-                "at": rec.at,
-                "rect": rec.rect.to_json(),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1748,8 +1545,7 @@ impl XlsxHost {
             })
             .collect::<Result<BTreeSet<u32>, _>>()?;
         let book = parse_book_state(v, None)?;
-        let cf_plan = self.plan_cf_ops(v)?;
-        let cf_shifts = self.parse_cf_shifts(v)?;
+        let cf_head = self.parse_cf_head(v)?;
         let pivots = self.pivot_log.parse(req(v, "pivots")?)?;
         let loaded_charts = Self::parse_loaded_charts(v)?;
         let pictures = Self::parse_picture_boxes(v)?;
@@ -1915,11 +1711,10 @@ impl XlsxHost {
         }
         self.removed_sheets
             .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
-        self.apply_cf_ops(cf_plan);
         self.dv_authored = dv_authored;
         self.link_authored = link_authored;
         self.spark_authored = spark_authored;
-        self.apply_cf_shifts(cf_shifts);
+        self.cf_go_to(cf_head);
         super::pivots::restore(self, pivots);
         self.workbook.sheets = self
             .sheets
@@ -2255,23 +2050,6 @@ fn parse_axis_shifts(v: &Value) -> Result<Vec<AxisShiftRecord>, String> {
         .collect()
 }
 
-/// Reads `cfCopies`, which both snapshot writers always emit (possibly empty).
-fn parse_cf_copies(v: &Value) -> Result<Vec<CfCopyRecord>, String> {
-    req_array(v, "cfCopies")?
-        .iter()
-        .map(|entry| {
-            if !entry.is_object() {
-                return Err("cfCopies entry must be an object".to_owned());
-            }
-            Ok(CfCopyRecord {
-                at: req_u32(entry, "at")?,
-                rect: super::move_cells::MoveRect::from_json(req(entry, "rect")?)?
-                    .ok_or("cfCopies rect is null")?,
-            })
-        })
-        .collect()
-}
-
 /// The dirty and stale bookkeeping both snapshot kinds carry. Every field is required: both
 /// writers emit all of them (empty when there is nothing), so an absent one is a corrupt snapshot.
 struct BookState {
@@ -2283,7 +2061,6 @@ struct BookState {
     dirty_precedents: MarksThen,
     stale: BTreeMap<u32, BTreeSet<(u32, u32)>>,
     axis_shifts: Vec<AxisShiftRecord>,
-    cf_copies: Vec<CfCopyRecord>,
 }
 
 /// Which cells were marked: a link of the chain, or the whole list (a whole-workbook snapshot).
@@ -2369,7 +2146,6 @@ fn parse_book_state(v: &Value, shared: Option<&SharedParts>) -> Result<BookState
         dirty_precedents,
         stale,
         axis_shifts: parse_axis_shifts(v)?,
-        cf_copies: parse_cf_copies(v)?,
     })
 }
 
@@ -2396,7 +2172,6 @@ impl XlsxHost {
         book.dirty_precedents.restore(&mut self.dirty_precedents);
         self.stale = book.stale;
         self.axis_shifts = book.axis_shifts;
-        self.cf_copies = book.cf_copies;
     }
 }
 
@@ -2528,10 +2303,7 @@ fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
 /// See [`XlsxHost::cf_checkpoint`].
 pub struct CfCheckpoint {
     index: u32,
-    id: u32,
-    base: Option<Vec<crate::model::ConditionalFormat>>,
-    ops: Option<Vec<CfOp>>,
-    model: Vec<crate::model::ConditionalFormat>,
+    head: Option<usize>,
     dirty: bool,
 }
 
@@ -3163,7 +2935,7 @@ mod tests {
 
     #[test]
     fn catches_failed_restore_leaving_the_workbook_half_restored() {
-        // Catches: a state snapshot whose late sections (loaded charts, cf shifts) are bad
+        // Catches: a state snapshot whose late sections (loaded charts, cf head) are bad
         // failing after the sheets, styles and active sheet were already replaced.
         let (session, _, good) = session_with_corrupt_before(Vec::new());
         let mut host = session.host;
@@ -3389,7 +3161,7 @@ mod tests {
     #[test]
     fn catches_malformed_leaf_values_being_restored_as_invented_defaults() {
         // Catches: a cell value, AutoFilter criterion, filter value list, validation type, view flag,
-        // style part or cf shift list of a snapshot that is missing or the wrong type being filled with
+        // style part or cf journal entry of a snapshot that is missing or the wrong type being filled with
         // a default ("equal", "", 0, "none", #VALUE!, false) and restored instead of refused.
         let (mut host, state, cells) = snapshots_with_leaves();
         let restore = |host: &mut XlsxHost, v: &Value| {
@@ -3490,8 +3262,8 @@ mod tests {
                     .expect("style")
                     .remove("font");
             }),
-            ("cfShifts missing", |v| {
-                v.as_object_mut().expect("object").remove("cfShifts");
+            ("cfHead missing", |v| {
+                v.as_object_mut().expect("object").remove("cfHead");
             }),
         ];
         let cells_cases: [(&str, Corrupt); 4] = [

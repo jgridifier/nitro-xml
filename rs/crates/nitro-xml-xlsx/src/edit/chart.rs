@@ -248,6 +248,8 @@ impl ChartKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartRef {
     At(CellRange),
+    /// Cells of another sheet, by its sheet id: they were cut from the chart's sheet and pasted there.
+    On(u32, CellRange),
     Lost,
 }
 
@@ -255,6 +257,7 @@ impl ChartRef {
     fn json(&self) -> Value {
         match self {
             Self::At(r) => json!(format_range(r)),
+            Self::On(id, r) => json!(format!("{id}!{}", format_range(r))),
             Self::Lost => json!(LOST_REF),
         }
     }
@@ -266,9 +269,15 @@ impl ChartRef {
         if text == LOST_REF {
             return Ok(Self::Lost);
         }
-        parse_range(text)
-            .map(Self::At)
-            .ok_or_else(|| format!("chart snapshot {what} range is unreadable"))
+        let read = match text.split_once('!') {
+            None => parse_range(text).map(Self::At),
+            Some((id, cells)) => id
+                .parse()
+                .ok()
+                .zip(parse_range(cells))
+                .map(|(id, range)| Self::On(id, range)),
+        };
+        read.ok_or_else(|| format!("chart snapshot {what} range is unreadable"))
     }
 }
 
@@ -521,7 +530,8 @@ impl InsertedChart {
         })
     }
 
-    /// The box around every cell the chart still reads (what "Select Data" shows); `None` once all are `#REF!`.
+    /// The box around every cell of its own sheet the chart still reads (what "Select Data" shows); `None` when it
+    /// reads none.
     pub fn source_range(&self) -> Option<CellRange> {
         let refs = self.cat.iter().chain(
             self.series
@@ -530,7 +540,7 @@ impl InsertedChart {
         );
         refs.filter_map(|r| match r {
             ChartRef::At(range) => Some(range),
-            ChartRef::Lost => None,
+            ChartRef::On(..) | ChartRef::Lost => None,
         })
         .fold(None, |acc: Option<CellRange>, r| {
             Some(match acc {
@@ -558,18 +568,31 @@ impl InsertedChart {
     }
 
     /// This chart after a row / column insert or delete (or Insert / Delete Cells when `band` is set).
-    pub fn shifted(&self, shift: &AxisShift, band: Option<(u32, u32)>) -> Result<Self, EditError> {
+    /// `sheet` is the id of the sheet whose cells move.
+    pub fn shifted(
+        &self,
+        sheet: u32,
+        shift: &AxisShift,
+        band: Option<(u32, u32)>,
+    ) -> Result<Self, EditError> {
         let mut next = self.clone();
+        let own = self.sheet_id == sheet;
         let mv = |r: &ChartRef| match r {
-            ChartRef::Lost => Ok(ChartRef::Lost),
-            ChartRef::At(range) => shift_ref(range, shift, band),
+            ChartRef::At(range) if own => shift_ref(range, shift, band),
+            ChartRef::On(id, range) if *id == sheet => Ok(match shift_ref(range, shift, band)? {
+                ChartRef::At(moved) => ChartRef::On(*id, moved),
+                lost => lost,
+            }),
+            _ => Ok(r.clone()),
         };
         next.cat = self.cat.as_ref().map(mv).transpose()?;
         for (s, old) in next.series.iter_mut().zip(&self.series) {
             s.name = old.name.as_ref().map(mv).transpose()?;
             s.values = mv(&old.values)?;
         }
-        next.anchor = shift_anchor(&self.anchor, shift, band)?;
+        if own {
+            next.anchor = shift_anchor(&self.anchor, shift, band)?;
+        }
         Ok(next)
     }
 }
@@ -778,9 +801,10 @@ fn abs_ref(sheet: &str, range: &CellRange) -> String {
     }
 }
 
+/// `sheet` is the name of the sheet `r` is on.
 pub(super) fn ref_formula(sheet: &str, r: &ChartRef) -> String {
     match r {
-        ChartRef::At(range) => abs_ref(sheet, range),
+        ChartRef::At(range) | ChartRef::On(_, range) => abs_ref(sheet, range),
         ChartRef::Lost => format!("{}!{LOST_REF}", quote_sheet(sheet)),
     }
 }
@@ -789,14 +813,45 @@ pub(super) fn ref_formula(sheet: &str, r: &ChartRef) -> String {
 pub(super) fn cells_of(r: &ChartRef) -> Vec<(u32, u32)> {
     match r {
         ChartRef::Lost => Vec::new(),
-        ChartRef::At(range) => (range.start.row..=range.end.row)
+        ChartRef::At(range) | ChartRef::On(_, range) => (range.start.row..=range.end.row)
             .flat_map(|row| (range.start.col..=range.end.col).map(move |col| (row, col)))
             .collect(),
     }
 }
 
-fn str_cache(sheet: &ActiveWorksheet, r: &ChartRef) -> String {
-    let cells = cells_of(r);
+/// The sheets a chart made this session reads: its own and, for cells cut to another sheet, that one.
+#[derive(Clone, Copy)]
+struct Sources<'a> {
+    sheets: &'a [ActiveWorksheet],
+    own: &'a ActiveWorksheet,
+}
+
+impl<'a> Sources<'a> {
+    /// The sheet `r` is on, with the cells of it that `r` names in reading order; none once they are gone.
+    fn cells(&self, r: &ChartRef) -> (&'a ActiveWorksheet, Vec<(u32, u32)>) {
+        match r {
+            ChartRef::On(id, _) => match self.sheets.iter().find(|s| s.sheet_id == *id) {
+                Some(sheet) => (sheet, cells_of(r)),
+                None => (self.own, Vec::new()),
+            },
+            _ => (self.own, cells_of(r)),
+        }
+    }
+
+    fn formula(&self, r: &ChartRef) -> String {
+        match r {
+            ChartRef::On(id, _) => match self.sheets.iter().find(|s| s.sheet_id == *id) {
+                Some(sheet) => ref_formula(&sheet.name, r),
+                // Its sheet was deleted.
+                None => LOST_REF.to_owned(),
+            },
+            _ => ref_formula(&self.own.name, r),
+        }
+    }
+}
+
+fn str_cache(from: Sources, r: &ChartRef) -> String {
+    let (sheet, cells) = from.cells(r);
     let mut pts = String::new();
     for (i, &(row, col)) in cells.iter().enumerate() {
         if let Some(t) = text_at(sheet, row, col) {
@@ -808,13 +863,13 @@ fn str_cache(sheet: &ActiveWorksheet, r: &ChartRef) -> String {
     }
     format!(
         "<c:strRef><c:f>{}</c:f><c:strCache><c:ptCount val=\"{}\"/>{pts}</c:strCache></c:strRef>",
-        escape_text(&ref_formula(&sheet.name, r)),
+        escape_text(&from.formula(r)),
         cells.len()
     )
 }
 
-fn num_cache(sheet: &ActiveWorksheet, r: &ChartRef) -> String {
-    let cells = cells_of(r);
+fn num_cache(from: Sources, r: &ChartRef) -> String {
+    let (sheet, cells) = from.cells(r);
     let mut pts = String::new();
     for (i, &(row, col)) in cells.iter().enumerate() {
         if let Some(v) = number_at(sheet, row, col) {
@@ -826,7 +881,7 @@ fn num_cache(sheet: &ActiveWorksheet, r: &ChartRef) -> String {
     }
     format!(
         "<c:numRef><c:f>{}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"{}\"/>{pts}</c:numCache></c:numRef>",
-        escape_text(&ref_formula(&sheet.name, r)),
+        escape_text(&from.formula(r)),
         cells.len()
     )
 }
@@ -842,10 +897,14 @@ const NS: &str = "xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/cha
 const AX_CAT: u32 = 500_000_001;
 const AX_VAL: u32 = 500_000_002;
 
-/// `c:chartSpace` for `chart`, with caches read from `sheet` (the sheet the chart's data lives on).
-pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String {
+/// `c:chartSpace` for `chart`, with caches read from the cells. `own` is the sheet the chart is on, one of `sheets`.
+pub fn chart_space_xml(
+    sheets: &[ActiveWorksheet],
+    own: &ActiveWorksheet,
+    chart: &InsertedChart,
+) -> String {
     let base = chart.kind.base();
-    let plain = plain_space_xml(sheet, chart, base);
+    let plain = plain_space_xml(Sources { sheets, own }, chart, base);
     let change = ChartChange {
         kind: (base != chart.kind).then(|| chart.kind.as_str().to_owned()),
         ..chart.look.clone()
@@ -857,10 +916,10 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
 }
 
 /// The chart as one of the plain types, its title included.
-fn plain_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart, kind: ChartKind) -> String {
+fn plain_space_xml(from: Sources, chart: &InsertedChart, kind: ChartKind) -> String {
     // A scatter chart takes its X values from the first column: the labels when they are numbers, else the first series.
     let numbers = |r: &ChartRef| {
-        let cells = cells_of(r);
+        let (sheet, cells) = from.cells(r);
         !cells.is_empty()
             && cells
                 .iter()
@@ -875,9 +934,9 @@ fn plain_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart, kind: ChartKi
     };
     let cat_xml = cat_ref.map_or_else(String::new, |c| {
         let cache = if scatter && numbers(c) {
-            num_cache(sheet, c)
+            num_cache(from, c)
         } else {
-            str_cache(sheet, c)
+            str_cache(from, c)
         };
         format!("<c:cat>{cache}</c:cat>")
     });
@@ -890,11 +949,11 @@ fn plain_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart, kind: ChartKi
     let mut sers = String::new();
     for (n, series) in (0u32..).zip(shown) {
         let tx = match &series.name {
-            Some(name) => format!("<c:tx>{}</c:tx>", str_cache(sheet, name)),
+            Some(name) => format!("<c:tx>{}</c:tx>", str_cache(from, name)),
             None => format!("<c:tx><c:v>Series{}</c:v></c:tx>", n + 1),
         };
         let cat = &cat_xml;
-        let val = format!("<c:val>{}</c:val>", num_cache(sheet, &series.values));
+        let val = format!("<c:val>{}</c:val>", num_cache(from, &series.values));
         sers.push_str(&format!(
             "<c:ser><c:idx val=\"{n}\"/><c:order val=\"{n}\"/>{tx}"
         ));
@@ -1075,9 +1134,8 @@ impl XlsxHost {
             else {
                 continue;
             };
-            let sheet = &mut self.sheets[index];
-            let xml = chart_space_xml(sheet, chart);
-            sheet.drawings.push(DrawingObject::Chart {
+            let xml = chart_space_xml(&self.sheets, &self.sheets[index], chart);
+            self.sheets[index].drawings.push(DrawingObject::Chart {
                 anchor: chart.anchor.clone(),
                 part_name: chart.session_part(),
                 name: Some(chart.display_name()),
@@ -1884,7 +1942,7 @@ mod tests {
             .iter()
             .map(|s| match &s.values {
                 ChartRef::At(r) => r.start.col,
-                ChartRef::Lost => u32::MAX,
+                _ => u32::MAX,
             })
             .collect();
         assert_eq!(value_cols, vec![31, 32]);

@@ -1,49 +1,62 @@
 // SPDX-License-Identifier: MIT
-//! Save the conditional formats and hyperlinks of sheets a cut-paste moved cells between (#1203).
+//! Save the conditional formats of every sheet, and the hyperlinks of sheets a cut-paste moved cells between (#1203).
 //!
-//! The carried markup of each sheet is replayed through every recorded shift ([`simulate`]), so a block moved to
+//! The carried markup of each sheet is replayed through the session's journal ([`replay`]), so a block moved to
 //! another sheet leaves its rules and links on the source part and arrives on the destination's. A link that arrives
 //! needs a hyperlink relationship in the destination sheet's relationships: one with the same target is reused,
 //! otherwise one is made, and the relationship of a link that left is dropped when nothing on its sheet still uses it.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use nitro_xml_opc::opc::{relationship_types as rt, relationships_part_for, Package, Relationship};
 use nitro_xml_opc::write::PackageWriter;
 
-use crate::edit::move_cells_cfdv::{
-    link_attr, link_rid, parse_links, render_links, simulate, Link, LinkRel, SimSheet,
-};
+use crate::cf::author::max_priority;
+use crate::edit::cf_journal::{replay, split_ext, CfEvent, SimSheet};
+use crate::edit::move_cells_cfdv::{link_attr, link_rid, parse_links, render_links, Link, LinkRel};
+use crate::edit::sheet_refs::rename_in_xml;
 use crate::edit::XlsxHost;
+use crate::model::ActiveWorksheet;
 
 use super::charts::SheetPlanCharts;
 use super::fragments::direct_child_xml;
 use super::table_parts::TablePlan;
 use super::{owned_rels, RelSet};
 
-/// A sheet's carried conditional formats and hyperlinks after the moves; `None` leaves the usual path to write them.
+/// A sheet's carried conditional formats and hyperlinks after the session's edits.
 pub(super) struct SheetMarkup {
-    pub conditional_formats: Option<Vec<String>>,
-    /// The whole `<hyperlinks>` element, empty for none.
+    pub conditional_formats: Vec<String>,
+    /// The x14 rules of the extension list; `None` when they are as the file has them.
+    pub ext_conditional_formats: Option<Vec<String>>,
+    /// The whole `<hyperlinks>` element, empty for none; `None` leaves the usual path to write them.
     pub hyperlinks: Option<String>,
 }
 
 pub(super) struct CrossPlan {
+    /// By sheet index. Empty when nothing changed conditional formats or moved links.
     pub markup: HashMap<usize, SheetMarkup>,
     /// Relationships of sheets (by index) that no chart or table plan writes: `(sheet part, relationships)`.
     pub own_rels: HashMap<usize, (String, RelSet)>,
 }
 
-/// The sheets a move to another sheet left or entered.
-fn moved(host: &XlsxHost) -> BTreeSet<usize> {
-    host.axis_shifts
-        .iter()
-        .filter_map(|rec| rec.rect)
-        .filter(|m| m.from != m.to)
-        .flat_map(|m| [m.from as usize, m.to as usize])
-        // A paste of cells with conditional formats onto another sheet: that sheet's markup changes.
-        .chain(host.cf_copies.iter().map(|c| c.rect.to as usize))
+/// The sheets, by id, a move to another sheet left or entered. One may have been deleted since.
+fn moved(host: &XlsxHost) -> BTreeSet<u32> {
+    host.cf_log
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            CfEvent::Move { from, to, .. } => Some([*from, *to]),
+            _ => None,
+        })
+        .flatten()
         .collect()
+}
+
+/// The sheets that left the workbook but still take part in the journal: cells were cut or copied from them.
+pub(super) fn departed(host: &XlsxHost) -> impl Iterator<Item = &ActiveWorksheet> {
+    host.removed_sheets.values().filter(|s| {
+        host.sheet_index_by_id(s.sheet_id).is_none() && host.cf_log.mentions(s.sheet_id)
+    })
 }
 
 /// The sheets whose links were edited this session (Link, Edit Link, Remove Link).
@@ -56,9 +69,13 @@ fn link_edited(host: &XlsxHost) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Sheets whose markup this plan writes: those a move touched and those with edited links.
+/// The sheets whose links this plan writes: those a move touched and those with edited links.
 fn involved(host: &XlsxHost) -> BTreeSet<usize> {
-    moved(host).union(&link_edited(host)).copied().collect()
+    moved(host)
+        .into_iter()
+        .filter_map(|id| host.sheet_index_by_id(id))
+        .chain(link_edited(host))
+        .collect()
 }
 
 /// The escaped text `value` takes inside a double-quoted attribute.
@@ -78,7 +95,9 @@ fn model_links(
 ) -> Result<String, String> {
     let mut held = Vec::new();
     for (_, chunk) in chunks.iter().filter(|(name, _)| name == "hyperlinks") {
-        held.extend(parse_links(chunk, source)?);
+        // The model's links already name renamed sheets by their new names.
+        let renamed = rename_in_xml(chunk, &host.sheet_renames);
+        held.extend(parse_links(renamed.as_deref().unwrap_or(chunk), source)?);
     }
     let mut links = Vec::new();
     // A link says the same when its target, place in the workbook and ScreenTip are the same. One that went with its
@@ -163,20 +182,17 @@ fn model_links(
     render_links(&links, &mut rid_of)
 }
 
-/// The relationships of the source part of each sheet a move to another sheet touched (by sheet index), read before
-/// the package is dropped.
+/// The relationships of the source part of each sheet whose links this plan writes or that links were moved from (by
+/// sheet id), read before the package is dropped.
 pub(super) fn gather(
     package: &mut Package<'_>,
     host: &XlsxHost,
-) -> Result<HashMap<usize, Vec<Relationship>>, String> {
+) -> Result<HashMap<u32, Vec<Relationship>>, String> {
     let mut out = HashMap::new();
-    for index in involved(host) {
-        let sheet = host
-            .sheets
-            .get(index)
-            .ok_or_else(|| format!("move recorded for missing sheet {index}"))?;
+    let live = involved(host).into_iter().map(|i| &host.sheets[i]);
+    for sheet in live.chain(departed(host)) {
         if let Some(part) = sheet.part_name.as_deref() {
-            out.insert(index, owned_rels(package, part)?);
+            out.insert(sheet.sheet_id, owned_rels(package, part)?);
         }
     }
     Ok(out)
@@ -216,9 +232,10 @@ pub(super) fn rels_for<'a>(
 pub(super) fn plan(
     host: &XlsxHost,
     sheet_sources: &HashMap<String, String>,
-    source_rels: HashMap<usize, Vec<Relationship>>,
+    source_rels: HashMap<u32, Vec<Relationship>>,
     parts: &[&str],
     reused: &[bool],
+    first_dxf: usize,
     chart_plans: &mut HashMap<usize, SheetPlanCharts>,
     table_plans: &mut HashMap<usize, TablePlan>,
 ) -> Result<CrossPlan, String> {
@@ -229,58 +246,93 @@ pub(super) fn plan(
         markup: HashMap::new(),
         own_rels: HashMap::new(),
     };
-    if involved.is_empty() {
+    let events = host.cf_log.events();
+    if involved.is_empty() && events.is_empty() {
         return Ok(plan);
     }
     let none: Vec<Relationship> = Vec::new();
-    let mut start = Vec::with_capacity(host.sheets.len());
-    for (index, sheet) in host.sheets.iter().enumerate() {
+    let mut start: BTreeMap<u32, SimSheet> = BTreeMap::new();
+    let live = host
+        .sheets
+        .iter()
+        .zip(reused)
+        .filter(|(_, reused)| **reused);
+    let sources = live.map(|(s, _)| s).chain(departed(host));
+    for sheet in sources {
         let xml = sheet
             .part_name
             .as_deref()
-            .filter(|_| reused[index])
             .and_then(|p| sheet_sources.get(p));
         let chunks = xml.map(|x| direct_child_xml(x)).unwrap_or_default();
-        let rels = source_rels
-            .get(&index)
-            .filter(|_| reused[index])
-            .unwrap_or(&none);
+        let id = sheet.sheet_id;
         let mut links = Vec::new();
-        if moved.contains(&index) {
+        if moved.contains(&id) {
+            let rels = source_rels.get(&id).unwrap_or(&none);
             for (_, chunk) in chunks.iter().filter(|(name, _)| name == "hyperlinks") {
                 links.extend(parse_links(chunk, rels)?);
             }
         }
-        start.push(SimSheet {
-            cf: chunks
+        let named = |want: &'static str| {
+            chunks
                 .iter()
-                .filter(|(name, _)| name == "conditionalFormatting")
-                .map(|(_, chunk)| chunk.clone())
-                .collect(),
-            links,
-        });
+                .filter(move |(name, _)| name == want)
+                .map(|(_, chunk)| chunk)
+        };
+        start.insert(
+            id,
+            SimSheet {
+                name: String::new(),
+                cf: (0..).zip(named("conditionalFormatting").cloned()).collect(),
+                ext: named("extLst").flat_map(|x| split_ext(x)).collect(),
+                links,
+                priority: xml.map_or(0, |x| max_priority(x)),
+            },
+        );
     }
-    let original: Vec<HashSet<String>> = start
+    // Every sheet takes part under the name it has now, also one with no part in the file.
+    for sheet in host.sheets.iter().chain(departed(host)) {
+        start
+            .entry(sheet.sheet_id)
+            .or_default()
+            .name
+            .clone_from(&sheet.name);
+    }
+    let original: HashMap<u32, HashSet<String>> = start
         .iter()
-        .map(|s| {
-            s.links
-                .iter()
-                .filter_map(|l| link_rid(l).map(str::to_owned))
-                .collect()
+        .map(|(id, s)| {
+            let ids = s.links.iter().filter_map(link_rid);
+            (*id, ids.map(str::to_owned).collect())
         })
         .collect();
-    let end = simulate(host, start)?;
+    let ext_before: HashMap<u32, Vec<String>> =
+        start.iter().map(|(id, s)| (*id, s.ext.clone())).collect();
+    let mut end = replay(&events, start, first_dxf)?;
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        let Some(held) = end.get_mut(&sheet.sheet_id) else {
+            continue;
+        };
+        let ext = std::mem::take(&mut held.ext);
+        plan.markup.insert(
+            index,
+            SheetMarkup {
+                conditional_formats: std::mem::take(&mut held.cf)
+                    .into_iter()
+                    .map(|(_, c)| c)
+                    .collect(),
+                ext_conditional_formats: (ext_before.get(&sheet.sheet_id) != Some(&ext))
+                    .then_some(ext),
+                hyperlinks: None,
+            },
+        );
+    }
 
     let mut own: HashMap<usize, (String, RelSet)> = HashMap::new();
     for index in involved {
         let sheet = &host.sheets[index];
-        let sheet_end = &end[index];
-        let authored = host
-            .cf_ops
-            .get(&sheet.sheet_id)
-            .is_some_and(|ops| !ops.is_empty());
+        let id = sheet.sheet_id;
+        let sheet_end = &end[&id];
         let source: &[Relationship] = if reused[index] {
-            source_rels.get(&index).map_or(&[], Vec::as_slice)
+            source_rels.get(&id).map_or(&[], Vec::as_slice)
         } else {
             &[]
         };
@@ -290,7 +342,7 @@ pub(super) fn plan(
             .filter(|l| l.native)
             .filter_map(link_rid)
             .collect();
-        let orphaned: Vec<&str> = original[index]
+        let orphaned: Vec<&str> = original[&id]
             .iter()
             .map(String::as_str)
             .filter(|id| !kept.contains(id))
@@ -344,15 +396,9 @@ pub(super) fn plan(
         } else {
             render_links(&sheet_end.links, &mut |_| String::new())?
         };
-        plan.markup.insert(
-            index,
-            SheetMarkup {
-                // A sheet only its links were edited on keeps its carried formats on the usual path.
-                conditional_formats: (!authored && moved.contains(&index))
-                    .then(|| sheet_end.cf.clone()),
-                hyperlinks: Some(hyperlinks),
-            },
-        );
+        if let Some(markup) = plan.markup.get_mut(&index) {
+            markup.hyperlinks = Some(hyperlinks);
+        }
     }
     plan.own_rels = own;
     Ok(plan)

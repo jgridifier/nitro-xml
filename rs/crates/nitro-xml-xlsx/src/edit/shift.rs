@@ -414,6 +414,10 @@ fn shift_span(start: i32, end: i32, shift: &AxisShift) -> Option<(i32, i32)> {
     let count = shift.count;
     let max = axis_max(shift.axis) as i32;
     if count > 0 {
+        // A whole row or column stays whole.
+        if start == 0 && end >= max {
+            return Some((start, end));
+        }
         if start >= at {
             if start + count > max {
                 return None;
@@ -620,14 +624,11 @@ fn assert_insert_fits(sheet: &ActiveWorksheet, shift: &AxisShift) -> Result<(), 
             .iter()
             .any(|h| ranges_intersect(&h.range, &lost))
         || sheet.merges.iter().any(|m| ranges_intersect(m, &lost))
-        || sheet
-            .data_validations
-            .iter()
-            .any(|rule| rule.ranges.iter().any(|r| ranges_intersect(r, &lost)))
     {
         return Err(pushed_off());
     }
-    // TODO(#76): drawings, conditional formats, auto-filter, print area.
+    // Conditional formats and validations are formats of their cells: at the edge they are clipped, as in Excel.
+    // TODO(#76): drawings, auto-filter, print area.
     if shift.axis == Axis::Row {
         if sheet
             .row_info
@@ -833,24 +834,6 @@ fn shift_sheet_content(sheet: &mut ActiveWorksheet, shift: &AxisShift) -> Result
                 next.col = at.col;
                 next
             })
-        })
-        .collect();
-    sheet.data_validations = sheet
-        .data_validations
-        .iter()
-        .filter_map(|rule| {
-            let ranges: Vec<CellRange> = rule
-                .ranges
-                .iter()
-                .filter_map(|range| shift_range(range, shift))
-                .collect();
-            if ranges.is_empty() {
-                None
-            } else {
-                let mut next = rule.clone();
-                next.ranges = ranges;
-                Some(next)
-            }
         })
         .collect();
     match shift.axis {
@@ -1101,6 +1084,24 @@ fn move_lines(
     } else {
         None
     };
+    let area = BandedShift {
+        shift,
+        band: None,
+        rect: None,
+    };
+    let formula = FormulaShift::Whole(ShiftSpec {
+        sheet: sheet_name.clone(),
+        axis: shift.axis,
+        at: shift.at as i32,
+        count: shift.count,
+    });
+    let rules = super::shift_cells::moved_cf_dv(host, sheet_index, &area, &|text, holder| {
+        if flags.rewrite_formulas {
+            shift_formula_all(text, holder, std::slice::from_ref(&formula))
+        } else {
+            text.to_owned()
+        }
+    })?;
     if let Rewrite::Whole(all) = rewrite {
         rewrite_formulas_with(host, all);
     } else if flags.rewrite_formulas && matches!(rewrite, Rewrite::Own) {
@@ -1128,6 +1129,17 @@ fn move_lines(
     if let Some(charts) = charts {
         charts.apply(host);
     }
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?.sheet_id;
+    super::shift_cells::apply_moved(
+        host,
+        super::cf_journal::CfEvent::Shift {
+            sheet,
+            area,
+            formula,
+        },
+        rules,
+        false,
+    );
     // The writer only regenerates dirty sheets, including when this is the first edit.
     host.dirty_sheets.insert(sheet_index);
     host.axis_shifts.push(AxisShiftRecord {
@@ -1374,6 +1386,8 @@ pub(crate) fn shift_range_banded(range: &CellRange, banded: &BandedShift) -> Vec
 /// A band shift or block move as it applies to formulas: the spec names the shifted sheet.
 #[derive(Debug, Clone)]
 pub(crate) enum FormulaShift {
+    /// Whole rows or columns.
+    Whole(ShiftSpec),
     Band(ShiftSpec, (i32, i32)),
     Move(super::move_cells::MoveSpec),
 }
@@ -1387,6 +1401,7 @@ pub(crate) fn shift_formula_all(
     let mut out = formula.to_owned();
     for shift in shifts {
         out = match shift {
+            FormulaShift::Whole(spec) => shift_formula(&out, formula_sheet, spec),
             FormulaShift::Band(spec, band) => {
                 shift_formula_in(&out, formula_sheet, spec, Some(*band))
             }
@@ -1396,7 +1411,7 @@ pub(crate) fn shift_formula_all(
     out
 }
 
-fn xml_unescape(text: &str) -> String {
+pub(crate) fn xml_unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -1429,12 +1444,11 @@ pub(crate) fn banded_of(rec: &super::host::AxisShiftRecord) -> BandedShift {
     }
 }
 
-/// The recorded shift as it applies to formulas (`None` for a whole row or column shift, which the carried
-/// formulas do not follow).
+/// The recorded shift as it applies to formulas.
 pub(crate) fn formula_shift_of(
     host: &XlsxHost,
     rec: &super::host::AxisShiftRecord,
-) -> Result<Option<FormulaShift>, String> {
+) -> Result<FormulaShift, String> {
     let shifted = host
         .sheets
         .get(rec.sheet as usize)
@@ -1444,24 +1458,22 @@ pub(crate) fn formula_shift_of(
             .sheets
             .get(rect.to as usize)
             .ok_or_else(|| format!("move recorded for missing sheet {}", rect.to))?;
-        return Ok(Some(FormulaShift::Move(super::move_cells::MoveSpec {
+        return Ok(FormulaShift::Move(super::move_cells::MoveSpec {
             sheet: shifted.name.clone(),
             to_sheet: landed.name.clone(),
             rect,
-        })));
+        }));
     }
-    let Some((b0, b1)) = rec.band else {
-        return Ok(None);
+    let spec = ShiftSpec {
+        sheet: shifted.name.clone(),
+        axis: if rec.row { Axis::Row } else { Axis::Col },
+        at: rec.at as i32,
+        count: rec.count,
     };
-    Ok(Some(FormulaShift::Band(
-        ShiftSpec {
-            sheet: shifted.name.clone(),
-            axis: if rec.row { Axis::Row } else { Axis::Col },
-            at: rec.at as i32,
-            count: rec.count,
-        },
-        (b0 as i32, b1 as i32),
-    )))
+    Ok(match rec.band {
+        Some((b0, b1)) => FormulaShift::Band(spec, (b0 as i32, b1 as i32)),
+        None => FormulaShift::Whole(spec),
+    })
 }
 
 /// `xml` with the text of each formula element (`formula`, `formula1`, `formula2`, `xm:f`) replaced by `map` of it,

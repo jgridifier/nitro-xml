@@ -617,24 +617,13 @@ fn catches_copy_replayed_out_of_order_after_a_sheet_delete_drops_earlier_shifts(
 #[test]
 fn catches_deleting_the_source_sheet_losing_the_rules_pasted_from_it() {
     // Catches: #778, Delete Sheet on the sheet conditional formats were copied from dropping the record of the copy,
-    // so the target sheet saved without the pasted rules and no message said so. The delete is refused, changes
-    // nothing, and works once the file is saved and reopened (the rules then stand on their own).
+    // so the target sheet saved without the pasted rules and no message said so (then, for a while, the delete refused).
     let (bytes, mut s) = markup_session();
     paste_across(&mut s, "B4:B6", 1, "D2");
-    let before = s.save(&bytes).expect("save");
-    let err = s
-        .apply_raw("deleteSheet", json!({ "index": 0 }))
-        .expect_err("the source sheet is still needed to save the pasted rules");
-    assert!(err.to_string().contains("delete_sheet_cf_copied"), "{err}");
-    assert_eq!(s.save(&bytes).expect("save"), before);
-    assert_eq!(expression_rules(s.host(), 1), ["D2:D4|E2>5"]);
-
-    let mut reopened = EditorSession::open(&before).expect("reopen");
-    reopened.host_mut().carried = Some(Default::default());
-    reopened
-        .apply_raw("deleteSheet", json!({ "index": 0 }))
-        .expect("after a save the rules are in the file");
-    let saved = reopened.save(&before).expect("save");
+    s.apply_raw("deleteSheet", json!({ "index": 0 }))
+        .expect("the pasted rules stand on their own");
+    assert_eq!(expression_rules(s.host(), 0), ["D2:D4|E2>5"]);
+    let saved = s.save(&bytes).expect("save");
     let host = XlsxHost::open(&saved).expect("reopen");
     assert_eq!(expression_rules(&host, 0), ["D2:D4|E2>5"]);
 }

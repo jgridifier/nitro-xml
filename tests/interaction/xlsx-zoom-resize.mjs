@@ -251,19 +251,21 @@ const CHECKS = [
 		},
 	},
 	{
-		id: 'xlsx.delete-source-sheet-of-a-cut-with-rules-is-refused-and-reported',
-		// Catches: Delete Sheet on the sheet cells were cut from dropping the record of the move, so the conditional
-		// format that moved with them is lost on save with no message (#1257); the refusal not reaching nitro-error.
+		id: 'xlsx.delete-source-sheet-of-a-cut-keeps-the-rules-that-moved',
+		// Catches: Delete Sheet on the sheet cells were cut from refused, or losing on save the conditional format that
+		// moved with them (#1257).
 		fn: async (page) => {
 			await page.evaluate(() => document.querySelector('nitro-xlsx').document.applyEdit(JSON.stringify({ command: 'moveCells', sheet: 0, toSheet: 1, range: 'B4:B6', row: 1, col: 3 })));
 			await step('the cells moved', pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="cell-B4"]')?.textContent.trim() ?? '', null, (t) => t !== 'Closed', { timeout: TIMEOUT, label: 'B4 emptied' }));
 			await page.locator('.shbar .sheets [role=tab]', { hasText: /^Sheet1$/ }).click({ button: 'right' });
 			await page.locator('.shm [role=menuitem]', { hasText: /^Delete/ }).click();
 			await page.locator('.shc .shc-ok').click();
-			const errors = await step('the refusal reaches nitro-error', pollUntil(page, () => window.__nitroErrors.slice(), null, (e) => e.length > 0, { timeout: TIMEOUT, label: 'nitro-error' }));
-			if (!errors.every((e) => e.includes('delete_sheet_cf_moved'))) return `unexpected errors: ${errors.join(' | ')}`;
-			const tabs = await page.evaluate(() => [...document.querySelectorAll('.shbar .sheets [role=tab]')].map((t) => t.textContent));
-			if (tabs.join() !== 'Sheet1,Lists') return `the refused delete left the tabs as ${tabs.join()}`;
+			await step('the tab is gone', pollUntil(page, () => [...document.querySelectorAll('.shbar .sheets [role=tab]')].map((t) => t.textContent).join(), null, (t) => t === 'Lists', { timeout: TIMEOUT, label: 'sheet tabs' }));
+			const errors = await page.evaluate(() => window.__nitroErrors.slice());
+			if (errors.length) return `unexpected errors: ${errors.join(' | ')}`;
+			const parts = zipEntries(await saveBytes(page));
+			const sheets = Object.keys(parts).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).map((n) => parts[n]().toString('utf8'));
+			if (!sheets.some((x) => /<conditionalFormatting[^>]* sqref="D2:D4"/.test(x))) return 'the rules that moved are not in the saved file';
 			return null;
 		},
 	},

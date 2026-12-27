@@ -24,15 +24,16 @@ use std::collections::HashSet;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
-use crate::model::{
-    ActiveWorksheet, CellRange, ConditionalFormat, ConditionalRule, DataValidation, DumpCell,
-};
+use crate::model::{ActiveWorksheet, CellRange, ConditionalFormat, DataValidation, DumpCell};
 
-use super::host::{AxisShiftRecord, CfShiftEntry, XlsxHost};
+use super::cf_journal::{
+    map_rule, map_validation, rebased, settle_validations, shifted_area, too_many, CfEvent,
+};
+use super::host::{AxisShiftRecord, XlsxHost};
 use super::shift::{
     arg_u32, blank_styled, cell_blocks_insert, formula_straddles, host_mut, point_in_range,
     pushed_off, ranges_intersect, rewrite_formulas_in, sheet_err, shift_formula_in, shift_index,
-    shift_range, shift_range_banded, Axis, AxisShift, BandedShift, ShiftSpec,
+    shift_range, Axis, AxisShift, BandedShift, FormulaShift, ShiftSpec,
 };
 
 /// Which way the neighbouring cells move.
@@ -256,10 +257,6 @@ fn refuse_objects(
 /// The most areas one rule may be split into before the shift is refused instead.
 pub(super) const MAX_SPLIT_AREAS: usize = 64;
 
-fn refuse_code(code: &'static str, message: &str) -> EditError {
-    EditError::refused(code, message)
-}
-
 /// A sheet's conditional formats and data validations after the shift.
 pub(super) struct Moved {
     pub(super) sheet: usize,
@@ -267,174 +264,73 @@ pub(super) struct Moved {
     pub(super) data_validations: Vec<DataValidation>,
 }
 
-/// Puts the conditional formats and data validations [`moved_cf_dv`] planned in place, logging each changed
-/// conditional-format model so undo can pick it.
-pub(super) fn apply_moved(host: &mut XlsxHost, moved: Vec<Moved>) {
+/// Puts the conditional formats and data validations [`moved_cf_dv`] planned in place, and records `event` so the save
+/// can do the same to the file's own markup. `authored`: see [`settle_validations`].
+pub(super) fn apply_moved(host: &mut XlsxHost, event: CfEvent, moved: Vec<Moved>, authored: bool) {
+    let mut changed = Vec::new();
     for m in moved {
-        let id = host.sheets[m.sheet].sheet_id;
         if m.conditional_formats != host.sheets[m.sheet].conditional_formats {
-            let entry = CfShiftEntry {
-                sheet_id: id,
-                before: host.sheets[m.sheet].conditional_formats.clone(),
-                after: m.conditional_formats.clone(),
-            };
-            host.cf_shift_log.push(entry);
-            host.cf_shift_applied.push(host.cf_shift_log.len() - 1);
+            changed.push((m.sheet, m.conditional_formats));
         }
-        let target = &mut host.sheets[m.sheet];
-        target.conditional_formats = m.conditional_formats;
-        target.data_validations = m.data_validations;
-        host.dirty_sheets.insert(m.sheet as u32);
+        settle_validations(host, m.sheet, m.data_validations, authored);
     }
-}
-
-fn move_areas(ranges: &[CellRange], banded: &BandedShift) -> Result<Vec<CellRange>, EditError> {
-    let moved: Vec<CellRange> = ranges
-        .iter()
-        .flat_map(|r| shift_range_banded(r, banded))
-        .collect();
-    if moved.len() > MAX_SPLIT_AREAS {
-        return Err(refuse_code(
-            "shift_cells_split_too_far",
-            "You can't do that here: it would split a conditional format or data validation into too many areas.",
-        ));
-    }
-    Ok(moved)
-}
-
-/// A rule's formulas after the shift; a `cfvo` formula threshold (kept as an attribute in the carried part, which a
-/// cell shift does not rewrite) that would change refuses.
-pub(super) fn move_rule(
-    rule: &ConditionalRule,
-    holder: &str,
-    rewrite: &dyn Fn(&str, &str) -> String,
-) -> Result<ConditionalRule, EditError> {
-    let f = |text: &String| rewrite(text, holder);
-    let thresholds = |list: &[crate::model::CfvoThreshold]| -> Result<(), EditError> {
-        for t in list {
-            if let (true, Some(value)) = (t.kind == "formula", t.value.as_ref()) {
-                if f(value) != *value {
-                    return Err(refuse_code(
-                        "shift_cells_cf_threshold_formula",
-                        "You can't do that here: a conditional format uses a formula for a colour scale, data bar or icon set value that refers to the cells that would move.",
-                    ));
-                }
-            }
-        }
-        Ok(())
-    };
-    let mut next = rule.clone();
-    match &mut next {
-        ConditionalRule::CellIs { formulas, .. } => {
-            *formulas = formulas.iter().map(f).collect();
-        }
-        ConditionalRule::Expression { formula, .. } => *formula = f(formula),
-        ConditionalRule::ColorScale { thresholds: t, .. }
-        | ConditionalRule::IconSet { thresholds: t, .. } => thresholds(t)?,
-        ConditionalRule::DataBar { min, max, .. } => {
-            thresholds(std::slice::from_ref(min))?;
-            thresholds(std::slice::from_ref(max))?;
-        }
-        _ => {}
-    }
-    Ok(next)
+    host.cf_record(event, changed);
 }
 
 /// What every sheet's conditional formats and data validations become, or the reason to refuse. Nothing is changed.
 pub(super) fn moved_cf_dv(
     host: &XlsxHost,
     sheet_index: u32,
-    banded: &BandedShift,
+    area: &BandedShift,
     rewrite: &dyn Fn(&str, &str) -> String,
 ) -> Result<Vec<Moved>, EditError> {
+    // The areas of a sheet's rules and how far their formulas are read again (see `shifted_area`).
+    let follow = |ranges: &[CellRange], own: bool| -> Result<_, EditError> {
+        if !own {
+            return Ok((ranges.to_vec(), (0, 0)));
+        }
+        let (moved, by) = shifted_area(ranges, area);
+        if moved.len() > MAX_SPLIT_AREAS && moved.len() > ranges.len() {
+            return Err(too_many("shift_cells_split_too_far"));
+        }
+        Ok((moved, by))
+    };
     let mut out = Vec::new();
     for (index, sheet) in host.sheets.iter().enumerate() {
+        if sheet.conditional_formats.is_empty() && sheet.data_validations.is_empty() {
+            continue;
+        }
         let own = index == sheet_index as usize;
-        let mut cfs = Vec::new();
+        let mut cfs = Vec::with_capacity(sheet.conditional_formats.len());
         for block in &sheet.conditional_formats {
-            let ranges = if own {
-                move_areas(&block.ranges, banded)?
-            } else {
-                block.ranges.clone()
-            };
-            if ranges != block.ranges
-                && block.rules.iter().any(|r| {
-                    matches!(
-                        r,
-                        ConditionalRule::DataBar {
-                            extension_id: Some(_),
-                            ..
-                        }
-                    )
-                })
-            {
-                return Err(refuse_code(
-                    "shift_cells_ext_conditional_format",
-                    "You can't do that here: a data bar defined in the file's extension data would not follow the cells.",
-                ));
-            }
+            let (ranges, by) = follow(&block.ranges, own)?;
             if ranges.is_empty() {
                 continue;
             }
-            let rules = block
-                .rules
-                .iter()
-                .map(|r| move_rule(r, &sheet.name, rewrite))
-                .collect::<Result<Vec<_>, _>>()?;
+            let map = |f: &str| rewrite(&rebased(f, by), &sheet.name);
             cfs.push(ConditionalFormat {
                 uid: block.uid,
                 ranges,
-                rules,
+                rules: block.rules.iter().map(|r| map_rule(r, &map)).collect(),
             });
         }
-        let mut dvs = Vec::new();
+        let mut dvs = Vec::with_capacity(sheet.data_validations.len());
         for rule in &sheet.data_validations {
-            let ranges = if own {
-                move_areas(&rule.ranges, banded)?
-            } else {
-                rule.ranges.clone()
-            };
-            if rule.from_ext && ranges != rule.ranges {
-                return Err(refuse_code(
-                    "shift_cells_ext_validation",
-                    "You can't do that here: a data validation defined in the file's extension data would not follow the cells.",
-                ));
-            }
+            let (ranges, by) = follow(&rule.ranges, own)?;
             if ranges.is_empty() {
                 continue;
             }
-            let mut next = rule.clone();
+            let mut next = map_validation(rule, &|f| rewrite(&rebased(f, by), &sheet.name));
             next.ranges = ranges;
-            for f in [&mut next.formula1, &mut next.formula2]
-                .into_iter()
-                .flatten()
-            {
-                *f = rewrite(f, &sheet.name);
-            }
             dvs.push(next);
         }
-        let changed_cf = cfs != sheet.conditional_formats;
-        let changed_dv = dvs != sheet.data_validations;
-        if !(changed_cf || changed_dv) {
-            continue;
+        if cfs != sheet.conditional_formats || dvs != sheet.data_validations {
+            out.push(Moved {
+                sheet: index,
+                conditional_formats: cfs,
+                data_validations: dvs,
+            });
         }
-        if changed_cf && host.cf_authored(sheet.sheet_id) {
-            return Err(refuse_code(
-                "shift_cells_cf_authored",
-                "You can't do that here: this sheet's conditional formats were edited in this session and would not follow the cells. Save and reopen the file first.",
-            ));
-        }
-        if !host.sheet_renames.is_empty() {
-            return Err(refuse_code(
-                "shift_cells_cfdv_after_rename",
-                "You can't do that here: a sheet was renamed in this session, so the references in conditional formats and data validations cannot be followed. Save and reopen the file first.",
-            ));
-        }
-        out.push(Moved {
-            sheet: index,
-            conditional_formats: cfs,
-            data_validations: dvs,
-        });
     }
     Ok(out)
 }
@@ -606,7 +502,24 @@ pub fn shift_cell_block(
     tables.apply(host, sheet_index)?;
     super::pivots::follow_shift(host, sheet_index, &shift, Some(band))?;
     charts.apply(host);
-    apply_moved(host, moved);
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?.sheet_id;
+    // A validation of the file's extension data that the band reaches moves to the sheet's own list.
+    let ext = host.sheets.iter().any(|s| {
+        s.data_validations.iter().any(|v| v.from_ext)
+            && moved
+                .iter()
+                .any(|m| host.sheets[m.sheet].sheet_id == s.sheet_id)
+    });
+    apply_moved(
+        host,
+        CfEvent::Shift {
+            sheet,
+            area: banded,
+            formula: FormulaShift::Band(spec, band_i),
+        },
+        moved,
+        ext,
+    );
     host.axis_shifts.push(AxisShiftRecord {
         sheet: sheet_index,
         row: axis == Axis::Row,

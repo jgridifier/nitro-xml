@@ -2,9 +2,9 @@
 //! Authoring side of conditional formatting (#618): preset rules become `cfRule` XML for save and
 //! the same rule model the painter already reads, so what is drawn is what is written.
 //!
-//! An edit is a small op (`Add` a preset over a range, `Clear` a range). The host keeps the ops per
-//! sheet next to the as-opened model; the model is `apply_ops(base, ops)` and the saved part is the
-//! carried source blocks with the same ops applied by [`rewrite_blocks`]. Blocks the ops do not
+//! An edit is a small op (`Add` a preset over a range, `Clear` a range). The host keeps the ops in the
+//! workbook's rule journal (`edit::cf_journal`): each one changes the model through [`author_op`], and the saved part
+//! is the carried source blocks with the same edits applied by [`author_markup_op`]. Blocks the ops do not
 //! touch are carried byte for byte.
 
 use std::collections::HashMap;
@@ -13,6 +13,7 @@ use nitro_xml_opc::xml::{ns, parse_xml_str};
 use serde_json::{json, Value};
 
 use crate::address::{format_address, format_range};
+use crate::edit::cf_journal::{map_cf_formulas, map_rule, offset, rebased};
 use crate::model::{CellAddress, CellRange, ConditionalFormat, ConditionalRule, DifferentialStyle};
 use crate::sheet_props::parse_sqref;
 use crate::styles::parse_dxf;
@@ -794,66 +795,60 @@ fn next_priority(blocks: &[ConditionalFormat]) -> i32 {
         + 1
 }
 
-/// The painter's blocks after `ops`: `base` is the model as opened.
-pub fn apply_ops(
-    base: &[ConditionalFormat],
-    ops: &[CfOp],
-) -> Result<Vec<ConditionalFormat>, String> {
-    let mut blocks = base.to_vec();
-    let mut next_uid = AUTHORED_UID_BASE;
-    for op in ops {
-        match op {
-            CfOp::Add { range, preset: id } => {
-                let preset = preset(id)
-                    .ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
-                let ranges = parse_target(range)?;
-                let priority = next_priority(&blocks);
-                blocks.push(ConditionalFormat {
-                    uid: next_uid,
-                    ranges,
-                    rules: vec![preset.model_rule(priority)?],
-                });
-                next_uid += 1;
-            }
-            CfOp::Highlight { range, rule } => {
-                let ranges = parse_target(range)?;
-                let priority = next_priority(&blocks);
-                let anchor = anchor_of(&ranges);
-                blocks.push(ConditionalFormat {
-                    uid: next_uid,
-                    ranges,
-                    rules: vec![rule.model_rule(priority, &anchor)?],
-                });
-                next_uid += 1;
-            }
-            CfOp::Clear { range } => {
-                let cut = range.as_deref().map(parse_target).transpose()?;
-                let mut next = Vec::with_capacity(blocks.len());
-                for block in blocks {
-                    let Some(left) = clip(&block.ranges, cut.as_deref()) else {
-                        continue;
-                    };
-                    if left != block.ranges
-                        && block.rules.iter().any(is_anchored)
-                        && top_left(&left) != top_left(&block.ranges)
-                    {
-                        return Err(
-                            "A formula rule is anchored to its first cell; clear the whole range it covers"
-                                .into(),
-                        );
-                    }
-                    next.push(ConditionalFormat {
-                        uid: block.uid,
-                        ranges: left,
-                        rules: block.rules,
-                    });
-                }
-                blocks = next;
-            }
-            edit_op => edit::apply(&mut blocks, edit_op, &mut next_uid)?,
+/// Apply one authored edit to the painter's blocks. `next_uid` numbers the blocks it makes and is left at the next free one.
+pub fn author_op(
+    blocks: &mut Vec<ConditionalFormat>,
+    op: &CfOp,
+    next_uid: &mut u32,
+) -> Result<(), String> {
+    match op {
+        CfOp::Add { range, preset: id } => {
+            let preset =
+                preset(id).ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
+            let ranges = parse_target(range)?;
+            let priority = next_priority(blocks);
+            blocks.push(ConditionalFormat {
+                uid: *next_uid,
+                ranges,
+                rules: vec![preset.model_rule(priority)?],
+            });
+            *next_uid += 1;
         }
+        CfOp::Highlight { range, rule } => {
+            let ranges = parse_target(range)?;
+            let priority = next_priority(blocks);
+            let anchor = anchor_of(&ranges);
+            blocks.push(ConditionalFormat {
+                uid: *next_uid,
+                ranges,
+                rules: vec![rule.model_rule(priority, &anchor)?],
+            });
+            *next_uid += 1;
+        }
+        CfOp::Clear { range } => {
+            let cut = range.as_deref().map(parse_target).transpose()?;
+            let mut next = Vec::with_capacity(blocks.len());
+            for block in blocks.iter() {
+                let Some(left) = clip(&block.ranges, cut.as_deref()) else {
+                    continue;
+                };
+                // The formulas are written for the first cell of the area: they are read again at the new one.
+                let by = offset(&block.ranges, &left);
+                next.push(ConditionalFormat {
+                    uid: block.uid,
+                    ranges: left,
+                    rules: block
+                        .rules
+                        .iter()
+                        .map(|r| map_rule(r, &|f| rebased(f, by)))
+                        .collect(),
+                });
+            }
+            *blocks = next;
+        }
+        edit_op => edit::apply(blocks, edit_op, next_uid)?,
     }
-    Ok(blocks)
+    Ok(())
 }
 
 /// Highest `priority="N"` in a worksheet part, so new rules rank below every rule it carries.
@@ -892,87 +887,104 @@ pub(crate) fn block_sqref(block: &str) -> Option<(usize, usize)> {
     Some((at, at + len))
 }
 
-/// Carried `conditionalFormatting` blocks after `ops`. Blocks the ops leave alone are returned
-/// unchanged; a trimmed block only has its `sqref` rewritten. `first_dxf` is the `dxfId` of the
-/// first styled preset in `ops` and `base_priority` the highest priority already in the part.
-pub fn rewrite_blocks(
-    blocks: Vec<String>,
-    ops: &[CfOp],
-    first_dxf: usize,
-    base_priority: i32,
-) -> Result<Vec<String>, String> {
-    // Each block carries the uid the model gave it: its position in the part as read.
-    let mut blocks: Vec<(u32, String)> = blocks
-        .into_iter()
-        .enumerate()
-        .map(|(i, b)| (i as u32, b))
-        .collect();
-    let (mut next_dxf, mut priority) = (first_dxf, base_priority);
-    let mut next_uid = AUTHORED_UID_BASE;
-    for op in ops {
-        match op {
-            CfOp::Add { range, preset: id } => {
-                let preset = preset(id)
-                    .ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
-                let ranges = parse_target(range)?;
-                priority += 1;
-                blocks.push((
-                    next_uid,
-                    format!(
-                        "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
-                        sqref_of(&ranges),
-                        preset.rule_xml(priority, next_dxf)
-                    ),
-                ));
-                next_uid += 1;
-                if preset.dxf_xml().is_some() {
-                    next_dxf += 1;
-                }
+/// Apply one authored edit to the carried `conditionalFormatting` blocks, each with the uid the model gives it. A block
+/// the edit leaves alone is unchanged; a trimmed one only has its `sqref` rewritten. `next_dxf` is the `dxfId` of the
+/// next format an edit adds, `priority` the highest priority the sheet has had, `next_uid` as in [`author_op`].
+pub(crate) fn author_markup_op(
+    blocks: &mut Vec<(u32, String)>,
+    op: &CfOp,
+    next_dxf: &mut usize,
+    priority: &mut i32,
+    next_uid: &mut u32,
+) -> Result<(), String> {
+    match op {
+        CfOp::Add { range, preset: id } => {
+            let preset =
+                preset(id).ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
+            let ranges = parse_target(range)?;
+            *priority += 1;
+            blocks.push((
+                *next_uid,
+                format!(
+                    "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
+                    sqref_of(&ranges),
+                    preset.rule_xml(*priority, *next_dxf)
+                ),
+            ));
+            *next_uid += 1;
+            if preset.dxf_xml().is_some() {
+                *next_dxf += 1;
             }
-            CfOp::Highlight { range, rule } => {
-                let ranges = parse_target(range)?;
-                priority += 1;
-                blocks.push((
-                    next_uid,
-                    format!(
-                        "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
-                        sqref_of(&ranges),
-                        rule.rule_xml(priority, next_dxf, &anchor_of(&ranges))?
-                    ),
-                ));
-                next_uid += 1;
-                next_dxf += 1;
-            }
-            CfOp::Clear { range } => {
-                let cut = range.as_deref().map(parse_target).transpose()?;
-                let mut next = Vec::with_capacity(blocks.len());
-                for (uid, block) in blocks {
-                    let Some((from, to)) = block_sqref(&block) else {
-                        next.push((uid, block));
-                        continue;
-                    };
-                    let ranges = parse_sqref(&block[from..to]);
-                    match clip(&ranges, cut.as_deref()) {
-                        None => {}
-                        Some(left) if left == ranges => next.push((uid, block)),
-                        Some(left) => next.push((
-                            uid,
-                            format!("{}{}{}", &block[..from], sqref_of(&left), &block[to..]),
-                        )),
+        }
+        CfOp::Highlight { range, rule } => {
+            let ranges = parse_target(range)?;
+            *priority += 1;
+            blocks.push((
+                *next_uid,
+                format!(
+                    "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
+                    sqref_of(&ranges),
+                    rule.rule_xml(*priority, *next_dxf, &anchor_of(&ranges))?
+                ),
+            ));
+            *next_uid += 1;
+            *next_dxf += 1;
+        }
+        CfOp::Clear { range } => {
+            let cut = range.as_deref().map(parse_target).transpose()?;
+            let mut next = Vec::with_capacity(blocks.len());
+            for (uid, block) in std::mem::take(blocks) {
+                let Some((from, to)) = block_sqref(&block) else {
+                    next.push((uid, block));
+                    continue;
+                };
+                let ranges = parse_sqref(&block[from..to]);
+                match clip(&ranges, cut.as_deref()) {
+                    None => {}
+                    Some(left) if left == ranges => next.push((uid, block)),
+                    Some(left) => {
+                        let by = offset(&ranges, &left);
+                        let text = format!("{}{}{}", &block[..from], sqref_of(&left), &block[to..]);
+                        next.push((uid, map_cf_formulas(&text, &|f| rebased(f, by))));
                     }
                 }
-                blocks = next;
             }
-            edit_op => edit::rewrite(&mut blocks, edit_op, &mut next_dxf, &mut next_uid)?,
+            *blocks = next;
         }
+        edit_op => edit::rewrite(blocks, edit_op, next_dxf, next_uid)?,
     }
-    Ok(blocks.into_iter().map(|(_, b)| b).collect())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::address::parse_range;
+
+    fn apply_ops(
+        base: &[ConditionalFormat],
+        ops: &[CfOp],
+    ) -> Result<Vec<ConditionalFormat>, String> {
+        let (mut blocks, mut uid) = (base.to_vec(), AUTHORED_UID_BASE);
+        for op in ops {
+            author_op(&mut blocks, op, &mut uid)?;
+        }
+        Ok(blocks)
+    }
+
+    fn rewrite_blocks(
+        blocks: Vec<String>,
+        ops: &[CfOp],
+        mut dxf: usize,
+        mut priority: i32,
+    ) -> Result<Vec<String>, String> {
+        let mut blocks: Vec<(u32, String)> = (0..).zip(blocks).collect();
+        let mut uid = AUTHORED_UID_BASE;
+        for op in ops {
+            author_markup_op(&mut blocks, op, &mut dxf, &mut priority, &mut uid)?;
+        }
+        Ok(blocks.into_iter().map(|(_, b)| b).collect())
+    }
 
     fn r(s: &str) -> CellRange {
         parse_range(s).expect("range")

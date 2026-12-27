@@ -3,6 +3,34 @@
 
 ## Unreleased
 
+- PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
+- PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).
+- PowerPoint: Format Painter now also copies a table cell's fill, borders and margins, text outlines, picture bullets and theme effects such as shadows (#1471).
+- PowerPoint: the Space Before and Space After buttons work on slides: one press adds 12 pt, the next takes it away (#1471).
+- PowerPoint: table cells that hold line breaks or slide numbers can be formatted and typed in like any other cell, and Shift+Enter in a cell adds a line break (#1269).
+- PowerPoint: with a whole table or several cells selected, Bold, font, size, colour, alignment and bullets apply to every one of them, as one undo step (#1269).
+- PowerPoint: a row added with Tab or Insert Below keeps the text formatting of the row above, and an emptied cell keeps its formatting for the text typed next (#1269).
+- PowerPoint: Bold, Italic, Underline and similar buttons show as pressed for the text the caret is on in a table cell (#1269).
+- PowerPoint: clicking an empty line (an empty paragraph, or the line after a line break) puts the caret on that line, and the caret is drawn there instead of on the line below or above (#1113).
+- PowerPoint: clicking an empty part of a text box places the caret in that box even when text in the box next to it is closer (#1113).
+- PowerPoint: an empty paragraph in a table cell now shows as an empty line, so Enter in a cell moves the caret down and the row grows (#1113, #1269).
+- PowerPoint: a line or arrow you insert is saved as a real connector with PowerPoint's own name ("Straight Connector 3"), so its ends can be attached to shapes in PowerPoint (#1267).
+- PowerPoint: dragging over part of a merged table cell selects all of it, so Merge Cells, fills and formats act on what you see selected (#1211).
+- Excel: deleting a sheet that cells with conditional formatting were cut or copied from now works at once, and the rules stay with the moved cells in the saved file (#1257). Deleting the sheet they went to no longer brings the old rules back.
+- Excel: inserting or deleting rows and columns now moves conditional formatting on screen too (it used to stay on the old rows until you reopened the file), and the formulas in conditional formats and validation follow.
+- Excel: renaming a sheet now updates drop-down lists, conditional formats and links that point at it. Deleting one turns those references into #REF!, as in Excel, instead of saving a file Excel has to repair.
+- Excel: Duplicate Sheet keeps the copy's conditional formatting, validation, links and ignored errors in the saved file.
+- Excel: cut and paste to another sheet no longer refuses cells that a chart made in the session reads, cells with solid data bars or lists from another sheet, links to a place on the same sheet, or sheets whose rules you edited or renamed (#1203). Manage Rules works on a sheet right after cells were moved onto it.
+- Excel: a drop-down list whose items are on another sheet can now be edited when it comes from an older file, and copied.
+- Excel: deleting the last sheet, adding a new one and undoing both brings the deleted sheet back with its charts and rules.
+- Excel: a row AutoFit in the first seconds, before a web font has loaded, now takes the height its text needs once the font arrives. Nothing is marked as changed or saved (#1316).
+- Word draws charts the way Excel and PowerPoint do here: combined column and line charts with their second axis, data labels, axis titles, bounds and number formats, bubble charts, scatter charts with lines (#1106, #1107, #1108, #1109, #1111).
+- Charts in all three apps: logarithmic axes, display units (thousands, millions), reversed axes, axes that cross at the far side, labels at the high side, minor gridlines, category gridlines, and lines that reach the plot's edges (#1108).
+- Charts: a date axis leaves room for days without a point and names dates at a sensible pace; dates, times and percents used as categories keep their format in radar charts and pie legends too (#1106).
+- Charts: line dash, width, curves, all marker shapes, sizes and colours, and points without a marker; a pie's starting angle and pulled-out slices, a doughnut's hole size, and doughnuts with several rings in Excel's order (#1111).
+- Excel: a cell told to Ignore Error stays ignored when rows or columns are inserted or deleted, or when it is cut and pasted; before, the green triangle came back on it and vanished from the cell that took its place (#1262).
+- A damaged chart (a huge or negative point count or index) no longer takes the viewer down with it, and a chart of very small numbers (such as 6.6e-34) opens instead of hanging the file (#882).
+- Damaged files that failed to open now do: a Word table with cells spanning more columns than its grid or with unreadable widths, and an Excel sheet with a row or column 0 or a row height in the billions (#882).
 - **The full Office ribbon in your page** (#603): `mode="full"` on `<nitro-xlsx>`, `<nitro-docx>`, `<nitro-pptx>` and in
   the React, Vue, Angular and Svelte wrappers now shows the whole frame (title bar, File, tabbed ribbon, panes, status
   bar) with no second call, inside the element's own box. It replaces the plain grey toolbar that mode had;

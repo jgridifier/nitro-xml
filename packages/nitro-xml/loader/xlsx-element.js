@@ -8,7 +8,7 @@ export class NitroXlsxElement extends ShellViewerElement {
   _ok(n) {
     return !!n && X.test(n);
   }
-  // Push the surface size even into an unchanged canvas (loadBuffer on a live element).
+  // Push the size even into an unchanged canvas.
   get _rzo() {
     return true;
   }
@@ -29,7 +29,7 @@ export class NitroXlsxElement extends ShellViewerElement {
     return import("./lazy/xlsx-special.js").then((m) => m.goToSpecial(this, spec));
   }
   _css() {
-    // Reserve the formula bar from the first paint, so the grid does not jump when the chrome mounts.
+    // Reserve the formula bar from the first paint.
     return super._css() + ".chrome{min-height:29px;box-sizing:border-box}:host([mode=view]) .chrome{min-height:0}";
   }
 }

@@ -25,6 +25,7 @@ mod gradient_coincident_stops;
 mod gradient_definition;
 mod gradient_markup;
 mod gradient_stop_edit;
+pub mod label_fit;
 pub mod live;
 pub mod manual_layout_resolve;
 mod png_first_pixel;

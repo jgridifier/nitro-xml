@@ -7,6 +7,7 @@
 // engine's own `transform: scale()`), then one `zoom-set` so the engine repaints crisply. The first repaint that
 // lands swaps the preview for the real layout in the same task, and re-anchors the scroll offset, so nothing jumps.
 // Buttons tween the preview over the motion tokens; Ctrl+wheel and pinch follow the pointer 1:1.
+import { fromFrame } from "./frame-scope.js";
 const CSS = `
 .dom [aria-roledescription=slide][data-nxz]{will-change:scale,translate}
 .dom [aria-roledescription=slide][data-nxz=tw]{transition:scale var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),translate var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
@@ -257,6 +258,7 @@ export function attachZoom(o) {
     if (fresh) o.nav(dy > 0 ? 1 : -1);
   }
   function wheel(e) {
+    if (fromFrame(e)) return; // over the ribbon or a pane: that part scrolls itself
     if (!e.ctrlKey) return slides(e);
     e.preventDefault();
     const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;

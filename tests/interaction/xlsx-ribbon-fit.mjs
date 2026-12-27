@@ -27,7 +27,7 @@ const SIZES = [
 	{ width: 1440, height: 900, fits: true },
 	{ width: 1366, height: 768, fits: true },
 	// Catches: groups folding into dropdown chips at 1280 wide (Excel still shows every Home group there), which hid the
-	// Cells, Sheets and Editing buttons that the 1280x800 editing tests click. Labels drop to icons first (fit.js level 2).
+	// Cells and Editing buttons that the 1280x800 editing tests click. Labels drop to icons first (fit.js level 2).
 	{ width: 1280, height: 800, fits: true },
 	// Firefox and WebKit set text wider than Chromium; a narrower Chromium window stands in for that.
 	{ width: 1200, height: 800, fits: true },

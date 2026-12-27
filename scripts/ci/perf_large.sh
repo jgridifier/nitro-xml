@@ -17,6 +17,11 @@ size="${PERF_LARGE_SIZE:-$([ "$mode" = record ] && echo full || echo smoke)}"
 only=()
 [ -n "${PERF_LARGE_ONLY:-}" ] && only=(--only "$PERF_LARGE_ONLY")
 rm -rf "$OUT"; mkdir -p "$OUT"
+# What editing feels like on everyday files (tests/perf/editing.mjs): the full demos, key and mouse input. Informational.
+if [ "${PERF_EDITING:-1}" = 1 ]; then
+  timeout -k 10 1200 node tests/perf/editing.mjs --out "$2/editing" || echo "::warning::perf_large: the editing measurement failed (see log)"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$2/editing/editing.md" ] && cat "$2/editing/editing.md" >>"$GITHUB_STEP_SUMMARY"
+fi
 start=$(date +%s)
 if ! node tests/perf/large-files.mjs --size "$size" --out "$OUT" ${only[@]+"${only[@]}"}; then
   echo "::warning::perf_large: at least one large-file measurement failed (see log); partial results kept"

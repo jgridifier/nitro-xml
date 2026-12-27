@@ -222,7 +222,7 @@ export async function newComment(el) {
  * Mount the comments pane into an <aside>. `edit` shows the editing controls; `root` is the
  * frame whose width decides whether the pane overlays the page.
  */
-export function mountCommentsPane({ pane, el, edit, root }) {
+export function mountCommentsPane({ pane, el, edit, root, signal }) {
   pane.innerHTML =
     '<div class="cm-head"><strong>Comments</strong><span class="cm-count"></span>' +
     '<button type="button" class="cm-x" aria-label="Close comments pane">×</button></div>' +
@@ -517,10 +517,10 @@ export function mountCommentsPane({ pane, el, edit, root }) {
     });
 
   // Keep cards beside their text through scrolling, zoom, edits and repaints.
-  el._r && el._r.addEventListener("scroll", schedule, { passive: true });
+  el._r && el._r.addEventListener("scroll", schedule, { passive: true, signal });
   new MutationObserver(schedule).observe(el._r || sr, { childList: true, subtree: true });
   new ResizeObserver(schedule).observe(pane);
-  for (const t of ["nitro-edit", "nitro-change", "nitro-parse-complete", "nitro-first-paint"]) el.addEventListener(t, () => void refresh());
+  for (const t of ["nitro-edit", "nitro-change", "nitro-parse-complete", "nitro-first-paint"]) el.addEventListener(t, () => void refresh(), { signal });
   void refresh();
   return ctl;
 }

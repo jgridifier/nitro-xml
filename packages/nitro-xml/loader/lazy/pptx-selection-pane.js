@@ -32,7 +32,7 @@ export async function readShapes(el) {
  * Mount the pane into an <aside>. `send(op, arg)` is the ribbon's action path (so the slide and the chrome stay in
  * step); `edit` is false in read-only mode, where the pane only lists and selects.
  */
-export function mountSelectionPane({ pane, el, edit, root, send }) {
+export function mountSelectionPane({ pane, el, edit, root, send, signal }) {
   pane.innerHTML =
     '<div class="sp-head"><strong>Selection</strong><span class="sp-gap"></span>' +
     '<button type="button" class="cm-x" aria-label="Close the Selection Pane">×</button></div>' +
@@ -161,7 +161,7 @@ export function mountSelectionPane({ pane, el, edit, root, send }) {
       void refresh();
     }, 30);
   };
-  el.addEventListener("nitro-load", () => void refresh(true));
+  el.addEventListener("nitro-load", () => void refresh(true), { signal });
   void refresh(true);
   return { refresh, sync, show, pane };
 }

@@ -254,6 +254,38 @@ pub fn style_at(cell: &TableCellModel, offset: usize) -> TextSegmentSnap {
     }
 }
 
+/// The font (a theme reference stays one) and size in px of the text in `from..to`, one entry per character, or with only
+/// a caret of the text typed there: what the ribbon's font boxes show. Text that names none is in the theme's body font at
+/// `default_px`.
+pub fn shown_fonts(
+    cell: &TableCellModel,
+    (from, to): (usize, usize),
+    default_px: f64,
+) -> Vec<(String, f64)> {
+    let shown = |seg: &TextSegmentSnap| {
+        (
+            seg.typeface.clone().unwrap_or_else(|| "+mn-lt".to_owned()),
+            seg.font_size.unwrap_or(default_px),
+        )
+    };
+    let layers = layers(cell);
+    let mut fonts: Vec<(String, f64)> = Vec::new();
+    for (i, _) in cell
+        .text
+        .chars()
+        .enumerate()
+        .take(to)
+        .skip(from)
+        .filter(|(_, c)| is_text(*c))
+    {
+        fonts.push(shown(&fold(&layers, i)));
+    }
+    if fonts.is_empty() {
+        fonts.push(shown(&style_at(cell, from)));
+    }
+    fonts
+}
+
 /// Set the character format `style` on `from..to`. `step` grows or shrinks each run's own size one Office step
 /// instead (a run with no size starts from `default_px`).
 pub fn style_range(

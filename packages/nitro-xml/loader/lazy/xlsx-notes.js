@@ -5,6 +5,7 @@
 // inline editor of New Note / Edit Note (Shift+F2). The red corner mark is the grid's own `.xg-cm`.
 // Reads ride the read-only `cell-text` worker channel: they neither mark the document dirty nor force a repaint.
 import { edited, focusGrid, runEdit } from "./xlsx-dialog-kit.js";
+import { frameOf } from "./frame-scope.js";
 
 const STYLE = `
 .nx-note{position:absolute;z-index:8;display:none;box-sizing:border-box;max-width:260px;min-width:96px;padding:4px 6px;background:var(--nx-note-bg,#ffffe1);color:var(--nx-note-ink,#222);border:1px solid var(--nx-note-border,#7f7f7f);box-shadow:var(--nx-elev-2,2px 2px 4px rgba(0,0,0,.25));font:12px/1.35 Tahoma,var(--nx-font-sans,system-ui,sans-serif);pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -205,7 +206,7 @@ export function attach(el) {
       const rect = cell && cell.querySelector(".xg-cm") && rectOf(cell);
       if (!rect || keep.has(`${n.row},${n.col}`)) continue;
       // The open comments pane shows the conversation: a box over the numbers beside the cell would only repeat it.
-      if (n.threaded && el.closest(".ox")?.querySelector(".cm-pane:not([hidden])")) continue;
+      if (n.threaded && frameOf(el)?.querySelector(".cm-pane:not([hidden])")) continue;
       fill(tip, n);
       putBeside(tip, rect);
       break;

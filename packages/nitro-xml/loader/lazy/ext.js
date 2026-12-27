@@ -450,7 +450,7 @@ export function refresh(el) {
 /** Registration, hide or disable changed: re-render the host controls everywhere. */
 export function sync(el) {
   if (el._ribbonSync) el._ribbonSync();
-  if (el._emb) import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch((e) => el._emitError(e));
+  if (el._emb || el._officeFrame) import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch((e) => el._emitError(e));
   refresh(el);
 }
 

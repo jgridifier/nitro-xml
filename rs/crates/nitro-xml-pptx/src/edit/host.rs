@@ -174,6 +174,8 @@ pub struct NewShape<'a> {
     /// Arrowheads of an inserted line (PowerPoint's Arrow and Double Arrow). Ignored for shapes that are not lines.
     pub head_end: Option<super::line_end::LineEnd>,
     pub tail_end: Option<super::line_end::LineEnd>,
+    /// Give it the style of a shape Office inserts ([`EditableElement::office_style`]). Ignored for lines.
+    pub office_style: bool,
 }
 
 /// One slide's editable element list (layout/master decorations are not included).
@@ -398,6 +400,10 @@ pub struct EditableElement {
     pub children: Vec<EditableElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_type: Option<String>,
+    /// A shape inserted the way Office does it: save writes its `p:style`, so fill, outline and text follow the theme
+    /// (accent 1, a darker accent 1 and the light text colour) until something else is chosen for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub office_style: bool,
     /// Layout placeholder this element materializes (`p:ph` on save, #528).
     /// `None` for ordinary shapes and for placeholders loaded from a slide
     /// part (their source node already carries `p:ph`). Omitted from
@@ -612,6 +618,7 @@ impl EditableElement {
             tail_end: None,
             children: Vec::new(),
             shape_type: None,
+            office_style: false,
             placeholder: None,
             loaded_ph: None,
             ph_retype: None,
@@ -1058,6 +1065,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             ext: Default::default(),
             auto_fit: editor.and_then(|e| e.auto_fit),
             auto_fit_mode: editor.and_then(|e| e.auto_fit_mode.clone()),
+            fit_scale: editor.and_then(|e| e.fit_scale),
         })
     } else {
         None
@@ -1132,6 +1140,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             })
             .unwrap_or_default(),
         shape_type: el.shape_type.clone(),
+        office_style: false,
         placeholder: None,
         loaded_ph: (el.placeholder_type.is_some() || el.placeholder_idx.is_some()).then(|| {
             LoadedPh {
@@ -1590,6 +1599,19 @@ impl PptxHost {
             );
             el.head_end = shape.head_end;
             el.tail_end = shape.tail_end;
+        } else if shape.office_style {
+            el.office_style = true;
+            el.patch_fill(
+                Some(Some(shapes::OFFICE_SHAPE_FILL.to_owned())),
+                Some("solid"),
+            );
+            // Its text sits in the middle of the shape.
+            el.body.anchor = Some("ctr".to_owned());
+            el.text = Some(String::new());
+            el.text_segments.push(TextSegmentSnap {
+                align: Some("center".to_owned()),
+                ..TextSegmentSnap::default()
+            });
         } else {
             // ElementFactory default solid fill.
             el.patch_fill(

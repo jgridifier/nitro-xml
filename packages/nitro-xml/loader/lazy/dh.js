@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { trackDirty } from "./ribbon/dirty.js";
 import { getSel } from "./s.js";
+import { offFrame } from "./frame-scope.js";
 
 // Where an edit burst landed, from the pre-edit selection (xlsx Enter moves the cursor off the edited cell).
 function editEvent(sel) {
@@ -78,7 +79,7 @@ export async function attach(el) {
       detail: { dirty: d }, bubbles: true, composed: true,
     }));
   }, (edited) => emitEdit(el, edited), (e) => el._emitError(e));
-  for (const e of ["keydown", "paste", "cut"]) el.addEventListener(e, (ev) => armEdit(el, ev), true);
+  for (const e of ["keydown", "paste", "cut"]) el.addEventListener(e, offFrame((ev) => armEdit(el, ev)), true);
   el._dirtyDoc = el.document;
   await el._dT.rebase(true);
   el._dy = el._dT.dirty;

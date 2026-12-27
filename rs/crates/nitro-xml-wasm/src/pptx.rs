@@ -108,6 +108,8 @@ pub struct PptxState {
     pub(crate) clip_nudge: u32,
     /// The text box just placed by Insert > Text Box; it goes again if the user clicks away empty.
     pub(crate) fresh_box: Option<String>,
+    /// The slide New Slide just added (its editor id): typing with nothing selected starts in its empty title.
+    pub(crate) fresh_slide: Option<String>,
     /// The page is editing the selected shape's text (caret in it): its outline is drawn dashed.
     pub(crate) text_edit: bool,
     /// The deck is editable, so selections draw handles and drags commit.
@@ -139,6 +141,8 @@ pub struct PptxState {
     pub(crate) cell_redo: Vec<crate::pptx_edit::CellMark>,
     /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
     pub(crate) text_edited: bool,
+    /// Any edit ran: the next `refresh_view` asks the shapes that shrink their text to fit, where their look changed.
+    pub(crate) fit_edited: bool,
     /// `(slide, painted id)` of an `a:spAutoFit` shape awaiting its measured height, with the
     /// history length right after the text edit that asked for it.
     /// Refits committed to the model since open.
@@ -190,6 +194,7 @@ impl PptxState {
             format_clip: None,
             clip_nudge: 1,
             fresh_box: None,
+            fresh_slide: None,
             text_edit: false,
             interactive: false,
             editable_open: false,
@@ -205,6 +210,7 @@ impl PptxState {
             cell_marks: Vec::new(),
             cell_redo: Vec::new(),
             text_edited: false,
+            fit_edited: false,
             refit_marks: std::collections::BTreeMap::new(),
             refit_commits: 0,
             measure_return: None,

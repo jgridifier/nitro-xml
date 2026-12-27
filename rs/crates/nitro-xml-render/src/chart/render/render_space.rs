@@ -10,13 +10,13 @@ use super::built_in_text_style::{
 };
 use super::chart_appearance::{
     overlay_authored_axis_sp_pr, overlay_authored_tx_pr_appearance, overlay_chart_space_sp_pr,
-    overlay_plot_area_sp_pr,
+    overlay_live_text, overlay_plot_area_sp_pr,
 };
 use super::chart_auto_title::apply_with_auto_title;
 use super::chart_colors::chart_color_scheme;
 use super::chart_picture_fill::resolve_chart_picture_fills;
 use super::chart_title_text::chart_title_text;
-use super::chart_view::chart_summary_view;
+use super::chart_view::{chart_summary_view, LiveHost};
 use super::drawing_color_css::drawing_color_css;
 use super::style_resolve::ResolvedChartStyleEntry;
 use super::summary::ChartSummaryType;
@@ -129,7 +129,8 @@ pub fn render_chart_space_svg(
     view.bar3d_extrusion = options.bar3d_extrusion;
     view.span_blanks = options.span_blanks;
     // UI-layer withAutoTitle (chart-auto-title.ts) — only when P9 bar3d is on.
-    if options.bar3d_extrusion {
+    let named = summary.series.first().is_some_and(|s| s.name.is_some());
+    if options.bar3d_extrusion || (options.live_plots && named) {
         apply_with_auto_title(&mut view, space.auto_title_deleted);
     }
     let scheme = chart_color_scheme(&theme);
@@ -153,6 +154,15 @@ pub fn render_chart_space_svg(
             overlay_authored_tx_pr_appearance(appearance, space, &resolve);
             overlay_authored_axis_sp_pr(appearance, space, &resolve);
         }
+    }
+    if options.live_plots {
+        overlay_live_text(
+            view.appearance.get_or_insert_with(Default::default),
+            space,
+            &resolve,
+        );
+        // The ported view draws what it counts as drawn; the live painter adds bubbles.
+        view.supported |= live;
     }
     view.picture_fills_enabled = options.picture_fills;
     view.picture_fills = if options.picture_fills {
@@ -193,8 +203,41 @@ pub fn render_chart_space_svg(
                 chart_title_text(&summary, title, title_appearance.as_ref(), &resolve);
         }
     }
-    if live {
-        view.live = Some(super::live::plan(space, &view, &resolve));
+    if options.live_plots {
+        let legend = space.legend.as_ref();
+        view.legend_overlay = legend.is_some_and(|l| l.overlay == Some(true));
+        let sized = |t: Option<&nitro_xml_opc::chart::ChartTextBody>| {
+            t.and_then(|t| {
+                t.body
+                    .paragraphs
+                    .first()?
+                    .default_properties
+                    .as_ref()?
+                    .size_pt
+            })
+            .is_some()
+        };
+        view.live_host = LiveHost {
+            on: true,
+            legend_deleted: legend
+                .map(|l| {
+                    l.entries
+                        .iter()
+                        .filter(|e| e.deleted == Some(true))
+                        .filter_map(|e| usize::try_from(e.index?).ok())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            legend_layout: legend.and_then(|l| Some(l.layout.as_ref()?.manual.clone())),
+            legend_sized: sized(space.tx_pr.as_ref())
+                || sized(legend.and_then(|l| l.tx_pr.as_ref())),
+            spare: None,
+        };
+        if live {
+            view.live = Some(super::live::plan(space, &view, &resolve));
+        } else if super::live::can_draw(space) {
+            view.live_host.spare = Some(super::live::plan(space, &view, &resolve));
+        }
     }
     render_chart_svg(&view, options.width, options.height, &mut options.measure)
 }

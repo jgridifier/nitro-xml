@@ -110,7 +110,8 @@ try {
 	await activeIs(page, 'Rectangle: Rounded Corners', 'ArrowUp');
 	await page.keyboard.press('Escape');
 	await expanded(page, SHAPES, false, 'Escape');
-	check(await page.evaluate((s) => document.activeElement === document.querySelector(s), SHAPES), 'Escape did not return focus to Shapes');
+	// Office gives the keyboard back to the slide, not to the ribbon button.
+	check(await page.evaluate(() => !!document.activeElement?.closest('nitro-pptx')), 'Escape did not give the keyboard back to the slide');
 
 	const before = await slideXml(page);
 	const shapesBefore = (before.match(/<p:sp>/g) || []).length;

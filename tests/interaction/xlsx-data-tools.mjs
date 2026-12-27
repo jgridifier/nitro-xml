@@ -210,6 +210,10 @@ const CHECKS = [
 			await step('G6 is 012', waitCell(page, 'G6', '012'));
 			await page.keyboard.press('Control+z');
 			await step('one Undo clears the split', waitCell(page, 'G6', ''));
+			// Undo selects the cells it changed, as Excel does; Text to Columns takes one column.
+			await select(page, g, 'D1');
+			await page.keyboard.press('Shift+ArrowDown');
+			await step('D1:D2 is selected again', waitSelection(page, 'D1:D2'));
 			await press(page, 'data.text-to-columns');
 			await opened(page, 'text-to-columns');
 			await page.getByTestId('tc-destination').fill('F1');

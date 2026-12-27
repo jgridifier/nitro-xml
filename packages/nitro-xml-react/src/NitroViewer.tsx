@@ -92,6 +92,8 @@ export type NitroViewerProps = {
   headings?: "show" | "hide";
   /** `"browser"` keeps the browser's own right-click menu: none of Nitro's right-click or Shift+F10 menus open. Default `"app"`. Toggles live. */
   contextMenu?: "app" | "browser";
+  /** `mode="full"` only: `"plain"` keeps the element's small built-in toolbar in place of the Office ribbon, for a host that draws its own. Default `"office"`. Toggles live. */
+  toolbar?: "office" | "plain";
   /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
   spellchecker?: NitroSpellchecker;
   /** Fired after open + first paint attempt with the host element. */
@@ -338,6 +340,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       gridlines,
       headings,
       contextMenu,
+      toolbar,
       onReady,
       onProgress,
       onLoad,
@@ -396,6 +399,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     headingsRef.current = headings;
     const contextMenuRef = useRef(contextMenu);
     contextMenuRef.current = contextMenu;
+    const toolbarRef = useRef(toolbar);
+    toolbarRef.current = toolbar;
     onSpellAddRef.current = onSpellAdd;
     spellcheckRef.current = spellcheck;
     spellcheckerRef.current = spellchecker;
@@ -609,6 +614,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     useEffect(() => {
       const el = elRef.current;
       if (!el) return;
+      if (toolbar === "plain") el.setAttribute("toolbar", "plain");
+      else el.removeAttribute("toolbar");
+    }, [toolbar]);
+    useEffect(() => {
+      const el = elRef.current;
+      if (!el) return;
       if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
       else el.removeAttribute("headings");
     }, [headings]);
@@ -693,6 +704,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         if (gridlinesRef.current === "show" || gridlinesRef.current === "hide") el.setAttribute("gridlines", gridlinesRef.current);
         if (headingsRef.current === "show" || headingsRef.current === "hide") el.setAttribute("headings", headingsRef.current);
         if (contextMenuRef.current === "browser") el.setAttribute("contextmenu", "browser");
+        if (toolbarRef.current === "plain") el.setAttribute("toolbar", "plain");
         if (spellcheckerRef.current) (el as NitroEl).spellchecker = spellcheckerRef.current;
         // Keep the element's own :host display (flex column for the editors);
         // forcing block collapses the .v viewport to height 0 (#598).

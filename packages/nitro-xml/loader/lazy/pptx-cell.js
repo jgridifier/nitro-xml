@@ -32,6 +32,20 @@ export const idOfCell = (td) => {
   return table && cellId(table.dataset.elementId, td.dataset.rowIndex, td.dataset.cellIndex);
 };
 
+/** The id of the cell below (`down`) or above the cell `id` in its column, a merged cell that reaches there included; null at the table's edge. */
+export const cellAcross = (dom, id, down) => {
+  const c = splitCell(id);
+  const here = c && cellEl(dom, id);
+  if (!here) return null;
+  const row = down ? c.row + here.rowSpan : c.row - 1;
+  const table = here.closest('[data-pptx-kind="table"]');
+  const hit = [...table.querySelectorAll("td[data-row-index]")].find((td) => {
+    const [r, k] = [+td.dataset.rowIndex, +td.dataset.cellIndex];
+    return r <= row && row < r + td.rowSpan && k <= c.col && c.col < k + td.colSpan;
+  });
+  return hit ? idOfCell(hit) : null;
+};
+
 const isPara = (n) => n.classList && n.classList.contains("pptxv-table-para");
 const isBreak = (n) => n.classList && n.classList.contains("pptxv-table-para-break");
 

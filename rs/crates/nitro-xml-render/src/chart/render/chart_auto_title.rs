@@ -89,6 +89,7 @@ mod tests {
             legend_overlay: false,
             category_label_offset: 100.0,
             live: None,
+            live_host: Default::default(),
         }
     }
 

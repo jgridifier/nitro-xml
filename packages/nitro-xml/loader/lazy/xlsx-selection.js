@@ -34,9 +34,9 @@ const STYLE = `
 .xg-root .xg-shade,.nx-sel-shade{background:var(--xve-selection,color-mix(in srgb,var(--nx-accent,#217346) 14%,transparent))}
 .nx-sel-shade{position:absolute;pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
-.nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
-@keyframes nx-ants{50%{border-color:#fff}}
-@media (prefers-reduced-motion:reduce){.nx-sel-cut{animation:none}}
+.nx-sel-cut,.nx-sel-copy{position:absolute;box-sizing:border-box;pointer-events:none;--a:var(--xve-selection-border,#217346);--h:linear-gradient(90deg,var(--a) 60%,#fff 60%);--v:linear-gradient(0deg,var(--a) 60%,#fff 60%);background:var(--h) 0 0/10px 2px repeat-x,var(--h) 0 100%/10px 2px repeat-x,var(--v) 0 0/2px 10px repeat-y,var(--v) 100% 0/2px 10px repeat-y;animation:nx-ants .6s linear infinite}
+@keyframes nx-ants{to{background-position:10px 0,-10px 100%,0 -10px,100% 10px}}
+@media (prefers-reduced-motion:reduce){.nx-sel-cut,.nx-sel-copy{animation:none}}
 .nx-sel-active{position:absolute;box-sizing:border-box;border:1px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-handle{position:absolute;box-sizing:border-box;width:7px;height:7px;background:var(--xve-selection-border,#217346);border:1px solid #fff;pointer-events:none}
 .nx-sel-tip{position:absolute;z-index:12;pointer-events:none;background:rgba(32,32,32,.88);color:#fff;font:600 11px/1.2 system-ui,sans-serif;padding:3px 7px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.22)}
@@ -175,6 +175,8 @@ export function attach(el) {
   // editor, so neither may make the next press look like a press inside an open editor.
   const gridEditorMounted = () => !!sr.querySelector(".xg-edit");
   const editorOpen = () => state.commitsInFlight === 0 && (state.opensInFlight > 0 || gridEditorMounted());
+  /** A character that starts an edit is on its way: the keys pressed after it are the editor's, though it isn't drawn yet. */
+  const opening = () => state.commitsInFlight === 0 && state.opensInFlight > 0;
   const v = sr && sr.querySelector(".v");
   if (!sr || !v) return;
 
@@ -238,6 +240,9 @@ export function attach(el) {
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
     opensInFlight: 0, // text / F2 editor keys sent whose reply has not landed: they may be opening the editor right now
     commitsInFlight: 0, // Enter/Tab editor keys sent whose reply has not landed: the editor is closing, not open
+    leaving: null, // while the edit an Enter or Tab ends is still on the screen: resolves to whether it is gone (see afterEdit)
+    held: 0, // keys waiting for that
+    goal: null, // the scroll offset asked for and not drawn yet (see readAhead)
     live: false, // overlay outline replaces the native one until the worker frame catches up
     awaitFrame: false,
   };
@@ -255,9 +260,8 @@ export function attach(el) {
     };
     if (typeof d.editorKey === "function") {
       const origKey = d.editorKey.bind(d);
-      d.editorKey = async (ev, mac) => {
+      const sendKey = async (ev, mac, commit) => {
         const gen = state.localGen;
-        const commit = (ev.key === "Enter" || ev.key === "Tab") && (isEditing() || state.opensInFlight > 0);
         const opens = ev.key === "F2" || (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey);
         if (commit) state.commitsInFlight++;
         if (opens) state.opensInFlight++;
@@ -283,7 +287,32 @@ export function attach(el) {
         }
         return res;
       };
+      d.editorKey = (ev, mac) => {
+        const commit = (ev.key === "Enter" || ev.key === "Tab") && (isEditing() || state.opensInFlight > 0);
+        const run = sendKey(ev, mac, commit);
+        if (commit) leave(run.then(editorGone, editorGone));
+        return run;
+      };
     }
+  }
+
+  function leave(p) {
+    state.leaving = p;
+    void p.then(() => { if (state.leaving === p) state.leaving = null; });
+  }
+  /** Resolves true once the ended edit is off the screen, false when it stays (a refused entry). */
+  async function editorGone() {
+    for (let i = 0; i < 60 && isEditing(); i++) await new Promise((ok) => requestAnimationFrame(ok));
+    return !isEditing();
+  }
+  /** Runs a key's move once the edit that Enter or Tab just ended is gone, in the order the keys came; not at all if it stays open. */
+  function afterEdit(move) {
+    state.held++;
+    leave(state.leaving.then((gone) => {
+      state.held--;
+      if (gone) move();
+      return gone;
+    }));
   }
 
   // Also wrap el._tick so suppressed events don't schedule a take-frame grid repaint
@@ -496,6 +525,12 @@ export function attach(el) {
     return { r0: row, c0: col, r1: row, c1: col };
   }
 
+  /** The cell a press means: any part of a merged cell is its upper-left cell, the one that holds the value. */
+  function cornerOf({ row, col }) {
+    const m = mergeAt(row, col);
+    return { row: m.r0, col: m.c0 };
+  }
+
   function selectionText() {
     return state.ranges.map(rangeRef).join(",");
   }
@@ -684,14 +719,14 @@ export function attach(el) {
         }
       }
 
-      // The cells a Cut marked: a dashed outline until they are pasted, or the cut is cancelled (Escape, an edit).
-      const cut = el._nxCut;
-      if (cut && cut.sheet === state.sheet) {
+      // The cells a Cut or Copy marked: moving dashes until they are pasted (Cut), or an edit or Escape ends them.
+      for (const [cut, cls] of [[el._nxCut, "nx-sel-cut"], [el._nxCopied, "nx-sel-copy"]]) {
+        if (!cut || cut.sheet !== state.sheet) continue;
         const b = boxInQuad(cut.rg, q);
         if (!(b.x1 <= -4 || b.x0 >= q.w + 4 || b.y1 <= -4 || b.y0 >= q.h + 4)) {
           hasContent = true;
           const cl = Math.max(-4, b.x0 - 1), ct = Math.max(-4, b.y0 - 1);
-          addBox(qEl, "nx-sel-cut", cl, ct, Math.min(q.w + 4, b.x1) - cl, Math.min(q.h + 4, b.y1) - ct);
+          addBox(qEl, cls, cl, ct, Math.min(q.w + 4, b.x1) - cl, Math.min(q.h + 4, b.y1) - ct);
         }
       }
 
@@ -989,15 +1024,16 @@ export function attach(el) {
       });
       state.ranges[state.ranges.length - 1] = rg;
     } else {
-      const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
-      state.active = { row: h.row, col: h.col };
-      state.anchor = { row: h.row, col: h.col };
+      const at = cornerOf(h);
+      const rg = expandForMerges({ r0: at.row, c0: at.col, r1: at.row, c1: at.col, kind: "cell" });
+      state.active = { ...at };
+      state.anchor = { ...at };
       if (ctrl) {
         state.ranges.push(rg);
-        state.anchors.push({ row: h.row, col: h.col });
+        state.anchors.push({ ...at });
       } else {
         state.ranges = [rg];
-        state.anchors = [{ row: h.row, col: h.col }];
+        state.anchors = [{ ...at }];
       }
     }
     state.dragging = { area: "cell", pointerId: e.pointerId, ctrl, x: e.clientX, y: e.clientY };
@@ -1037,31 +1073,38 @@ export function attach(el) {
   sr.addEventListener("pointercancel", clearSuppress, false);
 
   // ---- Keyboard navigation, Delete, and Ctrl+A sync ----
-  /** Rows in one PageDown: what fits under the frozen band (Excel pages by the scrolling pane). */
-  function pageRows() {
-    readGridMetrics();
-    const rowH = rowRect(state.active.row).height || 20;
-    return Math.max(1, Math.floor(Math.max(0, state.viewH - state.headerH - state.frozenH) / rowH));
-  }
-
-  /** Columns in one Alt+PageDown: what fits beside the frozen band. */
-  function pageCols() {
-    readGridMetrics();
-    const room = state.viewW - state.headerW - state.frozenW;
-    let col = state.active.col;
-    for (let used = 0; col < MAX_COL; col++) {
-      used += colRect(col).width || 64;
-      if (used > room) break;
+  /**
+   * One page along an axis, as Excel turns it: the view goes on by the lines that show in full, so the line under the last
+   * one comes to the edge, and the cursor goes the same number of lines and keeps its place on the screen.
+   * `rows`: true for PageDown / PageUp, false for Alt+PageDown / Alt+PageUp. Resolves to `{ step, scroll }`.
+   */
+  function pageStep(rows, dir) {
+    const rect = (i) => {
+      const q = rows ? rowRect(i) : colRect(i);
+      return rows ? { at: q.top, size: q.height } : { at: q.left, size: q.width };
+    };
+    const max = rows ? MAX_ROW : MAX_COL;
+    const frozen = rows ? state.frozenH : state.frozenW;
+    const first = rows ? state.frozenRows : state.frozenCols;
+    const room = Math.max(0, rows ? state.viewH - state.headerH - frozen : state.viewW - state.headerW - frozen);
+    const at = (rows ? state.scrollY : state.scrollX) + frozen;
+    let top = rows ? rowAtPlaneY(at + 0.5) : colAtPlaneX(at + 0.5);
+    if (rect(top).at < at - 0.5 && top < max) top++; // a line cut by the edge belongs to the page before
+    let fit = 0;
+    for (let used = 0; ; fit++) {
+      used += rect(top + fit).size;
+      if (used > room + 0.5 || top + fit >= max) break;
     }
-    return Math.max(1, col - state.active.col);
+    const step = dir * Math.max(1, fit);
+    const to = Math.max(first, Math.min(max, top + step));
+    return { step, scroll: Math.max(0, rect(to).at - frozen) };
   }
 
   function moveArrow(key, shift, sideways) {
-    readGridMetrics();
-    if (sideways) key = key === "PageDown" ? "PageRight" : "PageLeft";
-    const across = sideways ? pageCols() : 1;
-    const page = key === "PageDown" || key === "PageUp" ? pageRows() : 1;
-    const step = key === "PageRight" ? [0, across] : key === "PageLeft" ? [0, -across] : key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
+    readAhead();
+    const page = key === "PageDown" || key === "PageUp" ? pageStep(!sideways, key === "PageDown" ? 1 : -1) : null;
+    const step = page ? (sideways ? [0, page.step] : [page.step, 0]) : key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : [1, 0];
+    if (page) scrollTo(sideways ? page.scroll : state.scrollX, sideways ? state.scrollY : page.scroll);
     const cur = state.ranges[state.ranges.length - 1] || { r0: 0, c0: 0, r1: 0, c1: 0, kind: "cell" };
     if (shift) {
       const endR = cur.r0 === state.anchor.row ? cur.r1 : cur.r0;
@@ -1092,8 +1135,21 @@ export function attach(el) {
     void syncSelectionToWorker();
   }
 
-  function revealCell(row, col) {
+  /**
+   * The grid's metrics with the scroll offset the last key asked for, while its frame is still on the way: a held arrow
+   * repeats faster than frames land, and adding each reveal to the offset drawn last ran past the cell. A frame that shows
+   * the offset, a wheel, or a quarter of a second (the sheet's end stopped it short) hands back to what is drawn.
+   */
+  function readAhead() {
     readGridMetrics();
+    const g = state.goal;
+    if (!g) return;
+    if ((Math.abs(g.x - state.scrollX) <= 1 && Math.abs(g.y - state.scrollY) <= 1) || g.sheet !== state.sheet || g.zoom !== state.zoom || performance.now() - g.at > 250) state.goal = null;
+    else [state.scrollX, state.scrollY] = [g.x, g.y];
+  }
+
+  function revealCell(row, col) {
+    readAhead();
     const cr = colRect(col), rr = rowRect(row);
     const viewColsW = Math.max(0, state.viewW - state.headerW - state.frozenW);
     const viewRowsH = Math.max(0, state.viewH - state.headerH - state.frozenH);
@@ -1101,16 +1157,32 @@ export function attach(el) {
     if (col >= state.frozenCols) {
       const x = cr.left - state.frozenW;
       if (x < state.scrollX) dx = x - state.scrollX;
-      else if (x + cr.width > state.scrollX + viewColsW) dx = Math.min(x, x + cr.width - viewColsW) - state.scrollX;
+      else if (x + cr.width > state.scrollX + viewColsW) dx = Math.min(x, lineUp(x + cr.width - viewColsW, false)) - state.scrollX;
     }
     if (row >= state.frozenRows) {
       const y = rr.top - state.frozenH;
       if (y < state.scrollY) dy = y - state.scrollY;
-      else if (y + rr.height > state.scrollY + viewRowsH) dy = Math.min(y, y + rr.height - viewRowsH) - state.scrollY;
+      else if (y + rr.height > state.scrollY + viewRowsH) dy = Math.min(y, lineUp(y + rr.height - viewRowsH, true)) - state.scrollY;
     }
+    scrollTo(state.scrollX + dx, state.scrollY + dy);
+  }
+
+  /** The next scroll offset at or past `offset` that starts a whole row (or column): a key never leaves a cut line at the frozen edge. */
+  function lineUp(offset, rows) {
+    const at = offset + (rows ? state.frozenH : state.frozenW);
+    let i = rows ? rowAtPlaneY(at) : colAtPlaneX(at);
+    const start = (k) => (rows ? rowRect(k).top : colRect(k).left);
+    if (start(i) < at - 0.5) i++;
+    return start(i) - (rows ? state.frozenH : state.frozenW);
+  }
+
+  /** Scroll the view to these sheet offsets; what is drawn follows with the engine's next frame. */
+  function scrollTo(x, y) {
+    const dx = Math.max(0, x) - state.scrollX, dy = Math.max(0, y) - state.scrollY;
     if (dx || dy) {
-      state.scrollX = Math.max(0, state.scrollX + dx);
-      state.scrollY = Math.max(0, state.scrollY + dy);
+      state.scrollX += dx;
+      state.scrollY += dy;
+      state.goal = { x: state.scrollX, y: state.scrollY, sheet: state.sheet, zoom: state.zoom, at: performance.now() };
       const doc = el.document;
       if (doc) {
         doc.pushEvent({ kind: EK.Wheel, time_ms: performance.now(), x: state.headerW + 10, y: state.headerH + 10, dx, dy });
@@ -1165,14 +1237,24 @@ export function attach(el) {
 
   sr.addEventListener("keydown", (e) => {
     if (!el.document) return;
-    if (isEditing()) return;
+    // Page Up / Page Down right after the Enter that ends an edit turn the page: the editor still on the screen doesn't
+    // take them, and the arrows pressed after them wait for their turn.
+    if (state.leaving && !e.ctrlKey && !e.metaKey && (/^Page(Up|Down)$/.test(e.key) || (state.held && !e.altKey && /^Arrow/.test(e.key)))) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressViewer = true;
+      queueMicrotask(clearSuppress);
+      return afterEdit(() => moveArrow(e.key, e.shiftKey, e.altKey));
+    }
+    if (isEditing() || ((e.ctrlKey || e.metaKey) && opening())) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement), and so does a slicer's list.
     if (e.composedPath().some((n) => n === el._ch || (n.classList && (n.classList.contains("nx") || n.classList.contains("xg-sl-list"))) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
-    // Ctrl+arrows, Ctrl+Home/End: the viewer moves the selection itself (after this handler), so read it back.
+    // Ctrl+arrows, Ctrl+Home/End, and Ctrl+Z/Y (which go to what they change): the viewer moves the selection itself
+    // (after this handler), so read it back.
     // A jump may scroll the view (to the first unfrozen cell, or the last used one): repaint once the engine's frame lands.
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End")) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End" || /^[zy]$/i.test(e.key))) {
       setTimeout(() => void adoptEngineSelection(true).then(() => { state.awaitFrame = true; origElTick(); }).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error)), 0);
     }
     // A selected chart or slicer (#1262) takes the arrow keys: each press nudges it one pixel (one undo step) and the cell cursor stays.
@@ -1237,6 +1319,7 @@ export function attach(el) {
       }).catch((error) => console.error("[nitro-xlsx] Failed to read the select-all response:", error));
     }
   }, true);
+  sr.addEventListener("wheel", () => { state.goal = null; }, { capture: true, passive: true });
   sr.addEventListener("keydown", clearSuppress, false);
   sr.addEventListener("cut", (e) => {
     if (state.ranges.length > 1 && !isEditing()) {
@@ -1327,8 +1410,8 @@ export function attach(el) {
       el.document._nxPainted = 0;
       origElTick();
     }
-    // Select Row / Select Column move the engine's selection past this overlay.
-    if (op === "cmd" && /^edit\.select-(row|column)$/.test(arg)) await adoptEngineSelection(true);
+    // Select Row / Select Column, Undo and Redo move the engine's selection past this overlay.
+    if (op === "cmd" && /^edit\.(select-(row|column)$|undo|redo)/.test(arg)) await adoptEngineSelection(true);
     if (op === "sheet" || op === "zoom-in" || op === "zoom-out" || op === "zoom-set") {
       state.colMap.clear();
       state.rowMap.clear();
@@ -1535,11 +1618,12 @@ export function attach(el) {
       const h = hitTestClient(clientX, clientY);
       if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k: "loader.selectCellAt.hit", t: Math.round(performance.now()), area: h && h.area, row: h && h.row, col: h && h.col, editing: gridEditorMounted() });
       if (!h || h.area !== "cell") return false;
-      const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
-      state.active = { row: h.row, col: h.col };
-      state.anchor = { row: h.row, col: h.col };
+      const at = cornerOf(h);
+      const rg = expandForMerges({ r0: at.row, c0: at.col, r1: at.row, c1: at.col, kind: "cell" });
+      state.active = { ...at };
+      state.anchor = { ...at };
       state.ranges = [rg];
-      state.anchors = [{ row: h.row, col: h.col }];
+      state.anchors = [{ ...at }];
       schedulePaint();
       await syncSelectionToWorker();
       return true;
@@ -1556,6 +1640,7 @@ export function attach(el) {
       state.syncPending = link.then(() => {}, () => {});
       return link;
     },
+    opening,
     /** The cell under a client point as `{ row, col }` (clamped into the grid), or null off the cells. */
     cellAt: (clientX, clientY) => {
       if (!readGridMetrics()) return null;
@@ -1598,7 +1683,7 @@ export function attach(el) {
       }
       return null;
     },
-    /** Repaints the overlay (the cut outline, `el._nxCut`, changed). */
+    /** Repaints the overlay (the marks of a cut or copy, `el._nxCut` / `el._nxCopied`, changed). */
     repaint: () => schedulePaint(true),
     onDocAttach: () => {
       if (el.document && el.document !== state.lastDoc) {

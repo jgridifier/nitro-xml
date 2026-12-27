@@ -174,34 +174,34 @@
 		{
 			"case": "pptx-real-pptx-python-pptx-shp-common-props",
 			"issue": 1102,
-			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it. The reference renderer adds the insets outside the shape width, so its lines wrap later and spill past the shape.",
-			"matches": "ECMA-376 Part 1 §21.1.2.1.1 bodyPr (lIns/tIns/rIns/bIns are insets of the text rectangle inside the shape); PowerPoint wraps at shape width minus insets",
-			"measured": "0.1011/31.3 0.0827/19.1 (mismatch %/worst tile %, DPR1 then DPR2, PR #1379 CI)",
+			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it, where the reference renderer adds them outside the shape width. The small chart's value axis takes the 18 pt that its c:txPr sets, where the reference draws it small.",
+			"matches": "ECMA-376 Part 1 §21.1.2.1.1 bodyPr (insets of the text rectangle inside the shape) and §21.2.2 c:txPr on c:chartSpace (text of the whole chart)",
+			"measured": "0.7218/61.7 0.6837/61.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
 			"ceilings": {
 				"1": {
-					"mismatch": 0.005,
-					"tile": 0.413
+					"mismatch": 0.0084,
+					"tile": 0.691
 				},
 				"2": {
-					"mismatch": 0.005,
-					"tile": 0.2911
+					"mismatch": 0.008,
+					"tile": 0.683
 				}
 			}
 		},
 		{
 			"case": "pptx-real-pptx-python-pptx-shp-shapes",
 			"issue": 1102,
-			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it. The reference renderer adds the insets outside the shape width, so its lines wrap later and spill past the shape.",
-			"matches": "ECMA-376 Part 1 §21.1.2.1.1 bodyPr (lIns/tIns/rIns/bIns are insets of the text rectangle inside the shape); PowerPoint wraps at shape width minus insets",
-			"measured": "0.537/34.0 0.641/41.4 (mismatch %/worst tile %, DPR1 then DPR2, PR #1379 CI)",
+			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it, where the reference renderer adds them outside the shape width. The pie chart's title and legend take Office's sizes and the legend keeps its own room, where the reference draws a 12 px title and 80 px legend cells.",
+			"matches": "ECMA-376 Part 1 §21.1.2.1.1 bodyPr (insets of the text rectangle inside the shape) and §21.2.2 c:title, c:legend, c:txPr on c:chartSpace",
+			"measured": "2.5822/99.8 2.8101/99.9 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
 			"ceilings": {
 				"1": {
-					"mismatch": 0.0078,
-					"tile": 0.4401
+					"mismatch": 0.0289,
+					"tile": 1
 				},
 				"2": {
-					"mismatch": 0.0091,
-					"tile": 0.514
+					"mismatch": 0.0314,
+					"tile": 1
 				}
 			}
 		},
@@ -508,6 +508,210 @@
 				"2": {
 					"mismatch": 0.034,
 					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-cht-axis-props",
+			"issue": 1466,
+			"reason": "The axis labels and the legend take the 18 pt that the chart's own c:txPr sets, and the legend beside the plot keeps the room its text needs. The reference renderer gives every legend entry an 80 px cell and lets the text run off the chart.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:txPr on c:chartSpace (text of the whole chart), c:legend with no c:overlay (the plot area makes room); PowerPoint draws the default chart this way",
+			"measured": "4.9421/99.8 5.1674/100.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0549,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.0573,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-cht-category-access",
+			"issue": 1466,
+			"reason": "The axis labels and the legend take the 18 pt that the chart's own c:txPr sets, and the legend beside the plot keeps the room its text needs. The reference renderer gives every legend entry an 80 px cell and lets the text run off the chart.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:txPr on c:chartSpace (text of the whole chart), c:legend with no c:overlay (the plot area makes room); PowerPoint draws the default chart this way",
+			"measured": "8.1811/99.9 8.2775/100.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0905,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.0916,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-cht-chart-props",
+			"issue": 1466,
+			"reason": "The category names round the radar chart take the 18 pt that the chart's own c:txPr sets, and the plot makes room for them. The reference renderer draws them small.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:txPr on c:chartSpace (text of the whole chart); PowerPoint sizes a radar chart's category names with it",
+			"measured": "5.4959/93.9 6.3610/95.5 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.061,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.0705,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-cht-datalabels",
+			"issue": 1466,
+			"reason": "The axis labels and the legend take the 18 pt that the chart's own c:txPr sets, and the legend beside the plot keeps the room its text needs. The reference renderer gives every legend entry an 80 px cell and lets the text run off the chart.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:txPr on c:chartSpace (text of the whole chart), c:legend with no c:overlay (the plot area makes room); PowerPoint draws the default chart this way",
+			"measured": "8.9606/100.0 9.2859/100.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0991,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.1,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-cht-series",
+			"issue": 1466,
+			"reason": "The axis labels and the legend take the 18 pt that the chart's own c:txPr sets, and the legend beside the plot keeps the room its text needs. The reference renderer gives every legend entry an 80 px cell and lets the text run off the chart.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:txPr on c:chartSpace (text of the whole chart), c:legend with no c:overlay (the plot area makes room); PowerPoint draws the default chart this way",
+			"measured": "8.9606/100.0 9.2859/100.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0991,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.1,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-real-pptx-python-pptx-shp-access-chart",
+			"issue": 1466,
+			"reason": "The axis labels and the legend take the 18 pt that the chart's own c:txPr sets, and the legend beside the plot keeps the room its text needs. The reference renderer gives every legend entry an 80 px cell and lets the text run off the chart.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:txPr on c:chartSpace (text of the whole chart), c:legend with no c:overlay (the plot area makes room); PowerPoint draws the default chart this way",
+			"measured": "8.9606/100.0 9.2859/100.0 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0991,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.1,
+					"tile": 1
+				}
+			}
+		},
+		{
+			"case": "pptx-upstream-098b900e8f10",
+			"issue": 1466,
+			"reason": "The title takes Office's size for a chart title, 1.2 times the chart's text or 18 pt when nothing sets one, with the plot area starting below it. The reference renderer draws every title at 12 px.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:title with no a:defRPr sz: PowerPoint sets it at 120% of the chart's text size, 18 pt by default",
+			"measured": "0.5017/26.3 0.5045/26.4 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.006,
+					"tile": 0.295
+				},
+				"2": {
+					"mismatch": 0.006,
+					"tile": 0.296
+				}
+			}
+		},
+		{
+			"case": "pptx-upstream-80e6e30ea597",
+			"issue": 1466,
+			"reason": "The title takes Office's size for a chart title, 1.2 times the chart's text or 18 pt when nothing sets one, with the plot area starting below it. The reference renderer draws every title at 12 px.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:title with no a:defRPr sz: PowerPoint sets it at 120% of the chart's text size, 18 pt by default",
+			"measured": "0.9035/28.1 0.9236/29.7 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0104,
+					"tile": 0.315
+				},
+				"2": {
+					"mismatch": 0.0107,
+					"tile": 0.333
+				}
+			}
+		},
+		{
+			"case": "pptx-upstream-a0806b09c73d",
+			"issue": 1466,
+			"reason": "The title takes Office's size for a chart title, 1.2 times the chart's text or 18 pt when nothing sets one, with the plot area starting below it. The reference renderer draws every title at 12 px.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:title with no a:defRPr sz: PowerPoint sets it at 120% of the chart's text size, 18 pt by default",
+			"measured": "0.4147/25.0 0.4589/26.6 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0051,
+					"tile": 0.28
+				},
+				"2": {
+					"mismatch": 0.0055,
+					"tile": 0.298
+				}
+			}
+		},
+		{
+			"case": "pptx-upstream-c8a1d6b58292",
+			"issue": 1466,
+			"reason": "The title takes Office's size for a chart title, 1.2 times the chart's text or 18 pt when nothing sets one, with the plot area starting below it. The reference renderer draws every title at 12 px.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:title with no a:defRPr sz: PowerPoint sets it at 120% of the chart's text size, 18 pt by default",
+			"measured": "0.7199/18.1 0.8113/16.5 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0084,
+					"tile": 0.203
+				},
+				"2": {
+					"mismatch": 0.0094,
+					"tile": 0.185
+				}
+			}
+		},
+		{
+			"case": "pptx-upstream-e21bb6ce7505",
+			"issue": 1466,
+			"reason": "The title takes Office's size for a chart title, 1.2 times the chart's text or 18 pt when nothing sets one, with the plot area starting below it. The reference renderer draws every title at 12 px.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:title with no a:defRPr sz: PowerPoint sets it at 120% of the chart's text size, 18 pt by default",
+			"measured": "0.2135/22.7 0.2298/24.5 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.005,
+					"tile": 0.254
+				},
+				"2": {
+					"mismatch": 0.005,
+					"tile": 0.274
+				}
+			}
+		},
+		{
+			"case": "pptx-upstream-f8f44b2075eb",
+			"issue": 1466,
+			"reason": "A chart with one named series and no c:autoTitleDeleted gets that series' name as its title, at Office's size, with the plot below it. The reference renderer leaves the title out.",
+			"matches": "ECMA-376 Part 1 §21.2.2 c:title and c:autoTitleDeleted: PowerPoint titles a single-series chart with the series name",
+			"measured": "0.9007/46.5 1.2619/49.8 (mismatch %/worst tile %, DPR1 then DPR2, PR #1481 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.0104,
+					"tile": 0.521
+				},
+				"2": {
+					"mismatch": 0.0144,
+					"tile": 0.558
 				}
 			}
 		}

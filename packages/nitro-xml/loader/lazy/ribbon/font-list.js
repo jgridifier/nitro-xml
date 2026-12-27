@@ -188,7 +188,7 @@ export function attachFontList(o) {
     pop.style.left = Math.max(0, Math.min(r.left - b.left, b.width - pop.offsetWidth)) + "px";
     pop.style.top = r.bottom - b.top + "px";
   }
-  function close(focus) {
+  function close() {
     if (!opener) return;
     const b = opener;
     opener = null;
@@ -197,19 +197,18 @@ export function attachFontList(o) {
     sections = null;
     pop.hidden = true;
     b.setAttribute("aria-expanded", "false");
-    focus && input().focus();
   }
   /** Open the list under the box; `focus` moves into it (the arrow, ArrowDown), else focus stays in the box (typing). */
   function open(btn, focus, query) {
     // Keys typed while the read is in flight join it.
     if (opener === btn) return opening;
-    close(false);
+    close();
     opener = btn;
     opening = (async () => {
       try {
         await load();
       } catch (e) {
-        if (opener === btn) close(false);
+        if (opener === btn) close();
         return o.fail(e);
       }
       if (opener !== btn) return;
@@ -257,10 +256,10 @@ export function attachFontList(o) {
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        close(false);
+        close();
         o.boxes().revert(box);
         o.refocus();
-      } else if (e.key === "Tab" || e.key === "Enter") close(false);
+      } else if (e.key === "Tab" || e.key === "Enter") close();
     },
     true,
   );
@@ -272,7 +271,7 @@ export function attachFontList(o) {
     e.stopPropagation();
     const face = t.dataset.face;
     const ref = t.dataset.ref;
-    close(false);
+    close();
     o.boxes().apply(input(), face, ref);
   });
   pop.addEventListener("keydown", (e) => {
@@ -281,9 +280,10 @@ export function attachFontList(o) {
     if (!t) return;
     if (e.key === "Escape") {
       e.preventDefault();
-      return close(true);
+      close();
+      return o.refocus();
     }
-    if (e.key === "Tab") return close(false);
+    if (e.key === "Tab") return close();
     // Typing while in the list goes to the box: it filters the list.
     if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) || e.key === "Backspace") return void input().focus();
     const list = entries();
@@ -297,16 +297,16 @@ export function attachFontList(o) {
     e.preventDefault();
     to.focus();
   });
-  const onPointer = (e) => opener && !e.composedPath().some((n) => n === pop || n === opener || n === input()) && close(false);
+  const onPointer = (e) => opener && !e.composedPath().some((n) => n === pop || n === opener || n === input()) && close();
   document.addEventListener("pointerdown", onPointer);
 
   return {
     /** A press on the list button beside the Font box: open the list and go into it, or close it (a second press). */
     press(btn) {
-      if (opener === btn) return close(false);
+      if (opener === btn) return close();
       void open(btn, true, "");
     },
-    close: () => close(false),
+    close: () => close(),
     /** The engine took a face from the box or its list: it leads Recently Used Fonts. */
     note(box, value) {
       if (box !== "font") return;

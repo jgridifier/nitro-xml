@@ -14,6 +14,7 @@
 import { createBuilds } from "./pptx-show-builds.js";
 import { plan, play } from "./pptx-show-transition.js";
 import { emit as emitLink } from "./hyperlink.js";
+import { appendWhole, frameOf } from "./frame-scope.js";
 
 const STYLE =
   ":host([data-slideshow]){background:#000!important}" +
@@ -130,7 +131,7 @@ export function attach(el) {
     }
     if (shows.has(el) || e.key !== "F5" || e.ctrlKey || e.metaKey) return;
     const path = e.composedPath();
-    const frame = el.closest(".ox");
+    const frame = frameOf(el);
     if (!path.includes(el) && !(frame && path.includes(frame))) return;
     e.preventDefault();
     e.stopPropagation();
@@ -195,7 +196,7 @@ export async function start(el, opts = {}) {
   live.setAttribute("aria-live", "polite");
   live.setAttribute("aria-atomic", "true");
   ov.appendChild(live);
-  sr.appendChild(ov);
+  appendWhole(sr, ov);
   Object.assign(show, { style, ov, live, prevFocus: sr.activeElement || document.activeElement });
 
   // Presenter View first: a popup opened after the audience window went fullscreen would end the fullscreen.

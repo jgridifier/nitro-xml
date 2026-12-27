@@ -14,6 +14,7 @@ mod commands;
 pub mod font_pick;
 mod format_state;
 mod formula_bar;
+pub mod formula_check;
 pub mod formula_refs;
 pub mod function_catalog;
 pub(crate) mod input_text;

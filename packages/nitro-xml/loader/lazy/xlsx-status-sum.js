@@ -36,14 +36,14 @@ function saveEnabled(enabled) {
   }
 }
 
-export function mountSelStats(el, span, getChrome) {
-  if (!span) return;
+export function mountSelStats(el, span, getChrome, signal) {
+  if (!span || signal?.aborted) return;
   let timer = 0;
   let lastKey = '';
   let watched = null;
   let edits = 0; // bumped by every edit event, so a changed cell under an unchanged selection is read again
   let reads = 0; // the newest read; an older one that finishes late is dropped
-  for (const ev of ['nitro-edit', 'nitro-change']) el.addEventListener(ev, () => { edits++; schedule(); });
+  for (const ev of ['nitro-edit', 'nitro-change']) el.addEventListener(ev, () => { edits++; schedule(); }, { signal });
   let stats = null; // the last selection's numbers, or null when the bar shows nothing
   const enabled = loadEnabled();
 
@@ -134,12 +134,18 @@ export function mountSelStats(el, span, getChrome) {
       if (watched) mo.disconnect();
       watched = c;
       mo.observe(c, { childList: true, subtree: true, characterData: true });
-      c.addEventListener('nx-name-box', schedule);
+      c.addEventListener('nx-name-box', schedule, { signal });
     }
     if (c) schedule();
   }
 
-  setInterval(connect, 400);
+  const poll = setInterval(connect, 400);
+  // The frame is gone and the element is not: nothing polls it for a status bar that is not there.
+  signal?.addEventListener('abort', () => {
+    clearInterval(poll);
+    clearTimeout(timer);
+    mo.disconnect();
+  });
   connect();
 }
 

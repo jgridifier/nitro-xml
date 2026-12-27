@@ -36,7 +36,7 @@ those and rebuilds them on the real `shellAction` commands.
 | --- | --- | --- |
 | Title bar: tile, open, file name and badge, search, mode toggle, theme | `lazy/ribbon/index.js` | open and mode are demo-host; search drives `find-open`, `find-query`, `find-next/prev`, `find-close` |
 | File menu | same | Open…, Open sample, Close (all demo-host) |
-| Home: Copy, Slides/Pages/Sheets (Previous, Next), Find | same | `copy`, `nav-prev/next`, `find-open/close` |
+| Home: Copy, Slides/Pages (Previous, Next; Excel has the sheet tabs instead), Find | same | `copy`, `nav-prev/next`, `find-open/close` |
 | View: Zoom out, in, 100%, Diagnostics | same | `zoom-out/in`, `zoom-set`, `diagnostics-toggle` |
 | Slide pane (pptx), sheet tabs (xlsx), status bar, zoom slider | same | `sheet`, `zoom-set` |
 | Embedded toolbar | `lazy/embedded/` (CSS and icons only) | unchanged manifest |

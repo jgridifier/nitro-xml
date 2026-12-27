@@ -8,8 +8,8 @@ use super::chart_plot_layout::{
 use super::chart_view::ChartViewModel;
 use super::summary::ChartSummaryType;
 use super::svg_appearance::{chart_area_rect, chart_gradient_paint, chart_text_attributes};
-use super::svg_cartesian::cartesian_svg;
-use super::svg_legend::chart_legend_svg;
+use super::svg_cartesian::{cartesian_svg, crowded};
+use super::svg_legend::{chart_legend_svg, live_legend_svg, needs_live_legend, LegendResult};
 use super::svg_radial::{pie_svg, radar_svg};
 use super::svg_text_metrics::{
     chart_font_metrics, chart_text_width, fit_chart_text, ChartSvgMeasureOptions, CHART_FONT_FAMILY,
@@ -25,7 +25,7 @@ const AUTO_TITLE_WEIGHT: &str = "600";
 
 fn p9_title_paint_attrs(model: &ChartViewModel) -> TextAttrs {
     let mut attrs = chart_text_attributes(model, "title", AUTO_TITLE_TEXT_PX);
-    if model.auto_title {
+    if model.auto_title && !model.live_host.on {
         attrs.size = Some(AUTO_TITLE_TEXT_PX);
         attrs.fill = Some(AUTO_TITLE_FILL.to_string());
         attrs.weight = Some(AUTO_TITLE_WEIGHT);
@@ -44,8 +44,10 @@ pub fn render_chart_svg(
         && matches!(
             model.type_,
             ChartSummaryType::Bar | ChartSummaryType::Column
-        );
-    let paint_model = if p9_bar3d {
+        )
+        // The upstream layout this mimics has no horizontal bars: they ran through the title and the legend.
+        && !(model.live_host.on && model.horizontal);
+    let paint_model = if p9_bar3d || model.live_host.on {
         let mut m = model.clone();
         if let Some(title) = resolve_p9_chart_title_text(model) {
             m.title = Some(title);
@@ -165,20 +167,56 @@ pub fn render_chart_svg(
         out.push("</svg>".to_string());
         return out.join("");
     }
+    let title_reserve = if p9_bar3d {
+        let title_px = p9_title_paint_attrs(&model)
+            .size
+            .unwrap_or(AUTO_TITLE_TEXT_PX);
+        chart_title_reserve_px(model.title.is_some() || model.title_placeholder, title_px)
+    } else {
+        0.0
+    };
+    // A 3-D column chart's legend that upstream's fixed cells can't hold.
+    let live_legend = (p9_bar3d && needs_live_legend(&model, w))
+        .then(|| {
+            let below_title = Rect {
+                x: 8.0,
+                y: 8.0 + title_reserve,
+                w: w - 16.0,
+                h: (h - title_reserve - 9.0).max(1.0),
+            };
+            let mut legend = live_legend_svg(&model, below_title, (w, h), measure)?;
+            if matches!(model.legend_position.as_str(), "t" | "b") && legend.reserve <= 30.0 {
+                // One row of ordinary text fits the band upstream keeps.
+                legend.reserve = 20.0;
+            }
+            Some(legend)
+        })
+        .flatten();
     let plot_layout = if p9_bar3d {
-        let title_attrs = p9_title_paint_attrs(&model);
-        let title_px = title_attrs.size.unwrap_or(AUTO_TITLE_TEXT_PX);
         let cat_attrs = chart_text_attributes(&model, "categoryAxis", 10.0);
         let cat_px = cat_attrs.size.unwrap_or(DEFAULT_CHART_TEXT_PX);
-        Some(compute_plot_layout(
+        let mut layout = compute_plot_layout(
             w,
             h,
-            chart_title_reserve_px(model.title.is_some() || model.title_placeholder, title_px),
-            model.show_legend,
+            title_reserve,
+            model.show_legend && live_legend.is_none(),
             &model.legend_position,
             model.category_label_offset,
             cat_px,
-        ))
+        );
+        if let Some(legend) = live_legend.as_ref().filter(|_| !model.legend_overlay) {
+            match model.legend_position.as_str() {
+                "t" => layout.plot_top += legend.reserve,
+                "l" => layout.plot_left += legend.reserve,
+                _ => {}
+            }
+            if matches!(model.legend_position.as_str(), "t" | "b") {
+                layout.plot_height = (layout.plot_height - legend.reserve).max(1.0);
+            } else {
+                layout.plot_width = (layout.plot_width - legend.reserve).max(1.0);
+            }
+        }
+        Some(layout)
     } else {
         None
     };
@@ -196,7 +234,14 @@ pub fn render_chart_svg(
     if p9_bar3d {
         legend_model.legend_overlay = true;
     }
-    let legend = chart_legend_svg(&legend_model, legend_area, w, h, measure);
+    let legend = match live_legend {
+        Some(legend) => LegendResult {
+            plot: legend_area,
+            markup: legend.markup,
+            foreground: true,
+        },
+        None => chart_legend_svg(&legend_model, legend_area, w, h, measure),
+    };
     area = if p9_bar3d { legend_area } else { legend.plot };
     let legend_markup = legend.markup;
     if !legend.foreground {
@@ -206,6 +251,10 @@ pub fn render_chart_svg(
         let body = match model.type_ {
             _ if model.live.is_some() => {
                 let plot = model.live.as_ref().expect("live plot");
+                super::live::live_svg(plot, &model, area)
+            }
+            _ if model.live_host.spare.is_some() && crowded(&model, area) => {
+                let plot = model.live_host.spare.as_ref().expect("spare plot");
                 super::live::live_svg(plot, &model, area)
             }
             ChartSummaryType::Pie | ChartSummaryType::Doughnut => pie_svg(&model, area),

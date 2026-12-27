@@ -10,6 +10,7 @@
  */
 import { createThumbs } from "./ribbon/thumbs.js";
 import { mountView } from "./pptx-presenter-view.js";
+import { appendWhole } from "./frame-scope.js";
 
 /** A transferable snapshot of a rendered slide; the view scales it, so the renderer's own fit transform goes. */
 function snapOf(r) {
@@ -72,7 +73,7 @@ export function openPresenter(el, ctl, opts = {}) {
     inlineRoot = document.createElement("div");
     inlineRoot.setAttribute("data-nitro-presenter", "");
     inlineRoot.style.cssText = "position:absolute;inset:0;z-index:2147483001";
-    el.shadowRoot.appendChild(inlineRoot);
+    appendWhole(el.shadowRoot, inlineRoot);
     view = mountView(inlineRoot, command, { keyTarget: false });
     post = (m) => view.recv(m);
   }

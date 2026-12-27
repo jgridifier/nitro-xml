@@ -172,11 +172,17 @@ viewer.addEventListener("nitro-copy", (e) => {});
 
 Keys (from Rust `data-hk`): `Ctrl/Cmd+F` find, `Ctrl/Cmd+C` copy, `Ctrl/Cmd+=`/`-` zoom, `Esc` closes find.
 
+### Full mode
+
+`<nitro-pptx mode="full">` (also `<nitro-docx>`, `<nitro-xlsx>`; or `el.mode = "full"`) draws the Office frame around the
+document, inside the element: title bar, File, tabbed ribbon, panes, status bar (`loader/lazy/office-frame.js`, fetched
+only for this mode). `toolbar="plain"` keeps the plain toolbar, which is also what an element with no `mode` attribute has.
+See "Full editor" in the package README.
+
 ### Embedded mode
 
 `<nitro-pptx mode="embedded">` (also `<nitro-docx>`, `<nitro-xlsx>`; or `el.mode = "embedded"`)
-swaps the chrome for one compact, PowerPoint-Home-style toolbar for host apps. Default is
-`mode="full"` (unchanged). The toolbar is a lazy chunk (`loader/lazy/embedded/`, dynamic
+swaps the chrome for one compact, PowerPoint-Home-style toolbar for host apps. The toolbar is a lazy chunk (`loader/lazy/embedded/`, dynamic
 `import()` only for this mode) that calls `shellAction` and mirrors state from the hidden Rust
 chrome. Theme with the `theme` attribute / property or `--nx-*` tokens (`docs/theme.md`), or `::part(embedded-toolbar|embedded-group|embedded-button)`.
 See `docs/embedded-mode.md`.

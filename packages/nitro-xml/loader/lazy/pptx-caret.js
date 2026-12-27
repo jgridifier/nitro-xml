@@ -41,8 +41,9 @@ const STYLE =
   ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
 
 import { keyQueue } from "./pptx-keys.js";
-import { cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
+import { cellAcross, cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
 import { attachCellRange } from "./pptx-cell-range.js";
+import { frameOf } from "./frame-scope.js";
 
 export function attach(el) {
   if (el._nxpc) return;
@@ -535,12 +536,16 @@ export function attach(el) {
 
   /** Sticky x of repeated Up/Down presses: valid while the caret still sits where the last line move put it. */
   let goal = null;
+  /** After `lineOffset`: the sticky x of a press that found no line to go to in that direction, else null. */
+  let offEdge = null;
 
   /**
    * Target offset for Up/Down: the offset on the previous/next visual line whose x is nearest the sticky goal x, read
    * from the same caret rects as the painted caret. The first line's Up goes to the start, the last line's Down to the end.
+   * With `enterX` the caret comes from another cell: the offset nearest that x on the first line (`down`) or the last one.
    */
-  const lineOffset = (shapeId, offset, down) => {
+  const lineOffset = (shapeId, offset, down, enterX = null) => {
+    offEdge = null;
     const shapeEl = shapeElOf(shapeId);
     if (!shapeEl) return offset;
     const paras = []; // { para, atoms, base, len }: the flat-text layout, no layout reads
@@ -602,24 +607,39 @@ export function attach(el) {
       cache.set(k, r);
       return r;
     };
-    const atLineEnd = isUp() && caret.offset === offset ? upRect(shapeEl, offset) : null; // End on a wrapped line
-    const here = atLineEnd ? { x: atLineEnd.x, top: atLineEnd.top } : pt(offset);
-    if (!here) return down ? n : 0;
-    // Only the lines next to the caret are measured: walk to the first offset on another line, then across that line.
     const step = down ? 1 : -1;
     const same = (a, b) => Math.abs(a.top - b.top) < 2;
+    /** Of the line holding offset `k` (its first one in the direction of the move), the offset nearest the goal x. */
+    const across = (k) => {
+      const line = pt(k);
+      let best = k;
+      for (; k >= 0 && k <= n && (!pt(k) || same(pt(k), line)); k += step) {
+        if (pt(k) && Math.abs(pt(k).x - goal.x) < Math.abs(pt(best).x - goal.x)) best = k;
+      }
+      goal.offset = best;
+      return best;
+    };
+    if (enterX !== null) {
+      let k = down ? 0 : n;
+      while (k >= 0 && k <= n && !pt(k)) k += step;
+      if (k < 0 || k > n) return down ? 0 : n;
+      goal = { shapeId, offset: k, x: enterX };
+      return across(k);
+    }
+    // End on a wrapped line; and in a cell the start of a line below a wrap, or Up there would leave the cell.
+    const onLine = caret && caret.offset === offset ? (isUp() ? upRect(shapeEl, offset) : isDown() && splitCell(shapeId) ? downRect(shapeEl, offset) : null) : null;
+    const here = onLine ? { x: onLine.x, top: onLine.top } : pt(offset);
+    if (!here) return down ? n : 0;
+    // Only the lines next to the caret are measured: walk to the first offset on another line, then across that line.
     let k = offset + step;
     while (k >= 0 && k <= n && (!pt(k) || same(pt(k), here))) k += step;
-    if (k < 0) return 0;
-    if (k > n) return n;
-    const line = pt(k);
-    if (!goal || goal.shapeId !== shapeId || goal.offset !== offset) goal = { shapeId, offset, x: here.x };
-    let best = k;
-    for (; k >= 0 && k <= n && (!pt(k) || same(pt(k), line)); k += step) {
-      if (pt(k) && Math.abs(pt(k).x - goal.x) < Math.abs(pt(best).x - goal.x)) best = k;
+    const sticky = goal && goal.shapeId === shapeId && goal.offset === offset;
+    if (k < 0 || k > n) {
+      offEdge = sticky ? goal.x : here.x;
+      return k < 0 ? 0 : n;
     }
-    goal.offset = best;
-    return best;
+    if (!sticky) goal = { shapeId, offset, x: here.x };
+    return across(k);
   };
 
   // ---- Caret placement ----
@@ -1366,6 +1386,8 @@ export function attach(el) {
       if (r && r.pe) refuse(r.pe);
       if (r && r.handled) {
         if (r.k) setFromK(r.k);
+        // Typed on a new slide with nothing selected: the engine put the text in its title, which is now being edited.
+        if (isTyping && r.k && !editing) setEditing(true);
         // Clear selection on any handled non-typing key
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
       }
@@ -1396,6 +1418,27 @@ export function attach(el) {
     // Alt+Left / Alt+Right rotate the selected shape (browser Back otherwise): the default is cancelled here, at once,
     // because the shortcut lookup that decides what the key does is asynchronous and the page would be gone by then.
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) e.preventDefault();
+    // New Slide joins the queue of typed keys at once: behind the asynchronous shortcut lookup, the characters typed next
+    // went to the old slide.
+    if ((mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && /^m$/i.test(e.key)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      el.shellAction("cmd", "insert.slide").then(() => el._tick(), (err) => el._fail && el._fail(err));
+      return;
+    }
+    // Ctrl+Enter: on to the next title or body placeholder with its text selected; after the last one, a new slide.
+    if (e.key === "Enter" && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const go = async () => {
+        const r = await el.shellAction("pptx-tab", "placeholder"), id = r && r.id;
+        if (id) await tracked(el._nxPptxSelectRange(id, 0, cpLen(shapeTextOf(id))));
+        else await commandInOrder("insert.slide");
+        el._tick();
+      };
+      (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
+      return;
+    }
     if (e.key === "Escape" && !held) {
       note.clear();
       if (editing && caret && splitCell(caret.shapeId)) {
@@ -1456,16 +1499,14 @@ export function attach(el) {
     if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing && (firstCellOfSelectedTable() || (caret && splitCell(caret.shapeId) && editing))) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      // The decision waits for the keys already queued; the action is issued after the queue call returns (it is not re-entrant).
-      const decide = async () => listLevelCommand(e.shiftKey);
-      const decided = el._nxPptxKeys ? el._nxPptxKeys.order(decide) : decide();
-      decided
-        .then((cmd) => {
-          if (cmd) return el.shellAction("cmd", cmd);
-          const go = () => tracked(moveCell(e.shiftKey));
-          return el._nxPptxKeys ? el._nxPptxKeys.order(go) : go();
-        })
-        .then(() => el._tick(), (err) => el._fail && el._fail(err));
+      // It waits for the keys already queued, and goes ahead of the ones typed since: they belong to the next cell.
+      const go = async () => {
+        const cmd = listLevelCommand(e.shiftKey);
+        if (cmd) await commandInOrder(cmd);
+        else await tracked(moveCell(e.shiftKey));
+        el._tick();
+      };
+      (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
       return;
     }
 
@@ -1530,21 +1571,27 @@ export function attach(el) {
           const back = tab ? e.shiftKey : e.key === "ArrowLeft";
           // Like PowerPoint, a plain Tab in the middle of a paragraph types a tab; at the start of a paragraph, or over
           // a selection that spans paragraphs, it demotes them. Shift+Tab and Alt+Shift+arrows always change level.
-          // The decision waits for the keys already queued (an End just before Tab has not moved the caret yet); the
-          // action itself is issued after the queue call returns, since the queue is not re-entrant.
-          const decide = () => {
-            if (!caret) return null;
+          // The decision waits for the keys already queued (an End just before Tab has not moved the caret yet), and what
+          // it does goes ahead of the keys pressed since.
+          const go = async () => {
+            if (!caret) return;
             const [lo, hi] = selRange();
-            const text = [...shapeTextOf(caret.shapeId)];
-            return { lo, hi, change: back || alt || lo === 0 || text[lo - 1] === "\n" || text.slice(lo, hi).includes("\n") };
+            let change = back || alt || lo === 0;
+            // With only a caret the engine says whether a paragraph starts there: the slide may not show the empty bullet
+            // Enter just made (yet, or at all for one at the end of the text), so its painted text can't.
+            if (!change && lo === hi) change = !!(await origAction("pptx-caret", "")).ps;
+            else if (!change) {
+              const text = [...shapeTextOf(caret.shapeId)];
+              change = text[lo - 1] === "\n" || text.slice(lo, hi).includes("\n");
+            }
+            if (change) await commandInOrder(back ? "home.outdent" : "home.indent");
+            else {
+              const ev = { key: lo === hi ? "text:\t" : "\t", run: lo === hi };
+              await (el._nxPptxKeys ? el._nxPptxKeys.now(ev, mac) : el.document.editorKey(ev, mac));
+            }
+            el._tick();
           };
-          const pending = el._nxPptxKeys ? el._nxPptxKeys.order(async () => decide()) : Promise.resolve(decide());
-          pending.then((d) => {
-            if (!d) return null;
-            return d.change
-              ? el.shellAction("cmd", back ? "home.outdent" : "home.indent")
-              : el.document.editorKey({ key: d.lo === d.hi ? "text:\t" : "\t", run: d.lo === d.hi }, mac);
-          }).then(() => el._tick(), (err) => el._fail && el._fail(err));
+          (el._nxPptxKeys ? el._nxPptxKeys.order(go) : go()).catch((err) => el._fail && el._fail(err));
         }
         return;
       }
@@ -1571,12 +1618,16 @@ export function attach(el) {
       if (!caret) return;
       const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
       let newOff;
+      let toCell = null; // Up / Down past the first or last line of a table cell: the cell above or below
       let newUp = false; // the new caret sits at the end of a wrapped line (see `upAt`)
       let newDown = false; // ... or at the start of the line below the wrap (`downAt`)
       if (word && isArrow) {
         newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
       } else if (vert) {
-        newOff = lineOffset(caret.shapeId, caret.offset, e.key === "ArrowDown");
+        const down = e.key === "ArrowDown";
+        newOff = lineOffset(caret.shapeId, caret.offset, down);
+        toCell = offEdge !== null && !e.shiftKey && splitCell(caret.shapeId) ? cellAcross(dom, caret.shapeId, down) : null;
+        if (toCell) newOff = lineOffset(toCell, 0, down, offEdge);
       } else if (isArrow) {
         if (hasSel && !e.shiftKey) {
           // Plain Left/Right collapses to the selection edge without moving further.
@@ -1593,7 +1644,7 @@ export function attach(el) {
       if (vert && !word) newDown = true; // Up/Down put the caret on the line they went to
       newDown = !!newDown;
       // End twice on a wrapped line is the second press
-      const sameSpot = newOff === caret.offset && newUp === isUp() && newDown === isDown();
+      const sameSpot = !toCell && newOff === caret.offset && newUp === isUp() && newDown === isDown();
 
       if (e.shiftKey) {
         // Shift+nav: extend selection
@@ -1610,7 +1661,8 @@ export function attach(el) {
         const hadSel = !!anchor;
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
         if (!sameSpot || hadSel) {
-          caret = { shapeId: caret.shapeId, offset: newOff };
+          if (toCell) lastCell = toCell;
+          caret = { shapeId: toCell || caret.shapeId, offset: newOff };
           upAt = newUp ? caret : null;
           downAt = newDown ? caret : null;
           void syncModel(caret);
@@ -1707,7 +1759,7 @@ export function attach(el) {
     }
     if (op === "cmd" && editable()) preReplaceState = null;
     // Ctrl+K (#558) names no address: open Insert Hyperlink over the ribbon, which sends `insert.link=<address>`.
-    const ribbon = op === "cmd" && arg === "insert.link" && editable() && el.closest?.(".ox");
+    const ribbon = op === "cmd" && arg === "insert.link" && editable() && frameOf(el);
     if (ribbon) {
       void import("./ribbon/spacing-dialog.js").then((d) => d.openSpacingDialog(ribbon, (id) => el.shellAction("cmd", id), null, "link", el._ch), (e) => el._emitError(e));
       return {};
@@ -1753,7 +1805,26 @@ export function attach(el) {
     return r;
   };
   // A command reads the caret and the selection the keys before it made (Home, Shift+End, typing): it waits for them.
-  el.shellAction = (op, arg) => (op === "cmd" && el._nxPptxKeys ? el._nxPptxKeys.order(() => cmdAction(op, arg)) : cmdAction(op, arg));
+  let inOrder = false; // a command sent from inside the key queue: it runs now, since the queue would wait for itself
+  el.shellAction = (op, arg) => {
+    if (op !== "cmd" || !el._nxPptxKeys) return cmdAction(op, arg);
+    if (!inOrder) return el._nxPptxKeys.order(() => cmdAction(op, arg));
+    inOrder = false;
+    return cmdAction(op, arg);
+  };
+  /**
+   * Run a command from inside the key queue, through the whole `shellAction` (the host's `nitro-command` too). A wrapper
+   * that has to wait before it passes the command on gets the ordinary place in the queue, and is not waited for here.
+   */
+  const commandInOrder = (id) => {
+    inOrder = true;
+    const run = el.shellAction("cmd", id);
+    const passedOn = !inOrder;
+    inOrder = false;
+    if (passedOn) return run;
+    run.catch((err) => el._fail && el._fail(err));
+    return undefined;
+  };
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,

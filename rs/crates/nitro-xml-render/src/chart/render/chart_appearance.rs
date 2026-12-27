@@ -124,6 +124,61 @@ pub fn overlay_authored_tx_pr_appearance(
     }
 }
 
+/// A chart title's size over the chart-wide text size, when the title sets none itself: Office draws it 1.2 times as big.
+pub const TITLE_SCALE: f64 = 1.2;
+
+/// The text the live viewers draw: the chart-wide `c:txPr` under every part (the title bigger by [`TITLE_SCALE`]), then
+/// each part's own `c:txPr`, then the first run of a typed title. `dataLabel` is there only when the chart sets a size.
+pub fn overlay_live_text(
+    appearance: &mut ChartAppearance,
+    space: &ChartSpace,
+    resolve: &dyn Fn(&DrawingColor) -> Option<String>,
+) {
+    if let Some(all) = space.tx_pr.as_ref().and_then(tx_pr_default_properties) {
+        for part in ["categoryAxis", "valueAxis", "legend"] {
+            apply_tx_pr_defaults(appearance.entry(part.into()).or_default(), all, resolve);
+        }
+        let title = DrawingTextRunProperties {
+            size_pt: all.size_pt.map(|pt| pt * TITLE_SCALE),
+            ..all.clone()
+        };
+        apply_tx_pr_defaults(
+            appearance.entry("title".into()).or_default(),
+            &title,
+            resolve,
+        );
+        if all.size_pt.is_some() {
+            apply_tx_pr_defaults(
+                appearance.entry("dataLabel".into()).or_default(),
+                all,
+                resolve,
+            );
+        }
+    }
+    overlay_authored_tx_pr_appearance(appearance, space, resolve);
+    let typed = space
+        .title
+        .as_ref()
+        .and_then(|t| t.tx.as_ref()?.rich.as_ref()?.body.paragraphs.first());
+    if let Some(paragraph) = typed {
+        let entry = appearance.entry("title".into()).or_default();
+        if let Some(all) = &paragraph.default_properties {
+            apply_tx_pr_defaults(entry, all, resolve);
+        }
+        if let Some(run) = paragraph.runs.iter().find(|r| !r.text.trim().is_empty()) {
+            let run = DrawingTextRunProperties {
+                size_pt: run.size_pt,
+                bold: run.bold,
+                italic: run.italic,
+                underline: run.underline,
+                color: run.color.clone(),
+                typeface: run.typeface.clone(),
+            };
+            apply_tx_pr_defaults(entry, &run, resolve);
+        }
+    }
+}
+
 fn overlay_shape_part(
     appearance: &mut ChartAppearance,
     part: &str,

@@ -258,6 +258,8 @@ export function applyTheme(el, theme) {
       root.append(st);
     } else if (!name && st) st.remove();
   }
+  // The Office frame the element draws around itself (office-frame.js) wears the same theme.
+  if (el._officeFrame) el._officeFrame.setTheme(theme);
   if (theme === "auto" && typeof matchMedia === "function") {
     // Follow the OS colour scheme live; the next applyTheme (any theme, or none) removes the listener.
     const mq = matchMedia("(prefers-color-scheme: dark)");

@@ -2778,6 +2778,7 @@ impl PptxCommandSurface {
                     "width": width,
                     "height": height,
                     "id": id,
+                    "officeStyle": true,
                 });
                 // A line drawn right to left or bottom to top: the frame plus which corner it starts at. An Arrow
                 // or Double Arrow carries its arrowheads.
@@ -7603,6 +7604,7 @@ fn paragraph_align_command(
             Some("justify") | Some("just") | Some("justLow") | Some("dist") | Some("thaiDist") => {
                 "home.align-justify"
             }
+            None if el.office_style => "home.align-center",
             None if !inherits => "home.align-left",
             _ => return None,
         };

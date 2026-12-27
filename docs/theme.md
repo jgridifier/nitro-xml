@@ -25,7 +25,9 @@ el.theme = "quiet";                                   // 'office' | 'quiet' | 'd
 el.theme = { "--nx-accent": "#0b6e4f", fontSans: "Georgia, serif" }; // any subset of tokens
 el.theme = null;                                      // clear (back to the page's own CSS / defaults)
 
-// Office frame (demo host): same value, applied to the frame root
+// mode="full": the Office frame the element draws follows `el.theme` (and its `--nx-*` CSS), live. Nothing to do.
+
+// A frame you mount yourself around the element, as the demo pages do (same values, applied to the frame root):
 const office = await import("nitro-xml/loader/lazy/ribbon/index.js");
 office.mountOffice({ container, el, format: "xlsx", mode: "full", theme: "quiet", /* … */ });
 ```
@@ -85,7 +87,7 @@ Try it live in the [theme studio](https://jgridifier.github.io/nitro-xml/demo/th
 
 ## Demo strip
 
-The demo pages pass `links` to `mountOffice`. They render in a separate strip (`nav[aria-label="Demo links"]`) above the title bar, so the title bar holds only product chrome (tile, quick access, title, search, mode switch). Hosts that pass no `links` get no strip. The PowerPoint slide rail has no visible heading (PowerPoint has none); it keeps its accessible name through `aria-label="Slide thumbnails"` on the rail and `aria-label="Slides"` on its listbox.
+The demo pages pass `links` to `mountOffice`. They render in a separate strip (`nav[aria-label="Demo links"]`) above the title bar, so the title bar holds only product chrome (tile, quick access, title, search, mode switch). Hosts that pass no `links` get no strip, and the mode switch, "Open sample" and "Close" show only for a host that passes `onMode`, `onSample` and `onClose`; the frame of `mode="full"` has none of them, nor the light / dark switch. The PowerPoint slide rail has no visible heading (PowerPoint has none); it keeps its accessible name through `aria-label="Slide thumbnails"` on the rail and `aria-label="Slides"` on its listbox.
 
 ## React
 

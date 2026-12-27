@@ -184,12 +184,24 @@ export async function expandFonts(fonts, fontSource) {
   return out;
 }
 
+let fitting = null;
+/** Resolves once the page's faces are in: Calibri's stand-in (calibri-fit.js) and any `@font-face` text on the page asked for. */
+export async function fontsIn() {
+  await fitting;
+  if (typeof document !== "undefined") await document.fonts?.ready;
+}
+
 /** Prepare fonts + serializable fontSource for WorkerDocument._openBytes (main thread). */
 export async function prep(fonts, fontSource) {
   // Name mappings resolve here, once, so the worker gets plain faces (and the `{limits}` entry) to load.
   const f = await expandFonts(fonts ?? _fd.f, fontSource);
   const s = typeof fontSource == "function" || fontSource == "page" ? "off" : fontSource;
   if (f?.length) await lfm(f);
+  // Beside the open, never in its way: text laid out before the face is there is laid out again with it.
+  if (typeof document !== "undefined" && (fontSource === false || fontSource === "off")) {
+    const fit = import("./calibri-fit.js").then((m) => m.fitCalibri(f, fontSource));
+    fitting = Promise.all([fitting, fit.catch((e) => console.warn("[nitro-xml] fallback font width:", e))]);
+  }
   return [f, s];
 }
 

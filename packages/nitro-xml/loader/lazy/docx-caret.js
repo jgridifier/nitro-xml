@@ -13,6 +13,7 @@
 import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
 import { copyOrCut } from "./clipboard-copy.js";
+import { isFrameBox } from "./frame-scope.js";
 
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
@@ -448,6 +449,8 @@ export function attach(el) {
     const root = v.getRootNode();
     const cur = root && root.activeElement;
     if (cur && (cur === v || v.contains(cur))) return true;
+    // A control of the element's own Office frame has it, not the document.
+    if (isFrameBox(cur)) return false;
     const host = root && root.host;
     return !!(host && document.activeElement === host);
   };

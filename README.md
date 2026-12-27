@@ -29,9 +29,10 @@ Viewer modes (`mode` attribute on `<nitro-docx|xlsx|pptx>`):
 
 | `mode` | What you get |
 |--------|--------------|
-| `full` (default) | Office-style ribbon and status bar |
+| `full` | The Office frame inside the element: title bar, File, tabbed ribbon, status bar ([Full editor](packages/nitro-xml/README.md#full-editor)) |
 | `embedded` | One compact formatting toolbar ([docs/embedded-mode.md](docs/embedded-mode.md)) |
 | `view` | A calm, read-first viewer: one 40px bar, no editor chrome ([docs/view-mode.md](docs/view-mode.md)) |
+| not set | The element's plain built-in toolbar (also with `mode="full" toolbar="plain"`) |
 
 Full availability matrix, fallbacks and Jared’s one-time account steps:
 [docs/PUBLISHING_NAMES.md](docs/PUBLISHING_NAMES.md). Re-check with

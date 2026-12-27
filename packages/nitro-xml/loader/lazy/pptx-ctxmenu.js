@@ -7,6 +7,7 @@
 // control for that id is. A right-click on a shape that is not selected selects it first, as a left click would; on a
 // selected shape it keeps the selection (several shapes stay selected). A right-click inside the shape whose text is edited
 // opens the text menu and leaves the caret and the selection alone; one anywhere else leaves the edit and opens that menu.
+import { fromFrame } from "./frame-scope.js";
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
 
@@ -16,7 +17,7 @@ export function attach(el) {
   if (!v || el._nxPptxCtx) return;
   el._nxPptxCtx = 1;
   const editingText = () => !!(el._nxPptxEditing && el._nxPptxEditing());
-  const inChrome = (e) => e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
+  const inChrome = (e) => fromFrame(e) || e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
   const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
   const fail = (err) => el._emitError(err);
   const selected = () => [...sr.querySelectorAll(".pptx-sel")];

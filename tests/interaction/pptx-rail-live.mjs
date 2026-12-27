@@ -308,6 +308,21 @@ try {
 	await page.keyboard.press('Delete');
 	await step('Delete on the rail', page.waitForFunction((n) => window.__r.n() === n + 2, n0, WAIT));
 
+	// ---- the rail follows the current slide ----
+	await page.setViewportSize({ width: 1440, height: 520 });
+	const inRail = (i) => {
+		const b = document.querySelectorAll('.pl > button')[i];
+		const [r, p] = [b.getBoundingClientRect(), b.closest('.pane').getBoundingClientRect()];
+		return b.getAttribute('aria-current') === 'true' && r.top >= p.top - 1 && r.bottom <= p.bottom + 1;
+	};
+	const showSlide = (i) => page.evaluate((k) => document.querySelector('nitro-pptx').shellAction('sheet', document.querySelectorAll('.pl > button')[k].dataset.g), i);
+	const lastSlide = (await page.evaluate(() => window.__r.n())) - 1;
+	// Catches: the current slide changing (PageDown, New Slide, Find) with its thumbnail left out of sight in the rail.
+	await showSlide(lastSlide);
+	await step('the rail scrolls down to the current slide', page.waitForFunction(inRail, lastSlide, WAIT));
+	await showSlide(0);
+	await step('the rail scrolls back up to the current slide', page.waitForFunction(inRail, 0, WAIT));
+
 	check(errors.length === 0, `page errors: ${JSON.stringify(errors.slice(0, 3))}`);
 } finally {
 	await browser.close();

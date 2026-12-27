@@ -7,6 +7,7 @@
  * handlers sees a press on them, and they are hidden from screen readers and never take the focus, as in Excel.
  */
 import { EventKind as EK } from "../events.js";
+import { surfaceOf } from "./frame-scope.js";
 
 const SIZE = 14; // px, the bar and its arrows
 const MIN_THUMB = 20;
@@ -221,8 +222,9 @@ export function attach(el) {
     const show = on && !!state && w > 0 && h > 0;
     bars.x.bar.hidden = bars.y.bar.hidden = corner.hidden = !show;
     if (!show) return;
-    const [a, b] = [v.getBoundingClientRect(), el.getBoundingClientRect()];
-    const [left, top] = [a.left - b.left - el.clientLeft, a.top - b.top - el.clientTop];
+    const box = surfaceOf(el);
+    const [a, b] = [v.getBoundingClientRect(), box.getBoundingClientRect()];
+    const [left, top] = [a.left - b.left - box.clientLeft, a.top - b.top - box.clientTop];
     bars.y.bar.style.cssText = `left:${left + w}px;top:${top}px;width:${SIZE}px;height:${h}px`;
     bars.x.bar.style.cssText = `left:${left}px;top:${top + h}px;width:${w}px;height:${SIZE}px`;
     corner.style.cssText = `left:${left + w}px;top:${top + h}px;width:${SIZE}px;height:${SIZE}px`;

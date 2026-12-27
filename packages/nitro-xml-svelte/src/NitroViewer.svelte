@@ -16,6 +16,8 @@
     headings,
     // "browser" keeps the browser's own right-click menu; none of Nitro's right-click menus open.
     contextMenu,
+    // mode="full" only: "plain" keeps the element's small built-in toolbar in place of the Office ribbon.
+    toolbar,
     // Extension API: declarative lists, diffed by `id`; registration errors reach `onError`.
     commands,
     contextItems,
@@ -219,6 +221,12 @@
     if (c === "browser") element.setAttribute("contextmenu", "browser");
     else element.removeAttribute("contextmenu");
   });
+  $effect(() => {
+    const t = toolbar;
+    if (!element) return;
+    if (t === "plain") element.setAttribute("toolbar", "plain");
+    else element.removeAttribute("toolbar");
+  });
   // Extension API: the shared registrar is a lazy chunk, fetched only once a list is used.
   let sync = null;
   let syncEl = null;
@@ -313,6 +321,7 @@
       if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
       if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
       if (contextMenu === "browser") el.setAttribute("contextmenu", "browser");
+      if (toolbar === "plain") el.setAttribute("toolbar", "plain");
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";

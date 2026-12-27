@@ -18,7 +18,7 @@ pub struct ScriptRun {
 }
 
 /// Resolved per-script font faces for one run (already theme-resolved).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScriptFontSet {
     pub latin: Option<String>,
     pub east_asia: Option<String>,

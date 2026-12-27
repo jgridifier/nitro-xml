@@ -195,7 +195,7 @@ try {
 	await step('the dialog closes', pollUntil(page, () => !document.querySelector('[data-testid="color-more-dialog"]'), null, (v) => v, { timeout: TIMEOUT, label: 'dialog gone' }));
 
 	// Catches: the menu not reachable or not operable from the keyboard, or its swatches showing no focus ring.
-	// Keyboard: ArrowDown on the caret opens the grid, the arrows move across and down it, Escape closes it and returns.
+	// Keyboard: ArrowDown on the caret opens the grid, the arrows move across and down it, Escape closes it and returns to the sheet.
 	const caret = visible(page, ARROW(FILL));
 	await caret.focus();
 	await page.keyboard.press('ArrowDown');
@@ -217,7 +217,8 @@ try {
 	await expanded(page, ARROW(FILL), true, 'keyboard reopen');
 	await page.keyboard.press('Escape');
 	await expanded(page, ARROW(FILL), false, 'Escape');
-	check(await page.evaluate((s) => document.activeElement === [...document.querySelectorAll(s)].find((n) => n.offsetParent), ARROW(FILL)), 'Escape did not return focus to the caret');
+	// Excel gives the keyboard back to the sheet, not to the ribbon button.
+	check(await page.evaluate(() => !!document.activeElement?.closest('nitro-xlsx')), 'Escape did not give the keyboard back to the sheet');
 	check((await errorCount(page)) === errorsBefore + 1, 'a colour edit raised an unexpected error');
 	await context.close();
 } finally {

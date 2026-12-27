@@ -5,6 +5,7 @@
 // when the chrome control for that id is. Row Height, Column Width, Hide and Unhide use the engine's existing
 // setRowHeight / setColumnWidth edit commands, the ones a header drag sends. Excel's rule for the click: a target
 // outside the selection becomes the selection first, a target inside keeps it.
+import { fromFrame } from "./frame-scope.js";
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
 import { cmdReader } from "./cmd-state.js";
@@ -27,7 +28,7 @@ export function attach(el) {
   if (!v || el._nxCtxMenu) return;
   el._nxCtxMenu = 1;
   const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
-  const inChrome = (e) => e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
+  const inChrome = (e) => fromFrame(e) || e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
   const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
   const fail = (err) => el._emitError(err);
   const sheet = () => (el.document && el.document._position && el.document._position.sheet) || 0;

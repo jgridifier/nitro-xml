@@ -6,6 +6,7 @@
 // A file that is not a PNG, JPEG, GIF, BMP or SVG, or a damaged one, comes back as a refusal on the element's error
 // event (never dropped silently).
 import { applyChromePatch } from "./chrome-patch.js";
+import { fromFrame } from "./frame-scope.js";
 
 const stageOf = (el) => el.shadowRoot && el.shadowRoot.querySelector("[aria-roledescription=slide]");
 
@@ -167,7 +168,7 @@ export function imageOf(data) {
  * and text drags are untouched.
  */
 export function attachDrop(el, signal, editable) {
-  const hasFiles = (e) => editable() && !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+  const hasFiles = (e) => editable() && !fromFrame(e) && !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
   el.addEventListener(
     "dragover",
     (e) => {

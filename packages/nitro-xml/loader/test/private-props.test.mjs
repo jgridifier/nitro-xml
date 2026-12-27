@@ -47,6 +47,7 @@ const SHARED = {
   'element:_rvAt': { owner: 'lazy/docx-review.js', writers: [{ file: 'lazy/ribbon/index.js', why: 'adjusts the review cursor after accept/reject' }] },
   'element:_rvSel': { owner: 'lazy/docx-review.js', writers: [{ file: 'lazy/ribbon/index.js', why: 'clears the pending change after accept/reject' }] },
   'element:_emb': { owner: 'lazy/embedded/index.js', writers: [{ file: 'lazy/view/index.js', why: 'mode=view mounts into the same slot; the two modes are mutually exclusive' }] },
+  'element:_frameChrome': { owner: 'lazy/ribbon/index.js', writers: [{ file: 'lazy/office-frame.js', why: 'mode=full: no engine ribbon while the frame is still being fetched' }] },
   'element:_tabFree': { owner: 'lazy/shell-bind.js', writers: [{ file: 'lazy/input-proxy.js', why: 'clears the one-shot Tab pass-through' }] },
   'element:_nxFreshBox': { owner: 'lazy/ribbon/place.js', writers: [{ file: 'lazy/pptx-caret.js', why: 'consumes the flag once the box has text' }] },
   'element:_versionTag': { owner: 'lazy/cosave.js', writers: [{ file: 'lazy/load-url.js', why: 'each opened document starts from its own storage version (#698)' }] },

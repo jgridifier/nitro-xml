@@ -183,7 +183,8 @@ try {
 	check(end !== home, 'End did not move to the last layout');
 	await page.keyboard.press('Escape');
 	await expanded(page, BTN('home.layout'), false, 'Escape');
-	check(await page.evaluate((s) => document.activeElement === document.querySelector(s), BTN('home.layout')), 'Escape did not return focus to Layout');
+	// Office gives the keyboard back to the slide, not to the ribbon button.
+	check(await page.evaluate(() => !!document.activeElement?.closest('nitro-pptx')), 'Escape did not give the keyboard back to the slide');
 	await page.locator(BTN('home.layout')).focus();
 	await page.keyboard.press('Enter');
 	await expanded(page, BTN('home.layout'), true, 'keyboard reopen');

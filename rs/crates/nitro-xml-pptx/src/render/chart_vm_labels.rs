@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use nitro_xml_opc::chart::{
     ChartDataLabel, ChartDataLabelOptions, ChartPlotGroup, ChartSpaceSeries,
 };
+use nitro_xml_render::chart::label_fit::{separate, Area, LabelBox};
 use nitro_xml_render::chart::{
     format_chart_number_with_color, group_shows_data_labels, resolve_manual_layout_rect,
     ChartLayoutRect,
@@ -506,6 +507,43 @@ impl Placed {
         self.x = x;
         self.y = y;
         self
+    }
+}
+
+/// Keep the labels inside `area` and off each other ([`separate`]).
+pub(super) fn spread(labels: &mut [Placed], area: Area) {
+    let mut boxes: Vec<LabelBox> = labels
+        .iter()
+        .map(|l| {
+            let lines = l.text.split('\n').count() as f64;
+            let w = l
+                .text
+                .split('\n')
+                .map(|t| super::estimate_text_width(t, l.size))
+                .fold(0.0, f64::max);
+            // A label not centred on its line stands on it.
+            let middle = if l.central {
+                l.y
+            } else {
+                l.y - l.size * 0.35 + (lines - 1.0) * l.size * LINE_HEIGHT / 2.0
+            };
+            LabelBox {
+                x: match l.anchor {
+                    "middle" => l.x,
+                    "end" => l.x - w / 2.0,
+                    _ => l.x + w / 2.0,
+                },
+                y: middle,
+                w,
+                h: ((lines - 1.0) * LINE_HEIGHT + 0.85) * l.size,
+            }
+        })
+        .collect();
+    let before = boxes.clone();
+    separate(&mut boxes, area);
+    for ((l, was), now) in labels.iter_mut().zip(&before).zip(&boxes) {
+        l.x += now.x - was.x;
+        l.y += now.y - was.y;
     }
 }
 

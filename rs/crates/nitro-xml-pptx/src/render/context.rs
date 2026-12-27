@@ -7,9 +7,8 @@ use nitro_xml_render::measure::{LayoutReadBatch, LayoutReadKind, MeasureBatch, O
 use nitro_xml_render::CommandBuffer;
 
 use super::field_substitution::FieldSubstitutionContext;
-use super::shape_autofit_resize::{LayoutReadRecord, SpAutofitSlideState};
+use super::shape_autofit_resize::{FitRead, LayoutReadRecord, SpAutofitSlideState};
 use super::view_ir::ViewIrCollector;
-use crate::text_layout::TextAutoFitMode;
 
 pub trait StringIntern {
     fn intern(&mut self, s: &str) -> u32;
@@ -84,12 +83,12 @@ impl<'a, I> PaintContext<'a, I> {
         self.text_caret_id.as_deref() == Some(id)
     }
 
-    pub fn push_layout_read(
+    pub(crate) fn push_layout_read(
         &mut self,
         node_id: u32,
         kind: LayoutReadKind,
         prop_id: u32,
-        autofit: Option<(String, f64, TextAutoFitMode)>,
+        autofit: Option<FitRead>,
     ) {
         self.layout_reads.push(node_id, kind, prop_id);
         self.layout_read_records.push(LayoutReadRecord {

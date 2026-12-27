@@ -25,6 +25,9 @@ pub(crate) struct TableData {
     pub rows: Vec<TableRow>,
     /// Master `p:otherStyle` lvl1 `defRPr/@sz` in points (upstream `defaultCellFontSize`).
     pub default_cell_font_size_pt: Option<f64>,
+    /// The typeface of cell text that names none: the theme's body font (the `a:fontRef idx="minor"` of the table styles,
+    /// and what text with no style falls back to). `None` when the theme names no font.
+    pub default_font_family: Option<String>,
     /// The Table Style Options and style the `a:tblPr` names.
     pub look: crate::edit::table::TableLook,
 }
@@ -63,6 +66,7 @@ pub(crate) fn parse_table_model(
     color_map: Option<&ThemeColorMap>,
     table_style_map: Option<&TableStyleMap>,
     default_cell_font_size_pt: Option<f64>,
+    default_font_family: Option<String>,
 ) -> TableData {
     let fallback = crate::theme::default_scheme_color_map();
     let colors = theme_colors.unwrap_or(&fallback);
@@ -117,6 +121,7 @@ pub(crate) fn parse_table_model(
         column_widths,
         rows,
         default_cell_font_size_pt,
+        default_font_family,
         look: crate::edit::table::TableLook {
             first_row: flags.first_row,
             last_row: flags.last_row,

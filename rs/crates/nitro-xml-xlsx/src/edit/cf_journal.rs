@@ -6,6 +6,8 @@
 //! does not carry survives. Sheets are named by sheet id: a sheet that was deleted still takes part in the replay,
 //! which is how rules cut from it stay with the cells that moved (#1257).
 //!
+//! It also keeps the cells Ignore Error was pressed on beside the cells they name.
+//!
 //! The journal only grows. Each entry knows the one before it, and the entry in force last (`head`) is all an undo
 //! snapshot has to remember.
 
@@ -17,6 +19,7 @@ use nitro_xml_opc::edit::EditError;
 use crate::cf::author::{
     author_markup_op, max_priority, sqref_of, top_left, CfOp, AUTHORED_UID_BASE,
 };
+use crate::error_check::IgnoredError;
 use crate::formula_translate::translate_formula;
 use crate::model::{CellRange, CfvoThreshold, ConditionalFormat, ConditionalRule, DataValidation};
 use crate::sheet_props::parse_sqref;
@@ -65,7 +68,11 @@ struct Entry {
     event: CfEvent,
     /// The rules, after this entry, of the sheets (by id) it changed.
     models: Vec<(u32, Model)>,
+    /// The error checks left off (Ignore Error) on the sheet whose cells moved, before and after.
+    ignored: Option<(u32, Ignored, Ignored)>,
 }
+
+type Ignored = Arc<Vec<IgnoredError>>;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CfJournal {
@@ -133,13 +140,47 @@ impl CfJournal {
         self.base.remove(&id);
     }
 
-    fn push(&mut self, event: CfEvent, models: Vec<(u32, Model)>) {
+    fn push(
+        &mut self,
+        event: CfEvent,
+        models: Vec<(u32, Model)>,
+        ignored: Option<(u32, Ignored, Ignored)>,
+    ) {
         self.entries.push(Entry {
             prev: self.head,
             event,
             models,
+            ignored,
         });
         self.head = Some(self.entries.len() - 1);
+    }
+
+    /// The error checks left off on each sheet whose cells move when `head` becomes the last entry in force.
+    fn ignored_at(&self, head: Option<usize>) -> Vec<(u32, Ignored)> {
+        let line = |mut at: Option<usize>| {
+            let mut out = Vec::new();
+            while let Some(i) = at {
+                out.push(i);
+                at = self.entries[i].prev;
+            }
+            out
+        };
+        // An entry comes after the one before it, so both lines run from high to low.
+        let (from, to) = (line(self.head), line(head));
+        let undone = from
+            .iter()
+            .filter(|i| to.binary_search_by(|x| i.cmp(&x)).is_err());
+        let mut out: Vec<(u32, Ignored)> = undone
+            .filter_map(|i| self.entries[*i].ignored.as_ref())
+            .map(|(id, before, _)| (*id, Arc::clone(before)))
+            .collect();
+        let done = to.iter().rev();
+        let done = done.filter(|i| from.binary_search_by(|x| i.cmp(&x)).is_err());
+        out.extend(
+            done.filter_map(|i| self.entries[*i].ignored.as_ref())
+                .map(|(id, _, after)| (*id, Arc::clone(after))),
+        );
+        out
     }
 
     /// Make `head` the last entry in force. Back come the rules of every sheet the journal ever changed.
@@ -173,11 +214,45 @@ impl XlsxHost {
             models.push((id, Arc::new(blocks)));
             self.dirty_sheets.insert(index as u32);
         }
-        self.cf_log.push(event, models);
+        let ignored = self.move_ignored(&event);
+        self.cf_log.push(event, models, ignored);
+    }
+
+    /// The cells told to be left alone by the error checks move with the others. Back come both lists of the sheet.
+    fn move_ignored(&mut self, event: &CfEvent) -> Option<(u32, Ignored, Ignored)> {
+        let CfEvent::Shift {
+            sheet: id, area, ..
+        } = event
+        else {
+            return None;
+        };
+        let sheet = self.sheets.iter_mut().find(|s| s.sheet_id == *id)?;
+        let after: Vec<IgnoredError> = sheet
+            .ignored_errors
+            .iter()
+            .map(|e| IgnoredError {
+                sqref: e
+                    .sqref
+                    .iter()
+                    .flat_map(|r| shift_range_banded(r, area))
+                    .collect(),
+                rules: e.rules,
+            })
+            .filter(|e| !e.sqref.is_empty())
+            .collect();
+        let before = std::mem::replace(&mut sheet.ignored_errors, after.clone());
+        Some((*id, Arc::new(before), Arc::new(after)))
     }
 
     /// Put every sheet's rules back to what they were with `head` the last entry in force.
     pub(crate) fn cf_go_to(&mut self, head: Option<usize>) {
+        if head != self.cf_log.head {
+            for (id, list) in self.cf_log.ignored_at(head) {
+                if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
+                    sheet.ignored_errors = list.as_ref().clone();
+                }
+            }
+        }
         for (id, model) in self.cf_log.go_to(head) {
             if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
                 if sheet.conditional_formats != *model {

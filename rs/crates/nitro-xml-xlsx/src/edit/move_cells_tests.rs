@@ -1119,3 +1119,41 @@ fn catches_undo_of_a_cross_sheet_move_leaving_rules_links_or_relationships_behin
     history(&mut s, "edit.redo");
     assert_eq!(link_summary(s.host(), 1).len(), 2);
 }
+
+#[test]
+fn catches_ignore_error_staying_on_the_old_cells_when_rows_move() {
+    // Catches: a cell told to be left alone getting its green triangle back when a row goes in above it, while the cell
+    // now in its place loses its own, on screen and in the saved file; and undo leaving the wrong one alone (#1262).
+    use crate::error_check::{is_ignored, Rule};
+    let rule = Rule::NumberStoredAsText;
+    let (bytes, mut s) = markup_session();
+    for at in ["B2", "B3", "B5"] {
+        put(&mut s, 0, at, "'12");
+    }
+    s.ignore_errors(0, rule, &[(4, 1)]).expect("ignore");
+    let ignored = |s: &EditorSession| -> Vec<u32> {
+        let list = &s.host().sheets[0].ignored_errors;
+        (0..12).filter(|r| is_ignored(list, rule, *r, 1)).collect()
+    };
+    s.apply_raw("insertRows", json!({ "sheet": 0, "at": 1, "count": 2 }))
+        .expect("insert");
+    assert_eq!(ignored(&s), [6], "with its row");
+    let (_, saved) = reopen(&s, &bytes);
+    assert_eq!(
+        saved.sheets[0].ignored_errors,
+        s.host().sheets[0].ignored_errors
+    );
+    mv(&mut s, "B7", "B9").expect("cut and paste");
+    assert_eq!(ignored(&s), [8], "with its cell");
+    history(&mut s, "edit.undo");
+    assert_eq!(ignored(&s), [6]);
+    history(&mut s, "edit.undo");
+    assert_eq!(ignored(&s), [4]);
+    history(&mut s, "edit.redo");
+    assert_eq!(ignored(&s), [6]);
+    s.apply_raw("deleteRows", json!({ "sheet": 0, "at": 6, "count": 1 }))
+        .expect("delete");
+    assert!(ignored(&s).is_empty());
+    history(&mut s, "edit.undo");
+    assert_eq!(ignored(&s), [6]);
+}

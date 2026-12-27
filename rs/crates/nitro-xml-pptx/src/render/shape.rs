@@ -45,7 +45,14 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     }
     if let Some(st) = &el.shape_type {
         set_attr(ctx, id, "data-shape-type", st);
-        apply_preset_geometry(ctx, id, st, el.width, painted_h);
+        apply_preset_geometry(
+            ctx,
+            id,
+            st,
+            el.width,
+            painted_h,
+            el.shape_adjustments.as_ref(),
+        );
     }
     // Upstream only paints an outline when `strokeWidth > 0`; an `a:ln` with
     // solidFill but no `@w` must not invent a 1px hairline (be4aaa).
@@ -176,7 +183,7 @@ pub(super) fn paint_centered_stroke_overlay<I: StringIntern>(
     let d = el
         .shape_type
         .as_deref()
-        .and_then(|st| preset_stroke_outline_path(st, width, height))
+        .and_then(|st| preset_stroke_outline_path(st, width, height, el.shape_adjustments.as_ref()))
         .unwrap_or_else(|| format!("M 0 0 L {w} 0 L {w} {h} L 0 {h} Z"));
 
     // Compound line support: get offsets and widths for each strand
@@ -504,6 +511,7 @@ pub(crate) mod tests {
             fill_image_rot_with_shape: None,
             empty_placeholder: false,
             custom_prompt: None,
+            shape_adjustments: None,
             lock_aspect: None,
         }
     }

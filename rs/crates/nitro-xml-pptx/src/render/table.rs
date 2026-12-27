@@ -204,6 +204,10 @@ fn append_cell_text<I: StringIntern>(
                         "font-family",
                         &substitute_font_family_stack(Some(face)),
                     );
+                    // As in shape text: a marker in another font must not make the line taller.
+                    if marker.size_pct.is_none_or(|pct| pct <= 100.0) {
+                        set_style(ctx, span, "line-height", "0");
+                    }
                 }
                 if let Some(pct) = marker.size_pct {
                     set_style(ctx, span, "font-size", &format!("{pct}%"));

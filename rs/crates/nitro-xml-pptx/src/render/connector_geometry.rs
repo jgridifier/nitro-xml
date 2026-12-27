@@ -2,8 +2,6 @@
 // Ported from ChristopherVR/ooxml@e66aaec src/core/pptx/core/geometry/connector-geometry.ts,
 // connector-preset-geometry.ts; changes listed in PROVENANCE.md.
 
-use nitro_xml_opc::drawingml::evaluate_preset_shape;
-
 /// Whether the connector preset needs an SVG `<path>` rather than a `<line>`.
 pub fn connector_needs_path(shape_type: Option<&str>) -> bool {
     connector_kind(shape_type) != ConnectorKind::Straight
@@ -54,91 +52,98 @@ fn format_coord(value: f64) -> String {
     format!("{}", (value * 1e12).round() / 1e12)
 }
 
-/// Flip preset path coordinates for `flipH` / `flipV` (mirrors upstream `flipPresetPath`).
-fn flip_preset_path(
-    path_data: &str,
-    width: f64,
-    height: f64,
-    flip_h: bool,
-    flip_v: bool,
+/// The path of a bent or curved connector, as ECMA-376's preset definitions give it (`presetShapeDefinitions.xml`). An
+/// adjustment is not held between 0 and 100%: PowerPoint goes outside the box to lead a connector around its shapes.
+fn connector_path(
+    shape_type: &str,
+    (w, h): (f64, f64),
+    adjustments: Option<&crate::slide::ShapeAdjustments>,
+    (flip_h, flip_v): (bool, bool),
 ) -> Option<String> {
-    if !flip_h && !flip_v {
-        return Some(path_data.to_owned());
-    }
-    let tokens = tokenize_path(path_data);
-    if tokens.is_empty() {
-        return None;
-    }
-    let mut output = Vec::new();
-    let mut command = String::new();
-    let mut coordinate_index = 0usize;
-    for token in tokens {
-        if token.len() == 1 && token.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-            command = token.clone();
-            coordinate_index = 0;
-            let arity = command_arity(&command)?;
-            output.push(token);
-            if arity == 0 {
-                continue;
-            }
-            continue;
+    let adj = |name: &str| {
+        let own = adjustments.and_then(|a| a.get(name).copied());
+        own.filter(|v| v.is_finite()).unwrap_or(50_000.0) / 100_000.0
+    };
+    let mid = |a: f64, b: f64| (a + b) / 2.0;
+    let kind = shape_type.to_ascii_lowercase();
+    let (command, points) = match kind.as_str() {
+        "bentconnector2" => ("L", vec![(w, 0.0), (w, h)]),
+        "bentconnector3" => {
+            let x = w * adj("adj1");
+            ("L", vec![(x, 0.0), (x, h), (w, h)])
         }
-        let arity = command_arity(&command)?;
-        if coordinate_index >= arity {
-            return None;
+        "bentconnector4" => {
+            let (x, y) = (w * adj("adj1"), h * adj("adj2"));
+            ("L", vec![(x, 0.0), (x, y), (w, y), (w, h)])
         }
-        let value = token.parse::<f64>().ok()?;
-        let is_x = coordinate_index.is_multiple_of(2);
-        let flipped = if is_x {
-            if flip_h {
-                width - value
-            } else {
-                value
-            }
-        } else if flip_v {
-            height - value
-        } else {
-            value
-        };
-        output.push(format_coord(flipped));
-        coordinate_index += 1;
-    }
-    Some(output.join(" "))
-}
-
-fn command_arity(command: &str) -> Option<usize> {
-    match command {
-        "M" | "L" => Some(2),
-        "Q" => Some(4),
-        "C" => Some(6),
-        "Z" => Some(0),
-        _ => None,
-    }
-}
-
-fn tokenize_path(path_data: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    for ch in path_data.chars() {
-        if ch.is_ascii_uppercase() {
-            if !cur.is_empty() {
-                tokens.push(cur.clone());
-                cur.clear();
-            }
-            tokens.push(ch.to_string());
-        } else if ch.is_ascii_whitespace() || ch == ',' {
-            if !cur.is_empty() {
-                tokens.push(cur.clone());
-                cur.clear();
-            }
-        } else {
-            cur.push(ch);
+        "bentconnector5" => {
+            let (x1, y, x3) = (w * adj("adj1"), h * adj("adj2"), w * adj("adj3"));
+            ("L", vec![(x1, 0.0), (x1, y), (x3, y), (x3, h), (w, h)])
+        }
+        "curvedconnector2" => ("C", vec![(w / 2.0, 0.0), (w, h / 2.0), (w, h)]),
+        "curvedconnector3" => {
+            let x = w * adj("adj1");
+            let points = vec![
+                (x / 2.0, 0.0),
+                (x, h / 4.0),
+                (x, h / 2.0),
+                (x, h * 0.75),
+                (mid(x, w), h),
+                (w, h),
+            ];
+            ("C", points)
+        }
+        "curvedconnector4" => {
+            let (x2, y4) = (w * adj("adj1"), h * adj("adj2"));
+            let (x3, y1) = (mid(w, x2), y4 / 2.0);
+            let points = vec![
+                (x2 / 2.0, 0.0),
+                (x2, y1 / 2.0),
+                (x2, y1),
+                (x2, mid(y1, y4)),
+                (mid(x2, x3), y4),
+                (x3, y4),
+                (mid(x3, w), y4),
+                (w, mid(h, y4)),
+                (w, h),
+            ];
+            ("C", points)
+        }
+        "curvedconnector5" => {
+            let (x3, y4, x6) = (w * adj("adj1"), h * adj("adj2"), w * adj("adj3"));
+            let (x1, y1, y5) = (mid(x3, x6), y4 / 2.0, mid(h, y4));
+            let points = vec![
+                (x3 / 2.0, 0.0),
+                (x3, y1 / 2.0),
+                (x3, y1),
+                (x3, mid(y1, y4)),
+                (mid(x3, x1), y4),
+                (x1, y4),
+                (mid(x6, x1), y4),
+                (x6, mid(y5, y4)),
+                (x6, y5),
+                (x6, mid(y5, h)),
+                (mid(x6, w), h),
+                (w, h),
+            ];
+            ("C", points)
+        }
+        _ => return None,
+    };
+    let point = |(x, y): (f64, f64)| {
+        let x = if flip_h { w - x } else { x };
+        let y = if flip_v { h - y } else { y };
+        format!("{} {}", format_coord(x), format_coord(y))
+    };
+    let mut d = format!("M {}", point((0.0, 0.0)));
+    for group in points.chunks(if command == "C" { 3 } else { 1 }) {
+        d.push_str(&format!(" {command}"));
+        for p in group {
+            d.push(' ');
+            d.push_str(&point(*p));
         }
     }
-    if !cur.is_empty() {
-        tokens.push(cur);
-    }
-    tokens
+    Some(d)
 }
 
 pub struct ConnectorStrokeGeometry {
@@ -152,6 +157,7 @@ pub fn connector_stroke_geometry(
     shape_type: Option<&str>,
     width: f64,
     height: f64,
+    adjustments: Option<&crate::slide::ShapeAdjustments>,
     flip_h: bool,
     flip_v: bool,
     stroke: &str,
@@ -185,12 +191,7 @@ pub fn connector_stroke_geometry(
 
     if let Some(st) = shape_type {
         if is_bent_or_curved_preset(st) {
-            if let Some(eval) = evaluate_preset_shape(st, w, h, None) {
-                let path_d = if flip_h || flip_v {
-                    flip_preset_path(&eval.svg_path, w, h, flip_h, flip_v).unwrap_or(eval.svg_path)
-                } else {
-                    eval.svg_path
-                };
+            if let Some(path_d) = connector_path(st, (w, h), adjustments, (flip_h, flip_v)) {
                 let markup = format!(
                     "<path d=\"{}\" {}/>",
                     xml_escape_attr(&path_d),

@@ -3038,8 +3038,8 @@ mod line_save_tests {
         .expect("add line");
         let saved = save_pptx(&host, LINES_DECK).expect("save");
         let xml = slide_part(&saved, &path);
-        let drawn = xml
-            .split("<p:sp>")
+        let drawn = connectors(&xml)
+            .into_iter()
             .find(|sp| sp.contains("prst=\"line\""))
             .expect("the drawn line");
         assert!(drawn.contains("flipH=\"1\""), "{drawn}");
@@ -3071,8 +3071,8 @@ mod line_save_tests {
         )
         .expect("turn");
         let xml = slide_part(&save_pptx(&host, LINES_DECK).expect("save"), &path);
-        let turned = xml
-            .split("<p:sp>")
+        let turned = connectors(&xml)
+            .into_iter()
             .find(|sp| sp.contains("prst=\"line\""))
             .expect("the turned line");
         assert!(

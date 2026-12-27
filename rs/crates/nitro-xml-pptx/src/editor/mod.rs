@@ -1094,7 +1094,7 @@ mod tests {
         }
     }
 
-    /// The saved `p:sp` of every straight connector on the first slide.
+    /// The saved `p:cxnSp` of every straight connector on the first slide.
     fn saved_connectors(editor: &mut PptxEditor) -> Vec<String> {
         editor
             .dispatch_command("file.save", &Value::Null)
@@ -1104,7 +1104,7 @@ mod tests {
             .text("ppt/slides/slide1.xml")
             .expect("part")
             .expect("slide1");
-        xml.split("<p:sp>")
+        xml.split("<p:cxnSp>")
             .filter(|sp| sp.contains("prst=\"straightConnector1\""))
             .map(str::to_owned)
             .collect()

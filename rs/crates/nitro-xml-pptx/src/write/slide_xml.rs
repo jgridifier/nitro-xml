@@ -3798,6 +3798,8 @@ fn new_shape_xml(
         // The Selection Pane lists shapes by these names, which are PowerPoint's: TextBox, Oval, Arrow: Right.
         let kind = match tx_box {
             Some("1") => "TextBox",
+            _ if prst == "line" => "Straight Connector",
+            _ if prst == "straightConnector1" => "Straight Arrow Connector",
             _ => crate::edit::shape_gallery::preset_label(prst).unwrap_or("Shape"),
         };
         format!("{kind} {id}")
@@ -3881,10 +3883,44 @@ fn new_shape_xml(
         sp.children.push(Node::Element(office_shape_style()));
     }
     sp.children.push(Node::Element(tx));
+    if ph.is_none() && el.type_ != "text" && is_line_preset(prst) && !has_text(el) {
+        sp = connector_xml(sp);
+    }
     apply_element(&mut sp, el)?;
     // apply_element may rewrite xfrm rot again; new shapes already carry it.
     // A second apply_fill runs when fill_mode is set — new shapes from addShape are.
     Ok(sp)
+}
+
+fn is_line_preset(prst: &str) -> bool {
+    matches!(prst, "line" | "straightConnector1")
+}
+
+fn has_text(el: &EditableElement) -> bool {
+    el.text.as_deref().is_some_and(|t| !t.is_empty())
+        || el.text_segments.iter().any(|s| !s.text.is_empty())
+}
+
+/// The new line `sp` as PowerPoint writes one: a `p:cxnSp`, which holds no text.
+fn connector_xml(mut sp: Element) -> Element {
+    sp.local = "cxnSp".to_owned();
+    sp.children
+        .retain(|c| !matches!(c, Node::Element(e) if e.local == "txBody"));
+    for child in &mut sp.children {
+        let Node::Element(nv) = child else { continue };
+        if nv.local != "nvSpPr" {
+            continue;
+        }
+        nv.local = "nvCxnSpPr".to_owned();
+        for part in &mut nv.children {
+            if let Node::Element(part) = part {
+                if part.local == "cNvSpPr" {
+                    *part = elem(ns::P, "cNvCxnSpPr");
+                }
+            }
+        }
+    }
+    sp
 }
 
 /// The `p:style` Office puts on a shape it inserts: accent 1 fill, an outline of a darker accent 1, no effect, and text in

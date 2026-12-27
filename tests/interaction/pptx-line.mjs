@@ -92,7 +92,8 @@ try {
 	/** The saved Line shapes: frame in slide px, flips, whether the shape has a fill and the outline width. */
 	const savedLines = async () =>
 		(await slideXml())
-			.split('<p:sp>')
+			// PowerPoint writes a line as a connector.
+			.split(/<p:(?:sp|cxnSp)>/)
 			.filter((sp) => sp.includes('prst="line"'))
 			.map((sp) => {
 				const m = /<a:xfrm([^>]*)><a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"/.exec(sp);

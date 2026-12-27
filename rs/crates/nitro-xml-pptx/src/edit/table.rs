@@ -196,7 +196,8 @@ pub struct TableCellModel {
     /// A cell of a row added by Tab names the cell above it; one the model made up has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<(usize, usize)>,
-    /// The source cell holds a line break or a field, which the flat `text` cannot carry back.
+    /// The source cell holds a line break (`U+000B` in `text`) or a field (`U+FFFC`). Its text can't be moved to another
+    /// cell, which has no `a:fld` to write for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rich_content: bool,
     /// Character formats of the cell's text (the opened runs', then those an edit set), as ranges of `text`.
@@ -224,6 +225,117 @@ pub struct TableCellModel {
     /// cell's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margins: Option<[i64; 4]>,
+    /// Character formats an edit set that text typed into this empty cell takes: those of the text it held, or of the
+    /// cell the row or column it is in was copied from. Laid over the opened ones in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "typingStyle")]
+    pub typing_style: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// Fill, edges and margins Format Painter painted; `fill`, `edges` and `margins` above are later choices over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<CellLook>>,
+}
+
+/// The fill, edges and margins of a cell as its `a:tcPr` states them, for Format Painter.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CellLook {
+    /// `a:lnL` .. `a:lnB`, the diagonals and the fill.
+    #[serde(default)]
+    pub parts: Vec<super::shapes::XmlSnap>,
+    /// `marL`, `marR`, `marT` and `marB`, those the cell states.
+    #[serde(default)]
+    pub margins: Vec<(String, i64)>,
+    /// What `parts` leaves out goes from the painted cell too. Off for a neighbour that only shares a painted edge.
+    #[serde(default)]
+    pub whole: bool,
+    /// The source's fill is a picture, which stays with its slide: the painted cell keeps its own fill.
+    #[serde(default)]
+    pub keep_fill: bool,
+}
+
+/// `a:tcPr` children [`CellLook`] carries, the fills last.
+pub(crate) const CELL_LOOK_PARTS: &[&str] = &[
+    "lnL",
+    "lnR",
+    "lnT",
+    "lnB",
+    "lnTlToBr",
+    "lnBlToTr",
+    "noFill",
+    "solidFill",
+    "gradFill",
+    "blipFill",
+    "pattFill",
+    "grpFill",
+];
+/// Where the fills start in [`CELL_LOOK_PARTS`].
+pub(crate) const CELL_LOOK_FILLS: usize = 6;
+
+impl CellLook {
+    /// The look of a cell, read off its `a:tc`.
+    pub fn of_cell(tc: &nitro_xml_opc::xml::Element) -> Self {
+        use nitro_xml_opc::xml::{ns, Node};
+        let mut look = Self {
+            whole: true,
+            ..Self::default()
+        };
+        let Some(pr) = crate::inheritance::child_local(tc, "tcPr", ns::A) else {
+            return look;
+        };
+        for name in ["marL", "marR", "marT", "marB"] {
+            let emu = crate::inheritance::attr(pr, name).and_then(|v| v.trim().parse().ok());
+            look.margins.extend(emu.map(|v| (name.to_owned(), v)));
+        }
+        for n in &pr.children {
+            let Node::Element(e) = n else { continue };
+            if e.ns.as_deref() != Some(ns::A) {
+                continue;
+            }
+            let Some(at) = CELL_LOOK_PARTS.iter().position(|p| *p == e.local) else {
+                continue;
+            };
+            match super::shapes::XmlSnap::from_element(e) {
+                Some(part) => look.parts.push(part),
+                None => look.keep_fill |= at >= CELL_LOOK_FILLS,
+            }
+        }
+        look
+    }
+}
+
+/// Give the cell at `(row, col)` the fill, edges and margins of `look`. A painted edge goes on the cell it is shared with
+/// too, so that cell's own line does not show through.
+pub fn paint_cell_look(
+    table: &mut TableModel,
+    (row, col): (usize, usize),
+    look: &CellLook,
+) -> Result<(), EditError> {
+    cell_at(table, row, col).ok_or_else(|| out_of_range(row, col))?;
+    let (r0, c0, r1, c1) = merged_extent(table, row, col);
+    let cell = &mut table.rows[row].cells[col];
+    cell.look = Some(Box::new(look.clone()));
+    cell.fill = None;
+    cell.edges = Default::default();
+    cell.margins = None;
+    let shared = [
+        ("lnL", "lnR", 1, c0.checked_sub(1).map(|c| (r0, c))),
+        ("lnR", "lnL", 0, Some((r0, c1 + 1))),
+        ("lnT", "lnB", 3, r0.checked_sub(1).map(|r| (r, c0))),
+        ("lnB", "lnT", 2, Some((r1 + 1, c0))),
+    ];
+    for (own, facing, slot, at) in shared {
+        let Some(edge) = look.parts.iter().find(|p| p.name == own) else {
+            continue;
+        };
+        let Some(next) = at.and_then(|(r, c)| table.rows.get_mut(r)?.cells.get_mut(c)) else {
+            continue;
+        };
+        let mut edge = edge.clone();
+        edge.name = facing.to_owned();
+        next.edges[slot] = None;
+        let look = next.look.get_or_insert_default();
+        look.parts.retain(|p| p.name != facing);
+        look.parts.push(edge);
+    }
+    Ok(())
 }
 
 fn span_is_one(n: &u32) -> bool {
@@ -246,6 +358,8 @@ impl TableCellModel {
             fill: None,
             edges: Default::default(),
             margins: None,
+            typing_style: Vec::new(),
+            look: None,
         }
     }
 
@@ -260,19 +374,13 @@ impl TableCellModel {
             || self.paragraph_formats.iter().any(|p| p.is_authored())
     }
 
-    /// Why the cell cannot be typed into, as `(code, message)`. A cell a merge covers holds no text of its own, and
-    /// cells with line breaks or fields are not modelled for editing yet; refusing keeps the file as it was. The cell a
-    /// merge is anchored in is an ordinary cell.
+    /// Why the cell cannot be typed into, as `(code, message)`. A cell a merge covers holds no text of its own; the cell
+    /// a merge is anchored in is an ordinary cell.
     pub fn edit_refusal(&self) -> Option<(&'static str, &'static str)> {
         if self.is_covered() {
             Some((
                 "table_cell_merged",
                 "This cell is covered by a merged cell. Edit the merged cell instead.",
-            ))
-        } else if self.rich_content {
-            Some((
-                "table_cell_rich",
-                "This cell has line breaks or fields, which can't be edited here yet.",
             ))
         } else {
             None
@@ -331,19 +439,21 @@ impl TableModel {
                         .iter()
                         .enumerate()
                         .map(|(ci, cell)| TableCellModel {
-                            text: cell.text.clone(),
+                            text: cell.model_text.clone().unwrap_or_else(|| cell.text.clone()),
                             grid_span: cell.grid_span.max(1),
                             row_span: cell.row_span.max(1),
                             h_merge: cell.h_merge,
                             v_merge: cell.v_merge,
                             source: Some((ri, ci)),
-                            rich_content: cell.has_break_or_field,
+                            rich_content: cell.model_text.is_some(),
                             formats: super::cell_format::opened_formats(cell),
                             paragraph_formats: super::cell_format::opened_paragraph_formats(cell),
                             anchor: cell.rich.style.v_align.and_then(CellAnchor::from_css),
                             fill: None,
                             edges: Default::default(),
                             margins: None,
+                            typing_style: Vec::new(),
+                            look: None,
                         })
                         .collect(),
                     source_row: Some(ri),
@@ -359,7 +469,7 @@ impl TableModel {
 }
 
 /// `setCellText`. Refused when the element is not a table (negative control), the cell does not exist, or the
-/// cell is merged or holds a line break or field. Nothing changes when it refuses.
+/// cell is covered by a merged one. Nothing changes when it refuses.
 pub fn set_cell_text(
     el: &mut EditableElement,
     row: u32,
@@ -451,7 +561,7 @@ pub fn insert_row(table: &mut TableModel, row_idx: usize, position: &str) {
 /// A row below `row_idx` that copies that row's height and every cell's properties (`a:tcPr`, run properties)
 /// with the text emptied, as Tab in the last cell of a PowerPoint table does. A cell that spans columns keeps its span
 /// in the new row; one a vertical merge reaches the last row from is a plain cell in the new row (a merge does not
-/// grow by Tab). A row holding a cell with line breaks or fields is refused.
+/// grow by Tab). Text typed into a new cell takes the character formats of the cell above it.
 pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), EditError> {
     let source = table.rows.get(row_idx).ok_or_else(|| {
         EditError::refused(
@@ -459,12 +569,6 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
             format!("table has no row {row_idx} to add a row after"),
         )
     })?;
-    if source.cells.iter().any(|cell| cell.rich_content) {
-        return Err(EditError::refused(
-            "table_cell_rich",
-            "This cell has line breaks or fields, which can't be edited here yet.",
-        ));
-    }
     let row = TableRowModel {
         height: source.height,
         cells: source
@@ -472,9 +576,15 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
             .iter()
             .map(|cell| TableCellModel {
                 text: String::new(),
-                // The new cell starts empty: what was set on the text above it stays above.
+                rich_content: false,
                 formats: Vec::new(),
-                paragraph_formats: Vec::new(),
+                paragraph_formats: cell
+                    .paragraph_formats
+                    .first()
+                    .cloned()
+                    .into_iter()
+                    .collect(),
+                typing_style: super::cell_format::first_style(cell),
                 row_span: 1,
                 v_merge: false,
                 ..cell.clone()
@@ -487,11 +597,23 @@ pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), Edi
     Ok(())
 }
 
-/// An empty cell that keeps the cell properties (`a:tcPr`) and the run properties of the empty text of `from`, with no
-/// merge: what PowerPoint puts in a row or column it inserts next to `from`.
+/// An empty cell that keeps the cell properties (`a:tcPr`) and the text formats of `from`, with no merge: what PowerPoint
+/// puts in a row or column it inserts next to `from`.
 fn emptied_copy(from: &TableCellModel) -> TableCellModel {
     TableCellModel {
         source: from.source,
+        anchor: from.anchor,
+        fill: from.fill.clone(),
+        edges: from.edges.clone(),
+        margins: from.margins,
+        look: from.look.clone(),
+        paragraph_formats: from
+            .paragraph_formats
+            .first()
+            .cloned()
+            .into_iter()
+            .collect(),
+        typing_style: super::cell_format::first_style(from),
         ..TableCellModel::blank()
     }
 }
@@ -861,12 +983,6 @@ pub fn merge_cells(
         }
     }
     let anchor = &table.rows[r0].cells[c0];
-    if !moved.is_empty() && anchor.rich_content && !anchor.text.is_empty() {
-        return Err(EditError::refused(
-            "table_cell_rich",
-            "A cell with line breaks or fields can't be merged here yet.",
-        ));
-    }
     let joined: String = std::iter::once(anchor.text.as_str())
         .filter(|t| !t.is_empty())
         .chain(moved.iter().copied())

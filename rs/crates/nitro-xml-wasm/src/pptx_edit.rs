@@ -47,6 +47,16 @@ const TABLE_TEXT_COMMANDS: &[&str] = &[
     "insert.link",
 ];
 
+/// A table, one of its cells, and a range of the cell's text.
+type CellText<'a> = (
+    &'a nitro_xml_pptx::edit::host::EditableElement,
+    &'a nitro_xml_pptx::edit::table::TableCellModel,
+    (usize, usize),
+);
+
+/// What Space Before and Space After add, as in Word.
+const PARAGRAPH_SPACE_PT: f64 = 12.0;
+
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
 /// typing / deleting in one shape folds into a single undo step (#527). A plain-text paste is
 /// its own step: the `pptx-paste` op runs one `pasteText` command, which ends any typing run.
@@ -687,6 +697,9 @@ impl PptxState {
             Some((base, at)) => (base, Some(at)),
             None => (id, None),
         };
+        // Space Before / Space After of the ribbon Word and PowerPoint share: the Paragraph dialog's setting.
+        let spaced = self.space_command(id, at)?;
+        let id = spaced.as_deref().unwrap_or(id);
         // The font boxes carry their choice in the id: `home.font-name=<typeface>`, `home.font-size=<points>`.
         // Anything unparseable still goes to the engine as the argument, so it is refused there, not guessed at.
         let font_args = if let Some(face) = id.strip_prefix("home.font-name=") {
@@ -760,22 +773,37 @@ impl PptxState {
                 font_args["id"] = Value::from(self.host_shape_id(slide, &one));
             }
         }
-        // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text). With the table
-        // selected as a whole and no cell picked there is no text to format: refuse out loud rather than failing on a
-        // missing text body (before any text range is looked up).
+        // A text format in a table acts on the cell the caret is in (clicked, or Tab selected its text), on every cell
+        // of a range picked by dragging, and with the table selected as a whole on all of its cells.
         let mut in_cell = None;
-        if TABLE_TEXT_COMMANDS.contains(&id) && self.selected_table().is_some() {
-            in_cell = at.and_then(|_| self.caret_cell_of_selected_table());
-            if in_cell.is_none() {
-                return Ok(OfficeEffect::Refused {
-                    code: "table_cell_format".to_owned(),
-                    message: "Formatting table text needs the caret in a cell: click in a cell, or press Tab to select a cell's text.".to_owned(),
+        let mut text_cells = None;
+        if TABLE_TEXT_COMMANDS.contains(&id) {
+            if let Some(table) = self.selected_table() {
+                let picked = self.selected_cell_range().map(|r| r.bounds());
+                let model = table.table.as_ref();
+                let whole = model.map(|t| {
+                    let (rows, cols) = (t.rows.len().max(1), t.column_widths.len().max(1));
+                    (0, 0, rows - 1, cols - 1)
                 });
+                match picked.filter(|(r0, c0, r1, c1)| (r0, c0) != (r1, c1)) {
+                    Some(range) => text_cells = Some(range),
+                    None => {
+                        in_cell = at.and_then(|_| self.caret_cell_of_selected_table());
+                        if in_cell.is_none() {
+                            text_cells = whole;
+                        }
+                    }
+                }
             }
         }
+        let at = if text_cells.is_some() { None } else { at };
         // While text is edited and the loader did not say where (`@at`), a paragraph command goes to the paragraph
         // with the caret; with a shape selected it goes to all of them.
-        if at.is_none() && id == "home.line-spacing" && font_args.get("spacing").is_some() {
+        let caret_paragraphs = match id {
+            "home.line-spacing" => font_args.get("spacing").is_some(),
+            _ => spaced.is_some(),
+        };
+        if at.is_none() && caret_paragraphs {
             if let Some((from, to)) = self.touched_paragraphs() {
                 font_args["fromParagraph"] = Value::from(from);
                 font_args["toParagraph"] = Value::from(to);
@@ -809,12 +837,11 @@ impl PptxState {
                     | "tablelayout.anchor-bottom"
             );
         let range = if ranged {
-            self.selected_cell_range().cloned()
+            self.selected_cell_range().map(|r| r.bounds())
         } else {
-            None
+            text_cells
         };
-        if let Some(range) = &range {
-            let (r0, c0, r1, c1) = range.bounds();
+        if let Some((r0, c0, r1, c1)) = range {
             // The range goes next to the choice (a Shading colour, a Borders set).
             let mut args = match font_args.take() {
                 Value::Object(args) => args,
@@ -829,7 +856,9 @@ impl PptxState {
                 args.insert(key.to_owned(), Value::from(v));
             }
             font_args = Value::Object(args);
-            layout_cell = u32::try_from(r0).ok().zip(u32::try_from(c0).ok());
+            if text_cells.is_none() {
+                layout_cell = u32::try_from(r0).ok().zip(u32::try_from(c0).ok());
+            }
         } else if let Some((row, col)) = layout_cell {
             let mut args = match font_args.take() {
                 Value::Object(args) => args,
@@ -887,9 +916,9 @@ impl PptxState {
         if history_move {
             self.restore_cell_caret();
         }
-        // An edit ends a cell range, which names cells as they were; the alignments, Shading, Borders, Cell Size and
-        // Cell Margins leave the cells selected.
-        if !id.starts_with("tablelayout.anchor-") && !cell_design {
+        // An edit ends a cell range, which names cells as they were; the alignments, Shading, Borders, Cell Size,
+        // Cell Margins and the text formats leave the cells selected.
+        if !id.starts_with("tablelayout.anchor-") && !cell_design && text_cells.is_none() {
             self.cell_range = None;
         }
         if let (Some((row, col)), Some(before)) = (layout_cell, caret_before) {
@@ -905,6 +934,45 @@ impl PptxState {
                 .map(|s| s.id.clone());
         }
         Ok(OfficeEffect::Applied)
+    }
+
+    /// `home.space-before` and `home.space-after` as the `home.paragraph` command they stand for: 12 pt of space, or none
+    /// when every paragraph they act on has 12 pt already. `None` for any other command.
+    fn space_command(&mut self, id: &str, at: Option<&str>) -> Result<Option<String>, String> {
+        let before = match id {
+            "home.space-before" => true,
+            "home.space-after" => false,
+            _ => return Ok(None),
+        };
+        self.sync_editor_selection();
+        let paragraphs = match at {
+            Some(at) => {
+                let range = self.text_range_args("home.paragraph", at, None)?;
+                let n = |k: &str| range[k].as_u64().and_then(|n| u32::try_from(n).ok());
+                n("fromParagraph").zip(n("toParagraph"))
+            }
+            None => self.touched_paragraphs(),
+        };
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let slide = edit.session.host.slide(edit.selection.slide_index)?;
+        let mut texts = slide
+            .elements
+            .iter()
+            .filter(|e| edit.selection.element_ids.contains(&e.id) && e.text_body)
+            .peekable();
+        let spaced = texts.peek().is_some()
+            && texts.all(|el| {
+                nitro_xml_pptx::edit::text::shared_paragraph(el, paragraphs).and_then(|p| {
+                    if before {
+                        p.before_pt
+                    } else {
+                        p.after_pt
+                    }
+                }) == Some(PARAGRAPH_SPACE_PT)
+            });
+        let points = if spaced { 0.0 } else { PARAGRAPH_SPACE_PT };
+        let key = if before { "before" } else { "after" };
+        Ok(Some(format!("home.paragraph={key}:{points}")))
     }
 
     /// Ctrl+Enter: selects the title or body placeholder after the one selected or edited (the first one from anywhere
@@ -1220,12 +1288,22 @@ impl PptxState {
             ..
         }) = place
         {
-            let table = self.selected_table().ok_or_else(|| {
-                "painter_no_selection: Select a table cell to copy formatting from.".to_owned()
-            })?;
-            let clip = nitro_xml_pptx::edit::painter::capture_cell(table, cell, Some(sel))
+            let no_cell =
+                || "painter_no_selection: Select a table cell to copy formatting from.".to_owned();
+            let id = self
+                .selected_table()
+                .map(|t| t.id.clone())
+                .ok_or_else(no_cell)?;
+            let id = self.painted_shape_id(self.active, &id);
+            // The cell as the slide has it now, edits included.
+            let tc = self
+                .pres
+                .table_cell_xml(self.active, &id, (cell.0 as usize, cell.1 as usize))
+                .map_err(|e| e.to_string())?
+                .ok_or_else(no_cell)?;
+            let clip = nitro_xml_pptx::edit::painter::capture_cell(&tc, Some(sel))
                 .map_err(|e| e.to_string())?;
-            self.format_clip = Some(clip);
+            self.format_clip = Some(self.on_active_slide(clip));
             return Ok(OfficeEffect::Clipboard {
                 text: String::new(),
                 changed: false,
@@ -1251,12 +1329,24 @@ impl PptxState {
             slide.elements.iter().find(|e| e.id == id).ok_or_else(|| {
                 format!("painter_no_selection: shape `{id}` is not on this slide.")
             })?;
-        self.format_clip =
-            Some(nitro_xml_pptx::edit::painter::capture(el, scope).map_err(|e| e.to_string())?);
+        let clip = nitro_xml_pptx::edit::painter::capture(el, scope).map_err(|e| e.to_string())?;
+        self.format_clip = Some(self.on_active_slide(clip));
         Ok(OfficeEffect::Clipboard {
             text: String::new(),
             changed: false,
         })
+    }
+
+    /// A picture bullet is a picture of the slide it was copied on: the clip remembers which.
+    fn on_active_slide(
+        &self,
+        clip: nitro_xml_pptx::edit::painter::FormatClip,
+    ) -> nitro_xml_pptx::edit::painter::FormatClip {
+        let slides = self.edit.as_ref().map(|e| &e.session.host.slides);
+        match slides.and_then(|s| s.get(self.active)) {
+            Some(slide) => clip.copied_on(&slide.path),
+            None => clip,
+        }
     }
 
     /// Where the caret or selection a Format Painter command acts on is (`@at:<from>:<to>`): code points of the
@@ -1338,6 +1428,8 @@ impl PptxState {
             let ((from, to), word) = match (place.sel, place.word) {
                 ((from, to), None) if from != to => ((from, to), false),
                 (_, Some(word)) => (word, true),
+                // Between words of a cell, or in an empty one: the cell itself takes its fill, edges and margins.
+                (at, None) if place.cell.is_some() && clip.has_cell_look() => (at, true),
                 _ => {
                     return Err(
                         "painter_no_text: Put the caret in a word, or select some text, to paint the formatting."
@@ -1506,13 +1598,11 @@ impl PptxState {
         Some((all(ListKind::Bullet), all(ListKind::Numbered)))
     }
 
-    /// While text is edited in a table cell: the font and size (points) the font boxes show, of the caret's or the selected
-    /// text; one the selected text does not agree on is `None`. `None` altogether outside a cell.
-    fn cell_font_state(&self) -> Option<(Option<String>, Option<f64>)> {
-        use nitro_xml_pptx::edit::cell_format::{cell_ref, default_font_px, shown_fonts};
+    /// While text is edited in a table cell: the table, the cell, and the caret or selection in its text.
+    fn cell_text_at_caret(&self) -> Option<CellText<'_>> {
         let table = self.selected_table()?;
         let (row, col) = self.caret_cell_of_selected_table()?;
-        let cell = cell_ref(table, row, col)?;
+        let cell = nitro_xml_pptx::edit::cell_format::cell_ref(table, row, col)?;
         let caret = self.text_caret.as_ref()?;
         let range = match &self.ribbon_selection {
             Some(s)
@@ -1523,6 +1613,14 @@ impl PptxState {
             }
             _ => (caret.offset, caret.offset),
         };
+        Some((table, cell, range))
+    }
+
+    /// While text is edited in a table cell: the font and size (points) the font boxes show, of the caret's or the selected
+    /// text; one the selected text does not agree on is `None`. `None` altogether outside a cell.
+    fn cell_font_state(&self) -> Option<(Option<String>, Option<f64>)> {
+        use nitro_xml_pptx::edit::cell_format::{default_font_px, shown_fonts};
+        let (table, cell, range) = self.cell_text_at_caret()?;
         let fonts = shown_fonts(cell, range, default_font_px(table));
         let (face, px) = fonts.first()?.clone();
         let points = (px * 72.0 / 96.0 * 100.0).round() / 100.0;
@@ -1961,7 +2059,8 @@ impl PptxState {
             self.adopt_inherited_text(i);
         }
         if let (Some(edit), Some(incr)) = (self.edit.as_ref(), self.incr.as_mut()) {
-            incr.commit(&edit.session.host, plan);
+            self.pres
+                .keep_slide_xml(incr.commit(&edit.session.host, plan));
         }
         let selected = self.selected_ids.clone();
         let text_caret = self.text_caret.take();
@@ -2366,7 +2465,7 @@ impl PptxState {
             let mut s = String::new();
             if split_cell_id(&id).is_some() {
                 s = text.clone();
-                s.insert(byte_off, '\n');
+                s.insert(byte_off, if shift { LINE_BREAK } else { '\n' });
             }
             ("ins", s)
         } else if let Some(typed) = run {
@@ -2711,6 +2810,15 @@ impl PptxState {
         // The list buttons read as pressed when every selected paragraph shows that kind of marker, inherited or not.
         for id in ["home.bullets", "home.numbering"] {
             toggles.push((id, pressed.contains(&id)));
+        }
+        // In a table cell Bold, Italic and their like read the caret's or the selected text.
+        if let Some((_, cell, range)) = self.cell_text_at_caret() {
+            for (id, on) in &mut toggles {
+                if let Some(has) = nitro_xml_pptx::edit::cell_format::mark_pressed(cell, range, id)
+                {
+                    *on = has;
+                }
+            }
         }
         // A character format held for the next typed text reads as pressed (and, held off over bold text, as released).
         if let Some(held) = edit.commands.pending_run_format() {
@@ -7325,6 +7433,146 @@ mod tests {
             "the plain word turned bold"
         );
         assert_eq!(done_len(&state), before + 1, "one undo step");
+    }
+
+    /// The pptxgenjs deck with its table selected: the state, its bytes and the table's id.
+    fn table_state() -> (PptxState, Arc<[u8]>, String) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let edit = state.edit.as_ref().expect("edit");
+        let slide = edit.session.host.slide(0).expect("slide");
+        let table = slide.elements.iter().find(|e| e.type_ == "table");
+        let table = table.expect("the fixture has a table").id.clone();
+        state.selected_ids = vec![table.clone()];
+        (state, bytes, table)
+    }
+
+    /// The `a:tc` elements of slide 1 as `state` saves it.
+    fn saved_cells(state: &PptxState, bytes: &[u8]) -> Vec<String> {
+        let saved = state.save_bytes(bytes).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = zip.read("ppt/slides/slide1.xml").unwrap().unwrap();
+        let xml = String::from_utf8(xml).expect("utf8");
+        xml.split("</a:tc>")
+            .filter_map(|s| s.rfind("<a:tc>").map(|at| s[at..].to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn catches_format_painter_between_table_cells_leaving_the_fill_behind() {
+        // Catches: Ctrl+Shift+C in a shaded cell and Ctrl+Shift+V in another one carrying the text format only, or the
+        // shading made in this session missing from the copy.
+        let (mut state, bytes, table) = table_state();
+        state.set_text_caret(&cell_id(&table, 0, 0), 1);
+        state
+            .dispatch_chrome("tabledesign.shading=FFC000")
+            .expect("shade the cell");
+        state.refresh_view_full(&bytes).expect("refresh");
+        state
+            .dispatch_chrome("home.format-copy@at:1:1@text")
+            .expect("copy");
+        state.set_text_caret(&cell_id(&table, 1, 1), 1);
+        let before = done_len(&state);
+        state
+            .dispatch_chrome("home.format-paste@at:1:1@text")
+            .expect("paint");
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        let cells = saved_cells(&state, &bytes);
+        let shaded: Vec<usize> = (0..cells.len())
+            .filter(|i| cells[*i].contains("FFC000"))
+            .collect();
+        let columns = cells.len() / table_rows(&state, &table);
+        assert_eq!(shaded, [0, columns + 1]);
+    }
+
+    #[test]
+    fn catches_a_text_format_with_the_whole_table_selected_reaching_no_cell() {
+        // Catches: Bold or Center with a table selected and no caret in it answered "pick a cell" or formatting the first
+        // cell, and a range picked by dragging formatting one cell of it.
+        let (mut state, bytes, table) = table_state();
+        let before = done_len(&state);
+        state.dispatch_chrome("home.italic").expect("italic");
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        let cells = saved_cells(&state, &bytes);
+        assert!(cells.iter().all(|c| c.contains(r#"i="1""#)), "{cells:?}");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state
+            .set_cell_range(&format!("{table}:0:0:1:0"))
+            .expect("pick two cells");
+        state.dispatch_chrome("home.italic").expect("italic");
+        let cells = saved_cells(&state, &bytes);
+        let columns = cells.len() / table_rows(&state, &table);
+        let italic: Vec<usize> = (0..cells.len())
+            .filter(|i| cells[*i].contains(r#"i="1""#))
+            .collect();
+        assert_eq!(italic, [0, columns]);
+    }
+
+    #[test]
+    fn catches_bold_unpressed_with_the_caret_in_bold_cell_text() {
+        // Catches: with the caret in a table cell, the Italic button released though the text there is italic (it read
+        // the table, which has no text of its own), or pressed for a cell that is not.
+        let (mut state, _, table) = table_state();
+        state.set_text_caret(&cell_id(&table, 1, 1), 1);
+        state.text_edit = true;
+        assert!(!italic_pressed(&state));
+        state.dispatch_chrome("home.italic@at:1:1").expect("italic");
+        assert!(italic_pressed(&state));
+        state.set_text_caret(&cell_id(&table, 1, 0), 1);
+        assert!(!italic_pressed(&state));
+    }
+
+    #[test]
+    fn catches_shift_enter_in_a_table_cell_starting_a_new_paragraph() {
+        // Catches: Shift+Enter in a table cell doing what Enter does, so the cell gets a second paragraph (its own
+        // spacing and bullet) instead of a line break.
+        let (mut state, bytes, table) = table_state();
+        state.set_text_caret(&cell_id(&table, 1, 1), 1);
+        state.text_edit = true;
+        assert!(state
+            .type_key("Enter", false, false, false, true)
+            .expect("key"));
+        type_str(&mut state, &["x"]);
+        let cells = saved_cells(&state, &bytes);
+        let cell = cells.iter().find(|c| c.contains("<a:br"));
+        let cell = cell.expect("a line break in the file");
+        assert_eq!(cell.matches("<a:p>").count(), 1, "{cell}");
+        assert!(
+            cell.contains("<a:t>4</a:t>") && cell.contains("<a:t>x2</a:t>"),
+            "{cell}"
+        );
+    }
+
+    #[test]
+    fn catches_space_before_or_after_doing_nothing_on_a_slide() {
+        // Catches: `home.space-before` / `home.space-after` (the host ribbon's buttons) sent to a deck answered with an
+        // error the ribbon drops, so nothing happens; and a second press not taking the space away again.
+        let (mut state, _) = deck_state();
+        let shown = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            let el = &edit.session.host.slides[0].elements[0];
+            let p = nitro_xml_pptx::edit::text::shared_paragraph(el, None).expect("text");
+            (p.before_pt, p.after_pt)
+        };
+        let before = done_len(&state);
+        state.dispatch_chrome("home.space-before").expect("before");
+        assert_eq!(shown(&state).0, Some(12.0));
+        state
+            .dispatch_chrome("home.space-after@at:2:2")
+            .expect("after");
+        assert_eq!(shown(&state), (Some(12.0), Some(12.0)));
+        assert_eq!(done_len(&state), before + 2);
+        state.dispatch_chrome("home.space-before").expect("before");
+        assert_eq!(shown(&state), (Some(0.0), Some(12.0)));
+        // With nothing selected it is refused, not ignored.
+        state.selected_ids.clear();
+        state.text_caret = None;
+        let edit = state.edit.as_mut().expect("edit");
+        edit.select_elements(Vec::<String>::new());
+        assert!(state.dispatch_chrome("home.space-before").is_err());
     }
 
     #[test]

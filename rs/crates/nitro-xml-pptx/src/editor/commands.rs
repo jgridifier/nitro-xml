@@ -1972,8 +1972,12 @@ impl PptxCommandSurface {
             }
         }
 
-        // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text.
+        // A table cell's text is formatted through the cell (`cellRow` / `cellCol`), not the table's own text. Cells picked
+        // as a range, or the whole table, are formatted through each of them (`fromRow` .. `toCol`).
         if RANGE_STYLE_COMMANDS.contains(&id) || PARAGRAPH_COMMANDS.contains(&id) {
+            if args.get("fromRow").is_some() {
+                return self.dispatch_cells_format(id, args, selection, session);
+            }
             if let Some(cell) = cell_arg(id, args)? {
                 if matches!(id, "home.bullets" | "home.numbering")
                     && args.get("value").is_some_and(|v| !v.is_null())
@@ -4791,6 +4795,150 @@ impl PptxCommandSurface {
             "setCellRangeStyle"
         };
         self.run_shape_op(op, &patch, session)
+    }
+}
+
+impl PptxCommandSurface {
+    /// A character or paragraph format on all the text of several table cells (`fromRow`, `fromCol`, `toRow`, `toCol`),
+    /// as one undo step. A toggle turns off when all of them already have it. An empty cell holds the format for the text
+    /// typed into it; the cells a merge covers have no text and are left out.
+    fn dispatch_cells_format(
+        &mut self,
+        id: &str,
+        args: &Value,
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        use crate::edit::cell_format::{self as cf, ListKind};
+        let other = |message: String| EditError::Other { message };
+        if id == "insert.link" {
+            return Err(EditError::refused(
+                "table_cell_format",
+                "Select the text to link in one cell.",
+            ));
+        }
+        let table_id = selection
+            .primary_id()
+            .ok_or_else(|| other(format!("{id} needs a selected table")))?;
+        let slide = selection.slide_index;
+        let el = session
+            .host
+            .slide(slide)
+            .ok()
+            .and_then(|s| s.elements.iter().find(|e| e.id == table_id))
+            .ok_or_else(|| other(format!("{id}: table {table_id} is not on the slide")))?;
+        let model = el
+            .table
+            .as_ref()
+            .ok_or_else(|| EditError::refused("table_not_table", format!("{id} needs a table.")))?;
+        let cells: Vec<(usize, usize)> =
+            named_cells(id, args, model.rows.len(), model.column_widths.len())?
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(r, c)| {
+                    let cell = model.rows.get(*r).and_then(|row| row.cells.get(*c));
+                    cell.is_some_and(|cell| !cell.is_covered())
+                })
+                .collect();
+        let cell_at = |(r, c): (usize, usize)| &model.rows[r].cells[c];
+        let place = |(r, c): (usize, usize)| json!({ "slideIndex": slide, "elementId": table_id, "row": r, "col": c });
+        let mut ops: Vec<(&str, Value)> = Vec::new();
+        if PARAGRAPH_COMMANDS.contains(&id) {
+            let last = |at| cf::paragraph_count(cell_at(at)) as u32 - 1;
+            let field = match id {
+                "home.line-spacing" => {
+                    let pct = line_spacing_arg_pct(args)?
+                        .ok_or_else(|| other(format!("{id}: pick a spacing")))?;
+                    ("lineSpacingPct", json!(pct))
+                }
+                "home.bullets" | "home.numbering" => {
+                    let pressed = if id == "home.bullets" {
+                        ListKind::Bullet
+                    } else {
+                        ListKind::Numbered
+                    };
+                    let mut on = true;
+                    for &at in cells.iter().filter(|at| !cell_at(**at).text.is_empty()) {
+                        let kinds = cf::touched_kinds(cell_at(at), 0, last(at)).map_err(other)?;
+                        on &= kinds.iter().all(|k| *k == pressed);
+                    }
+                    let kind = match (on, pressed) {
+                        (true, _) => "none",
+                        (false, ListKind::Numbered) => "numbered",
+                        (false, _) => "bullet",
+                    };
+                    ("listKind", json!(kind))
+                }
+                "home.indent" => ("levelDelta", json!(1)),
+                "home.outdent" => ("levelDelta", json!(-1)),
+                align => ("align", json!(align.trim_start_matches("home.align-"))),
+            };
+            for &at in &cells {
+                if let Some(delta) = field.1.as_i64().filter(|_| field.0 == "levelDelta") {
+                    let delta = if delta > 0 { 1 } else { -1 };
+                    if !cf::level_would_change(cell_at(at), 0, last(at), delta).map_err(other)? {
+                        continue;
+                    }
+                }
+                let mut patch = place(at);
+                patch["fromParagraph"] = json!(0);
+                patch["toParagraph"] = json!(last(at));
+                patch[field.0] = field.1.clone();
+                ops.push(("setCellParagraphsStyle", patch));
+            }
+        } else {
+            let with_text: Vec<_> = cells
+                .iter()
+                .copied()
+                .filter(|at| !cell_at(*at).text.trim_matches('\n').is_empty())
+                .collect();
+            let all = |has: &dyn Fn(&TextSegmentSnap) -> bool| {
+                for &at in &with_text {
+                    let cell = cell_at(at);
+                    if !cf::range_all(cell, 0, cf::text_len(cell), has).map_err(other)? {
+                        return Ok(false);
+                    }
+                }
+                // Only empty cells: the format they hold for what is typed.
+                Ok(!with_text.is_empty()
+                    || cells.iter().all(|at| has(&cf::style_at(cell_at(*at), 0))))
+            };
+            let mut format = json!({});
+            character_format_patch(id, args, &all, &mut format)?;
+            let case = format.get("mode").is_some();
+            for &at in &cells {
+                let cell = cell_at(at);
+                // A cell of empty paragraphs has no text to format, and no single place to hold the format.
+                let skip = !with_text.contains(&at) && (case || !cell.text.is_empty());
+                if skip {
+                    continue;
+                }
+                let mut patch = place(at);
+                patch["from"] = json!(0);
+                patch["to"] = json!(cf::text_len(cell));
+                if let (Some(patch), Some(format)) = (patch.as_object_mut(), format.as_object()) {
+                    patch.extend(format.clone());
+                }
+                let op = if case {
+                    "setCellRangeCase"
+                } else {
+                    "setCellRangeStyle"
+                };
+                ops.push((op, patch));
+            }
+        }
+        let Some(&(op, _)) = ops.first() else {
+            return Ok(());
+        };
+        let registry = &self.registry;
+        session
+            .run(op, kind_for_op(op), vec![EditScope::Workbook], |host| {
+                for (op, args) in &ops {
+                    registry.run(op, host.as_any(), args)?;
+                }
+                Ok(())
+            })
+            .map(|_| ())
     }
 }
 

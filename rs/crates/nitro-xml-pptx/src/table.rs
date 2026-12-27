@@ -11,6 +11,7 @@ use nitro_xml_opc::drawingml::{
 };
 use nitro_xml_opc::xml::{ns, Element, Node};
 
+use crate::edit::shapes::{FIELD_CHAR, LINE_BREAK_CHAR};
 use crate::inheritance::{attr, child_local, children_local};
 use crate::table_style::{
     normalize_table_style_guid, resolve_package_cell_style, CellBorders, TableBandFlags,
@@ -52,8 +53,9 @@ pub(crate) struct TableCell {
     pub rich: crate::table_cell_text::CellRich,
     pub h_merge: bool,
     pub v_merge: bool,
-    /// The cell holds an `a:br` or an `a:fld`, which the flat cell text cannot carry back.
-    pub has_break_or_field: bool,
+    /// The text as the editor counts it, set when the cell holds an `a:br` or an `a:fld` ([`cell_model_text`]); `text`
+    /// leaves the breaks out.
+    pub model_text: Option<String>,
 }
 
 pub fn table_row_count(table: &Element) -> usize {
@@ -224,7 +226,7 @@ fn parse_cell(
         }),
         h_merge: on_off(attr(cell, "hMerge")),
         v_merge: on_off(attr(cell, "vMerge")),
-        has_break_or_field: has_break_or_field(cell),
+        model_text: has_break_or_field(cell).then(|| cell_model_text(cell)),
     }
 }
 
@@ -362,6 +364,37 @@ fn table_style_id(tbl_pr: Option<&Element>) -> Option<String> {
     attr(tbl_pr, "tblStyle")
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+/// The cell's text as the editor holds it, one code point for each thing the caret steps over: paragraphs joined by `\n`,
+/// a line break (`a:br`) as `U+000B`, a field (`a:fld`) as `U+FFFC`, as in a shape's text.
+pub(crate) fn cell_model_text(cell: &Element) -> String {
+    if !has_break_or_field(cell) {
+        return cell_text(cell);
+    }
+    let Some(body) = child_local(cell, "txBody", ns::A) else {
+        return cell_text(cell);
+    };
+    let mut out = String::new();
+    for (i, p) in children_local(body, "p", ns::A).into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        for n in &p.children {
+            let Node::Element(e) = n else { continue };
+            if e.ns.as_deref() != Some(ns::A) {
+                continue;
+            }
+            match e.local.as_str() {
+                "br" => out.push(LINE_BREAK_CHAR),
+                // A field with no cached text paints nothing, so the caret has nothing to step over.
+                "fld" if !concat_t(e).is_empty() => out.push(FIELD_CHAR),
+                "r" => out.push_str(&concat_t(e)),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn cell_text(cell: &Element) -> String {

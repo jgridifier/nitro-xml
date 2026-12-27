@@ -270,8 +270,8 @@ impl IncrView {
         Ok(Some(Plan { parts, ids }))
     }
 
-    /// The view now shows `plan` for `host`.
-    pub(crate) fn commit(&mut self, host: &PptxHost, plan: Plan) {
+    /// The view now shows `plan` for `host`. Gives back the parts it shows.
+    pub(crate) fn commit(&mut self, host: &PptxHost, plan: Plan) -> Vec<(usize, String)> {
         for (i, _) in &plan.parts {
             self.shadow[*i] = host.slides[*i].clone();
         }
@@ -279,6 +279,7 @@ impl IncrView {
         self.shadow_notes_dirty = host.notes_dirty.clone();
         self.ids = plan.ids;
         self.hits += 1;
+        plan.parts
     }
 }
 

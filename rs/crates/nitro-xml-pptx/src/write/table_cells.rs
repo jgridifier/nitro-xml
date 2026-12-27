@@ -13,9 +13,11 @@ use nitro_xml_opc::xml::ns;
 use nitro_xml_opc::xml::{Element, Node};
 
 use super::slide_xml::{
-    attr, child_mut, child_ref, elem, is_a, remove_attr, run_text, set_attr, set_text,
+    attr, child_mut, child_ref, elem, is_a, remove_attr, remove_children, run_text, set_attr,
+    set_text,
 };
-use crate::edit::table::{TableCellModel, TableRowModel};
+use crate::edit::shapes::{FIELD_CHAR, LINE_BREAK_CHAR};
+use crate::edit::table::{TableCellModel, TableRowModel, CELL_LOOK_FILLS, CELL_LOOK_PARTS};
 
 /// The rows of the `a:tbl` as opened, which the edited model's `source` indexes point into.
 pub(super) fn source_rows(tbl: &Element) -> Vec<Element> {
@@ -193,7 +195,7 @@ fn unformatted_cell(cell: &TableCellModel, source: &[Element]) -> Element {
             remove_attr(&mut tc, name);
         }
     }
-    if cell.text != crate::table::cell_text(original) {
+    if cell.text != crate::table::cell_model_text(original) {
         rewrite_text(&mut tc, &cell.text);
     }
     if let Some(anchor) = cell.anchor {
@@ -254,7 +256,11 @@ fn solid(color: &str) -> Element {
 /// Table Design's Shading and Borders and Table Layout's Cell Margins (#1427): what an edit set on the cell, written
 /// into its `a:tcPr`.
 fn set_borders_and_fill(tc: &mut Element, cell: &TableCellModel) {
-    if cell.fill.is_none() && cell.edges.iter().all(Option::is_none) && cell.margins.is_none() {
+    if cell.fill.is_none()
+        && cell.edges.iter().all(Option::is_none)
+        && cell.margins.is_none()
+        && cell.look.is_none()
+    {
         return;
     }
     if child_ref(tc, "tcPr", ns::A).is_none() {
@@ -268,6 +274,25 @@ fn set_borders_and_fill(tc: &mut Element, cell: &TableCellModel) {
     let Some(pr) = child_mut(tc, "tcPr", ns::A) else {
         return;
     };
+    if let Some(look) = &cell.look {
+        if look.whole {
+            let parts = if look.keep_fill {
+                &CELL_LOOK_PARTS[..CELL_LOOK_FILLS]
+            } else {
+                CELL_LOOK_PARTS
+            };
+            remove_children(pr, ns::A, parts);
+            for name in ["marL", "marR", "marT", "marB"] {
+                remove_attr(pr, name);
+            }
+        }
+        for (name, emu) in &look.margins {
+            set_attr(pr, name, &emu.max(&0).to_string());
+        }
+        for part in &look.parts {
+            put_tcpr(pr, part.to_element());
+        }
+    }
     if let Some(margins) = cell.margins {
         for (emu, name) in margins.iter().zip(["marL", "marR", "marT", "marB"]) {
             set_attr(pr, name, &emu.max(&0).to_string());
@@ -341,14 +366,24 @@ fn new_cell(cell: &TableCellModel) -> Element {
             set_attr(&mut end, "lang", "en-US");
             p.children.push(Node::Element(end));
         } else {
-            let mut rpr = elem(ns::A, "rPr");
-            set_attr(&mut rpr, "lang", "en-US");
-            let mut t = elem(ns::A, "t");
-            set_text(&mut t, line);
-            let mut r = elem(ns::A, "r");
-            r.children.push(Node::Element(rpr));
-            r.children.push(Node::Element(t));
-            p.children.push(Node::Element(r));
+            for (i, piece) in line.split(LINE_BREAK_CHAR).enumerate() {
+                let mut rpr = elem(ns::A, "rPr");
+                set_attr(&mut rpr, "lang", "en-US");
+                if i > 0 {
+                    let mut br = elem(ns::A, "br");
+                    br.children.push(Node::Element(rpr.clone()));
+                    p.children.push(Node::Element(br));
+                }
+                if piece.is_empty() {
+                    continue;
+                }
+                let mut t = elem(ns::A, "t");
+                set_text(&mut t, piece);
+                let mut r = elem(ns::A, "r");
+                r.children.push(Node::Element(rpr));
+                r.children.push(Node::Element(t));
+                p.children.push(Node::Element(r));
+            }
         }
         body.children.push(Node::Element(p));
     }
@@ -390,14 +425,26 @@ fn paragraphs(body: &Element) -> Vec<&Element> {
         .collect()
 }
 
+/// The text runs, line breaks and fields of a paragraph, in order.
 fn runs(p: &Element) -> Vec<&Element> {
     p.children
         .iter()
         .filter_map(|n| match n {
-            Node::Element(r) if is_a(r, "r") => Some(r),
+            Node::Element(r) if is_a(r, "r") || is_a(r, "br") || is_a(r, "fld") => Some(r),
             _ => None,
         })
         .collect()
+}
+
+/// The text run at `at` of [`runs`], or the nearest one before it, else after it.
+fn text_run_near(p: &Element, at: usize) -> Option<usize> {
+    let all = runs(p);
+    let is_text = |i: &usize| is_a(all[*i], "r");
+    let end = (at + 1).min(all.len());
+    (0..end)
+        .rev()
+        .find(is_text)
+        .or_else(|| (end..all.len()).find(is_text))
 }
 
 /// Replace the text of `tc` with `text` (paragraphs joined by `\n`) keeping run and paragraph properties.
@@ -425,7 +472,14 @@ fn rewrite_text(tc: &mut Element, text: &str) {
             old.push(('\n', Origin::Break(pi - 1)));
         }
         for (ri, r) in runs(p).into_iter().enumerate() {
-            old.extend(run_text(r).chars().map(|c| (c, Origin::Run(pi, ri))));
+            let origin = Origin::Run(pi, ri);
+            if is_a(r, "br") {
+                old.push((LINE_BREAK_CHAR, origin));
+            } else if is_a(r, "fld") {
+                old.extend((!run_text(r).is_empty()).then_some((FIELD_CHAR, origin)));
+            } else {
+                old.extend(run_text(r).chars().map(|c| (c, origin)));
+            }
         }
     }
     let new: Vec<char> = text.chars().collect();
@@ -447,11 +501,13 @@ fn rewrite_text(tc: &mut Element, text: &str) {
     }
     .min(old_paras.len() - 1);
     let style = match inherit {
-        Some(o @ Origin::Run(..)) => o,
+        // After a line break or a field, the text run nearest to it.
+        Some(Origin::Run(p, r)) => {
+            text_run_near(&old_paras[p], r).map_or(Origin::Bare(p), |r| Origin::Run(p, r))
+        }
         // After a paragraph break the next paragraph's first run, else a bare paragraph.
-        _ => runs(&old_paras[para_at])
-            .first()
-            .map_or(Origin::Bare(para_at), |_| Origin::Run(para_at, 0)),
+        _ => text_run_near(&old_paras[para_at], 0)
+            .map_or(Origin::Bare(para_at), |r| Origin::Run(para_at, r)),
     };
     // A text whose characters only changed case (Change Case) keeps each character in the run it was in, so the run
     // boundaries and their formats stay where they were.
@@ -510,17 +566,36 @@ fn line_paragraph(old_paras: &[Element], template: usize, atoms: &[(char, Origin
     let mut i = 0;
     while i < atoms.len() {
         let origin = atoms[i].1;
+        let source = match origin {
+            Origin::Run(pi, ri) => runs(&old_paras[pi]).get(ri).copied(),
+            _ => None,
+        };
+        // A line break or a field goes with the text as it is; a break typed into the text takes the run's format.
+        if let Some(whole) = source.filter(|r| !is_a(r, "r")) {
+            fresh.push(Node::Element(whole.clone()));
+            i += 1;
+            continue;
+        }
+        if atoms[i].0 == LINE_BREAK_CHAR {
+            let mut br = elem(ns::A, "br");
+            let run = source.cloned();
+            let run = run.unwrap_or_else(|| bare_run(&old_paras[template]));
+            if let Some(rpr) = child_ref(&run, "rPr", ns::A) {
+                br.children.push(Node::Element(rpr.clone()));
+            }
+            fresh.push(Node::Element(br));
+            i += 1;
+            continue;
+        }
         let mut j = i;
         let mut piece = String::new();
-        while j < atoms.len() && atoms[j].1 == origin {
+        while j < atoms.len() && atoms[j].1 == origin && atoms[j].0 != LINE_BREAK_CHAR {
             piece.push(atoms[j].0);
             j += 1;
         }
-        let mut r = match origin {
-            Origin::Run(pi, ri) => runs(&old_paras[pi]).get(ri).map(|r| (*r).clone()),
-            _ => None,
-        }
-        .unwrap_or_else(|| bare_run(&old_paras[template]));
+        let mut r = source
+            .cloned()
+            .unwrap_or_else(|| bare_run(&old_paras[template]));
         match child_mut(&mut r, "t", ns::A) {
             Some(t) => set_text(t, &piece),
             None => {

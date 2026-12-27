@@ -1084,7 +1084,7 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
         extras,
     )?;
     el.shape_adjustments = shape_adjustments;
-    el.sp_effects = crate::edit::shapes::EffectsSnap::of_sp_pr(sp_pr);
+    el.sp_effects = crate::edit::shapes::EffectsSnap::of_shape(shape, sp_pr);
     el.equation = tx_body.and_then(crate::inline_equation::sole_equation);
     if let Some(tx) = tx_body {
         el.editor_text = Some(crate::edit::text::parse_editor_text(tx));
@@ -1453,7 +1453,7 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
         shape_paint_extras(cxn, Some(sp_pr), None, tx_body, None, ctx, None),
     )?;
     el.shape_adjustments = shape_adjustments;
-    el.sp_effects = crate::edit::shapes::EffectsSnap::of_sp_pr(Some(sp_pr));
+    el.sp_effects = crate::edit::shapes::EffectsSnap::of_shape(cxn, Some(sp_pr));
     Some(el)
 }
 

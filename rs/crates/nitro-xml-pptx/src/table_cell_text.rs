@@ -18,6 +18,8 @@ pub(crate) struct CellRun {
     pub text: String,
     pub is_line_break: bool,
     pub is_paragraph_break: bool,
+    /// An `a:fld` (slide number, date): one step for the caret, whatever text it shows.
+    pub is_field: bool,
     pub bold: bool,
     /// `b="0"`: not bold, also where the table's style makes the cell bold (a header row).
     pub not_bold: bool,
@@ -233,6 +235,7 @@ fn extract_runs(
             }
             let mut run = CellRun {
                 text: run_text(node),
+                is_field: node.local == "fld",
                 ..Default::default()
             };
             let r_pr = child_local(node, "rPr", ns::A);
@@ -588,6 +591,8 @@ pub(crate) struct CellBlock {
     pub marker: Option<CellMarker>,
     /// The list the paragraph is in (the caret code reads its level off the painted block).
     pub list: Option<ParaList>,
+    /// The paragraph ends in a line break, so an empty line follows it.
+    pub ends_in_break: bool,
 }
 
 struct Layout {
@@ -788,6 +793,7 @@ fn blocks_of(
                         exact_spacing: false,
                         marker,
                         list,
+                        ends_in_break: false,
                     };
                 }
                 if let Some(s) = strut_font_size(&group) {
@@ -795,6 +801,7 @@ fn blocks_of(
                 }
                 CellBlock {
                     css,
+                    ends_in_break: group.last().is_some_and(|r| r.is_line_break),
                     runs: group,
                     exact_spacing: layout.run_line_height.is_some(),
                     marker,

@@ -169,3 +169,20 @@ pub fn inside(all: &[Painted], root: u32) -> Vec<Painted> {
     }
     out
 }
+
+/// A `p:graphicFrame` holding the `a:tbl` rows `rows`, two columns wide, with the table style options `tbl_pr`.
+pub fn table(tbl_pr: &str, rows: &str) -> String {
+    format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="7" name="Table 6"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="914400"/><a:ext cx="6096000" cy="741680"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>{tbl_pr}<a:tblGrid><a:gridCol w="3048000"/><a:gridCol w="3048000"/></a:tblGrid>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
+    )
+}
+
+/// The `a:tc` elements of slide 1 in `bytes`, as XML, in reading order.
+pub fn cells(bytes: &[u8]) -> Vec<String> {
+    let xml = slide_xml(bytes);
+    xml.split("<a:tc>")
+        .flat_map(|s| s.split("<a:tc "))
+        .skip(1)
+        .map(|s| s[..s.find("</a:tc>").expect("cell end")].to_owned())
+        .collect()
+}

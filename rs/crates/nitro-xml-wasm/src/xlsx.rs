@@ -1641,7 +1641,7 @@ impl XlsxState {
         })
     }
 
-    fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
+    pub(crate) fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
         self.last_fill = None;
         if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
             // Arrows typed in the grid reach the host as key events, not through `editor_key`. They

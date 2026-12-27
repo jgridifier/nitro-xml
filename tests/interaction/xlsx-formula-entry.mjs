@@ -162,6 +162,26 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.an-arrow-enters-what-was-typed',
+		// Catches: 5 then Right leaving 5 in an open editor (Excel enters it and goes right), the next value typed at once going to the
+		// cell before, a second quick arrow lost, a finished formula not entered, or `=` then an arrow no longer pointing.
+		fn: async (page) => {
+			await goTo(page, 'D5');
+			for (const k of ['5', 'ArrowRight', '6', 'ArrowDown', 'ArrowDown', '7', 'ArrowLeft']) await page.keyboard.press(k);
+			await waitCell(page, 'D5', '5');
+			await waitCell(page, 'E5', '6');
+			await waitCell(page, 'E7', '7');
+			await page.keyboard.type('=D5*2');
+			await page.keyboard.press('ArrowDown');
+			await waitCell(page, 'D7', '10');
+			await page.keyboard.press('=');
+			await page.keyboard.press('ArrowUp');
+			await waitEditor(page, '=D7');
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.enter-closes-open-parentheses',
 		// Catches: `=SUM(A1:A3` committing as typed and showing #NAME? instead of Excel's `=SUM(A1:A3)` with its result 6.
 		fn: async (page) => {

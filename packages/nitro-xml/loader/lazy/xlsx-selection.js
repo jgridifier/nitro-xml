@@ -177,6 +177,11 @@ export function attach(el) {
   const editorOpen = () => state.commitsInFlight === 0 && (state.opensInFlight > 0 || gridEditorMounted());
   /** A character that starts an edit is on its way: the keys pressed after it are the editor's, though it isn't drawn yet. */
   const opening = () => state.commitsInFlight === 0 && state.opensInFlight > 0;
+  /**
+   * An arrow for the cell editor: with one open, on its way or closing, the engine takes it in order with the other keys. It enters
+   * what was typed and goes one cell on (as Enter does), moves the caret (after F2), or points a formula at a cell.
+   */
+  const editorArrow = (e) => /^Arrow/.test(e.key) && !(e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) && el._readonly === false && (isEditing() || state.opensInFlight > 0 || !!(state.leaving && !state.held));
   const v = sr && sr.querySelector(".v");
   if (!sr || !v) return;
 
@@ -239,6 +244,7 @@ export function attach(el) {
     syncPending: Promise.resolve(),
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
     opensInFlight: 0, // text / F2 editor keys sent whose reply has not landed: they may be opening the editor right now
+    typed: null, // the character that opened the editor; "" when its arrows move the caret (F2, a click), null after the edit ended
     commitsInFlight: 0, // Enter/Tab editor keys sent whose reply has not landed: the editor is closing, not open
     leaving: null, // while the edit an Enter or Tab ends is still on the screen: resolves to whether it is gone (see afterEdit)
     held: 0, // keys waiting for that
@@ -288,9 +294,17 @@ export function attach(el) {
         return res;
       };
       d.editorKey = (ev, mac) => {
-        const commit = (ev.key === "Enter" || ev.key === "Tab") && (isEditing() || state.opensInFlight > 0);
+        const open = isEditing() || state.opensInFlight > 0;
+        if (ev.key === "F2") state.typed = open && state.typed === "" ? "=" : "";
+        else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey && (!open || (state.leaving && state.typed === null))) state.typed = ev.key;
+        else if (ev.key === "Escape") state.typed = null;
+        const arrow = editorArrow(ev);
+        // In a formula only the engine knows whether an arrow ends the edit or points at a cell.
+        const commit = open && (ev.key === "Enter" || ev.key === "Tab" || (arrow && !!state.typed && state.typed !== "="));
+        const after = arrow && !!state.leaving;
         const run = sendKey(ev, mac, commit);
-        if (commit) leave(run.then(editorGone, editorGone));
+        if (commit) state.typed = null;
+        if (commit || after) leave(run.then(editorGone, editorGone));
         return run;
       };
     }
@@ -1246,7 +1260,7 @@ export function attach(el) {
       queueMicrotask(clearSuppress);
       return afterEdit(() => moveArrow(e.key, e.shiftKey, e.altKey));
     }
-    if (isEditing() || ((e.ctrlKey || e.metaKey) && opening())) return;
+    if (isEditing() || ((e.ctrlKey || e.metaKey) && opening()) || editorArrow(e)) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement), and so does a slicer's list.
     if (e.composedPath().some((n) => n === el._ch || (n.classList && (n.classList.contains("nx") || n.classList.contains("xg-sl-list"))) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
@@ -1343,6 +1357,7 @@ export function attach(el) {
   el.shellAction = async (op, arg = "") => {
     // A click into the formula bar begins the edit in the engine. Keys typed right after it are links of the same chain, so they
     // must come after the begin (they were sent first and the begin then reset the bar to the cell's content, losing them).
+    if (op === "formula-focus") state.typed = "";
     if (op === "formula-focus") return ctrlObj.chain(() => origShell(op, arg));
     await state.syncPending;
     if (op === "cmd" && arg === "home.clear-contents") {
@@ -1649,6 +1664,7 @@ export function attach(el) {
       return link;
     },
     opening,
+    editorArrow,
     /** The cell under a client point as `{ row, col }` (clamped into the grid), or null off the cells. */
     cellAt: (clientX, clientY) => {
       if (!readGridMetrics()) return null;

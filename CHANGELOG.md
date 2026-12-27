@@ -25,6 +25,8 @@
 - **4:3 decks**: slide thumbnails and the layout gallery take the slide's own shape instead of cutting off its bottom.
 - **Typing right after Enter in Excel's Name Box**, a pick from its list or the Go To dialog goes to the new cell, however long the
   engine takes to get there (#1482). A box clicked right after OK in an Excel message keeps what is typed into it.
+- **Arrow keys enter what you typed** in an Excel cell and go to the next cell, as Enter and Tab do. After F2 they move the
+  caret, and in a formula that expects a cell they point at one, as before.
 - **Spelling underlines** in Word and PowerPoint move with their word while you type and scroll.
 - **Space between paragraphs on slides** is above the paragraph that asks for it, so bullets are evenly spaced; a
   percentage set on the paragraph itself is honored (`a:spcBef`, `a:spcAft`).

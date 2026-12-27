@@ -1704,13 +1704,25 @@ impl XlsxState {
                 edit.cell_mut().toggle_edit_mode();
                 return Ok(EditorKeyEffect::Handled);
             }
-            // Point mode: an arrow where a reference is expected moves the pointed cell.
             if let Some((d_row, d_col)) = arrow_delta(key) {
+                // Up and Down belong to the function-name list while it is showing.
+                if d_row != 0 && edit.cell_mut().move_suggestion(d_row as isize) {
+                    return Ok(EditorKeyEffect::Handled);
+                }
+                // Point mode: an arrow where a reference is expected moves the pointed cell.
                 if edit.cell_mut().point_arrow(d_row, d_col, shift) {
                     if let Some((row, col)) = edit.cell().pointed_cell() {
                         self.scroll_to_cell(row, col);
                     }
                     return Ok(EditorKeyEffect::Handled);
+                }
+                // Enter mode: the arrow enters what was typed and goes to the next cell its way.
+                if !shift && !edit.cell().in_edit_mode() {
+                    self.formula_commit()?;
+                    if self.pending_validation.is_some() {
+                        return Ok(EditorKeyEffect::Handled);
+                    }
+                    return Ok(self.step_by_arrow(key));
                 }
             }
         }
@@ -1954,6 +1966,9 @@ impl XlsxState {
             let (row, col) = self.advance_after(key, shift, target);
             return Ok(EditorKeyEffect::Move { row, col });
         }
+        if !shift && arrow_delta(key).is_some() {
+            return Ok(self.step_by_arrow(key));
+        }
         if key == "F2" {
             let edit = self.edit.as_mut().expect("edit");
             edit.begin_edit(target, None).map_err(|e| e.to_string())?;
@@ -1982,6 +1997,19 @@ impl XlsxState {
             return Ok(EditorKeyEffect::Handled);
         }
         Ok(EditorKeyEffect::Ignored)
+    }
+
+    /// An arrow key with no cell being edited: the cell cursor goes one cell on, past hidden rows and out of a merged cell.
+    fn step_by_arrow(&mut self, key: &str) -> EditorKeyEffect {
+        self.tab_trail = None;
+        let from = self.selection_target();
+        self.on_key(key, 0);
+        let to = self.selection_target();
+        self.scroll_to_cell(to.row, to.col);
+        EditorKeyEffect::Move {
+            row: to.row as i32 - from.row as i32,
+            col: to.col as i32 - from.col as i32,
+        }
     }
 
     /// After Enter or Tab commits (or is pressed with no cell edited) the active cell takes one step. Inside a
@@ -3007,6 +3035,52 @@ mod tests {
             EditorKeyEffect::Move { row: 1, col: 0 }
         ));
         assert_eq!(xlsx.selection_ref_now().as_deref(), Some("G22"));
+    }
+
+    #[test]
+    fn catches_an_arrow_leaving_a_typed_entry_open_instead_of_entering_it() {
+        // Catches: `7` then Right doing nothing (Excel enters 7 and goes right), the same for a finished formula, a second quick
+        // arrow lost, and the arrows that belong to the caret (F2) or to the formula's reference ending the edit too.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"4"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        xlsx.apply_selection_ref("AB40").expect("AB40");
+        let keys = |x: &mut crate::xlsx::XlsxState, keys: &[&str]| {
+            for k in keys {
+                x.editor_key(k, false, false, false, false, false).expect(k);
+            }
+            let editing = x.edit.as_ref().is_some_and(|e| e.cell().is_editing());
+            (x.selection_ref_now().unwrap_or_default(), editing)
+        };
+        let at = |cell: &str, editing: bool| (cell.to_owned(), editing);
+        assert_eq!(keys(xlsx, &["7", "ArrowRight"]), at("AC40", false));
+        assert_eq!(
+            keys(xlsx, &["8", "ArrowDown", "ArrowDown"]),
+            at("AC42", false)
+        );
+        assert_eq!(
+            keys(xlsx, &["=", "A", "1", "*", "2", "ArrowUp"]),
+            at("AC41", false)
+        );
+        assert_eq!(keys(xlsx, &["=", "ArrowUp"]), at("AC41", true), "pointing");
+        assert_eq!(keys(xlsx, &["Escape"]), at("AC41", false));
+        assert_eq!(keys(xlsx, &["F2", "9", "ArrowLeft"]), at("AC41", true));
+        assert_eq!(keys(xlsx, &["Escape"]), at("AC41", false));
+        let value = |row: u32, col: u32| {
+            let sheet = h.xlsx.as_ref()?.sheet_ref(0)?;
+            let mut cells = sheet.cells.iter();
+            Some(cells.find(|c| c.row == row && c.col == col)?.value.clone())
+        };
+        assert_eq!(value(39, 27), Some(DumpCellValue::Number(7.0)));
+        assert_eq!(value(39, 28), Some(DumpCellValue::Number(8.0)));
+        assert_eq!(value(41, 28), Some(DumpCellValue::Number(8.0)), "=A1*2");
     }
 
     #[test]

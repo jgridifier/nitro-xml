@@ -944,6 +944,9 @@ fn paint_rich_paragraphs<I: StringIntern>(
         if let Some(lh) = &para_model.line_height_css {
             set_style(ctx, para, "line-height", lh);
         }
+        if let Some(mt) = para_model.margin_top_px {
+            set_style(ctx, para, "margin-top", &format!("{}px", format_px(mt)));
+        }
         if let Some(mb) = para_model.margin_bottom_px {
             set_style(ctx, para, "margin-bottom", &format!("{}px", format_px(mb)));
         }

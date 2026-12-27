@@ -478,7 +478,10 @@ pub struct TextPaintParagraph {
     pub list_level: i8,
     /// CSS `line-height` (unitless multiplier or `"Npx"`).
     pub line_height_css: Option<String>,
-    /// Trailing gap after the paragraph (`spcBef` + `spcAft` combined).
+    /// Gap above the paragraph where no paragraph above it carries it: `spcBef` of the first one when the body asks for
+    /// it (`spcFirstLastPara`), and of the first `edit_tail` one.
+    pub margin_top_px: Option<f64>,
+    /// Gap to the next paragraph: this one's `spcAft` and the next one's `spcBef`.
     pub margin_bottom_px: Option<f64>,
     /// Exact line spacing: runs use `line-height: 0` inside the paragraph strut.
     pub run_line_height_zero: bool,
@@ -777,7 +780,8 @@ pub fn parse_text_paint_body(
                 level_text_color: level_run_style.text_color_hex,
                 list_level: para_level,
                 line_height_css: spacing.line_height_css,
-                margin_bottom_px: spacing.margin_bottom_px,
+                margin_top_px: Some(spacing.before_px),
+                margin_bottom_px: Some(spacing.after_px),
                 run_line_height_zero: spacing.run_line_height_zero,
                 empty_line_font_size_px,
                 east_asian_breaks,
@@ -827,6 +831,8 @@ pub fn parse_text_paint_body(
         Some(last) => edit_tail.truncate(last + 1),
         None => edit_tail.clear(),
     }
+    join_paragraph_gaps(&mut paras_result);
+    join_paragraph_gaps(&mut edit_tail);
 
     TextPaintBody {
         paragraphs: paras_result,
@@ -834,9 +840,23 @@ pub fn parse_text_paint_body(
     }
 }
 
+/// Moves each paragraph's `spcBef` into the gap of the one above it, since margins that meet would not add up.
+fn join_paragraph_gaps(paragraphs: &mut [TextPaintParagraph]) {
+    for i in 1..paragraphs.len() {
+        let before = paragraphs[i].margin_top_px.take().unwrap_or(0.0);
+        let above = &mut paragraphs[i - 1].margin_bottom_px;
+        *above = Some(above.unwrap_or(0.0) + before);
+    }
+    for p in paragraphs {
+        p.margin_top_px = p.margin_top_px.filter(|px| *px > 0.0);
+        p.margin_bottom_px = p.margin_bottom_px.filter(|px| *px > 0.0);
+    }
+}
+
 struct ParagraphPaintSpacing {
     line_height_css: Option<String>,
-    margin_bottom_px: Option<f64>,
+    before_px: f64,
+    after_px: f64,
     run_line_height_zero: bool,
 }
 
@@ -844,7 +864,7 @@ fn resolve_paint_paragraph_spacing(
     p_pr: Option<&Element>,
     list_styles: Option<&TextPaintListStyleCtx<'_>>,
     para_level: i8,
-    _para_font_size_px: Option<f64>,
+    para_font_size_px: Option<f64>,
     para_index: usize,
     para_count: usize,
 ) -> ParagraphPaintSpacing {
@@ -861,7 +881,7 @@ fn resolve_paint_paragraph_spacing(
         ctx.effective_level_styles
             .and_then(|m| crate::level_style::level_style_for(m, para_level))
     });
-    let own = p_pr.map(paragraph_spacing_from_p_pr);
+    let own = p_pr.map(|p| paragraph_spacing_from_p_pr(p, para_font_size_px));
     let level = level_style.map(level_spacing_from_style);
     let body = body_level.map(level_spacing_from_style);
 
@@ -884,7 +904,7 @@ fn resolve_paint_paragraph_spacing(
     };
     let before = pick_spacing(
         own.as_ref().and_then(|o| o.before_px),
-        body.as_ref().and_then(|b| b.before_px),
+        level.as_ref().and_then(|l| l.before_px),
         body_before,
     );
     let after = pick_spacing(
@@ -902,15 +922,6 @@ fn resolve_paint_paragraph_spacing(
     } else {
         0.0
     };
-    let margin_bottom_px = {
-        let combined = effective_before + effective_after;
-        if combined > 0.0 {
-            Some(combined)
-        } else {
-            None
-        }
-    };
-
     let has_own_ln = own
         .as_ref()
         .is_some_and(|o| o.line_exact_pt.is_some() || o.line_mult.is_some());
@@ -970,7 +981,8 @@ fn resolve_paint_paragraph_spacing(
 
     ParagraphPaintSpacing {
         line_height_css,
-        margin_bottom_px,
+        before_px: effective_before,
+        after_px: effective_after,
         run_line_height_zero,
     }
 }
@@ -1004,11 +1016,13 @@ fn level_spacing_from_style(
     }
 }
 
-fn paragraph_spacing_from_p_pr(p_pr: &Element) -> SpacingTriplet {
+/// `font_size_px` is what a percentage is of when the paragraph names no size of its own.
+fn paragraph_spacing_from_p_pr(p_pr: &Element, font_size_px: Option<f64>) -> SpacingTriplet {
     let basis = child_local(p_pr, "defRPr", ns::A)
         .and_then(|d| attr(d, "sz"))
         .and_then(|s| s.parse::<f64>().ok())
-        .map(|sz| sz / 100.0 * PT_TO_PX);
+        .map(|sz| sz / 100.0 * PT_TO_PX)
+        .or(font_size_px);
     let mut out = SpacingTriplet {
         line_mult: None,
         line_exact_pt: None,
@@ -1831,6 +1845,53 @@ mod tests {
         };
         let paras = parse_text_paint_paragraphs_with_list_styles(&doc.root, Some(&ctx));
         assert_eq!(paras[0].line_height_css.as_deref(), Some("1.08"));
+    }
+
+    // Catches: a paragraph's space-before put under it, so bullets 1 and 2 touch and the last one floats above the box's end.
+    #[test]
+    fn space_before_goes_above_its_paragraph() {
+        let gaps = |body: &str, space_first_last: bool| -> Vec<(Option<f64>, Option<f64>)> {
+            let doc = parse_xml_str(&format!(
+                r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr/>{body}</p:txBody>"#
+            ))
+            .unwrap();
+            let ctx = TextPaintListStyleCtx {
+                own_tx_body: Some(&doc.root),
+                inherited_tx_body: None,
+                is_body_placeholder: false,
+                effective_level_styles: None,
+                presentation_level_styles: None,
+                font_scheme: None,
+                space_first_last,
+                compat_line_spacing: false,
+                line_spacing_reduction: None,
+                inherited_field_type: None,
+                placeholder_type: None,
+            };
+            parse_text_paint_paragraphs_with_list_styles(&doc.root, Some(&ctx))
+                .iter()
+                .map(|p| (p.margin_top_px, p.margin_bottom_px))
+                .collect()
+        };
+        let para = |before: u32, after: u32| {
+            format!(
+                r#"<a:p><a:pPr><a:spcBef><a:spcPts val="{before}"/></a:spcBef><a:spcAft><a:spcPts val="{after}"/></a:spcAft></a:pPr><a:r><a:t>x</a:t></a:r></a:p>"#
+            )
+        };
+        // 3 pt = 4 px, 6 pt = 8 px, 9 pt = 12 px, 12 pt = 16 px.
+        let body = para(300, 600) + &para(900, 0) + &para(1200, 300);
+        assert_eq!(
+            gaps(&body, false),
+            [(None, Some(20.0)), (None, Some(16.0)), (None, None)]
+        );
+        assert_eq!(
+            gaps(&body, true),
+            [
+                (Some(4.0), Some(20.0)),
+                (None, Some(16.0)),
+                (None, Some(4.0))
+            ]
+        );
     }
 
     // Catches: compatLnSpc bodies keeping DEFAULT 1.2 instead of legacy 1.0.

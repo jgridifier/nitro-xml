@@ -1349,6 +1349,21 @@ mod tests {
         ])
     }
 
+    #[test]
+    fn rows_and_columns_no_sheet_has_do_not_stop_the_workbook() {
+        // Catches: a `<row r="0">`, a `<col min="0">` or a row a billion points high in a damaged file stopping the whole
+        // workbook from opening (#882).
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="1e308"/><cols><col min="0" max="2" width="20" customWidth="1"/><col min="7" max="0" width="9"/><col min="5" max="99999999999" width="12"/></cols><sheetData><row r="0" ht="4294967295" customHeight="1"><c><v>7</v></c></row><row r="4294967295" ht="20"/></sheetData></worksheet>"#;
+        let bytes = book_with_sheet(sheet);
+        let wb = crate::load_workbook(&bytes).expect("workbook");
+        let sheets = crate::parse_all_worksheets(&bytes, &wb).expect("sheets");
+        let sheet = sheets[0].as_ref().expect("a worksheet");
+        assert!(sheet.row_info.keys().all(|r| *r <= crate::address::MAX_ROW));
+        assert_eq!(sheet.columns.len(), 2);
+        assert_eq!(sheet.columns[0].min, 0);
+        assert!(!crate::dump_xlsx_view_ir_string(&wb, &sheets).is_empty());
+    }
+
     /// Rows that only read right when slices end in the right places: a shared formula and a
     /// spill reaching rows read later, rows without `r` (numbered from the row before), a
     /// self-closing row and a row with its own height.

@@ -138,8 +138,8 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
     }
     let extra_rows = options.extra_rows.unwrap_or(50);
     let extra_cols = options.extra_cols.unwrap_or(20);
-    let last_row = (last_row_used + extra_rows).min(MAX_ROW);
-    let last_col = (last_col_used + extra_cols).min(MAX_COL);
+    let last_row = last_row_used.saturating_add(extra_rows).min(MAX_ROW);
+    let last_col = last_col_used.saturating_add(extra_cols).min(MAX_COL);
 
     GridMetrics {
         zoom,

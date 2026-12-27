@@ -91,9 +91,13 @@ fn catches_a_cell_with_a_line_break_or_a_field_refusing_formats_and_typing() {
 }
 
 fn host_text(ed: &mut PptxEditor, id: &str, text: &str) {
+    host_text_at(ed, id, 0, text);
+}
+
+fn host_text_at(ed: &mut PptxEditor, id: &str, col: u32, text: &str) {
     ed.session
         .host
-        .set_slide_cell_text(0, Some(id), None, 0, 0, text)
+        .set_slide_cell_text(0, Some(id), None, 0, col, text)
         .expect("type");
 }
 
@@ -245,4 +249,27 @@ fn catches_a_header_cell_staying_bold_when_bold_is_turned_off() {
     };
     assert_eq!(run_of("Head").as_deref(), Some("normal"));
     assert_eq!(run_of("b").as_deref(), Some("700"));
+}
+
+#[test]
+fn catches_an_empty_paragraph_of_a_table_cell_drawn_with_no_line() {
+    // Catches: Enter in a table cell (or an empty paragraph from the file) drawing no line, so the caret stays on the line
+    // above, the row does not grow and the text after it moves up; and the empty line at another size than the file's.
+    let lines = cell(&format!(
+        r#"<a:p><a:r>{RPR}<a:t>One</a:t></a:r></a:p><a:p><a:endParaRPr sz="3000"/></a:p><a:p><a:r>{RPR}<a:t>Two</a:t></a:r></a:p>"#
+    ));
+    let (mut ed, id) = open("<a:tblPr/>", &[row(&[lines, plain("x")])]);
+    host_text_at(&mut ed, &id, 1, "x\n");
+    let all = painted(&ed.save().expect("save"));
+    let empty: Vec<Option<&str>> = all
+        .iter()
+        .filter(|p| p.attr("class") == Some("pptxv-table-para"))
+        .filter(|p| {
+            let mut children = all.iter().filter(|c| c.parent == p.id);
+            children.next().is_some_and(|c| c.tag == "br") && children.next().is_none()
+        })
+        .map(|p| p.style("font-size"))
+        .collect();
+    assert_eq!(empty.len(), 2, "one in each cell");
+    assert_eq!(empty[0], Some("30pt"));
 }

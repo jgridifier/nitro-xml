@@ -5,7 +5,9 @@
  *
  * Catches: ArrowUp/ArrowDown in text-edit mode falling through to the shape nudge (the shape moved 8 px while its text was
  * edited and the caret stayed put); the caret not keeping its x (sticky goal) across presses; Up on the first line and Down on
- * the last not going to the start and end; Shift+Down not extending the selection; and Esc then Down no longer nudging.
+ * the last not going to the start and end; Shift+Down not extending the selection; and Esc then Down no longer nudging. Also
+ * a click on an empty paragraph or on the empty line after a trailing line break putting the caret in the nearest line with
+ * text, and the caret of an empty paragraph drawn on the line below it (#1113).
  */
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -225,6 +227,22 @@ try {
 		await page.keyboard.press('ArrowUp');
 		const got = await at(want);
 		check(got === want, `Up: want caret ${want}, got ${got}`);
+	}
+	// A click on each line without text puts the caret there, and draws it there.
+	for (const [what, want] of [['the line after the trailing break', 26], ['the empty paragraph', 9]]) {
+		const line = await page.evaluate((eol) => {
+			const sr = document.querySelector('nitro-pptx').shadowRoot;
+			const br = sr.querySelector('br[data-pptx-eol]');
+			const paras = [...br.closest('.pptxv-para').parentNode.querySelectorAll('.pptxv-para')];
+			const r = (eol ? br : paras[1]).getBoundingClientRect();
+			const p = paras[1].getBoundingClientRect();
+			return { x: p.left + p.width / 2, y: r.top + r.height / 2, top: r.top, bottom: r.bottom };
+		}, want === 26);
+		await page.mouse.click(line.x, line.y);
+		const got = await at(want);
+		check(got === want, `click on ${what}: want caret ${want}, got ${got}`);
+		const drawn = await barAfter((b) => b.top >= line.top - 2 && b.top < line.bottom);
+		check(drawn && drawn.top >= line.top - 2 && drawn.top < line.bottom, `click on ${what}: the caret is drawn at ${drawn?.top}, not in ${line.top}..${line.bottom}`);
 	}
 } finally {
 	await browser.close();

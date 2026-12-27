@@ -324,6 +324,23 @@ try {
 	check(await until(textsAre([['Name', 'Value'], ['AlphaD', '42']])), `typing after ArrowDown in the last row: ${JSON.stringify(await texts())}`);
 	await undoTo(FIXTURE, 'Undo did not restore the cell text (ArrowDown)');
 
+	// Shift+Enter starts a line in the cell, and Home and End go by line there (the break is no text of a run).
+	await page.mouse.click(box.x + 1, box.y + box.h / 2);
+	check(await until(() => caretIn(1, 0)), 'the click before Shift+Enter did not put the caret in the cell');
+	await page.keyboard.press('End');
+	await page.keyboard.press('Shift+Enter');
+	await page.keyboard.type('xy');
+	await page.keyboard.press('Home');
+	await page.keyboard.type('H');
+	await page.keyboard.press('End');
+	await page.keyboard.type('E');
+	// Catches: Home / End in a cell going to the start / end of the whole cell instead of the line, and Shift+Enter making a
+	// new paragraph.
+	const byLine = async () => (await slideXml()).split('<a:tr ')[2].split(/<a:tc[ >]/)[1].split(/<a:br\b/).map((l) => [...l.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join(''));
+	check(await until(async () => (await byLine()).join('|') === 'Alpha|HxyE'), `Home and End on the second line of a cell: ${JSON.stringify(await byLine())}`);
+	for (let i = 0; i < 6 && !(await textsAre(FIXTURE)()); i++) await page.keyboard.press('Control+z');
+	check(await until(textsAre(FIXTURE)), 'Undo did not restore the cell text (Shift+Enter)');
+
 	// Shift+Arrow extends it too.
 	await page.mouse.click(box.x + 1, box.y + box.h / 2);
 	check(await until(() => caretIn(1, 0)), 'the click before Shift+Arrow did not put the caret in the cell');

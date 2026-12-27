@@ -41,7 +41,7 @@ const STYLE =
   ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
 
 import { keyQueue } from "./pptx-keys.js";
-import { cellAcross, cellEl, cellParas, emptyCellCaret, idOfCell, messenger, refusal, splitCell } from "./pptx-cell.js";
+import { blankLineNear, blankLines, cellAcross, cellEl, cellParas, emptyCellCaret, eolOf, idOfCell, messenger, onBlankLine, refusal, splitCell } from "./pptx-cell.js";
 import { attachCellRange } from "./pptx-cell-range.js";
 import { frameOf } from "./frame-scope.js";
 
@@ -169,9 +169,6 @@ export function attach(el) {
     return text ? out : [];
   };
 
-  /** The empty line after a paragraph's trailing line break (the painter's `<br data-pptx-eol>`), or null. */
-  const eolOf = (paraEl) => (paraEl.querySelector ? paraEl.querySelector("br[data-pptx-eol]") : null);
-
   /** Count code points in UTF-16 string s up to utf16Off. */
   const cpCount = (s, utf16Off) => {
     let cps = 0;
@@ -245,9 +242,6 @@ export function attach(el) {
       }
       // past newline
       if (rem === 0) {
-        // After a trailing line break the caret is on the empty line the painter draws there.
-        const eol = eolOf(para);
-        if (eol) return { eol };
         // position at end of last span of this para
         const spans = spansOf(para).filter((s) => !s.br);
         if (spans.length) {
@@ -332,8 +326,10 @@ export function attach(el) {
         if (dy * 10000 + dx < bd) { bd = dy * 10000 + dx; best = span; }
       }
     }
-    if (!best) return { shapeId, offset: 0, direct: false, cell: true };
+    const blank = blankLineNear(blankLines(parasOf(td), spansOf), y);
+    if (!best) return { shapeId, offset: blank ? blank.offset : 0, direct: false, cell: true };
     const r = best.getBoundingClientRect();
+    if (onBlankLine(blank, r, y)) return { shapeId, offset: blank.offset, direct: false, cell: true };
     const ci = x <= r.left ? 0 : x >= r.right ? cpLen(best.firstChild.data) : hitSpanAt(best, x) ?? cpLen(best.firstChild.data);
     return { shapeId, offset: domToShapeOffset(td, best.firstChild, cpToUtf16(best.firstChild.data, ci)), direct: false, cell: true };
   };
@@ -362,9 +358,11 @@ export function attach(el) {
       const off = domToShapeOffset(shapeEl, actualSpan.firstChild, utf16Off);
       return { shapeId, offset: off, direct: true };
     }
-    // Fallback: find nearest span by Y distance, breaking ties on the same line by X distance.
+    // Fallback: find nearest span of that shape by Y distance, breaking ties on the same line by X distance.
+    if (!topShape) return null;
     let best = null, bd = Infinity;
     for (const shapeEl of dom.querySelectorAll('[data-pptx-kind="text"], [data-pptx-kind="shape"]')) {
+      if (shapeEl.closest("[data-pptx-element]") !== topShape) continue;
       for (const span of shapeEl.querySelectorAll('.pptxv-para span')) {
         if (span.hasAttribute("data-pptx-bullet-marker")) continue;
         const tn = span.firstChild;
@@ -381,15 +379,14 @@ export function attach(el) {
     const { span, shapeEl } = best;
     // Beside the glyphs but inside the shape places the caret; a point on no shape (empty slide, the desk) is no text hit.
     if (!hits.some((h) => shapeEl.contains(h))) return null;
-    // A shape stacked above the text (a picture, a shape with no text) takes the press: its text is not under the pointer.
-    const top = hits.find((h) => dom.contains(h) && h.closest && h.closest("[data-pptx-element]"));
-    if (top && top.closest("[data-pptx-element]") !== shapeEl.closest("[data-pptx-element]")) return null;
     const shapeId = shapeEl.dataset.elementId;
     if (!shapeId) return null;
     const r = span.getBoundingClientRect();
     const ci = x <= r.left ? 0 : x >= r.right ? cpLen(span.firstChild.data) : hitSpanAt(span, x) ?? cpLen(span.firstChild.data);
     const utf16Off = cpToUtf16(span.firstChild.data, ci);
-    const off = domToShapeOffset(shapeEl, span.firstChild, utf16Off);
+    // On a line without text the caret goes there, not to the nearest line with some.
+    const blank = blankLineNear(blankLines(parasOf(shapeEl), spansOf), y);
+    const off = onBlankLine(blank, r, y) ? blank.offset : domToShapeOffset(shapeEl, span.firstChild, utf16Off);
     // In text the user is working in (entered on a glyph or by typing, not by a press on an empty part of the box), anywhere in a
     // paragraph's box (between its wrapped lines, after a short line) is a text press at the nearest character, so a drag from
     // there selects text and does not move the shape. Elsewhere in the frame, or after an empty press, it only selects the shape.
@@ -703,13 +700,14 @@ export function attach(el) {
     // End on a wrapped line: drawn at the end of that line, though the offset is also the next line's start.
     const up = (isUp() && upRect(shapeEl, caret.offset)) || (isDown() && downRect(shapeEl, caret.offset));
     if (up) return up;
-    const pos = shapeToDomPos(shapeEl, caret.offset);
-    if (!pos) return shapeEl.localName === "td" ? emptyCellCaret(shapeEl) : promptCaretRect(caret.shapeId);
-    if (pos.eol) {
-      // After a trailing line break: the empty line the painter draws there.
-      const b = pos.eol.getBoundingClientRect();
+    // On a line without text (an empty paragraph, the line after a trailing break) there is no glyph to go by.
+    const blank = blankLines(parasOf(shapeEl), spansOf).find((l) => l.offset === caret.offset);
+    if (blank) {
+      const b = blank.node.getBoundingClientRect();
       return b.height > 0 ? { x: b.left, top: b.top, h: b.height } : null;
     }
+    const pos = shapeToDomPos(shapeEl, caret.offset);
+    if (!pos) return shapeEl.localName === "td" ? emptyCellCaret(shapeEl) : promptCaretRect(caret.shapeId);
     try {
       const r = document.createRange();
       r.setStart(pos.node, pos.utf16Off);

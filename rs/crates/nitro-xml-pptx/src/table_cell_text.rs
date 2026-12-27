@@ -678,8 +678,25 @@ fn strut_font_size(runs: &[CellRun]) -> Option<f64> {
 
 /// `cellParagraphBlocks`: `None` when the cell renders as plain runs.
 pub(crate) fn paragraph_blocks(rich: &CellRich, cell_text: &str) -> Option<Vec<CellBlock>> {
-    let paragraphs = rich.paragraphs.as_ref().filter(|p| !p.is_empty())?;
+    let paragraphs = match rich.paragraphs.as_deref().filter(|p| !p.is_empty()) {
+        Some(paragraphs) => paragraphs,
+        None if has_empty_paragraph(rich) => &[],
+        None => return None,
+    };
     blocks_of(rich, cell_text, paragraphs, false)
+}
+
+/// Whether a cell with text also holds a paragraph without any: it is an empty line, as in PowerPoint, which plain runs
+/// between paragraph breaks would not draw.
+fn has_empty_paragraph(rich: &CellRich) -> bool {
+    let runs = rich.runs.as_deref().unwrap_or_default();
+    runs.split(|r| r.is_paragraph_break)
+        .any(|paragraph| !has_content(paragraph))
+        && has_content(runs)
+}
+
+fn has_content(runs: &[CellRun]) -> bool {
+    runs.iter().any(|r| !r.text.is_empty() || r.is_line_break)
 }
 
 /// [`paragraph_blocks`] for the cell whose text is being edited: its empty bulleted paragraphs show their marker (and
@@ -755,18 +772,19 @@ fn blocks_of(
         })
         .collect();
     let has = |l: &Layout, key: &str| l.css.iter().any(|(k, _)| *k == key);
-    let needs = (0..count).any(|i| {
-        !follows[i]
-            || paragraphs.get(i).and_then(|p| p.rtl) == Some(true)
-            || has(&layouts[i], "margin-inline-start")
-            || has(&layouts[i], "text-indent")
-            || has(&layouts[i], "margin-block-end")
-            || paragraphs.get(i).is_some_and(|p| p.marker.is_some())
-            || layouts[i]
-                .css
-                .iter()
-                .any(|(k, v)| *k == "line-height" && *v != num(DEFAULT_LINE_HEIGHT))
-    });
+    let needs = has_empty_paragraph(rich)
+        || (0..count).any(|i| {
+            !follows[i]
+                || paragraphs.get(i).and_then(|p| p.rtl) == Some(true)
+                || has(&layouts[i], "margin-inline-start")
+                || has(&layouts[i], "text-indent")
+                || has(&layouts[i], "margin-block-end")
+                || paragraphs.get(i).is_some_and(|p| p.marker.is_some())
+                || layouts[i]
+                    .css
+                    .iter()
+                    .any(|(k, v)| *k == "line-height" && *v != num(DEFAULT_LINE_HEIGHT))
+        });
     if !needs {
         return None;
     }
@@ -779,8 +797,7 @@ fn blocks_of(
                 let mut css = layout.css;
                 let marker = paragraphs.get(index).and_then(|p| p.marker.clone());
                 let list = paragraphs.get(index).and_then(|p| p.list);
-                let has_content = group.iter().any(|r| !r.text.is_empty() || r.is_line_break);
-                if !has_content {
+                if !has_content(&group) {
                     if let Some(end) = paragraphs.get(index).and_then(|p| p.end_para_font_size) {
                         css.push(("font-size", format!("{}pt", num(end))));
                     }

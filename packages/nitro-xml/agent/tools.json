@@ -3207,7 +3207,7 @@
       "name": "set_shape_autofit",
       "format": "pptx",
       "command": "setShapeAutofit",
-      "description": "Set a shape's text autofit mode (none, normal, shape).",
+      "description": "Set how a shape and its text fit: `normal` makes the text smaller so it fits the shape, `shrink` changes the shape's height to fit its text, `none` does neither.",
       "inputSchema": {
         "type": "object",
         "required": [

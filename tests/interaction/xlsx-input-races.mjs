@@ -176,7 +176,7 @@ const keysAfterGoTo = async (page, how, ref, keys) => {
 
 /** A value typed straight after Enter goes to the new cell, and the keys after it on from there. */
 const typeAfterGoTo = (how) => async (page) => {
-	await keysAfterGoTo(page, how, 'D5', ['0', '.', '2', '5', 'Enter', 'ArrowDown', '7', 'ArrowRight']);
+	await keysAfterGoTo(page, how, 'D5', ['0', '.', '2', '5', 'Enter', 'ArrowDown', '7', 'Tab']);
 	await waitState(page, 'the keys end on E7', (s) => s.name === 'E7' && !s.editing);
 	await goToAndRead(page, 'D5', '0.25');
 	await goToAndRead(page, 'D7', '7');
@@ -203,13 +203,12 @@ const CHECKS = [
 		fn: async (page) => {
 			await keysAfterGoTo(page, 'request', 'D500', ['Delete', 'ArrowDown', 'ArrowDown', 'ArrowRight']);
 			await waitState(page, 'the arrows end on E502', (s) => s.name === 'E502');
-			await step('E502 is on the screen', pollUntil(page, () => {
+			// An empty cell has no element of its own: its row's header says where it is.
+			await step('row 502 is on the screen', pollUntil(page, () => {
 				const el = document.querySelector('nitro-xlsx');
-				const cell = el.shadowRoot.querySelector('[data-testid="cell-E502"]');
-				const at = cell && cell.getBoundingClientRect();
-				const view = el.getBoundingClientRect();
-				return !!at && at.top >= view.top && at.bottom <= view.bottom;
-			}, null, (ok) => ok, { timeout: TIMEOUT, label: 'E502 in view' }));
+				const box = (n) => { const r = n && n.getBoundingClientRect(); return r && { top: Math.round(r.top), bottom: Math.round(r.bottom) }; };
+				return { row: box(el.shadowRoot.querySelector('.xg-hdr-row [data-index="501"]')), view: box(el.shadowRoot.querySelector('.xg-root')) };
+			}, null, ({ row, view }) => !!row && row.top >= view.top && row.bottom <= view.bottom, { timeout: TIMEOUT, label: 'row 502 in view' }));
 			await goToAndRead(page, 'A1', '1');
 			return null;
 		},

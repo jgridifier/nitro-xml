@@ -23,7 +23,6 @@
 - **Equations made in PowerPoint** in the last paragraph of a text box are drawn, at their own size and place (#1477).
 - **Equations on slides show again in the browser**: their markup was read as SVG, which no browser draws.
 - **4:3 decks**: slide thumbnails and the layout gallery take the slide's own shape instead of cutting off its bottom.
-- **Spelling underlines** in Word and PowerPoint move with their word while you type and scroll.
 - `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
   not entered; no `nitro-validation` event is sent for it.
 

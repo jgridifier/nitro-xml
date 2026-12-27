@@ -21,6 +21,8 @@
   resized or formatted, in PowerPoint's own steps, and saves the scale (#1478). On a device with no Calibri and no web
   fonts, Calibri text is drawn at Calibri's width, so lines and labels break where Office breaks them (#1480).
 - **Equations made in PowerPoint** in the last paragraph of a text box are drawn, at their own size and place (#1477).
+- **Equations on slides show again in the browser**: their markup was read as SVG, which no browser draws.
+- **4:3 decks**: slide thumbnails and the layout gallery take the slide's own shape instead of cutting off its bottom.
 - `nitro-xml` in Excel: the shell op `validation-pending` can now answer with `"formula": true` for a formula that was
   not entered; no `nitro-validation` event is sent for it.
 

@@ -3,7 +3,7 @@
  * PowerPoint table Merge Cells, Split Cells and cell alignment, and the grid columns' ids (#1211, #1279), on the built pptx-full
  * demo (Chromium). A range of cells is selected by a drag or Shift+click and merged: the painted table shows one cell spanning them
  * with the covered cells' text in it, the caret sits in it, a click anywhere in it lands in it, and Tab and Shift+Tab skip the
- * covered cells. A cut through a merged cell is refused with a message and an error event. Split Cells asks for columns and rows
+ * covered cells. A range that touches part of a merged cell takes in all of it, and merges with it. Split Cells asks for columns and rows
  * and splits the merged cell back into its grid (anything else is refused). Align Top / Center Vertically / Align Bottom set where
  * the text sits, in one cell or a range. Each action is one undo step, and a save and reopen keep it. Insert Left / Right keep
  * the authored column ids and give the new columns ids of their own. Real mouse and keyboard; waits on state only.
@@ -280,23 +280,24 @@ try {
 	await page.keyboard.press('Control+z');
 	check(await until(textsAre([['A1\nB1\nA2\nB2', '', 'C1'], ['', '', 'C2'], ['A3', 'B3', 'C3']])), 'Ctrl+Z did not take the typed letter out of the merged cell');
 
-	// ---- a range that cuts through a merged cell is refused ----
+	// ---- a range that touches part of a merged cell takes in the whole of it, as in PowerPoint ----
 	await clickCell(0, 2);
 	await page.keyboard.down('Shift');
 	const corner = await spot(0, 0, 'corner');
 	await page.mouse.click(corner.x, corner.y);
 	await page.keyboard.up('Shift');
-	// Catches: Shift+click in another cell not selecting a range.
-	check(await until(rangeBoxes, (n) => n === 2), `Shift+click did not select the cells of row 0: ${await rangeBoxes()} boxes`);
+	// Catches: Shift+click in another cell not selecting a range, or the range stopping at row 0 though the merged cell goes on.
+	check(await until(rangeBoxes, (n) => n === 3), `Shift+click did not select the merged cell, C1 and C2: ${await rangeBoxes()} boxes`);
 	await openTab('Table Layout');
 	check(await enabled('tablelayout.merge', true), `Merge Cells is disabled for a range of 2 cells (ptable ${await page.evaluate(() => document.querySelector('nitro-pptx')._ch?.querySelector('[data-ptable]')?.dataset.ptable)} boxes ${await rangeBoxes()} sel ${JSON.stringify(await selection())} tabs ${await tabNames()}, open ${await page.evaluate(() => document.querySelector('.ox [role=tab][aria-selected=true]')?.dataset.t)})`);
 	const errs = errors.length;
 	const before = JSON.stringify(cellTexts(await slideXml()));
 	await button('tablelayout.merge').click();
-	// Catches: a range that cuts through a merged cell being clamped or half merged instead of refused with its reason.
-	check(await until(() => errors.length > errs), 'a merge cutting through a merged cell raised no error event');
-	check(errorsSince(errs).every((c) => c === 'table_merge_partial'), `the refusal has the wrong code: ${errorsSince(errs)}`);
-	check(JSON.stringify(cellTexts(await slideXml())) === before && JSON.stringify(merges(await slideXml())) === '[1,1,2,2]', 'a refused merge changed the table');
+	// Catches: a range over part of a merged cell refused, or merged without the rows the merged cell covers.
+	check(await until(async () => JSON.stringify(merges(await slideXml())) === '[1,1,4,3]'), `merging the merged cell with C1 and C2 wrote ${JSON.stringify(merges(await slideXml()))}`);
+	check(errors.length === errs, `the merge raised ${errorsSince(errs)}`);
+	await page.keyboard.press('Control+z');
+	check(await until(async () => JSON.stringify(cellTexts(await slideXml())) === before && JSON.stringify(merges(await slideXml())) === '[1,1,2,2]'), 'Ctrl+Z did not take the second merge back');
 
 	// ---- Split Cells: a dialog asks for columns and rows; only the way back to the merged grid is done ----
 	await clickCell(1, 2);
@@ -413,4 +414,4 @@ if (failures.length) {
 	console.error('FAIL pptx table merge:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx table merge: a drag or Shift+click selects a range of cells, Merge Cells merges it (one cell, caret in it, text gathered, Tab skips the covered cells, a cut through a merge is refused), Split Cells splits it back, Align Top/Center/Bottom set and paint where the text sits, each is one undo step, a save and reopen keep them, and the grid columns keep and add their ids');
+console.log('ok pptx table merge: a drag or Shift+click selects a range of cells, Merge Cells merges it (one cell, caret in it, text gathered, Tab skips the covered cells, a range over part of a merge takes in all of it), Split Cells splits it back, Align Top/Center/Bottom set and paint where the text sits, each is one undo step, a save and reopen keep them, and the grid columns keep and add their ids');

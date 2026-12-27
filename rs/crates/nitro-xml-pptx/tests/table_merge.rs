@@ -441,3 +441,20 @@ fn catches_a_table_made_by_merge_and_split_not_surviving_a_save_with_its_other_c
         assert_eq!(t.rows[r].cells[0].text, rows_before[r], "row {r} changed");
     }
 }
+
+#[test]
+fn catches_a_merged_cell_that_cannot_be_merged_with_the_cells_beside_it() {
+    // Catches: a range holding a whole merged cell and more cells refused, or merged with the old span left in the middle.
+    let (mut ed, id) = open(IDS);
+    ed.select_elements([id.clone()]);
+    for (args, want) in [
+        (range(0, 0, 1, 1), [1, 1, 2, 2]),
+        (range(0, 0, 2, 1), [1, 1, 3, 4]),
+    ] {
+        ed.dispatch_command("tablelayout.merge", &args)
+            .expect("merge");
+        let xml = slide_xml(&save(&ed, IDS));
+        let marks = ["gridSpan=", "rowSpan=", "hMerge=", "vMerge="].map(|m| count(&xml, m));
+        assert_eq!(marks, want, "{xml}");
+    }
+}

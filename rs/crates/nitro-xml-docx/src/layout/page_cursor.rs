@@ -496,7 +496,8 @@ impl PageCursor {
     }
 
     /// A fingerprint of the scalar state and the open page. Two flows with equal fingerprints at the
-    /// same block place every later block identically.
+    /// same block place every later block identically. Block ids are left out: they are positions,
+    /// which move when a paragraph is added or removed before them.
     pub(crate) fn state_signature(&self) -> u64 {
         use std::hash::Hasher;
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -517,7 +518,30 @@ impl PageCursor {
             }
             None => h.write_u8(0),
         }
-        h.write(&serde_json::to_vec(self.page()).expect("open page serialises"));
+        let page = serde_json::to_vec(self.page()).expect("open page serialises");
+        write_without_block_ids(&page, &mut h);
         h.finish()
     }
+}
+
+/// Hash a serialised page without its `blockId` values. (Inside a JSON string every quote is escaped,
+/// so the key cannot be mistaken for document text.)
+fn write_without_block_ids(json: &[u8], h: &mut impl std::hash::Hasher) {
+    const KEY: &[u8] = b"\"blockId\":\"";
+    let mut from = 0;
+    let mut i = 0;
+    while i + KEY.len() <= json.len() {
+        if json[i] == b'"' && json[i..].starts_with(KEY) {
+            let value = i + KEY.len();
+            h.write(&json[from..value]);
+            let end = json[value..]
+                .iter()
+                .position(|b| *b == b'"')
+                .map_or(json.len(), |n| value + n);
+            from = end;
+            i = end;
+        }
+        i += 1;
+    }
+    h.write(&json[from..]);
 }

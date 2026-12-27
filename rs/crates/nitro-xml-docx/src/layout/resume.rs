@@ -96,6 +96,24 @@ impl StepTable {
         }
     }
 
+    /// The blocks `at..at + removed` of `section` became `inserted` blocks: records of later blocks
+    /// move with them, and those of the replaced blocks go, except the first one's (its state before
+    /// the step does not depend on the block it placed).
+    pub(crate) fn splice(&mut self, section: usize, at: usize, removed: usize, inserted: usize) {
+        if removed == inserted {
+            return;
+        }
+        let tail = self.map.split_off(&(section, at + 1, BLOCK_STEP));
+        self.map
+            .extend(tail.into_iter().filter_map(|(key, record)| {
+                let (s, b, phase) = key;
+                if s != section {
+                    return Some((key, record));
+                }
+                (b >= at + removed.max(1)).then(|| ((s, b - removed + inserted, phase), record))
+            }));
+    }
+
     /// The greatest key.
     pub(crate) fn last_key(&self) -> Option<StepKey> {
         self.map.keys().next_back().copied()

@@ -41,6 +41,7 @@ mod util;
 mod wrap;
 
 pub use adapt_patch::{adapt_paragraph_patch, PatchDecline};
+pub(crate) use adapter::document_list_labels;
 pub use adapter::AdaptContext;
 pub use bidi::{apply_uax9_result, reorder_line_fragments_uax9};
 pub use incremental::{relayout_incremental, relayout_incremental_model, DirtyHint};

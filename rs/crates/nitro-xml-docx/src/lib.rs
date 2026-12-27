@@ -18,6 +18,7 @@
     clippy::unnecessary_unwrap
 )]
 
+mod block_ids;
 mod body;
 mod body_blocks;
 mod borders;

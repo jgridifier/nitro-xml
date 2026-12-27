@@ -15,8 +15,7 @@
     },
     {
       "name": "Enter and type a new clause",
-      "type": "\n8.4  Each party will comply with anti-bribery laws.",
-      "slow": "Enter rebuilds the whole view once"
+      "type": "\n8.4  Each party will comply with anti-bribery laws."
     },
     {
       "name": "turn on Track Changes",
@@ -86,8 +85,7 @@
     },
     {
       "name": "type in the clause just commented",
-      "type": " Courts only.",
-      "slow": "a paragraph holding a comment added this session rebuilds the whole view"
+      "type": " Courts only."
     }
   ]
 }

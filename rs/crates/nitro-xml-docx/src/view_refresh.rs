@@ -23,8 +23,8 @@ use crate::breaks::has_special_break;
 use crate::edit::host::DocxHost;
 use crate::layout::review_markup::paragraph_refs;
 use crate::write::{
-    new_paragraph_element_for_save, paragraph_element_for_save, reanchor_paragraph_comments,
-    roundtrip_body_block, table_element_for_save,
+    comment_plan, new_paragraph_element_for_save, paragraph_element_for_save,
+    reanchor_paragraph_comments, roundtrip_body_block, table_element_for_save,
 };
 
 /// `w:` element names a plain paragraph may contain.
@@ -284,6 +284,72 @@ pub fn table_has_context(table: &Value) -> bool {
         })
 }
 
+/// The picture, chart and shape runs of a paragraph block, in order.
+pub fn picture_runs(block: &Value) -> Vec<&Value> {
+    block
+        .get("runs")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("image").is_some())
+        .collect()
+}
+
+/// The text a picture run is swapped for while its paragraph is parsed on its own (a private-use
+/// character: a document that really holds a run of just this one declines).
+const PICTURE_STAND_IN: &str = "\u{F0E1}";
+
+/// `paragraph` with every picture run directly in it swapped for a stand-in text run, and how many
+/// there were. Reading a picture needs the package's parts; one the edit did not touch is what the
+/// model says it is.
+fn without_pictures(paragraph: &Element) -> (std::borrow::Cow<'_, Element>, usize) {
+    use std::borrow::Cow;
+    let is_picture = |n: &Node| matches!(n, Node::Element(e) if crate::run::is_drawing_run(e));
+    let count = paragraph.children.iter().filter(|n| is_picture(n)).count();
+    if count == 0 {
+        return (Cow::Borrowed(paragraph), 0);
+    }
+    let mut out = paragraph.clone();
+    for node in out.children.iter_mut().filter(|n| is_picture(n)) {
+        let Node::Element(run) = node else { continue };
+        run.children = vec![Node::Element(Element {
+            ns: run.ns.clone(),
+            local: "t".to_owned(),
+            attrs: Vec::new(),
+            children: vec![Node::Text(PICTURE_STAND_IN.into())],
+        })];
+    }
+    (Cow::Owned(out), count)
+}
+
+/// Put `pictures` back where [`without_pictures`] took them out of the parsed paragraph `view`;
+/// `false` when the stand-ins are not all there.
+fn restore_pictures(view: &mut Value, pictures: &[&Value]) -> bool {
+    let mut left = pictures.iter();
+    if let Some(runs) = view.get_mut("runs").and_then(|r| r.as_array_mut()) {
+        for run in runs {
+            if run.get("text").and_then(|t| t.as_str()) == Some(PICTURE_STAND_IN) {
+                match left.next() {
+                    Some(picture) => *run = (*picture).clone(),
+                    None => return false,
+                }
+            }
+        }
+    }
+    left.next().is_none()
+}
+
+/// The ids the comments on a paragraph of `host` have in the saved file, which are the ids its view
+/// carries (a comment made in this session gets a number there).
+pub fn saved_comment_ids(host: &DocxHost, block: &Value) -> BTreeSet<String> {
+    let ids = block_comment_ids(block);
+    if ids.is_empty() || !host.comments_touched {
+        return ids;
+    }
+    let plan = comment_plan(host);
+    ids.iter().map(|id| plan.xml_id(id)).collect()
+}
+
 /// The comment ids carried by the runs of a paragraph block.
 pub fn block_comment_ids(block: &Value) -> BTreeSet<String> {
     block
@@ -305,10 +371,11 @@ pub fn plain_block_flags(xml: &str, numbering_part_exists: bool) -> Result<Vec<b
     Ok(crate::body_blocks::blocks(body)
         .into_iter()
         .map(|e| {
-            (e.local == "p"
-                && (element_is_plain(e, numbering_part_exists)
-                    || is_plain_with_comments(e, numbering_part_exists)))
-                || table_is_plain(e, numbering_part_exists)
+            (e.local == "p" && {
+                let (p, _) = without_pictures(e);
+                element_is_plain(&p, numbering_part_exists)
+                    || is_plain_with_comments(&p, numbering_part_exists)
+            }) || table_is_plain(e, numbering_part_exists)
         })
         .collect())
 }
@@ -437,7 +504,8 @@ impl SourceBlocks {
 
     /// The paragraph block `view_id` as the view would show it after saving `host_block` (a
     /// paragraph of `host`, from the file or made in this session). `None` when the paragraph is not
-    /// a plain one.
+    /// a plain one. Its pictures come from `host_block`: the caller has checked that the view shows the
+    /// same ones.
     pub fn view_paragraph(
         &self,
         host: &DocxHost,
@@ -465,6 +533,14 @@ impl SourceBlocks {
             }
             None => return Ok(None),
         };
+        let pictures = picture_runs(host_block);
+        let (element, masked) = {
+            let (e, n) = without_pictures(&element);
+            (e.into_owned(), n)
+        };
+        if masked != pictures.len() {
+            return Ok(None);
+        }
         let ids = block_comment_ids(host_block);
         let element = if ids.is_empty() {
             if !element_is_plain(&element, numbering_part_exists) {
@@ -472,15 +548,20 @@ impl SourceBlocks {
             }
             element
         } else {
-            // Comments: only ones the session has not edited, each wholly inside this paragraph in
-            // the file and carried by no other paragraph now. Their markers are then rebuilt from
-            // this paragraph alone, exactly as the saver rebuilds them around a changed paragraph.
-            let Some(&node) = self.node_by_id.get(id) else {
-                return Ok(None);
+            // Comments: each wholly inside this paragraph (in the file, for one that was there) and
+            // carried by no other paragraph now. Their markers are then rebuilt from this paragraph
+            // alone, exactly as the saver rebuilds them around a changed paragraph.
+            let plan = comment_plan(host);
+            let from_file: BTreeSet<String> = ids
+                .iter()
+                .filter(|id| !plan.new_ids.contains(*id))
+                .cloned()
+                .collect();
+            let in_file = match self.node_by_id.get(id) {
+                Some(&node) => self_contained_comments(&self.nodes[node]),
+                None => Some(BTreeSet::new()),
             };
-            if host.comments_touched
-                || self_contained_comments(&self.nodes[node]).as_ref() != Some(&ids)
-            {
+            if in_file.as_ref() != Some(&from_file) {
                 return Ok(None);
             }
             let elsewhere = paragraph_refs(&host.blocks).into_iter().any(|p| {
@@ -491,8 +572,9 @@ impl SourceBlocks {
                 return Ok(None);
             }
             let refresh: HashSet<String> = ids.iter().cloned().collect();
-            let element = reanchor_paragraph_comments(&element, host_block, &refresh)?;
-            if self_contained_comments(&element).as_ref() != Some(&ids)
+            let saved: BTreeSet<String> = ids.iter().map(|id| plan.xml_id(id)).collect();
+            let element = reanchor_paragraph_comments(&element, host_block, &refresh, &plan)?;
+            if self_contained_comments(&element).as_ref() != Some(&saved)
                 || !is_plain(&element, numbering_part_exists, true)
             {
                 return Ok(None);
@@ -500,6 +582,7 @@ impl SourceBlocks {
             element
         };
         let saved = roundtrip_body_block(&element)?;
-        Ok(Some(parse_isolated_paragraph(&saved, view_id.to_owned())))
+        let mut view = parse_isolated_paragraph(&saved, view_id.to_owned());
+        Ok(restore_pictures(&mut view, &pictures).then_some(view))
     }
 }

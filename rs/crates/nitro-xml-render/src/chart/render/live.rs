@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! What the ported chart painter leaves out, for the live viewers and editors (#1466): the second plot group of a combo
-//! chart with its own value axis, data labels, axis titles, axis bounds and number formats, gridlines turned off, lines
-//! without markers, scatter charts with lines, and bubble charts. It also takes over a chart whose labels the ported
+//! chart with its own value axis, data labels, axis titles, axis bounds and number formats, logarithmic, reversed and date
+//! axes, display units, gridlines turned off, line and marker styles, scatter charts with lines, bubble charts, and a pie's
+//! angle, exploded slices and hole. It also takes over a chart whose labels the ported
 //! painter would cut or overprint: here they wrap, turn or thin out ([`super::label_fit`]).
 //!
 //! The ported painter is compared with its reference drawing by drawing, so it stays as it is. A host that sets
@@ -9,8 +10,8 @@
 //! ported ones either way.
 
 use nitro_xml_opc::chart::{
-    chart_source_values, ChartAxis, ChartDataLabels, ChartGroupKind, ChartPlotGroup, ChartSpace,
-    ChartSpaceSeries,
+    chart_source_values, ChartAxis, ChartDataLabels, ChartGroupKind, ChartMarker, ChartPlotGroup,
+    ChartSpace, ChartSpaceSeries,
 };
 use nitro_xml_opc::drawingml::{DrawingColor, DrawingFill};
 
@@ -24,7 +25,7 @@ use super::label_fit::{
 use super::summary::{ChartSummary, ChartSummaryType};
 use super::summary_from_space::{chart_summary_from_space, group_series};
 use super::svg_appearance::{chart_area_rect, chart_stroke, chart_text_attributes};
-use super::svg_radial::pie_svg;
+use super::svg_radial::{pie_svg, slice_path};
 use super::svg_util::{fit, line, n, rect, text, text_width, Rect, TextAttrs, TEXT_COLOR};
 use super::undrawn_plot::group_shows_data_labels;
 use crate::chart::number_format::format_chart_number;
@@ -46,12 +47,113 @@ struct Label {
 struct Look {
     /// Joined by a line, and how it is drawn (px, dash array).
     line: Option<(f64, Option<String>)>,
-    /// Marker radius in px.
-    marker: Option<f64>,
+    marker: Option<Marker>,
+    /// The points whose marker is not the series' own (`None`: no marker).
+    point_markers: Vec<(usize, Option<Marker>)>,
     smooth: bool,
+    /// How far each slice of a pie stands out, as a share of its radius.
+    apart: Vec<f64>,
     labels: Vec<Option<Label>>,
     /// A bubble's radius as a share of the largest one a chart of this size draws; negative for a negative size.
     bubbles: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug)]
+struct Marker {
+    /// Half its size across, in px.
+    r: f64,
+    shape: Shape,
+    /// Its own colours; the series' otherwise. `Some(None)` is no fill or no outline.
+    fill: Option<Option<String>>,
+    line: Option<Option<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    Circle,
+    Square,
+    Diamond,
+    Triangle,
+    /// Strokes from the middle: a cross, a plus or a star.
+    Rays(&'static [(f64, f64)]),
+    /// A bar this share of the marker's half size wide.
+    Bar(f64),
+}
+
+fn shape_of(symbol: &str) -> Shape {
+    const X: &[(f64, f64)] = &[(-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)];
+    const PLUS: &[(f64, f64)] = &[(0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)];
+    const STAR: &[(f64, f64)] = &[
+        (-1.0, -1.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (1.0, -1.0),
+        (0.0, -1.0),
+        (0.0, 1.0),
+    ];
+    match symbol {
+        "square" | "picture" => Shape::Square,
+        "diamond" => Shape::Diamond,
+        "triangle" => Shape::Triangle,
+        "x" => Shape::Rays(X),
+        "plus" => Shape::Rays(PLUS),
+        "star" => Shape::Rays(STAR),
+        "dash" => Shape::Bar(1.0),
+        "dot" => Shape::Bar(0.5),
+        _ => Shape::Circle,
+    }
+}
+
+impl Marker {
+    fn draw(&self, (x, y): (f64, f64), color: &str, filter: &str) -> String {
+        let r = self.r;
+        let none = "none".to_owned();
+        let fill = self
+            .fill
+            .clone()
+            .map_or_else(|| color.to_owned(), |f| f.unwrap_or(none));
+        let edge = match &self.line {
+            Some(Some(c)) => format!(" stroke=\"{c}\" stroke-width=\"1\""),
+            _ => String::new(),
+        };
+        let polygon = |points: &[(f64, f64)]| {
+            let at: Vec<String> = points
+                .iter()
+                .map(|(dx, dy)| format!("{},{}", n(x + dx * r), n(y + dy * r)))
+                .collect();
+            format!(
+                "<polygon points=\"{}\" fill=\"{fill}\"{edge}{filter}/>",
+                at.join(" ")
+            )
+        };
+        match self.shape {
+            Shape::Circle => format!(
+                "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{fill}\"{edge}{filter}/>",
+                n(x),
+                n(y),
+                n(r)
+            ),
+            Shape::Square => polygon(&[(-0.89, -0.89), (0.89, -0.89), (0.89, 0.89), (-0.89, 0.89)]),
+            Shape::Diamond => polygon(&[(0.0, -1.2), (1.2, 0.0), (0.0, 1.2), (-1.2, 0.0)]),
+            Shape::Triangle => polygon(&[(0.0, -1.0), (1.1, 0.9), (-1.1, 0.9)]),
+            Shape::Bar(w) => polygon(&[(-w, -0.25), (w, -0.25), (w, 0.25), (-w, 0.25)]),
+            Shape::Rays(rays) => {
+                let d: String = rays
+                    .iter()
+                    .map(|(dx, dy)| {
+                        format!("M{},{}L{},{}", n(x), n(y), n(x + dx * r), n(y + dy * r))
+                    })
+                    .collect();
+                let ink = match &self.line {
+                    Some(Some(c)) => c.as_str(),
+                    _ => color,
+                };
+                format!(
+                    "<path d=\"{d}\" fill=\"none\" stroke=\"{ink}\" stroke-width=\"1.5\"{filter}/>"
+                )
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -83,8 +185,16 @@ struct Axis {
     hidden: bool,
     title: Option<String>,
     gridlines: bool,
+    /// Fainter lines between the gridlines, this far apart (0: a fifth of the major unit).
+    minor: Option<f64>,
+    /// Their own colour.
+    minor_color: Option<String>,
     reversed: bool,
-    /// Drawn at the far end of the axis it crosses.
+    /// The base of a logarithmic scale.
+    log: Option<f64>,
+    /// Its values are written in units of this many.
+    per: f64,
+    /// Its labels stand at the far end of the axis it crosses.
     far: bool,
     /// Where it stands on the axis it crosses, when not at zero.
     at: Option<f64>,
@@ -96,11 +206,26 @@ struct Axis {
 pub struct LivePlot {
     groups: Vec<Group>,
     looks: Vec<Look>,
-    /// Category labels, when they aren't the view model's own (dates).
-    names: Option<Vec<String>>,
+    /// A date axis: the slot each category falls in, and the label of every slot.
+    days: Option<Days>,
+    /// The first and last category stand on the edges of the plot, not half a category in.
+    edge: bool,
+    /// Where a pie starts, in turns from the top.
+    turn: f64,
+    /// The hole of a doughnut as a share of its radius.
+    hole: f64,
     category: Axis,
     value: Axis,
     second: Option<Axis>,
+}
+
+#[derive(Clone, Debug)]
+struct Days {
+    slots: Vec<Option<usize>>,
+    /// How many slots there are.
+    count: usize,
+    /// The slots with a label, evenly spread and no more than a chart has room for.
+    labels: Vec<(usize, String)>,
 }
 
 fn axis_of<'a>(space: &'a ChartSpace, g: &ChartPlotGroup, value: bool) -> Option<&'a ChartAxis> {
@@ -125,10 +250,17 @@ fn round(kind: ChartGroupKind) -> bool {
     matches!(kind, ChartGroupKind::Pie | ChartGroupKind::Doughnut)
 }
 
-/// A code that formats numbers, or `None` for General and codes this painter does not read (dates).
+/// A code that formats numbers or dates, or `None` for General and codes this painter does not read.
 fn number_code(code: Option<&str>) -> Option<String> {
-    code.filter(|c| format_chart_number(1234.5, Some(c)).is_some())
-        .map(str::to_owned)
+    code.filter(|c| {
+        format_chart_number(1234.5, Some(c)).is_some() || date_text(1234.5, c).is_some()
+    })
+    .map(str::to_owned)
+}
+
+/// `value` in a number or date code.
+fn coded(value: f64, code: Option<&str>) -> Option<String> {
+    format_chart_number(value, code).or_else(|| date_text(value, code?))
 }
 
 fn series_code(s: &ChartSpaceSeries) -> Option<String> {
@@ -158,8 +290,8 @@ fn across_code(axis: Option<&ChartAxis>, group: &ChartPlotGroup) -> Option<Strin
     }
 }
 
-/// The date code of the categories, when they are dates: the axis' own, else the one their numbers carry.
-fn date_code(space: &ChartSpace, g: &ChartPlotGroup) -> Option<String> {
+/// The code of the categories, when they are numbers or dates: the axis' own, else the one their numbers carry.
+fn category_code(space: &ChartSpace, g: &ChartPlotGroup) -> Option<String> {
     if by_value(g.kind) {
         return None;
     }
@@ -171,11 +303,131 @@ fn date_code(space: &ChartSpace, g: &ChartPlotGroup) -> Option<String> {
         .and_then(|a| a.number_format.as_ref())
         .filter(|f| f.source_linked != Some(true) && f.format_code != "General")
         .map(|f| f.format_code.clone());
-    own.or_else(|| cache.format_code.clone())
-        .filter(|c| date_text(1.0, c).is_some())
+    number_code(own.or_else(|| cache.format_code.clone()).as_deref())
 }
 
-/// `serial` (days since 1900) in a date code such as `mmm-yy`, or `None` when `code` isn't one.
+/// The categories as the chart writes them, when they are numbers in a format of their own (dates, percents).
+pub fn category_names(space: &ChartSpace, categories: &[String]) -> Option<Vec<String>> {
+    let code = category_code(space, space.plot_area.groups.first()?)?;
+    let named = |c: &String| {
+        let value = c.parse().ok();
+        value
+            .and_then(|v| coded(v, Some(&code)))
+            .unwrap_or_else(|| c.clone())
+    };
+    Some(categories.iter().map(named).collect())
+}
+
+/// Most slots a date axis is laid out in; one with more is drawn with a place for each point.
+const MAX_SLOTS: i64 = 20_000;
+/// Most labels a date axis is measured with.
+const MAX_LABELS: usize = 200;
+/// Most dates written at an angle, as the labels of an axis with few of them are.
+const MOST_TURNED: usize = 14;
+/// Fainter than a major gridline.
+const MINOR_COLOR: &str = "#F2F2F2";
+
+/// The slots of a date axis (`c:dateAx`): one for every day, month or year from the first date to the last, whether it
+/// has a point or not. `None` for any other axis.
+fn days_of(space: &ChartSpace, g: &ChartPlotGroup) -> Option<Days> {
+    let axis = axis_of(space, g, false).filter(|a| a.kind == "date")?;
+    let code = category_code(space, g)?;
+    date_text(1.0, &code)?;
+    let serials: Vec<Option<f64>> = chart_source_values(g.series.first()?.categories.as_ref())
+        .iter()
+        .map(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str()?.trim().parse().ok())
+                .filter(|d| (1.0..2_958_466.0).contains(d))
+        })
+        .collect();
+    let mut known: Vec<i64> = serials.iter().flatten().map(|d| d.floor() as i64).collect();
+    known.sort_unstable();
+    known.dedup();
+    let (first, last) = (*known.first()?, *known.last()?);
+    let base = match axis.base_time_unit.as_deref() {
+        Some(unit) => unit,
+        // As Excel does without one: the smallest step between two dates decides.
+        None => match known.windows(2).map(|w| w[1] - w[0]).min() {
+            Some(364..) => "years",
+            Some(28..) => "months",
+            _ => "days",
+        },
+    };
+    let month = |d: i64| {
+        let (y, m, _) = civil(d);
+        y * 12 + m - 1
+    };
+    type Slot<'a> = Box<dyn Fn(i64) -> i64 + 'a>;
+    let (slot, date): (Slot, Slot) = match base {
+        "years" => (
+            Box::new(move |d| civil(d).0),
+            Box::new(|at| serial(at, 1, 1)),
+        ),
+        "months" => (
+            Box::new(month),
+            Box::new(|at| serial(at.div_euclid(12), at.rem_euclid(12) + 1, 1)),
+        ),
+        _ => (Box::new(|d| d), Box::new(|at| at)),
+    };
+    let from = slot(first);
+    let count = slot(last) - from + 1;
+    if count > MAX_SLOTS {
+        return None;
+    }
+    // Days whose label names no day get one label a month.
+    let monthly = !matches!(base, "years" | "months") && !code.to_ascii_lowercase().contains('d');
+    let mut named: Vec<i64> = if monthly {
+        let starts = month(first) + 1..=month(last);
+        std::iter::once(0)
+            .chain(starts.map(|m| serial(m.div_euclid(12), m.rem_euclid(12) + 1, 1) - from))
+            .collect()
+    } else {
+        (0..count).collect()
+    };
+    let every = named.len().div_ceil(MAX_LABELS);
+    named = named.into_iter().step_by(every).collect();
+    Some(Days {
+        slots: serials
+            .iter()
+            .map(|d| Some((slot(d.as_ref()?.floor() as i64) - from) as usize))
+            .collect(),
+        count: count as usize,
+        labels: named
+            .into_iter()
+            .map(|k| {
+                let text = date_text(date(from + k) as f64, &code);
+                (k as usize, text.unwrap_or_default())
+            })
+            .collect(),
+    })
+}
+
+/// Year, month and day of an Excel date serial.
+fn civil(days: i64) -> (i64, i64, i64) {
+    // Excel counts 29 February 1900, which never was: serials before 1 March 1900 are a day off.
+    let z = days - if days < 60 { 25_568 } else { 25_569 } + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
+
+/// The Excel serial of a date from March 1900 on.
+fn serial(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468 + 25_569
+}
+
+/// `serial` (days since 1900) in a date or time code such as `mmm-yy` or `h:mm`, or `None` when `code` isn't one.
 pub fn date_text(serial: f64, code: &str) -> Option<String> {
     const MONTHS: [&str; 12] = [
         "January",
@@ -200,52 +452,97 @@ pub fn date_text(serial: f64, code: &str) -> Option<String> {
         "Friday",
         "Saturday",
     ];
-    if !(1.0..2_958_466.0).contains(&serial) {
+    if !(0.0..2_958_466.0).contains(&serial) {
         return None;
     }
-    let days = serial.floor() as i64;
-    // Excel counts 29 February 1900, which never was: serials before 1 March 1900 are a day off.
-    let z = days - if days < 60 { 25_568 } else { 25_569 } + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    let mut out = String::new();
-    let mut said = false;
     let chars: Vec<char> = code.split(';').next()?.chars().collect();
+    let lower: String = chars.iter().collect::<String>().to_ascii_lowercase();
+    let half_day = ["am/pm", "a/p"].into_iter().find(|t| lower.contains(t));
+    // To the second: a time is a fraction no float holds.
+    let seconds = (serial.fract() * 86_400.0).round() as i64;
+    let days = serial.floor() as i64 + seconds / 86_400;
+    let seconds = seconds % 86_400;
+    let (hour, minute, second) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let mut out = String::new();
+    let (mut said, mut dated) = (false, false);
+    // `m` is minutes after an hour or before seconds, and a month anywhere else.
+    let mut last = ' ';
     let mut i = 0;
+    let (year, month, day) = civil(days.max(1));
     while i < chars.len() {
         let c = chars[i];
-        let run = chars[i..].iter().take_while(|x| **x == c).count();
-        match c.to_ascii_lowercase() {
+        let low = c.to_ascii_lowercase();
+        let run = chars[i..]
+            .iter()
+            .take_while(|x| x.eq_ignore_ascii_case(&c))
+            .count();
+        let rest: String = chars[i..].iter().collect::<String>().to_ascii_lowercase();
+        if let Some(mark) = half_day.filter(|t| rest.starts_with(t)) {
+            let whole = mark == "am/pm";
+            out += match (hour >= 12, whole) {
+                (true, true) => "PM",
+                (true, false) => "P",
+                (false, true) => "AM",
+                (false, false) => "A",
+            };
+            i += mark.len();
+            continue;
+        }
+        let two = |v: i64| match run {
+            1 => v.to_string(),
+            _ => format!("{v:02}"),
+        };
+        let minutes = low == 'm'
+            && run <= 2
+            && (last == 'h'
+                || rest[run..]
+                    .chars()
+                    .find(|x| x.is_ascii_alphabetic())
+                    .is_some_and(|x| x == 's'));
+        match low {
+            'h' => {
+                out += &two(match half_day {
+                    Some(_) => (hour + 11) % 12 + 1,
+                    None => hour,
+                })
+            }
+            'm' if minutes => out += &two(minute),
+            's' => out += &two(second),
             'm' => {
                 let name = MONTHS[(month - 1) as usize];
                 out += &match run {
-                    1 => month.to_string(),
-                    2 => format!("{month:02}"),
+                    1 | 2 => two(month),
                     3 => name[..3].to_owned(),
                     5 => name[..1].to_owned(),
                     _ => name.to_owned(),
                 };
+                dated = true;
             }
             'd' => {
                 let name = DAYS[(days - 1).rem_euclid(7) as usize];
                 out += &match run {
-                    1 => day.to_string(),
-                    2 => format!("{day:02}"),
+                    1 | 2 => two(day),
                     3 => name[..3].to_owned(),
                     _ => name.to_owned(),
                 };
+                dated = true;
             }
-            'y' if run <= 2 => out += &format!("{:02}", year.rem_euclid(100)),
-            'y' => out += &year.to_string(),
+            'y' => {
+                out += &match run {
+                    1 | 2 => format!("{:02}", year.rem_euclid(100)),
+                    _ => year.to_string(),
+                };
+                dated = true;
+            }
             '[' => {
                 // A locale or a colour; elapsed time is not a date.
                 let end = chars[i..].iter().position(|x| *x == ']')?;
+                if matches!(
+                    chars.get(i + 1).map(char::to_ascii_lowercase),
+                    Some('h' | 'm' | 's')
+                ) {
+                    return None;
+                }
                 i += end + 1;
                 continue;
             }
@@ -260,18 +557,22 @@ pub fn date_text(serial: f64, code: &str) -> Option<String> {
                 i += 2;
                 continue;
             }
-            '-' | '/' | ' ' | ',' | '.' | '\'' => out.push(c),
-            '@' => {}
+            '-' | '/' | ' ' | ',' | '.' | '\'' | ':' => {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            '@' => {
+                i += 1;
+                continue;
+            }
             _ => return None,
         }
-        if matches!(c.to_ascii_lowercase(), 'm' | 'd' | 'y') {
-            said = true;
-            i += run;
-        } else {
-            i += 1;
-        }
+        said = true;
+        last = if minutes { ' ' } else { low };
+        i += run;
     }
-    said.then_some(out)
+    (said && (!dated || days >= 1)).then_some(out)
 }
 
 fn line_hidden(s: &ChartSpaceSeries) -> bool {
@@ -281,15 +582,54 @@ fn line_hidden(s: &ChartSpaceSeries) -> bool {
         .is_some_and(|l| matches!(l.fill, Some(DrawingFill::None)))
 }
 
-fn marker_radius(g: &ChartPlotGroup, s: &ChartSpaceSeries) -> Option<f64> {
-    let own = s.marker.as_ref();
-    let shown = match own.and_then(|m| m.symbol.as_deref()) {
+/// The marker a series asks for, or `None` for none.
+fn marker_of(
+    g: &ChartPlotGroup,
+    s: &ChartSpaceSeries,
+    own: Option<&ChartMarker>,
+    color: &dyn Fn(&DrawingColor) -> Option<String>,
+) -> Option<Marker> {
+    let symbol = own.and_then(|m| m.symbol.as_deref());
+    let shown = match symbol {
         Some("none") => false,
         Some(_) => true,
-        None => g.kind == ChartGroupKind::Scatter || g.marker == Some(true),
+        None => {
+            s.marker.is_some() && own.is_none()
+                || g.kind == ChartGroupKind::Scatter
+                || g.marker == Some(true)
+        }
     };
-    // The file gives the marker's size across, in points.
-    shown.then(|| own.and_then(|m| m.size).unwrap_or(5.0).clamp(2.0, 72.0) * 2.0 / 3.0)
+    let ink = |fill: Option<&DrawingFill>| match fill {
+        Some(DrawingFill::None) => Some(None),
+        Some(DrawingFill::Solid { color: c }) => color(c).map(Some),
+        _ => None,
+    };
+    let look = own.and_then(|m| m.sp_pr.as_ref());
+    shown.then(|| Marker {
+        // The file gives the marker's size across, in points.
+        r: own.and_then(|m| m.size).unwrap_or(5.0).clamp(2.0, 72.0) * 2.0 / 3.0,
+        shape: shape_of(symbol.unwrap_or("circle")),
+        fill: ink(look.and_then(|p| p.fill.as_ref())),
+        line: ink(look
+            .and_then(|p| p.line.as_ref())
+            .and_then(|l| l.fill.as_ref())),
+    })
+}
+
+/// Whether a line series is drawn another way than the ported painter does: a line of one width with a dot on every point.
+fn styled(g: &ChartPlotGroup, s: &ChartSpaceSeries) -> bool {
+    let line = s.sp_pr.as_ref().and_then(|p| p.line.as_ref());
+    let plain = |m: &Marker| {
+        m.shape == Shape::Circle && (2.0..=5.0).contains(&m.r) && !matches!(m.fill, Some(None))
+    };
+    !marker_of(g, s, s.marker.as_ref(), &|_| None).is_some_and(|m| plain(&m))
+        || line_hidden(s)
+        || s.smooth == Some(true)
+        || s.data_points.iter().any(|p| p.marker.is_some())
+        || line.is_some_and(|l| {
+            l.dash.as_deref().is_some_and(|d| d != "solid")
+                || l.width_emu.is_some_and(|w| !(19_050..=28_575).contains(&w))
+        })
 }
 
 fn axis_needs(axis: Option<&ChartAxis>, value: bool) -> bool {
@@ -297,7 +637,16 @@ fn axis_needs(axis: Option<&ChartAxis>, value: bool) -> bool {
         a.title.is_some()
             || a.deleted == Some(true)
             || a.tick_label_position.as_deref() == Some("none")
-            || (!value && a.scaling.orientation.as_deref() == Some("maxMin"))
+            || a.scaling.orientation.as_deref() == Some("maxMin")
+            || a.crosses.as_deref() == Some("max")
+            || a.crosses_at.is_some()
+            || matches!(a.tick_label_position.as_deref(), Some("high" | "low"))
+            || (!value && a.major_gridlines)
+            || (value
+                && (a.scaling.log_base.is_some()
+                    || a.display_units.is_some()
+                    || a.minor_gridlines
+                    || a.cross_between.as_deref() == Some("midCat")))
             || (value
                 && (a.scaling.min.is_some()
                     || a.scaling.max.is_some()
@@ -345,12 +694,19 @@ pub fn draws(space: &ChartSpace) -> bool {
         && (groups.len() > 1
             || group_shows_data_labels(first)
             || match first.kind {
-                k if round(k) => false,
+                k if round(k) => {
+                    first.first_slice_angle.is_some_and(|a| a != 0.0)
+                        || first.hole_size.is_some_and(|h| h != 50.0)
+                        || (first.kind == ChartGroupKind::Doughnut && first.series.len() > 1)
+                        || first.series.iter().any(|s| {
+                            s.explosion.is_some_and(|e| e > 0.0)
+                                || s.data_points
+                                    .iter()
+                                    .any(|p| p.explosion.is_some_and(|e| e > 0.0))
+                        })
+                }
                 _ if first.is3_d => false,
-                ChartGroupKind::Line => first
-                    .series
-                    .iter()
-                    .any(|s| marker_radius(first, s).is_none() || line_hidden(s)),
+                ChartGroupKind::Line => first.series.iter().any(|s| styled(first, s)),
                 ChartGroupKind::Scatter => first.series.iter().any(|s| !line_hidden(s)),
                 ChartGroupKind::Bubble => true,
                 // The ported painter lays the first of several areas over the others; Office the last.
@@ -358,7 +714,7 @@ pub fn draws(space: &ChartSpace) -> bool {
                 _ => false,
             }
             || (!round(first.kind)
-                && (date_code(space, first).is_some()
+                && (days_of(space, first).is_some()
                     || axis_needs(axis_of(space, first, false), false)
                     || axis_needs(axis_of(space, first, true), true)
                     || axis_code(axis_of(space, first, true), first).is_some())))
@@ -382,26 +738,78 @@ fn title_of(axis: Option<&ChartAxis>) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
+/// What a value axis divides its numbers by (`c:dispUnits`), and the words that say so when the chart shows them.
+fn units_of(axis: &ChartAxis) -> (f64, Option<String>) {
+    let Some(units) = &axis.display_units else {
+        return (1.0, None);
+    };
+    let (per, name) = match units.built_in_unit.as_deref() {
+        Some("hundreds") => (1e2, "Hundreds"),
+        Some("thousands") => (1e3, "Thousands"),
+        Some("tenThousands") => (1e4, "x 10000"),
+        Some("hundredThousands") => (1e5, "x 100000"),
+        Some("millions") => (1e6, "Millions"),
+        Some("tenMillions") => (1e7, "x 10000000"),
+        Some("hundredMillions") => (1e8, "x 100000000"),
+        Some("billions") => (1e9, "Billions"),
+        Some("trillions") => (1e12, "Trillions"),
+        _ => match units.custom_unit.filter(|u| u.is_finite() && *u > 0.0) {
+            Some(u) => (u, ""),
+            None => return (1.0, None),
+        },
+    };
+    let label = units.label.as_ref().map(|l| {
+        let typed = l.tx.as_ref().and_then(|t| t.text.clone());
+        typed.unwrap_or_else(|| match name {
+            "" => format!("x {}", format_axis_value(per, false)),
+            _ => name.to_owned(),
+        })
+    });
+    (per, label.filter(|l| !l.trim().is_empty()))
+}
+
 fn axis_view(axis: Option<&ChartAxis>, code: Option<String>) -> Axis {
     let Some(a) = axis else {
         return Axis {
             hidden: true,
+            per: 1.0,
             ..Default::default()
         };
     };
     let finite = |v: Option<f64>| v.filter(|v| v.is_finite());
+    let (per, said) = units_of(a);
+    let title = title_of(Some(a)).filter(|_| a.deleted != Some(true));
+    let log = finite(a.scaling.log_base).filter(|b| (2.0..=1000.0).contains(b));
     Axis {
         min: finite(a.scaling.min),
         max: finite(a.scaling.max),
-        unit: finite(a.major_unit).filter(|u| *u > 0.0),
+        unit: finite(a.major_unit).filter(|u| *u > 0.0 && log.is_none()),
         format: code,
         hidden: a.deleted == Some(true) || a.tick_label_position.as_deref() == Some("none"),
-        title: title_of(Some(a)).filter(|_| a.deleted != Some(true)),
+        title: match (title, said) {
+            (Some(t), Some(u)) => Some(format!("{t} ({u})")),
+            (t, u) => t.or(u.filter(|_| a.deleted != Some(true))),
+        },
         gridlines: a.major_gridlines,
+        minor: a.minor_gridlines.then(|| {
+            finite(a.minor_unit)
+                .filter(|u| *u > 0.0 && log.is_none())
+                .unwrap_or(0.0)
+        }),
+        minor_color: None,
         reversed: a.scaling.orientation.as_deref() == Some("maxMin"),
-        far: a.crosses.as_deref() == Some("max"),
-        at: finite(a.crosses_at)
-            .or_else(|| (a.crosses.as_deref() == Some("min")).then_some(f64::NEG_INFINITY)),
+        log,
+        per,
+        far: match a.tick_label_position.as_deref() {
+            Some("high") => true,
+            Some("low") => false,
+            _ => a.crosses.as_deref() == Some("max"),
+        },
+        at: match a.crosses.as_deref() {
+            Some("max") => Some(f64::INFINITY),
+            Some("min") => Some(f64::NEG_INFINITY),
+            _ => finite(a.crosses_at),
+        },
         ask: CategoryAsk {
             skip: finite(a.tick_label_skip)
                 .filter(|k| *k >= 1.0)
@@ -466,6 +874,7 @@ fn labels_of(
     view: &ChartSeriesView,
     categories: &[String],
     color: &dyn Fn(&DrawingColor) -> Option<String>,
+    per: f64,
 ) -> Vec<Option<Label>> {
     let Some(all): Option<&ChartDataLabels> = s.data_labels.as_ref().or(g.data_labels.as_ref())
     else {
@@ -508,8 +917,10 @@ fn labels_of(
                 }
                 if o.show_value == Some(true) {
                     let code = code.clone().or_else(|| series_code(s));
+                    // An axis in thousands writes the labels of its series in thousands too.
+                    let value = value / per;
                     parts.push(
-                        format_chart_number(value, code.as_deref())
+                        coded(value, code.as_deref())
                             .unwrap_or_else(|| format_axis_value(value, false)),
                     );
                 }
@@ -564,10 +975,11 @@ fn look_of(
     s: &ChartSpaceSeries,
     labels: Vec<Option<Label>>,
     bubbles: Vec<Option<f64>>,
+    color: &dyn Fn(&DrawingColor) -> Option<String>,
 ) -> Look {
     let own = s.sp_pr.as_ref().and_then(|p| p.line.as_ref());
-    let joined =
-        matches!(g.kind, ChartGroupKind::Line | ChartGroupKind::Scatter) && !line_hidden(s);
+    let pointed = matches!(g.kind, ChartGroupKind::Line | ChartGroupKind::Scatter);
+    let joined = pointed && !line_hidden(s);
     let width = own
         .and_then(|l| l.width_emu)
         .map_or(2.25, |w| (w as f64 / EMU_PER_PX).clamp(0.5, 40.0));
@@ -591,10 +1003,33 @@ fn look_of(
     });
     Look {
         line: joined.then_some((width, dash)),
-        marker: matches!(g.kind, ChartGroupKind::Line | ChartGroupKind::Scatter)
-            .then(|| marker_radius(g, s))
-            .flatten(),
+        marker: marker_of(g, s, s.marker.as_ref(), color).filter(|_| pointed),
+        point_markers: s
+            .data_points
+            .iter()
+            .filter(|_| pointed)
+            .filter_map(|p| {
+                let own = p.marker.as_ref()?;
+                let at = usize::try_from(p.index?).ok()?;
+                Some((at, marker_of(g, s, Some(own), color)))
+            })
+            .collect(),
         smooth: s.smooth == Some(true),
+        apart: {
+            let share = |e: Option<f64>| e.map(|e| e.clamp(0.0, 400.0) / 100.0);
+            let whole = share(s.explosion).unwrap_or(0.0);
+            let count = chart_source_values(s.values.as_ref()).len();
+            let mut apart = vec![whole; if round(g.kind) { count } else { 0 }];
+            for p in &s.data_points {
+                let at = p.index.and_then(|i| usize::try_from(i).ok());
+                if let (Some(slot), Some(e)) =
+                    (at.and_then(|i| apart.get_mut(i)), share(p.explosion))
+                {
+                    *slot = e;
+                }
+            }
+            apart
+        },
         labels,
         bubbles,
     }
@@ -629,6 +1064,7 @@ pub fn plan(
         };
         let axis = axis_of(space, g, true);
         let secondary = axis.is_some_and(|a| a.id != main_id);
+        let per = axis.map_or(1.0, |a| units_of(a).0);
         if secondary && second.is_none() {
             second = Some(axis_view(axis, axis_code(axis, g)));
         }
@@ -650,42 +1086,52 @@ pub fn plan(
             let labels = model
                 .series
                 .get(at + k)
-                .map(|v| labels_of(g, s, v, &model.categories, color))
+                .map(|v| labels_of(g, s, v, &model.categories, color, per))
                 .unwrap_or_default();
-            looks.push(look_of(g, s, labels, bubbles));
+            looks.push(look_of(g, s, labels, bubbles, color));
         }
         at += g.series.len();
     }
     let category = axis_of(space, first, false);
-    let names = date_code(space, first).map(|code| {
-        model
-            .categories
+    let edge = main_value.is_some_and(|a| a.cross_between.as_deref() == Some("midCat"))
+        && source
             .iter()
-            .map(|c| {
-                c.parse()
-                    .ok()
-                    .and_then(|v| date_text(v, &code))
-                    .unwrap_or_else(|| c.clone())
-            })
-            .collect::<Vec<_>>()
-    });
+            .all(|g| matches!(g.kind, ChartGroupKind::Line | ChartGroupKind::Area));
+    let ruled = |mut view: Axis, axis: Option<&ChartAxis>| {
+        let line = axis
+            .and_then(|a| a.minor_gridlines_sp_pr.as_ref())
+            .and_then(|p| p.line.as_ref());
+        if let Some(DrawingFill::Solid { color: c }) = line.and_then(|l| l.fill.as_ref()) {
+            view.minor_color = color(c);
+        }
+        view
+    };
     LivePlot {
-        names,
+        days: days_of(space, first),
+        edge,
+        turn: first.first_slice_angle.unwrap_or(0.0).rem_euclid(360.0) / 360.0,
+        hole: first.hole_size.unwrap_or(50.0).clamp(1.0, 90.0) / 100.0,
         groups,
         looks,
-        category: axis_view(category, across_code(category, first)),
-        value: axis_view(main_value, axis_code(main_value, first)),
+        category: ruled(axis_view(category, across_code(category, first)), category),
+        value: ruled(
+            axis_view(main_value, axis_code(main_value, first)),
+            main_value,
+        ),
         second,
     }
 }
 
 /// Lowest and highest value an axis has to reach.
-fn extent(plot: &LivePlot, model: &ChartViewModel, secondary: bool) -> (f64, f64) {
+fn extent(plot: &LivePlot, model: &ChartViewModel, secondary: bool, log: bool) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // A logarithmic axis has no place for zero or less.
+    let fits = |v: &&f64| !log || **v > 0.0;
     for g in plot.groups.iter().filter(|g| g.secondary == secondary) {
         let series = &model.series[g.series.clone()];
         if !g.stacked() {
-            for v in series.iter().flat_map(|s| s.values.iter().flatten()) {
+            let all = series.iter().flat_map(|s| s.values.iter().flatten());
+            for v in all.filter(fits) {
                 (lo, hi) = (lo.min(*v), hi.max(*v));
             }
             continue;
@@ -698,7 +1144,7 @@ fn extent(plot: &LivePlot, model: &ChartViewModel, secondary: bool) -> (f64, f64
             {
                 *(if v < 0.0 { &mut neg } else { &mut pos }) += v;
             }
-            (lo, hi) = (lo.min(neg), hi.max(pos));
+            (lo, hi) = (lo.min(if log { pos } else { neg }), hi.max(pos));
         }
     }
     if lo.is_finite() {
@@ -725,8 +1171,36 @@ fn ticks(min: f64, max: f64, unit: f64) -> AxisScale {
     }
 }
 
+/// A logarithmic scale: a tick at every power of `base` (fewer, once they are many).
+fn log_scale(axis: &Axis, base: f64, (lo, hi): (f64, f64)) -> AxisScale {
+    let power = |v: f64| v.ln() / base.ln();
+    let positive = |v: Option<f64>| v.filter(|v| *v > 0.0);
+    let (lo, hi) = (
+        if lo > 0.0 { lo } else { 1.0 },
+        if hi > 0.0 { hi } else { base },
+    );
+    // Office starts at 1 unless the values are smaller.
+    let from = positive(axis.min).map_or_else(|| (power(lo) + 1e-9).floor().min(0.0), power);
+    let to = positive(axis.max).map_or_else(|| (power(hi) - 1e-9).ceil(), power);
+    let to = if to > from { to } else { from + 1.0 };
+    let first = (from - 1e-9).ceil();
+    let step = ((to - first) / 12.0).ceil().max(1.0);
+    let count = ((to - first) / step + 1e-9).floor() as usize;
+    AxisScale {
+        min: base.powf(from),
+        max: base.powf(to),
+        major_unit: base,
+        ticks: (0..=count)
+            .map(|k| super::chart_scale::clean(base.powf(first + k as f64 * step)))
+            .collect(),
+    }
+}
+
 /// The axis' scale from the data, with the bounds and unit the chart sets.
 fn scale_of(axis: &Axis, (lo, hi): (f64, f64)) -> AxisScale {
+    if let Some(base) = axis.log {
+        return log_scale(axis, base, (lo, hi));
+    }
     let auto = nice_scale(lo, hi, NiceScaleOptions::default());
     if axis.min.is_none() && axis.max.is_none() && axis.unit.is_none() {
         return auto;
@@ -767,7 +1241,7 @@ fn roomy(
     length: f64,
     need: &dyn Fn(&AxisScale) -> f64,
 ) -> AxisScale {
-    for _ in 0..8 {
+    for _ in 0..if axis.log.is_some() { 0 } else { 8 } {
         let gaps = scale.ticks.len().saturating_sub(1);
         if axis.unit.is_some() || gaps < 2 || need(&scale) <= length / gaps as f64 {
             break;
@@ -789,31 +1263,92 @@ fn percent_scale() -> AxisScale {
     ticks(0.0, 1.0, 0.1)
 }
 
+/// How far along its axis `v` lies: 0 at the axis' start, 1 at its end.
+fn part_of(v: f64, scale: &AxisScale, axis: &Axis) -> f64 {
+    let part = if axis.log.is_some() {
+        let from = scale.min.ln();
+        (v.max(scale.min).ln() - from) / (scale.max.ln() - from).max(1e-12)
+    } else {
+        (v - scale.min) / (scale.max - scale.min).max(1e-12)
+    };
+    if axis.reversed {
+        1.0 - part
+    } else {
+        part
+    }
+}
+
+/// Where the fainter gridlines of an axis fall.
+fn minor_ticks(scale: &AxisScale, axis: &Axis) -> Vec<f64> {
+    let Some(unit) = axis.minor else {
+        return Vec::new();
+    };
+    if let Some(base) = axis.log {
+        return scale
+            .ticks
+            .iter()
+            .flat_map(|t| (2..base as usize).map(move |k| t * k as f64))
+            .filter(|v| *v < scale.max)
+            .collect();
+    }
+    let unit = if unit > 0.0 {
+        unit
+    } else {
+        scale.major_unit / 5.0
+    };
+    if (scale.max - scale.min) / unit > 500.0 {
+        return Vec::new();
+    }
+    ticks(scale.min, scale.max, unit)
+        .ticks
+        .into_iter()
+        .filter(|v| !scale.ticks.iter().any(|t| (t - v).abs() < unit * 1e-6))
+        .collect()
+}
+
 /// Where values and categories fall in the plot rectangle.
 struct Place<'a> {
     plot: Rect,
     scale: &'a AxisScale,
+    axis: &'a Axis,
     band: f64,
     count: usize,
     across: bool,
     reversed: bool,
+    /// See [`LivePlot::edge`].
+    edge: bool,
+    /// The slot of each category on a date axis.
+    slots: Option<&'a [Option<usize>]>,
 }
 
 impl Place<'_> {
     fn value(&self, v: f64) -> f64 {
-        let part = (v - self.scale.min) / (self.scale.max - self.scale.min).max(1e-12);
+        let part = part_of(v, self.scale, self.axis);
         if self.across {
             self.plot.x + part * self.plot.w
         } else {
             self.plot.y + self.plot.h - part * self.plot.h
         }
     }
-    fn band(&self, i: usize) -> f64 {
-        let i = if self.reversed { self.count - 1 - i } else { i } as f64 + 0.5;
+    /// The middle of slot `i`.
+    fn slot(&self, i: usize) -> f64 {
+        let i = if self.reversed {
+            self.count.saturating_sub(1 + i)
+        } else {
+            i
+        } as f64
+            + if self.edge { 0.0 } else { 0.5 };
         if self.across {
             self.plot.y + self.plot.h - self.band * i
         } else {
             self.plot.x + self.band * i
+        }
+    }
+    /// The middle of category `i`; one without a date has none.
+    fn category(&self, i: usize) -> Option<f64> {
+        match self.slots {
+            Some(slots) => Some(self.slot(slots.get(i).copied().flatten()?)),
+            None => Some(self.slot(i)),
         }
     }
 }
@@ -822,7 +1357,8 @@ fn tick_text(v: f64, axis: &Axis, percent: bool) -> String {
     if percent {
         return format_axis_value(v, true);
     }
-    format_chart_number(v, axis.format.as_deref()).unwrap_or_else(|| format_axis_value(v, false))
+    let v = super::chart_scale::clean(v / axis.per);
+    coded(v, axis.format.as_deref()).unwrap_or_else(|| format_axis_value(v, false))
 }
 
 /// White or dark text, whichever reads on `fill`.
@@ -990,6 +1526,13 @@ fn marks(
             .filter(|_| !g.secondary)
             .unwrap_or(0.0)
             .clamp(place.scale.min, place.scale.max);
+        // Points on a date axis join in the order of their dates.
+        let mut along: Vec<usize> = (0..count)
+            .filter(|i| place.category(*i).is_some())
+            .collect();
+        if let Some(slots) = place.slots {
+            along.sort_by_key(|i| slots[*i]);
+        }
         let geometry = clustered_bar_geometry(
             place.band,
             if g.stacked() { 1 } else { series.len().max(1) },
@@ -1027,11 +1570,13 @@ fn marks(
                 ChartSummaryType::Column | ChartSummaryType::Bar => {
                     let slot = if g.stacked() { 0 } else { k };
                     for (i, end) in ends.iter().enumerate() {
-                        let Some((from, to)) = *end else { continue };
+                        let (Some((from, to)), Some(middle)) = (*end, place.category(i)) else {
+                            continue;
+                        };
                         let (a, b) = (place.value(from), place.value(to));
                         let thick = geometry.single_bar_width;
                         let r = if place.across {
-                            let y = place.band(i) + geometry.cluster_width / 2.0
+                            let y = middle + geometry.cluster_width / 2.0
                                 - thick
                                 - slot as f64 * geometry.step;
                             Rect {
@@ -1041,8 +1586,8 @@ fn marks(
                                 h: thick,
                             }
                         } else {
-                            let x = place.band(i) - geometry.cluster_width / 2.0
-                                + slot as f64 * geometry.step;
+                            let x =
+                                middle - geometry.cluster_width / 2.0 + slot as f64 * geometry.step;
                             Rect {
                                 x,
                                 y: a.min(b),
@@ -1058,7 +1603,7 @@ fn marks(
                             continue;
                         };
                         let (w, h) = label_size(label, base);
-                        let back = to < from;
+                        let back = (to < from) != place.axis.reversed;
                         let inside = Some(color(i));
                         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
                         // How far the label's middle is from the bar's end, along the bar.
@@ -1085,12 +1630,13 @@ fn marks(
                     }
                 }
                 ChartSummaryType::Area => {
+                    let (ends, along) = (&ends, &along);
                     let edge = |top: bool| {
-                        ends.iter().enumerate().filter_map(move |(i, e)| {
-                            let (from, to) = (*e)?;
+                        along.iter().filter_map(move |i| {
+                            let (from, to) = ends[*i]?;
                             Some(format!(
                                 "{},{}",
-                                n(place.band(i)),
+                                n(place.category(*i)?),
                                 n(place.value(if top { to } else { from }))
                             ))
                         })
@@ -1105,16 +1651,11 @@ fn marks(
                         s.color
                     ));
                     for (i, end) in ends.iter().enumerate() {
-                        if let (Some(Some(label)), Some((from, to))) = (look.labels.get(i), end) {
+                        if let (Some(Some(label)), Some((from, to)), Some(x)) =
+                            (look.labels.get(i), end, place.category(i))
+                        {
                             let y = (place.value(*from) + place.value(*to)) / 2.0;
-                            push_label(
-                                &mut labels,
-                                label,
-                                place.band(i),
-                                y,
-                                &centred,
-                                Some(&s.color),
-                            );
+                            push_label(&mut labels, label, x, y, &centred, Some(&s.color));
                         }
                     }
                 }
@@ -1122,9 +1663,18 @@ fn marks(
                     let points: Vec<Option<(f64, f64)>> = ends
                         .iter()
                         .enumerate()
-                        .map(|(i, e)| e.map(|(_, to)| (place.band(i), place.value(to))))
+                        .map(|(i, e)| Some((place.category(i)?, place.value((*e)?.1))))
                         .collect();
-                    joined(model, look, s, &points, &filter, base, out, &mut labels);
+                    joined(
+                        model,
+                        look,
+                        s,
+                        (&points, &along),
+                        &filter,
+                        base,
+                        out,
+                        &mut labels,
+                    );
                 }
             }
         }
@@ -1219,13 +1769,16 @@ fn bubbles(
     }
 }
 
+/// Where a point is drawn, if it is.
+type Spotted = Option<(f64, f64)>;
+
 /// One series of a line or scatter chart: its line, its markers and its labels.
 #[allow(clippy::too_many_arguments)]
 fn joined(
     model: &ChartViewModel,
     look: &Look,
     s: &ChartSeriesView,
-    points: &[Option<(f64, f64)>],
+    (points, order): (&[Spotted], &[usize]),
     filter: &str,
     base: &TextAttrs,
     out: &mut Vec<String>,
@@ -1233,7 +1786,7 @@ fn joined(
 ) {
     if let Some((width, dash)) = &look.line {
         let mut runs: Vec<Vec<(f64, f64)>> = vec![Vec::new()];
-        for p in points {
+        for p in order.iter().map(|i| &points[*i]) {
             match p {
                 Some(p) => runs.last_mut().expect("one run").push(*p),
                 None if model.span_blanks => {}
@@ -1260,19 +1813,18 @@ fn joined(
             .as_ref()
             .and_then(|c| c.get(i))
             .unwrap_or(&s.color);
-        if let Some(r) = look.marker {
-            out.push(format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"{}\" fill=\"{color}\"{filter}/>",
-                n(x),
-                n(y),
-                n(r)
-            ));
+        let marker = match look.point_markers.iter().find(|(at, _)| *at == i) {
+            Some((_, own)) => own.as_ref(),
+            None => look.marker.as_ref(),
+        };
+        if let Some(marker) = marker {
+            out.push(marker.draw((x, y), color, filter));
         }
         let Some(Some(label)) = look.labels.get(i) else {
             continue;
         };
         let (_, h) = label_size(label, base);
-        let off = look.marker.unwrap_or(1.0) + GAP;
+        let off = marker.map_or(1.0, |m| m.r) + GAP;
         let mut attrs = base.clone();
         let (x, y, anchor) = match label.pos.as_str() {
             "t" => (x, y - off - h / 2.0, "middle"),
@@ -1393,37 +1945,64 @@ fn round_plot(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             };
         }
     }
-    let mut out = vec![pie_svg(model, area)];
+    let mut out = vec![chart_area_rect(model, "plotArea", area)];
     let mut spots = Vec::new();
-    let (cx, cy, radius) = (area.x + area.w / 2.0, area.y + area.h / 2.0, half(area));
     let rings = if doughnut { model.series.len() } else { 1 };
+    // Slices that stand out make the pie smaller, so they stay in its place. Only the outer ring's can.
+    let apart = |si: usize, i: usize| {
+        let look = plot.looks.get(si).filter(|_| si + 1 == rings);
+        look.and_then(|l| l.apart.get(i)).copied().unwrap_or(0.0)
+    };
+    let furthest = (0..model.series[rings - 1].values.len())
+        .map(|i| apart(rings - 1, i))
+        .fold(0.0, f64::max);
+    let (cx, cy, radius) = (
+        area.x + area.w / 2.0,
+        area.y + area.h / 2.0,
+        half(area) / (1.0 + furthest),
+    );
     let ring = if doughnut {
-        radius * 0.5 / rings as f64
+        radius * (1.0 - plot.hole) / rings as f64
     } else {
         radius
     };
     for (si, s) in model.series.iter().take(rings).enumerate() {
         let total = sum(s);
-        let outer = radius - si as f64 * ring;
-        let mut turn = 0.0;
+        // The first series is the innermost ring.
+        let outer = radius - (rings - 1 - si) as f64 * ring;
+        let inner = if doughnut { outer - ring } else { 0.0 };
+        let filter = s
+            .shadow_filter
+            .as_ref()
+            .map(|f| format!(" filter=\"{f}\""))
+            .unwrap_or_default();
+        let mut turn = plot.turn;
         for (i, v) in s.values.iter().enumerate() {
             let share = v.unwrap_or(0.0).max(0.0) / total.max(1e-12);
             if share <= 0.0 {
                 continue;
             }
             let mid = (turn + share / 2.0) * std::f64::consts::TAU;
+            let from = turn * std::f64::consts::TAU;
+            let to = from + share * std::f64::consts::TAU;
             turn += share;
+            let fill = s
+                .point_colors
+                .as_ref()
+                .and_then(|c| c.get(i))
+                .unwrap_or(&s.color);
+            let out_by = radius * apart(si, i);
+            let (cx, cy) = (cx + out_by * mid.sin(), cy - out_by * mid.cos());
+            out.push(format!(
+                "<path d=\"{}\" fill=\"{fill}\" stroke=\"#FFFFFF\" stroke-width=\"1\"{filter}/>",
+                slice_path(cx, cy, outer, inner, from, to)
+            ));
             let Some(Some(label)) = labels(si).get(i) else {
                 continue;
             };
             let mut attrs = base.clone();
             attrs.anchor = Some("middle");
             let (w, h) = label_size(label, &base);
-            let fill = s
-                .point_colors
-                .as_ref()
-                .and_then(|c| c.get(i))
-                .unwrap_or(&s.color);
             if !doughnut && outside(label, share, radius) {
                 let r = radius + GAP;
                 let x = cx + r * mid.sin() + w / 2.0 * mid.sin();
@@ -1484,7 +2063,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         } else if percent(secondary) {
             scale_of(axis, (0.0, 1.0))
         } else {
-            let (lo, hi) = extent(plot, model, secondary);
+            let (lo, hi) = extent(plot, model, secondary, axis.log.is_some());
             scale_of(axis, bubble_room(plot, model, area, false, (lo, hi)))
         }
     };
@@ -1529,7 +2108,8 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         let xs = model
             .series
             .iter()
-            .flat_map(|s| s.x_values.iter().flatten().flatten());
+            .flat_map(|s| s.x_values.iter().flatten().flatten())
+            .filter(|v| plot.category.log.is_none() || **v > 0.0);
         let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
             (lo.min(*v), hi.max(*v))
         });
@@ -1544,14 +2124,35 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         };
         roomy(scale, &plot.category, wide, &need)
     });
+    // A date axis with many slots names as many as stand side by side.
+    let dates: Vec<&(usize, String)> = plot.days.as_ref().map_or_else(Vec::new, |days| {
+        let most = if across {
+            tall / (cs * LINE)
+        } else {
+            let widest = days.labels.iter().map(|(_, l)| text_width(l, cs));
+            wide / (widest.fold(1.0, f64::max) + cs)
+        };
+        let every = match days.labels.len() {
+            0..=MOST_TURNED => 1,
+            n => (n as f64 / most.max(1.0)).ceil() as usize,
+        };
+        days.labels.iter().step_by(every).collect()
+    });
     let cat_texts: Vec<String> = match &x_scale {
         Some(s) => texts(s, &plot.category, false),
-        None => plot
-            .names
-            .clone()
-            .unwrap_or_else(|| model.categories.clone()),
+        None => match &plot.days {
+            Some(_) => dates.iter().map(|(_, l)| l.clone()).collect(),
+            None => model.categories.clone(),
+        },
     };
-    let cats = model.categories.len().max(1);
+    let cats = match &plot.days {
+        Some(days) => days.count,
+        None => model.categories.len().max(1),
+    };
+    let rows = cat_texts.len().max(1);
+    // Each axis' labels stand at the low end of the other axis, unless the chart says otherwise or that axis is reversed.
+    let values_far = plot.value.far != plot.category.reversed;
+    let names_far = plot.category.far != plot.value.reversed;
 
     // Space on each side: titles outside, labels next to the plot.
     let (mut left, mut right, mut top, mut bottom) = (GAP, GAP, GAP, GAP);
@@ -1561,14 +2162,25 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     } else {
         (&plot.value.title, &plot.category.title)
     };
+    // The axis up the side stands on the right, and the one along the plot on top.
+    let (side_far, along_far) = if across {
+        (names_far, values_far)
+    } else {
+        (values_far, names_far)
+    };
+    let (near, beyond) = if side_far {
+        (&mut right, &mut left)
+    } else {
+        (&mut left, &mut right)
+    };
     if left_title.is_some() {
-        left += title_room(cs);
+        *near += title_room(cs);
     }
     if bottom_title.is_some() {
-        bottom += title_room(cs);
+        *(if along_far { &mut top } else { &mut bottom }) += title_room(cs);
     }
     if second.as_ref().is_some_and(|(a, _)| a.title.is_some()) {
-        right += title_room(cs);
+        *beyond += title_room(cs);
     }
     let labels_left = if across {
         !plot.category.hidden
@@ -1584,11 +2196,11 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         } else {
             widest(&main_texts, vs)
         };
-        left += w + GAP;
+        *near += w + GAP;
     }
     if let (Some((a, _)), Some(t)) = (&second, &second_texts) {
         if !a.hidden {
-            right += widest(t, vs) + GAP;
+            *beyond += widest(t, vs) + GAP;
         }
     }
     // The first and last labels along a value axis at the bottom stand half outside the plot, which starts 8 px in.
@@ -1607,8 +2219,17 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                 (text_width(t, size) + sign) / 2.0 - 9.2
             })
         };
-        left = left.max(half(texts.first()));
-        right = right.max(half(texts.last()));
+        let (mut first, mut last) = (texts.first(), texts.last());
+        if (if across { &plot.value } else { &plot.category }).reversed {
+            std::mem::swap(&mut first, &mut last);
+        }
+        left = left.max(half(first));
+        right = right.max(half(last));
+    }
+    if plot.edge && !plot.category.hidden {
+        // The last name is centred on the plot's edge.
+        let last = cat_texts.last().map_or(0.0, |t| text_width(t, cs));
+        right = right.max((last / 2.0).min(area.w * 0.1));
     }
     let mut width = (area.w - left - right).max(1.0);
     let mut upright = CategoryPlan {
@@ -1617,13 +2238,12 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         step: 1,
         height: 0.0,
     };
-    let value_on_top = across && plot.category.reversed && !plot.value.far;
     let mut step = 1usize;
     if across {
         if !plot.value.hidden {
-            *(if value_on_top { &mut top } else { &mut bottom }) += vs * 1.4;
+            *(if along_far { &mut top } else { &mut bottom }) += vs * 1.4;
         }
-        let row = (area.h - top - bottom).max(1.0) / cats as f64;
+        let row = (area.h - top - bottom).max(1.0) / rows as f64;
         step = plot
             .category
             .ask
@@ -1645,12 +2265,12 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             })
             .collect();
     } else if !plot.category.hidden && scatter {
-        bottom += cs * 1.4;
+        *(if along_far { &mut top } else { &mut bottom }) += cs * 1.4;
     } else if !plot.category.hidden {
         let fit_in = |width: f64| {
             category_plan(
                 &cat_texts,
-                width / cats as f64,
+                width / rows as f64,
                 area.h * CATEGORY_SHARE,
                 cs,
                 plot.category.ask,
@@ -1660,18 +2280,20 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         upright = fit_in(width);
         // Turned labels reach left of the first category: the plot makes room for them.
         let reach = |p: &CategoryPlan, width: f64| {
-            let band = width / cats as f64;
+            let edge = plot.edge && rows > 1;
+            let band = width / (rows - usize::from(edge)) as f64;
+            let half = if edge { 0.0 } else { 0.5 };
             p.lines
                 .iter()
                 .enumerate()
                 .step_by(p.step)
                 .map(|(i, l)| {
                     words_width(&l[0], cs, None) * p.angle.to_radians().cos()
-                        - (i as f64 + 0.5) * band
+                        - (i as f64 + half) * band
                 })
                 .fold(0.0, f64::max)
         };
-        if upright.angle < 0.0 {
+        if upright.angle < 0.0 && !along_far {
             let more = (reach(&upright, width) - left - 4.0).clamp(0.0, area.w * 0.2);
             if more > 0.0 {
                 left += more;
@@ -1680,7 +2302,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
             }
         }
         step = upright.step;
-        bottom += if upright.angle == 0.0 {
+        *(if along_far { &mut top } else { &mut bottom }) += if upright.angle == 0.0 {
             upright.height + cs * 0.2
         } else {
             upright.height
@@ -1698,28 +2320,61 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     second = second.map(|(a, s)| (a, thin(s, a, percent(true), length)));
     main_texts = texts(&main, &plot.value, percent(false));
     second_texts = second.as_ref().map(|(a, s)| texts(s, a, percent(true)));
-    let place = |scale| Place {
+    let edge = plot.edge && cats > 1 && !scatter;
+    let place = |axis, scale| Place {
         plot: frame,
         scale,
-        band: (if across { frame.h } else { frame.w }) / cats as f64,
+        axis,
+        band: (if across { frame.h } else { frame.w }) / (cats - usize::from(edge)) as f64,
         count: cats,
         across,
         reversed: plot.category.reversed && !scatter,
+        edge,
+        slots: plot.days.as_ref().map(|d| d.slots.as_slice()),
     };
-    let main_place = place(&main);
-    let second_place = second.as_ref().map(|(_, s)| place(s));
+    let main_place = place(&plot.value, &main);
+    let second_place = second.as_ref().map(|(a, s)| place(a, s));
 
     let mut out = vec![chart_area_rect(model, "plotArea", frame)];
     let grid = chart_stroke(model, "gridlineMajor");
     let axis_line = chart_stroke(model, "categoryAxis");
+    // A gridline through `p` of the axis that runs along the plot, or up its side.
+    let rule = |along: bool, p: f64, ink: &(String, f64)| {
+        if along {
+            line(p, frame.y, p, frame.y + frame.h, &ink.0, ink.1)
+        } else {
+            line(frame.x, p, frame.x + frame.w, p, &ink.0, ink.1)
+        }
+    };
+    let faint = |a: &Axis| {
+        let own = a.minor_color.clone();
+        (own.unwrap_or_else(|| MINOR_COLOR.to_owned()), grid.1)
+    };
+    let ink = faint(&plot.value);
+    let minor = minor_ticks(&main, &plot.value);
+    out.extend(
+        minor
+            .iter()
+            .map(|t| rule(across, main_place.value(*t), &ink)),
+    );
+    if plot.category.gridlines && !scatter {
+        // Between the categories, not through them.
+        let lines = cats + usize::from(!edge);
+        let every = lines.div_ceil(MAX_LABELS);
+        for i in (0..lines).step_by(every) {
+            let from = if across { frame.y + frame.h } else { frame.x };
+            let along = main_place.band * i as f64;
+            out.push(rule(
+                !across,
+                if across { from - along } else { from + along },
+                &grid,
+            ));
+        }
+    }
     for (t, label) in main.ticks.iter().zip(&main_texts) {
         let p = main_place.value(*t);
         if plot.value.gridlines {
-            out.push(if across {
-                line(p, frame.y, p, frame.y + frame.h, &grid.0, grid.1)
-            } else {
-                line(frame.x, p, frame.x + frame.w, p, &grid.0, grid.1)
-            });
+            out.push(rule(across, p, &grid));
         }
         if plot.value.hidden {
             continue;
@@ -1727,21 +2382,29 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         let mut a = value_attrs.clone();
         if across {
             a.anchor = Some("middle");
-            let y = if value_on_top {
+            let y = if values_far {
                 frame.y - GAP
             } else {
                 frame.y + frame.h + vs + 2.0
             };
             out.push(text(p, y, label, &a));
         } else {
-            a.anchor = Some("end");
-            out.push(text(frame.x - GAP, p + vs * 0.3, label, &a));
+            let (x, anchor) = if values_far {
+                (frame.x + frame.w + GAP, "start")
+            } else {
+                (frame.x - GAP, "end")
+            };
+            a.anchor = Some(anchor);
+            out.push(text(x, p + vs * 0.3, label, &a));
         }
     }
     if let Some(xs) = &x_scale {
-        let x = |v: f64| frame.x + (v - xs.min) / (xs.max - xs.min).max(1e-12) * frame.w;
+        let x = |v: f64| frame.x + part_of(v, xs, &plot.category) * frame.w;
         let mut upright =
             |x: f64, s: &(String, f64)| out.push(line(x, frame.y, x, frame.y + frame.h, &s.0, s.1));
+        for t in minor_ticks(xs, &plot.category) {
+            upright(x(t), &faint(&plot.category));
+        }
         if plot.category.gridlines {
             xs.ticks.iter().for_each(|t| upright(x(*t), &grid));
         }
@@ -1752,20 +2415,21 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     }
     if let (Some((a, s)), Some(t), Some(place)) = (&second, &second_texts, &second_place) {
         if !a.hidden {
+            let mut attrs = value_attrs.clone();
+            let mut x = frame.x + frame.w + GAP;
+            if values_far {
+                attrs.anchor = Some("end");
+                x = frame.x - GAP;
+            }
             for (v, label) in s.ticks.iter().zip(t) {
-                out.push(text(
-                    frame.x + frame.w + GAP,
-                    place.value(*v) + vs * 0.3,
-                    label,
-                    &value_attrs,
-                ));
+                out.push(text(x, place.value(*v) + vs * 0.3, label, &attrs));
             }
         }
     }
     let cut = [&plot.value, &plot.category]
         .into_iter()
         .chain(second.as_ref().map(|(a, _)| *a))
-        .any(|a| a.min.is_some() || a.max.is_some());
+        .any(|a| a.min.is_some() || a.max.is_some() || a.log.is_some());
     let mut cut = cut;
     let mut drawn = Vec::new();
     let base = label_attrs(model, "valueAxis");
@@ -1780,7 +2444,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                     .enumerate()
                     .map(|(i, v)| {
                         let x = s.x_values.as_ref()?.get(i).copied().flatten()?;
-                        let part = (x - xs.min) / (xs.max - xs.min).max(1e-12);
+                        let part = part_of(x, xs, &plot.category);
                         Some((frame.x + part * frame.w, main_place.value((*v)?)))
                     })
                     .collect();
@@ -1805,7 +2469,17 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
                         &mut labels,
                     );
                 } else {
-                    joined(model, look, s, &points, "", &base, &mut drawn, &mut labels);
+                    let order: Vec<usize> = (0..points.len()).collect();
+                    joined(
+                        model,
+                        look,
+                        s,
+                        (&points, &order),
+                        "",
+                        &base,
+                        &mut drawn,
+                        &mut labels,
+                    );
                 }
             }
             labels
@@ -1855,39 +2529,58 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         });
     }
     if !plot.category.hidden {
+        let slot = |i: usize| match &plot.days {
+            Some(_) => main_place.slot(dates[i].0),
+            None => main_place.slot(i),
+        };
         for (i, label) in cat_texts.iter().enumerate().filter(|(i, _)| i % step == 0) {
             let mut a = category_attrs.clone();
             if across {
-                a.anchor = Some("end");
-                let y = main_place.band(i) + cs * 0.3;
+                let (x, anchor) = if names_far {
+                    (frame.x + frame.w + GAP, "start")
+                } else {
+                    (frame.x - GAP, "end")
+                };
+                a.anchor = Some(anchor);
+                let y = slot(i) + cs * 0.3;
                 let Some(lines) = cat_lines.get(i) else {
                     continue;
                 };
                 let first = y - (lines.len() as f64 - 1.0) * cs * LINE / 2.0;
                 for (k, l) in lines.iter().enumerate() {
                     let y = first + k as f64 * cs * LINE;
-                    out.push(text(frame.x - GAP, y, &fit(l, cat_w + 1.0, cs), &a));
+                    out.push(text(x, y, &fit(l, cat_w + 1.0, cs), &a));
                 }
                 continue;
             }
             let x = match &x_scale {
-                Some(s) => frame.x + (s.ticks[i] - s.min) / (s.max - s.min).max(1e-12) * frame.w,
-                None => main_place.band(i),
+                Some(s) => frame.x + part_of(s.ticks[i], s, &plot.category) * frame.w,
+                None => slot(i),
             };
-            let under = frame.y + frame.h;
+            // Labels on top end where labels under the plot would start.
+            let under = if !names_far {
+                frame.y + frame.h
+            } else if scatter {
+                frame.y - cs * 1.4
+            } else {
+                frame.y - upright.height - cs * 0.4
+            };
             match upright.lines.get(i) {
                 Some(lines) if upright.angle != 0.0 => {
                     let turn = upright.angle;
-                    // Turned text ends (or starts) at its tick, its middle on it.
-                    a.anchor = Some(if turn < 0.0 { "end" } else { "start" });
+                    // Turned text ends (or starts) at its tick, its middle on it. Above the plot it leaves the other way.
+                    a.anchor = Some(if (turn < 0.0) != names_far {
+                        "end"
+                    } else {
+                        "start"
+                    });
                     let sin = turn.to_radians().sin();
-                    out.push(turned(
-                        x - cs * 0.424 * sin,
-                        under + cs * (1.0 - 0.7 * (sin.abs() - 0.708).max(0.0)),
-                        turn,
-                        &lines[0],
-                        &a,
-                    ));
+                    let y = if names_far {
+                        frame.y - cs * 0.4
+                    } else {
+                        under + cs * (1.0 - 0.7 * (sin.abs() - 0.708).max(0.0))
+                    };
+                    out.push(turned(x - cs * 0.424 * sin, y, turn, &lines[0], &a));
                 }
                 Some(lines) => {
                     a.anchor = Some("middle");
@@ -1905,9 +2598,10 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     let middle = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     let mut title = title_attrs(&category_attrs);
     title.size = Some(cs);
+    let sides = [area.x + cs, area.x + area.w - cs * 0.4];
     if let Some(t) = left_title {
         out.push(turned(
-            area.x + cs,
+            sides[usize::from(side_far)],
             middle.1,
             -90.0,
             &fit(t, frame.h.max(cs * 4.0), cs),
@@ -1917,14 +2611,18 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
     if let Some(t) = bottom_title {
         out.push(text(
             middle.0,
-            area.y + area.h - GAP,
+            if along_far {
+                area.y + cs
+            } else {
+                area.y + area.h - GAP
+            },
             &fit(t, frame.w, cs),
             &title,
         ));
     }
     if let Some(t) = second.as_ref().and_then(|(a, _)| a.title.as_ref()) {
         out.push(turned(
-            area.x + area.w - cs * 0.4,
+            sides[usize::from(!side_far)],
             middle.1,
             -90.0,
             &fit(t, frame.h.max(cs * 4.0), cs),

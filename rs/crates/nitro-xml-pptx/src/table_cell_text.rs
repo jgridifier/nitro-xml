@@ -602,8 +602,7 @@ fn num(v: f64) -> String {
 fn paragraph_layout(
     p: Option<&CellParagraph>,
     follows_cell: bool,
-    is_first: bool,
-    is_last: bool,
+    next: Option<Option<&CellParagraph>>,
 ) -> Layout {
     let mut css: Vec<(&'static str, String)> = Vec::new();
     let rtl = p.and_then(|p| p.rtl) == Some(true);
@@ -633,16 +632,13 @@ fn paragraph_layout(
             css.push(("text-indent", format!("{}px", num(i))));
         }
     }
-    let before = p
-        .and_then(|p| p.space_before)
-        .filter(|v| *v > 0.0 && !is_first)
-        .unwrap_or(0.0);
-    let after = p
-        .and_then(|p| p.space_after)
-        .filter(|v| *v > 0.0 && !is_last)
-        .unwrap_or(0.0);
-    if before + after > 0.0 {
-        css.push(("margin-block-end", format!("{}px", num(before + after))));
+    // The gap to the next paragraph: this one's `spcAft` and that one's `spcBef`.
+    if let Some(next) = next {
+        let after = p.and_then(|p| p.space_after).unwrap_or(0.0).max(0.0);
+        let before = next.and_then(|n| n.space_before).unwrap_or(0.0).max(0.0);
+        if before + after > 0.0 {
+            css.push(("margin-block-end", format!("{}px", num(before + after))));
+        }
     }
     let mut run_line_height = None;
     if let Some(exact) = p.and_then(|p| p.line_spacing_exact_pt).filter(|v| *v > 0.0) {
@@ -745,7 +741,13 @@ fn blocks_of(
         .collect();
     let count = groups.len();
     let layouts: Vec<Layout> = (0..count)
-        .map(|i| paragraph_layout(paragraphs.get(i), follows[i], i == 0, i == count - 1))
+        .map(|i| {
+            paragraph_layout(
+                paragraphs.get(i),
+                follows[i],
+                (i + 1 < count).then(|| paragraphs.get(i + 1)),
+            )
+        })
         .collect();
     let has = |l: &Layout, key: &str| l.css.iter().any(|(k, _)| *k == key);
     let needs = (0..count).any(|i| {

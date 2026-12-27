@@ -80,7 +80,7 @@ const DESC = {
   setShapeRunStyle: "Set bold/italic/underline/size/colour on one run of one paragraph in a shape.",
   setShapeParagraphAlign: "Align one paragraph of a shape: left, center, right or justify.",
   setShapeBullets: "Turn bullets or numbering on or off for a paragraph range of a shape (kind: none, bullet, number).",
-  setShapeAutofit: "Set a shape's text autofit mode (none, normal, shape).",
+  setShapeAutofit: "Set how a shape and its text fit: `normal` makes the text smaller so it fits the shape, `shrink` changes the shape's height to fit its text, `none` does neither.",
   setNotesText: "Replace the speaker notes of a slide.",
   addShape: "Add a preset shape (e.g. rect, roundRect, ellipse, line) to a slide at x, y with width, height (px, 96 per inch).",
   addEquation: "Add an equation to a slide, written in Office's linear format (x=(-b±√(b^2-4ac))/2a, e^(iπ)+1=0) or picked from the gallery by `builtin` name. It is saved as real Office Math, so PowerPoint can edit it. Centred at x, y px (the slide's centre by default).",

@@ -72,16 +72,16 @@
 		{
 			"case": "pptx-real-pptx-poi-60810",
 			"issue": 1102,
-			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it. The reference renderer adds the insets outside the shape width, so its lines wrap later and spill past the shape.",
-			"matches": "ECMA-376 Part 1 §21.1.2.1.1 bodyPr (lIns/tIns/rIns/bIns are insets of the text rectangle inside the shape); PowerPoint wraps at shape width minus insets",
-			"measured": "0.4184/40.1 0.5602/51.7 (mismatch %/worst tile %, DPR1 then DPR2, PR #1379 CI)",
+			"reason": "Text sits inside the a:bodyPr insets, as PowerPoint draws it. The reference renderer adds the insets outside the shape width, so its lines wrap later and spill past the shape. The gap between paragraphs is also a share of each paragraph's own text size; the reference renderer takes it from the size in the slide master.",
+			"matches": "ECMA-376 Part 1 §21.1.2.1.1 bodyPr (lIns/tIns/rIns/bIns are insets of the text rectangle inside the shape); PowerPoint wraps at shape width minus insets; §21.1.2.2.10 spcBef and §21.1.2.2.11 spcPct (a percentage of the text's size)",
+			"measured": "2.1304/40.1 2.4488/51.7 (mismatch %/worst tile %, DPR1 then DPR2, PR #1484 CI)",
 			"ceilings": {
 				"1": {
-					"mismatch": 0.0063,
+					"mismatch": 0.0245,
 					"tile": 0.501
 				},
 				"2": {
-					"mismatch": 0.0081,
+					"mismatch": 0.0282,
 					"tile": 0.617
 				}
 			}

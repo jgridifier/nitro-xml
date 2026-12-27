@@ -81,18 +81,18 @@ const observe = () => {
 const waitState = (page, label, ok) => step(label, pollUntil(page, observe, null, ok, { timeout: TIMEOUT, label }));
 
 /**
- * Test-only route that makes a slow engine exact. The first `host-name-box` is held until `window.__hold.release()`:
+ * Test-only route that makes a slow engine exact. The first go-to (`host-name-box`, or `host-goto` from the Go To dialog) is held until `window.__hold.release()`:
  * 'request' keeps the message from the worker (the engine is busy, or an earlier selection sync is still on its way), so
  * anything sent after it could overtake it; 'reply' lets the worker answer at once and keeps the answer from the page (the
  * host has sent the go-to and has not yet heard that it landed). `__hold.state` is idle, held, then released.
  */
-const holdNameBox = (page, mode) =>
+const holdGoTo = (page, mode) =>
 	page.evaluate((how) => {
 		const d = document.querySelector('nitro-xlsx').document;
 		const hold = (window.__hold = { state: 'idle', release: () => {} });
 		if (how === 'request') {
 			d._worker.postMessage = function (m, ...rest) {
-				if (m && m.op === 'host-name-box' && hold.state === 'idle') {
+				if (m && /^host-(name-box|goto)$/.test(m.op) && hold.state === 'idle') {
 					hold.state = 'held';
 					hold.release = () => {
 						hold.state = 'released';
@@ -110,7 +110,7 @@ const holdNameBox = (page, mode) =>
 			const w = d._worker;
 			const p = orig(kind, () => {
 				w.postMessage = function (m, ...rest) {
-					if (m && m.op === 'host-name-box') isGoto = true;
+					if (m && /^host-(name-box|goto)$/.test(m.op)) isGoto = true;
 					return Worker.prototype.postMessage.call(this, m, ...rest);
 				};
 				try {
@@ -150,7 +150,7 @@ const goToAndRead = async (page, ref, want) => {
  * through. The edit must be D5's, made in the formula bar where the click put it, and A1 must keep its 1.
  */
 const clickBarAfterGoTo = (how) => async (page) => {
-	await holdNameBox(page, how);
+	await holdGoTo(page, how);
 	await nameBoxGoTo(page, 'D5');
 	await waitState(page, `the go-to held (${how})`, (s) => s.held === 'held');
 	await page.locator('.xfb-field').click();
@@ -165,7 +165,88 @@ const clickBarAfterGoTo = (how) => async (page) => {
 	return null;
 };
 
+/** Go to `ref` with the Name Box, press `keys` while `how` holds the go-to, then let it through. */
+const keysAfterGoTo = async (page, how, ref, keys) => {
+	await holdGoTo(page, how);
+	await nameBoxGoTo(page, ref);
+	await waitState(page, `the go-to held (${how})`, (s) => s.held === 'held');
+	for (const k of keys) await page.keyboard.press(k);
+	await page.evaluate(() => window.__hold.release());
+};
+
+/** A value typed straight after Enter goes to the new cell, and the keys after it on from there. */
+const typeAfterGoTo = (how) => async (page) => {
+	await keysAfterGoTo(page, how, 'D5', ['0', '.', '2', '5', 'Enter', 'ArrowDown', '7', 'ArrowRight']);
+	await waitState(page, 'the keys end on E7', (s) => s.name === 'E7' && !s.editing);
+	await goToAndRead(page, 'D5', '0.25');
+	await goToAndRead(page, 'D7', '7');
+	await goToAndRead(page, 'A1', '1');
+	return null;
+};
+
 const CHECKS = [
+	{
+		id: 'xlsx.name-box-go-to-then-typing-at-once-fills-the-target',
+		// Catches: keys pressed right after Enter in the Name Box (#1482) landing in the box or the cell before: a value typed after `D5`
+		// lost its first digits, and its Enter asked for a reference like `D50.25`.
+		fn: typeAfterGoTo('request'),
+	},
+	{
+		id: 'xlsx.name-box-go-to-answered-late-then-typing-fills-the-target',
+		// Catches: the same with the engine already on the new cell and only its answer still on the way.
+		fn: typeAfterGoTo('reply'),
+	},
+	{
+		id: 'xlsx.name-box-go-to-then-arrows-at-once-start-from-the-target',
+		// Catches: an arrow or Delete right after Enter acting on the cell before (A1 emptied), or an arrow after a far go-to scrolling
+		// from the old view and leaving the new cell off the screen.
+		fn: async (page) => {
+			await keysAfterGoTo(page, 'request', 'D500', ['Delete', 'ArrowDown', 'ArrowDown', 'ArrowRight']);
+			await waitState(page, 'the arrows end on E502', (s) => s.name === 'E502');
+			await step('E502 is on the screen', pollUntil(page, () => {
+				const el = document.querySelector('nitro-xlsx');
+				const cell = el.shadowRoot.querySelector('[data-testid="cell-E502"]');
+				const at = cell && cell.getBoundingClientRect();
+				const view = el.getBoundingClientRect();
+				return !!at && at.top >= view.top && at.bottom <= view.bottom;
+			}, null, (ok) => ok, { timeout: TIMEOUT, label: 'E502 in view' }));
+			await goToAndRead(page, 'A1', '1');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.name-box-refused-entry-drops-the-keys-after-it',
+		// Catches: a value typed after a mistyped reference written over the cell that was selected before.
+		fn: async (page) => {
+			await keysAfterGoTo(page, 'request', 'Nowhere!A1', ['9', 'Enter']);
+			await step('the entry is refused', page.getByTestId('name-box-alert').waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await page.getByTestId('name-box-alert-ok').click();
+			await waitState(page, 'the selection stayed', (s) => s.name === 'A1' && s.bar === '1' && !s.editing);
+			await page.keyboard.type('5');
+			await page.keyboard.press('Enter');
+			await goToAndRead(page, 'A1', '5');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.go-to-dialog-then-typing-at-once-fills-the-target',
+		// Catches: a value typed right after Enter in the Go To dialog ending up in its Reference box.
+		fn: async (page) => {
+			await holdGoTo(page, 'request');
+			await page.getByTestId('cell-A1').click();
+			await page.keyboard.press('F5');
+			await step('Go To opens', page.getByTestId('goto-dialog').waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await page.getByTestId('goto-ref').fill('D5');
+			await page.keyboard.press('Enter');
+			await waitState(page, 'the go-to held', (s) => s.held === 'held');
+			await page.keyboard.type('8');
+			await page.keyboard.press('Enter');
+			await page.evaluate(() => window.__hold.release());
+			await waitState(page, 'the value is entered and the cursor on D6', (s) => s.name === 'D6' && !s.editing);
+			await goToAndRead(page, 'D5', '8');
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.name-box-go-to-then-formula-bar-click-edits-the-target',
 		// Catches: after a Name Box go-to (type D5, Enter), a click on the formula bar and typing made before the engine had taken the

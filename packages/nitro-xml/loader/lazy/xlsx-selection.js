@@ -1630,6 +1630,14 @@ export function attach(el) {
     },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
+    /** Resolves once the engine answered every key so far and the grid is drawn as that left it: its scroll and an open editor can be read. */
+    drawn: async () => {
+      const doc = el.document;
+      await state.syncPending;
+      while (state.opensInFlight || state.commitsInFlight) await new Promise((ok) => requestAnimationFrame(ok));
+      await state.leaving;
+      if (doc && doc === el.document) await doc.tick();
+    },
     /**
      * Runs `fn` as the next link of the input chain, once every earlier press, key and sync has reached the engine. Every key
      * and shell action made after this call waits for `fn` to finish, so a Name Box go-to (whose engine call may be slow)

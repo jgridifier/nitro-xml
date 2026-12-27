@@ -898,6 +898,23 @@ impl XlsxState {
         }
     }
 
+    /// The widths the grid's font paints with changed: rows fitted to wrapped text are shown at the height it needs
+    /// now. Nothing is edited. Returns whether the grid must be painted again.
+    pub(crate) fn refit_shown_rows(&mut self) -> bool {
+        let Some(edit) = self.edit.as_mut() else {
+            return false;
+        };
+        if !nitro_xml_xlsx::edit::autosize::refit_shown(edit.host_mut()) {
+            return false;
+        }
+        for (view, source) in self.sheets.iter_mut().zip(&edit.host().sheets) {
+            if let Some(view) = view {
+                view.fitted = source.fitted.clone();
+            }
+        }
+        true
+    }
+
     /// Copy one sheet's column widths, row heights, hidden lines and default sizes host → viewer, plus every
     /// formula value (hiding rows changes what SUBTOTAL returns), without copying the grid.
     fn sync_layout_from_edit(&mut self, sheet: u32) {
@@ -916,6 +933,7 @@ impl XlsxState {
                 Some(Some(sh)) => {
                     sh.columns = columns;
                     sh.row_info = row_info;
+                    sh.fitted = host_sh.fitted.clone();
                     sh.default_row_height = row_h;
                     sh.default_col_width = col_w;
                 }
@@ -974,6 +992,9 @@ impl XlsxState {
         }
         if sh.columns != host_sh.columns {
             sh.columns = host_sh.columns.clone();
+        }
+        if sh.fitted != host_sh.fitted {
+            sh.fitted = host_sh.fitted.clone();
         }
         // Recalculation can update dependents on any sheet, including spill cells.
         for (index, source) in host.sheets.iter().enumerate() {

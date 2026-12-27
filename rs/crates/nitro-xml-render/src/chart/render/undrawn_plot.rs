@@ -137,31 +137,17 @@ pub fn note_undrawn_shared(part: &str, space: &ChartSpace) {
         note_undrawn_data_labels(part, space);
         return;
     }
-    let mut left_out: Vec<&str> = Vec::new();
-    for axis in space.plot_area.axes.iter().filter(|a| a.kind == "val") {
-        for (set, what) in [
-            (axis.scaling.log_base.is_some(), "logarithmic scale"),
-            (axis.display_units.is_some(), "display units"),
-            (axis.minor_gridlines, "minor gridlines"),
-            (axis.crosses_at.is_some(), "axis crossing"),
-            (
-                axis.scaling.orientation.as_deref() == Some("maxMin"),
-                "reversed value axis",
-            ),
-        ] {
-            if set && !left_out.contains(&what) {
-                left_out.push(what);
-            }
-        }
-    }
-    if !left_out.is_empty() {
+    // The labels of a value axis that crosses at a category of its own stay at the plot's edge.
+    let by_category =
+        |g: &ChartPlotGroup| !matches!(g.kind, ChartGroupKind::Scatter | ChartGroupKind::Bubble);
+    let mut values = space.plot_area.axes.iter().filter(|a| a.kind == "val");
+    if space.plot_area.groups.first().is_some_and(by_category)
+        && values.any(|a| a.crosses_at.is_some())
+    {
         note(Notice {
             code: "unsupported_content",
             part: part.to_string(),
-            message: format!(
-                "Chart {part}: axis options are not drawn: {}.",
-                left_out.join(", ")
-            ),
+            message: format!("Chart {part}: axis options are not drawn: axis crossing."),
         });
     }
 }

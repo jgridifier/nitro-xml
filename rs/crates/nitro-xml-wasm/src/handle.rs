@@ -1139,7 +1139,10 @@ impl Handle {
                 });
             }
             nitro_xml_xlsx::edit::wrap_metrics::set_measured_advances(&sizes).map_err(bad)?;
-            return Ok("{}".into());
+            // Rows AutoFit before the font arrived are shown at the height its lines need (#1316): the host paints
+            // again when told so.
+            let refit = self.xlsx.as_mut().is_some_and(|x| x.refit_shown_rows());
+            return Ok(if refit { "{\"refit\":true}" } else { "{}" }.into());
         }
         if op == "host-column-text" {
             // Header AutoFit (#629): `sheet<TAB>col` -> `{"texts":[...]}` of displayed cell text.

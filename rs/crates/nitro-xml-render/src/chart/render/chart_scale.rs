@@ -20,9 +20,16 @@ pub(crate) fn clean(n: f64) -> f64 {
     s.parse().unwrap_or(n)
 }
 
+/// Smaller than this, a number is lost in [`clean`]'s twelve decimals.
+const TINY: f64 = 1e-9;
+
+/// The steps to try, up to the largest number there is.
 fn units(raw: f64) -> impl Iterator<Item = f64> {
-    let mut exp = (raw.log10().floor() as i32) - 1;
+    let mut exp = raw.log10().floor().clamp(-330.0, 330.0) as i32 - 1;
     std::iter::from_fn(move || {
+        if exp > 308 {
+            return None;
+        }
         let base = 10f64.powi(exp);
         exp += 1;
         Some([clean(base), clean(2.0 * base), clean(5.0 * base)])
@@ -49,6 +56,23 @@ pub fn nice_scale(data_min: f64, data_max: f64, options: NiceScaleOptions) -> Ax
         } else {
             hi = 0.0;
         }
+    }
+    // Upstream's rounding is for everyday numbers: far smaller ones (6.6e-34) never found a step, and the search never
+    // ended. They are scaled as everyday numbers and put back.
+    let size = lo.abs().max(hi.abs());
+    if size < TINY || size > 1e290 {
+        let by = 10f64.powi(-(size.log10().floor().clamp(-300.0, 300.0) as i32));
+        let scale = nice_scale(lo * by, hi * by, options);
+        let back = |v: f64| {
+            let v = (v / by).clamp(f64::MIN, f64::MAX);
+            format!("{v:.12e}").parse().unwrap_or(v)
+        };
+        return AxisScale {
+            min: back(scale.min),
+            max: back(scale.max),
+            major_unit: back(scale.major_unit),
+            ticks: scale.ticks.into_iter().map(back).collect(),
+        };
     }
     let mut fixed_lo = false;
     let mut fixed_hi = false;
@@ -100,7 +124,11 @@ pub fn format_axis_value(value: f64, percent: bool) -> String {
     if percent {
         return format!("{}%", clean(value * 100.0));
     }
-    let v = clean(value);
+    let v = if value.abs() < TINY {
+        value
+    } else {
+        clean(value)
+    };
     if v.abs() >= 1e15 || (v != 0.0 && v.abs() < 1e-6) {
         let s = format!("{:.2e}", v);
         return s.replace("e+", "E+").replace("e-", "E-");

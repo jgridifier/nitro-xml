@@ -1969,19 +1969,12 @@ fn set_validation_rule(
     let si = sheet as u32;
     let Ok(s) = t.sheet(si) else { return };
     let name = s.name.clone();
-    let rules = match without_validations(&s.data_validations, &ranges) {
-        Ok(mut rules) => {
-            rules.push(DataValidation {
-                ranges,
-                ..rule.clone()
-            });
-            rules
-        }
-        Err(_) => {
-            report.unmerged(Some(&name), "dataValidations");
-            return;
-        }
-    };
+    let mut rules = without_validations(&s.data_validations, &ranges);
+    rules.push(DataValidation {
+        ranges,
+        from_ext: false,
+        ..rule.clone()
+    });
     if commit_validations(t, si, rules).is_ok() {
         report.validations += 1;
     } else {
@@ -2080,17 +2073,18 @@ fn add_sheet_from(t: &mut XlsxHost, m: &XlsxHost, mi: usize, report: &mut Report
             set_line(t, &l, i, report);
         }
     }
-    let (plain, ext): (Vec<_>, Vec<_>) = ms
+    // The added sheet has no extension list: its rules all go in the sheet's own.
+    let rules: Vec<DataValidation> = ms
         .data_validations
         .iter()
-        .cloned()
-        .partition(|r| !r.from_ext);
-    if !ext.is_empty() {
-        report.unmerged(Some(&name), "dataValidations");
-    }
-    if !plain.is_empty() {
-        let n = plain.len();
-        if commit_validations(t, idx, plain).is_ok() {
+        .map(|r| DataValidation {
+            from_ext: false,
+            ..r.clone()
+        })
+        .collect();
+    if !rules.is_empty() {
+        let n = rules.len();
+        if commit_validations(t, idx, rules).is_ok() {
             report.validations += n;
         }
     }

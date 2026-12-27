@@ -438,7 +438,11 @@ pub(super) fn write(
     let mut anchors = String::new();
     for (shape_id, chart) in (first_shape..).zip(charts) {
         let cpart = unique_part(taken, "xl/charts", "chart");
-        writer.add_text(&cpart, chart_space_xml(sheet, chart), Some(CT_CHART));
+        writer.add_text(
+            &cpart,
+            chart_space_xml(&host.sheets, sheet, chart),
+            Some(CT_CHART),
+        );
         let rid = plan.drawing_rels.add(
             rt::CHART,
             relative_target(&plan.drawing_part, &cpart),

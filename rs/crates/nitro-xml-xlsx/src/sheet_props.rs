@@ -240,8 +240,13 @@ pub fn read_sheet_format(format: Option<&Element>) -> (f64, Option<f64>, Option<
 pub fn read_columns(cols: Option<&Element>, xf_map: &[u32]) -> Vec<ColumnInfo> {
     let mut out = Vec::new();
     for col in cols.map(|c| x_children(c, "col")).unwrap_or_default() {
-        let min = (num_attr(Some(col), "min").unwrap_or(1.0) as u32) - 1;
-        let max = (num_attr(Some(col), "max").unwrap_or(min as f64 + 1.0) as u32) - 1;
+        // A damaged file's column 0 or 99999999999 is read as the first or the last one.
+        let at = |n: f64| (n as u32).clamp(1, crate::address::MAX_COL + 1) - 1;
+        let min = at(num_attr(Some(col), "min").unwrap_or(1.0));
+        let max = num_attr(Some(col), "max").map_or(min, at);
+        if max < min {
+            continue;
+        }
         let mut info = ColumnInfo {
             min,
             max,

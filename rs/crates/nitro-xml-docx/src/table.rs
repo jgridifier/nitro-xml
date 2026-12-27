@@ -12,6 +12,9 @@ use crate::simple_types::{
 };
 use crate::xml_util::{children_w, first_w, get_w, named_w, ElementExt};
 
+/// More columns than any table has (Word's own limit is 63).
+const MAX_GRID_SPAN: u64 = 1024;
+
 #[inline(never)]
 pub fn parse_table(
     node: &Element,
@@ -134,7 +137,8 @@ fn parse_cell(
         if let Some(gs) =
             parse_unsigned_integer(get_w(first_w(props, "gridSpan"), "val").as_deref())
         {
-            obj.insert("gridSpan".into(), json!(gs));
+            // A damaged file's span of nothing, or of billions of columns.
+            obj.insert("gridSpan".into(), json!(gs.clamp(1, MAX_GRID_SPAN)));
         }
         if let Some(vm) = first_w(props, "vMerge") {
             let val = if get_w(Some(vm), "val").as_deref() == Some("restart") {

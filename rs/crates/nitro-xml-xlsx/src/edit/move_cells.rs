@@ -41,12 +41,13 @@ use crate::formula::{prefix_text, rewrite_ref, tokenize, RefKind, SheetPrefix, T
 use crate::model::{CellAddress, CellRange, DumpCell};
 
 use super::carried::Carried;
-use super::chart::{ChartRef, InsertedChart};
+use super::cf_journal::CfEvent;
+use super::chart::ChartRef;
 use super::host::{AxisShiftRecord, XlsxHost};
 use super::move_cells_cfdv::moved_cf_dv_cross;
 use super::shift::{
     arg_u32, host_mut, merge_spaced_areas, rewrite_formulas_with, sheet_err, Axis, AxisShift,
-    BandedShift,
+    BandedShift, FormulaShift,
 };
 use super::shift_cells::{apply_moved, moved_cf_dv};
 
@@ -59,12 +60,7 @@ pub const MOVE_REFUSAL_CODES: &[&str] = &[
     "move_cells_table_header",
     "move_cells_table_whole",
     "move_cells_note_threaded",
-    "move_cells_hyperlink",
-    "move_cells_cfdv_ext",
     "move_cells_cfdv_split",
-    "move_cells_cfdv_authored",
-    "move_cells_cfdv_rename",
-    "move_cells_chart",
     "move_cells_object",
 ];
 
@@ -503,58 +499,26 @@ fn validate(host: &XlsxHost, m: &MoveRect) -> Result<(), EditError> {
             ));
         }
     }
-    if m.cross() {
-        // A link that jumps to a cell of its own sheet would jump to the other sheet's cell once it moved.
-        if let Some(link) = from.hyperlinks.iter().find(|h| {
-            inside(rect_of(&h.range), src)
-                && h.location
-                    .as_deref()
-                    .is_some_and(|l| !l.contains('!') && parse_range(l).is_some())
-        }) {
-            return Err(refuse(
-                "move_cells_hyperlink",
-                format!(
-                    "You can't move cells to another sheet here: the hyperlink on {} jumps to a cell of this sheet, and would jump to the other sheet's cell once moved.",
-                    crate::address::format_range(&link.range)
-                ),
-            ));
-        }
-        for (sheet, rect) in [(from, src), (to, dest)] {
-            for chart in host.charts.iter().filter(|c| c.sheet_id == sheet.sheet_id) {
-                if chart_refs(chart)
-                    .any(|r| matches!(r, ChartRef::At(a) if overlap(rect_of(a), rect).is_some()))
-                {
-                    return Err(refuse(
-                        "move_cells_chart",
-                        format!(
-                            "You can't move cells to another sheet here: chart {} reads them, and this editor cannot point a chart at another sheet's cells yet.",
-                            chart.id
-                        ),
-                    ));
-                }
-            }
-        }
-    }
     Ok(())
 }
 
-fn chart_refs(chart: &InsertedChart) -> impl Iterator<Item = &ChartRef> {
-    chart
-        .cat
-        .iter()
-        .chain(chart.series.iter().flat_map(|s| s.name.iter()))
-        .chain(chart.series.iter().map(|s| &s.values))
-}
-
-/// A series range of a chart made this session after a move on its own sheet.
-fn move_chart_ref(r: &ChartRef, m: &MoveRect) -> ChartRef {
-    let ChartRef::At(range) = r else {
-        return ChartRef::Lost;
+/// A series range of a chart made this session after a move from the sheet `from` to `to` (ids). The chart is on the
+/// sheet `own`.
+fn move_chart_ref(r: &ChartRef, own: u32, (from, to): (u32, u32), m: &MoveRect) -> ChartRef {
+    let (sheet, range) = match r {
+        ChartRef::Lost => return ChartRef::Lost,
+        ChartRef::At(range) => (own, range),
+        ChartRef::On(id, range) => (*id, range),
     };
     let at = rect_of(range);
-    if inside(at, m.src()) {
-        ChartRef::At(range_of(shifted(at, m)))
-    } else if inside(at, m.dest()) && overlap(at, m.src()).is_none() {
+    if sheet == from && inside(at, m.src()) {
+        let landed = range_of(shifted(at, m));
+        if to == own {
+            ChartRef::At(landed)
+        } else {
+            ChartRef::On(to, landed)
+        }
+    } else if sheet == to && inside(at, m.dest()) && (m.cross() || overlap(at, m.src()).is_none()) {
         ChartRef::Lost
     } else {
         r.clone()
@@ -618,18 +582,17 @@ pub fn move_cell_block(
         })?
     };
     let from_id = host.sheet(from).map_err(sheet_err)?.sheet_id;
+    let to_id = host.sheet(to).map_err(sheet_err)?.sheet_id;
     let charts = super::chart_refs::plan_move(
         host,
         &|formula| move_formula(formula, "", &spec),
         &|chart| {
-            if chart.sheet_id != from_id || rect.cross() {
-                return Ok(chart.clone());
-            }
+            let follow = |r: &ChartRef| move_chart_ref(r, chart.sheet_id, (from_id, to_id), &rect);
             let mut next = chart.clone();
-            next.cat = chart.cat.as_ref().map(|r| move_chart_ref(r, &rect));
+            next.cat = chart.cat.as_ref().map(follow);
             for (n, old) in next.series.iter_mut().zip(&chart.series) {
-                n.name = old.name.as_ref().map(|r| move_chart_ref(r, &rect));
-                n.values = move_chart_ref(&old.values, &rect);
+                n.name = old.name.as_ref().map(follow);
+                n.values = follow(&old.values);
             }
             Ok(next)
         },
@@ -715,12 +678,25 @@ pub fn move_cell_block(
     }
     // To another sheet, the links inside the block go with it and the ones the paste lands on are removed.
     let mut carried_links = Vec::new();
+    let mut relinked = false;
     if rect.cross() {
         let sheet = host.sheet_mut(from).map_err(sheet_err)?;
         let mut left = Vec::with_capacity(sheet.hyperlinks.len());
         for mut link in std::mem::take(&mut sheet.hyperlinks) {
             if inside(rect_of(&link.range), src_rect) {
                 link.range = range_of(shifted(rect_of(&link.range), &rect));
+                // A link to a cell of its own sheet names that sheet once it is on another.
+                if let Some(place) = link
+                    .location
+                    .as_mut()
+                    .filter(|l| !l.contains('!') && parse_range(l).is_some())
+                {
+                    let next = move_formula_moved(place, &spec);
+                    if next != *place {
+                        *place = next;
+                        relinked = true;
+                    }
+                }
                 carried_links.push(link);
             } else {
                 left.push(link);
@@ -752,6 +728,10 @@ pub fn move_cell_block(
         }
         sheet.notes = left;
     }
+    if relinked {
+        let id = host.sheet(to).map_err(sheet_err)?.sheet_id;
+        host.link_authored.insert(id);
+    }
     {
         let landed = host.sheet_mut(to).map_err(sheet_err)?;
         landed.merges.extend(carried_merges);
@@ -775,17 +755,21 @@ pub fn move_cell_block(
     for (sheet, r, c) in touched {
         host.mark_touched(sheet, r, c);
     }
-    if rect.cross() {
-        // The validations of both sheets are written from the model at save, so they follow the cells.
-        for m in &moved {
-            let own = m.sheet == from as usize || m.sheet == to as usize;
-            if own && m.data_validations != host.sheets[m.sheet].data_validations {
-                let id = host.sheets[m.sheet].sheet_id;
-                host.dv_authored.insert(id);
-            }
+    let event = if rect.cross() {
+        CfEvent::Move {
+            from: from_id,
+            to: to_id,
+            spec,
         }
-    }
-    apply_moved(host, moved);
+    } else {
+        CfEvent::Shift {
+            sheet: from_id,
+            area: banded,
+            formula: FormulaShift::Move(spec),
+        }
+    };
+    // Validations are written from the model at save, so they follow the cells.
+    apply_moved(host, event, moved, true);
     host.axis_shifts.push(AxisShiftRecord {
         sheet: from,
         row: true,

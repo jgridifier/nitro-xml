@@ -38,9 +38,9 @@ use super::cells::{
     base_style_id, ensure_cell, get_cell, host_mut, prune_cell, refuse_in_pivot, set_style_id,
     write_input,
 };
+use super::cf_journal::CfEvent;
 use super::host::{
-    validation_from_snap, validation_to_snap, CfCopyRecord, XlsxHost, DV_PART, NOTES_PART,
-    SPARK_PART,
+    validation_from_snap, validation_to_snap, XlsxHost, DV_PART, NOTES_PART, SPARK_PART,
 };
 use super::move_cells::{overlap, range_of, rect_of, subtract, MoveRect, Rect};
 use super::move_cells_cfdv::copied_cf_cross;
@@ -53,13 +53,9 @@ pub const PASTE_REFUSAL_CODES: &[&str] = &[
     "paste_cells_off_sheet",
     "paste_cells_array",
     "paste_cells_merge",
-    "paste_cells_validation_ext",
     "paste_cells_too_large",
     "paste_cells_cf",
-    "paste_cells_cf_ext",
     "paste_cells_cf_split",
-    "paste_cells_cf_authored",
-    "paste_cells_cf_rename",
 ];
 
 /// Most copies a paste of cells with conditional formats makes in one step (each is replayed at save).
@@ -147,8 +143,6 @@ pub struct CopyClip {
     pub merges: Vec<CellRange>,
     /// Validations over the block, with ranges relative to its top-left cell.
     pub validations: Vec<DataValidation>,
-    /// A validation of the block lives in the file's extension data and cannot be copied.
-    pub ext_validation: bool,
 }
 
 impl CopyClip {
@@ -254,9 +248,6 @@ impl CopyClip {
             .iter()
             .map(|r| validation_from_snap(r).map_err(|e| bad(format!("clip validation: {e}"))))
             .collect::<Result<Vec<_>, _>>()?;
-        let ext_validation = field(v, "extValidation")?
-            .as_bool()
-            .ok_or_else(|| bad("clip.extValidation must be a boolean"))?;
         Ok(Self {
             sheet: u32_of(field(v, "sheet")?, "clip.sheet")?,
             row: u32_of(field(v, "row")?, "clip.row")?,
@@ -266,7 +257,6 @@ impl CopyClip {
             style_ids,
             merges,
             validations,
-            ext_validation,
         })
     }
 }
@@ -364,7 +354,6 @@ pub fn capture_clip(
         })
         .collect();
     let mut validations = Vec::new();
-    let mut ext_validation = false;
     for rule in &ws.data_validations {
         let pieces: Vec<CellRange> = rule
             .ranges
@@ -375,11 +364,8 @@ pub fn capture_clip(
         if pieces.is_empty() {
             continue;
         }
-        if rule.from_ext {
-            ext_validation = true;
-            continue;
-        }
         let mut next = rule.clone();
+        next.from_ext = false;
         next.ranges = pieces;
         validations.push(validation_to_snap(&next));
     }
@@ -392,7 +378,6 @@ pub fn capture_clip(
         "styleIds": style_ids,
         "merges": merges,
         "validations": validations,
-        "extValidation": ext_validation,
     })))
 }
 
@@ -632,11 +617,14 @@ fn paste_conditional_formats_across(host: &mut XlsxHost, plan: &Plan) -> Result<
         to: plan.sheet,
     };
     if let Some(moved) = copied_cf_cross(host, &rect)? {
-        apply_moved(host, vec![moved]);
-        host.cf_copies.push(CfCopyRecord {
-            at: host.axis_shifts.len() as u32,
+        let id = |sheet: u32| host.sheet(sheet).map(|s| s.sheet_id).map_err(bad);
+        let event = CfEvent::Copy {
+            from: id(rect.from)?,
+            to: id(rect.to)?,
             rect,
-        });
+        };
+        apply_moved(host, event, vec![moved], false);
+        host.dirty_sheets.insert(rect.to);
     }
     Ok(())
 }
@@ -723,12 +711,6 @@ pub fn occupied(
 /// Writes the snapshot at the target. Opens no undo step: the command registry wraps it in one.
 pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
     let plan = parse_args(args)?;
-    if plan.mode == PasteMode::All && plan.clip.ext_validation {
-        return Err(refuse(
-            "paste_cells_validation_ext",
-            "You can't paste here: a data validation stored in the file's extension data covers the copied cells, and this editor cannot copy those yet.",
-        ));
-    }
     let dest = plan.dest();
     {
         let ws = host.sheet(plan.sheet).map_err(bad)?;

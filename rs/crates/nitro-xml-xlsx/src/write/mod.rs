@@ -133,7 +133,7 @@ pub fn save_xlsx_with_options(
     // Raw bytes so a formula-only save can patch calcPr and keep everything else byte-for-byte (#509).
     let workbook_raw = package.read(&book_part).map_err(|e| e.to_string())?;
     let mut sheet_sources: HashMap<String, String> = HashMap::new();
-    for sheet in &host.sheets {
+    for sheet in host.sheets.iter().chain(cross_markup::departed(host)) {
         if let Some(name) = &sheet.part_name {
             if let Some(text) = part_text(&mut package, Some(name))? {
                 sheet_sources.insert(name.clone(), text);
@@ -244,17 +244,10 @@ pub fn save_xlsx_with_options(
         }
     }
 
-    // Authored conditional formats that format with a style each add a `dxf`; ids follow the
-    // source `dxfs`, in sheet then op order.
+    // Authored conditional formats that format with a style each add a `dxf`; ids follow the source `dxfs`, in the
+    // order of the edits.
     let base_dxfs = StyleWriter::dxf_count(styles_xml.as_deref());
-    let mut new_dxfs: Vec<&'static str> = Vec::new();
-    let mut cf_first_dxf: Vec<usize> = Vec::with_capacity(host.sheets.len());
-    for sheet in &host.sheets {
-        cf_first_dxf.push(base_dxfs + new_dxfs.len());
-        if let Some(ops) = host.cf_ops.get(&sheet.sheet_id) {
-            new_dxfs.extend(crate::cf::author::dxfs_for(ops));
-        }
-    }
+    let new_dxfs = host.cf_log.new_dxfs();
     // The model folds duplicate source `xf`s into one style id. `cellXfs` keeps the source layout
     // (duplicates included) whether or not styles.xml is rewritten, so the `s` of a sheet copied
     // as it was still points at the same style, and a regenerated sheet writes each id's first
@@ -358,6 +351,7 @@ pub fn save_xlsx_with_options(
         cross_sources,
         &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
         &reused,
+        base_dxfs,
         &mut chart_plans,
         &mut table_plans,
     )?;
@@ -415,9 +409,7 @@ pub fn save_xlsx_with_options(
             .collect();
         let mut formula_shifts = Vec::new();
         for rec in &host.axis_shifts {
-            if let Some(shift) = crate::edit::shift::formula_shift_of(host, rec)? {
-                formula_shifts.push(shift);
-            }
+            formula_shifts.push(crate::edit::shift::formula_shift_of(host, rec)?);
         }
         worksheet_xml(
             &host.sheets[index],
@@ -438,11 +430,6 @@ pub fn save_xlsx_with_options(
                     .get(&index)
                     .and_then(|p| p.legacy_rid.as_deref()),
                 drop_legacy_drawing: notes_plan.sheets.get(&index).is_some_and(|p| p.drop_legacy),
-                cf_ops: host
-                    .cf_ops
-                    .get(&host.sheets[index].sheet_id)
-                    .map_or(&[], Vec::as_slice),
-                cf_first_dxf: cf_first_dxf[index],
                 validations: host
                     .dv_authored
                     .contains(&host.sheets[index].sheet_id)

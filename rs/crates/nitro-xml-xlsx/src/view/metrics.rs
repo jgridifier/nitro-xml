@@ -97,7 +97,16 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
     for (r, info) in &sheet.row_info {
         if info.hidden == Some(true) {
             row_overrides.push((*r, 0));
-        } else if let Some(h) = info.height {
+        } else if let Some(h) = sheet.shown_height(*r).or(info.height) {
+            row_overrides.push((*r, scale(points_to_pixels(h))));
+        }
+    }
+    // A row without a record of its own can still be shown taller than the default (see `FittedRows`).
+    for r in sheet.fitted.0.keys() {
+        if let Some(h) = sheet
+            .shown_height(*r)
+            .filter(|_| !sheet.row_info.contains_key(r))
+        {
             row_overrides.push((*r, scale(points_to_pixels(h))));
         }
     }
@@ -129,8 +138,8 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
     }
     let extra_rows = options.extra_rows.unwrap_or(50);
     let extra_cols = options.extra_cols.unwrap_or(20);
-    let last_row = (last_row_used + extra_rows).min(MAX_ROW);
-    let last_col = (last_col_used + extra_cols).min(MAX_COL);
+    let last_row = last_row_used.saturating_add(extra_rows).min(MAX_ROW);
+    let last_col = last_col_used.saturating_add(extra_cols).min(MAX_COL);
 
     GridMetrics {
         zoom,

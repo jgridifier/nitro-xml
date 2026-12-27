@@ -233,6 +233,9 @@ pub fn render_chart_space_svg(
                 || sized(legend.and_then(|l| l.tx_pr.as_ref())),
             spare: None,
         };
+        if let Some(names) = super::live::category_names(space, &view.categories) {
+            view.categories = names;
+        }
         if live {
             view.live = Some(super::live::plan(space, &view, &resolve));
         } else if super::live::can_draw(space) {

@@ -55,7 +55,7 @@ fn parse_cache(node: &Element) -> ChartDataCache {
     if let Some(count) = c_val(Some(node), "ptCount") {
         if let Ok(c) = count.parse::<i64>() {
             if c >= 0 {
-                cache.point_count = Some(c);
+                cache.point_count = Some(c.min(super::data_cache::MAX_POINTS as i64));
             }
         }
     }

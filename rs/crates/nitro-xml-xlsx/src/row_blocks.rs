@@ -292,7 +292,7 @@ impl<'a> RowBlockParser<'a> {
                     let r = attr_value(&self.buf[tag.start..tag.end], b"r")
                         .and_then(|v| std::str::from_utf8(v).ok()?.parse::<u32>().ok());
                     let index = match r {
-                        Some(r) => r.saturating_sub(1),
+                        Some(r) => r.saturating_sub(1).min(crate::address::MAX_ROW),
                         None => self.next_row,
                     };
                     if self.rows_in_block == 0 {

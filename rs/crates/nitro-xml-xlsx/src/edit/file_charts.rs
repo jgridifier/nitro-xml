@@ -401,13 +401,14 @@ impl XlsxHost {
         } else {
             let chart = self.charts.iter().find(|c| c.id == id)?;
             let sheet = self.sheet_index_by_id(chart.sheet_id);
-            let mut out = sheet
-                .and_then(|i| self.sheets.get(i))
-                .map_or_else(|| json!({}), |s| told(&chart::chart_space_xml(s, chart)));
+            let mut out = sheet.and_then(|i| self.sheets.get(i)).map_or_else(
+                || json!({}),
+                |s| told(&chart::chart_space_xml(&self.sheets, s, chart)),
+            );
             out["kind"] = chart.kind.as_str().into();
             out["range"] = chart.source_range().map(|r| format_range(&r)).into();
             let values = chart.series.iter().filter_map(|s| match &s.values {
-                ChartRef::At(range) => Some(range),
+                ChartRef::At(range) | ChartRef::On(_, range) => Some(range),
                 ChartRef::Lost => None,
             });
             out["seriesIn"] = chart::series_in(values).into();

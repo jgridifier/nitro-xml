@@ -85,6 +85,38 @@ fn same_atom(was: &Value, now: &Value) -> bool {
     ATOM_CONTENT_KEYS.iter().all(|k| was.get(*k) == now.get(*k))
 }
 
+/// When an edit split, added or removed runs: the file run each model run is written from. A run comes from
+/// the next file run that looks like it, else from the one before it (new text continues the text it
+/// follows; a word made bold is the run it was cut from plus bold). Without this a run past the
+/// file's last one took the look of the paragraph's first run.
+fn run_sources(
+    runs: &[Value],
+    base: &[Value],
+    slots: &[super::inline::InlineSlot],
+) -> Option<Vec<usize>> {
+    let same_look = |a: &Value, b: &Value| {
+        let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+            return false;
+        };
+        let look = |k: &str| !ATOM_CONTENT_KEYS.contains(&k);
+        a.iter().all(|(k, v)| !look(k) || b.get(k) == Some(v))
+            && b.keys().all(|k| !look(k) || a.contains_key(k))
+    };
+    let usable = |j: usize| !slots[j].opaque && slots[j].element.is_some();
+    let mut last = (0..base.len()).find(|&j| usable(j))?;
+    Some(
+        runs.iter()
+            .map(|run| {
+                if let Some(j) = (last..base.len()).find(|&j| usable(j) && same_look(run, &base[j]))
+                {
+                    last = j;
+                }
+                last
+            })
+            .collect(),
+    )
+}
+
 fn slot_is_equation(slot: &super::inline::InlineSlot) -> bool {
     slot.element
         .as_ref()
@@ -146,6 +178,9 @@ fn write_paragraph_content(
         .ok_or_else(|| "paragraph missing runs".to_string())?;
     let base_runs = base.and_then(|b| b.get("runs").and_then(|r| r.as_array()));
 
+    let sources = base_runs
+        .filter(|b| b.len() != runs.len() && b.len() == slots.len())
+        .and_then(|b| run_sources(runs, b, &slots));
     let mut new_runs: Vec<Element> = Vec::new();
     // Which source `w:hyperlink` each new run goes back into (index into `slots`).
     let mut link_slots: Vec<Option<usize>> = Vec::new();
@@ -214,9 +249,10 @@ fn write_paragraph_content(
                 }
             }
         }
-        let base_run = base_runs.and_then(|br| br.get(i));
+        let from = sources.as_ref().map_or(i, |s| s[i]);
+        let base_run = base_runs.and_then(|br| br.get(from));
         let old = slots
-            .get(i)
+            .get(from)
             .and_then(|s| s.element.as_ref())
             .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
         let created = create_run(run, base_run, old);

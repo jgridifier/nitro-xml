@@ -1144,6 +1144,55 @@ mod tests {
     }
 
     #[test]
+    fn tracked_text_saves_with_the_look_of_the_text_it_follows() {
+        // Catches: text typed with Track Changes on at the end of a clause with a bold lead-in saved
+        // bold (#1461), and a deletion in the middle handing later runs their neighbour's look.
+        let bytes =
+            std::fs::read(root().join("fixtures/product-test/docx/services_agreement.docx"))
+                .expect("fixture");
+        let mut state = open_edit(&bytes).expect("open");
+        let bold = |r: &Value| r.get("bold").and_then(Value::as_bool) == Some(true);
+        let at = state
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks
+            .iter()
+            .position(|b| {
+                b["runs"]
+                    .as_array()
+                    .is_some_and(|r| r.len() >= 2 && bold(&r[0]) && !bold(r.last().unwrap()))
+            })
+            .expect("a clause with a bold lead-in");
+        for op in [
+            Op::Chrome("review.track-on"),
+            Op::Caret(at, 9999),
+            Op::Key("c"),
+            Op::Key("a"),
+            Op::Key("p"),
+            Op::Caret(at, 2),
+            Op::Key("Delete"),
+        ] {
+            apply(&mut state, &op).expect("edit");
+        }
+        let looks = |b: &Value| -> Vec<(String, bool)> {
+            b["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| (r["text"].as_str().unwrap_or("").to_owned(), bold(r)))
+                .collect()
+        };
+        let saved = state.save_bytes(&bytes).expect("save");
+        let again = open_edit(&saved).expect("reopen");
+        let host = |s: &DocxState| looks(&s.edit.as_ref().unwrap().session.host.blocks[at]);
+        assert_eq!(host(&state), host(&again));
+        assert!(host(&again).len() > 4, "{:?}", host(&again));
+    }
+
+    #[test]
     fn typing_beside_a_picture_refreshes_incrementally() {
         // Catches: every key in a paragraph that holds a picture rebuilding the whole view (37 ms a key
         // on two pages, far more on long documents), or the quick path losing or moving the picture.

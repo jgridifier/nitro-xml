@@ -190,6 +190,7 @@ impl XlsxHost {
                         tables: Vec::new(),
                         data_tables: Vec::new(),
                         dimension: None,
+                        fitted: Default::default(),
                         ignored_errors: Vec::new(),
                         page_layout: Default::default(),
                     }
@@ -1440,6 +1441,7 @@ impl XlsxHost {
                         m.insert("row".into(), json!(r));
                         Value::Object(m)
                     }).collect::<Vec<_>>(),
+                    "fitted": sh.fitted.to_json(),
                     "merges": sh.merges.iter().map(CellRange::to_json).collect::<Vec<_>>(),
                     "view": view_to_snap(&sh.view),
                     "pageLayout": sh.page_layout.to_snap(),
@@ -1629,6 +1631,7 @@ impl XlsxHost {
                     tables: Vec::new(),
                     data_tables: Vec::new(),
                     dimension: None,
+                    fitted: Default::default(),
                     ignored_errors: Vec::new(),
                     page_layout: Default::default(),
                 }
@@ -1658,6 +1661,7 @@ impl XlsxHost {
                 let (row, info) = row_info_from_json(entry)?;
                 ws.row_info.insert(row, info);
             }
+            ws.fitted = crate::model::FittedRows::from_json(obj.get("fitted"));
             ws.merges = req_array(sheet_v, "merges")?
                 .iter()
                 .map(cell_range_from_json)

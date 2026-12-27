@@ -103,10 +103,13 @@ export function attach(el) {
       // A new document may bring a new engine (worker), which has no table yet: the last-sent table is per document.
       el._nxFontAdvancesDiffered = !(lastSent && lastSent.doc === d && lastSent.body === body);
       if (!el._nxFontAdvancesDiffered) return;
-      if (!d._worker || typeof d._request !== 'function') await d.shellAction('host-font-advances', body);
-      else await d._request('sa', () => d._worker.postMessage({ type: 'sa', op: 'host-font-advances', arg: body }));
+      let reply;
+      if (!d._worker || typeof d._request !== 'function') reply = await d.shellAction('host-font-advances', body);
+      else reply = await d._request('sa', () => d._worker.postMessage({ type: 'sa', op: 'host-font-advances', arg: body }));
       lastSent = { doc: d, body }; // a refused or failed send is not remembered: the next event tries again
       el._nxFontAdvancesSends = (el._nxFontAdvancesSends || 0) + 1;
+      // Rows AutoFit before the font arrived are shown at the height its lines need: paint them (#1316).
+      if (reply && (reply.refit || (typeof reply.result === 'string' && JSON.parse(reply.result).refit))) await d.tick();
     } catch (err) {
       el._emitError(err);
     } finally {

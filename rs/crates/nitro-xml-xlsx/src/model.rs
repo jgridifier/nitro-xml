@@ -1402,9 +1402,61 @@ pub struct ActiveWorksheet {
     /// The print setup elements (orientation, paper, margins, scale, fit to page, gridlines and headings printed).
     /// Omitted from [`Self::to_json`] so dump parity stays on the full path.
     pub page_layout: crate::page_layout::PageLayout,
+    /// Rows AutoFit to wrapped text in this session. View state: never saved, never an edit.
+    pub fitted: FittedRows,
+}
+
+/// Rows whose automatic height this session set by counting wrapped lines. A web font that loads later wraps the text
+/// onto other lines: such a row is then shown at the height the font on screen needs, while the stored height, the
+/// file and the undo list stay as they are (Excel does the same when it substitutes a font) (#1316).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FittedRows(pub(crate) std::collections::BTreeMap<u32, FittedRow>);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FittedRow {
+    /// The stored height the row was fitted to (`None`: the sheet's default). A row that has another one now was
+    /// sized since, and this record says nothing about it.
+    pub stored: Option<f64>,
+    /// The height to show, when it is not the stored one.
+    pub shown: Option<f64>,
+}
+
+impl FittedRows {
+    pub(crate) fn to_json(&self) -> Value {
+        self.0
+            .iter()
+            .map(|(row, f)| json!([row, f.stored, f.shown]))
+            .collect()
+    }
+
+    /// `None` reads as no rows: a snapshot need not carry view state.
+    pub(crate) fn from_json(v: Option<&Value>) -> Self {
+        let read = |e: &Value| {
+            let row = u32::try_from(e.get(0)?.as_u64()?).ok()?;
+            let (stored, shown) = (e.get(1)?.as_f64(), e.get(2)?.as_f64());
+            Some((row, FittedRow { stored, shown }))
+        };
+        Self(
+            v.and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(read)
+                .collect(),
+        )
+    }
 }
 
 impl ActiveWorksheet {
+    /// The height `row` is shown at in points, when that is not the stored one.
+    pub(crate) fn shown_height(&self, row: u32) -> Option<f64> {
+        let fit = self.fitted.0.get(&row)?;
+        let info = self.row_info.get(&row);
+        let own = info.is_some_and(|i| i.custom_height == Some(true) || i.hidden == Some(true));
+        (!own && info.and_then(|i| i.height) == fit.stored)
+            .then_some(fit.shown)
+            .flatten()
+    }
+
     /// A chart sheet (`xl/chartsheets/sheetN.xml`): one chart in `drawings`, no cell grid. Cell
     /// edits are refused on it and it paints as the chart alone.
     pub fn is_chart_sheet(&self) -> bool {

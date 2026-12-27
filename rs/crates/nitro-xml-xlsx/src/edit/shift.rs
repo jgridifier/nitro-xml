@@ -840,6 +840,10 @@ fn shift_sheet_content(sheet: &mut ActiveWorksheet, shift: &AxisShift) -> Result
         Axis::Row => {
             let shifted = shift_row_info(&sheet.row_info, shift);
             sheet.row_info = shifted;
+            sheet.fitted.0 = std::mem::take(&mut sheet.fitted.0)
+                .into_iter()
+                .filter_map(|(row, fit)| Some((shift_index(row, shift)?, fit)))
+                .collect();
         }
         Axis::Col => {
             sheet.columns = shift_columns(&sheet.columns, shift);

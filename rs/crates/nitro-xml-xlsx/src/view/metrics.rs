@@ -97,7 +97,16 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
     for (r, info) in &sheet.row_info {
         if info.hidden == Some(true) {
             row_overrides.push((*r, 0));
-        } else if let Some(h) = info.height {
+        } else if let Some(h) = sheet.shown_height(*r).or(info.height) {
+            row_overrides.push((*r, scale(points_to_pixels(h))));
+        }
+    }
+    // A row without a record of its own can still be shown taller than the default (see `FittedRows`).
+    for r in sheet.fitted.0.keys() {
+        if let Some(h) = sheet
+            .shown_height(*r)
+            .filter(|_| !sheet.row_info.contains_key(r))
+        {
             row_overrides.push((*r, scale(points_to_pixels(h))));
         }
     }

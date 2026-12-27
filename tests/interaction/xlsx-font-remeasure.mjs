@@ -32,7 +32,10 @@ const LINE_PX = 20;
 /** Carlito sets LONG on 6 lines in the 30-character column; the monospace face needs plainly more. */
 const CARLITO_LINES = 6;
 
-/** Column A is 30 characters wide; row 3 holds LONG wrapped at 15 pt by hand: the AutoFit target. */
+/**
+ * Column A is 30 characters wide; row 3 holds LONG wrapped at 15 pt by hand: the AutoFit target. Row 5 is the same, and is
+ * AutoFit before the web font arrives.
+ */
 const book = () =>
 	zip([
 		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
@@ -40,7 +43,7 @@ const book = () =>
 		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`],
 		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
 		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf applyAlignment="1"><alignment wrapText="1"/></xf></cellXfs></styleSheet>`],
-		['xl/worksheets/sheet1.xml', `${XML}<worksheet ${NS}><cols><col min="1" max="1" width="30" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>open</t></is></c></row><row r="3" ht="15" customHeight="1"><c r="A3" s="1" t="inlineStr"><is><t>${LONG}</t></is></c></row></sheetData></worksheet>`],
+		['xl/worksheets/sheet1.xml', `${XML}<worksheet ${NS}><cols><col min="1" max="1" width="30" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>open</t></is></c></row><row r="3" ht="15" customHeight="1"><c r="A3" s="1" t="inlineStr"><is><t>${LONG}</t></is></c></row><row r="5" ht="15" customHeight="1"><c r="A5" s="1" t="inlineStr"><is><t>${LONG}</t></is></c></row></sheetData></worksheet>`],
 	]);
 
 /**
@@ -140,6 +143,10 @@ const CHECKS = [
 const remeasures = async (page, source) => {
 			// The open's own first paint sends the table for the font the page started with; the face loads after that has settled.
 			await step('the open is painted and measured', page.waitForFunction(() => { const el = document.querySelector('nitro-xlsx'); return !!el.document._fp && (el._nxFontAdvancesSends || 0) > 0 && !el._nxFontAdvancesBusy; }, null, { timeout: TIMEOUT, polling: 'raf' }));
+			// Row 5 is fitted now, with the font the page has: it must follow the web font without another AutoFit (#1316).
+			await page.evaluate(() => document.querySelector('nitro-xlsx').document.applyEdit(JSON.stringify({ command: 'autoFitRowHeight', sheet: 0, rows: [4] })));
+			await step('row 5 is fitted before the face loads', page.waitForFunction(() => { const h = [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-hdr-row .xg-hd')].find((x) => x.textContent.trim() === '5'); return !!h && h.getBoundingClientRect().height > 60; }, null, { timeout: TIMEOUT, polling: 'raf' }));
+			const early = await rowHeight(page, 5);
 			const before = await counts(page);
 			const sources = [['400', 'Liberation Mono', 'Regular'], ['700', 'Liberation Mono:bold', 'Bold']].map(([weight, pattern, style]) => ({ weight, name: pattern, base64: fontBytes(pattern, style).toString('base64') }));
 			await step('the web face loads', page.evaluate(async ([list, from]) => {
@@ -168,6 +175,9 @@ const remeasures = async (page, source) => {
 			} catch (e) {
 				throw new Error(`${e.message} ${await diagnostics(page)}`);
 			}
+			await step('row 5 follows the face', page.waitForFunction((was) => { const h = [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-hdr-row .xg-hd')].find((x) => x.textContent.trim() === '5'); return !!h && Math.round(h.getBoundingClientRect().height) > was; }, early, { timeout: TIMEOUT, polling: 'raf' }));
+			const lines5 = await paintedLines(page, 'A5');
+			if (Math.abs((await rowHeight(page, 5)) - lines5 * LINE_PX) > 1) return `row 5, fitted before the face loaded, is ${await rowHeight(page, 5)}px for ${lines5} painted lines`;
 
 			const rowBtn = await inEl(page, 'xlsx', (el, sr) => { const r = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((h) => h.textContent.trim() === '3').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
 			await page.mouse.click(rowBtn.x, rowBtn.y);

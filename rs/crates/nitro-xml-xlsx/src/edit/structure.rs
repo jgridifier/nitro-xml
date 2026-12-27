@@ -136,6 +136,7 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         tables: Vec::new(),
         data_tables: Vec::new(),
         dimension: None,
+        fitted: Default::default(),
         ignored_errors: Vec::new(),
         page_layout: Default::default(),
     }

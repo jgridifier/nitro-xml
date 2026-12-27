@@ -229,7 +229,8 @@ try {
 	await test('an underline moves with its word while the text before it is typed', async () => {
 		// Catches: the red underline staying where the word was until the typing pauses.
 		const { page } = await open(ctx, base);
-		await typeAtEnd(page, ' reprot');
+		// The click lands inside a word, so the typed one needs a space on both sides.
+		await typeAtEnd(page, ' reprot ');
 		const gap = () => page.evaluate(() => {
 			const el = document.querySelector('nitro-docx');
 			const m = (el._nxSpell || []).find((x) => x.word === 'reprot');
@@ -248,7 +249,7 @@ try {
 		});
 		await page.waitForFunction(() => (document.querySelector('nitro-docx')._nxSpell || []).some((m) => m.word === 'reprot'), null, { timeout: 20_000 });
 		const before = await gap();
-		for (let i = 0; i < 7; i++) await page.keyboard.press('ArrowLeft');
+		for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowLeft');
 		// Faster than the 300 ms pause a new check waits for, so only the moved underline can be right.
 		for (const ch of 'wwwwww') {
 			await page.keyboard.type(ch);

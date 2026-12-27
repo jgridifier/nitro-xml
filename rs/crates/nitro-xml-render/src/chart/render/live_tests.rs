@@ -685,3 +685,28 @@ fn a_3d_area_chart_keeps_its_first_series_in_front() {
     assert_eq!(first_drawn("areaChart"), "#4472C4");
     assert_eq!(first_drawn("area3DChart"), "#ED7D31");
 }
+
+#[test]
+fn very_small_and_very_large_values_get_an_axis_and_never_hang() {
+    // Catches: a chart of values like 6.6e-34 searching for its axis' step for ever, so that the file never opened (#882).
+    let drawn = |values: &[f64], live: bool| {
+        let plot = format!(
+            "<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>",
+            ser(0, "A", values, "")
+        );
+        draw(&space(&plot, &axes("", GRID)), live)
+    };
+    for live in [false, true] {
+        let svg = drawn(&[2e-34, 6e-34], live);
+        assert!(has_text(&svg, "6.00E-34"), "{svg}");
+        assert!(text_at(&svg, "6.00E-34").1 < text_at(&svg, "2.00E-34").1);
+        for values in [
+            [1e-300, 0.0],
+            [-1e308, 1e308],
+            [f64::MAX, f64::MIN_POSITIVE],
+            [f64::MAX, f64::MAX],
+        ] {
+            assert!(drawn(&values, live).ends_with("</svg>"));
+        }
+    }
+}

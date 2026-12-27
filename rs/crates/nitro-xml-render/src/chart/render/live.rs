@@ -1157,6 +1157,15 @@ fn extent(plot: &LivePlot, model: &ChartViewModel, secondary: bool, log: bool) -
     }
 }
 
+/// `v` without the noise of its last digits, on a scale in steps of `unit`.
+fn tidy(v: f64, unit: f64) -> f64 {
+    if v != 0.0 && unit.abs() < 1e-9 {
+        (v / unit * 1e6).round() / 1e6 * unit
+    } else {
+        super::chart_scale::clean(v)
+    }
+}
+
 fn ticks(min: f64, max: f64, unit: f64) -> AxisScale {
     let unit = if (max - min) / unit > 200.0 {
         (max - min) / 10.0
@@ -1169,7 +1178,7 @@ fn ticks(min: f64, max: f64, unit: f64) -> AxisScale {
         max,
         major_unit: unit,
         ticks: (0..=count)
-            .map(|k| super::chart_scale::clean(min + k as f64 * unit))
+            .map(|k| tidy(min + k as f64 * unit, unit))
             .collect(),
     }
 }
@@ -1194,7 +1203,8 @@ fn log_scale(axis: &Axis, base: f64, (lo, hi): (f64, f64)) -> AxisScale {
         max: base.powf(to),
         major_unit: base,
         ticks: (0..=count)
-            .map(|k| super::chart_scale::clean(base.powf(first + k as f64 * step)))
+            .map(|k| base.powf(first + k as f64 * step))
+            .map(|v| tidy(v, v))
             .collect(),
     }
 }
@@ -1360,7 +1370,7 @@ fn tick_text(v: f64, axis: &Axis, percent: bool) -> String {
     if percent {
         return format_axis_value(v, true);
     }
-    let v = super::chart_scale::clean(v / axis.per);
+    let v = tidy(v / axis.per, v / axis.per);
     coded(v, axis.format.as_deref()).unwrap_or_else(|| format_axis_value(v, false))
 }
 

@@ -664,3 +664,24 @@ fn a_line_reaches_the_plot_edges_when_the_axis_crosses_at_a_category() {
     let left: f64 = grid.split('"').next().unwrap().parse().unwrap();
     assert!((x[0] - left).abs() < 0.1, "{x:?} from {left}");
 }
+
+#[test]
+fn a_3d_area_chart_keeps_its_first_series_in_front() {
+    // Catches: the tall last series of a 3-D area chart hiding the ones that stand before it.
+    let first_drawn = |element: &str| {
+        let plot = format!(
+            "<c:{element}><c:grouping val=\"standard\"/>{}{}<c:axId val=\"1\"/><c:axId val=\"2\"/></c:{element}>",
+            ser(0, "A", &[1.0, 2.0], ""),
+            ser(1, "B", &[3.0, 4.0], "")
+        );
+        let value = axis("valAx", 2, 1, "l", &format!("{SHOWN}{GRID}"))
+            .replace("</c:valAx>", "<c:crossBetween val=\"midCat\"/></c:valAx>");
+        let chart = space(&plot, &(axis("catAx", 1, 2, "b", SHOWN) + &value));
+        let svg = draw(&chart, true);
+        let areas = &svg[svg.find("<polygon").unwrap()..];
+        let fill = areas.split("fill=\"").nth(1).unwrap();
+        fill[..7].to_owned()
+    };
+    assert_eq!(first_drawn("areaChart"), "#4472C4");
+    assert_eq!(first_drawn("area3DChart"), "#ED7D31");
+}

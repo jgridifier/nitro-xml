@@ -165,6 +165,8 @@ struct Group {
     secondary: bool,
     gap: i32,
     overlap: i32,
+    /// Side by side in depth: the first series stands in front of the others.
+    deep: bool,
 }
 
 impl Group {
@@ -1080,6 +1082,7 @@ pub fn plan(
             } else {
                 g.overlap.unwrap_or(0.0).clamp(-100.0, 100.0) as i32
             },
+            deep: g.is3_d && g.kind == ChartGroupKind::Area && !stacked,
             grouping,
         });
         for ((k, s), bubbles) in g.series.iter().enumerate().zip(bubble_radii(g)) {
@@ -1539,7 +1542,9 @@ fn marks(
             g.gap,
             g.overlap,
         );
-        for (k, s) in series.iter().enumerate() {
+        for k in 0..series.len() {
+            let k = if g.deep { series.len() - 1 - k } else { k };
+            let s = &series[k];
             let si = g.series.start + k;
             let look = &plot.looks[si];
             let filter = s
@@ -2270,7 +2275,7 @@ pub fn live_svg(plot: &LivePlot, model: &ChartViewModel, area: Rect) -> String {
         let fit_in = |width: f64| {
             category_plan(
                 &cat_texts,
-                width / rows as f64,
+                width / (rows - usize::from(plot.edge && rows > 1)) as f64,
                 area.h * CATEGORY_SHARE,
                 cs,
                 plot.category.ask,

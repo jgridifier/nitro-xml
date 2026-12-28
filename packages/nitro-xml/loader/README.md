@@ -637,5 +637,5 @@ const { blob, name, type } = await viewer.saveAs();
 ```
 
 Readonly or unopened viewers reject with a `NitroError` code (`read_only` or
-`no_document`). Pending input currently follows `save()` semantics: callers must
-finish active edits before saving until #572 lands. This API does not execute VBA.
+`no_document`). A cell that is still being typed in Excel is saved with the text it has, as for `save()`,
+and its editor stays open; text that Excel would refuse on Enter is left out. This API does not execute VBA.

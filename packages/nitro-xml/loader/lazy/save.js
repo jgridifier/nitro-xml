@@ -9,9 +9,13 @@ export function postSave(handle, worker, type, dirty) {
   const rp = original ? 0 : handle.refitPending | 0;
   const rs = original ? "" : handle.refitOtherSlides || "";
   if (rp || rs) return worker.postMessage({ type: "saved", rp, rs, rc: handle.refitCommits | 0 });
+  // The cell being typed is saved with the rest, and its editor stays open (#572).
+  const typed = !original && handle.commitForSave();
   const bytes = new Uint8Array(
     original || !(dirty || handle.editPosition()) ? handle.takePackageBytes() : handle.saveDocument(),
   );
   // `ep`: where the undo history stood when these bytes were made (the unsaved-changes baseline).
   worker.postMessage({ type: original ? type : "saved", bytes, ep: handle.editPosition() }, [bytes.buffer]);
+  // Paint the cells that depend on it.
+  if (typed) worker.postMessage({ type: "calc", p: -1, r: 1 });
 }

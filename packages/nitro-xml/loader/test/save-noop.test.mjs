@@ -69,12 +69,30 @@ describe("noop save (worker dirty tracking)", () => {
     const [original, edited] = [new Uint8Array([80, 75, 3, 4]), new Uint8Array([80, 75, 3, 4, 99])];
     const saved = (position) => {
       const posted = [];
-      const handle = { takePackageBytes: () => original, saveDocument: () => edited, editPosition: () => position };
+      const handle = { takePackageBytes: () => original, saveDocument: () => edited, editPosition: () => position, commitForSave: () => false };
       postSave(handle, { postMessage: (m) => posted.push(m) }, "saved", false);
       return posted[0].bytes;
     };
     assert.deepEqual(saved(1), edited);
     assert.deepEqual(saved(0), original);
+  });
+
+  it("saves the cell that is being typed as the only change", () => {
+    // Catches: the untouched original saved while a first cell is half typed (#572), or the cells that depend on it
+    // keeping their old values on screen.
+    const [original, edited] = [new Uint8Array([80, 75, 3, 4]), new Uint8Array([80, 75, 3, 4, 99])];
+    const posted = [];
+    let position = 0;
+    const handle = {
+      takePackageBytes: () => original,
+      saveDocument: () => edited,
+      editPosition: () => position,
+      commitForSave: () => ((position = 1), true),
+    };
+    postSave(handle, { postMessage: (m) => posted.push(m) }, "saved", false);
+    assert.deepEqual(posted[0].bytes, edited);
+    assert.equal(posted[0].ep, 1);
+    assert.deepEqual(posted[1], { type: "calc", p: -1, r: 1 });
   });
 
   it("worker saves edits from every command route and resets on reopen", async () => {
@@ -88,6 +106,7 @@ describe("noop save (worker dirty tracking)", () => {
       constructor(bytes) { this.bytes = bytes; }
       takePackageBytes() { return this.bytes; }
       saveDocument() { return edited; }
+      commitForSave() { return false; }
       editPosition() { return 0; }
       openDocument() {}
       documentFormat() { return "docx"; }

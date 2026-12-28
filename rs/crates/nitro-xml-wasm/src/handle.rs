@@ -2500,6 +2500,12 @@ impl Handle {
         }
     }
 
+    /// Before a save: put the cell being typed in Excel into the document, with its editor left open (#572).
+    #[wasm_bindgen(js_name = commitForSave)]
+    pub fn commit_for_save(&mut self) -> bool {
+        !self.editor.read_only() && self.xlsx.as_mut().is_some_and(|x| x.commit_for_save())
+    }
+
     fn save_document_model(&mut self) -> Result<Vec<u8>, JsValue> {
         if self.xlsx.is_some() {
             let xlsx = self

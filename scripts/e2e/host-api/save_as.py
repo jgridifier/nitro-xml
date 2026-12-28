@@ -124,13 +124,16 @@ def run():
                             with zipfile.ZipFile(io.BytesIO(base64.b64decode(encoded))) as archive:
                                 return b''.join(archive.read(n) for n in archive.namelist() if n.endswith('.xml'))
                         pending = b'SaveAsPending756' in saved_xml()
-                        # TODO(#572): save() does not yet commit active cell input. Report the
-                        # current behaviour without making its omission a permanent requirement.
-                        print(f'Pending-input characterization (#572): committed before Enter={pending}', flush=True)
+                        # Catches: save() and saveAs() dropping a cell that is still being typed (#572), or closing
+                        # its editor under the user.
+                        assert pending, 'half-typed cell missing from the saveAs Blob'
+                        page.keyboard.type('More')
+                        assert b'SaveAsPending756More' in saved_xml(), 'saving closed the cell editor'
+                        page.keyboard.type('!')
                         page.keyboard.press('Enter')
                         # Observable commit signal: the document turns dirty (nitro-change) once the edit lands.
                         page.wait_for_function("document.querySelector('#viewer').dirty === true", timeout=10000)
-                        assert b'SaveAsPending756' in saved_xml(), 'Committed edit missing from saveAs Blob'
+                        assert b'SaveAsPending756More!' in saved_xml(), 'Committed edit missing from saveAs Blob'
                 print('PASS: XLSX/PPTX Blob metadata and committed cell edit', flush=True)
                 browser.close()
         finally:

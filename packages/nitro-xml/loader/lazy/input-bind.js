@@ -59,6 +59,8 @@ const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
 // Ctrl+A, Ctrl+arrows and Ctrl+Home / End in a cell being edited (or just opened by a character) act on its text: the shell's
 // key handler sends them to the editor. Here they would select cells, or be lost.
 if ((e.ctrlKey || e.metaKey) && ((arrow && !e.key.startsWith("Page")) || selectAll || corner) && el.localName === "nitro-xlsx" && (el.shadowRoot?.querySelector(".xfb-editing") || el._nxGridSel?.opening())) return e.preventDefault();
+// So is a plain arrow: it enters what was typed, moves the caret or points a formula, in order with the keys around it.
+if (el._nxGridSel?.editorArrow(e)) return e.preventDefault();
 if (arrow || selectAll || corner) {
 e.preventDefault();
 e.stopPropagation();

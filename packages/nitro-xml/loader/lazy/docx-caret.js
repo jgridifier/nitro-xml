@@ -65,6 +65,9 @@ export function attach(el) {
   let lastDownY = 0;
   let clickCount = 0;
   let lineStart = false;
+  // The caret was put past the end of a wrapped line (End, a click in the margin): it stands after the space the line
+  // breaks at, which is also where the next line starts, and is drawn at the end of its own line.
+  let lineEnd = false;
   let goalX = null;
   let reveal = false;
 
@@ -131,6 +134,15 @@ export function attach(el) {
     r.setEnd(node, u);
     const b = r.getBoundingClientRect();
     return { x: b.right, top: b.top, h: b.height };
+  };
+
+  let ruler = null;
+  /** The width on screen of a space in the span's font; `h` is the height its text is drawn at (the page can be zoomed). */
+  const spaceWidth = (span, h) => {
+    const cs = getComputedStyle(span);
+    ruler ||= document.createElement("canvas").getContext("2d");
+    ruler.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    return ruler.measureText(" ").width * (h / span.offsetHeight || 1);
   };
 
   /** Ordered unique block ids currently in the DOM. */
@@ -356,7 +368,7 @@ export function attach(el) {
       trail = Number(line.dataset.trail) || 0;
     }
     const shown = pick.start + ci + trail;
-    return { bid, shown, total, lineStart: pick === entries[0] && ci === 0 && first > 0 };
+    return { bid, shown, total, lineStart: pick === entries[0] && ci === 0 && first > 0, lineEnd: trail > 0 };
   };
 
   const lineAt = (x, y) => {
@@ -434,10 +446,14 @@ export function attach(el) {
     let k = list.findIndex((e) => t <= e.start + e.n);
     if (k < 0) k = list.length - 1;
     let e = list[k];
-    // Inside the unpainted space a line wraps at: the end of that line, or the next line's start after Home.
-    if (t < e.start && k > 0) {
+    // In the unpainted space a line wraps at: past the end of that line, no further than its box, as Word draws it; or
+    // the next line's start after Home.
+    if (k > 0 && (t < e.start || (lineEnd && t === e.start && e.start > list[k - 1].start + list[k - 1].n))) {
+      if (lineStart) return boundaryRect(e.s, 0);
       const prev = list[k - 1];
-      return lineStart ? boundaryRect(e.s, 0) : boundaryRect(prev.s, prev.n);
+      const r = boundaryRect(prev.s, prev.n);
+      const x = r.x + (t - prev.start - prev.n) * spaceWidth(prev.s, r.h);
+      return { ...r, x: Math.max(r.x, Math.min(x, prev.s.parentNode.getBoundingClientRect().right)) };
     }
     const next = list[k + 1];
     if (lineStart && next && t === e.start + e.n && next.s.parentNode !== e.s.parentNode) e = next;
@@ -544,7 +560,7 @@ export function attach(el) {
     const [bid, chars, model] = k;
     const { total } = shownIndex(bid);
     const shown = Math.max(0, total - model) + chars;
-    if (caret && caret.bid !== bid) lineStart = false;
+    if (caret && caret.bid !== bid) lineStart = lineEnd = false;
     caret = { bid, shown };
     updateSel();
     drawHighlights();
@@ -564,6 +580,7 @@ export function attach(el) {
   const commit = (hit) => {
     caret = { bid: hit.bid, shown: hit.shown };
     lineStart = hit.lineStart;
+    lineEnd = !!hit.lineEnd;
     place(true);
     return syncModel(hit);
   };
@@ -588,7 +605,7 @@ export function attach(el) {
     caret = { bid: hit.bid, shown: end };
     caretK = null;
     caretRuns = null;
-    lineStart = false;
+    lineStart = lineEnd = false;
     updateSel();
     place(true);
     drawHighlights();
@@ -656,7 +673,7 @@ export function attach(el) {
         caret = { bid: hit.bid, shown: total };
         caretK = null;
         caretRuns = null;
-        lineStart = false;
+        lineStart = lineEnd = false;
         updateSel();
         place(true);
         drawHighlights();
@@ -723,6 +740,7 @@ export function attach(el) {
       // Update caret (focus) while keeping anchor
       caret = { bid: hit.bid, shown: hit.shown };
       lineStart = hit.lineStart;
+      lineEnd = !!hit.lineEnd;
       place(true);
       drawHighlights();
       updateSel();
@@ -889,7 +907,7 @@ export function attach(el) {
       if (r && r.handled) {
         reveal = true;
         if (!isShiftArrow) goalX = null;
-        lineStart = false;
+        lineStart = lineEnd = false;
         caretK = r.k || null;
         d._nxCaretK = r.k || null;
         d._nxCaretTries = 0;
@@ -1082,7 +1100,7 @@ export function attach(el) {
     anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
     reveal = true;
     goalX = null;
-    lineStart = false;
+    lineStart = lineEnd = false;
     const d = el.document;
     caretK = k || null;
     if (d) { d._nxCaretK = caretK; d._nxCaretTries = 0; }

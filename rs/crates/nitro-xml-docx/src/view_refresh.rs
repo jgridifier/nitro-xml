@@ -123,7 +123,83 @@ const PLAIN_NAMES: &[&str] = &[
 /// break, and a `w:numPr` appears only when `numbering_part_exists` (without that part the
 /// document-level warning depends on whether any paragraph carries `numPr`).
 pub fn element_is_plain(el: &Element, numbering_part_exists: bool) -> bool {
-    is_plain(el, numbering_part_exists, false)
+    is_plain(el, numbering_part_exists, BODY_NAMES)
+}
+
+/// More names a top-level paragraph may hold. What they add to the document-level warnings, and what
+/// needs the package's parts, is checked or put back by the caller ([`marks_of`], `restore_links`):
+/// a bookmark (Word leaves `_GoBack` where the last edit was), a link, a note reference, a tracked
+/// format change.
+const BODY_NAMES: &[&str] = &[
+    "bookmarkStart",
+    "bookmarkEnd",
+    "hyperlink",
+    "footnoteReference",
+    "endnoteReference",
+    "rPrChange",
+];
+
+/// The same for a paragraph in a table cell.
+const CELL_NAMES: &[&str] = &["bookmarkStart", "bookmarkEnd"];
+
+/// The bookmark names and note references of a block, in order. The document's warnings and its note
+/// numbers depend on them: an edit that keeps them cannot change either.
+pub fn marks_of(block: &Value) -> Vec<Value> {
+    paragraph_refs(std::slice::from_ref(block))
+        .into_iter()
+        .flat_map(|p| {
+            let notes = p
+                .get("runs")
+                .and_then(|r| r.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.get("noteReference").cloned());
+            p.get("bookmarks").cloned().into_iter().chain(notes)
+        })
+        .collect()
+}
+
+/// The links of a paragraph's runs, without repeats.
+pub fn links_of(block: &Value) -> Vec<&Value> {
+    let mut out: Vec<&Value> = Vec::new();
+    for run in block
+        .get("runs")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(link) = run.get("link") {
+            if !out.contains(&link) {
+                out.push(link);
+            }
+        }
+    }
+    out
+}
+
+/// A link's address is in the package's relationships: give the parsed runs the links the model's
+/// runs have. `false` when the runs do not pair up.
+fn restore_links(view: &mut Value, host_block: &Value) -> bool {
+    if links_of(host_block).is_empty() {
+        return true;
+    }
+    let model = host_block.get("runs").and_then(|r| r.as_array());
+    let (Some(model), Some(runs)) = (model, view.get_mut("runs").and_then(|r| r.as_array_mut()))
+    else {
+        return false;
+    };
+    if model.len() != runs.len() {
+        return false;
+    }
+    for (run, from) in runs.iter_mut().zip(model) {
+        if run.get("text") != from.get("text") {
+            return false;
+        }
+        if let (Some(link), Some(run)) = (from.get("link"), run.as_object_mut()) {
+            run.insert("link".into(), link.clone());
+        }
+    }
+    true
 }
 
 /// `w:` element names a plain table may hold besides those of its plain paragraphs. Floating
@@ -177,7 +253,7 @@ pub fn table_is_plain(el: &Element, numbering_part_exists: bool) -> bool {
             return false;
         }
         if el.local == "p" {
-            return element_is_plain(el, numbering_part_exists);
+            return is_plain(el, numbering_part_exists, CELL_NAMES);
         }
         // Table and cell properties reuse paragraph property names (`jc`, `shd`, borders).
         let name = el.local.as_str();
@@ -199,11 +275,9 @@ pub fn table_is_plain(el: &Element, numbering_part_exists: bool) -> bool {
 /// reference inside it (see [`self_contained_comments`]).
 const COMMENT_MARKER_NAMES: &[&str] = &["commentRangeStart", "commentRangeEnd", "commentReference"];
 
-fn is_plain(el: &Element, numbering_part_exists: bool, comments: bool) -> bool {
+fn is_plain(el: &Element, numbering_part_exists: bool, more: &[&str]) -> bool {
     let name = el.local.as_str();
-    if el.ns.as_deref() != Some(ns::W)
-        || !(PLAIN_NAMES.contains(&name) || comments && COMMENT_MARKER_NAMES.contains(&name))
-    {
+    if el.ns.as_deref() != Some(ns::W) || !(PLAIN_NAMES.contains(&name) || more.contains(&name)) {
         return false;
     }
     if el.local == "br" && has_special_break(el) {
@@ -213,7 +287,7 @@ fn is_plain(el: &Element, numbering_part_exists: bool, comments: bool) -> bool {
         return false;
     }
     el.children.iter().all(|c| match c {
-        Node::Element(e) => is_plain(e, numbering_part_exists, comments),
+        Node::Element(e) => is_plain(e, numbering_part_exists, more),
         Node::Text(_) => true,
     })
 }
@@ -221,7 +295,12 @@ fn is_plain(el: &Element, numbering_part_exists: bool, comments: bool) -> bool {
 /// A plain paragraph that may also hold comments, each wholly inside it: its parse does not depend
 /// on any other paragraph either.
 fn is_plain_with_comments(el: &Element, numbering_part_exists: bool) -> bool {
-    self_contained_comments(el).is_some() && is_plain(el, numbering_part_exists, true)
+    self_contained_comments(el).is_some() && is_plain_or_commented(el, numbering_part_exists)
+}
+
+fn is_plain_or_commented(el: &Element, numbering_part_exists: bool) -> bool {
+    let names: Vec<&str> = [BODY_NAMES, COMMENT_MARKER_NAMES].concat();
+    is_plain(el, numbering_part_exists, &names)
 }
 
 /// The comment ids whose range start, range end and reference each appear exactly once inside
@@ -504,8 +583,8 @@ impl SourceBlocks {
 
     /// The paragraph block `view_id` as the view would show it after saving `host_block` (a
     /// paragraph of `host`, from the file or made in this session). `None` when the paragraph is not
-    /// a plain one. Its pictures come from `host_block`: the caller has checked that the view shows the
-    /// same ones.
+    /// a plain one. Its pictures and link addresses come from `host_block`: the caller has checked that
+    /// the view shows the same ones.
     pub fn view_paragraph(
         &self,
         host: &DocxHost,
@@ -575,7 +654,7 @@ impl SourceBlocks {
             let saved: BTreeSet<String> = ids.iter().map(|id| plan.xml_id(id)).collect();
             let element = reanchor_paragraph_comments(&element, host_block, &refresh, &plan)?;
             if self_contained_comments(&element).as_ref() != Some(&saved)
-                || !is_plain(&element, numbering_part_exists, true)
+                || !is_plain_or_commented(&element, numbering_part_exists)
             {
                 return Ok(None);
             }
@@ -583,6 +662,9 @@ impl SourceBlocks {
         };
         let saved = roundtrip_body_block(&element)?;
         let mut view = parse_isolated_paragraph(&saved, view_id.to_owned());
-        Ok(restore_pictures(&mut view, &pictures).then_some(view))
+        Ok(
+            (restore_pictures(&mut view, &pictures) && restore_links(&mut view, host_block))
+                .then_some(view),
+        )
     }
 }

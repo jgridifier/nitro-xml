@@ -14,8 +14,9 @@ use std::hash::{DefaultHasher, Hasher};
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::view_refresh::{
-    block_comment_ids, picture_runs, plain_block_flags, saved_comment_ids, table_has_context,
-    table_part_refs, view_paragraph_comment_context, view_paragraph_is_context_free, SourceBlocks,
+    block_comment_ids, links_of, marks_of, picture_runs, plain_block_flags, saved_comment_ids,
+    table_has_context, table_part_refs, view_paragraph_comment_context,
+    view_paragraph_is_context_free, SourceBlocks,
 };
 use nitro_xml_docx::Relayout;
 use serde_json::Value;
@@ -393,7 +394,8 @@ impl DocxState {
                     match source.view_table(host, new, view_id, numbering_part_exists)? {
                         // Whether a table's rows and columns can be edited feeds a document warning.
                         Some(block)
-                            if block.get("structureEditable") == old.get("structureEditable") =>
+                            if block.get("structureEditable") == old.get("structureEditable")
+                                && marks_of(&block) == marks_of(old) =>
                         {
                             patches.push((i, block))
                         }
@@ -417,6 +419,7 @@ impl DocxState {
                     || !context_free
                     || !same_but_runs(old, new)
                     || picture_runs(old) != picture_runs(new)
+                    || !links_of(new).iter().all(|l| links_of(old).contains(l))
                 {
                     return Ok(false);
                 }
@@ -424,8 +427,8 @@ impl DocxState {
                     return Ok(false);
                 };
                 match source.view_paragraph(host, new, view_id, numbering_part_exists)? {
-                    Some(block) => patches.push((i, block)),
-                    None => return Ok(false),
+                    Some(block) if marks_of(&block) == marks_of(old) => patches.push((i, block)),
+                    _ => return Ok(false),
                 }
             }
         }
@@ -543,7 +546,13 @@ impl DocxState {
         let pictures = |blocks: &[Value]| -> Vec<Value> {
             blocks.iter().flat_map(picture_runs).cloned().collect()
         };
-        if !new.iter().all(known) || pictures(old) != pictures(new) {
+        if !new.iter().all(known)
+            || pictures(old) != pictures(new)
+            || !new
+                .iter()
+                .flat_map(links_of)
+                .all(|l| old.iter().any(|o| links_of(o).contains(&l)))
+        {
             return Ok(false);
         }
         let mut blocks = Vec::with_capacity(inserted);
@@ -553,6 +562,10 @@ impl DocxState {
                 Some(view) => blocks.push(view),
                 None => return Ok(false),
             }
+        }
+        let marks = |blocks: &[Value]| -> Vec<Value> { blocks.iter().flat_map(marks_of).collect() };
+        if marks(old) != marks(&blocks) {
+            return Ok(false);
         }
         // Everything is proven: commit.
         host.mark_view_clean();
@@ -589,7 +602,8 @@ fn nothing_open_before(blocks: &[Value], plain: &[bool], i: usize) -> bool {
         if !plain[j] || !is_paragraph(&blocks[j]) || has_field_or_comment(&blocks[j]) {
             return false;
         }
-        if view_paragraph_is_context_free(&blocks[j]) {
+        // Nothing is open at the start of the document either.
+        if j == 0 || view_paragraph_is_context_free(&blocks[j]) {
             return true;
         }
     }
@@ -1144,6 +1158,50 @@ mod tests {
     }
 
     #[test]
+    fn typing_beside_a_bookmark_or_a_link_refreshes_incrementally() {
+        // Catches: every key in a paragraph with a bookmark, a link or a footnote mark rebuilding the
+        // whole view. Word leaves a bookmark (`_GoBack`) where the last edit was, so the first place
+        // most people type was the slow one: 4.5 s a key on a 12 MB contract.
+        let mut seen = [0usize; 3];
+        for rel in [
+            "fixtures/real/docx/poi-Bug54849.docx",
+            "fixtures/real/docx/poi-form_footnotes.docx",
+            "fixtures/product-test/docx/services_agreement.docx",
+        ] {
+            let bytes = std::fs::read(root().join(rel)).expect(rel);
+            let state = open_edit(&bytes).expect("open");
+            let blocks = &state.edit.as_ref().unwrap().session.host.blocks;
+            for (at, b) in blocks.iter().enumerate() {
+                let runs = b["runs"].as_array().map_or(&[][..], Vec::as_slice);
+                let has = |k: &str| runs.iter().any(|r| r.get(k).is_some());
+                let kind = if has("field") || has("commentIds") {
+                    continue;
+                } else if b.get("bookmarks").is_some() {
+                    0
+                } else if has("link") {
+                    1
+                } else if has("noteReference") {
+                    2
+                } else {
+                    continue;
+                };
+                if seen[kind] > 0 {
+                    continue;
+                }
+                let ops = [Op::Caret(at, 1), Op::Key("x"), Op::Key("y"), Op::Key("z")];
+                let quick = quick_refreshes(&bytes, &ops);
+                if quick.len() == 3 && quick[1..].iter().all(|q| *q) {
+                    seen[kind] += 1;
+                }
+            }
+        }
+        assert!(
+            seen.iter().all(|n| *n > 0),
+            "bookmark, link, note: {seen:?}"
+        );
+    }
+
+    #[test]
     fn tracked_text_saves_with_the_look_of_the_text_it_follows() {
         // Catches: text typed with Track Changes on at the end of a clause with a bold lead-in saved
         // bold (#1461), and a deletion in the middle handing later runs their neighbour's look.
@@ -1298,8 +1356,13 @@ mod tests {
             }
         }
         files.sort();
+        // One file, or a few: NITRO_DOCX_REFRESH_ONLY=<part of the path>.
+        let only = std::env::var("NITRO_DOCX_REFRESH_ONLY").unwrap_or_default();
         let (mut inc, mut all) = (0, 0);
         for (n, p) in files.iter().enumerate() {
+            if !p.to_string_lossy().contains(&only) {
+                continue;
+            }
             let bytes = std::fs::read(p).expect("read");
             let (i, a) = compare_script(
                 &p.display().to_string(),

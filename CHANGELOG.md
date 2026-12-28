@@ -22,6 +22,8 @@
 - PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
 - PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).
 - PowerPoint: Format Painter now also copies a table cell's fill, borders and margins, text outlines, picture bullets and theme effects such as shadows (#1471).
+- PowerPoint: the Shapes gallery draws thin, readable shapes again (they had become thick blobs), and the SmartArt preview, the icon-set previews in Excel and the table style tiles lose the dark outlines around their letters and cells.
+- Dialog buttons follow the theme, with the main one in the accent color, instead of the browser's own gray buttons.
 - PowerPoint: Format Painter paints the table cell you click, all cells you drag over, or the whole table from its frame; a click in a cell was refused (#1471).
 - PowerPoint: the Space Before and Space After buttons work on slides: one press adds 12 pt, the next takes it away (#1471).
 - PowerPoint: table cells that hold line breaks or slide numbers can be formatted and typed in like any other cell, and Shift+Enter in a cell adds a line break (#1269).

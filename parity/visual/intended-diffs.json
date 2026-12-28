@@ -748,6 +748,23 @@
 					"tile": 0.139
 				}
 			}
+		},
+		{
+			"case": "pptx-upstream-64fe025bb96d",
+			"issue": 1489,
+			"reason": "The three arrows of a text cycle are drawn from the preset's own formulas, so each has the size, place and head the file gives it. The reference renderer reads the head's angle (adj2) as the start of the band and the start (adj4) as the size of the head, which gives long bent wedges.",
+			"matches": "ECMA-376 Part 1 §20.1.9.18 a:prstGeom, circularArrow in presetShapeDefinitions.xml; the arrows lie where PowerPoint's own thumbnail in the file (docProps/thumbnail.jpeg) has them",
+			"measured": "4.3221/92.5 4.5051/93.8 (mismatch %/worst tile %, DPR1 then DPR2, PR #1489 CI)",
+			"ceilings": {
+				"1": {
+					"mismatch": 0.052,
+					"tile": 1
+				},
+				"2": {
+					"mismatch": 0.054,
+					"tile": 1
+				}
+			}
 		}
 	]
 }

@@ -239,7 +239,7 @@ input.rb.szi:disabled{opacity:.42;cursor:default}
 /* Shapes gallery (Home > Shapes, Insert > Shape): category headings over grids of icon tiles. */
 .sgm{min-width:0;max-height:min(75vh,34rem);padding:calc(var(--sp) * 1) 0}
 .sgm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
-.sgm-g{display:grid;grid-template-columns:repeat(8,32px);gap:2px;padding:2px calc(var(--sp) * 1.75) 6px}
+.sgm-g{display:grid;grid-template-columns:repeat(9,32px);gap:2px;padding:2px calc(var(--sp) * 1.75) 6px}
 .dm.sgm button.sgi{display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:3px;border:1px solid transparent;border-radius:var(--r);color:var(--acc)}
 .dm.sgm button.sgi svg{width:24px;height:24px}
 .dm.sgm button.sgi:hover:not(:disabled){background:var(--hov);border-color:var(--bd)}

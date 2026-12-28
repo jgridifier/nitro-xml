@@ -1589,7 +1589,9 @@ impl PptxHost {
         el.set_box(shape.x, shape.y, shape.width, shape.height, 0.0);
         el.flip_horizontal = shape.flip_horizontal;
         el.flip_vertical = shape.flip_vertical;
-        if crate::render::is_open_line_preset(Some(shape.shape_type)) {
+        if crate::render::is_open_line_preset(Some(shape.shape_type))
+            || shapes::OUTLINE_PRESETS.contains(&shape.shape_type)
+        {
             // PowerPoint's Line has an outline and no fill; with no outline it would not paint at all.
             el.patch_fill(Some(Some("transparent".to_owned())), Some("none"));
             el.patch_line(

@@ -20,6 +20,13 @@
 - Excel: `save()`, `saveAs()` and Ctrl+S include a cell that is still being typed. Its editor stays open, so a page that saves on a timer does not interrupt anyone (#572).
 - React, Vue, Angular and Svelte: `element` is typed as the viewer element, so `dirty`, `readonly` or `goTo` need no cast, and the docs say when `onChange` fires (#603).
 - Word: Next and Previous Change select the exact text of a change in a numbered paragraph.
+- PowerPoint: every preset shape has the outline PowerPoint gives it. About a hundred of the 187 were approximations: the cloud, the moon, the block arc, curved and circular arrows, braces, ribbons, callouts and the action buttons with their pictures. Cylinders and rectangles with snipped or partly rounded corners are no longer drawn as rounded boxes, and cubes, ribbons and buttons have their lighter and darker faces.
+- PowerPoint: freeform drawings (logos, icons, maps, edited shapes) show their own outline. They were painted as filled rectangles.
+- PowerPoint: a flipped shape is drawn flipped, with its text still readable.
+- PowerPoint: a shape that is no plain box shows its whole outline, its shadow, the leader line of a callout, and text that runs past its edge; all of these were cut off at the outline. Arcs and drawn curves show their arrowheads.
+- PowerPoint: a shape filled with a picture keeps its text.
+- PowerPoint: the lines between the boxes of an organization chart and other SmartArt are lines again, not boxes, and the arrows of a cycle have the size and place the file gives them.
+- PowerPoint: the Shapes menu also has the seven snipped and rounded rectangles, the cylinder, the arc, and the brackets and braces.
 - PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
 - PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).
 - PowerPoint: Format Painter now also copies a table cell's fill, borders and margins, text outlines, picture bullets and theme effects such as shadows (#1471).

@@ -13,7 +13,9 @@ use super::font_substitution::substitute_font_family_stack;
 use super::shape_autofit_resize::{queue_autofit_scroll_height, queue_text_extent_read};
 use crate::east_asian_breaks::{split_east_asian_breaks, EastAsianBreakOptions};
 use crate::slide::DumpElement;
-use crate::text_body_rect::{resolve_text_body_rect_padding, TextBodyRectPadding};
+use crate::text_body_rect::{
+    custom_text_rect_padding, resolve_text_body_rect_padding, TextBodyRectPadding,
+};
 use crate::text_layout::{
     compute_body_tab_size_px, compute_tabbed_line_layout, line_height_to_px,
     resolve_css_text_align, resolve_vert_overflow_clip_lines, TextAlignCss, TextBodyLayout,
@@ -70,12 +72,17 @@ impl<'a> TextBodyPaint<'a> {
             layout: el.text_body_layout.as_ref(),
             paragraphs: el.text_paint_paragraphs.as_deref(),
             text_shadow: el.text_shadow.as_deref(),
-            geom_rect_padding: resolve_text_body_rect_padding(
-                el.shape_type.as_deref(),
-                el.width,
-                el.height,
-                el.shape_adjustments.as_ref(),
-            ),
+            geom_rect_padding: match el.custom_geometry.as_deref() {
+                Some(geometry) if el.shape_type.as_deref() == Some("custom") => {
+                    custom_text_rect_padding(geometry, el.width, el.height)
+                }
+                _ => resolve_text_body_rect_padding(
+                    el.shape_type.as_deref(),
+                    el.width,
+                    el.height,
+                    el.shape_adjustments.as_ref(),
+                ),
+            },
             presentation_kinsoku: el.presentation_kinsoku,
             font_kern_hundredths: None,
             text_caps: None,
@@ -223,15 +230,23 @@ fn paint_plain_text_runs<I: StringIntern>(
     }
 }
 
+fn create_paragraph<I: StringIntern>(ctx: &mut PaintContext<'_, I>, block: u32) -> u32 {
+    let para = create_child(ctx, block, "p");
+    set_attr(ctx, para, "class", "pptxv-para");
+    set_style(ctx, para, "margin", "0");
+    if ctx.text_takes_clicks {
+        set_style(ctx, para, "pointer-events", "auto");
+    }
+    para
+}
+
 fn open_paragraph<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     block: u32,
     text_align: Option<TextAlignCss>,
     paragraph_rtl: Option<bool>,
 ) -> u32 {
-    let para = create_child(ctx, block, "p");
-    set_attr(ctx, para, "class", "pptxv-para");
-    set_style(ctx, para, "margin", "0");
+    let para = create_paragraph(ctx, block);
     if let Some(align) = text_align {
         set_style(ctx, para, "text-align", align.as_css());
     }
@@ -901,9 +916,7 @@ fn paint_rich_paragraphs<I: StringIntern>(
         let para_rtl = para_model.rtl.or(body_rtl);
         let is_rtl = para_rtl == Some(true);
         let css_align = resolve_css_text_align(para_model.align.or(body_align), is_rtl);
-        let para = create_child(ctx, block, "p");
-        set_attr(ctx, para, "class", "pptxv-para");
-        set_style(ctx, para, "margin", "0");
+        let para = create_paragraph(ctx, block);
         if let Some(strut_px) = crate::text_layout::paragraph_strut_font_size_px(para_model, size) {
             set_style(
                 ctx,
@@ -1946,9 +1959,7 @@ fn append_paragraph_text<I: StringIntern>(
     text_align: Option<TextAlignCss>,
     paragraph_rtl: Option<bool>,
 ) -> (u32, u32) {
-    let para = create_child(ctx, block, "p");
-    set_attr(ctx, para, "class", "pptxv-para");
-    set_style(ctx, para, "margin", "0");
+    let para = create_paragraph(ctx, block);
     if let Some(align) = text_align {
         set_style(ctx, para, "text-align", align.as_css());
     }

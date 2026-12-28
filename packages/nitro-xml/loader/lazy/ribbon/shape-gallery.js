@@ -8,7 +8,7 @@
 
 import { hostRead } from "../s.js";
 
-const COLS = 8;
+const COLS = 9;
 const RECENT_MAX = COLS;
 /** Preset names, newest first. Module scope: the session, not a document. */
 const recent = [];

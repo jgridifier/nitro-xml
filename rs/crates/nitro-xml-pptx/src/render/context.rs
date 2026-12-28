@@ -36,6 +36,9 @@ pub struct PaintContext<'a, I> {
     pub slide_count: usize,
     /// The id the text caret is in while text is edited: a shape's id, or `<table id>#<row>,<col>` for a table cell.
     pub text_caret_id: Option<String>,
+    /// Set while painting the text of a shape that is no box: the shape takes clicks where it is filled, and its
+    /// paragraphs where they are, never on the empty corners of its frame.
+    pub text_takes_clicks: bool,
     next_id: u32,
 }
 
@@ -74,6 +77,7 @@ impl<'a, I> PaintContext<'a, I> {
             view_margin: 0.0,
             slide_count: 0,
             text_caret_id: None,
+            text_takes_clicks: false,
             next_id: 2,
         }
     }

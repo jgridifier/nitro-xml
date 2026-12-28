@@ -5,6 +5,7 @@ use nitro_xml_render::measure::LayoutReadKind;
 
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_style};
+use super::prst_geom::{apply_corner_radius, fill_clip, shape_geometry};
 use crate::slide::DumpElement;
 
 pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
@@ -95,7 +96,12 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
     set_attr(ctx, id, "data-pptx-element", "true");
     set_attr(ctx, id, "data-element-id", &el.id);
     set_attr(ctx, id, "data-pptx-kind", "image");
+    let geometry = shape_geometry(el);
+    let clip = geometry.as_deref().and_then(fill_clip);
     if let (Some(tile), Some(src)) = (el.image_tile.as_ref(), el.image_src.as_deref()) {
+        if let Some(clip) = &clip {
+            set_style(ctx, id, "clip-path", clip);
+        }
         paint_tile(ctx, el, tile, src, id);
         return;
     }
@@ -105,10 +111,15 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
         set_style(ctx, id, "transform", &transform);
     }
 
-    // The border straddles the picture's edge, so with one the clip goes on a box of its own inside `outer`.
+    // The border straddles the picture's edge and a shadow lies outside it, so with either the clip goes on a box of its
+    // own inside `outer`.
     let outer = id;
     let border = border_of(el);
-    let id = if border.is_some() {
+    let cast = el.box_shadow.as_deref().filter(|_| clip.is_some());
+    if let Some(shadow) = cast {
+        set_style(ctx, outer, "filter", &format!("drop-shadow({shadow})"));
+    }
+    let id = if border.is_some() || cast.is_some() {
         let frame = create_child(ctx, outer, "div");
         set_style(ctx, frame, "position", "absolute");
         set_style(ctx, frame, "inset", "0");
@@ -119,26 +130,11 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
 
     // Picture shape geometry (custGeom pathData, or prstGeom) clips the frame —
     // never the `<img>` (upstream `resolveShapeGeometry` / `getResolvedShapeClipPath`).
-    if let (Some(path_data), Some(path_width), Some(path_height)) =
-        (el.path_data.as_deref(), el.path_width, el.path_height)
-    {
-        if let Some(clip_path) =
-            build_custom_geometry_clip_path(path_data, path_width, path_height, el.width, el.height)
-        {
-            set_style(ctx, id, "clip-path", &clip_path);
-            set_style(ctx, id, "overflow", "hidden");
-        }
-    } else if let Some(st) = el.shape_type.as_deref() {
-        if !st.eq_ignore_ascii_case("rect") && !st.eq_ignore_ascii_case("custom") {
-            super::prst_geom::apply_preset_geometry(
-                ctx,
-                id,
-                st,
-                el.width,
-                el.height,
-                el.shape_adjustments.as_ref(),
-            );
-        }
+    if let Some(clip) = &clip {
+        set_style(ctx, id, "clip-path", clip);
+        set_style(ctx, id, "overflow", "hidden");
+    } else {
+        apply_corner_radius(ctx, id, el);
     }
 
     let img = create_child(ctx, id, "img");
@@ -148,7 +144,7 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
     set_style(ctx, img, "width", "100%");
     set_style(ctx, img, "height", "100%");
     set_style(ctx, img, "display", "block");
-    if let Some(shadow) = el.box_shadow.as_deref() {
+    if let Some(shadow) = el.box_shadow.as_deref().filter(|_| cast.is_none()) {
         set_style(ctx, id, "box-shadow", shadow);
     }
     if let Some(src) = el.image_src.as_deref() {
@@ -198,17 +194,23 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
     // P5 a:tile sx/sy uses intrinsic pixels via NaturalWidth read-back (#127).
     ctx.push_layout_read(img, LayoutReadKind::NaturalWidth, 0, None);
     if let Some((color, width)) = border {
-        super::shape::paint_centered_stroke_overlay(ctx, outer, el, el.height, color, width);
+        super::shape::paint_centered_stroke_overlay(
+            ctx,
+            outer,
+            el,
+            geometry.as_deref(),
+            color,
+            width,
+        );
     }
     // EMF/WMF → TODO metafile S3 (`nitro_xml_render::metafile`).
     ctx.view_ir.push_painted("image", el, None);
 }
 
-/// Colour and width (px) of the picture's border. A frame of the file's own drawing (`a:custGeom`) gets none: its outline
-/// is not one this painter can follow.
+/// Colour and width (px) of the picture's border.
 fn border_of(el: &DumpElement) -> Option<(&str, f64)> {
     let width = el.stroke_width_px.filter(|w| *w > 0.0)?;
-    if el.path_data.is_some() || el.stroke_fill_mode.as_deref() == Some("none") {
+    if el.stroke_fill_mode.as_deref() == Some("none") {
         return None;
     }
     Some((el.stroke_color.as_deref()?, width))
@@ -231,100 +233,6 @@ fn get_container_transform(el: &DumpElement) -> Option<String> {
     } else {
         Some(parts.join(" "))
     }
-}
-
-/// Port of upstream `buildCustomGeometryClipPath` (shape-geometry.ts): rescale
-/// path-space coords into the element border-box, then wrap as CSS `path('…')`.
-fn build_custom_geometry_clip_path(
-    path_data: &str,
-    path_width: f64,
-    path_height: f64,
-    elem_width: f64,
-    elem_height: f64,
-) -> Option<String> {
-    if path_data.is_empty()
-        || !path_width.is_finite()
-        || !path_height.is_finite()
-        || path_width <= 0.0
-        || path_height <= 0.0
-        || !elem_width.is_finite()
-        || !elem_height.is_finite()
-        || elem_width <= 0.0
-        || elem_height <= 0.0
-    {
-        return None;
-    }
-    let sx = elem_width / path_width;
-    let sy = elem_height / path_height;
-    let round = |n: f64| -> String {
-        let r = (n * 100.0).round() / 100.0;
-        if r == 0.0 {
-            "0".to_owned()
-        } else {
-            let s = format!("{r}");
-            s
-        }
-    };
-    // Tokenize like upstream: command letter + following payload.
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    for ch in path_data.chars() {
-        if "MLCQZAHVmlcqzahv".contains(ch) {
-            if !cur.is_empty() {
-                tokens.push(cur);
-            }
-            cur = ch.to_string();
-        } else {
-            cur.push(ch);
-        }
-    }
-    if !cur.is_empty() {
-        tokens.push(cur);
-    }
-    let mut out = Vec::new();
-    for token in tokens {
-        let Some(cmd) = token.chars().next() else {
-            continue;
-        };
-        let upper = cmd.to_ascii_uppercase();
-        if upper == 'Z' {
-            out.push("Z".to_owned());
-            continue;
-        }
-        let nums: Vec<f64> = token[cmd.len_utf8()..]
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        if upper == 'A' {
-            let mut parts = Vec::new();
-            let mut i = 0;
-            while i + 6 < nums.len() {
-                parts.push(round(nums[i] * sx));
-                parts.push(round(nums[i + 1] * sy));
-                parts.push(format!("{}", nums[i + 2]));
-                parts.push(format!("{}", nums[i + 3]));
-                parts.push(format!("{}", nums[i + 4]));
-                parts.push(round(nums[i + 5] * sx));
-                parts.push(round(nums[i + 6] * sy));
-                i += 7;
-            }
-            out.push(format!("A {}", parts.join(" ")));
-            continue;
-        }
-        let scaled: Vec<String> = nums
-            .iter()
-            .enumerate()
-            .map(|(i, n)| round(n * if i % 2 == 0 { sx } else { sy }))
-            .collect();
-        out.push(format!("{upper} {}", scaled.join(" ")));
-    }
-    if out.is_empty() {
-        return None;
-    }
-    let joined = out.join(" ");
-    let escaped = joined.replace('\\', "\\\\").replace('\'', "\\'");
-    Some(format!("path('{escaped}')"))
 }
 
 /// `renderImageElement` tiling branch: a repeating background layer (`getImageTilingStyle`).
@@ -500,7 +408,7 @@ fn image_fit_transform(f: &[f64; 8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_custom_geometry_clip_path, image_fit_transform};
+    use super::image_fit_transform;
 
     // Catches: `a:srcRect` ignored so a cropped placeholder picture shows the whole source stretched.
     #[test]
@@ -508,21 +416,5 @@ mod tests {
         let t = image_fit_transform(&[0.0, 0.23715, 0.0, 0.23715, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(t, "translate(0%, -45.11%) scale(1, 1.902226)");
         assert_eq!(image_fit_transform(&[0.0; 8]), "");
-    }
-
-    // Catches: custGeom path-space clip used raw (400×200) so trapezoid image-fills
-    // paint as full rectangles instead of silhouettes (c55ed898215f).
-    #[test]
-    fn custom_geometry_clip_scales_path_space_into_element_box() {
-        let clip = build_custom_geometry_clip_path(
-            "M 100 0 L 300 0 L 400 200 L 0 200 Z",
-            400.0,
-            200.0,
-            280.0,
-            140.0,
-        )
-        .expect("clip");
-        assert_eq!(clip, "path('M 70 0 L 210 0 L 280 140 L 0 140 Z')");
-        assert!(build_custom_geometry_clip_path("M 0 0 Z", 0.0, 100.0, 10.0, 10.0).is_none());
     }
 }

@@ -2,10 +2,7 @@
 //! The Shapes gallery (Home > Shapes, Insert > Shape): PowerPoint's categories, each preset with its PowerPoint name and
 //! an icon drawn from the preset's own geometry (the same evaluator the slide renderer paints with).
 //!
-//! `addShape` accepts every preset the geometry table holds, so what the gallery lists is decided here by what the
-//! renderer draws as the preset itself. The table has presets the painter still draws as something else (the snipped and
-//! single-corner-rounded rectangles go through the round-rect radius, `can` through a rounded box) or draws open (arcs,
-//! brackets, connectors); those are left out until the painter draws them.
+//! `addShape` accepts every preset the geometry table holds; the gallery lists the ones PowerPoint's own gallery has.
 
 use std::sync::LazyLock;
 
@@ -13,6 +10,7 @@ use nitro_xml_opc::drawingml::evaluate_preset_shape;
 use serde_json::{json, Value};
 
 use super::line_end::LineEnd;
+use super::shapes::OUTLINE_PRESETS;
 
 /// One gallery category: its heading, the box its icons are evaluated in, and `(a:prstGeom preset, PowerPoint name)`.
 struct Category {
@@ -40,6 +38,16 @@ const CATEGORIES: &[Category] = &[
         shapes: &[
             ("rect", "Rectangle"),
             ("roundRect", "Rectangle: Rounded Corners"),
+            ("snip1Rect", "Rectangle: Single Corner Snipped"),
+            ("snip2SameRect", "Rectangle: Top Corners Snipped"),
+            ("snip2DiagRect", "Rectangle: Diagonal Corners Snipped"),
+            (
+                "snipRoundRect",
+                "Rectangle: Top Corners, One Rounded and One Snipped",
+            ),
+            ("round1Rect", "Rectangle: Single Corner Rounded"),
+            ("round2SameRect", "Rectangle: Top Corners Rounded"),
+            ("round2DiagRect", "Rectangle: Diagonal Corners Rounded"),
         ],
     },
     Category {
@@ -67,6 +75,7 @@ const CATEGORIES: &[Category] = &[
             ("diagStripe", "Diagonal Stripe"),
             ("plus", "Cross"),
             ("plaque", "Plaque"),
+            ("can", "Cylinder"),
             ("cube", "Cube"),
             ("bevel", "Bevel"),
             ("donut", "Donut"),
@@ -79,6 +88,13 @@ const CATEGORIES: &[Category] = &[
             ("sun", "Sun"),
             ("moon", "Moon"),
             ("cloud", "Cloud"),
+            ("arc", "Arc"),
+            ("bracketPair", "Double Bracket"),
+            ("bracePair", "Double Brace"),
+            ("leftBracket", "Left Bracket"),
+            ("rightBracket", "Right Bracket"),
+            ("leftBrace", "Left Brace"),
+            ("rightBrace", "Right Brace"),
         ],
     },
     Category {
@@ -274,7 +290,15 @@ fn compact_path(d: &str) -> String {
 
 /// The icon for one preset, or `None` when the evaluator has no geometry for it, draws nothing, or only an open line
 /// (a preset the slide renderer would paint as an empty or unfilled shape).
-fn icon_svg(preset: &str, (w, h): (f64, f64)) -> Option<String> {
+fn icon_svg(preset: &str, size: (f64, f64)) -> Option<String> {
+    // In a square these have no shaft or arm left to see.
+    let (w, h) = match preset {
+        "leftRightArrow" => (100.0, 50.0),
+        "upDownArrow" => (50.0, 100.0),
+        "leftBracket" | "rightBracket" | "leftBrace" | "rightBrace" => (30.0, 100.0),
+        _ => size,
+    };
+    let outline_only = OUTLINE_PRESETS.contains(&preset);
     // A line is open by nature: its icon is the diagonal stroke the slide paints, not a closed outline.
     if preset == "line" || ARROW_LINES.iter().any(|(arrow, _)| *arrow == preset) {
         let (head, tail) = entry_ends(preset);
@@ -297,7 +321,11 @@ fn icon_svg(preset: &str, (w, h): (f64, f64)) -> Option<String> {
         return None;
     }
     let mut body = String::new();
-    for path in eval.paths.iter().filter(|p| !p.d.is_empty()) {
+    let drawn = eval
+        .paths
+        .iter()
+        .filter(|p| !p.d.is_empty() && !(outline_only && p.is_filled()));
+    for path in drawn {
         let fill = match path.fill.as_deref() {
             Some("none") => " fill=\"none\"",
             Some("darken") | Some("darkenLess") => " fill=\"currentColor\" fill-opacity=\"0.5\"",
@@ -314,10 +342,21 @@ fn icon_svg(preset: &str, (w, h): (f64, f64)) -> Option<String> {
             compact_path(&path.d)
         ));
     }
+    // A callout's pointer reaches below its box, and the leader of a line callout to its left.
+    let left = if preset.starts_with("borderCallout") {
+        52.0
+    } else {
+        4.0
+    };
+    let below = if preset.contains("Callout") && !preset.contains("Arrow") {
+        16.0
+    } else {
+        4.0
+    };
     Some(format!(
-        "<svg viewBox=\"-4 -4 {} {}\" aria-hidden=\"true\" focusable=\"false\">{body}</svg>",
-        w + 8.0,
-        h + 8.0
+        "<svg viewBox=\"-{left} -4 {} {}\" aria-hidden=\"true\" focusable=\"false\">{body}</svg>",
+        left + w + 4.0,
+        h + 4.0 + below
     ))
 }
 
@@ -388,32 +427,14 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn catches_gallery_entry_the_renderer_cannot_draw_or_would_draw_as_another_shape() {
-        // Catches: a gallery preset that is misspelt, has no evaluator geometry, or is one the painter draws as another
-        // shape (snipped corners as round corners, `can` as a rounded box), so the icon promises
-        // a shape the slide lacks.
+    fn catches_gallery_entry_the_renderer_cannot_draw() {
+        // Catches: a gallery preset that is misspelt or has no evaluator geometry.
         assert_eq!(GALLERY.1, 0, "a gallery preset has no drawable geometry");
         let mut seen = HashSet::new();
         for category in CATEGORIES {
             for (preset, name) in category.shapes {
                 assert!(seen.insert(*preset), "{preset} listed twice");
                 assert!(!name.is_empty());
-                let lower = preset.to_ascii_lowercase();
-                assert!(
-                    !matches!(
-                        lower.as_str(),
-                        "round1rect"
-                            | "round2samerect"
-                            | "round2diagrect"
-                            | "sniproundrect"
-                            | "snip1rect"
-                            | "snip2diagrect"
-                            | "snip2samerect"
-                            | "can"
-                            | "cylinder"
-                    ),
-                    "{preset} is painted as a different shape"
-                );
                 let inserted = entry_preset(preset);
                 assert_eq!(
                     nitro_xml_opc::drawingml::canonical_preset_name(inserted),

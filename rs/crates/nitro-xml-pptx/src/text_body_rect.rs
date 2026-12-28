@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use nitro_xml_opc::drawingml::evaluate_preset_shape;
+use nitro_xml_opc::drawingml::{evaluate_preset_shape, CustomGeometry, TextRect};
 
 use crate::verified_text_rect_presets::is_verified_text_rect_preset;
 
@@ -113,6 +113,21 @@ pub fn resolve_text_body_rect_padding(
     compute_padding(shape_type, width, height, adjustments)
 }
 
+/// The same for a freeform, from its own text rectangle. Files often write an empty one, which means the whole box.
+pub fn custom_text_rect_padding(
+    geometry: &CustomGeometry,
+    width: f64,
+    height: f64,
+) -> TextBodyRectPadding {
+    padding_of(geometry.text_rect(width, height), width, height)
+}
+
+fn padding_of(rect: Option<TextRect>, width: f64, height: f64) -> TextBodyRectPadding {
+    rect.filter(|r| r.r > r.l && r.b > r.t)
+        .and_then(|r| to_padding(r.l, r.t, r.r, r.b, width, height))
+        .unwrap_or(NO_PADDING)
+}
+
 fn compute_padding(
     shape_type: &str,
     width: f64,
@@ -120,11 +135,7 @@ fn compute_padding(
     adjustments: Option<&HashMap<String, f64>>,
 ) -> TextBodyRectPadding {
     let evaluated = evaluate_preset_shape(shape_type, width, height, adjustments);
-    let rect = evaluated.and_then(|e| e.text_rect);
-    match rect {
-        Some(tr) => to_padding(tr.l, tr.t, tr.r, tr.b, width, height).unwrap_or(NO_PADDING),
-        None => NO_PADDING,
-    }
+    padding_of(evaluated.and_then(|e| e.text_rect), width, height)
 }
 
 #[cfg(test)]

@@ -224,6 +224,9 @@ pub struct PaintTarget {
     pub word: bool,
     /// `(row, column)` of the table cell the text range is in.
     pub cell: Option<(u32, u32)>,
+    /// `(first row, first column, last row, last column)` of the table cells picked as a range, each painted whole. A table
+    /// painted with neither this nor a cell has all of its cells painted.
+    pub cells: Option<(u32, u32, u32, u32)>,
 }
 
 /// `#RRGGBB` from `#rrggbb` / `rrggbb`; anything else (`rgba(...)`, names) is `None`.
@@ -946,26 +949,29 @@ fn check_target(
     clip: &FormatClip,
     target: &PaintTarget,
 ) -> Result<(), EditError> {
-    let in_text = target.range.is_some() || target.cell.is_some();
-    let unsupported = |what: &str| {
+    let table = el.type_ == "table";
+    let in_text = target.range.is_some() || target.cell.is_some() || table;
+    let unsupported = || {
         refuse(
             "painter_unsupported_target",
             format!(
-                "Format Painter paints shapes, text boxes and table cells; `{}` is {what}.",
-                el.id
+                "Format Painter paints shapes, text boxes and table cells, not a {}.",
+                el.type_
             ),
         )
     };
-    if target.cell.is_some() {
-        if el.type_ != "table" {
-            return Err(unsupported(&format!("a {}", el.type_)));
+    if target.cell.is_some() || target.cells.is_some() {
+        if !table {
+            return Err(unsupported());
         }
+    } else if table {
+        // Every cell of it is painted.
     } else if in_text || matches!(clip, FormatClip::Text { .. }) {
         if !has_text_properties(el) {
-            return Err(unsupported(&format!("a {}", el.type_)));
+            return Err(unsupported());
         }
     } else if !takes_line(el) {
-        return Err(unsupported(&format!("a {}", el.type_)));
+        return Err(unsupported());
     }
     let has_run = match clip {
         FormatClip::Text { .. } => true,
@@ -978,10 +984,10 @@ fn check_target(
         ));
     }
     // Text copied from a text range paints text: a shape with none is no target.
-    if matches!(clip, FormatClip::Text { .. }) && target.cell.is_none() && text_len(el) == 0 {
+    if matches!(clip, FormatClip::Text { .. }) && !table && text_len(el) == 0 {
         return Err(refuse(
             "painter_no_text",
-            format!("`{}` has no text to paint the formatting onto.", el.id),
+            "That shape has no text to paint the formatting onto.",
         ));
     }
     Ok(())
@@ -1271,6 +1277,23 @@ fn paint_cell(
     Ok(())
 }
 
+/// `(row, column)` of the cells of a table inside `range` (all of them for none), without those a merge covers.
+fn picked_cells(el: &EditableElement, range: Option<(u32, u32, u32, u32)>) -> Vec<(u32, u32)> {
+    let (r0, c0, r1, c1) = range.unwrap_or((0, 0, u32::MAX, u32::MAX));
+    let rows = el.table.iter().flat_map(|t| t.rows.iter());
+    (0u32..)
+        .zip(rows)
+        .filter(|(r, _)| (r0..=r1).contains(r))
+        .flat_map(|(r, row)| {
+            (0u32..)
+                .zip(row.cells.iter())
+                .filter(|(c, cell)| (c0..=c1).contains(c) && !cell.is_covered())
+                .map(move |(c, _)| (r, c))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Write `clip` onto one element. Checked by [`check_target`] first.
 fn paint_element(
     el: &mut EditableElement,
@@ -1281,12 +1304,18 @@ fn paint_element(
         FormatClip::Text { run, para, .. } => (Some(run), para.as_ref()),
         FormatClip::Shape { run, para, .. } => (run.as_ref(), para.as_ref()),
     };
+    let look = match clip {
+        FormatClip::Text { cell, .. } => cell.as_ref(),
+        FormatClip::Shape { .. } => None,
+    };
     if let Some(cell) = target.cell {
-        let look = match clip {
-            FormatClip::Text { cell, .. } => cell.as_ref(),
-            FormatClip::Shape { .. } => None,
-        };
         return paint_cell(el, cell, run, para, look, target);
+    }
+    if el.type_ == "table" {
+        for cell in picked_cells(el, target.cells) {
+            paint_cell(el, cell, run, para, look, target)?;
+        }
+        return Ok(());
     }
     if let FormatClip::Shape {
         fill,
@@ -1355,7 +1384,9 @@ impl PptxHost {
         clip: &FormatClip,
         target: &PaintTarget,
     ) -> Result<(), EditError> {
-        if (target.range.is_some() || target.cell.is_some()) && element_ids.len() != 1 {
+        if (target.range.is_some() || target.cell.is_some() || target.cells.is_some())
+            && element_ids.len() != 1
+        {
             return Err(bad(
                 "formatting is painted onto a stretch of text in one shape at a time",
             ));
@@ -1398,11 +1429,6 @@ fn on_slide(clip: &FormatClip, path: &str) -> FormatClip {
 }
 
 impl FormatClip {
-    /// Whether the clip holds a table cell's fill, edges and margins.
-    pub fn has_cell_look(&self) -> bool {
-        matches!(self, Self::Text { cell: Some(_), .. })
-    }
-
     /// Say which slide part the clip was copied on, for what only that slide can hold.
     pub fn copied_on(mut self, path: &str) -> Self {
         let (Self::Shape { para, .. } | Self::Text { para, .. }) = &mut self;
@@ -1438,6 +1464,15 @@ fn target_from_args(args: &Value) -> Result<PaintTarget, EditError> {
                     .ok_or_else(|| bad(format!("`cell.{key}` must be a row or column number")))
             };
             target.cell = Some((at("row")?, at("col")?));
+        }
+    }
+    match args.get("cells") {
+        None | Some(Value::Null) => {}
+        Some(v) => {
+            target.cells = Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| bad(format!("`cells` is not a range of cells: {e}")))?,
+            );
         }
     }
     Ok(target)

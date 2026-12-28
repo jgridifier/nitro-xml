@@ -21,6 +21,7 @@
 - PowerPoint: rounded corners, block arrows and bent or curved connectors now follow the exact shape saved in the file instead of the default one (#1480, #1267).
 - PowerPoint: bullets in a different font no longer push the lines of a text box or table cell apart, so dense slides take the height they take in PowerPoint (#1478).
 - PowerPoint: Format Painter now also copies a table cell's fill, borders and margins, text outlines, picture bullets and theme effects such as shadows (#1471).
+- PowerPoint: Format Painter paints the table cell you click, all cells you drag over, or the whole table from its frame; a click in a cell was refused (#1471).
 - PowerPoint: the Space Before and Space After buttons work on slides: one press adds 12 pt, the next takes it away (#1471).
 - PowerPoint: table cells that hold line breaks or slide numbers can be formatted and typed in like any other cell, and Shift+Enter in a cell adds a line break (#1269).
 - PowerPoint: with a whole table or several cells selected, Bold, font, size, colour, alignment and bullets apply to every one of them, as one undo step (#1269).

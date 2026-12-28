@@ -1414,6 +1414,11 @@ impl PptxState {
                 .to_owned()
         })?;
         self.sync_editor_selection();
+        // Cells dragged over (or picked before) are each painted whole.
+        let cells = self
+            .selected_cell_range()
+            .filter(|r| r.is_multi())
+            .map(|r| r.bounds());
         let edit = self
             .edit
             .as_mut()
@@ -1423,13 +1428,14 @@ impl PptxState {
             "slideIndex": edit.selection.slide_index,
             "elementIds": ids,
             "clip": clip.to_json(),
+            "cells": cells,
         });
-        if let Some(place) = place {
-            let ((from, to), word) = match (place.sel, place.word) {
-                ((from, to), None) if from != to => ((from, to), false),
-                (_, Some(word)) => (word, true),
-                // Between words of a cell, or in an empty one: the cell itself takes its fill, edges and margins.
-                (at, None) if place.cell.is_some() && clip.has_cell_look() => (at, true),
+        if let Some(place) = place.filter(|_| cells.is_none()) {
+            let range = match (place.sel, place.word) {
+                ((from, to), None) if from != to => Some(((from, to), false)),
+                (_, Some(word)) => Some((word, true)),
+                // Between words of a cell, or in an empty one: the whole cell.
+                (_, None) if place.cell.is_some() => None,
                 _ => {
                     return Err(
                         "painter_no_text: Put the caret in a word, or select some text, to paint the formatting."
@@ -1437,7 +1443,9 @@ impl PptxState {
                     )
                 }
             };
-            args["range"] = serde_json::json!({ "from": from, "to": to, "word": word });
+            if let Some(((from, to), word)) = range {
+                args["range"] = serde_json::json!({ "from": from, "to": to, "word": word });
+            }
             if let Some((row, col)) = place.cell {
                 args["cell"] = serde_json::json!({ "row": row, "col": col });
             }
@@ -7501,6 +7509,47 @@ mod tests {
             .collect();
         let columns = cells.len() / table_rows(&state, &table);
         assert_eq!(shaded, [0, columns + 1]);
+    }
+
+    #[test]
+    fn catches_format_painter_refusing_a_range_of_cells_or_the_whole_table() {
+        // Catches: the brush dragged over cells painting only the first one, a press on the table's frame answered with
+        // a refusal that names an internal id, and a caret beside the words of a cell refused.
+        let (mut state, bytes, table) = table_state();
+        let columns = {
+            let cells = saved_cells(&state, &bytes);
+            cells.len() / table_rows(&state, &table)
+        };
+        let shaded = |state: &PptxState| -> Vec<usize> {
+            let cells = saved_cells(state, &bytes);
+            (0..cells.len())
+                .filter(|i| cells[*i].contains("FFC000"))
+                .collect()
+        };
+        state.set_text_caret(&cell_id(&table, 0, 0), 1);
+        state
+            .dispatch_chrome("tabledesign.shading=FFC000")
+            .expect("shade the cell");
+        state.refresh_view_full(&bytes).expect("refresh");
+        state
+            .dispatch_chrome("home.format-copy@at:1:1@text")
+            .expect("copy");
+        state.set_text_caret(&cell_id(&table, 1, 0), 0);
+        state
+            .set_cell_range(&format!("{table}:1:0:1:1"))
+            .expect("pick two cells");
+        let before = done_len(&state);
+        state
+            .dispatch_chrome("home.format-paste@at:0:0@text")
+            .expect("paint the picked cells");
+        assert_eq!(done_len(&state), before + 1, "one undo step");
+        assert_eq!(shaded(&state), [0, columns, columns + 1]);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        state.set_cell_range("").expect("no range");
+        state
+            .dispatch_chrome("home.format-paste")
+            .expect("paint the whole table");
+        assert_eq!(shaded(&state).len(), saved_cells(&state, &bytes).len());
     }
 
     #[test]

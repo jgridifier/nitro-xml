@@ -480,6 +480,9 @@ impl PrintSession {
         measures: &mut MeasureBatch,
         intern: &mut I,
     ) {
+        // An edit can drop a pass whose widths were already on their way: they are not the answer to this one, and
+        // taken for it "body" got the width of "bod", with the next word painted over its end (#1045).
+        measures.widths.clear();
         for probe in pending {
             let font = probe.key.to_font_spec();
             let font_id = intern.intern(&measure_font_css(&font));

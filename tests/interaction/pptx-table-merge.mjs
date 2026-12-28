@@ -380,7 +380,7 @@ try {
 	check((await painted(0, 1)) === null, 'the reopened table paints a covered cell');
 	check(await until(async () => (await painted(2, 2)).vAlign === 'middle' && (await painted(2, 0)).vAlign === 'middle'), 'the reopened table lost the alignment');
 	check(JSON.stringify(cellTexts(await slideXml())) === JSON.stringify([['A1\nB1\nA2\nB2', '', 'C1'], ['', '', 'C2'], ['A3', 'B3', 'C3']]), `the reopened table holds ${JSON.stringify(cellTexts(await slideXml()))}`);
-	check(errors.length === 2 && errors.every((c) => /^table_(merge_partial|split_unsupported)$/.test(c)), `unexpected error events: ${errors}`);
+	check(errors.join() === 'table_split_unsupported', `unexpected error events: ${errors}`);
 
 	// ---- the grid columns keep their ids, and the columns Insert Left / Right add get ids of their own (#1279) ----
 	await open(IDS_DECK, 'ids.pptx');

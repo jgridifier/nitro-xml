@@ -28,7 +28,8 @@ cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
 rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
-// The demo deck with its title rewritten to: "Line one", an empty paragraph, "Line three", "Four" + a trailing a:br, "Five".
+// The demo deck with its title rewritten to: "Line one", an empty paragraph, "Line three", "Four" + a trailing a:br, "Five". At
+// 16 pt all six lines stay inside the title's box: a click below it belongs to the subtitle.
 execFileSync('python3', ['-I', '-c', `
 import sys, zipfile
 src, dst = sys.argv[1:3]
@@ -40,9 +41,9 @@ with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
             s = data.decode()
             a = s.index('<a:p>', s.index('<p:txBody>'))
             b = s.index('</p:txBody>', a)
-            rpr = '<a:rPr sz="2400"/>'
+            rpr = '<a:rPr sz="1600"/>'
             t = lambda x: '<a:r>' + rpr + '<a:t>' + x + '</a:t></a:r>'
-            body = ('<a:p>' + t('Line one') + '</a:p><a:p><a:endParaRPr sz="2400"/></a:p><a:p>' + t('Line three') + '</a:p>'
+            body = ('<a:p>' + t('Line one') + '</a:p><a:p><a:endParaRPr sz="1600"/></a:p><a:p>' + t('Line three') + '</a:p>'
                     + '<a:p>' + t('Four') + '<a:br>' + rpr + '</a:br></a:p><a:p>' + t('Five') + '</a:p>')
             data = (s[:a] + body + s[b:]).encode()
         zout.writestr(item, data)

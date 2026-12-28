@@ -614,8 +614,13 @@ try {
 	check(await until(async () => (await slideXml()) === mergedXml), 'Ctrl+Z did not take the typed letter out of the merged cell');
 	await page.keyboard.press('Escape');
 	await page.keyboard.press('Control+b');
-	// Catches: Bold on a table throwing a rolled-back text_body_missing, or doing nothing silently.
-	check(await until(async () => /format/i.test(await message())), `Bold on a table showed no message: ${JSON.stringify(await message())}`);
+	// Catches: Bold on a table throwing a rolled-back text_body_missing, or leaving some of its cells as they were (#1269).
+	const plainRuns = (xml) => [...xml.matchAll(/<a:r>(.*?)<\/a:r>/gs)].filter((m) => m[1].includes('<a:t>') && !/<a:rPr[^>]* b="1"/.test(m[1])).length;
+	const tableOf = (xml) => xml.slice(xml.indexOf('<a:tbl>'), xml.indexOf('</a:tbl>')).replace(/<a:tc hMerge="1">.*?<\/a:tc>/gs, '');
+	check(await until(async () => plainRuns(tableOf(await slideXml())) === 0), `Bold on a table left ${plainRuns(tableOf(await slideXml()))} pieces of its text as they were`);
+	check(errors.length === errs0, `Bold on a table raised an error event: ${errors.slice(errs0)}`);
+	await page.keyboard.press('Control+z');
+	check(await until(async () => (await slideXml()) === mergedXml), 'one Ctrl+Z did not take Bold off the whole table');
 	// Tab in a merged table goes cell to cell, over the cells a merge covers; Tab past the last cell adds a row after a merged one.
 	const errsTab = errors.length;
 	await page.keyboard.press('Tab');

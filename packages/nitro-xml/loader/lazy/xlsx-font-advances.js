@@ -109,7 +109,11 @@ export function attach(el) {
       lastSent = { doc: d, body }; // a refused or failed send is not remembered: the next event tries again
       el._nxFontAdvancesSends = (el._nxFontAdvancesSends || 0) + 1;
       // Rows AutoFit before the font arrived are shown at the height its lines need: paint them (#1316).
-      if (reply && (reply.refit || (typeof reply.result === 'string' && JSON.parse(reply.result).refit))) await d.tick();
+      // The grid the AutoFit painted is older than those heights, so the tick must not keep it.
+      if (reply && (reply.refit || (typeof reply.result === 'string' && JSON.parse(reply.result).refit))) {
+        d._nxPainted = 0;
+        await d.tick();
+      }
     } catch (err) {
       el._emitError(err);
     } finally {

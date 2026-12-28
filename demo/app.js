@@ -163,7 +163,8 @@ export async function boot(opts) {
       theme,
       chrome: mode === "full",
       edit: EDITABLE[format] && !VIEWER_ONLY && mode !== "view",
-      links: [
+      // Framed (the site's front page shows the viewer alone): no strip of links above the app.
+      links: window.parent !== window ? [] : [
         ["./index.html", "All demos"],
         [`?theme=${theme === "office" ? "quiet" : "office"}`, theme === "office" ? "Quiet look" : "Office look"],
         ["#diagnostics", "Diagnostics"],

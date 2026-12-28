@@ -24,7 +24,7 @@
 - **Equations on slides show again in the browser**: their markup was read as SVG, which no browser draws.
 - **4:3 decks**: slide thumbnails and the layout gallery take the slide's own shape instead of cutting off its bottom.
 - **Typing right after Enter in Excel's Name Box**, a pick from its list or the Go To dialog goes to the new cell, however long the
-  engine takes to get there (#1482).
+  engine takes to get there (#1482). A box clicked right after OK in an Excel message keeps what is typed into it.
 - **Spelling underlines** in Word and PowerPoint move with their word while you type and scroll.
 - **Space between paragraphs on slides** is above the paragraph that asks for it, so bullets are evenly spaced; a
   percentage set on the paragraph itself is honored (`a:spcBef`, `a:spcAft`).

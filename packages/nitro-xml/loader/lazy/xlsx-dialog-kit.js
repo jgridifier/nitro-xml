@@ -42,6 +42,13 @@ export function focusGrid(el) {
   target && target.focus && target.focus({ preventScroll: true });
 }
 
+/** The focused element, through any shadow roots. */
+function focused() {
+  let n = document.activeElement;
+  while (n?.shadowRoot?.activeElement) n = n.shadowRoot.activeElement;
+  return n;
+}
+
 /** Run one engine command; its chrome patch (undo state, formula bar) is applied as for any edit. */
 export async function runEdit(el, spec) {
   const raw = await el.document.applyEdit(JSON.stringify(spec));
@@ -93,10 +100,15 @@ export function openDialog(el, { testid, title, html }) {
     e.preventDefault();
   });
   sr.appendChild(dlg);
+  const before = focused();
   const done = new Promise((res) =>
     dlg.addEventListener("close", () => {
+      // The browser reports the close a moment after it: a text box the person has gone to by then keeps the focus, or what
+      // they type into it would land in the sheet.
+      const now = focused();
+      const taken = now !== before && !dlg.contains(now) && !!now?.matches?.("input,select,textarea,[contenteditable]");
       dlg.remove();
-      focusGrid(el);
+      if (!taken) focusGrid(el);
       res();
     }),
   );

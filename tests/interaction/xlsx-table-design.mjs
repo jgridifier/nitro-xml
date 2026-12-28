@@ -81,6 +81,28 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.table-design.a-box-taken-as-the-message-closes-keeps-the-keys',
+		// Catches: a name typed right after OK in the "no spaces" message landing in the sheet, because the message's late close event
+		// took the focus back from the box.
+		fn: async (page) => {
+			await tab(page, 'Table Design').click();
+			await cmd(page, 'table.name').fill('two words');
+			await page.keyboard.press('Enter');
+			await step('the reason shows', page.getByTestId('home-refusal').waitFor({ timeout: TIMEOUT }));
+			// OK and the box in one task: the close event is still to come when the box takes the focus.
+			const box = await cmd(page, 'table.name').elementHandle();
+			await page.getByTestId('home-refusal-ok').evaluate((ok, input) => {
+				ok.click();
+				input.focus();
+			}, box);
+			await step('the message closes', page.getByTestId('home-refusal').waitFor({ state: 'detached', timeout: TIMEOUT }));
+			await page.keyboard.type('Parts_list');
+			await page.keyboard.press('Enter');
+			await table(page, (t) => t && t.name === 'Parts_list', 'the table is renamed');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.table-design.resize-and-styles',
 		// Catches: Resize Table closing on a range it refuses, or losing the table, and a style pick that asks for a range.
 		fn: async (page) => {

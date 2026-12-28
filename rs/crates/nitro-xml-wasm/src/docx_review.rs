@@ -125,7 +125,7 @@ pub(crate) fn now_iso() -> String {
 impl DocxState {
     /// Tracked changes for the Reviewing Pane and `getRevisions()`: one row per change, in document
     /// order, with author, date, kind, an excerpt of the affected text, the block to jump to, the
-    /// reviewer colour and the change's code-point span (`start`..`end`) inside its paragraph.
+    /// reviewer colour and the change's code-point span (`start`..`end` of `chars`) inside its paragraph.
     /// Paragraph-mark revisions (`paragraphMark: true`, text `\u{b6}`) and paragraph formatting
     /// changes (`paragraphChange`) are listed so Accept / Reject by id reaches every revision
     /// Accept All does.
@@ -156,6 +156,7 @@ impl DocxState {
             let bid = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
             for p in nitro_xml_docx::review_markup::paragraph_refs(one) {
                 let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or(bid);
+                let first = rows.len();
                 let runs: &[Value] = p
                     .get("runs")
                     .and_then(|r| r.as_array())
@@ -193,6 +194,10 @@ impl DocxState {
                     let mut r = row(rev, "\u{b6}", bid, pid, off, off);
                     r["paragraphMark"] = json!(true);
                     rows.push(r);
+                }
+                // The painted line also counts its list number; the length tells the two apart.
+                for r in &mut rows[first..] {
+                    r["chars"] = json!(off);
                 }
             }
         }

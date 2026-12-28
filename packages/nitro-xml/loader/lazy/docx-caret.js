@@ -1061,15 +1061,22 @@ export function attach(el) {
   // Spelling squiggles (#685) ride the editable surface; lazy, so no eager bytes.
   void import("./spell.js").then((m) => m.attach(el)).catch((e) => el._emitError && el._emitError(e));
 
-  /** Review Previous / Next (#628): select a tracked change's text. False when its paragraph is not painted. */
-  el._nxSelectRange = async (bid, start, end) => {
+  /** Review Previous / Next (#628) and Find (#1457): select characters `start`..`end` of a paragraph of `chars` characters
+   *  and bring them into view. The painted line can also hold a list number, which the paragraph's own text does not
+   *  count. False when the paragraph is not painted. */
+  el._nxSelectRange = async (bid, start, end, chars) => {
     const { total } = shownIndex(bid);
     if (!total) return false;
-    await selectSpan(bid, Math.min(start, total), Math.min(Math.max(end, start + 1), total), total);
+    const label = Math.max(0, total - chars);
+    const from = Math.min(label + start, total);
+    await selectSpan(bid, from, Math.min(Math.max(label + end, from + 1), total), total);
+    const r = rectOf();
+    const d = dom.getBoundingClientRect();
+    if (r && r.h && (r.top < d.top || r.top + r.h > d.bottom)) dom.scrollTop += r.top - d.top - dom.clientHeight / 3;
     return true;
   };
 
-  /** A paste landed (input-proxy): drop the selection and put the caret after the pasted text. */
+  /** A paste or a Replace landed: drop the selection and put the caret after the new text. */
   el._nxAfterPaste = (k) => {
     preReplaceState = null;
     anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;

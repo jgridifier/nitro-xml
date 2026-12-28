@@ -33,6 +33,7 @@ export const ICONS = {
   prev: '<path d="M15 6l-6 6 6 6"/>',
   next: '<path d="M9 6l6 6-6 6"/>',
   sum: '<path d="M18 5H6.5l6 7-6 7H18"/>',
+  replace: '<path d="M4 9V4h5M4 4l4.5 4.5"/><circle class="a" cx="15.5" cy="14.5" r="5"/><path d="M19 18l3 3"/>',
   find: '<circle class="a" cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/>',
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6M10.5 7.5v6"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6"/>',

@@ -8,6 +8,7 @@ pub mod comment_ops;
 pub mod comments;
 pub mod drawing;
 pub mod equation;
+pub mod find;
 pub mod format;
 pub mod header_footer;
 pub mod host;

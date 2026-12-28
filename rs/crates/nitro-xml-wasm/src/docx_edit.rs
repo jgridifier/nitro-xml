@@ -40,7 +40,7 @@ fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
     }
 }
 
-fn paragraph_text(block: &Value) -> String {
+pub(crate) fn paragraph_text(block: &Value) -> String {
     block
         .get("runs")
         .and_then(|r| r.as_array())
@@ -937,7 +937,7 @@ impl DocxState {
     /// View block id for host block `bi`. `refresh_view` re-opens the saved bytes,
     /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
     /// `session.model.blocks` when it matches `host.blocks` in length.
-    fn view_block_id(&self, bi: usize) -> String {
+    pub(crate) fn view_block_id(&self, bi: usize) -> String {
         let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
         if edit_len == Some(self.session.model.blocks.len()) {
             if let Some(path) = self

@@ -86,6 +86,52 @@
     {
       "name": "type in the clause just commented",
       "type": " Courts only."
+    },
+    {
+      "name": "find a word used on every page",
+      "action": "fr-docx-find",
+      "arg": {
+        "query": "Customer",
+        "matchCase": true,
+        "wholeWord": true
+      }
+    },
+    {
+      "name": "replace all of it, tracked",
+      "action": "fr-docx-replace",
+      "arg": {
+        "query": "Customer",
+        "matchCase": true,
+        "wholeWord": true,
+        "replacement": "Vendor",
+        "target": null
+      }
+    },
+    {
+      "name": "undo the replace",
+      "action": "cmd",
+      "arg": "edit.undo"
+    },
+    {
+      "name": "turn tracking off",
+      "action": "cmd",
+      "arg": "review.track-off"
+    },
+    {
+      "name": "replace all of it",
+      "action": "fr-docx-replace",
+      "arg": {
+        "query": "Customer",
+        "matchCase": true,
+        "wholeWord": true,
+        "replacement": "Vendor",
+        "target": null
+      }
+    },
+    {
+      "name": "undo it again",
+      "action": "cmd",
+      "arg": "edit.undo"
     }
   ]
 }

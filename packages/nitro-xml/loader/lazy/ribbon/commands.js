@@ -27,6 +27,8 @@ const nav = (unit) => ({
   ],
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", a: "dialog", x: "find-close", p: 1 }] };
+/** Word's Home > Editing: Find is the find bar, Replace the Find and Replace dialog (`find-replace.js`). */
+const FIND_REPLACE = { ...find, big: [...find.big, { i: "replace", l: "Replace", t: "Replace: change text throughout the document (Ctrl+H)", tid: "home.replace", fr: "replace" }] };
 /** The chevron half of a split button: opens a menu of this-change / all-changes commands. */
 const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options`, o: `${id}-options`, t: `${l} options: this change or all changes`, m: items });
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
@@ -2137,7 +2139,7 @@ export function tabsFor(format, unit, edit) {
           }
         : format === "docx" && edit
           ? {
-              Home: [editorClip, wordFont, wordParagraph, wordStyles, find],
+              Home: [editorClip, wordFont, wordParagraph, wordStyles, FIND_REPLACE],
               Insert: [
                 {
                   g: "Pages",

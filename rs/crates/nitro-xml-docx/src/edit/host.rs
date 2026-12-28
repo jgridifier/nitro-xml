@@ -52,6 +52,9 @@ pub struct DocxHost {
     /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
     /// A UI mode, not document state, so it is not part of undo snapshots.
     pub tracking: Option<Tracking>,
+    /// The last revision id handed out while one command makes many tracked changes (Replace All), so that
+    /// [`Self::next_revision_id`] does not read the document for each. `None` outside such a command.
+    pub(crate) revision_seq: Option<u64>,
     /// `w:trackRevisions` as the file had it at open (#1073).
     pub base_track_revisions: bool,
     /// The Track Changes setting the user chose this session; `None` leaves `word/settings.xml`
@@ -115,7 +118,7 @@ pub struct CellPath {
 }
 
 /// `(row, cell, paragraph count)` for every cell of a table block (empty for other blocks).
-fn table_cells(block: &Value) -> Vec<(usize, usize, usize)> {
+pub(super) fn table_cells(block: &Value) -> Vec<(usize, usize, usize)> {
     if block.get("type").and_then(|t| t.as_str()) != Some("table") {
         return Vec::new();
     }
@@ -202,6 +205,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            revision_seq: None,
             base_track_revisions: false,
             track_revisions: None,
             guard_redlines: false,
@@ -261,6 +265,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            revision_seq: None,
             base_track_revisions: model.track_changes == Some(true),
             track_revisions: None,
             guard_redlines: false,
@@ -297,6 +302,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            revision_seq: None,
             base_track_revisions: track_base,
             track_revisions: None,
             guard_redlines: false,
@@ -353,6 +359,9 @@ impl DocxHost {
 
     /// Next unused revision id (above every `w:id` the model already carries).
     pub fn next_revision_id(&self) -> String {
+        if let Some(n) = self.revision_seq {
+            return (n + 1).to_string();
+        }
         let max = super::revisions::all_revision_ids(&self.blocks)
             .iter()
             .filter_map(|i| i.parse::<u64>().ok())

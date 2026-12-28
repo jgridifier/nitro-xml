@@ -42,7 +42,7 @@ export async function stepChange(el, delta) {
   if (el._nxSelectRange) {
     const dom = el._r;
     const bid = dom && dom.querySelector(`[data-bid="${CSS.escape(change.pid)}"]`) ? change.pid : change.bid;
-    if (await el._nxSelectRange(bid, change.start, change.end)) el._rvSel = { id: change.id, text: change.text };
+    if (await el._nxSelectRange(bid, change.start, change.end, change.chars)) el._rvSel = { id: change.id, text: change.text };
   }
   return change;
 }

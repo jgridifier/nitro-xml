@@ -6,6 +6,7 @@
 // message box for a refused entry, and the host API (`el.names`, `el.goTo`, the `nitro-goto` event).
 import { hostAction } from "./autofilter.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { holdKeys } from "./key-hold.js";
 import { cleanMessage, edited, focusGrid, openDialog, runEdit } from "./xlsx-dialog-kit.js";
 
 const STYLE = `
@@ -99,6 +100,22 @@ export function attach(el) {
     if (sr.activeElement === nb) nb.select();
   };
 
+  // Until the engine has taken a go-to, the keys pressed after it wait for its target (key-hold.js).
+  let going = false;
+  const holdForGrid = (dlg) => {
+    const onGrid = (n) => n === v || n === el._nxpTa;
+    const release = holdKeys({
+      mine: (n) => onGrid(n) || (!!dlg && dlg.contains(n)),
+      target: () => (el._readonly === false && el._nxpTa) || v,
+      settle: async () => el._nxGridSel && (await el._nxGridSel.drawn()),
+    });
+    going = true;
+    return (landed) => {
+      going = false;
+      return release(landed).catch((error) => el._emitError(error));
+    };
+  };
+
   // ---- The Name Box: type a name, a reference or a new name, then Enter ----
 
   async function commit(nb) {
@@ -108,6 +125,9 @@ export function attach(el) {
       focusGrid(el);
       return;
     }
+    // The sheet has the focus from here on, as in Excel; the box keeps showing the entry until the go-to is through.
+    const release = holdForGrid();
+    focusGrid(el);
     try {
       const grid = el._nxGridSel;
       // The whole entry is one link of the input chain: a click or key made after Enter reaches the engine after the go-to
@@ -129,13 +149,13 @@ export function attach(el) {
       if (res.action === "goto") announce(el, text, res, "name-box");
     } catch (e) {
       // Excel's refusal: a message, and the selection stays where it was.
+      void release(false);
       restore();
       await alertBox(el, "Name Box", cleanMessage(e));
       return;
     }
     restore();
-    // Focus goes back to the sheet, unless the person has moved it on (the formula bar, say) while the entry was being taken.
-    if (sr.activeElement === nb) focusGrid(el);
+    await release(true);
   }
 
   const inBox = (e) => (e.target && e.target.closest ? e.target.closest(".xfb-name") : null);
@@ -177,7 +197,7 @@ export function attach(el) {
     nb.select();
   }, true);
   el._ch.addEventListener("focusout", (e) => {
-    if (inBox(e)) restore();
+    if (inBox(e) && !going) restore();
   });
 
   // ---- The ▾ list ----
@@ -230,13 +250,16 @@ export function attach(el) {
       }
       const pick = async () => {
         closeList();
+        const release = holdForGrid();
+        focusGrid(el);
         try {
           await navigate(el, "host-goto", JSON.stringify({ name: n.name, sheet: n.sheet }), n.name, "list");
         } catch (e) {
+          void release(false);
           await alertBox(el, "Name Box", cleanMessage(e));
           return;
         }
-        focusGrid(el);
+        await release(true);
       };
       row.addEventListener("click", pick);
       row.addEventListener("keydown", (e) => {
@@ -356,16 +379,20 @@ export function attach(el) {
         input.focus();
         return;
       }
+      const release = holdForGrid(dlg);
       try {
         await navigate(el, "host-goto", text, text, "go-to");
       } catch (e) {
         // Excel keeps the dialog open and says why.
+        void release(false);
         err.textContent = cleanMessage(e);
         input.focus();
         input.select();
         return;
       }
       dlg.close();
+      await done; // the sheet has the focus back
+      await release(true);
     });
     input.focus();
     await done;

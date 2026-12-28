@@ -156,10 +156,12 @@ const nameBox = async (page, ref) => {
 	const nb = page.locator('nitro-xlsx .xfb-name');
 	await nb.click();
 	await nb.fill(ref);
+	await page.evaluate(() => { window.__went = null; document.querySelector('nitro-xlsx').addEventListener('nitro-goto', (e) => { window.__went = e.detail.target; }, { once: true }); });
 	await nb.press('Enter');
-	// The box shows what was typed from the start: the go-to is done once the focus is back in the grid. Typing sooner lands in the box.
+	// The box shows what was typed, and the sheet has the focus, from the start: the go-to is done when the page says so. Keys typed
+	// sooner wait for it, which would count its time as theirs.
 	try {
-		await page.waitForFunction((r) => { const sr = document.querySelector('nitro-xlsx').shadowRoot; const nb = sr.querySelector('.xfb-name'); return nb && sr.activeElement !== nb && [r, r.split(':')[0]].includes(nb.value); }, ref, { ...T, timeout: 10_000 });
+		await page.waitForFunction((r) => { const sr = document.querySelector('nitro-xlsx').shadowRoot; const nb = sr.querySelector('.xfb-name'); return nb && window.__went === r && sr.activeElement !== nb && [r, r.split(':')[0]].includes(nb.value); }, ref, { ...T, timeout: 10_000 });
 	} catch {
 		const seen = await page.evaluate(() => { const sr = document.querySelector('nitro-xlsx').shadowRoot; const d = document.querySelector('dialog[open]'); return { name: sr.querySelector('.xfb-name')?.value, focus: sr.activeElement?.className ?? null, edit: sr.querySelector('.xg-edit')?.textContent ?? null, message: d ? d.textContent.slice(0, 120) : null }; });
 		throw new Error(`the Name Box did not go to ${ref}: ${JSON.stringify(seen)}`);

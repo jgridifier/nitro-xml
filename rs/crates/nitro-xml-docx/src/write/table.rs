@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use nitro_xml_opc::xml::{ns, Element, Node};
+use nitro_xml_opc::xml::{Element, Node};
 
 use super::element::{
     children_w, first_w, first_w_mut, make_w, remove_w_children, replace_children_local, set_w_attr,
 };
 use super::paragraph::{create_paragraph, write_paragraph};
+use crate::body_blocks::{at_path_mut, kid_paths, kids};
 use crate::table::can_edit_table_structure_with_spans;
 
 fn table_layout(table: &Value) -> Vec<Vec<Vec<String>>> {
@@ -70,49 +71,56 @@ pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Resul
     Ok(out)
 }
 
+/// Rows, cells and cell paragraphs written back over the old ones, inside any content control that
+/// holds them (#1390).
+fn replace_kids(
+    parent: &mut Element,
+    local: &str,
+    old_len: usize,
+    outputs: &[Element],
+) -> Result<(), String> {
+    if !crate::body_blocks::has_block_wrappers(parent) {
+        replace_children_local(parent, local, old_len, outputs);
+        return Ok(());
+    }
+    if crate::body_blocks::replace_kids(parent, local, outputs) {
+        Ok(())
+    } else {
+        Err("Cannot change the structure of a merged, nested, or complex table".into())
+    }
+}
+
 /// Cell paragraphs keep their stable `paraId` (#698) even when the table or cell was copied
 /// through unchanged. A row or cell whose shape does not match the model is left as written.
 fn stamp_cell_para_ids(out: &mut Element, table: &Value) {
-    let Some(rows) = table.get("rows").and_then(|r| r.as_array()) else {
-        return;
-    };
-    let mut trs = out.children.iter_mut().filter_map(|n| match n {
-        Node::Element(e) if e.local == "tr" && e.ns.as_deref() == Some(ns::W) => Some(e),
-        _ => None,
-    });
-    for row in rows {
-        let Some(tr) = trs.next() else { return };
+    let rows = table.get("rows").and_then(|r| r.as_array());
+    let row_paths = kid_paths(out, "tr");
+    for (row, row_path) in rows.into_iter().flatten().zip(&row_paths) {
         let cells = row.as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let tcs: Vec<&mut Element> = tr
-            .children
-            .iter_mut()
-            .filter_map(|n| match n {
-                Node::Element(e) if e.local == "tc" && e.ns.as_deref() == Some(ns::W) => Some(e),
-                _ => None,
-            })
-            .collect();
-        if tcs.len() != cells.len() {
+        let Some(tr) = at_path_mut(out, row_path) else {
+            return;
+        };
+        let cell_paths = kid_paths(tr, "tc");
+        if cell_paths.len() != cells.len() {
             continue;
         }
-        for (tc, cell) in tcs.into_iter().zip(cells) {
+        for (cell, cell_path) in cells.iter().zip(&cell_paths) {
+            let Some(tc) = at_path_mut(tr, cell_path) else {
+                continue;
+            };
             let paras = cell
                 .get("paragraphs")
                 .and_then(|p| p.as_array())
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let ps: Vec<&mut Element> = tc
-                .children
-                .iter_mut()
-                .filter_map(|n| match n {
-                    Node::Element(e) if e.local == "p" && e.ns.as_deref() == Some(ns::W) => Some(e),
-                    _ => None,
-                })
-                .collect();
-            if ps.len() != paras.len() {
+            let paths = kid_paths(tc, "p");
+            if paths.len() != paras.len() {
                 continue;
             }
-            for (p, para) in ps.into_iter().zip(paras) {
-                super::paragraph::stamp_para_id(p, para);
+            for (para, path) in paras.iter().zip(&paths) {
+                if let Some(p) = at_path_mut(tc, path) {
+                    super::paragraph::stamp_para_id(p, para);
+                }
             }
         }
     }
@@ -132,7 +140,7 @@ fn write_table_content(
         return Err("Cannot change the structure of a merged, nested, or complex table".into());
     }
 
-    let old_rows: Vec<Element> = children_w(node, "tr").into_iter().cloned().collect();
+    let old_rows: Vec<Element> = kids(node, "tr").into_iter().cloned().collect();
     let mut source_by_id: HashMap<String, SourceCell> = HashMap::new();
     if let Some(base) = base {
         let base_rows = base.get("rows").and_then(|r| r.as_array());
@@ -151,7 +159,7 @@ fn write_table_content(
             {
                 let old_tc: Option<Element> = old_rows
                     .get(ri)
-                    .and_then(|tr| children_w(tr, "tc").get(ci).map(|cell| (*cell).clone()));
+                    .and_then(|tr| kids(tr, "tc").get(ci).map(|cell| (*cell).clone()));
                 let paras = cell
                     .get("paragraphs")
                     .and_then(|p| p.as_array())
@@ -218,7 +226,7 @@ fn write_table_content(
             Some(tr) => tr,
             None => new_row(cells, &source_by_id, &old_rows),
         };
-        let old_cells: Vec<Element> = children_w(&tr, "tc").into_iter().cloned().collect();
+        let old_cells: Vec<Element> = kids(&tr, "tc").into_iter().cloned().collect();
         let mut next_cells: Vec<Element> = Vec::new();
 
         for (ci, cell) in cells.iter().enumerate() {
@@ -235,7 +243,7 @@ fn write_table_content(
                 Some(s) => s.cell.clone(),
                 None => new_cell(cell, &source_by_id),
             };
-            let old_paragraphs: Vec<Element> = children_w(&tc, "p").into_iter().cloned().collect();
+            let old_paragraphs: Vec<Element> = kids(&tc, "p").into_iter().cloned().collect();
             // The cell this one was before the edit (a moved cell keeps its own baseline).
             let base_cell = source.and_then(|s| {
                 base?
@@ -261,16 +269,16 @@ fn write_table_content(
                 next_paragraphs.push(written);
             }
             let mut tc_mut = tc;
-            replace_children_local(&mut tc_mut, "p", old_paragraphs.len(), &next_paragraphs);
+            replace_kids(&mut tc_mut, "p", old_paragraphs.len(), &next_paragraphs)?;
             next_cells.push(tc_mut);
         }
         let mut tr_mut = tr;
-        replace_children_local(&mut tr_mut, "tc", old_cells.len(), &next_cells);
+        replace_kids(&mut tr_mut, "tc", old_cells.len(), &next_cells)?;
         next_rows.push(tr_mut);
     }
 
-    let old_row_count = children_w(&out, "tr").len();
-    replace_children_local(&mut out, "tr", old_row_count, &next_rows);
+    let old_row_count = kids(&out, "tr").len();
+    replace_kids(&mut out, "tr", old_row_count, &next_rows)?;
 
     if structural {
         let width: usize = rows

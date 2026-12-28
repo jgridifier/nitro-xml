@@ -113,6 +113,51 @@ fn collect_mut<'a>(el: &'a mut Element, out: &mut Vec<&'a mut Element>) {
     }
 }
 
+/// Child indices from `parent` to each `local` child (a table's `tr`, a row's `tc`, a cell's `p`), in
+/// reading order: Word also wraps a row, a cell or a cell's paragraphs in a content control or custom
+/// XML (§17.5.2.32 row-level, §17.5.2.33 cell-level) and draws what it holds in place.
+pub fn kid_paths(parent: &Element, local: &str) -> Vec<Vec<usize>> {
+    fn walk(el: &Element, local: &str, prefix: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        for (i, node) in el.children.iter().enumerate() {
+            let Node::Element(e) = node else { continue };
+            prefix.push(i);
+            if is_w(e, local) {
+                out.push(prefix.clone());
+            } else if is_block_wrapper(e) || is_w(e, "sdtContent") && is_w(el, "sdt") {
+                walk(e, local, prefix, out);
+            }
+            prefix.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(parent, local, &mut Vec::new(), &mut out);
+    out
+}
+
+/// The elements at [`kid_paths`].
+pub fn kids<'a>(parent: &'a Element, local: &str) -> Vec<&'a Element> {
+    kid_paths(parent, local)
+        .iter()
+        .filter_map(|path| at_path(parent, path))
+        .collect()
+}
+
+/// Put `outputs` where the `local` children of `parent` stand, inside the wrappers that hold them.
+/// `false`, with nothing changed, when their number differs: which wrapper a new one belongs in is
+/// not known.
+pub fn replace_kids(parent: &mut Element, local: &str, outputs: &[Element]) -> bool {
+    let paths = kid_paths(parent, local);
+    if paths.len() != outputs.len() {
+        return false;
+    }
+    for (path, new) in paths.iter().zip(outputs) {
+        if let Some(slot) = at_path_mut(parent, path) {
+            *slot = new.clone();
+        }
+    }
+    true
+}
+
 /// The element at `path` (child indices from `container`).
 pub fn at_path<'a>(container: &'a Element, path: &[usize]) -> Option<&'a Element> {
     let mut el = container;
@@ -125,7 +170,7 @@ pub fn at_path<'a>(container: &'a Element, path: &[usize]) -> Option<&'a Element
     Some(el)
 }
 
-fn at_path_mut<'a>(container: &'a mut Element, path: &[usize]) -> Option<&'a mut Element> {
+pub fn at_path_mut<'a>(container: &'a mut Element, path: &[usize]) -> Option<&'a mut Element> {
     let mut el = container;
     for &i in path {
         match el.children.get_mut(i)? {

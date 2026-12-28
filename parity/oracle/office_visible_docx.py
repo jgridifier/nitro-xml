@@ -10,7 +10,8 @@ in place, which is what the Rust reader models, so every other part of the compa
 exactly. Inline wrappers that sit directly in a w:p (or inside another such wrapper) are touched,
 matching `inline_wrapper_content` in rs/crates/nitro-xml-docx/src/revisions.rs; so are block-level
 content controls and custom XML around paragraphs and tables in a body, header, footer or note
-(§17.5.2.30, §17.5.1.6), matching rs/crates/nitro-xml-docx/src/body_blocks.rs.
+(§17.5.2.30, §17.5.1.6), and around the rows, cells and cell paragraphs of a table (§17.5.2.32,
+§17.5.2.33), matching rs/crates/nitro-xml-docx/src/body_blocks.rs.
 
 Usage: office_visible_docx.py IN OUT. Prints "changed" (OUT written) or "unchanged".
        office_visible_docx.py --xml < part.xml   (unwraps one XML part, for tests)
@@ -26,9 +27,9 @@ NAME = re.compile(r"</?\s*([^\s/>]+)")
 WRAPPERS = {"smartTag", "customXml", "sdt"}
 PROPS = {"smartTagPr", "customXmlPr", "sdtPr", "sdtEndPr"}
 # Stories whose children are blocks: a w:sdt or w:customXml here wraps paragraphs and tables
-# (§17.5.2.30, §17.5.1.6), which Word draws in place (#1390 part 2). Matches
-# rs/crates/nitro-xml-docx/src/body_blocks.rs (table cells are not unwrapped there either).
-BLOCK_PARENTS = {"body", "hdr", "ftr", "footnote", "endnote"}
+# (§17.5.2.30, §17.5.1.6), which Word draws in place (#1390 part 2). So does one in a table around
+# rows, cells or a cell's paragraphs. Matches rs/crates/nitro-xml-docx/src/body_blocks.rs.
+BLOCK_PARENTS = {"body", "hdr", "ftr", "footnote", "endnote", "tbl", "tr", "tc"}
 
 
 def w_prefix(xml: str):

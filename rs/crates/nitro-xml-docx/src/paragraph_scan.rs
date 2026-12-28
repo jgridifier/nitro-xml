@@ -5,10 +5,11 @@ use serde_json::{json, Map, Value};
 
 use nitro_xml_opc::xml::Element;
 
+use crate::body_blocks::kids;
 use crate::simple_types::parse_integer;
 use crate::styles::parse_formatting;
 use crate::styles::ParagraphProps;
-use crate::xml_util::{children_w, first_w, get_w, named_w};
+use crate::xml_util::{first_w, get_w, named_w};
 
 pub fn scan_paragraphs(body: Option<&Element>) -> Vec<ParagraphProps> {
     let mut out = Vec::new();
@@ -35,10 +36,10 @@ fn scan_container(container: &Element, id_prefix: &str, out: &mut Vec<ParagraphP
 }
 
 fn scan_table(table: &Element, id: String, out: &mut Vec<ParagraphProps>) {
-    for (ri, row) in children_w(table, "tr").into_iter().enumerate() {
-        for (ci, cell) in children_w(row, "tc").into_iter().enumerate() {
+    for (ri, row) in kids(table, "tr").into_iter().enumerate() {
+        for (ci, cell) in kids(row, "tc").into_iter().enumerate() {
             let cell_id = format!("{}-r{}c{}", id, ri, ci);
-            for (pi, p) in children_w(cell, "p").into_iter().enumerate() {
+            for (pi, p) in kids(cell, "p").into_iter().enumerate() {
                 out.push(parse_paragraph_direct(p, format!("{}p{}", cell_id, pi)));
             }
         }

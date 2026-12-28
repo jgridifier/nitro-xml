@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use nitro_xml_opc::xml::{ns, Element};
 
+use crate::body_blocks::kids;
 use crate::borders::{parse_shading_fill, parse_table_borders};
 use crate::simple_types::{
     on_off_attribute, on_off_element, parse_signed_twips, parse_twips, parse_unsigned_integer,
@@ -21,11 +22,11 @@ pub fn parse_table(
     id: &str,
     parse_paragraph: &mut dyn FnMut(&Element, &str) -> Value,
 ) -> Value {
-    let rows: Vec<Vec<Value>> = children_w(node, "tr")
+    let rows: Vec<Vec<Value>> = kids(node, "tr")
         .iter()
         .enumerate()
         .map(|(ri, row)| {
-            children_w(row, "tc")
+            kids(row, "tc")
                 .iter()
                 .enumerate()
                 .map(|(ci, cell)| {
@@ -106,7 +107,7 @@ pub fn parse_table(
         if let Some(m) = parse_margins(first_w(tbl_pr, "tblCellMar")) {
             obj.insert("cellMargins".into(), m);
         }
-        let row_properties: Vec<Value> = children_w(node, "tr")
+        let row_properties: Vec<Value> = kids(node, "tr")
             .iter()
             .map(|r| parse_row_properties(r))
             .collect();
@@ -127,7 +128,7 @@ fn parse_cell(
     id: String,
 ) -> Value {
     let props = first_w(Some(cell), "tcPr");
-    let paragraphs: Vec<Value> = children_w(cell, "p")
+    let paragraphs: Vec<Value> = kids(cell, "p")
         .iter()
         .enumerate()
         .map(|(pi, p)| parse_paragraph(p, &format!("{}p{}", id, pi)))
@@ -178,7 +179,7 @@ fn parse_cell(
         if let Some(m) = parse_margins(first_w(props, "tcMar")) {
             obj.insert("margins".into(), m);
         }
-        let nested: Vec<Value> = children_w(cell, "tbl")
+        let nested: Vec<Value> = kids(cell, "tbl")
             .iter()
             .map(|n| nested_preview(n))
             .collect();
@@ -190,10 +191,10 @@ fn parse_cell(
 }
 
 fn nested_preview(node: &Element) -> Value {
-    let rows: Vec<Vec<Value>> = children_w(node, "tr")
+    let rows: Vec<Vec<Value>> = kids(node, "tr")
         .iter()
         .map(|row| {
-            children_w(row, "tc")
+            kids(row, "tc")
                 .iter()
                 .map(|cell| {
                     let text = by_name_w_text(cell).join("");

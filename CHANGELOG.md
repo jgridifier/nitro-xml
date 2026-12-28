@@ -15,6 +15,7 @@
 - Word: words typed fast no longer paint over each other (#1045).
 - Word: Enter at the end of a heading or title starts body text (the style the document names as next), not another heading (#726).
 - Word: Home > Font has a size box that shows the size of the text and takes any size from 1 to 1638; the button there only ever set 18 pt. Sizes, Grow Font and Shrink Font change the selected text only (#544).
+- Excel: Enter and Tab scroll to the next cell when it is off the screen, and typing goes back to the cell it goes into; a column of values typed past the bottom of the screen went on out of sight.
 - Excel: `save()`, `saveAs()` and Ctrl+S include a cell that is still being typed. Its editor stays open, so a page that saves on a timer does not interrupt anyone (#572).
 - React, Vue, Angular and Svelte: `element` is typed as the viewer element, so `dirty`, `readonly` or `goTo` need no cast, and the docs say when `onChange` fires (#603).
 - Word: Next and Previous Change select the exact text of a change in a numbered paragraph.

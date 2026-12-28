@@ -437,6 +437,27 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.enter-in-the-last-row-on-screen-scrolls-to-the-next',
+		// Catches: a column of values typed with Enter going below the screen: the cell typed in and its outline out of sight.
+		fn: async (page) => {
+			await start(page);
+			const g = await geom(page);
+			const grid = await inEl(page, 'xlsx', (el) => { const r = el.getBoundingClientRect(); return r.bottom; });
+			const last = g.rows.filter((r) => r[0] + r[1] < grid - 24).pop();
+			await page.mouse.click(g.cols[3][0] + 10, last[0] + last[1] / 2);
+			const row = Number(last[2]);
+			for (let k = 1; k <= 6; k++) {
+				await page.keyboard.type(String(k));
+				await page.keyboard.press('Enter');
+			}
+			const want = `D${row + 6}`;
+			if (!(await until(page, async () => (await nameBox(page)) === want))) return `six values and Enters from D${row}: the Name Box says ${await nameBox(page)}, not ${want}`;
+			const seen = await until(page, async () => (await outlineCell(page)) === want);
+			if (!seen) return `the cell to type in next (${want}) is not on the screen: outline on ${await outlineCell(page)}`;
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxKeyboardChecks(browserNames) {

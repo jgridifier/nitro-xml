@@ -2020,6 +2020,7 @@ impl XlsxState {
         if key == "F2" {
             let edit = self.edit.as_mut().expect("edit");
             edit.begin_edit(target, None).map_err(|e| e.to_string())?;
+            self.show_active_cell();
             return Ok(EditorKeyEffect::Handled);
         }
         if key == "Delete" || key == "Backspace" {
@@ -2042,6 +2043,8 @@ impl XlsxState {
             edit.begin_edit(target, Some(key.to_owned()))
                 .map_err(|e| e.to_string())?;
             edit.complete_entry();
+            // Typing after the view was scrolled away goes back to the cell it goes into.
+            self.show_active_cell();
             return Ok(EditorKeyEffect::Handled);
         }
         Ok(EditorKeyEffect::Ignored)
@@ -2062,8 +2065,20 @@ impl XlsxState {
 
     /// After Enter or Tab commits (or is pressed with no cell edited) the active cell takes one step. Inside a
     /// selection of several cells it walks the selection and the selection stays; with one cell selected it moves
-    /// off that cell as it always has. Returns the step taken.
+    /// off that cell as it always has. The view follows it to a cell past its edge. Returns the step taken.
     fn advance_after(&mut self, key: &str, shift: bool, target: &SelectionTarget) -> (i32, i32) {
+        let step = self.advance_active(key, shift, target);
+        self.show_active_cell();
+        step
+    }
+
+    /// Scroll no further than it takes to have the active cell whole on the screen.
+    fn show_active_cell(&mut self) {
+        let at = self.selection_target();
+        self.scroll_to_cell(at.row, at.col);
+    }
+
+    fn advance_active(&mut self, key: &str, shift: bool, target: &SelectionTarget) -> (i32, i32) {
         if let Some(step) = self.step_in_selection(key, shift) {
             self.tab_trail = None;
             return step;
@@ -2172,7 +2187,6 @@ impl XlsxState {
             anchor: current.anchor,
             ranges: current.ranges,
         });
-        self.scroll_to_cell(next.row, next.col);
         Some(step)
     }
 
@@ -3083,6 +3097,52 @@ mod tests {
             EditorKeyEffect::Move { row: 1, col: 0 }
         ));
         assert_eq!(xlsx.selection_ref_now().as_deref(), Some("G22"));
+    }
+
+    #[test]
+    fn catches_enter_and_typing_leaving_the_active_cell_off_the_screen() {
+        // Catches: Enter in the last row on the screen going to a row below it that never scrolled into view (every further
+        // value was typed blind), Tab at the right edge the same, and typing after a scroll away staying where nothing shows.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"4"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        (xlsx.viewport_w, xlsx.viewport_h) = (800, 400);
+        xlsx.apply_selection_ref("C40").expect("C40");
+        xlsx.scroll_to_cell(39, 2);
+        let start = xlsx.scroll_y;
+        let press = |x: &mut crate::xlsx::XlsxState, key: &str| {
+            x.editor_key(key, false, false, false, false, false)
+                .expect(key);
+            (x.scroll_x, x.scroll_y)
+        };
+        assert_eq!(
+            press(xlsx, "7").1,
+            start,
+            "the cell typed in is on the screen"
+        );
+        let row = press(xlsx, "Enter").1 - start;
+        assert!(row > 0, "Enter scrolls to C41");
+        press(xlsx, "8");
+        assert_eq!(press(xlsx, "Enter").1, start + 2 * row, "one row each time");
+        xlsx.scroll_y = 0;
+        assert_eq!(
+            press(xlsx, "9").1,
+            start + 2 * row,
+            "back to the cell typed in"
+        );
+        press(xlsx, "Escape");
+        xlsx.apply_selection_ref("T5").expect("T5");
+        xlsx.scroll_x = 0;
+        xlsx.scroll_to_cell(4, 19);
+        let left = xlsx.scroll_x;
+        assert!(press(xlsx, "Tab").0 > left, "Tab scrolls to U5");
     }
 
     #[test]

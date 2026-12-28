@@ -50,7 +50,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
 | `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
-| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onChange` | `(bytes: Uint8Array) => void` | The user saved (Save, Ctrl+S); not every keystroke, and not `save()`, which returns its bytes |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |

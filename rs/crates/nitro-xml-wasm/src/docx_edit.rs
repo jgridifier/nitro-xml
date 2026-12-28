@@ -1231,6 +1231,8 @@ impl DocxState {
                 Ok(())
             })
             .ok()?;
+        // The runs were cut at the selection's edges: the font boxes show the run the caret is in now.
+        self.set_caret(bi2, off2);
         self.caret_json()
     }
 
@@ -2569,8 +2571,11 @@ mod tests {
         let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
         assert_eq!(runs[0]["fontSize"], 10.5);
         assert_ne!(runs[1]["fontSize"], 10.5);
-        state.set_caret(0, 0);
         assert!(state.ribbon_html().contains("data-psize=\"10.5\""));
+        // A selection from the middle: the box shows its size, not that of the run it was cut from.
+        let c = (bid.as_str(), 6, n);
+        assert!(state.format_range("home.font-size=40", b, c).is_some());
+        assert!(state.ribbon_html().contains("data-psize=\"40\""));
         assert!(state.format_range("home.grow-font", a, b).is_some());
         assert!(state.ribbon_html().contains("data-psize=\"11\""));
         state

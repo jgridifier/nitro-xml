@@ -25,6 +25,7 @@
 - PowerPoint: table cells that hold line breaks or slide numbers can be formatted and typed in like any other cell, and Shift+Enter in a cell adds a line break (#1269).
 - PowerPoint: with a whole table or several cells selected, Bold, font, size, colour, alignment and bullets apply to every one of them, as one undo step (#1269).
 - PowerPoint: a row added with Tab or Insert Below keeps the text formatting of the row above, and an emptied cell keeps its formatting for the text typed next (#1269).
+- PowerPoint: the font boxes show the real font and size of an empty table cell (a new row, or a cell just emptied), and Increase and Decrease Font Size step from it (#1269).
 - PowerPoint: Bold, Italic, Underline and similar buttons show as pressed for the text the caret is on in a table cell (#1269).
 - PowerPoint: clicking an empty line (an empty paragraph, or the line after a line break) puts the caret on that line, and the caret is drawn there instead of on the line below or above (#1113).
 - PowerPoint: clicking an empty part of a text box places the caret in that box even when text in the box next to it is closer (#1113).

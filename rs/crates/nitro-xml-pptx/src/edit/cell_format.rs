@@ -212,12 +212,39 @@ pub(super) fn first_style(cell: &TableCellModel) -> Vec<Map<String, Value>> {
         .collect()
 }
 
+/// The same for what the opened file shows on that character: the look `first_style` lies over.
+pub(super) fn first_opened_style(cell: &TableCellModel) -> Vec<Map<String, Value>> {
+    if cell.text.is_empty() {
+        return cell.opened_style.clone();
+    }
+    cell.formats
+        .iter()
+        .filter(|f| f.opened && f.from == 0 && f.to > 0)
+        .map(|f| f.style.clone())
+        .collect()
+}
+
+/// The size an opened empty cell holds for text typed into it (`a:endParaRPr@sz`).
+pub(crate) fn opened_empty_style(cell: &crate::table::TableCell) -> Vec<Map<String, Value>> {
+    let text = cell.model_text.as_ref().unwrap_or(&cell.text);
+    let size = cell.rich.style.font_size.filter(|pt| *pt > 0.0);
+    match size {
+        Some(pt) if text.is_empty() => {
+            let mut style = Map::new();
+            style.insert("fontSize".into(), Value::from(pt * 96.0 / 72.0));
+            vec![style]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The cell's formats as patches, in order, ready to lay over a run.
 fn layers(cell: &TableCellModel) -> Vec<(usize, usize, Value)> {
     if cell.text.is_empty() {
         return cell
-            .typing_style
+            .opened_style
             .iter()
+            .chain(&cell.typing_style)
             .map(|s| (0, 1, Value::Object(s.clone())))
             .collect();
     }
@@ -269,7 +296,7 @@ pub fn range_all(
 }
 
 /// What text typed at `offset` looks like now: the character before the caret, else the one after it, else (an empty
-/// cell) nothing authored.
+/// cell) what it holds for the text typed into it.
 pub fn style_at(cell: &TableCellModel, offset: usize) -> TextSegmentSnap {
     let chars: Vec<char> = cell.text.chars().collect();
     let layers = layers(cell);
@@ -279,6 +306,8 @@ pub fn style_at(cell: &TableCellModel, offset: usize) -> TextSegmentSnap {
     let after = Some(offset).filter(|i| chars.get(*i).copied().is_some_and(is_text));
     match before.or(after) {
         Some(i) => fold(&layers, i),
+        // An empty cell holds the format of the text typed into it.
+        None if chars.is_empty() => fold(&layers, 0),
         None => TextSegmentSnap::default(),
     }
 }
@@ -567,18 +596,23 @@ pub fn paragraph_list(cell: &TableCellModel, index: usize) -> ParaList {
 pub fn rebase(cell: &mut TableCellModel, new_text: &str) {
     if cell.text.is_empty() && !new_text.is_empty() {
         let to = new_text.chars().count();
-        for style in std::mem::take(&mut cell.typing_style) {
+        let opened = std::mem::take(&mut cell.opened_style);
+        let typed = std::mem::take(&mut cell.typing_style);
+        for (style, opened) in
+            (opened.into_iter().map(|s| (s, true))).chain(typed.into_iter().map(|s| (s, false)))
+        {
             cell.formats.push(CellFormat {
                 from: 0,
                 to,
                 style,
-                opened: false,
+                opened,
             });
         }
         if cell.paragraph_formats.is_empty() {
             return;
         }
     } else if new_text.is_empty() && !cell.text.is_empty() {
+        cell.opened_style = first_opened_style(cell);
         cell.typing_style = first_style(cell);
     }
     if cell.formats.is_empty() && cell.paragraph_formats.is_empty() {

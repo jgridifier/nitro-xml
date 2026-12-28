@@ -6793,6 +6793,21 @@ mod tests {
             .dispatch_chrome("home.font-size=32@at:5:5")
             .expect("hold");
         assert_eq!(boxes(&state).1, "32");
+        // Tab in the last cell: the new row holds the 12 pt of the row above, before and after typing, and Increase Font
+        // Size steps from there (it said 18, PowerPoint's default for tables, and stepped to 20).
+        state.set_text_caret(&cell_id(&table, 1, 1), 2);
+        state.move_cell(false).expect("tab");
+        assert_eq!(boxes(&state).1, "20", "below the part set to 20");
+        state.move_cell(false).expect("tab");
+        assert_eq!(boxes(&state).1, "12", "a row added with Tab");
+        type_str(&mut state, &["7"]);
+        assert_eq!(boxes(&state).1, "12", "text typed into it");
+        state
+            .type_key("Backspace", false, false, false, false)
+            .expect("Backspace");
+        assert_eq!(boxes(&state).1, "12", "emptied again");
+        state.dispatch_chrome("home.grow-font").expect("grow");
+        assert_eq!(boxes(&state).1, "14");
     }
 
     #[test]

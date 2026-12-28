@@ -20,6 +20,7 @@ const STYLE = `
 .xg-af-act{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;padding:6px 12px;cursor:pointer;color:inherit}
 .xg-af-act:hover:not(:disabled){background:var(--nx-bg-subtle,#f3f2f1)}
 .xg-af-act:focus-visible,.xg-af-btn:focus-visible,.xg-af-menu select:focus-visible,.xg-af-menu input:focus-visible{outline:2px solid var(--nx-accent,#107c41);outline-offset:-2px}
+.xg-af-menu input[type=checkbox]:focus-visible{outline-offset:1px}
 .xg-af-act:disabled{opacity:.55;cursor:default}
 .xg-af-act svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .xg-af-act svg .a{stroke:var(--nx-accent,#107c41)}

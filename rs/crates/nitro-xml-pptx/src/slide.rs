@@ -5,12 +5,13 @@
 // src/core/pptx/core/utils/vml-ole-preview.ts; changes in PROVENANCE.md.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use nitro_xml_opc::drawingml::{
     emu_to_pixels, hex_to_rgb_channels, parse_drawing_color_in, parse_drawing_fill,
     parse_drawing_geometry, parse_drawing_line, parse_transform, resolve_drawing_color,
-    theme_color_slot_for, DrawingColor, DrawingColorTheme, DrawingFill, DrawingLine, ThemeColorMap,
-    ThemeFormatScheme, EMU_PER_PIXEL,
+    theme_color_slot_for, CustomGeometry, DrawingColor, DrawingColorTheme, DrawingFill,
+    DrawingLine, ThemeColorMap, ThemeFormatScheme, EMU_PER_PIXEL,
 };
 use nitro_xml_opc::xml::{ns, Element, Node};
 use serde::Serialize;
@@ -331,15 +332,9 @@ pub struct DumpElement {
     /// `p:contentPart/@r:id` → InkML part (resolved in presentation load).
     #[serde(skip)]
     pub content_part_ink_rel_id: Option<String>,
-    /// SVG `d` attribute for custom geometry (paint only): path-space coords, unscaled.
+    /// The shape's own drawing (`a:custGeom`), a freeform or an edited preset (paint only).
     #[serde(skip)]
-    pub path_data: Option<String>,
-    /// Width of custom path in path-space coordinates (paint only).
-    #[serde(skip)]
-    pub path_width: Option<f64>,
-    /// Height of custom path in path-space coordinates (paint only).
-    #[serde(skip)]
-    pub path_height: Option<f64>,
+    pub custom_geometry: Option<Arc<CustomGeometry>>,
     /// `a:blipFill/@rotWithShape`: None=unset/default true, Some(false) when=0, Some(true) when=1 (paint only).
     #[serde(skip)]
     pub fill_image_rot_with_shape: Option<bool>,
@@ -673,7 +668,7 @@ fn parse_sp_tree_child<'a>(
                 }
             }
             let sp_pr = child_local(node, "spPr", ns::P);
-            let image_fill = sp_pr.is_some_and(|sp| child_local(sp, "blipFill", ns::A).is_some());
+            let image_fill = is_bare_picture_fill(node, sp_pr);
             if image_fill {
                 parse_shape_with_image_fill(
                     node,
@@ -1084,6 +1079,7 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
         extras,
     )?;
     el.shape_adjustments = shape_adjustments;
+    el.custom_geometry = custom_geometry(effective_sp_pr.as_ref());
     el.sp_effects = crate::edit::shapes::EffectsSnap::of_shape(shape, sp_pr);
     el.equation = tx_body.and_then(crate::inline_equation::sole_equation);
     if let Some(tx) = tx_body {
@@ -1145,48 +1141,6 @@ fn layout_custom_prompt(ctx: &ParseCtx, info: &PlaceholderInfo) -> Option<String
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Convert a DrawingPathCommand to SVG `d` format components (unscaled, path-space coords).
-fn drawing_path_command_to_svg(
-    cmd: &nitro_xml_opc::drawingml::DrawingPathCommand,
-) -> Option<String> {
-    use nitro_xml_opc::drawingml::DrawingPathCommand as DPC;
-    match cmd {
-        DPC::M { x, y } => Some(format!("M {} {}", *x as i64, *y as i64)),
-        DPC::L { x, y } => Some(format!("L {} {}", *x as i64, *y as i64)),
-        DPC::C {
-            x1,
-            y1,
-            x2,
-            y2,
-            x,
-            y,
-        } => Some(format!(
-            "C {} {} {} {} {} {}",
-            *x1 as i64, *y1 as i64, *x2 as i64, *y2 as i64, *x as i64, *y as i64
-        )),
-        DPC::Q { x1, y1, x, y } => Some(format!(
-            "Q {} {} {} {}",
-            *x1 as i64, *y1 as i64, *x as i64, *y as i64
-        )),
-        DPC::A { .. } => None,
-        DPC::Z => Some("Z".to_string()),
-    }
-}
-
-/// Serialize first DrawingPath to SVG `d` attribute (unscaled, path-space coords).
-fn drawing_path_to_svg_d(path: &nitro_xml_opc::drawingml::DrawingPath) -> Option<String> {
-    let mut parts = Vec::new();
-    for cmd in &path.commands {
-        let s = drawing_path_command_to_svg(cmd)?;
-        parts.push(s);
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
-}
-
 /// Parse `a:blipFill/@rotWithShape` (upstream `PptxShapeStyleExtractor`).
 /// Returns `None` if unset (schema default true), `Some(false)` for `0`/`false`,
 /// `Some(true)` for `1`/`true`.
@@ -1198,6 +1152,13 @@ fn parse_blip_fill_rot_with_shape(blip_fill: Option<&Element>) -> Option<bool> {
         "0" | "false" => Some(false),
         _ => None,
     }
+}
+
+/// A shape filled with a picture and holding no text is painted as a picture; with text it stays a shape, whose text the
+/// picture painter would leave out.
+fn is_bare_picture_fill(shape: &Element, sp_pr: Option<&Element>) -> bool {
+    sp_pr.is_some_and(|sp| child_local(sp, "blipFill", ns::A).is_some())
+        && !body_has_text(child_local(shape, "txBody", ns::P))
 }
 
 fn parse_shape_with_image_fill(
@@ -1258,24 +1219,7 @@ fn parse_shape_with_image_fill(
     let (shape_type, shape_adjustments) = preset_geometry(effective_sp_pr.as_ref());
     let c_nv_pr = child_path(shape, &[("nvSpPr", ns::P), ("cNvPr", ns::P)]);
 
-    // Parse custom geometry and rotWithShape for image fills
-    let geom = parse_drawing_geometry(effective_sp_pr.as_ref());
-    let path_data = geom
-        .paths
-        .as_ref()
-        .and_then(|paths| paths.first())
-        .and_then(drawing_path_to_svg_d);
-    let path_width = geom
-        .paths
-        .as_ref()
-        .and_then(|paths| paths.first())
-        .and_then(|p| p.width);
-    let path_height = geom
-        .paths
-        .as_ref()
-        .and_then(|paths| paths.first())
-        .and_then(|p| p.height);
-
+    let custom_geometry = custom_geometry(effective_sp_pr.as_ref());
     let blip_fill = effective_sp_pr
         .as_ref()
         .and_then(|sp| child_local(sp, "blipFill", ns::A));
@@ -1309,15 +1253,13 @@ fn parse_shape_with_image_fill(
                 .and_then(blip_embed_id)
                 .or_else(|| sp_pr.and_then(blip_embed_id)),
             fill_mode: Some("image".into()),
-            path_data,
-            path_width,
-            path_height,
             fill_image_rot_with_shape,
             ..PaintExtras::default()
         },
     )
     .map(|el| DumpElement {
         shape_adjustments,
+        custom_geometry,
         ..el
     })
 }
@@ -2022,8 +1964,7 @@ fn parse_group(
             ),
             "sp" => {
                 let sp_pr = child_local(node, "spPr", ns::P);
-                let image_fill =
-                    sp_pr.is_some_and(|sp| child_local(sp, "blipFill", ns::A).is_some());
+                let image_fill = is_bare_picture_fill(node, sp_pr);
                 if image_fill {
                     parse_shape_with_image_fill(
                         node,
@@ -2263,9 +2204,7 @@ fn build_dump(
         scene_3d_camera_rot_z: extras.scene_3d_camera_rot_z,
         ink_data: extras.ink_data,
         content_part_ink_rel_id: extras.content_part_ink_rel_id,
-        path_data: extras.path_data,
-        path_width: extras.path_width,
-        path_height: extras.path_height,
+        custom_geometry: None,
         fill_image_rot_with_shape: extras.fill_image_rot_with_shape,
         empty_placeholder: false,
         custom_prompt: None,
@@ -2338,6 +2277,14 @@ fn preset_geometry(sp_pr: Option<&Element>) -> (String, Option<ShapeAdjustments>
         .adjustments
         .map(|a| a.into_iter().map(|(k, v)| (k, v as f64)).collect());
     (geom.geometry, adjustments)
+}
+
+/// The drawing of a freeform (`a:custGeom`), read for the size `a:xfrm` gives it.
+fn custom_geometry(sp_pr: Option<&Element>) -> Option<Arc<CustomGeometry>> {
+    let sp_pr = sp_pr?;
+    let ext = child_local(sp_pr, "xfrm", ns::A).and_then(|x| child_local(x, "ext", ns::A));
+    let side = |name: &str| parse_emu_attr(ext.and_then(|e| attr(e, name))) as f64;
+    CustomGeometry::read(sp_pr, side("cx"), side("cy")).map(Arc::new)
 }
 
 fn emu_to_px_rounded(emu: i64) -> f64 {
@@ -2643,9 +2590,6 @@ struct PaintExtras {
     scene_3d_camera_rot_z: Option<i32>,
     ink_data: Option<crate::ink::InkData>,
     content_part_ink_rel_id: Option<String>,
-    path_data: Option<String>,
-    path_width: Option<f64>,
-    path_height: Option<f64>,
     fill_image_rot_with_shape: Option<bool>,
 }
 
@@ -2941,6 +2885,7 @@ fn shape_paint_extras(
             extras.fill_gradient = linear_gradient_css(fill, theme);
         }
         Some(DrawingFill::Picture { rel_id, .. }) => {
+            extras.fill_mode = Some("image".to_owned());
             extras.image_rel_id = rel_id;
         }
         Some(_) | None => {}
@@ -5276,12 +5221,14 @@ mod tests {
             parse_shape_with_image_fill(&doc.root, "pic1".into(), &ctx(&colors), false).unwrap();
         assert_eq!(el.type_, "picture");
         assert!(el.flip_vertical);
+        let geometry = el
+            .custom_geometry
+            .as_ref()
+            .expect("the shape's own drawing");
         assert_eq!(
-            el.path_data.as_deref(),
-            Some("M 100 0 L 300 0 L 400 200 L 0 200 Z")
+            geometry.evaluate(280.0, 140.0).svg_path,
+            "M 70 0 L 210 0 L 280 140 L 0 140 Z"
         );
-        assert_eq!(el.path_width, Some(400.0));
-        assert_eq!(el.path_height, Some(200.0));
         assert_eq!(el.fill_image_rot_with_shape, Some(false));
         assert_eq!(el.fill_mode.as_deref(), Some("image"));
     }

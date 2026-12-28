@@ -32,6 +32,17 @@ pub const OFFICE_SHAPE_FILL: &str = "scheme:accent1";
 pub const DEFAULT_LINE_COLOR: &str = "#2F528F";
 pub const DEFAULT_LINE_WIDTH_PX: f64 = 12_700.0 / EMU_PER_PIXEL as f64;
 
+/// Presets that are lines, though a fill would show: PowerPoint inserts them with an outline and no fill.
+pub const OUTLINE_PRESETS: [&str; 7] = [
+    "arc",
+    "bracketPair",
+    "bracePair",
+    "leftBracket",
+    "rightBracket",
+    "leftBrace",
+    "rightBrace",
+];
+
 /// `a:prstGeom/@prst` values `addShape` (Insert > Shape) accepts. Anything else is rejected.
 pub const INSERTABLE_SHAPE_PRESETS: [&str; 17] = [
     "rect",

@@ -3,11 +3,15 @@
 // src/core/pptx/core/geometry/shape-geometry.ts, src/core/geometry/preset-clip-paths-core.ts;
 // changes listed in PROVENANCE.md.
 
-use nitro_xml_opc::drawingml::{canonical_preset_name, evaluate_preset_shape};
+use std::sync::Arc;
+
+use nitro_xml_opc::drawingml::{
+    canonical_preset_name, evaluate_preset_shape, PresetShapeEvaluationResult,
+};
 
 use super::context::{PaintContext, StringIntern};
 use super::dom::set_style;
-use crate::slide::ShapeAdjustments;
+use crate::slide::DumpElement;
 
 /// OOXML default `roundRect` adjustment (16667 / 50000).
 const ROUND_RECT_DEFAULT_ADJ: f64 = 16667.0 / 50000.0;
@@ -20,81 +24,87 @@ pub fn canonical_preset(name: &str) -> Option<&'static str> {
 
 const MIN_ROUND_RECT_RADIUS_PX: f64 = 0.01;
 
-/// Apply CSS geometry for `a:prstGeom` (border-radius or clip-path), matching upstream cascade order.
-pub fn apply_preset_geometry<I: StringIntern>(
+/// The paths a shape is drawn with: its preset's, or its own (`a:custGeom`). `None` for what CSS draws as a box: a
+/// rectangle, a rounded rectangle, an oval, and a preset nobody knows.
+pub fn shape_geometry(el: &DumpElement) -> Option<Arc<PresetShapeEvaluationResult>> {
+    let name = el.shape_type.as_deref()?;
+    if !el.width.is_finite() || !el.height.is_finite() || el.width.max(el.height) <= 0.0 {
+        return None;
+    }
+    let geometry = match name.to_ascii_lowercase().as_str() {
+        "custom" => el.custom_geometry.as_ref()?.evaluate(el.width, el.height),
+        "rect" | "roundrect" | "ellipse" | "oval" | "line" => return None,
+        _ => Arc::new(evaluate_preset_shape(
+            name,
+            el.width,
+            el.height,
+            el.shape_adjustments.as_ref(),
+        )?),
+    };
+    (!geometry.svg_path.is_empty()).then_some(geometry)
+}
+
+/// Round the corners of node `id` as a rounded rectangle or an oval does. Nothing for any other shape.
+pub fn apply_corner_radius<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     id: u32,
-    shape_type: &str,
-    width: f64,
-    height: f64,
-    adjustments: Option<&ShapeAdjustments>,
+    el: &DumpElement,
 ) {
-    let normalized = shape_type.to_ascii_lowercase();
-    if normalized == "rect" {
-        return;
-    }
-
-    if is_round_rect_family(&normalized) {
-        let radius = round_rect_radius_px(
-            width,
-            height,
-            adjustments.and_then(|a| a.get("adj").copied()),
-        );
-        if radius > MIN_ROUND_RECT_RADIUS_PX {
-            set_style(ctx, id, "border-radius", &format_radius_px(radius));
+    match el
+        .shape_type
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("roundrect") => {
+            let radius = round_rect_radius_px(
+                el.width,
+                el.height,
+                el.shape_adjustments
+                    .as_ref()
+                    .and_then(|a| a.get("adj").copied()),
+            );
+            if radius > MIN_ROUND_RECT_RADIUS_PX {
+                set_style(ctx, id, "border-radius", &format_radius_px(radius));
+            }
         }
-        return;
-    }
-
-    if normalized == "ellipse" || normalized == "oval" {
-        set_style(ctx, id, "border-radius", "50%");
-        return;
-    }
-
-    if normalized == "cylinder" || normalized == "can" {
-        set_style(ctx, id, "border-radius", "48% / 12%");
-        return;
-    }
-
-    // Upstream `getShapeClipPathFromPreset`: evaluator SVG path → `path('…')`
-    // (stripedRightArrow needs multi-subpath; static % polygons fill solid).
-    if let Some(clip) = evaluator_path_clip(shape_type, width, height, adjustments) {
-        set_style(ctx, id, "clip-path", &clip);
-        set_style(ctx, id, "overflow", "hidden");
-        return;
-    }
-
-    if let Some(clip) = preset_clip_path(&normalized) {
-        set_style(ctx, id, "clip-path", clip);
-        set_style(ctx, id, "overflow", "hidden");
+        Some("ellipse" | "oval") => set_style(ctx, id, "border-radius", "50%"),
+        _ => {}
     }
 }
 
-/// CSS `clip-path: path('…')` from the ECMA preset evaluator (upstream
-/// `getShapeClipPathFromPreset`).
-fn evaluator_path_clip(
-    shape_type: &str,
-    width: f64,
-    height: f64,
-    adjustments: Option<&ShapeAdjustments>,
-) -> Option<String> {
-    let d = preset_stroke_outline_path(shape_type, width, height, adjustments)?;
-    // Escape like upstream: backslashes first, then single quotes.
-    let escaped = d.replace('\\', "\\\\").replace('\'', "\\'");
-    Some(format!("path('{escaped}')"))
+/// CSS `clip-path` that keeps what the shape's fill covers; `None` when nothing of the shape is filled (an open line).
+/// One path is filled as Office fills it, a hole wherever it crosses itself; several are laid over each other.
+pub fn fill_clip(geometry: &PresetShapeEvaluationResult) -> Option<String> {
+    let mut filled = geometry
+        .paths
+        .iter()
+        .filter(|p| p.is_filled() && !p.d.is_empty());
+    let first = filled.next()?;
+    Some(match filled.next() {
+        None => format!("path(evenodd, '{}')", first.d),
+        Some(_) => format!("path('{}')", geometry.fill_path()),
+    })
 }
 
-fn is_round_rect_family(normalized: &str) -> bool {
-    matches!(
-        normalized,
-        "roundrect"
-            | "round1rect"
-            | "round2samerect"
-            | "round2diagrect"
-            | "sniproundrect"
-            | "snip1rect"
-            | "snip2diagrect"
-    )
+/// SVG paths over the fill for the faces a preset draws lighter or darker (the side of a cube, the folds of a ribbon, the
+/// picture on an action button); empty when it has none.
+pub fn shading_markup(geometry: &PresetShapeEvaluationResult) -> String {
+    let mut out = String::new();
+    for path in geometry.paths.iter().filter(|p| !p.d.is_empty()) {
+        let (color, opacity) = match path.fill.as_deref() {
+            Some("darken") => ("#000", "0.4"),
+            Some("darkenLess") => ("#000", "0.2"),
+            Some("lighten") => ("#fff", "0.4"),
+            Some("lightenLess") => ("#fff", "0.2"),
+            _ => continue,
+        };
+        out.push_str(&format!(
+            "<path d=\"{}\" fill=\"{color}\" fill-opacity=\"{opacity}\" fill-rule=\"evenodd\"/>",
+            path.d
+        ));
+    }
+    out
 }
 
 fn round_rect_radius_px(width: f64, height: f64, adj: Option<f64>) -> f64 {
@@ -114,74 +124,9 @@ fn format_radius_px(v: f64) -> String {
     }
 }
 
-/// Centred stroke overlay path from the OOXML preset evaluator (upstream `outlinePathData`).
-pub fn preset_stroke_outline_path(
-    shape_type: &str,
-    width: f64,
-    height: f64,
-    adjustments: Option<&ShapeAdjustments>,
-) -> Option<String> {
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return None;
-    }
-    let normalized = shape_type.to_ascii_lowercase();
-    if normalized == "rect" || normalized == "line" {
-        return None;
-    }
-    evaluate_preset_shape(shape_type, width, height, adjustments)
-        .map(|eval| eval.svg_path)
-        .filter(|path| !path.is_empty())
-}
-
-/// Static percentage polygons from upstream `preset-clip-paths-core.ts` (fallback
-/// when the evaluator has no path — e.g. actionButtonHome inset).
-fn preset_clip_path(normalized: &str) -> Option<&'static str> {
-    match normalized {
-        "rightarrow" | "rtarrow" => {
-            Some("polygon(0% 20%, 60% 20%, 60% 0%, 100% 50%, 60% 100%, 60% 80%, 0% 80%)")
-        }
-        "stripedrightarrow" => Some(
-            "polygon(0% 25%, 8% 25%, 12% 25%, 12% 20%, 60% 20%, 60% 0%, 100% 50%, 60% 100%, 60% 80%, 12% 80%, 12% 75%, 8% 75%, 0% 75%)",
-        ),
-        "leftarrow" => {
-            Some("polygon(40% 0%, 40% 20%, 100% 20%, 100% 80%, 40% 80%, 40% 100%, 0% 50%)")
-        }
-        "uparrow" => {
-            Some("polygon(50% 0%, 100% 40%, 80% 40%, 80% 100%, 20% 100%, 20% 40%, 0% 40%)")
-        }
-        "downarrow" => {
-            Some("polygon(20% 0%, 80% 0%, 80% 60%, 100% 60%, 50% 100%, 0% 60%, 20% 60%)")
-        }
-        "notchedrightarrow" => Some(
-            "polygon(0% 20%, 60% 20%, 60% 0%, 100% 50%, 60% 100%, 60% 80%, 0% 80%, 15% 50%)",
-        ),
-        "chevron" => Some("polygon(0% 0%, 75% 0%, 100% 50%, 75% 100%, 0% 100%, 25% 50%)"),
-        "homeplate" => Some("polygon(0% 0%, 80% 0%, 100% 50%, 80% 100%, 0% 100%)"),
-        "triangle" => Some("polygon(50% 0%, 100% 100%, 0% 100%)"),
-        "diamond" => Some("polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)"),
-        "pentagon" => Some("polygon(50% 0%, 100% 38%, 82% 100%, 18% 100%, 0% 38%)"),
-        "hexagon" => Some("polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)"),
-        "octagon" => Some(
-            "polygon(30% 0%, 70% 0%, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0% 70%, 0% 30%)",
-        ),
-        "parallelogram" => Some("polygon(20% 0%, 100% 0%, 80% 100%, 0% 100%)"),
-        "trapezoid" => Some("polygon(20% 0%, 80% 0%, 100% 100%, 0% 100%)"),
-        "pie" => Some("polygon(50% 50%, 50% 0%, 100% 0%, 100% 100%, 50% 100%)"),
-        "piewedge" => Some("polygon(100% 0%, 100% 100%, 0% 100%, 0% 55%, 55% 0%)"),
-        "star5" => Some(
-            "polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%)",
-        ),
-        "flowchartdecision" => Some("polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)"),
-        "actionbuttonhome" => Some("inset(0 round 6px)"),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        evaluator_path_clip, preset_clip_path, preset_stroke_outline_path, round_rect_radius_px,
-    };
+    use super::*;
 
     // Catches: roundRect menu buttons painted square when default OOXML adj radius is skipped.
     #[test]
@@ -190,24 +135,15 @@ mod tests {
         assert!(r > 8.0 && r < 12.0);
     }
 
-    // Catches: stripedRightArrow nav control clipped to a filled axis-aligned rectangle.
+    // Catches: a striped arrow filled as one solid polygon, its stripes gone.
     #[test]
-    fn striped_right_arrow_has_clip_polygon() {
-        assert!(preset_clip_path("stripedrightarrow").is_some());
-    }
-
-    // Catches: stripedRightArrow fill as solid polygon instead of evaluator multi-subpath path() clip.
-    #[test]
-    fn striped_arrow_evaluator_path_clip_has_multiple_subpaths() {
-        let d = preset_stroke_outline_path("stripedRightArrow", 330.0, 88.0, None).expect("path");
+    fn striped_arrow_clip_keeps_its_stripes() {
+        let geometry =
+            evaluate_preset_shape("stripedRightArrow", 330.0, 88.0, None).expect("arrow");
+        let clip = fill_clip(&geometry).expect("clip");
         assert!(
-            d.matches('M').count() >= 3,
-            "expected stripe subpaths, got {d}"
-        );
-        let clip = evaluator_path_clip("stripedRightArrow", 330.0, 88.0, None).expect("clip");
-        assert!(
-            clip.starts_with("path('") && clip.ends_with("')"),
-            "got {clip}"
+            clip.matches('M').count() >= 3,
+            "expected stripes, got {clip}"
         );
     }
 
@@ -215,7 +151,6 @@ mod tests {
     #[test]
     fn every_insertable_preset_has_a_non_empty_path() {
         use crate::edit::shapes::INSERTABLE_SHAPE_PRESETS;
-        use nitro_xml_opc::drawingml::evaluate_preset_shape;
         for name in INSERTABLE_SHAPE_PRESETS {
             let eval = evaluate_preset_shape(name, 200.0, 120.0, None)
                 .unwrap_or_else(|| panic!("no preset geometry for {name}"));
@@ -223,15 +158,16 @@ mod tests {
         }
     }
 
-    // Catches: be4aaa pie/star5/decision/actionHome fill as axis-aligned rects (no CSS clip).
+    // Catches: a cube drawn as one flat colour.
     #[test]
-    fn be4aaa_presets_have_clip_polygons() {
-        for name in ["pie", "star5", "flowchartdecision", "actionbuttonhome"] {
-            assert!(
-                evaluator_path_clip(name, 260.0, 160.0, None).is_some()
-                    || preset_clip_path(name).is_some(),
-                "missing clip for {name}"
-            );
-        }
+    fn shaded_faces_are_laid_over_the_fill() {
+        let cube = evaluate_preset_shape("cube", 100.0, 100.0, None).expect("cube");
+        let shading = shading_markup(&cube);
+        assert!(
+            shading.contains("#fff") && shading.contains("#000"),
+            "{shading}"
+        );
+        let star = evaluate_preset_shape("star5", 100.0, 100.0, None).expect("star");
+        assert_eq!(shading_markup(&star), "");
     }
 }

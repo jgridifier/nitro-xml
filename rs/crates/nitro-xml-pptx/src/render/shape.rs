@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/dom/elements/text-shape.ts; changes in PROVENANCE.md.
 
+use super::connector_markers::build_marker_def;
 use super::context::{PaintContext, StringIntern};
 use super::dom::{create_child, position_box, set_attr, set_inner_markup_stub, set_style};
 use super::pattern_tile::get_pattern_tile;
-use super::prst_geom::{apply_preset_geometry, preset_stroke_outline_path};
+use super::prst_geom::{apply_corner_radius, fill_clip, shading_markup, shape_geometry};
 use super::shape_autofit_resize::{queue_autofit_scroll_height, queue_text_extent_read};
 use super::stroke_dash::{css_border_compound_style, svg_stroke_dasharray};
 use super::text::{paint_text_body, TextBodyPaint};
 use crate::slide::DumpElement;
+use nitro_xml_opc::drawingml::{evaluate_preset_shape, PresetShapeEvaluationResult};
 
 pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
     let painted_h = el.height;
@@ -20,39 +22,19 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     if let Some(name) = &el.name {
         set_attr(ctx, id, "data-pptx-name", name);
     }
-    if let Some(src) = el.image_src.as_deref() {
-        set_style(ctx, id, "background-image", &format!("url({src})"));
-        set_style(ctx, id, "background-size", "100% 100%");
-        set_style(ctx, id, "background-repeat", "no-repeat");
-    } else {
-        let fill_bg = match el.fill_mode.as_deref() {
-            Some("none") => None,
-            Some("gradient") => el.fill_gradient.clone(),
-            _ => None,
-        };
-        if let Some(bg) =
-            compose_background_image(el.material_overlay.as_deref(), fill_bg.as_deref())
-        {
-            set_style(ctx, id, "background-image", &bg);
-        }
-        if fill_bg.is_none() {
-            if let Some(color) = &el.fill_color {
-                if !matches!(el.fill_mode.as_deref(), Some("none")) {
-                    set_style(ctx, id, "background-color", color);
-                }
-            }
-        }
-    }
+    // Any other shape than a box, a rounded box or an oval is painted in layers: its fill, cut to the shape's outline, then
+    // its line. Cut out itself, the element would lose half of its line, its shadow and the text that runs past it.
+    let geometry = shape_geometry(el);
+    let layers = match &geometry {
+        Some(geometry) => paint_layers(ctx, id, el, geometry),
+        None => Layers { root: id, fill: id },
+    };
+    paint_fill(ctx, layers.fill, el);
     if let Some(st) = &el.shape_type {
         set_attr(ctx, id, "data-shape-type", st);
-        apply_preset_geometry(
-            ctx,
-            id,
-            st,
-            el.width,
-            painted_h,
-            el.shape_adjustments.as_ref(),
-        );
+    }
+    if geometry.is_none() {
+        apply_corner_radius(ctx, id, el);
     }
     // Upstream only paints an outline when `strokeWidth > 0`; an `a:ln` with
     // solidFill but no `@w` must not invent a 1px hairline (be4aaa).
@@ -68,7 +50,10 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         let color = el.stroke_color.as_deref().unwrap_or("#000000");
         // CSS border cannot express pattern/gradient lines — always SVG overlay
         // (matches upstream `stroke-outline.ts`).
-        if !wants_paint_server && stroke_uses_css_border(el.stroke_line_align.as_deref()) {
+        if geometry.is_none()
+            && !wants_paint_server
+            && stroke_uses_css_border(el.stroke_line_align.as_deref())
+        {
             let style = css_border_compound_style(
                 el.stroke_compound_line.as_deref(),
                 el.stroke_dash.as_deref(),
@@ -80,13 +65,20 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
                 &format!("{}px {} {color}", format_px(stroke_width), style),
             );
         } else {
-            paint_centered_stroke_overlay(ctx, id, el, painted_h, color, stroke_width);
+            paint_centered_stroke_overlay(
+                ctx,
+                layers.root,
+                el,
+                geometry.as_deref(),
+                color,
+                stroke_width,
+            );
         }
     }
-    if let Some(shadow) =
-        compose_box_shadow(el.material_box_shadow.as_deref(), el.box_shadow.as_deref())
-    {
-        set_style(ctx, id, "box-shadow", &shadow);
+    // A box casts its shadow itself; `paint_layers` gives any other shape one of its own outline.
+    let cast = el.box_shadow.as_deref().filter(|_| geometry.is_none());
+    if let Some(shadow) = compose_box_shadow(el.material_box_shadow.as_deref(), cast) {
+        set_style(ctx, layers.fill, "box-shadow", &shadow);
     }
     if let Some(filter) = el.effect_filter.as_deref() {
         set_style(ctx, id, "filter", filter);
@@ -117,12 +109,103 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         if let Some(paragraphs) = editing.as_deref() {
             body_paint.paragraphs = Some(paragraphs);
         }
+        // The text rectangle turns with the drawing; the text stays readable, but a shape flipped top to bottom has it
+        // upside down, as in PowerPoint.
+        if el.flip_horizontal != el.flip_vertical {
+            let pad = &mut body_paint.geom_rect_padding;
+            std::mem::swap(&mut pad.left, &mut pad.right);
+        }
+        ctx.text_takes_clicks = geometry.is_some();
         let block = paint_text_body(ctx, id, text, body_paint);
+        ctx.text_takes_clicks = false;
+        if geometry.is_some() {
+            // The layers are positioned, which would lay them over text that is not.
+            set_style(ctx, block, "position", "relative");
+        }
+        if el.flip_vertical {
+            set_style(ctx, block, "transform", "rotate(180deg)");
+        }
         queue_autofit_scroll_height(ctx, el, block, painted_h);
         queue_text_extent_read(ctx, el, id);
     }
     ctx.view_ir
         .push_painted(if el.type_ == "text" { "text" } else { "shape" }, el, None);
+}
+
+/// Where the parts of a shape go: `root` holds its line, `fill` is what its fill colours.
+struct Layers {
+    root: u32,
+    fill: u32,
+}
+
+fn full_size_child<I: StringIntern>(ctx: &mut PaintContext<'_, I>, parent: u32) -> u32 {
+    let id = create_child(ctx, parent, "div");
+    set_style(ctx, id, "position", "absolute");
+    set_style(ctx, id, "inset", "0");
+    id
+}
+
+fn paint_layers<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    id: u32,
+    el: &DumpElement,
+    geometry: &PresetShapeEvaluationResult,
+) -> Layers {
+    // Clicks land on what is painted, not on the empty corners of the frame.
+    set_style(ctx, id, "pointer-events", "none");
+    let root = if el.box_shadow.is_some() || el.flip_horizontal || el.flip_vertical {
+        let root = full_size_child(ctx, id);
+        if let Some(shadow) = el.box_shadow.as_deref() {
+            set_style(ctx, root, "filter", &format!("drop-shadow({shadow})"));
+        }
+        let scale = |flip: bool| if flip { "-1" } else { "1" };
+        if el.flip_horizontal || el.flip_vertical {
+            let (x, y) = (scale(el.flip_horizontal), scale(el.flip_vertical));
+            set_style(ctx, root, "transform", &format!("scale({x},{y})"));
+        }
+        root
+    } else {
+        id
+    };
+    let fill = full_size_child(ctx, root);
+    if let Some(clip) = fill_clip(geometry) {
+        set_style(ctx, fill, "pointer-events", "auto");
+        set_style(ctx, fill, "clip-path", &clip);
+        let shading = shading_markup(geometry);
+        if !shading.is_empty() && el.fill_mode.as_deref() != Some("none") {
+            let markup = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" aria-hidden=\"true\" style=\"{STROKE_OUTLINE_SVG_STYLE}\">{shading}</svg>"
+            );
+            set_inner_markup_stub(ctx, fill, &markup);
+        }
+    }
+    Layers { root, fill }
+}
+
+fn paint_fill<I: StringIntern>(ctx: &mut PaintContext<'_, I>, id: u32, el: &DumpElement) {
+    if let Some(src) = el.image_src.as_deref() {
+        set_style(ctx, id, "background-image", &format!("url({src})"));
+        set_style(ctx, id, "background-size", "100% 100%");
+        set_style(ctx, id, "background-repeat", "no-repeat");
+    } else {
+        let fill_bg = match el.fill_mode.as_deref() {
+            Some("none") => None,
+            Some("gradient") => el.fill_gradient.clone(),
+            _ => None,
+        };
+        if let Some(bg) =
+            compose_background_image(el.material_overlay.as_deref(), fill_bg.as_deref())
+        {
+            set_style(ctx, id, "background-image", &bg);
+        }
+        if fill_bg.is_none() {
+            if let Some(color) = &el.fill_color {
+                if !matches!(el.fill_mode.as_deref(), Some("none")) {
+                    set_style(ctx, id, "background-color", color);
+                }
+            }
+        }
+    }
 }
 
 /// Material inset shadows first, then outer/drop shadows (matches upstream layering).
@@ -170,21 +253,37 @@ pub(super) fn paint_centered_stroke_overlay<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
     parent: u32,
     el: &DumpElement,
-    height: f64,
+    geometry: Option<&PresetShapeEvaluationResult>,
     color: &str,
     stroke_width: f64,
 ) {
-    let width = el.width;
+    let (width, height) = match geometry {
+        // A freeform can be a flat line: the viewBox needs both sides all the same.
+        Some(_) => (el.width.max(1.0), el.height.max(1.0)),
+        None => (el.width, el.height),
+    };
     if width < 1.0 || height < 1.0 {
         return;
     }
     let w = format_px(width);
     let h = format_px(height);
-    let d = el
-        .shape_type
-        .as_deref()
-        .and_then(|st| preset_stroke_outline_path(st, width, height, el.shape_adjustments.as_ref()))
-        .unwrap_or_else(|| format!("M 0 0 L {w} 0 L {w} {h} L 0 {h} Z"));
+    let d = match geometry {
+        Some(geometry) => geometry.stroke_path(),
+        // A rounded rectangle or an oval follows its preset's outline too.
+        None => el
+            .shape_type
+            .as_deref()
+            .filter(|name| !name.eq_ignore_ascii_case("rect"))
+            .and_then(|name| {
+                evaluate_preset_shape(name, width, height, el.shape_adjustments.as_ref())
+            })
+            .map(|outline| outline.svg_path)
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| format!("M 0 0 L {w} 0 L {w} {h} L 0 {h} Z")),
+    };
+    if d.is_empty() {
+        return;
+    }
 
     // Compound line support: get offsets and widths for each strand
     let offsets = super::compound_line::get_compound_line_offsets(
@@ -200,7 +299,24 @@ pub(super) fn paint_centered_stroke_overlay<I: StringIntern>(
         .map(|da| format!(" stroke-dasharray=\"{da}\""))
         .unwrap_or_default();
     let paint_id = svg_paint_id(&el.id);
-    let (defs, stroke_attr) = stroke_paint_server(el, color, &paint_id);
+    let (mut defs, stroke_attr) = stroke_paint_server(el, color, &paint_id);
+    // Arrowheads go on the ends of an open line, such as an arc or a drawn curve.
+    let mut line_attrs = String::new();
+    if geometry.is_some() {
+        line_attrs.push_str(" pointer-events=\"stroke\"");
+        if d.matches('M').count() == 1 && !d.contains('Z') {
+            for (end, arrow) in [
+                ("start", &el.connector_start_arrow),
+                ("end", &el.connector_end_arrow),
+            ] {
+                if let Some(kind) = arrow {
+                    let marker = format!("{paint_id}-{end}");
+                    defs.push_str(&build_marker_def(&marker, kind, color));
+                    line_attrs.push_str(&format!(" marker-{end}=\"url(#{marker})\""));
+                }
+            }
+        }
+    }
     let defs_block = if defs.is_empty() {
         String::new()
     } else {
@@ -223,7 +339,7 @@ pub(super) fn paint_centered_stroke_overlay<I: StringIntern>(
             dash_attr.clone()
         };
         paths.push_str(&format!(
-            "<path d=\"{d}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\"{dash}{transform}/>",
+            "<path d=\"{d}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{sw}\"{dash}{line_attrs}{transform}/>",
             d = d,
             stroke = stroke_attr,
             sw = sw,
@@ -505,9 +621,7 @@ pub(crate) mod tests {
             scene_3d_camera_rot_z: None,
             ink_data: None,
             content_part_ink_rel_id: None,
-            path_data: None,
-            path_width: None,
-            path_height: None,
+            custom_geometry: None,
             fill_image_rot_with_shape: None,
             empty_placeholder: false,
             custom_prompt: None,

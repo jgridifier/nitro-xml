@@ -10,7 +10,6 @@
 //! approach). Textless path/connector shapes are kept; empty noFill placeholder
 //! frames are still dropped. Used by pptx; xlsx/docx can call the same entry.
 
-mod circular_arrow;
 mod effect_intensity;
 mod pres_point_styles;
 mod style_helpers;
@@ -30,9 +29,8 @@ use text_wrap_estimate::{drawing_text_base_line_height_ratio, wrap_text_by_estim
 use std::collections::BTreeMap;
 
 use nitro_xml_opc::drawingml::{
-    emu_to_pixels, evaluate_preset_shape, ooxml_arc_to_svg, parse_drawing_color_in,
-    parse_drawing_geometry, resolve_drawing_color, DrawingColorTheme, DrawingPath,
-    DrawingPathCommand, EMU_PER_PIXEL,
+    emu_to_pixels, evaluate_preset_shape, parse_drawing_color_in, parse_drawing_geometry,
+    resolve_drawing_color, CustomGeometry, DrawingColorTheme, EMU_PER_PIXEL,
 };
 use nitro_xml_opc::xml::{parse_xml_str, Element, Node};
 
@@ -839,16 +837,18 @@ fn sp_box(
         attr_str(xfrm, "flipV").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
     let parsed = parse_drawing_geometry(Some(sp_pr));
-    let geom_name = parsed.geometry.clone();
-    let kind = resolve_kind(
-        &parsed.geometry,
-        w,
-        h,
-        parsed.adjustments.as_ref(),
-        parsed.paths.as_deref(),
+    let freeform = CustomGeometry::read(
+        sp_pr,
+        attr_f64(ext, "cx").unwrap_or(0.0),
+        attr_f64(ext, "cy").unwrap_or(0.0),
     );
-    let kind =
-        smartart_custgeom_paint_kind(&geom_name, &paragraphs, no_fill, stroke_width, w, h, kind);
+    let kind = match freeform {
+        Some(freeform) => ShapeKind::Path {
+            d: freeform.evaluate(w, h).svg_path.clone(),
+        },
+        None => resolve_kind(&parsed.geometry, w, h, parsed.adjustments.as_ref()),
+    };
+    let geom_name = parsed.geometry;
 
     let model_id = attr_str(sp, "modelId").map(str::to_owned);
     Some(SpBox {
@@ -1053,58 +1053,14 @@ fn relative_luminance(hex: &str) -> f64 {
     (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
 }
 
-/// Match TS `projectDrawingShapes` + `getPresetShapeVectorGeometry` for cached
-/// `shapeType: "custom"`: preset clip-path resolution fails, so `outlinePathData`
-/// strokes the shape box as a closed rectangle instead of the authored polyline.
-fn smartart_custgeom_paint_kind(
-    geom_name: &str,
-    paragraphs: &[TextParagraph],
-    no_fill: bool,
-    stroke_width: f64,
-    w: f64,
-    h: f64,
-    kind: ShapeKind,
-) -> ShapeKind {
-    if geom_name != "custom" || !no_fill || stroke_width <= 0.0 {
-        return kind;
-    }
-    let has_text = paragraphs
-        .iter()
-        .any(|p| p.runs.iter().any(|r| !r.text.trim().is_empty()));
-    if has_text {
-        return kind;
-    }
-    ShapeKind::Path {
-        d: outline_rect_path_data(w, h),
-    }
-}
-
-fn outline_rect_path_data(width: f64, height: f64) -> String {
-    let w = width.max(1.0);
-    let h = height.max(1.0);
-    format!(
-        "M 0 0 L {} 0 L {} {} L 0 {} Z",
-        svg_user_coord(w),
-        svg_user_coord(w),
-        svg_user_coord(h),
-        svg_user_coord(h)
-    )
-}
-
 fn resolve_kind(
     geometry: &str,
     w: f64,
     h: f64,
     adjustments: Option<&std::collections::HashMap<String, i64>>,
-    custom_paths: Option<&[DrawingPath]>,
 ) -> ShapeKind {
     let normalized = geometry.trim().to_ascii_lowercase();
     if normalized == "custom" {
-        if let Some(paths) = custom_paths {
-            if let Some(d) = custom_paths_to_svg(paths, w, h) {
-                return ShapeKind::Path { d };
-            }
-        }
         return ShapeKind::Rect { rx: 0.0 };
     }
     if normalized == "ellipse" || normalized == "oval" {
@@ -1116,7 +1072,11 @@ fn resolve_kind(
     );
     if identity {
         let rx = if normalized == "roundrect" {
-            w.min(h) * 0.1
+            let adj = adjustments
+                .and_then(|m| m.get("adj"))
+                .copied()
+                .unwrap_or(16_667);
+            w.min(h) * adj.clamp(0, 50_000) as f64 / 100_000.0
         } else {
             0.0
         };
@@ -1127,122 +1087,12 @@ fn resolve_kind(
             .map(|(k, v)| (k.clone(), *v as f64))
             .collect::<std::collections::HashMap<_, _>>()
     });
-    // Match TS SmartArt paint: adjustment-aware circularArrow polygon before ECMA evaluator.
-    if normalized == "circulararrow" {
-        if let Some(d) = circular_arrow::circular_arrow_path_d(w, h, adj.as_ref()) {
-            return ShapeKind::Path { d };
-        }
-    }
     if let Some(eval) = evaluate_preset_shape(geometry, w, h, adj.as_ref()) {
         if !eval.svg_path.is_empty() {
             return ShapeKind::Path { d: eval.svg_path };
         }
     }
     ShapeKind::Rect { rx: 0.0 }
-}
-
-fn custom_paths_to_svg(paths: &[DrawingPath], shape_w: f64, shape_h: f64) -> Option<String> {
-    let mut parts = Vec::new();
-    for path in paths {
-        let space_w = path.width.filter(|v| *v > 0.0);
-        let space_h = path.height.filter(|v| *v > 0.0);
-        let in_path_space = space_w.is_some() || space_h.is_some();
-        let scale_x = space_w.map(|sw| shape_w / sw).unwrap_or(1.0);
-        let scale_y = space_h.map(|sh| shape_h / sh).unwrap_or(1.0);
-        let sx = |v: f64| {
-            if in_path_space {
-                v * scale_x
-            } else {
-                emu_to_pixels(v as i64)
-            }
-        };
-        let sy = |v: f64| {
-            if in_path_space {
-                v * scale_y
-            } else {
-                emu_to_pixels(v as i64)
-            }
-        };
-        let mut pen_x = 0.0;
-        let mut pen_y = 0.0;
-        for cmd in &path.commands {
-            match cmd {
-                DrawingPathCommand::M { x, y } => {
-                    let x = sx(*x);
-                    let y = sy(*y);
-                    parts.push(format!("M {} {}", num(x), num(y)));
-                    pen_x = x;
-                    pen_y = y;
-                }
-                DrawingPathCommand::L { x, y } => {
-                    let x = sx(*x);
-                    let y = sy(*y);
-                    parts.push(format!("L {} {}", num(x), num(y)));
-                    pen_x = x;
-                    pen_y = y;
-                }
-                DrawingPathCommand::C {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x,
-                    y,
-                } => {
-                    let x1 = sx(*x1);
-                    let y1 = sy(*y1);
-                    let x2 = sx(*x2);
-                    let y2 = sy(*y2);
-                    let x = sx(*x);
-                    let y = sy(*y);
-                    parts.push(format!(
-                        "C {} {} {} {} {} {}",
-                        num(x1),
-                        num(y1),
-                        num(x2),
-                        num(y2),
-                        num(x),
-                        num(y)
-                    ));
-                    pen_x = x;
-                    pen_y = y;
-                }
-                DrawingPathCommand::Q { x1, y1, x, y } => {
-                    let x1 = sx(*x1);
-                    let y1 = sy(*y1);
-                    let x = sx(*x);
-                    let y = sy(*y);
-                    parts.push(format!("Q {} {} {} {}", num(x1), num(y1), num(x), num(y)));
-                    pen_x = x;
-                    pen_y = y;
-                }
-                DrawingPathCommand::A {
-                    w_r,
-                    h_r,
-                    start_angle,
-                    swing_angle,
-                } => {
-                    // geometry_parse stores degrees; ooxml_arc_to_svg expects OOXML angle units
-                    // (degrees * 60000) via guide_eval::angle_to_radians.
-                    let st = *start_angle * 60_000.0;
-                    let sw = *swing_angle * 60_000.0;
-                    if let Some(result) = ooxml_arc_to_svg(sx(*w_r), sy(*h_r), st, sw, pen_x, pen_y)
-                    {
-                        parts.push(result.svg);
-                        pen_x = result.end_x;
-                        pen_y = result.end_y;
-                    }
-                }
-                DrawingPathCommand::Z => parts.push("Z".to_owned()),
-            }
-        }
-    }
-    let d = parts.join(" ");
-    if d.is_empty() {
-        None
-    } else {
-        Some(d)
-    }
 }
 
 fn stroke_of(sp_pr: &Element, scheme: Option<&BTreeMap<String, String>>) -> (String, f64) {
@@ -1663,7 +1513,7 @@ mod tests {
     }
 
     // Catches: SmartArt xfrm extents stay fractional (139910 EMU → 14.69px) so connector
-    // outline rects and node boxes drift from TS Math.round(EMU/9525).
+    // lines and node boxes drift from TS Math.round(EMU/9525).
     #[test]
     fn drawing_shape_extents_round_like_parse_drawing_shape() {
         let xml = r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
@@ -1671,7 +1521,7 @@ mod tests {
             <dsp:sp>
               <dsp:spPr>
                 <a:xfrm><a:off x="6381238" y="669943"/><a:ext cx="139910" cy="612939"/></a:xfrm>
-                <a:custGeom><a:pathLst><a:path><a:moveTo><a:pt x="139910" y="0"/></a:moveTo></a:path></a:pathLst></a:custGeom>
+                <a:custGeom><a:pathLst><a:path><a:moveTo><a:pt x="139910" y="0"/></a:moveTo><a:lnTo><a:pt x="139910" y="612939"/></a:lnTo></a:path></a:pathLst></a:custGeom>
                 <a:noFill/>
                 <a:ln w="19050"><a:solidFill><a:srgbClr val="34599C"/></a:solidFill></a:ln>
               </dsp:spPr>
@@ -1684,8 +1534,8 @@ mod tests {
         assert_eq!(args[0].h, 64.0);
         let svg = smartart_svg(Some(xml), 200.0, 200.0);
         assert!(
-            svg.contains("L 15 0 L 15 64"),
-            "outline rect must use rounded box: {svg}"
+            svg.contains("M 15 0 L 15 64"),
+            "the line must use the rounded box: {svg}"
         );
         assert!(
             !svg.contains("14.69"),
@@ -1733,17 +1583,14 @@ mod tests {
         assert_eq!(args.len(), 1);
         assert_eq!(args[0].kind, "path");
         assert_eq!(args[0].geom, "circularArrow");
-        assert!(args[0].path_len > 200, "{args:?}");
         let svg = smartart_svg(Some(xml), 200.0, 200.0);
         assert!(svg.contains("<path "), "{svg}");
         assert!(!svg.contains("<rect "), "{svg}");
-        assert!(
-            !svg.contains(" A "),
-            "TS paint uses adjustment-aware polygon, not arcTo: {svg}"
-        );
+        // The band's two arcs, as the preset is defined: a polygon has none.
+        assert_eq!(svg.matches(" A ").count(), 2, "{svg}");
     }
 
-    // Catches: orgchart fan connectors (textless custGeom + noFill + ln) painted as polylines instead of TS outlinePathData box rects.
+    // Catches: the elbow lines of an organization chart (textless custGeom + noFill + ln) painted as closed boxes.
     #[test]
     fn custgeom_stroke_connector_kept() {
         let xml = r#"<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
@@ -1782,8 +1629,8 @@ mod tests {
         assert!(svg.contains("<path "), "{svg}");
         assert!(svg.contains("fill=\"none\""), "{svg}");
         assert!(
-            svg.contains("L 19 0 L 19 84"),
-            "expected closed box outline path: {svg}"
+            svg.contains("d=\"M 19 0 L 19 84 L 0 84\""),
+            "expected the line itself: {svg}"
         );
         assert!(
             svg.contains("stroke-width=\"1.5\""),

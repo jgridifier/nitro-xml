@@ -5,7 +5,8 @@
  *
  * Catches: Ctrl+C on a selected word copying nothing or the whole paragraph; Ctrl+B / Ctrl+I after selecting a single word formatting the whole paragraph
  * (the toggle ignored the selection and hit the caret's entire run); the ribbon's Font Size being a button that set 18 pt
- * instead of a box that shows and takes a size (#544); Enter at the end of a heading starting another heading (#726).
+ * instead of a box that shows and takes a size (#544); Enter at the end of a heading starting another heading (#726); Home, End,
+ * Shift+Home and Ctrl+Home doing nothing in a paragraph made with Enter (#725).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -152,6 +153,23 @@ try {
 	check(/heading/i.test(styleOf('What we shipped') || ''), `the heading keeps its style, got ${styleOf('What we shipped')}`);
 	check(paras.some((p) => p.includes('Plain text')), 'the text typed after Enter is saved');
 	check(!/heading/i.test(styleOf('Plain text') || ''), `Enter after a heading should start body text, got ${styleOf('Plain text')}`);
+
+	// The navigation keys in that new paragraph: each marker typed after a key shows where the caret went.
+	const textOf = (xml) => xml.split('</w:p>').map((p) => [...p.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join(''));
+	const pressType = async (key, marker) => {
+		await page.keyboard.press(key);
+		await page.keyboard.type(marker);
+	};
+	await pressType('Home', 'H');
+	await pressType('End', 'E');
+	await page.waitForTimeout(400);
+	check(textOf(await docXml()).includes('HPlain textE'), 'Home then H, End then E in a new paragraph should give "HPlain textE"');
+	await pressType('Shift+Home', 'Solo');
+	await pressType('Control+Home', 'Top');
+	await page.waitForTimeout(400);
+	const texts = textOf(await docXml());
+	check(texts.includes('Solo'), 'Shift+Home then typing should replace the line with "Solo"');
+	check((texts.find((t) => t) || '').startsWith('Top'), `Ctrl+Home then typing should land at the document start, got ${JSON.stringify(texts.find((t) => t))}`);
 } finally {
 	await browser.close();
 	server.close();
@@ -160,4 +178,4 @@ if (failures.length) {
 	console.error('FAIL docx format selection:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok docx format selection: Ctrl+B, a size and Grow Font format only the selected word; Enter after a heading starts body text');
+console.log('ok docx format selection: Ctrl+B, a size and Grow Font format only the selected word; Enter after a heading starts body text; Home and End work there');

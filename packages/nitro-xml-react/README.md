@@ -41,7 +41,7 @@ export default defineConfig({ worker: { format: "es" } });
 ```
 
 
-The host persists returned bytes. `onChange` reports saves, not every keystroke. Mount a new editor for a new document and disable save while it loads.
+The host persists returned bytes. `onChange` reports the user's saves (Save, Ctrl+S), not every keystroke; `ref.current.save()` returns its bytes to you and does not fire it. Mount a new editor for a new document and disable save while it loads.
 
 ## Full editor
 
@@ -83,7 +83,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
 | `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
-| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onChange` | `(bytes: Uint8Array) => void` | The user saved (Save, Ctrl+S); not every keystroke, and not `ref.current.save()`, which returns its bytes |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
 | `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()` |

@@ -75,7 +75,7 @@ export type NitroViewerProps = {
 
 /** Members available through `bind:this`. */
 export type NitroViewerHandle = {
-  readonly element: HTMLElement | null;
+  readonly element: import("nitro-xml/loader").NitroViewerElement | null;
   save: () => Promise<Uint8Array>;
   applyEdit: (spec: string | object) => Promise<string>;
   getSelection: () => Promise<NitroSelection | null>;

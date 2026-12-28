@@ -1791,6 +1791,9 @@ export function applyFontSourceToHandle(handle: { setFontSource(value: NitroFont
 export function setDefaultFontSource(fontSource: NitroFontSource | undefined): void;
 export function getDefaultFontSource(): NitroFontSource | undefined;
 
+/** The element behind a framework wrapper's `element`: one of the three, by the file's extension. */
+export type NitroViewerElement = NitroXlsxElement | NitroDocxElement | NitroPptxElement;
+
 /**
  * Global DOM maps for the nitro elements and their host-visible events (#681).
  * Importing `nitro-xml/loader` (or `nitro-xml`) registers these, so the README
